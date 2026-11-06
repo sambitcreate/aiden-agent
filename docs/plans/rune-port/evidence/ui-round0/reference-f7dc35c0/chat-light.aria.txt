@@ -9,9 +9,9 @@
   - text: Workspaces
   - button "Organize sidebar"
   - button "Add workspace"
-  - button "Collapse Notes, No folder · w-mw580d" [expanded]: Notes No folder · w-mw580d
+  - button "Collapse Notes, No folder · w-mw58lv" [expanded]: Notes No folder · w-mw58lv
   - button "New chat in Notes"
-  - button "Actions for Notes, No folder · w-mw580d"
+  - button "Actions for Notes, No folder · w-mw58lv"
   - button "Deterministic E2E response received"
   - button "More for Deterministic E2E response received"
   - button "Collapse Chats" [expanded]: Chats
@@ -42,7 +42,7 @@
     - button "Fork from here"
     - button "Set up read aloud"
     - status
-    - paragraph: "Response details: Took 0.4s, Model aiden-e2e-vision."
+    - paragraph: "Response details: Took 0.2s, Model aiden-e2e-vision."
   - text: Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.
   - textbox "Follow up": Continue with a short example.
   - status

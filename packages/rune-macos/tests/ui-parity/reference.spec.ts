@@ -23,7 +23,16 @@ for (const theme of fixture.themes as Array<"light" | "dark">) {
             font: s.fontFamily, size: s.fontSize, lineHeight: s.lineHeight, weight: s.fontWeight,
             color: s.color, background: s.backgroundColor, radius: s.borderRadius };
         };
-        const visible = (e: Element) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== "hidden";
+        const visible = (e: Element) => {
+          const r = e.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight) return false;
+          if (e.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+          for (let node: Element | null = e; node; node = node.parentElement) {
+            const s = getComputedStyle(node);
+            if (s.display === "none" || s.visibility === "hidden" || s.visibility === "collapse" || Number(s.opacity) === 0) return false;
+          }
+          return true;
+        };
         return {
           viewport: [innerWidth, innerHeight], scale: devicePixelRatio,
           fonts: document.fonts.status,
@@ -33,6 +42,13 @@ for (const theme of fixture.themes as Array<"light" | "dark">) {
             .filter(visible).map(e => ({ role: e.getAttribute("role") ?? e.tagName.toLowerCase(), name: e.getAttribute("aria-label") ?? e.textContent?.trim(), disabled: e.hasAttribute("disabled"), ...bounds(e) })),
         };
       });
+      if (name.startsWith("chat")) {
+        // Independent fixture oracle: Environment was never opened in this journey.
+        // Its closed offscreen aside appeared in the original broken metadata.
+        expect(measurements.anchors.map(item => item.name)).not.toContain("Environment work surface");
+        expect(measurements.anchors.map(item => item.text)).not.toContain("Tools");
+        expect(measurements.controls.map(item => item.name)).toContain("Send message");
+      }
       await writeFile(`${stem}.json`, JSON.stringify({ reference, fixture: fixture.id, theme, platform: process.platform,
         caveat: "Linux Electron; Mac font/chrome and motion acceptance remain open", ...measurements }, null, 2));
       await writeFile(`${stem}.aria.txt`, await page.locator("body").ariaSnapshot());

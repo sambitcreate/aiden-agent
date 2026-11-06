@@ -102,6 +102,8 @@ python3 -m unittest discover -s packages/rune-macos/tests/ui-parity -p 'test_*.p
 
 Native captures use the Cargo example importing production ui.rs/theme.rs, with no coordinator/setup/poll hooks and no real profile/server. Electron capture uses the repository's disposable E2E HOME/config, synthetic loopback provider and analytics-off launch in `CUA_SPACE=rune-ui`. Exact-ref snapshots live only in that lane's disposable Space; the host worktree never checks out another ref. Do not run a build and tests of that artifact concurrently. Pillow 13 was available locally for `compare.py`; it is optional diagnostics, not a new package pin.
 
+Capture tools publish immutable `runs/<run-id>/` directories and replace only `latest.json` after validating the complete run. Read that pointer to find current evidence. A failed transfer, missing fixture, mismatched run/ref receipt or partial native render returns failure and retains earlier successful runs unchanged. Failed staging folders remain diagnostic output. Legacy flat output files are never current-run evidence. Reference publication requires Python3.12 or newer for safe tar extraction.
+
 Eight native stills cover onboarding/providers/chat/minimum chat in light/dark. Each frozen Electron ref requests the same eight stills, plus geometry, effective typography/colors, visible controls and ARIA snapshots. Full normal motion, presets/type sizes/long histories, native questions and structured approvals, Mac reference pairing, VoiceOver/CJK/Retina/multiple displays and hardware/account behavior remain unverified. No still or ARIA export replaces those gates.
 
 ## Coordination and next slice

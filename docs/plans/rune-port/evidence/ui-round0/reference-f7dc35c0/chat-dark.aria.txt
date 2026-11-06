@@ -9,9 +9,9 @@
   - text: Workspaces
   - button "Organize sidebar"
   - button "Add workspace"
-  - button "Collapse Notes, No folder · w-mw580m" [expanded]: Notes No folder · w-mw580m
+  - button "Collapse Notes, No folder · w-mw58m2" [expanded]: Notes No folder · w-mw58m2
   - button "New chat in Notes"
-  - button "Actions for Notes, No folder · w-mw580m"
+  - button "Actions for Notes, No folder · w-mw58m2"
   - button "Deterministic E2E response received"
   - button "More for Deterministic E2E response received"
   - button "Collapse Chats" [expanded]: Chats

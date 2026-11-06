@@ -6,13 +6,13 @@
     800
   ],
   "sha256": {
-    "reference": "395fbcbdf98d070f2f4e3113a4d493e9b30259ae521eaf363ae8f283591821a8",
+    "reference": "045f99ccf92034727b0b90ffdccc75ac1d2bfa6109aa9d6f5085df3ba8d8887e",
     "native": "be75bf888695e9412cfd9a1cc70d52628f9bea4693b5d729505cb5bb6cb1dce4"
   },
   "mean_absolute_rgb_error": [
-    6.69025,
-    5.592719791666667,
-    4.833864583333333
+    6.6896708333333335,
+    5.5922,
+    4.833366666666667
   ],
   "claim": "Diagnostic only. Platform/fonts remain visible. No score or acceptance inference."
 }

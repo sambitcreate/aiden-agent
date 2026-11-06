@@ -76,7 +76,7 @@
   - button "Set up"
   - separator
   - button "Show 31 more providers"
-  - text: Custom connections Configure local, private, and vendor-compatible endpoints here. LM Studio (local) No key needed 1 model · http://127.0.0.1:54663/v1
+  - text: Custom connections Configure local, private, and vendor-compatible endpoints here. LM Studio (local) No key needed 1 model · http://127.0.0.1:40870/v1
   - button "Manage"
   - button "Remove LM Studio (local)"
   - group "Model catalog":

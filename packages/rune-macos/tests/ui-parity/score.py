@@ -1,9 +1,21 @@
 """Calculate a reviewer's anchored assessment. Never infer a pass from image similarity."""
 import argparse
 import json
+import math
 from pathlib import Path
 
 RUBRIC = Path(__file__).with_name("rubric.json")
+
+
+def measurement_anchor(kind, reference, actual, rubric):
+    """Disjoint bands: within-bound first, then minor-bound, then major."""
+    if not all(math.isfinite(x) for x in (reference, actual)) or reference <= 0 or actual < 0:
+        raise ValueError("Measurements must be finite, reference > 0 and actual >= 0")
+    limits = rubric["measurement_thresholds"][kind]
+    within, minor = [max(absolute, reference * fraction)
+                     for absolute, fraction in zip(limits["absolute"], limits["fraction"])]
+    error = abs(actual - reference)
+    return "within" if error <= within else "minor" if error <= minor else "major"
 
 
 def score(assessment, rubric):

@@ -18,7 +18,7 @@
     - button "Fork from here"
     - button "Set up read aloud"
     - status
-    - paragraph: "Response details: Took 0.4s, Model aiden-e2e-vision."
+    - paragraph: "Response details: Took 0.2s, Model aiden-e2e-vision."
   - text: Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.
   - textbox "Follow up": Continue with a short example.
   - status

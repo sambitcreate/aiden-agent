@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import unittest
 
-from score import score
+from score import measurement_anchor, score
 
 
 class ScoringTests(unittest.TestCase):
@@ -52,6 +52,20 @@ class ScoringTests(unittest.TestCase):
         with self.assertRaises(ValueError): score(incomplete, self.rubric)
         self.assessment["slots"]["controls.glyphs"]["evidence"] = ""
         with self.assertRaises(ValueError): score(self.assessment, self.rubric)
+
+    def test_absolute_and_relative_tolerances_have_disjoint_boundaries(self):
+        # Reviewer counterexamples must get the absolute tolerance before % bands.
+        self.assertEqual(measurement_anchor("dimension", 28, 29, self.rubric), "within")
+        self.assertEqual(measurement_anchor("dimension", 28, 30, self.rubric), "within")
+        self.assertEqual(measurement_anchor("dimension", 28, 30.1, self.rubric), "minor")
+        self.assertEqual(measurement_anchor("dimension", 28, 32, self.rubric), "minor")
+        self.assertEqual(measurement_anchor("dimension", 28, 32.1, self.rubric), "major")
+        self.assertEqual(measurement_anchor("dimension", 1000, 1005, self.rubric), "within")
+        self.assertEqual(measurement_anchor("dimension", 1000, 1020, self.rubric), "minor")
+        self.assertEqual(measurement_anchor("dimension", 1000, 1021, self.rubric), "major")
+        self.assertEqual(measurement_anchor("motion_duration", 80, 92, self.rubric), "within")
+        self.assertEqual(measurement_anchor("motion_duration", 80, 100, self.rubric), "minor")
+        self.assertEqual(measurement_anchor("motion_duration", 80, 114, self.rubric), "major")
 
 
 if __name__ == "__main__": unittest.main()
