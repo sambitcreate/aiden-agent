@@ -18,4 +18,4 @@ Initial platform inspection: `main/services/terminal.ts` has owner and PTY injec
 
 ## Bounded first checkpoint
 
-All three independently reviewed deliverables are integrated; see [checkpoint](round0-checkpoint.md). Host and UI threads are paused at their integration-ready boundaries. Root owns combined validation and a fresh integrated review before publishing the next shared baseline. Full Round 0 remains open.
+All three independently reviewed deliverables are integrated; see [checkpoint](round0-checkpoint.md). The first shared checkpoint is `87b623d30`; its integrated checks and fresh review passed. The UI thread is now working on its bounded daily-chat layout slice. The host response-contract slice has also passed lane/root reviews and integrated Node22 checks; see [response review](host-response-review.md). Host runtime wiring awaits root-owned baseline/interface reconciliation. Full Round 0 remains open.
