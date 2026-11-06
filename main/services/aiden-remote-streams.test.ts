@@ -2533,3 +2533,15 @@ test("an older client's stream cancel stops a running Bot chat turn without the 
   const after = service.snapshot().streams[0]?.events ?? [];
   assert.equal(after.length, events.length);
 });
+
+// Cross-layer response contracts use the real coordinators and durable stores.
+for (const name of ["questionResponseScenario", "staleQuestionScenario", "scopedApprovalScenario", "staleApprovalScenario", "hostOnlyApprovalScenario"] as const) {
+  test(`Rune response contract: ${name}`, { timeout: 10000 }, async () => {
+    const scenarios = await import("./test-support/rune-response-scenarios.js");
+    await scenarios[name]();
+  });
+}
+test("Rune response contract: uncertain approval never repeats after durable receipt loss", { timeout: 10000 }, async () => {
+  const { uncertainApprovalScenario } = await import("./test-support/rune-response-scenarios.js");
+  await uncertainApprovalScenario("resolved");
+});
