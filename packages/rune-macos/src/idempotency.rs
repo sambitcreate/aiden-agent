@@ -72,7 +72,26 @@ fn private_directory(dir: &Path) -> Result<(), RemoteError> {
 }
 // A permanent descriptor lock makes compare/remove and guard creation one
 // transaction across workers and app instances. Never unlink this lock file.
-fn lock_directory(dir: &Path, wait: bool) -> Result<fs::File, RemoteError> {
+struct RecoveryLock(fs::File);
+impl Drop for RecoveryLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // A concurrent fork can inherit the descriptor until exec closes it.
+            // Closing our copy alone would let that unrelated child prolong the
+            // transaction. Explicitly release the shared lock before closing.
+            loop {
+                if unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) } == 0
+                    || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+                {
+                    break;
+                }
+            }
+        }
+    }
+}
+fn lock_directory(dir: &Path, wait: bool) -> Result<RecoveryLock, RemoteError> {
     private_directory(dir)?;
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true);
@@ -121,7 +140,7 @@ fn lock_directory(dir: &Path, wait: bool) -> Result<fs::File, RemoteError> {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
-    Ok(file)
+    Ok(RecoveryLock(file))
 }
 fn read_record<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, RemoteError> {
     match fs::symlink_metadata(path) {
@@ -434,6 +453,57 @@ mod tests {
         assert!(!legacy.exists());
         assert!(retain_in(&b, "send", &body, Some(&dir)).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    #[cfg(unix)]
+    fn finishing_recovery_releases_the_lock_even_during_an_unrelated_child_fork() {
+        use std::os::{fd::AsRawFd, unix::net::UnixStream};
+        use std::time::Duration;
+
+        let dir = temp();
+        let connection = connection("device_a");
+        let body = serde_json::json!({"chat":"chat_a","text":"uncertain"});
+        let key = retain_in(&connection, "send", &body, Some(&dir)).unwrap();
+        let transaction = lock_directory(&dir, false).unwrap();
+        let (mut parent, child) = UnixStream::pair().unwrap();
+        parent
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        child
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "could not create the owned fork fixture");
+        if pid == 0 {
+            // Only async-signal-safe calls after fork in this multithreaded test
+            // process. Hold the inherited lock descriptor until parent releases us.
+            unsafe {
+                libc::close(parent.as_raw_fd());
+                let byte = [1u8];
+                libc::write(child.as_raw_fd(), byte.as_ptr().cast(), 1);
+                let mut release = [0u8];
+                libc::read(child.as_raw_fd(), release.as_mut_ptr().cast(), 1);
+                libc::_exit(0);
+            }
+        }
+        drop(child);
+        let mut ready = [0u8];
+        let synchronized = parent.read_exact(&mut ready);
+        drop(transaction);
+        let recovered = retain_in(&connection, "send", &body, Some(&dir));
+        let _ = parent.write_all(&[1]);
+        let mut status = 0;
+        let reaped = unsafe { libc::waitpid(pid, &mut status, 0) };
+        fs::remove_dir_all(dir).unwrap();
+        synchronized.unwrap();
+        assert_eq!(ready, [1]);
+        assert_eq!(reaped, pid);
+        assert_eq!(status, 0);
+        assert_eq!(
+            recovered.unwrap(),
+            key,
+            "an unrelated fork must not prolong a finished recovery transaction"
+        );
     }
     #[test]
     fn recovery_transaction_lock_prevents_overlapping_completion_or_replacement() {
