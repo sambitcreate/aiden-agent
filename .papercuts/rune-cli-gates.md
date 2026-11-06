@@ -12,3 +12,6 @@
 
 - Ambient messaging authority scans opened128home skill files per snapshot. Moved the exact journey into an owned-HOME child and added synthetic global-skill edit/delete revocation coverage; production discovery stays enabled.
 - Controlled timing ran under host load~941 on18logicalCPUs and cannot support optimization acceptance. Its late missing `readdirSync` fixture import was corrected; that execution remains failed and no further validation ran under this contention.
+
+- Source review found the TLS self-test's synchronous supplemental OpenSSL probe blocked its in-process listener for5s. Changed that bounded probe to asynchronous execution; runtime confirmation waits for root's resource authorization.
+- Three trailing-whitespace lines in the retained verbatim hermetic failure log are intentionally preserved. Source/fixture whitespace checks were clean before evidence import; do not claim every retained raw log passes `git diff --check`.

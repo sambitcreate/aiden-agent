@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
@@ -86,7 +86,7 @@ function unauthenticatedRemoteRequest(agentDir, port, evidence) {
 }
 
 /** Preserve only public certificates from this fixture's disposable profile. */
-function retainSyntheticTlsFailure(agentDir, port, error, evidence) {
+async function retainSyntheticTlsFailure(agentDir, port, error, evidence) {
   const base = join(pkg, "build", "tls-failures"); mkdirSync(base, { recursive: true, mode: 0o700 });
   const directory = mkdtempSync(join(base, "startup-"));
   for (const name of ["ca-certificate.pem", "server-certificate.pem"]) copyFileSync(join(agentDir, "remote-tls", name), join(directory, name));
@@ -97,7 +97,10 @@ function retainSyntheticTlsFailure(agentDir, port, error, evidence) {
   const leaf = new X509Certificate(readFileSync(join(directory, "server-certificate.pem")));
   const verify = spawnSync("openssl", ["verify", "-purpose", "sslserver", "-CAfile", join(directory, "ca-certificate.pem"), join(directory, "server-certificate.pem")], { encoding: "utf8", timeout: 5000 });
   // Keep verification enabled while observing the actual loopback listener's chain.
-  const peer = spawnSync("openssl", ["s_client", "-connect", `127.0.0.1:${port}`, "-CAfile", join(directory, "ca-certificate.pem"), "-verify_return_error", "-verify_ip", "127.0.0.1", "-showcerts"], { encoding: "utf8", input: "", timeout: 5000, maxBuffer: 1024 * 1024 });
+  const peer = await new Promise(resolvePeer => {
+    const child = execFile("openssl", ["s_client", "-connect", `127.0.0.1:${port}`, "-CAfile", join(directory, "ca-certificate.pem"), "-verify_return_error", "-verify_ip", "127.0.0.1", "-showcerts"], { encoding: "utf8", timeout: 5000, maxBuffer: 1024 * 1024 }, (failure, stdout, stderr) => resolvePeer({ status: failure ? typeof failure.code === "number" ? failure.code : null : 0, stdout, stderr }));
+    child.stdin?.end();
+  });
   const presented = peer.stdout?.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu) ?? [];
   if (presented.length) writeFileSync(join(directory, "presented-chain.pem"), presented.join("\n") + "\n", { mode: 0o600 });
   const digest = certificate => createHash("sha256").update(certificate.raw).digest("hex");
@@ -136,7 +139,7 @@ test("startup TLS diagnostics retain the failed request's exact CA and public pe
   assert.ok(evidence.requestPeerDer.length >= 1, "capture must run before authorization failure destroys the socket");
   assert.deepEqual(evidence.requestPeerDer[0], actualCertificate.raw);
   assert.equal(new X509Certificate(evidence.requestPeerDer[0]).verify(new X509Certificate(requestCa).publicKey), false);
-  const retained = retainSyntheticTlsFailure(agentDir, server.address().port, failure, evidence);
+  const retained = await retainSyntheticTlsFailure(agentDir, server.address().port, failure, evidence);
   t.after(() => rmSync(retained, { recursive: true, force: true }));
   assert.deepEqual(readFileSync(join(retained, "request-ca.pem")), requestCa);
   assert.deepEqual(new X509Certificate(readFileSync(join(retained, "request-peer-chain.pem"))).raw, actualCertificate.raw);
@@ -145,6 +148,7 @@ test("startup TLS diagnostics retain the failed request's exact CA and public pe
   assert.equal(verification.failedRequest.leafSignatureWithRequestCa, false);
   assert.equal(verification.failedRequest.caSha256, createHash("sha256").update(new X509Certificate(requestCa).raw).digest("hex"));
   assert.equal(verification.failedRequest.peerSha256[0], createHash("sha256").update(actualCertificate.raw).digest("hex"));
+  assert.ok(Number.isInteger(verification.presentedChain.status) && verification.presentedChain.status !== 0, "the supplemental strict probe must reject the wrong CA without timing out");
 });
 
 test("aiden serve starts Remote by default, reports it, and opens no pairing window without a terminal", async (t) => {
@@ -161,7 +165,7 @@ test("aiden serve starts Remote by default, reports it, and opens no pairing win
   const tlsRequestEvidence = {};
   try { assert.equal(await unauthenticatedRemoteRequest(agentDir, status.remote.lanPort, tlsRequestEvidence), 401); }
   catch (error) {
-    try { t.diagnostic(`Synthetic TLS failure evidence: ${retainSyntheticTlsFailure(agentDir, status.remote.lanPort, error, tlsRequestEvidence)}`); }
+    try { t.diagnostic(`Synthetic TLS failure evidence: ${await retainSyntheticTlsFailure(agentDir, status.remote.lanPort, error, tlsRequestEvidence)}`); }
     catch (capture) { t.diagnostic(`TLS evidence capture also failed: ${capture.message}`); }
     throw error;
   }
