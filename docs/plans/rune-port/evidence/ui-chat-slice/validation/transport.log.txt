@@ -1,0 +1,14 @@
+
+node:internal/modules/run_main:111
+    triggerUncaughtException(
+    ^
+TypeError [ERR_INVALID_ARG_VALUE]: The property 'options.mode' must be one of: 'strip'. Received 'transform'
+    at stripTypeScriptTypes (node:internal/modules/typescript:101:3)
+    at load (data:text/javascript,%0A%20%20import%20%7B%20readFile%20%7D%20from%20'node%3Afs%2Fpromises'%3B%0A%20%20import%20%7B%20stripTypeScriptTypes%20%7D%20from%20'node%3Amodule'%3B%0A%20%20export%20async%20function%20resolve(specifier%2C%20context%2C%20next)%20%7B%0A%20%20%20%20try%20%7B%20return%20await%20next(specifier%2C%20context)%3B%20%7D%0A%20%20%20%20catch%20(error)%20%7B%0A%20%20%20%20%20%20if%20(error.code%20%3D%3D%3D%20'ERR_MODULE_NOT_FOUND'%20%26%26%20specifier.startsWith('.')%20%26%26%20specifier.endsWith('.js'))%0A%20%20%20%20%20%20%20%20return%20next(specifier.slice(0%2C%20-3)%20%2B%20'.ts'%2C%20context)%3B%0A%20%20%20%20%20%20throw%20error%3B%0A%20%20%20%20%7D%0A%20%20%7D%0A%20%20export%20async%20function%20load(url%2C%20context%2C%20next)%20%7B%0A%20%20%20%20if%20(url.endsWith('.ts'))%20return%20%7B%20format%3A%20'module'%2C%20shortCircuit%3A%20true%2C%0A%20%20%20%20%20%20source%3A%20stripTypeScriptTypes(await%20readFile(new%20URL(url)%2C%20'utf8')%2C%20%7B%20mode%3A%20'transform'%20%7D)%20%7D%3B%0A%20%20%20%20return%20next(url%2C%20context)%3B%0A%20%20%7D%0A:14:15)
+    at async nextLoad (node:internal/modules/esm/hooks:769:22)
+    at async AsyncLoaderHooksOnLoaderHookWorker.load (node:internal/modules/esm/hooks:406:20)
+    at async MessagePort.handleMessage (node:internal/modules/esm/worker:251:18) {
+  code: 'ERR_INVALID_ARG_VALUE'
+}
+
+Node.js v26.12.1

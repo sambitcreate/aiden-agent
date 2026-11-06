@@ -12,6 +12,9 @@ for (const theme of fixture.themes as Array<"light" | "dark">) {
     const { page } = aiden;
     const capture = async (name: string) => {
       await page.evaluate(async () => { await document.fonts.ready; });
+      if (name.startsWith("chat")) await page.locator("textarea").blur();
+      const viewport = await page.evaluate(() => [innerWidth, innerHeight]);
+      await page.mouse.move(viewport[0] - 8, viewport[1] / 2);
       // Animation settling has a declared fixed virtual comparison time. No caret/region masks.
       await page.waitForTimeout(fixture.settledSeconds * 1000);
       const stem = testInfo.outputPath(name);
@@ -36,6 +39,10 @@ for (const theme of fixture.themes as Array<"light" | "dark">) {
         return {
           viewport: [innerWidth, innerHeight], scale: devicePixelRatio,
           fonts: document.fonts.status,
+          pointer: { state: "rest", x: innerWidth - 8, y: innerHeight / 2 },
+          textEntryFocused: document.activeElement?.tagName === "TEXTAREA",
+          textMetrics: Array.from(document.querySelectorAll('[data-user-message-bubble], [data-user-message-bubble] .user-message-fold, [role="region"][aria-label="Conversation"] p'))
+            .filter(visible).map(e => ({ text: e.textContent, ...bounds(e) })),
           anchors: Array.from(document.querySelectorAll('textarea, aside, h1, h2, [role="dialog"], [role="navigation"], [data-sidebar], [class*="composer-shell"]'))
             .filter(visible).map(e => ({ tag: e.tagName, name: e.getAttribute("aria-label"), text: e.tagName === "TEXTAREA" ? null : e.textContent?.slice(0, 120), ...bounds(e) })),
           controls: Array.from(document.querySelectorAll('button, input, textarea, [role="button"], [role="radio"]'))

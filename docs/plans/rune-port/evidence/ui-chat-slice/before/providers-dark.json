@@ -1,0 +1,1419 @@
+{
+  "accessibility": {
+    "bounds": [
+      0.0,
+      0.0,
+      1200.0,
+      800.0
+    ],
+    "children": [
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          1200.0,
+          800.0
+        ],
+        "children": [
+          {
+            "bounds": [
+              0.0,
+              0.0,
+              1200.0,
+              800.0
+            ],
+            "children": [
+              {
+                "bounds": [
+                  0.0,
+                  0.0,
+                  1200.0,
+                  800.0
+                ],
+                "children": [
+                  {
+                    "actions": [
+                      "click",
+                      "focus"
+                    ],
+                    "bounds": [
+                      1032.0,
+                      24.0,
+                      144.0,
+                      28.0
+                    ],
+                    "key": "appearance",
+                    "name": "Light appearance",
+                    "role": "button"
+                  },
+                  {
+                    "actions": [
+                      "scroll-up",
+                      "scroll-down",
+                      "set-scroll-offset"
+                    ],
+                    "bounds": [
+                      24.0,
+                      64.0,
+                      1152.0,
+                      712.0
+                    ],
+                    "children": [
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          280.0,
+                          80.0,
+                          640.0,
+                          32.0
+                        ],
+                        "name": "Host settings",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          280.0,
+                          136.0,
+                          640.0,
+                          20.0
+                        ],
+                        "name": "Run Aiden on this Mac",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          280.0,
+                          180.0,
+                          640.0,
+                          20.0
+                        ],
+                        "name": "Aiden server",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          296.0,
+                          224.0,
+                          608.0,
+                          20.0
+                        ],
+                        "name": "Running on this Mac",
+                        "role": "status",
+                        "states": [
+                          "live-polite"
+                        ]
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          296.0,
+                          256.0,
+                          608.0,
+                          16.0
+                        ],
+                        "name": "Comparison fixture, no server started",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus",
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          296.0,
+                          284.0,
+                          110.0,
+                          36.0
+                        ],
+                        "key": "stop-local-host",
+                        "name": "Stop Aiden",
+                        "role": "button"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus",
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          414.0,
+                          284.0,
+                          133.0,
+                          36.0
+                        ],
+                        "key": "refresh-local-host",
+                        "name": "Refresh status",
+                        "role": "button"
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          280.0,
+                          360.0,
+                          640.0,
+                          20.0
+                        ],
+                        "name": "Workspaces",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          296.0,
+                          404.0,
+                          608.0,
+                          16.0
+                        ],
+                        "name": "Choose a folder for Aiden to work in. New workspaces ask before using tools.",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          296.0,
+                          432.0,
+                          608.0,
+                          60.0
+                        ],
+                        "children": [
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              296.0,
+                              432.0,
+                              608.0,
+                              16.0
+                            ],
+                            "name": "Folder",
+                            "role": "label"
+                          },
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              304.0,
+                              456.0,
+                              584.0,
+                              32.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "click",
+                                  "focus",
+                                  "set-value",
+                                  "replace-selected-text",
+                                  "set-text-selection",
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  312.0,
+                                  462.0,
+                                  576.0,
+                                  20.0
+                                ],
+                                "key": "input",
+                                "name": "/Users/you/Projects/project",
+                                "placeholder": "/Users/you/Projects/project",
+                                "role": "text-input",
+                                "value": ""
+                              }
+                            ],
+                            "key": "value",
+                            "role": "group"
+                          }
+                        ],
+                        "key": "local-workspace-path",
+                        "role": "group"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus",
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          296.0,
+                          504.0,
+                          99.0,
+                          36.0
+                        ],
+                        "key": "browse-local-workspace",
+                        "name": "Browse…",
+                        "role": "button"
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          403.0,
+                          504.0,
+                          141.0,
+                          36.0
+                        ],
+                        "key": "add-local-workspace",
+                        "name": "Add workspace",
+                        "role": "button",
+                        "states": [
+                          "disabled"
+                        ]
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          280.0,
+                          580.0,
+                          640.0,
+                          20.0
+                        ],
+                        "name": "Providers",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus",
+                          "expand",
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          296.0,
+                          624.0,
+                          608.0,
+                          24.0
+                        ],
+                        "key": "local-provider-trigger",
+                        "name": "Model provider",
+                        "role": "combo-box",
+                        "states": [
+                          "collapsed"
+                        ],
+                        "value": "LM Studio"
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          296.0,
+                          660.0,
+                          608.0,
+                          16.0
+                        ],
+                        "name": "Credentials configured on this Mac",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          296.0,
+                          700.0,
+                          608.0,
+                          16.0
+                        ],
+                        "name": "This provider has no supported sign-in method.",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          296.0,
+                          728.0,
+                          608.0,
+                          32.0
+                        ],
+                        "name": "Credentials are saved encrypted on this Mac. Sign-in and validation start only when you choose Connect or Sign in.",
+                        "role": "label"
+                      }
+                    ],
+                    "role": "scroll-view",
+                    "scroll": [
+                      0.0,
+                      0.0,
+                      16.0
+                    ],
+                    "states": [
+                      "clips"
+                    ]
+                  }
+                ],
+                "key": "local-host-settings",
+                "role": "group"
+              }
+            ],
+            "key": "aiden-window",
+            "name": "Aiden",
+            "role": "window"
+          }
+        ],
+        "key": "kit-root",
+        "role": "group"
+      }
+    ],
+    "name": "Aiden UI comparison fixture",
+    "role": "window"
+  },
+  "anim_t": 1.0000000000000013,
+  "animating": false,
+  "dark_system": true,
+  "elements": [
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "kit-root",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root",
+      "rect": [
+        0.0,
+        0.0,
+        1200.0,
+        800.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#181b21ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "aiden-window",
+      "label": "Aiden",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window",
+      "rect": [
+        0.0,
+        0.0,
+        1200.0,
+        800.0
+      ],
+      "role": "window",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "local-host-settings",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings",
+      "rect": [
+        0.0,
+        0.0,
+        1200.0,
+        800.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#0",
+      "rect": [
+        24.0,
+        24.0,
+        1152.0,
+        28.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#0/#0",
+      "rect": [
+        24.0,
+        38.0,
+        1000.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "appearance",
+      "label": "Light appearance",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#0/appearance",
+      "rect": [
+        1032.0,
+        24.0,
+        144.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#0/appearance/label",
+      "rect": [
+        1046.0,
+        28.0,
+        116.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Light appearance"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1",
+      "rect": [
+        24.0,
+        64.0,
+        1152.0,
+        712.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0",
+      "rect": [
+        280.0,
+        64.0,
+        640.0,
+        728.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#0",
+      "rect": [
+        280.0,
+        80.0,
+        640.0,
+        32.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Host settings"
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#1",
+      "rect": [
+        280.0,
+        136.0,
+        640.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Run Aiden on this Mac"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#2",
+      "rect": [
+        280.0,
+        180.0,
+        640.0,
+        156.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#2/#0",
+      "rect": [
+        280.0,
+        180.0,
+        640.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Aiden server"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#292e37ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#2/#1",
+      "rect": [
+        280.0,
+        208.0,
+        640.0,
+        128.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#2/#1/#0",
+      "rect": [
+        296.0,
+        224.0,
+        608.0,
+        96.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#6ad29cff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#2/#1/#0/#0",
+      "rect": [
+        296.0,
+        224.0,
+        608.0,
+        20.0
+      ],
+      "role": "status",
+      "scale": 1.0,
+      "text": "Running on this Mac"
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#2/#1/#0/#1",
+      "rect": [
+        296.0,
+        256.0,
+        608.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Comparison fixture, no server started"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#2/#1/#0/#2",
+      "rect": [
+        296.0,
+        284.0,
+        608.0,
+        36.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "stop-local-host",
+      "label": "Stop Aiden",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#2/#1/#0/#2/stop-local-host",
+      "rect": [
+        296.0,
+        284.0,
+        110.0,
+        36.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#2/#1/#0/#2/stop-local-host/label",
+      "rect": [
+        314.0,
+        292.0,
+        74.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Stop Aiden"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "refresh-local-host",
+      "label": "Refresh status",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#2/#1/#0/#2/refresh-local-host",
+      "rect": [
+        414.0,
+        284.0,
+        133.0,
+        36.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#2/#1/#0/#2/refresh-local-host/label",
+      "rect": [
+        432.0,
+        292.0,
+        97.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Refresh status"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3",
+      "rect": [
+        280.0,
+        360.0,
+        640.0,
+        196.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#0",
+      "rect": [
+        280.0,
+        360.0,
+        640.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Workspaces"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#292e37ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1",
+      "rect": [
+        280.0,
+        388.0,
+        640.0,
+        168.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0",
+      "rect": [
+        296.0,
+        404.0,
+        608.0,
+        136.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/#0",
+      "rect": [
+        296.0,
+        404.0,
+        608.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Choose a folder for Aiden to work in. New workspaces ask before using tools."
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "local-workspace-path",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/local-workspace-path",
+      "rect": [
+        296.0,
+        432.0,
+        608.0,
+        60.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/local-workspace-path/#0",
+      "rect": [
+        296.0,
+        432.0,
+        608.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Folder"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#d1d4da0e",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/local-workspace-path/#1",
+      "rect": [
+        296.0,
+        452.0,
+        608.0,
+        40.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "label": "Folder",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/local-workspace-path/#1/#0",
+      "rect": [
+        304.0,
+        456.0,
+        592.0,
+        32.0
+      ],
+      "role": "textbox",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "value",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/local-workspace-path/#1/#0/value",
+      "rect": [
+        304.0,
+        456.0,
+        584.0,
+        32.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/local-workspace-path/#1/#0/value/#0",
+      "rect": [
+        304.0,
+        472.0,
+        2.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "input",
+      "label": "/Users/you/Projects/project",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/local-workspace-path/#1/#0/value/input",
+      "rect": [
+        312.0,
+        462.0,
+        576.0,
+        20.0
+      ],
+      "role": "textbox",
+      "scale": 1.0,
+      "text": ""
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/#2",
+      "rect": [
+        296.0,
+        504.0,
+        608.0,
+        36.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "browse-local-workspace",
+      "label": "Browse…",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/#2/browse-local-workspace",
+      "rect": [
+        296.0,
+        504.0,
+        99.0,
+        36.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/#2/browse-local-workspace/label",
+      "rect": [
+        314.0,
+        512.0,
+        63.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Browse…"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#3177c2ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "add-local-workspace",
+      "label": "Add workspace",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/#2/add-local-workspace",
+      "rect": [
+        403.0,
+        504.0,
+        141.0,
+        36.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#3/#1/#0/#2/add-local-workspace/label",
+      "rect": [
+        421.0,
+        512.0,
+        105.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Add workspace"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#4",
+      "rect": [
+        280.0,
+        580.0,
+        640.0,
+        196.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#4/#0",
+      "rect": [
+        280.0,
+        580.0,
+        640.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Providers"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#292e37ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#4/#1",
+      "rect": [
+        280.0,
+        608.0,
+        640.0,
+        168.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#4/#1/#0",
+      "rect": [
+        296.0,
+        624.0,
+        608.0,
+        136.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "expanded": false,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "local-provider-trigger",
+      "label": "Model provider",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#4/#1/#0/local-provider-trigger",
+      "rect": [
+        296.0,
+        624.0,
+        608.0,
+        24.0
+      ],
+      "role": "combobox",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "value",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#4/#1/#0/local-provider-trigger/value",
+      "rect": [
+        304.0,
+        628.0,
+        68.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "LM Studio"
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "chevron",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#4/#1/#0/local-provider-trigger/chevron",
+      "rect": [
+        376.0,
+        628.0,
+        16.0,
+        16.0
+      ],
+      "role": "icon",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#4/#1/#0/#1",
+      "rect": [
+        296.0,
+        660.0,
+        608.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Credentials configured on this Mac"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#4/#1/#0/#2",
+      "rect": [
+        296.0,
+        688.0,
+        608.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#4/#1/#0/#3",
+      "rect": [
+        296.0,
+        700.0,
+        608.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "This provider has no supported sign-in method."
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/local-host-settings/#1/#0/#4/#1/#0/#4",
+      "rect": [
+        296.0,
+        728.0,
+        608.0,
+        32.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Credentials are saved encrypted on this Mac. Sign-in and validation start only when you choose Connect or Sign in."
+    }
+  ],
+  "reduced_motion": true,
+  "scale": 1.0,
+  "t": 1.0,
+  "time_scale": 1.0,
+  "title": "Aiden UI comparison fixture",
+  "viewport": [
+    1200.0,
+    800.0
+  ],
+  "warnings": []
+}

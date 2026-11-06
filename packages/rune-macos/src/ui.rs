@@ -1,12 +1,25 @@
 //! Native Rune presentation. All network and persistence work is handled by the app worker.
 use crate::theme::{
-    self, BODY, CAPTION, CHAT_WIDTH, HEADING, RADIUS_CARD, RADIUS_COMPOSER, SIDEBAR_WIDTH,
-    SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL, SPACE_XS, SUBHEADING,
+    self, BODY, CAPTION, CHAT_FOOTER_INSET, CHAT_GUTTER, CHAT_HEADER_HEIGHT, CHAT_HEADER_INSET,
+    CHAT_MODEL_WIDTH, CHAT_WIDTH, COMPOSER_ACTION_HEIGHT, COMPOSER_INPUT_HEIGHT, COMPOSER_PADDING,
+    EDITOR, HEADING, RADIUS_CARD, RADIUS_MESSAGE, SIDEBAR_WIDTH, SPACE_LG, SPACE_MD, SPACE_SM,
+    SPACE_XL, SPACE_XS, SUBHEADING, TRANSCRIPT,
 };
-use rune::{Cx, El, ScrollSpec, TextEdit, col, el, row, text};
+use rune::{Cx, El, ScrollSpec, TextEdit, col, el, row, text, text_input};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, Markdown, MarkdownStyle, RadioGroup, RadioItem,
-    Select, TextArea, TextInput,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Markdown,
+    MarkdownStyle, RadioGroup, RadioItem, Select, TextInput,
+};
+
+static SEND_ICON: rune::Icon = rune::Icon {
+    name: "aiden-send",
+    view: 24.0,
+    body: r#"<path d="M12 19V5M5 12L12 5L19 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static STOP_ICON: rune::Icon = rune::Icon {
+    name: "aiden-stop",
+    view: 24.0,
+    body: r#"<rect x="5" y="5" width="14" height="14" fill="currentColor"/>"#,
 };
 
 const AUTH_RESPONSE_LIMIT: usize = 8192;
@@ -978,7 +991,7 @@ fn sidebar(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
                 })
                 .font(BODY)
                 .color(k.c.text_base)
-                .wrap(),
+                .truncate(),
             );
         if chat.running {
             item = item.child(caption("Working", k));
@@ -1090,8 +1103,8 @@ fn conversation(s: &UiState, k: &Kit, has_sidebar: bool, overlays: &mut Vec<El>)
     let mut header = row()
         .key("chat-header")
         .w_full()
-        .min_h(56.0)
-        .px(SPACE_XL)
+        .min_h(CHAT_HEADER_HEIGHT)
+        .px(CHAT_HEADER_INSET)
         .gap(SPACE_MD)
         .center_y();
     if !has_sidebar {
@@ -1104,12 +1117,19 @@ fn conversation(s: &UiState, k: &Kit, has_sidebar: bool, overlays: &mut Vec<El>)
         );
     }
     header = header.child(
-        col()
+        row()
             .grow(1.0)
             .shrink()
-            .gap(SPACE_XS)
-            .child(text(title).font(k.ty.ui_medium).color(k.c.text_base).wrap())
-            .child(caption(workspace_name, k)),
+            .center_y()
+            .gap(SPACE_MD)
+            .child(
+                text(title)
+                    .font(BODY)
+                    .color(k.c.text_base)
+                    .truncate()
+                    .shrink(),
+            )
+            .child(caption(workspace_name, k).truncate().max_w(120.0)),
     );
     if !has_sidebar {
         header = header.child(button(
@@ -1150,6 +1170,7 @@ fn conversation(s: &UiState, k: &Kit, has_sidebar: bool, overlays: &mut Vec<El>)
         .w_full()
         .max_w(CHAT_WIDTH)
         .self_center()
+        .px(CHAT_GUTTER)
         .gap(SPACE_XL)
         .py(SPACE_XL);
     if s.messages.is_empty() {
@@ -1181,12 +1202,16 @@ fn conversation(s: &UiState, k: &Kit, has_sidebar: bool, overlays: &mut Vec<El>)
             .grow(1.0)
             .shrink()
             .w_full()
-            .px(SPACE_XL)
             .scroll(ScrollSpec { stick_bottom: true })
             .scroll_edge_fade(SPACE_LG)
             .child(transcript),
     );
-    let mut dock = col().w_full().max_w(CHAT_WIDTH).self_center().gap(SPACE_MD);
+    let mut dock = col()
+        .w_full()
+        .max_w(CHAT_WIDTH)
+        .px(CHAT_GUTTER)
+        .self_center()
+        .gap(SPACE_MD);
     for approval in &s.approvals {
         dock = dock.child(approval_view(
             approval,
@@ -1195,7 +1220,7 @@ fn conversation(s: &UiState, k: &Kit, has_sidebar: bool, overlays: &mut Vec<El>)
         ));
     }
     dock = dock.child(composer(s, k, overlays));
-    content.child(col().w_full().px(SPACE_XL).pb(SPACE_LG).child(dock))
+    content.child(col().w_full().pb(CHAT_FOOTER_INSET).child(dock))
 }
 
 fn empty_thread(s: &UiState, k: &Kit) -> El {
@@ -1268,21 +1293,28 @@ fn message_view(message: &MessageRow, k: &Kit) -> El {
     };
     let mut block = col()
         .key(format!("message-{}", message.id))
+        .role("group")
+        .label(format!("Message from {label}"))
         .w_full()
-        .gap(SPACE_SM)
-        .child(text(label).font(k.ty.small_medium).color(k.c.text_muted));
+        .gap(SPACE_SM);
+    if !user && !assistant {
+        block = block.child(text(label).font(k.ty.small_medium).color(k.c.text_muted));
+    }
     if user {
         block = block.child(
             body(&message.text, k)
                 .selectable(true)
                 .selection_color(k.selection())
-                .padding(SPACE_LG)
-                .radius(RADIUS_CARD)
-                .fill(k.c.layer_02),
+                .px(SPACE_LG)
+                .py(COMPOSER_PADDING)
+                .max_w(CHAT_WIDTH - CHAT_GUTTER * 2.0)
+                .self_end()
+                .radius(RADIUS_MESSAGE)
+                .fill(k.c.layer_03),
         );
     } else {
         let style = MarkdownStyle::from_kit(k)
-            .body_font(BODY)
+            .body_font(TRANSCRIPT)
             .heading_font(1, HEADING)
             .heading_font(2, SUBHEADING)
             .code_block_font(k.ty.mono)
@@ -1378,7 +1410,7 @@ fn composer(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
         .iter()
         .position(|m| Some(&m.id) == s.selected_model.as_ref());
     let model = Select::new("model", &labels)
-        .width(300.0)
+        .width(CHAT_MODEL_WIDTH)
         .current(current.map(|i| labels[i].as_str()))
         .placeholder("Choose model")
         .disabled(s.loading || s.busy || s.models.is_empty())
@@ -1400,76 +1432,98 @@ fn composer(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
         })
         .build(k, overlays)
         .label("Model");
-    let mut input_kit = theme::input_kit(k);
-    // The composer is one continuous surface; the text editor supplies caret and selection.
-    input_kit.c.bg_base = rune::Color::TRANSPARENT;
-    input_kit.c.hover = rune::Color::TRANSPARENT;
-    let editor = TextArea::new(&s.draft)
-        .width(None)
-        .auto_grow(2, 7)
-        .max_height(180.0)
-        .placeholder("Message Aiden…")
-        .disabled(s.loading || s.selected_workspace.is_none())
-        .on_edit(|s: &mut UiState| &mut s.draft)
-        .on_key(|s: &mut UiState, event, tx| {
-            if event.key != rune::Key::Enter {
-                return false;
-            }
-            if event.mods.cmd || event.mods.ctrl {
-                if !tx.key_repeat() && s.can_send() {
+    // Use the same native editor/binding machinery as TextArea, with Aiden's
+    // 14/21 editor metrics instead of the kit wrapper's fixed 17.5pt line height.
+    let disabled = s.loading || s.selected_workspace.is_none();
+    let field = text_input(&s.draft, EDITOR)
+        .key("input")
+        .w_full()
+        .min_h(COMPOSER_INPUT_HEIGHT)
+        .rich_style(theme::editor_rich_style(k))
+        .color(k.c.text_base)
+        .placeholder("Message Aiden…", k.c.text_faint)
+        .caret(k.c.text_base, k.selection())
+        .disabled(disabled)
+        .label("Message Aiden");
+    // Like the kit's EditActs, disabled fields must have no write bindings.
+    let field = if disabled {
+        field
+    } else {
+        field
+            .on_edit(|s: &mut UiState| &mut s.draft)
+            .on_input_key(|s: &mut UiState, event, tx| {
+                if event.key != rune::Key::Enter {
+                    return false;
+                }
+                if event.mods.cmd || event.mods.ctrl {
+                    if !tx.key_repeat() && s.can_send() {
+                        s.dispatch(UiAction::Send);
+                    }
+                } else {
+                    s.draft.insert("\n");
+                }
+                true
+            })
+            .on_submit(|s: &mut UiState, _| {
+                if s.can_send() {
                     s.dispatch(UiAction::Send);
                 }
-            } else {
-                s.draft.insert("\n");
-            }
-            true
-        })
-        .on_submit(|s: &mut UiState, _| {
-            if s.can_send() {
-                s.dispatch(UiAction::Send);
-            }
-        })
-        .build(&input_kit)
-        .key("composer-input")
-        .label("Message Aiden");
+            })
+    };
+    let editor = col().key("composer-input").w_full().child(
+        rune::auto_grow(field, 1, 7)
+            .min_h(COMPOSER_INPUT_HEIGHT)
+            .max_h(180.0),
+    );
+    let action_kit = theme::chat_action_kit(k);
     let action = if s.busy {
-        button("Stop", "stop", UiAction::Stop, true, false, k)
+        IconButton::new(&STOP_ICON)
+            .label("Stop")
+            .variant(IconButtonVariant::Neutral)
+            .control_size(ControlSize::Large)
+            .on_press(|s: &mut UiState| s.dispatch(UiAction::Stop))
+            .build(k)
+            .continuous_corners()
+            .key("stop")
     } else {
-        button("Send", "send", UiAction::Send, s.can_send(), true, k)
+        IconButton::new(&SEND_ICON)
+            .label("Send")
+            .help("Send message")
+            .shortcut("cmd+enter")
+            .variant(IconButtonVariant::Submit)
+            .control_size(ControlSize::Large)
+            .disabled(!s.can_send())
+            .on_press(|s: &mut UiState| s.dispatch(UiAction::Send))
+            .build(&action_kit)
+            .continuous_corners()
+            .key("send")
     };
     col()
         .key("composer-dock")
-        .gap(SPACE_SM)
-        .child(
+        .description(if s.host_mode == Some(HostMode::Local) {
+            "Command-Return sends. Runs on this Mac."
+        } else {
+            "Command-Return sends. Runs on your Aiden host."
+        })
+        .child(theme::composer_surface(
             col()
                 .key("composer")
                 .w_full()
-                .padding(SPACE_LG)
-                .gap(SPACE_SM)
-                .radius(RADIUS_COMPOSER)
-                .fill(k.c.bg_base)
+                .padding(COMPOSER_PADDING)
+                .gap(SPACE_MD)
                 .child(editor)
                 .child(
                     row()
                         .w_full()
+                        .min_h(COMPOSER_ACTION_HEIGHT)
                         .center_y()
                         .gap(SPACE_SM)
-                        .child(model)
                         .child(el().grow(1.0))
+                        .child(model)
                         .child(action),
                 ),
-        )
-        .child(
-            caption(
-                if s.host_mode == Some(HostMode::Local) {
-                    "⌘↵ to send · Runs on this Mac"
-                } else {
-                    "⌘↵ to send · Runs on your Aiden host"
-                },
-                k,
-            )
-            .self_center(),
-        )
+            k,
+        ))
 }
 
 fn notice(message: &str, error: bool, k: &Kit) -> El {
@@ -1680,6 +1734,73 @@ mod tests {
         });
         rt.frame(0.0);
         assert_eq!(rt.state.pending_actions, vec![UiAction::Send]);
+    }
+
+    #[test]
+    fn minimum_composer_edits_unicode_and_submits_without_consuming_the_draft() {
+        let mut state = connected();
+        let original = "A long line that wraps in the minimum chat window. ".repeat(12);
+        state.draft = TextEdit::new(&original);
+        let mut rt = Runtime::new(state, view, (680.0, 560.0), Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        click(&mut rt, "composer-input/scroll/input");
+        rt.ime(rune::Ime::Preedit("你".into(), None));
+        rt.frame(0.0);
+        rt.ime(rune::Ime::Commit("你好 👋".into()));
+        rt.frame(0.0);
+        assert!(rt.state.draft.text.contains("你好 👋"));
+        assert_eq!(rt.state.draft.text.replace("你好 👋", ""), original);
+        let draft = rt.state.draft.text.clone();
+        let send = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("send"))
+            .unwrap();
+        assert!(send.rect[0] >= 0.0 && send.rect[1] >= 0.0);
+        assert!(
+            send.rect[0] + send.rect[2] <= 680.0 && send.rect[1] + send.rect[3] <= 560.0,
+            "a long draft must keep Send inside the minimum window"
+        );
+        assert_eq!(send.label.as_deref(), Some("Send"));
+        click(&mut rt, "send");
+        assert_eq!(rt.state.pending_actions, vec![UiAction::Send]);
+        assert_eq!(
+            rt.state.draft.text, draft,
+            "only host admission may consume the draft"
+        );
+    }
+
+    #[test]
+    fn the_empty_editor_surface_can_be_focused_below_its_first_line() {
+        let mut rt = runtime(connected());
+        let editor = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("composer-input"))
+            .unwrap();
+        rt.pointer_down(editor.rect[0] + 20.0, editor.rect[1] + editor.rect[3] - 4.0);
+        rt.pointer_up(editor.rect[0] + 20.0, editor.rect[1] + editor.rect[3] - 4.0);
+        rt.frame(0.0);
+        rt.paste("Write in the full editor surface");
+        rt.frame(0.0);
+        assert_eq!(rt.state.draft.text, "Write in the full editor surface");
+    }
+
+    #[test]
+    fn a_focused_composer_cannot_edit_after_its_workspace_is_removed() {
+        let mut state = connected();
+        state.draft = TextEdit::new("Keep this draft");
+        let mut rt = runtime(state);
+        click(&mut rt, "composer-input/scroll/input");
+        rt.state.selected_workspace = None;
+        rt.invalidate();
+        rt.frame(0.0);
+        rt.paste(" unexpected edit");
+        rt.frame(0.0);
+        assert_eq!(rt.state.draft.text, "Keep this draft");
+        click(&mut rt, "send");
+        assert!(rt.state.pending_actions.is_empty());
     }
 
     #[test]

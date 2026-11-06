@@ -31,9 +31,11 @@ if __name__ == "__main__":
             for scene in ("onboarding", "providers", "chat", "chat-minimum"):
                 size = fixture["minimum"] if scene.endswith("minimum") else fixture["viewport"]
                 stem = stage / f"{scene}-{theme}"
+                pointer = stem.with_suffix(".pointer.json")
+                pointer.write_text(json.dumps([{"t": 0, "type": "move", "x": size[0] - 8, "y": size[1] / 2}]))
                 command = [str(binary), "--scene", scene.split("-")[0], "--theme", theme,
                            "--size", f"{size[0]}x{size[1]}", "--scale", str(fixture["scale"]),
-                           "--at", str(fixture["settledSeconds"]), "--reduced-motion",
+                           "--at", str(fixture["settledSeconds"]), "--reduced-motion", "--script", str(pointer),
                            "--snap", str(stem.with_suffix(".png")), "--tree", str(stem.with_suffix(".json"))]
                 result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, check=True)
                 stem.with_suffix(".log").write_text(result.stdout + result.stderr)
@@ -45,10 +47,12 @@ if __name__ == "__main__":
                     for key in ("prompt", "reply", "draft", "title"):
                         if fixture[key] not in rendered:
                             raise ValueError(f"{stem}: fixture {key} did not reach the production view")
-                required.extend([stem.with_suffix(".png").name, stem.with_suffix(".json").name])
+                required.extend([stem.with_suffix(".png").name, stem.with_suffix(".json").name, pointer.name])
         manifest = {
             "fixture": fixture["id"], "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
             "platform": "macOS", "scale": fixture["scale"], "motion": "reduced, settled stills only",
+            "pointer": "rest, [viewport width - 8, viewport height / 2], scripted before settle",
+            "capture_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
             "source_sha256": {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in
                               [PACKAGE / "src/ui.rs", PACKAGE / "src/theme.rs", PACKAGE / "examples/ui-parity.rs", Path(__file__).parent / "core.json"]},
