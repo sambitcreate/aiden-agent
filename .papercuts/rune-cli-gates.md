@@ -9,3 +9,6 @@
 - The SDK creates `models-store.json` with `{}` during its first read. A before/after snapshot check initially treated that ordinary empty-store creation as a concurrent edit; missing stores now use the exact empty-document content identity while unreadable stores still fail.
 
 - Corrected canonical CLI run again missed the unchanged Bot reply deadline. Beta's answer was persisted but its reply effect had not been submitted to Alpha by the assertion. Retained the new synthetic profile and log; inventory reuse alone is not sufficient performance evidence.
+
+- Ambient messaging authority scans opened128home skill files per snapshot. Moved the exact journey into an owned-HOME child and added synthetic global-skill edit/delete revocation coverage; production discovery stays enabled.
+- Controlled timing ran under host load~941 on18logicalCPUs and cannot support optimization acceptance. Its late missing `readdirSync` fixture import was corrected; that execution remains failed and no further validation ran under this contention.

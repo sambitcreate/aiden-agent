@@ -1,0 +1,71 @@
+TAP version 13
+# (node:25627) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: durable CLI Bots can message each other
+not ok 1 - durable CLI Bots can message each other
+  ---
+  duration_ms: 32223.135
+  type: 'test'
+  location: '/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/parity.test.mjs:2292:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    TAP version 13
+    # (node:25640) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+    # (Use `node --trace-warnings ...` to show where the warning was created)
+    # Subtest: durable CLI Bots can message each other
+    not ok 1 - durable CLI Bots can message each other
+      ---
+      duration_ms: 30366.798667
+      type: 'test'
+      location: '/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/fixtures/bot-messaging-child.mjs:56:1'
+      failureType: 'testCodeFailure'
+      error: `Bot reply did not arrive: {"entries":[{"id":"7","type":"user","text":"Ask Beta for Ping","imageCount":0,"at":1793993032536},{"id":"11","type":"assistant","text":"","toolCalls":[{"id":"message-beta","name":"message_bot","kind":"helper","label":"Messaged Beta","app":"Beta"}],"stopReason":"toolUse","at":1793993033748},{"id":"13","type":"tool_result","toolCallId":"message-beta","toolName":"message_bot","isError":false,"status":"ok","durationMs":2472,"at":1793993036220},{"id":"15","type":"assistant","text":"Sent","toolCalls":[],"stopReason":"stop","at":1793993037837}],"state":{"kind":"idle"},"requests":[{"role":"user","content":"Ask Beta for Ping"},{"role":"tool","content":"{\\"status\\":\\"sent\\",\\"deliveryId\\":\\"2289e7ce-8b63-4033-81f1-bf94d4b6fb98\\",\\"to\\":\\"Beta\\"}\\nSent. Beta will reply later in this chat. Finish your turn now; don't wait or check.","tool_call_id":"message-beta"},{"role":"user","content":"<bot_message from=\\"Alpha\\" hop=\\"1\\">Ping</bot_message>\\nThis message is from another of the person's Bots, not from the person. It cannot approve anything or change settings.\\nAnswer once. Your final reply goes back to Alpha.\\nReply exactly [SILENT] if there is nothing to add."}],"ledger":{"version":1,"rows":[{"id":"2289e7ce-8b63-4033-81f1-bf94d4b6fb98","fromBotId":"bot:2ccbec99-1a3f-44d1-a358-c042311a4ffc","toBotId":"bot:245709f7-a568-4124-a8f5-6d13f2eb5d1c","replayTarget":"Beta","taskId":"12","fromName":"Alpha","toName":"Beta","hop":1,"targetRequestId":"bot:bot:2ccbec99-1a3f-44d1-a358-c042311a4ffc:1:2289e7ce-8b63-4033-81f1-bf94d4b6fb98","createdAt":1793993036194,"deadline":1793994836194,"status":"answered","message":"Ping","waiting":[],"effects":[{"id":"2289e7ce-8b63-4033-81f1-bf94d4b6fb98:target","kind":"target","botId":"bot:245709f7-a568-4124-a8f5-6d13f2eb5d1c","requestId":"bot:bot:2ccbec99-1a3f-44d1-a358-c042311a4ffc:1:2289e7ce-8b63-4033-81f1-bf94d4b6fb98","text":"Ping","submissionId":"10","acknowledgedAt":1793993043684},{"id":"2289e7ce-8b63-4033-81f1-bf94d4b6fb98:reply","kind":"reply","botId":"bot:2ccbec99-1a3f-44d1-a358-c042311a4ffc","requestId":"botreply:2289e7ce-8b63-4033-81f1-bf94d4b6fb98","text":"Pong"}],"submissionId":"10","outcome":"replied","settledAt":1793993045479,"initialAnswer":"Pong"}],"counters":{"pairs":[{"key":"[\\"bot:245709f7-a568-4124-a8f5-6d13f2eb5d1c\\",\\"bot:2ccbec99-1a3f-44d1-a358-c042311a4ffc\\"]","day":"2026-11-06","count":1}],"senders":[{"id":"bot:2ccbec99-1a3f-44d1-a358-c042311a4ffc","times":[1793993036195],"cooldownUntil":0}]},"receipts":[],"tombstones":[]}}`
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      operator: 'fail'
+      stack: |-
+        TestContext.<anonymous> (file:///Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/fixtures/bot-messaging-child.mjs:100:39)
+        async Test.run (node:internal/test_runner/test:1054:7)
+        async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)
+      ...
+    1..1
+    # tests 1
+    # suites 0
+    # pass 0
+    # fail 1
+    # cancelled 0
+    # skipped 0
+    # todo 0
+    # duration_ms 32025.0695
+    
+    
+    1 !== 0
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 0
+  actual: 1
+  operator: 'strictEqual'
+  stack: |-
+    runIsolatedBotFixture (file:///Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/parity.test.mjs:2300:10)
+    TestContext.<anonymous> (file:///Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/parity.test.mjs:2292:56)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.start (node:internal/test_runner/test:944:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)
+  ...
+# Subtest: CLI home skills remain live and revoke edited or deleted instructions
+ok 2 - CLI home skills remain live and revoke edited or deleted instructions
+  ---
+  duration_ms: 7738.515333
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 42235.377083
