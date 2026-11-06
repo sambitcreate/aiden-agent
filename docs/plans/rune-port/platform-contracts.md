@@ -58,7 +58,7 @@ Each row remains specified until its full preconditions, effects, failures, owne
 ```sh
 npm run test:rune:platform       #4 current-checkout behavioral cases; no Git-history dependency
 npm run rune:compare:platform   #12 cases across three fixed refs; requires those local Git objects
-npm run test:rune               #Rust tests plus current-checkout policy cases
+npm run test:rune               #Rust, current-checkout policy and UI harness tests
 ```
 
 Final policy checks passed with the installed pinned Node22.23.4:4 current cases and12 historical cases. Initial exploration used Node26.12.1; its output is not substituted for the pinned-runtime result. Local evidence: `/tmp/rune-platform-policy-current.log` and `/tmp/rune-platform-policy-frozen.log`. These are policy seams shared by future adapters, not an Electron-versus-Rune browser/terminal comparison.

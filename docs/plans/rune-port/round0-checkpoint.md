@@ -33,7 +33,7 @@ Combined source checks passed after all three merges and root test registration:
 - Bundled Node 22.23.4 running `--test packages/cli/tests/embedded-host.test.mjs`: seven passed (`/tmp/rune-integrated-embedded.log`). No CLI build ran concurrently.
 - `git diff --check`: passed for root integration changes.
 
-Fresh integrated review is pending. Lane-local evidence remains distinct from these combined results. No new capture, packaged artifact or live-account acceptance is claimed.
+Fresh integrated GPT-6.1 Sol high review accepted candidate `a2920ea059f1298ec5787576c200b8ec7a3ece37` with no actionable findings; see [review receipt](integration-round0-review.md). Lane-local evidence remains distinct from these combined results. No new capture, packaged artifact or live-account acceptance is claimed. The Rune command is currently a local gate: neither the hosted workflow nor the root CI registry invokes it. Root must wire and verify a hosted Rune gate before PR readiness; registration in package.json alone is not CI coverage.
 
 ## Next coordinated slice
 
@@ -41,6 +41,7 @@ Fresh integrated review is pending. Lane-local evidence remains distinct from th
 2. Host completes semantic/dynamic contract coverage and identifies current-main outcome changes, especially questions, structured approvals and stale acknowledgements.
 3. UI resolves missing calibration measurements and interaction/accessibility gates, then implements the agreed daily-chat surface against the frozen fixture. No average score can hide a failing screen/state.
 4. Parent reconciles the source baseline and proves real browser/PTY adapter feasibility, then establishes startup/stream/history/process-memory budgets. Agree shared contracts before dependent implementation.
-5. Every bounded round receives another fresh GPT-6.1 Sol high review, followed by root integration review and common-checkpoint publication.
+5. Root adds the hosted Rune test gate during baseline/CI reconciliation, preserving the existing CI registry and required checks. Hosted execution must be verified on the exact PR head.
+6. Every bounded round receives another fresh GPT-6.1 Sol high review, followed by root integration review and common-checkpoint publication.
 
 The installed local v0.2 app still corresponds to source `72e511f76c623c9f127c10e97c221233f6d8d7cd`; this source checkpoint does not update its artifact receipt. Live-account acceptance, native full-surface parity, clean-Mac acceptance and signing/notarization remain separate gates. No main merge, push or release was performed.

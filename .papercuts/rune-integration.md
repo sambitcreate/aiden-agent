@@ -1,0 +1,5 @@
+# Rune integration
+
+- Explicitly naming the tracked `.memory/rune-port.md` in `git add` emitted the parent ignore warning, although the tracked change was staged and committed. Verify with `git show --stat` and `git ls-files`; use `git add -u` for future tracked memory updates.
+- Rune has an explicit local test command, but the frozen baseline hosted workflow/CI registry does not invoke it. Keep local results separate from CI coverage; add the hosted gate during coordinated baseline reconciliation before PR readiness.
+- Platform inventory regeneration spawns Git per source file and was slow enough to delay integrated review. The lane already verified reproducibility; batch Git blob reads in a future focused change before repeating broad inventories.
