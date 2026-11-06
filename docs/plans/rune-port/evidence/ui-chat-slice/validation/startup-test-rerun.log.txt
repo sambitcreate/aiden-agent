@@ -111,4 +111,3 @@ running 1 test
 test host::tests::cancelling_startup_reaps_the_owned_child_and_leaves_other_processes_running ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 0.04s
-

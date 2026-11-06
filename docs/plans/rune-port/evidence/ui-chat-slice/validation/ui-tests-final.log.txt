@@ -137,4 +137,3 @@ test ui::tests::local_recovery_explains_available_controls_and_remote_recovery_k
 test ui::tests::an_oversized_auth_response_stays_editable_and_a_shorter_response_can_retry ... ok
 
 test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 8.52s
-
