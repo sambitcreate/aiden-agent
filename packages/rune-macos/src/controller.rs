@@ -559,8 +559,9 @@ impl Controller {
                             client.connection(),
                             "create",
                             &body,
+                            &create_key,
                             ledger_directory.as_deref(),
-                        );
+                        )?;
                         let id = chat.id.clone();
                         report(
                             &sender,
@@ -595,8 +596,9 @@ impl Controller {
                                 client.connection(),
                                 "send",
                                 &body,
+                                &send_key,
                                 ledger_directory.as_deref(),
-                            );
+                            )?;
                         }
                         return Err(error);
                     }
@@ -605,8 +607,9 @@ impl Controller {
                     client.connection(),
                     "send",
                     &body,
+                    &send_key,
                     ledger_directory.as_deref(),
-                );
+                )?;
                 let stream = receipt.stream_id.clone();
                 report(
                     &sender,
@@ -1635,8 +1638,12 @@ pub fn verify_fixture(client: Client) -> Result<(), String> {
         settle_callbacks(&mut state, "Stopped")?;
         if std::fs::read_dir(&ledger)
             .map_err(|_| "Could not inspect coordinator recovery storage.")?
-            .next()
-            .is_some()
+            .any(|entry| {
+                entry.is_err()
+                    || entry.is_ok_and(|entry| {
+                        entry.path().extension().is_some_and(|ext| ext == "json")
+                    })
+            })
         {
             return Err(
                 "Acknowledged fixture requests were left uncertain in recovery storage.".into(),

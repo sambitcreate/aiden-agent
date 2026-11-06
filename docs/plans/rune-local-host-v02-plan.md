@@ -29,7 +29,7 @@ Provider credentials use the CLI's encrypted credential file and owner-private w
 - Register startup ownership under a lock across spawn, before waiting for readiness. Quit cancels and stops even a child that has not yet produced readiness.
 - Stop sends the private shutdown command and waits for the owned child to settle. A bounded forced fallback invokes the embedded ownership-checking MCP cleanup helper before terminating the parent's process group; it never trusts a stale PID alone. Reap the child.
 - Last-owner cleanup handles an unadopted launch result. Connection generations fence old results. Auth callbacks and request acknowledgements are bound to the current flow and prompt, so cancellation or a newer prompt cannot expose or clear the wrong input.
-- A dropped stream or crashed child never silently resubmits a turn. Preserve existing durable content-free request identities and require explicit recovery.
+- A dropped stream or crashed child never silently resubmits a turn. Durable content-free request identities track issuing authority; a rotated local device cannot turn an unresolved send into a new request. Completion matches both authority and attempt under a permanent local recovery lock. Legacy receipts migrate only under their matching authority; unknown legacy ownership requires explicit manual recovery.
 
 ## Delivery and verification
 
@@ -52,7 +52,7 @@ npm run rune:verify
 
 Evidence so far:
 
-- Rust native/controller/transport/supervisor: 50 tests pass, including no automatic server start, explicit auth prompts, masked secrets, stale auth acknowledgement ownership, startup cancellation and unrelated-process survival.
+- Rust native/controller/transport/supervisor: 56 tests pass, including no automatic server start, explicit auth prompts, masked secrets, stale auth acknowledgement ownership, startup cancellation and unrelated-process survival.
 - Embedded host: six behavioral cases pass, including real Node/Pi inference against a disposable local OpenAI-compatible endpoint, SSE completion, persisted history after restart, credential revocation, parent EOF and owner-checked separate MCP cleanup.
 - Shared Remote service: 77 passed, one existing skip; explicit loopback binding, no plaintext companion listener, no discovery/Tailscale probe or public pairing.
 - Existing CLI startup: 10 passed, three platform skips. Existing bundle contract: eight passed. Existing forced-stop behavioral fixtures: two passed. CLI typecheck passed.
@@ -60,6 +60,7 @@ Evidence so far:
 - Full CLI suite: 187 passed, zero failures, three platform skips. Source-only extension fixtures now resolve the built native helper through the same explicit CLI entry as packaged code.
 - Exact installed native app: choice screen, explicit local start with loopback-only listener, masked provider-key prompt and Cancel, native folder picker and Cancel, Stop/reap, restart, quit/reap and clean relaunch without auto-start passed. No actual provider credential was submitted.
 - Installed artifact checks: six HTTPS scenarios, eight fixture scenes in both themes (16 renders), relocated host smoke and strict app/Node signature verification. Final hashes and logs are retained locally under `packages/rune-macos/evidence/` and `dist/verification.json`.
+- Fresh independent review also found cross-device uncertain-send replay after local restart; stable authority-owned receipts, serialized completion and legacy fail-closed recovery now cover it. Eight focused recovery tests include an HTTP admission counter and contended/stale completion.
 - Independent GPT-6.1 Sol high reviews found and resolved stale auth ownership, cross-host context leakage, oversized auth busy state and misleading local recovery guidance.
 
 ## Boundaries and next milestones
