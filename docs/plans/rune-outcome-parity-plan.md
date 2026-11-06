@@ -120,3 +120,7 @@ Run narrow tests before hosted CI. Run exact-head CI before any future PR merge.
 ## Ready-to-use thread handoffs
 
 Use the lane prompts in [host](rune-port/host-thread.md), [UI](rune-port/ui-thread.md) and [platform](rune-port/platform-thread.md), with the exact checkout/branch table in [worktrees](rune-port/worktrees.md). Start with Round 0, then implement only the agreed next vertical slice. Root's integration thread keeps this plan and the cross-lane decisions current.
+
+## Reconciliation progress, 2026-11-06
+
+The frozen-main merge is now a local candidate, with dedicated native CI wiring and focused server/mobile evidence. See the [reconciliation record](rune-port/main-reconciliation.md) for exact refs and the failing CLI gate. It has not advanced the accepted baseline or completed Round 0.

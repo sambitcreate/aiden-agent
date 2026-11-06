@@ -43,6 +43,8 @@ superseded. Runner capacity can still cause queueing.
 
 ## Execution and coverage
 
+- The required `rune` job runs `npm run test:rune` on macOS 26 for desktop or CLI changes, using Node 22.23.4, Rust 1.99.1 and Python 3. It checks the locked native crate, current-checkout platform policy and UI evidence harness. It does not package, sign, launch or install Rune, and does not establish live-provider or visual parity. A selected failure or skip blocks `CI required`. Hosted execution of this new job is pending.
+
 - TypeScript (including the e2e project) and lint run on Ubuntu. One macOS
   `build` job runs `npm run build` and uploads `build/` as a tarred, one-day
   artifact; the Electron shards and `verify` download it instead of rebuilding.

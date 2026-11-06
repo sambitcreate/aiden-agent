@@ -21,6 +21,7 @@ function needsFor(decisions = allTrue, overrides = {}) {
     e2e: { result: "success" },
     ios: { result: "success" },
     policy: { result: "success" },
+    rune: { result: "success" },
     static: { result: "success" },
     unit: { result: "success" },
     verify: { result: "success" },
@@ -157,4 +158,18 @@ test("the environment adapter requires both JSON inputs and keeps failures safe"
   const malformed = evaluateRequiredEnvironment({ CI_CHANGES_JSON: "not-json", CI_NEEDS_JSON: "{}" });
   assert.equal(malformed.ok, false);
   assert.ok(malformed.failures.length > 0);
+});
+
+
+test("Rune failures and unexpected skips block desktop and CLI changes", () => {
+  for (const area of ["desktop", "cli"]) {
+    const decisions = Object.fromEntries(Object.keys(allTrue).map((name) => [name, name === area]));
+    for (const result of ["failure", "skipped"]) {
+      const { needs } = needsFor(decisions, { rune: { result } });
+      assert.deepEqual(evaluateRequiredGate(needs, decisions).failures,
+        [{ job: "rune", reason: result === "failure" ? "result-failure" : "unexpected-skip" }]);
+    }
+  }
+  const decisions = Object.fromEntries(Object.keys(allTrue).map((name) => [name, false]));
+  assert.equal(evaluateRequiredGate(needsFor(decisions, { rune: { result: "skipped" } }).needs, decisions).ok, true);
 });

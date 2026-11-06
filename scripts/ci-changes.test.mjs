@@ -570,3 +570,11 @@ test("workflow outputs expose every area the CI jobs read", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+
+test("Rune source and fixture changes select the native gate's desktop or CLI areas", () => {
+  for (const file of ["packages/rune-macos/src/ui.rs", "packages/rune-macos/tests/ui-parity/test_chat_report.py", "packages/rune-macos/Cargo.lock"]) {
+    const result = classifyChangedPath(file);
+    assert.equal(result.desktop || result.cli, true, file);
+  }
+});

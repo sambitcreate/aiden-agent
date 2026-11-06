@@ -1,0 +1,10 @@
+# Frozen main reconciliation
+
+- Seven expected conflicts cover docs, test registries, Bot initialization and serve startup. Preserve both runtime ownership barriers and private-channel isolation; a textual union alone is insufficient for serve.ts.
+- Root npm11.20 installed1053locked packages but warned about unapproved dependency install scripts. Root postinstall completed. Verify native/helper build outputs explicitly; do not change global npm security settings or share another worktree's node_modules.
+- Rust1.99.1 is the locally verified toolchain and its official manifest resolves successfully; hosted native checks are pinned to that version. Hosted execution remains pending until publication.
+- The first new CI classification test assumed a nested areas object; the public classifier returns the flat decision map. Corrected the test call shape without changing the expected gate-selection invariant.
+- Initial direct CLI suite invocation used repository-root cwd; one existing service fixture resolves tests/fixtures relative to package cwd and failed MODULE_NOT_FOUND. Repeat the canonical package-directory suite once; this is a command-scope error, not a flaky test or production fix.
+
+- Canonical CLI run found two additional failures: Bot reply deadline and startup CERT_SIGNATURE_FAILURE. Earlier wrong-cwd run passed both. Investigate causes before acceptance; no raised timeouts or weakened TLS.
+- Frozen upstream includes a trailing blank line in schedule-consent.test.mjs, reported by cached diff-check. Kept upstream bytes; root changes pass diff-check.
