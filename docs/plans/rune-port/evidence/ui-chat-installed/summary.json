@@ -1,0 +1,50 @@
+{
+  "formatVersion": 1,
+  "sourceCommit": "e91708da488f1f5665f7fb8bf5123c7f3dfd9158",
+  "appName": "Aiden Rune",
+  "version": "0.2.0",
+  "build": "2",
+  "architecture": "arm64",
+  "bundleIdentifier": "com.aiden.rune.prototype",
+  "verifiedAtUtc": "2026-11-06T18:14:50.798720+00:00",
+  "archive": {
+    "file": "Aiden-Rune-0.2.0-e91708da-macos-arm64.zip",
+    "bytes": 61021515,
+    "sha256": "f5e9730eae4c270acf363de94e0e643b94dabde9b0e7bf28d889a40ab0508689",
+    "extractionMatchesInstalledFiles": true,
+    "extractedAppAndNodeStrictSignatures": "passed"
+  },
+  "nativeExecutable": {
+    "bytes": 29228416,
+    "sha256": "91aa067cde186d919310f9d7bbf944022fd34e4b926208bbce7bf1f60c6f6b21"
+  },
+  "checks": {
+    "rustTests": 60,
+    "platformPolicyTests": 4,
+    "pythonUIHarnessTests": 13,
+    "httpsScenarios": 6,
+    "headlessRenders": 16,
+    "packagedHostSmoke": "passed isolated relocated runtime, offline readiness, trusted TLS, credentials, loopback and parent-EOF shutdown",
+    "nativeApp": "observed updated launch, local Start, Running, Stop, Stopped and return to host choice",
+    "appCodesign": "passed strict",
+    "nodeCodesign": "passed strict"
+  },
+  "noticeInventories": {
+    "rust": {
+      "inventorySha256": "df1d049e8a405db9d161135584bb649bd7100a738334f33d9a01da66c54fd7dc",
+      "packages": 336
+    },
+    "host": {
+      "inventorySha256": "0d011f92d68342951d97763766e8a6eed8e19e73693c1d702b4f45ec04d3973f",
+      "packages": 191
+    }
+  },
+  "signatureType": "local ad-hoc app; embedded Node retains its official signature",
+  "limits": [
+    "No live provider authentication or inference performed.",
+    "No signed/notarized distribution, full UI fidelity or full backend outcome acceptance.",
+    "Font, corners, motion, VoiceOver, real IME, Retina, missing features and newer Aiden baseline remain open."
+  ],
+  "verifiedBundleFileCount": 1726,
+  "fullManifest": "packages/rune-macos/dist/daily-chat-e91708da/verification.json"
+}

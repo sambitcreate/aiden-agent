@@ -1,6 +1,6 @@
 # Daily-chat integration and artifact checkpoint
 
-Status: source correction accepted; corrected package validation pending. Original integrated candidate `f4f6d02316ca2959bbb3e475162ac1a4e4f2948c` merges lane final `e5910b8cc268916997756a1106fe3f7e7bc3f43d` onto accepted `6b5f94940a38c10a65e3856ec95c598f51462793`.
+Status: corrected source and local installed artifact accepted within the bounded scope below. Original integrated candidate `f4f6d02316ca2959bbb3e475162ac1a4e4f2948c` merges lane final `e5910b8cc268916997756a1106fe3f7e7bc3f43d` onto accepted `6b5f94940a38c10a65e3856ec95c598f51462793`.
 
 ## Independent integrated review
 
@@ -23,3 +23,21 @@ Both the lane reviewer and fresh root integration reviewer accepted exact correc
 Root reviewer independently verified49 new receipt/artifact hashes, exact source identities and eight unchanged short-fixture PNGs. No additional findings. Its correction review was read-only and did not rerun builds/tests; the lane reviewer independently reran the targeted test. New package acceptance must be tied to the corrected source, not the superseded staged artifact above.
 
 Root corrected `npm run test:rune` passed60Rust,4current-checkout policy and13Python checks after the merge (`/tmp/rune-ui-corrected-integrated-tests.log`). This is local verification; hosted Rune CI remains unwired.
+
+## Corrected installed artifact — 2026-11-06
+
+Built from clean source `e91708da488f1f5665f7fb8bf5123c7f3dfd9158`, which the source reviewer confirmed contains the exact accepted production/test/capture content plus documentation only. Installed at `/Users/sambitbiswas/Applications/Aiden Rune.app`, version0.2.0/build2, arm64. The prior app was preserved at `/Users/sambitbiswas/Applications/Aiden Rune.app.backup-20261106T181254Z-38811`. This is an ad-hoc signed local preview, not a notarized release.
+
+- Native binary SHA256: `91aa067cde186d919310f9d7bbf944022fd34e4b926208bbce7bf1f60c6f6b21`.
+- ZIP: `packages/rune-macos/dist/Aiden-Rune-0.2.0-e91708da-macos-arm64.zip`,61021515bytes; SHA256 `f5e9730eae4c270acf363de94e0e643b94dabde9b0e7bf28d889a40ab0508689`.
+- Full local receipt: `packages/rune-macos/dist/daily-chat-e91708da/verification.json`;1726 installed/staged/extracted file hashes match. Installed/extracted app and embedded Node strict signatures pass. Offline notices cover336Rust and191npm packages.
+- Exact installed executable passed six HTTPS/controller scenarios; the relocated packaged host passed isolated dependencies, offline readiness, trusted TLS, credential/loopback checks and parent-EOF shutdown. Sixteen headless native scenes rendered successfully. Logs are retained with the local receipt; summaries/log copies are in [artifact evidence](evidence/ui-chat-installed/).
+- Root observed the updated native app open, local Start→Running, Stop→Stopped, then returned it to host choice. No provider sign-in, credential entry or inference occurred. The updated app is left open with its local server stopped.
+
+These checks supersede the original installed prototype for this local build. They do not establish live account/chat acceptance, native VoiceOver/IME/motion fidelity, clean-Mac installation, signing/notarization, full backend outcomes or95%UI fidelity. Source-main/Remote reconciliation and hosted Rune CI remain open.
+
+## Independent artifact confirmation
+
+Fresh GPT-6.1 Sol high reviewer `daily_chat_artifact_review`, `fork_turns:none`, found no actionable findings. It independently matched all1726 installed/staged/archive app files against the receipt, checked exact ZIP/native hashes and ZIP size, verified strict installed app/Node signatures, compared all14 compiled Mach-O sections with the signed installed executable, and verified the336Rust/191host notice inventories and their source-lock hashes with no unavailable notices. It inspected the corrected source and artifact logs.
+
+The reviewer did not rebuild, launch or rerun tests; native launch/Start/Stop evidence is root's CUA observation. This accepts consistency of the local artifact and recorded checks only. The final record commit changes documentation/evidence summaries; the built source remains immutable `e91708da488f1f5665f7fb8bf5123c7f3dfd9158`.

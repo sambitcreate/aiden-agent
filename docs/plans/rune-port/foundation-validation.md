@@ -28,3 +28,7 @@ Remaining acceptance: real provider API-key/OAuth and credential relaunch; all q
 Large binaries and logs are ignored local artifacts; this tracked receipt preserves the exact identity and result summary. Copy evidence to a durable review/release attachment before cleaning this worktree. No source or branch was pushed and nothing was merged into main.
 
 Fresh independent source review: [independent seed review](independent-seed-review.md). Corrected installed receipt is bound to source72e511f76; all artifact checks above were rerun after that correction. Review findings and artifact validation are separate evidence.
+
+## Later local artifact
+
+2026-11-06: the corrected daily-chat source `e91708da4` was installed and separately verified. The hashes and source above remain the historical foundation record. See [daily-chat integration](ui-chat-integration.md) for the newer installed app/ZIP, exact artifact checks and remaining limits.
