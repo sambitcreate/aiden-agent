@@ -33,14 +33,49 @@ export async function importProviders(agentDir: string, value: unknown) {
   });
 }
 
-export async function createCliModelRuntime(agentDir: string) {
+async function buildCliModelRuntime(agentDir: string, serializeRefresh = false) {
   migrateCliAzureConfig(agentDir);
   const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json"), modelsStorePath: join(agentDir, "models-store.json"), allowModelNetwork: false });
+  if (serializeRefresh) {
+    // Native registration starts an offline refresh too. Keep it in the same
+    // queue as later reads so an older pass cannot replace a newer inventory.
+    const refresh = runtime.refresh.bind(runtime);
+    let tail = Promise.resolve();
+    runtime.refresh = (options) => {
+      const result = tail.then(() => refresh(options));
+      tail = result.then(() => undefined, () => undefined);
+      return result;
+    };
+  }
   for (const provider of runtime.getProviders()) {
     if (isPiRemoteCatalogProvider(provider)) runtime.registerNativeProvider(withPiRemoteCatalog(provider));
   }
   runtime.registerNativeProvider(concentrateProvider());
   return runtime;
+}
+
+export function createCliModelRuntime(agentDir: string) {
+  return buildCliModelRuntime(agentDir);
+}
+
+/** One host's inventory only. Execution and sign-in keep their own runtimes. */
+export function createCliProviderInventory(agentDir: string) {
+  let runtime: Awaited<ReturnType<typeof buildCliModelRuntime>> | undefined;
+  let tail = Promise.resolve();
+  return () => {
+    const read = tail.then(async () => {
+      // Every read reopens configuration, catalogs and credentials offline.
+      // Keep migrations live too, as with a newly constructed runtime.
+      migrateCliAzureConfig(agentDir);
+      runtime ??= await buildCliModelRuntime(agentDir, true);
+      await runtime.refresh({ allowNetwork: false });
+      const error = runtime.getError();
+      if (error) throw new Error(error);
+      return projectCliProviders(runtime);
+    });
+    tail = read.then(() => undefined, () => undefined);
+    return read;
+  };
 }
 
 export async function catalogCommand(agentDir: string, args: string[]) {
@@ -81,7 +116,11 @@ export async function insightsCommand(agentDir: string, args: string[]) {
 
 /** Main-owned provider inventory. Remote projections remove endpoints and credentials. */
 export async function listCliProviders(agentDir: string): Promise<import("../../../main/services/types.js").Provider[]> {
-  const runtime = await createCliModelRuntime(agentDir), available = runtime.getAvailableSnapshot();
+  return projectCliProviders(await createCliModelRuntime(agentDir));
+}
+
+function projectCliProviders(runtime: Awaited<ReturnType<typeof createCliModelRuntime>>): import("../../../main/services/types.js").Provider[] {
+  const available = runtime.getAvailableSnapshot();
   return runtime.getProviders().map((provider) => {
     const models = available.filter((model) => model.provider === provider.id);
     return { id: provider.id, kind: "openai", label: provider.name, baseUrl: models[0]?.baseUrl ?? "", needsKey: false, hasKey: true, models: models.map((model) => model.id),

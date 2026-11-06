@@ -2166,6 +2166,51 @@ test("CLI Bot spending stays with the runner, persists limits and refuses unread
   assert.equal(readFileSync(join(dir, "spending.json"), "utf8"), "broken");
 });
 
+test("Bot inventory reuses construction while every read observes model and credential changes", async (t) => {
+  const originalFetch = globalThis.fetch; let fetches = 0;
+  globalThis.fetch = async () => { fetches++; throw new Error("Inventory must stay offline"); };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const dir = temporary(t), modelsFile = join(dir, "models.json");
+  const model = (id) => ({ id, name: id, reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+  const save = (ids, keyed = true) => api.atomicJson(modelsFile, { providers: { "inventory-fixture": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", ...(keyed ? { apiKey: "synthetic-only" } : {}), models: ids.map(model) } } });
+  save(["First"]);
+  const probe = await api.createCliModelRuntime(dir), Constructor = probe.constructor, originalCreate = Constructor.create;
+  let constructions = 0;
+  Constructor.create = async function (...args) { constructions++; return originalCreate.apply(this, args); };
+  t.after(() => { Constructor.create = originalCreate; });
+  const daemon = api.createDaemonChats(dir), host = await api.createCliBots(dir, daemon, { allowHomeSkills: false });
+  t.after(async () => { await host.stop(); await daemon.stop(); });
+  const available = async () => (await host.application.capabilityCatalog("cli:local")).providers.find(p => p.label === "inventory-fixture")?.models.map(m => m.label) ?? [];
+  assert.deepEqual(await available(), ["First"]);
+  const notice = await host.application.noticeStatus("cli:local");
+  await host.application.acknowledgeNotice("cli:local", { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await host.application.capabilityCatalog("cli:local"), provider = catalog.providers.find(p => p.label === "inventory-fixture");
+  const bot = await host.application.createBot({ audienceId: "cli:local", bot: { name: "Fresh inventory", instructions: "Stay scoped", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision, custom: { providerId: provider.id, modelId: provider.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } });
+  const chat = await host.application.createChat({ audienceId: "cli:local", botId: bot.id, providerId: "inventory-fixture", model: "First" });
+  const lease = await host.authority.admit({ audienceId: "cli:local", botId: bot.id, chatId: chat.id });
+  save(["Second"]);
+  try { await assert.rejects(lease.revalidateBeforeEffect(), "changed model inventory must invalidate an existing runtime admission"); }
+  finally { lease.release(); }
+  save(["Second"]); assert.deepEqual(await available(), ["Second"]);
+  save(["Third"]); assert.deepEqual(await available(), ["Third"]);
+  save(["Third"], false); assert.deepEqual(await available(), [], "removing credentials must revoke available models immediately");
+  const credentials = api.createCliProviderCredentials(join(dir, "auth.json"));
+  await credentials.modify("inventory-fixture", async () => ({ type: "api_key", key: "synthetic-stored" }));
+  assert.deepEqual(await available(), ["Third"]);
+  await credentials.delete("inventory-fixture"); assert.deepEqual(await available(), []);
+  save(["Restored"]); assert.deepEqual(await available(), ["Restored"]);
+  writeFileSync(modelsFile, "not json"); await assert.rejects(available());
+  save(["Recovered"]); assert.deepEqual(await Promise.all([available(), available()]), [["Recovered"], ["Recovered"]], "failed refresh must not poison subsequent serialized reads");
+  api.atomicJson(modelsFile, { providers: {} }); assert.deepEqual(await available(), [], "removed providers cannot survive in a cached runtime");
+  assert.ok(constructions <= 1, `fresh authority inventories constructed ${constructions} complete runtimes`);
+  const other = temporary(t);
+  api.atomicJson(join(other, "models.json"), { providers: { "other-profile": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", apiKey: "synthetic-other", models: [model("Other")] } } });
+  const otherInventory = api.createCliProviderInventory(other);
+  assert.equal((await otherInventory()).find(p => p.id === "other-profile").models[0], "Other");
+  assert.deepEqual(await available(), [], "another profile's inventory must not restore this profile's removed provider");
+  assert.equal(fetches, 0, "inventory reads must never fetch model/provider catalogs");
+});
+
 test("durable CLI Bots can message each other", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "aiden-cli-messaging-")), daemon = api.createDaemonChats(dir), requests = [];
   let preparingReply = false, unrelatedAvailabilityReads = 0;
