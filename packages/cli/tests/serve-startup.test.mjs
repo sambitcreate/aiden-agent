@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { X509Certificate, createHash } from "node:crypto";
 
 const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const cli = join(pkg, "dist", "app", "cli.js");
@@ -64,6 +65,28 @@ function unauthenticatedRemoteRequest(agentDir, port) {
   });
 }
 
+/** Preserve only public certificates from this fixture's disposable profile. */
+function retainSyntheticTlsFailure(agentDir, port, error) {
+  const base = join(pkg, "build", "tls-failures"); mkdirSync(base, { recursive: true, mode: 0o700 });
+  const directory = mkdtempSync(join(base, "startup-"));
+  for (const name of ["ca-certificate.pem", "server-certificate.pem"]) copyFileSync(join(agentDir, "remote-tls", name), join(directory, name));
+  const ca = new X509Certificate(readFileSync(join(directory, "ca-certificate.pem")));
+  const leaf = new X509Certificate(readFileSync(join(directory, "server-certificate.pem")));
+  const verify = spawnSync("openssl", ["verify", "-purpose", "sslserver", "-CAfile", join(directory, "ca-certificate.pem"), join(directory, "server-certificate.pem")], { encoding: "utf8", timeout: 5000 });
+  // Keep verification enabled while observing the actual loopback listener's chain.
+  const peer = spawnSync("openssl", ["s_client", "-connect", `127.0.0.1:${port}`, "-CAfile", join(directory, "ca-certificate.pem"), "-verify_return_error", "-verify_ip", "127.0.0.1", "-showcerts"], { encoding: "utf8", input: "", timeout: 5000, maxBuffer: 1024 * 1024 });
+  const presented = peer.stdout?.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu) ?? [];
+  if (presented.length) writeFileSync(join(directory, "presented-chain.pem"), presented.join("\n") + "\n", { mode: 0o600 });
+  const digest = certificate => createHash("sha256").update(certificate.raw).digest("hex");
+  writeFileSync(join(directory, "verification.json"), JSON.stringify({ node: process.version, originalCode: error.code, originalMessage: error.message,
+    caSha256: digest(ca), leafSha256: digest(leaf), caSelfSignature: ca.verify(ca.publicKey), leafSignature: leaf.verify(ca.publicKey),
+    openssl: spawnSync("openssl", ["version"], { encoding: "utf8", timeout: 5000 }).stdout?.trim(),
+    independentVerify: { status: verify.status, stdout: verify.stdout, stderr: verify.stderr },
+    presentedChain: { status: peer.status, stderr: peer.stderr, certificateCount: presented.length },
+  }, null, 2), { mode: 0o600 });
+  return directory;
+}
+
 test("aiden serve starts Remote by default, reports it, and opens no pairing window without a terminal", async (t) => {
   const { agentDir, env } = sandbox(t);
   const { output } = await startServing(t, process.execPath, [cli, "serve"], env, /Aiden Remote listening/);
@@ -75,7 +98,12 @@ test("aiden serve starts Remote by default, reports it, and opens no pairing win
   assert.match(status.remote.lanEndpoint, new RegExp(`^https://[^/]+:${status.remote.lanPort}/api/aiden/v1$`));
 
   // The listener is real and admits nobody without a paired credential.
-  assert.equal(await unauthenticatedRemoteRequest(agentDir, status.remote.lanPort), 401);
+  try { assert.equal(await unauthenticatedRemoteRequest(agentDir, status.remote.lanPort), 401); }
+  catch (error) {
+    try { t.diagnostic(`Synthetic TLS failure evidence: ${retainSyntheticTlsFailure(agentDir, status.remote.lanPort, error)}`); }
+    catch (capture) { t.diagnostic(`TLS evidence capture also failed: ${capture.message}`); }
+    throw error;
+  }
 
   // Piped output is a log, not a person: no code is shown and no single-use secret is minted.
   assert.doesNotMatch(output.stdout + output.stderr, /Manual code|Scan with Aiden/);

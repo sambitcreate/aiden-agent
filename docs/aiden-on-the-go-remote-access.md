@@ -17,6 +17,8 @@ After choosing the method, setup takes two desktop actions. Scanning and any pho
 
 The Mac advertises `_aiden-agent._tcp` with Bonjour only while Local Network access is running. LAN traffic uses a per-install P-256 HTTPS identity. The QR contains the private CA trust anchor and the server public-key pin so the mobile client can validate the hostname, certificate chain, and pinned key. On a Mac, the LAN endpoint uses the Bonjour name (`scutil --get LocalHostName` plus `.local`, the name shown in System Settings → General → Sharing → Local hostname), not the Unix host name, which can be a bare `Mac` or a router-assigned `.lan` name that does not resolve. The certificate covers that name and the Unix host name; when the computer is renamed, the certificate is reissued on the next start for the new name. A certificate renewal or reissue keeps the server key; an identity-key change requires pairing again. The iPhone app compares host names without regard to case: Nearby discovery reports the Bonjour name with its capitals, while TLS challenges and the setup-code payload carry it in lowercase.
 
+The host verifies its stored CA and server certificate signatures before serving. A server certificate signed by another issuer is reissued under the existing valid local CA without changing the server key or paired pin. Invalid CA identity material stops setup; it is never silently replaced.
+
 ## Tailscale setup
 
 Tailscale supplies reachability and network encryption, but Aiden still requires its own device credential on every request.

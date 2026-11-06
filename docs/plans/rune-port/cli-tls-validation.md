@@ -1,0 +1,46 @@
+# TLS identity validation repair and unresolved startup failure
+
+Working base `19d92d581b83b6c31f18d2aa777834b2765d7c52`, 2026-11-06. This is separate from the [Bot inventory performance repair](cli-inventory-performance.md). Root assigned the small LAN guide update in `docs/aiden-on-the-go-remote-access.md`; plan/index and baseline acceptance remain root-owned.
+
+## Original failure remains unexplained
+
+The original canonical CLI run failed the first default Remote startup request with `CERT_SIGNATURE_FAILURE`. Its fixture removed the certificates during cleanup. The single permitted focused rerun passed. No retained certificate from that original failure exists, so neither a signer defect, an identity race nor a trust-store cause is established. The new production correction below must not be described as that fresh-profile failure's proven cause or fix.
+
+A separate diagnostic generated64owned synthetic identities,48using PATH OpenSSL4.1.0 and16using system LibreSSL3.3.6. Node22X509 verification and both OpenSSL command-line verifiers accepted all64CA/leaf signatures and chains. [Summary](evidence/cli-gates/tls-generation-diagnostic.json). This narrows the evidence only; it does not erase or resolve the original failure.
+
+The default-startup test now retains only public certificates from its owned temporary profile if the request fails. It records Node signature checks and independent `openssl verify`, and asks the still-running loopback listener for its chain with verification enabled. No private keys, profiles or credentials are copied. Capture errors do not replace the original exception; the fixture rethrows that exception. There is no retry, trusted-error bypass or increased assertion deadline.
+
+## Deterministic separate correction
+
+Previously, an existing leaf with the correct server public key, hostname coverage and validity dates could pass identity loading even when another CA signed it. A deterministic fixture signs that server key with a different owned synthetic CA having the same issuer name. The old loader returned the broken chain, and a strict Node HTTPS client failed with the exact `CERT_SIGNATURE_FAILURE` class. [RED](evidence/cli-gates/tls-wrong-issuer-red.log.txt). [Retained public fixture and independent verification](evidence/cli-gates/wrong-issuer/verification.json) independently show a valid trusted CA self-signature and invalid leaf signature, with both OpenSSL tools reporting certificate-signature failure. These certificates are the deterministic fixture, not the missing original startup material; no private key is retained there.
+
+The loader now checks the stored CA self-signature and key match, and verifies the stored leaf signature under that CA. A wrong-issuer leaf is reissued under the existing valid CA, keeping the exact CA bytes, server private key and server SPKI. Newly issued output is verified before being returned. Invalid CA identity stops setup without replacing trust material. A second test swaps in a mismatched CA private key and then corrupts the CA certificate signature; both fail closed and preserve the supplied CA material and original server key.
+
+[GREEN](evidence/cli-gates/tls-green.log.txt) passes all8TLS identity/probe cases. The repaired-identity case performs an actual strict HTTPS request using the original CA, checks unchanged server pin/key/CA, and verifies the resulting certificate independently with OpenSSL. Existing renewal/rename tests still preserve the server pin. This is not automatic CA rotation or a relaxation of hostname/client trust checks. No algorithm, key-size, endpoint, wire or dependency pin changes occur.
+
+## Validation and native consumers
+
+| Check | Result and limit |
+| --- | --- |
+| TLS identity/probe suite | 8passed, including wrong issuer repair and mismatched/tampered CA preservation. |
+| Existing TLS identity, Remote service, peer transport and device-hub proxy suites | 115passed,1existing skip for occupied legacy65535ports,0failed. [Log](evidence/cli-gates/shared-tls-tests.log.txt). |
+| Root and CLI type-checks | Passed under bundled Node22.23.4. |
+| Canonical CLI from `packages/cli`, own rebuilt bundle | 255passed,3platform skips,0failed. [Log](evidence/cli-gates/canonical-cli-after.log.txt). Includes the original default-startup and messaging cases. This one green run does not establish the original TLS flake's cause. |
+| Android focused Remote client/coordinator/phase0 JVM tests | 66passed,0failures/errors/skips. [Summary](evidence/cli-gates/android-summary.json). |
+| iOS Remote client/phase0 simulator tests | 229selected,224passed,5physical/signed-device skips,0failures. [Summary](evidence/cli-gates/ios-summary.json). No physical-device or signed trust acceptance. |
+
+Swift's `AidenServerTrust` still checks the private CA trust policy and SPKI pin, including its existing certificate-renewal fixtures. Kotlin's `AidenRemoteClient` and `AidenServerTrust` retain their current private-CA/SPKI policy. No native client source or Remote revision changes. Exact original CA and server SPKI preservation means existing paired trust needs no new DTO or pin. Actual native connections to the repaired server remain a separate physical-device acceptance step; the host strict HTTPS fixture and native consumer suites are distinct evidence.
+
+Commands ran from this host worktree using its own outputs. Native logs and results remain in `build/rune-cli-gates/mobile/`, and the combined CLI source/bundle was rebuilt only in this worktree. No app installation, main merge, release, retries or timeout increases were performed.
+
+```sh
+# From repository root, under bundled Node22.23.4
+node --import tsx --test main/services/aiden-remote-tls-identity.test.ts main/services/aiden-remote-service.test.ts main/services/peer-transport.test.ts main/services/devices/device-hub-proxy.test.ts
+# From packages/cli
+npm test
+# Native focused consumers, from repository root
+JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' ANDROID_HOME=/Users/sambitbiswas/Library/Android/sdk AIDEN_ANALYTICS=0 DO_NOT_TRACK=1 ./android/gradlew -p android --offline --no-daemon --max-workers=2 :app:testDebugUnitTest --tests '*AidenRemoteClientTest' --tests '*AidenRemoteCoordinatorClientTest' --tests '*AidenRemotePhase0Test'
+DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer AIDEN_ANALYTICS=0 DO_NOT_TRACK=1 xcodebuild test -project ios/AidenOnTheGo.xcodeproj -scheme AidenOnTheGo -destination 'platform=iOS Simulator,id=2FBB28DB-0E20-495C-B964-5A678C417E89' -derivedDataPath build/rune-cli-gates/mobile/DerivedData -resultBundlePath build/rune-cli-gates/mobile/ios.xcresult -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile -collect-test-diagnostics never -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 -jobs 2 -only-testing:AidenOnTheGoTests/AidenRemoteClientTests -only-testing:AidenOnTheGoTests/AidenRemotePhase0Tests CODE_SIGNING_ALLOWED=NO
+```
+
+Fresh independent GPT-6.1 Sol high review is required before integration. It must keep the demonstrated stored-leaf repair separate from the original unexplained fresh-profile failure. Full Rune parity, accepted baseline advancement and real-account/device/release gates remain open.

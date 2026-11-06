@@ -368,7 +368,7 @@ export async function loadOrCreateAidenRemoteTlsIdentity(
     hasServer ? fs.readFile(paths.serverCertificate, "utf8") : Promise.resolve(null),
   ]);
   const ca = new X509Certificate(caCertificate);
-  if (!ca.ca || keySpkiDigest(caKey) !== spkiDigest(caCertificate)) {
+  if (!ca.ca || !ca.verify(ca.publicKey) || keySpkiDigest(caKey) !== spkiDigest(caCertificate)) {
     throw new Error("Aiden Remote certificate authority identity is invalid.");
   }
   if (certificateNeedsRenewal(caCertificate, now, renewBeforeMs)) {
@@ -380,7 +380,7 @@ export async function loadOrCreateAidenRemoteTlsIdentity(
   let certificate = existingServerCertificate;
   if (certificate) {
     try {
-      if (keySpkiDigest(serverKey) !== spkiDigest(certificate)) certificate = null;
+      if (keySpkiDigest(serverKey) !== spkiDigest(certificate) || !new X509Certificate(certificate).verify(ca.publicKey)) certificate = null;
     } catch {
       certificate = null;
     }
@@ -404,6 +404,13 @@ export async function loadOrCreateAidenRemoteTlsIdentity(
 
   await Promise.all(Object.values(paths).map(secureFile));
   const parsedCertificate = new X509Certificate(certificate);
+  const currentCa = new X509Certificate(caCertificate);
+  if (!currentCa.ca || !currentCa.verify(currentCa.publicKey) || keySpkiDigest(caKey) !== spkiDigest(caCertificate)) {
+    throw new Error("Aiden Remote certificate authority identity is invalid.");
+  }
+  if (!parsedCertificate.verify(currentCa.publicKey)) {
+    throw new Error("Aiden Remote server certificate signature is invalid.");
+  }
   return {
     privateKey: serverKey,
     certificate,
