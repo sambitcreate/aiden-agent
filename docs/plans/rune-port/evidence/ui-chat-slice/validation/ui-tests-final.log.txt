@@ -1,0 +1,139 @@
+   Compiling aiden-rune v0.2.0 (/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos)
+warning: field `0` is never read
+  --> src/host.rs:31:13
+   |
+31 |     OpenUrl(String),
+   |     ------- ^^^^^^
+   |     |
+   |     field in this variant
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+   |
+31 -     OpenUrl(String),
+31 +     OpenUrl(()),
+   |
+
+warning: function `retain` is never used
+   --> src/idempotency.rs:270:8
+    |
+270 | pub fn retain(c: &Connection, kind: &str, body: &serde_json::Value) -> Result<String, RemoteError> {
+    |        ^^^^^^
+
+warning: function `complete` is never used
+   --> src/idempotency.rs:292:8
+    |
+292 | pub fn complete(
+    |        ^^^^^^^^
+
+warning: field `no_workspace` is never read
+   --> src/remote.rs:121:9
+    |
+116 | pub struct Workspace {
+    |            --------- field in this struct
+...
+121 |     pub no_workspace: bool,
+    |         ^^^^^^^^^^^^
+    |
+    = note: `Workspace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `workspace_id` and `revision` are never read
+   --> src/remote.rs:127:9
+    |
+125 | pub struct Chat {
+    |            ---- fields in this struct
+126 |     pub id: String,
+127 |     pub workspace_id: String,
+    |         ^^^^^^^^^^^^
+...
+133 |     pub revision: String,
+    |         ^^^^^^^^
+    |
+    = note: `Chat` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: field `features` is never read
+   --> src/remote.rs:160:9
+    |
+156 | pub struct Server {
+    |            ------ field in this struct
+...
+160 |     pub features: Vec<String>,
+    |         ^^^^^^^^
+    |
+    = note: `Server` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `turn_id` and `status` are never read
+   --> src/remote.rs:166:9
+    |
+165 | pub struct TurnReceipt {
+    |            ----------- fields in this struct
+166 |     pub turn_id: String,
+    |         ^^^^^^^
+167 |     pub stream_id: String,
+168 |     pub status: String,
+    |         ^^^^^^
+    |
+    = note: `TurnReceipt` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: methods `stream_status`, `current_run_events`, `run_events`, and `run_events_cancellable` are never used
+   --> src/remote.rs:670:12
+    |
+482 | impl Client {
+    | ----------- methods in this implementation
+...
+670 |     pub fn stream_status(&self, id: &str) -> Result<Value> {
+    |            ^^^^^^^^^^^^^
+...
+745 |     pub fn current_run_events(
+    |            ^^^^^^^^^^^^^^^^^^
+...
+767 |     pub fn run_events(
+    |            ^^^^^^^^^^
+...
+775 |     pub fn run_events_cancellable(
+    |            ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `path` is never read
+   --> src/ui.rs:113:9
+    |
+110 | pub struct WorkspaceRow {
+    |            ------------ field in this struct
+...
+113 |     pub path: String,
+    |         ^^^^
+    |
+    = note: `WorkspaceRow` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: `aiden-rune` (bin "aiden-rune" test) generated 9 warnings
+    Finished `test` profile [unoptimized] target(s) in 3.44s
+     Running unittests src/main.rs (packages/rune-macos/target/debug/deps/aiden_rune-e2538c846e2c655a)
+
+running 26 tests
+test ui::tests::host_settings_and_sign_in_do_not_enable_the_composer_send_shortcut ... ok
+test ui::tests::a_new_auth_prompt_clears_the_previous_secret_and_restores_plain_input_when_requested ... ok
+test ui::tests::local_conversations_reject_selections_from_a_previous_host_inventory ... ok
+test ui::tests::command_return_sends_and_plain_return_inserts_a_newline ... ok
+test ui::tests::conversation_selection_keeps_the_composer_draft ... ok
+test ui::tests::a_focused_composer_cannot_edit_after_its_workspace_is_removed ... ok
+test ui::tests::provider_authentication_starts_only_from_an_explicit_supported_method ... ok
+test ui::tests::permission_decisions_carry_the_exact_card_identity_and_scope ... ok
+test ui::tests::a_running_turn_exposes_stop_instead_of_send ... ok
+test ui::tests::a_host_only_approval_cannot_be_allowed_from_this_client ... ok
+test ui::tests::compact_navigation_returns_to_the_selected_conversation ... ok
+test ui::tests::auth_options_use_their_ids_and_opening_the_browser_is_explicit ... ok
+test ui::tests::choosing_this_mac_does_not_automatically_start_a_server_or_authenticate ... ok
+test ui::tests::disconnected_setup_has_no_send_control ... ok
+test ui::tests::only_a_server_owned_by_rune_offers_stop ... ok
+test ui::tests::folder_selection_edits_the_path_and_add_requires_a_separate_action ... ok
+test ui::tests::a_saved_connection_can_retry_without_another_setup_code ... ok
+test ui::tests::minimum_composer_edits_unicode_and_submits_without_consuming_the_draft ... ok
+test ui::tests::one_auth_prompt_can_be_submitted_only_once_until_a_new_prompt_arrives ... ok
+test ui::tests::send_requires_a_route_and_preserves_the_draft_until_host_acceptance ... ok
+test ui::tests::the_empty_editor_surface_can_be_focused_below_its_first_line ... ok
+test ui::tests::unsupported_local_approval_names_deny_and_stop_without_another_host_interface ... ok
+test ui::tests::secret_prompts_are_masked_and_submitted_only_when_continued ... ok
+test ui::tests::setup_can_be_scrolled_and_connected_at_the_minimum_window_size ... ok
+test ui::tests::local_recovery_explains_available_controls_and_remote_recovery_keeps_its_host_guidance ... ok
+test ui::tests::an_oversized_auth_response_stays_editable_and_a_shorter_response_can_retry ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 8.52s

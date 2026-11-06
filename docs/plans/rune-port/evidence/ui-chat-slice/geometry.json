@@ -1,0 +1,752 @@
+{
+  "claim": "Geometry diagnostics only; no score, unknown-state credit or acceptance",
+  "reference": "bc663001f5efe88e94d26be8d2e7828ed92cfec4",
+  "scenes": {
+    "chat-light": {
+      "sidebar": {
+        "reference": [
+          0,
+          0,
+          272,
+          800
+        ],
+        "before": [
+          0.0,
+          0.0,
+          260.0,
+          800.0
+        ],
+        "after": [
+          0.0,
+          0.0,
+          272.0,
+          800.0
+        ],
+        "before_delta_xywh": [
+          0.0,
+          0.0,
+          -12.0,
+          0.0
+        ],
+        "after_delta_xywh": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "composer": {
+        "reference": [
+          411.5,
+          652,
+          640,
+          128
+        ],
+        "before": [
+          314.0,
+          633.0,
+          832.0,
+          127.0
+        ],
+        "after": [
+          416.0,
+          652.0,
+          640.0,
+          128.0
+        ],
+        "before_delta_xywh": [
+          -97.5,
+          -19.0,
+          192.0,
+          -1.0
+        ],
+        "after_delta_xywh": [
+          4.5,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "send": {
+        "reference": [
+          1013.5,
+          740,
+          28,
+          28
+        ],
+        "before": [
+          1059.0,
+          708.0,
+          71.0,
+          36.0
+        ],
+        "after": [
+          1018.0,
+          740.0,
+          28.0,
+          28.0
+        ],
+        "before_delta_xywh": [
+          45.5,
+          -32.0,
+          43.0,
+          8.0
+        ],
+        "after_delta_xywh": [
+          4.5,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "reference_text_metrics": [
+        {
+          "text": "Explain the fixture in one sentence.",
+          "x": 770.15625,
+          "y": 76,
+          "width": 281.34375,
+          "height": 40,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "14px",
+          "lineHeight": "21px",
+          "weight": "400",
+          "color": "rgb(61, 63, 65)",
+          "background": "rgba(61, 63, 65, 0.082)",
+          "radius": "16px"
+        },
+        {
+          "text": "Explain the fixture in one sentence.",
+          "x": 786.15625,
+          "y": 86,
+          "width": 249.34375,
+          "height": 20,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "14px",
+          "lineHeight": "20px",
+          "weight": "400",
+          "color": "rgb(61, 63, 65)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        },
+        {
+          "text": "This synthetic conversation checks the same text in both Aiden interfaces.",
+          "x": 411.5,
+          "y": 166,
+          "width": 640,
+          "height": 23.390625,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "15px",
+          "lineHeight": "23.4px",
+          "weight": "400",
+          "color": "rgb(61, 63, 65)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        },
+        {
+          "text": "Response details: Took 0.5s, Model aiden-e2e-vision.0.5s\u00b7aiden-e2e-vision",
+          "x": 932.6875,
+          "y": 205.390625,
+          "width": 118.8125,
+          "height": 14,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "10px",
+          "lineHeight": "14px",
+          "weight": "400",
+          "color": "rgb(88, 93, 105)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        }
+      ],
+      "before_reply_linebox": [
+        314.0,
+        204.0,
+        832.0,
+        20.0
+      ],
+      "after_reply_linebox": [
+        416.0,
+        140.0,
+        640.0,
+        24.0
+      ],
+      "reference_send_fill_sample": {
+        "point": [
+          1019,
+          754
+        ],
+        "rgb": [
+          0,
+          106,
+          214
+        ]
+      },
+      "before_send_fill_sample": {
+        "point": [
+          1064,
+          726
+        ],
+        "rgb": [
+          25,
+          120,
+          218
+        ]
+      },
+      "after_send_fill_sample": {
+        "point": [
+          1023,
+          754
+        ],
+        "rgb": [
+          0,
+          106,
+          214
+        ]
+      }
+    },
+    "chat-minimum-light": {
+      "sidebar": {
+        "state": "collapsed at this viewport"
+      },
+      "composer": {
+        "reference": [
+          97,
+          412,
+          477,
+          128
+        ],
+        "before": [
+          24.0,
+          393.0,
+          632.0,
+          127.0
+        ],
+        "after": [
+          96.0,
+          412.0,
+          488.0,
+          128.0
+        ],
+        "before_delta_xywh": [
+          -73.0,
+          -19.0,
+          155.0,
+          -1.0
+        ],
+        "after_delta_xywh": [
+          -1.0,
+          0.0,
+          11.0,
+          0.0
+        ]
+      },
+      "send": {
+        "reference": [
+          536,
+          500,
+          28,
+          28
+        ],
+        "before": [
+          569.0,
+          468.0,
+          71.0,
+          36.0
+        ],
+        "after": [
+          546.0,
+          500.0,
+          28.0,
+          28.0
+        ],
+        "before_delta_xywh": [
+          33.0,
+          -32.0,
+          43.0,
+          8.0
+        ],
+        "after_delta_xywh": [
+          10.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "reference_text_metrics": [
+        {
+          "text": "Explain the fixture in one sentence.",
+          "x": 292.65625,
+          "y": 76,
+          "width": 281.34375,
+          "height": 40,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "14px",
+          "lineHeight": "21px",
+          "weight": "400",
+          "color": "rgb(61, 63, 65)",
+          "background": "rgba(61, 63, 65, 0.082)",
+          "radius": "16px"
+        },
+        {
+          "text": "Explain the fixture in one sentence.",
+          "x": 308.65625,
+          "y": 86,
+          "width": 249.34375,
+          "height": 20,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "14px",
+          "lineHeight": "20px",
+          "weight": "400",
+          "color": "rgb(61, 63, 65)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        },
+        {
+          "text": "This synthetic conversation checks the same text in both Aiden interfaces.",
+          "x": 97,
+          "y": 166,
+          "width": 477,
+          "height": 46.78125,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "15px",
+          "lineHeight": "23.4px",
+          "weight": "400",
+          "color": "rgb(61, 63, 65)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        },
+        {
+          "text": "Response details: Took 0.5s, Model aiden-e2e-vision.0.5s\u00b7aiden-e2e-vision",
+          "x": 455.1875,
+          "y": 228.78125,
+          "width": 118.8125,
+          "height": 14,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "10px",
+          "lineHeight": "14px",
+          "weight": "400",
+          "color": "rgb(88, 93, 105)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        }
+      ],
+      "before_reply_linebox": [
+        24.0,
+        204.0,
+        632.0,
+        20.0
+      ],
+      "after_reply_linebox": [
+        96.0,
+        140.0,
+        488.0,
+        47.0
+      ],
+      "reference_send_fill_sample": {
+        "point": [
+          541,
+          514
+        ],
+        "rgb": [
+          0,
+          106,
+          214
+        ]
+      },
+      "before_send_fill_sample": {
+        "point": [
+          574,
+          486
+        ],
+        "rgb": [
+          25,
+          120,
+          218
+        ]
+      },
+      "after_send_fill_sample": {
+        "point": [
+          551,
+          514
+        ],
+        "rgb": [
+          0,
+          106,
+          214
+        ]
+      }
+    },
+    "chat-dark": {
+      "sidebar": {
+        "reference": [
+          0,
+          0,
+          272,
+          800
+        ],
+        "before": [
+          0.0,
+          0.0,
+          260.0,
+          800.0
+        ],
+        "after": [
+          0.0,
+          0.0,
+          272.0,
+          800.0
+        ],
+        "before_delta_xywh": [
+          0.0,
+          0.0,
+          -12.0,
+          0.0
+        ],
+        "after_delta_xywh": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "composer": {
+        "reference": [
+          411.5,
+          652,
+          640,
+          128
+        ],
+        "before": [
+          314.0,
+          633.0,
+          832.0,
+          127.0
+        ],
+        "after": [
+          416.0,
+          652.0,
+          640.0,
+          128.0
+        ],
+        "before_delta_xywh": [
+          -97.5,
+          -19.0,
+          192.0,
+          -1.0
+        ],
+        "after_delta_xywh": [
+          4.5,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "send": {
+        "reference": [
+          1013.5,
+          740,
+          28,
+          28
+        ],
+        "before": [
+          1059.0,
+          708.0,
+          71.0,
+          36.0
+        ],
+        "after": [
+          1018.0,
+          740.0,
+          28.0,
+          28.0
+        ],
+        "before_delta_xywh": [
+          45.5,
+          -32.0,
+          43.0,
+          8.0
+        ],
+        "after_delta_xywh": [
+          4.5,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "reference_text_metrics": [
+        {
+          "text": "Explain the fixture in one sentence.",
+          "x": 770.15625,
+          "y": 76,
+          "width": 281.34375,
+          "height": 40,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "14px",
+          "lineHeight": "21px",
+          "weight": "400",
+          "color": "rgb(209, 212, 218)",
+          "background": "rgba(209, 212, 218, 0.094)",
+          "radius": "16px"
+        },
+        {
+          "text": "Explain the fixture in one sentence.",
+          "x": 786.15625,
+          "y": 86,
+          "width": 249.34375,
+          "height": 20,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "14px",
+          "lineHeight": "20px",
+          "weight": "400",
+          "color": "rgb(209, 212, 218)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        },
+        {
+          "text": "This synthetic conversation checks the same text in both Aiden interfaces.",
+          "x": 411.5,
+          "y": 166,
+          "width": 640,
+          "height": 23.390625,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "15px",
+          "lineHeight": "23.4px",
+          "weight": "400",
+          "color": "rgb(209, 212, 218)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        },
+        {
+          "text": "Response details: Took 0.2s, Model aiden-e2e-vision.0.2s\u00b7aiden-e2e-vision",
+          "x": 932.6875,
+          "y": 205.390625,
+          "width": 118.8125,
+          "height": 14,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "10px",
+          "lineHeight": "14px",
+          "weight": "400",
+          "color": "rgb(169, 178, 187)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        }
+      ],
+      "before_reply_linebox": [
+        314.0,
+        204.0,
+        832.0,
+        20.0
+      ],
+      "after_reply_linebox": [
+        416.0,
+        140.0,
+        640.0,
+        24.0
+      ],
+      "reference_send_fill_sample": {
+        "point": [
+          1019,
+          754
+        ],
+        "rgb": [
+          49,
+          119,
+          194
+        ]
+      },
+      "before_send_fill_sample": {
+        "point": [
+          1064,
+          726
+        ],
+        "rgb": [
+          69,
+          132,
+          200
+        ]
+      },
+      "after_send_fill_sample": {
+        "point": [
+          1023,
+          754
+        ],
+        "rgb": [
+          49,
+          119,
+          194
+        ]
+      }
+    },
+    "chat-minimum-dark": {
+      "sidebar": {
+        "state": "collapsed at this viewport"
+      },
+      "composer": {
+        "reference": [
+          97,
+          412,
+          477,
+          128
+        ],
+        "before": [
+          24.0,
+          393.0,
+          632.0,
+          127.0
+        ],
+        "after": [
+          96.0,
+          412.0,
+          488.0,
+          128.0
+        ],
+        "before_delta_xywh": [
+          -73.0,
+          -19.0,
+          155.0,
+          -1.0
+        ],
+        "after_delta_xywh": [
+          -1.0,
+          0.0,
+          11.0,
+          0.0
+        ]
+      },
+      "send": {
+        "reference": [
+          536,
+          500,
+          28,
+          28
+        ],
+        "before": [
+          569.0,
+          468.0,
+          71.0,
+          36.0
+        ],
+        "after": [
+          546.0,
+          500.0,
+          28.0,
+          28.0
+        ],
+        "before_delta_xywh": [
+          33.0,
+          -32.0,
+          43.0,
+          8.0
+        ],
+        "after_delta_xywh": [
+          10.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "reference_text_metrics": [
+        {
+          "text": "Explain the fixture in one sentence.",
+          "x": 292.65625,
+          "y": 76,
+          "width": 281.34375,
+          "height": 40,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "14px",
+          "lineHeight": "21px",
+          "weight": "400",
+          "color": "rgb(209, 212, 218)",
+          "background": "rgba(209, 212, 218, 0.094)",
+          "radius": "16px"
+        },
+        {
+          "text": "Explain the fixture in one sentence.",
+          "x": 308.65625,
+          "y": 86,
+          "width": 249.34375,
+          "height": 20,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "14px",
+          "lineHeight": "20px",
+          "weight": "400",
+          "color": "rgb(209, 212, 218)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        },
+        {
+          "text": "This synthetic conversation checks the same text in both Aiden interfaces.",
+          "x": 97,
+          "y": 166,
+          "width": 477,
+          "height": 46.78125,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "15px",
+          "lineHeight": "23.4px",
+          "weight": "400",
+          "color": "rgb(209, 212, 218)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        },
+        {
+          "text": "Response details: Took 0.2s, Model aiden-e2e-vision.0.2s\u00b7aiden-e2e-vision",
+          "x": 455.1875,
+          "y": 228.78125,
+          "width": 118.8125,
+          "height": 14,
+          "font": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Helvetica Neue\", system-ui, sans-serif",
+          "size": "10px",
+          "lineHeight": "14px",
+          "weight": "400",
+          "color": "rgb(169, 178, 187)",
+          "background": "rgba(0, 0, 0, 0)",
+          "radius": "0px"
+        }
+      ],
+      "before_reply_linebox": [
+        24.0,
+        204.0,
+        632.0,
+        20.0
+      ],
+      "after_reply_linebox": [
+        96.0,
+        140.0,
+        488.0,
+        47.0
+      ],
+      "reference_send_fill_sample": {
+        "point": [
+          541,
+          514
+        ],
+        "rgb": [
+          49,
+          119,
+          194
+        ]
+      },
+      "before_send_fill_sample": {
+        "point": [
+          574,
+          486
+        ],
+        "rgb": [
+          69,
+          132,
+          200
+        ]
+      },
+      "after_send_fill_sample": {
+        "point": [
+          551,
+          514
+        ],
+        "rgb": [
+          49,
+          119,
+          194
+        ]
+      }
+    }
+  }
+}

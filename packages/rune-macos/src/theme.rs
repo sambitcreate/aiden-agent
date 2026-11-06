@@ -12,7 +12,20 @@ pub const RADIUS_CARD: f32 = 12.0;
 pub const RADIUS_BUTTON: f32 = 16.0;
 pub const RADIUS_COMPOSER: f32 = 40.0;
 pub const CHAT_WIDTH: f32 = 832.0;
-pub const SIDEBAR_WIDTH: f32 = 260.0;
+// Aiden's 52rem outer chat column contains the paired 6rem dock gutters.
+pub const CHAT_GUTTER: f32 = 96.0;
+pub const SIDEBAR_WIDTH: f32 = 272.0;
+pub const COMPOSER_PADDING: f32 = 10.0;
+pub const COMPOSER_INPUT_HEIGHT: f32 = 64.0;
+pub const COMPOSER_ACTION_HEIGHT: f32 = 32.0;
+pub const CHAT_FOOTER_INSET: f32 = 20.0;
+pub const CHAT_HEADER_HEIGHT: f32 = 52.0;
+pub const CHAT_HEADER_INSET: f32 = 28.0;
+pub const CHAT_MODEL_WIDTH: f32 = 240.0;
+pub const RADIUS_MESSAGE: f32 = 16.0;
+pub const EDITOR: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0);
+// renderer/components/markdown.tsx: UI base + 1px, line-height 1.56.
+pub const TRANSCRIPT: TextStyle = TextStyle::new(15.0, 400.0).lh(23.4);
 pub const BODY: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
 pub const CAPTION: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
 pub const HEADING: TextStyle = TextStyle::new(24.0, 500.0).lh(32.0);
@@ -150,4 +163,37 @@ pub fn input_kit(base: &Kit) -> Kit {
 
 pub fn selection(k: &Kit) -> Color {
     k.c.bg_accent.alpha(if k.dark { 0.18 } else { 0.12 })
+}
+
+/// The chat action uses Aiden's solid accent pairs, without Rune's native sheen.
+pub fn chat_action_kit(base: &Kit) -> Kit {
+    let mut k = base.clone();
+    k.c.bg_icon_button_contrast = hex(if k.dark { "#3177C2" } else { "#006AD6" });
+    k.c.submit_highlight = Color::TRANSPARENT;
+    k.c.submit_hover = hex(if k.dark { "#2C6BAF" } else { "#0063C7" });
+    k.c.contrast_pressed = hex(if k.dark { "#28629F" } else { "#005BB8" });
+    k
+}
+
+pub fn composer_surface(e: rune::El, k: &Kit) -> rune::El {
+    e.fill(k.c.bg_base)
+        .radius(RADIUS_COMPOSER)
+        .continuous_corners()
+        .shadow(
+            2.0,
+            8.0,
+            Color::BLACK.alpha(if k.dark { 0.45 } else { 0.12 }),
+        )
+}
+
+/// Preserve the TextArea wrapper's theme mapping when composing the native editor.
+pub fn editor_rich_style(k: &Kit) -> rune::RichStyle {
+    rune::RichStyle {
+        link: k.c.text_accent,
+        code_fg: None,
+        code_bg: k.c.layer_03,
+        code_block_bg: k.c.layer_02,
+        quote_bar: k.c.border_strong,
+        marker: Some(k.c.text_muted),
+    }
 }

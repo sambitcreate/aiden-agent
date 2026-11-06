@@ -1,0 +1,18 @@
+{
+  "reference": "docs/plans/rune-port/evidence/ui-chat-slice/reference-bc663001/chat-light.png",
+  "native": "docs/plans/rune-port/evidence/ui-chat-slice/after/chat-light.png",
+  "size": [
+    1200,
+    800
+  ],
+  "sha256": {
+    "reference": "59577bbd391f30a1aac9797dc66095808c9b5a7bc8cccbb65ffb61552491d6b7",
+    "native": "9365c4b22a073e7766082874fec45b423ecf327f36d6aecd9a05c18dee399c9f"
+  },
+  "mean_absolute_rgb_error": [
+    4.532865625,
+    3.7117333333333336,
+    3.338896875
+  ],
+  "claim": "Diagnostic only. Platform/fonts remain visible. No score or acceptance inference."
+}
