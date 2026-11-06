@@ -1,0 +1,3 @@
+# UI response audit, 2026-11-06
+
+UI lane stayed on accepted source 068121efa and audited exact local f7dc35c01 without candidate/main merge. Daily-chat already has exact-f7 settled reference captures. Replay/handoff changes and the remembered-approval settings destination limit broader extrapolations. Native questions/scoped approvals/unknown receipts remain unimplemented and uncaptured. See docs/plans/rune-port/ui-frozen-main-response-audit.md and ui-response-boundary-proposal.md. Root must assign controller binding/attempt ownership, host responder/capability policy and transport adapters before wiring. Documentation-only handoff requires fresh Sol high review; no baseline, score, plan status or installation change.

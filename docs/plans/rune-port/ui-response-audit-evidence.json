@@ -1,0 +1,335 @@
+{
+  "kind": "read-only-ui-source-and-artifact-audit",
+  "date": "2026-11-06",
+  "accepted_source_baseline": "068121efa542ee975f0346785109211d5d2a116a",
+  "reference_a": "bc663001f5efe88e94d26be8d2e7828ed92cfec4",
+  "inspected_frozen_main_b": "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc",
+  "limits": "Hash/source verification only. No new runtime, capture, interaction, accessibility or parity acceptance.",
+  "sources": [
+    {
+      "path": "renderer/main/chat-pane.tsx",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "c45899a2d2effd1a74fd6adb641988d91f7decc4",
+          "sha256": "3026171df01de373f781732887b027ca0dfdefa7b64e02f7e1fc3e71c48d03f6"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "c45899a2d2effd1a74fd6adb641988d91f7decc4",
+          "sha256": "3026171df01de373f781732887b027ca0dfdefa7b64e02f7e1fc3e71c48d03f6"
+        }
+      },
+      "changed": false
+    },
+    {
+      "path": "renderer/main/chat-layout.tsx",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "22b445c904d0ddff95bc4d52548ae935c33690e4",
+          "sha256": "3b9c7d6b6fc812e801fb0f0bdab1b9257d7fc18a2b22dc0485960dc26fdbc3ca"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "22b445c904d0ddff95bc4d52548ae935c33690e4",
+          "sha256": "3b9c7d6b6fc812e801fb0f0bdab1b9257d7fc18a2b22dc0485960dc26fdbc3ca"
+        }
+      },
+      "changed": false
+    },
+    {
+      "path": "renderer/components/composer.tsx",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "f2b24f27f34d51f269ce65af484f1566dc783ed5",
+          "sha256": "9c05270c15750c381a11b1e7c8844639195379cc8624ac74d5112c321fce239d"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "f2b24f27f34d51f269ce65af484f1566dc783ed5",
+          "sha256": "9c05270c15750c381a11b1e7c8844639195379cc8624ac74d5112c321fce239d"
+        }
+      },
+      "changed": false
+    },
+    {
+      "path": "renderer/components/markdown.tsx",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "069803f6cb45d5cd9d6b7ee4c0eb6e01f30d04e1",
+          "sha256": "08a98a58f861a042b926d5e2c9e7217ad05811f4dcf4989952e9f6f357c9293a"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "069803f6cb45d5cd9d6b7ee4c0eb6e01f30d04e1",
+          "sha256": "08a98a58f861a042b926d5e2c9e7217ad05811f4dcf4989952e9f6f357c9293a"
+        }
+      },
+      "changed": false
+    },
+    {
+      "path": "renderer/shared/appearance.ts",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "95ed8ea6f4d4d17346fcbffb84b059dccd5602df",
+          "sha256": "42bf46e38fa8b81d9441043c42d96382929c5b7579ca5cb5f68ec1a3a6e2311e"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "95ed8ea6f4d4d17346fcbffb84b059dccd5602df",
+          "sha256": "42bf46e38fa8b81d9441043c42d96382929c5b7579ca5cb5f68ec1a3a6e2311e"
+        }
+      },
+      "changed": false
+    },
+    {
+      "path": "renderer/styles.css",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "992acf2394b47f41185a2dc144895e1379caf864",
+          "sha256": "d0b409e04a3fe12308f61b4ad383d2497e7a396d047b05b04e0675e4bfeac7cf"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "a0da3ddaef65d7df2f36de6f11cbbdd51913eabe",
+          "sha256": "eb24e71526f110386b50e5586d11df1c7677ebf61c3ddc774287eb8eb4c72637"
+        }
+      },
+      "changed": true
+    },
+    {
+      "path": "renderer/components/message-bubble.tsx",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "d5d514502067b53aacecd7593114315914627e5b",
+          "sha256": "68d736cd7c7de86a64364245db6a9f5f0942186b0c34a5adbd0ffc6a8abd3103"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "4117b510c5f1cbf1c383cfefaab22fcd2764a53e",
+          "sha256": "61a5ccad4bc478d393e193f2b77de0f46266a3abc79f68647f6085ad6e0f70de"
+        }
+      },
+      "changed": true
+    },
+    {
+      "path": "renderer/components/message-list.tsx",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "6a9b20b171b5decc88b30650d8d7fbf4a6ad6bc9",
+          "sha256": "7ff6e9460e5f4d6448bc27c7971d74d5d5a79a247b9010fa370d4ebab280fcad"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "7290072f41775331e3ad6fee6631fe7b3580a90b",
+          "sha256": "c71fc3eb60a3c22bb96fab61972f12d04e49dd2698841a95dd011eab7347e544"
+        }
+      },
+      "changed": true
+    },
+    {
+      "path": "renderer/lib/hosts/remote-chat-session.ts",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "d719bcb4aede7df7359eb6c93ab873e3ffb2c72e",
+          "sha256": "c10cdd1e5a86a8fc1ca2fbfc195c7e9efcba8fc4f342a72b678e4aa9b7f87289"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "f19e02b6ed396ce675300ebbf2f5ff694c78bf19",
+          "sha256": "10e57f56897707333ea1ce30a1c064e302b008826fbf2566b517fb2182f13c5a"
+        }
+      },
+      "changed": true
+    },
+    {
+      "path": "renderer/lib/hosts/remote-stream-translator.ts",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "d8e3450b1ce99efba5e852dd1fcaaa39ea7c3a5b",
+          "sha256": "0ea21b3dd91e5dd2d87b4a0ed0406592fe7aa03b7243abe527b3febc2bd9aef7"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "486b92557951d0fd597c2fd40be55c0e8e8aa620",
+          "sha256": "c5d938bc32383b1e83d6e0263097401cb8190bae51d488e5bf99853cfc4b8c73"
+        }
+      },
+      "changed": true
+    },
+    {
+      "path": "renderer/components/chat-approval-card.tsx",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "0e00ab14940e7aef5214a437c10d4c98c669da59",
+          "sha256": "25e05c8db1a16358d2a5caedcaaf7a44fd7576fc661603e7d744e1f41e340ac1"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "a1bd3162aa8f13b15e83cc7d1cf0c0d135c86029",
+          "sha256": "1cfa5e4837d240b39a93d1feeec5943296bccf66b7d40b2545bac1d32253f735"
+        }
+      },
+      "changed": true
+    },
+    {
+      "path": "renderer/shared/tool-approval-scope.ts",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "7ea13b6fbbd7a8de6a955cd0b345e0a570ba2254",
+          "sha256": "081746b7845d34a3d0d3be903fb427f1f9201ea981e42d313cfadce817f986b9"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "0dae6c6f2925198a1f8f9f1154ca7f4d92b04100",
+          "sha256": "e26ccc576b71eb303c221586b8c3257eb02fedf324331bd2dace10b93a345f3c"
+        }
+      },
+      "changed": true
+    },
+    {
+      "path": "renderer/components/ask-user-question-composer.tsx",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "24169f337c0ee064ef29955f625193880d4a3a94",
+          "sha256": "6d9a961225e32dd5cdade40f1f78af653df1b4eff9139101e525ea6043ab7cac"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "24169f337c0ee064ef29955f625193880d4a3a94",
+          "sha256": "6d9a961225e32dd5cdade40f1f78af653df1b4eff9139101e525ea6043ab7cac"
+        }
+      },
+      "changed": false
+    },
+    {
+      "path": "renderer/components/ask-user-question-recap.tsx",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "aefd21bf061d1544880295fa92eabe5b365714c3",
+          "sha256": "694a06441cb3cee8408906cf53ce7a76006886742c18fdb7ea173118cb30b4a5"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "aefd21bf061d1544880295fa92eabe5b365714c3",
+          "sha256": "694a06441cb3cee8408906cf53ce7a76006886742c18fdb7ea173118cb30b4a5"
+        }
+      },
+      "changed": false
+    },
+    {
+      "path": "renderer/components/ask-user-question-expiry-notice.tsx",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "0f4c7119987469474d33c23e3779a4f9ff34b18d",
+          "sha256": "a8b503556bfb53b04980c2165c8aecbea4f154e8e8d088e761429560ac1acc55"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "0f4c7119987469474d33c23e3779a4f9ff34b18d",
+          "sha256": "a8b503556bfb53b04980c2165c8aecbea4f154e8e8d088e761429560ac1acc55"
+        }
+      },
+      "changed": false
+    },
+    {
+      "path": "renderer/shared/ask-user-question.ts",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "98805d21f8f2698e58f1722c0fee1c64222762ae",
+          "sha256": "d7dfac48cbf787aec5dde29db52424b5c1a682063adec733826df1fc20bffce8"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "98805d21f8f2698e58f1722c0fee1c64222762ae",
+          "sha256": "d7dfac48cbf787aec5dde29db52424b5c1a682063adec733826df1fc20bffce8"
+        }
+      },
+      "changed": false
+    },
+    {
+      "path": "main/services/aiden-remote-protocol.ts",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "e79cf92aa0a25be8f4c79907a5372765f6744d95",
+          "sha256": "fd1dacb45a1b8ccb16d32f4b96098c8c9e7ee0b895cf26f230a2aca1a69f6424"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "bf7b612ade4788c33dc185f223965b795c4e85cb",
+          "sha256": "808cc495e7bbe00bdcaf63b7819d93b8da2f2b35881c28d0d7a7c635c55ca531"
+        }
+      },
+      "changed": true
+    },
+    {
+      "path": "main/services/tool-approval.ts",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "1c68357056ed3c7c93c02f19f8cab39cadc4344e",
+          "sha256": "03e84bcdb20044b75f5405fd09523d4a72bcba6c6a4292869d0caa7dec830c1e"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "1c68357056ed3c7c93c02f19f8cab39cadc4344e",
+          "sha256": "03e84bcdb20044b75f5405fd09523d4a72bcba6c6a4292869d0caa7dec830c1e"
+        }
+      },
+      "changed": false
+    },
+    {
+      "path": "main/handlers/chat.ts",
+      "refs": {
+        "bc663001f5efe88e94d26be8d2e7828ed92cfec4": {
+          "blob": "275192acda6b9b8183afebe04d65746d59351fb4",
+          "sha256": "d237cbf6a0ce9cc3093078fc3a679e5c529bfaaa3ea4c87a1c6f5aa23af727f2"
+        },
+        "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc": {
+          "blob": "37e056d2ad535b2b2428142a52628abfb30f5131",
+          "sha256": "b71f3e94e18ffd32dcf8e997195458347aae881bf8a860d228769521dc8eabd8"
+        }
+      },
+      "changed": true
+    }
+  ],
+  "rechecked_artifacts": {
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-dark.aria.txt": "136bdb0f3a1b8c64d71d6690118ec24d6735823cbc8a6d6fccec385aa4083e38",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-dark.json": "92e178dc92662e68c573358b4af09bb7d1da8a71b057e52935e6302263971e4e",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-dark.png": "e25e74c82cbc1be11db584473edc18f4370dc21da19d1198be6b0fda4d1d248e",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-light.aria.txt": "38fcb27696b2fb6a97e562b7836497d5b60a0be0542790fb9371f5a70d4e48d6",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-light.json": "b14b7fee10e5efd7a5cb05edeee9f1dea4172511c458020ef01e6ffb45788bb1",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-light.png": "00f0f27fc4ba2bd120ecaa63772b7b0403f0b4914280d389a089d6b80e50be4c",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-minimum-dark.aria.txt": "e56aa1576b855c1dc79d1b5083a44a656aff9158e528be5c638936121f7f4535",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-minimum-dark.json": "6dc9c29af0a86f662998af8779932be30513f51ae2387ffb8eaf49800c9bacc8",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-minimum-dark.png": "e546f2c8835ee1265e0c4a121e8ca4b7adb6b705949bf0a11a4996d2cac37461",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-minimum-light.aria.txt": "e56aa1576b855c1dc79d1b5083a44a656aff9158e528be5c638936121f7f4535",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-minimum-light.json": "71754bcbf9a67929a2528805328ddadd155cda329718e79527a1cbc65933699e",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/chat-minimum-light.png": "97aa36dc08efca0b8c9554e6e851f7be4e5e453ec42361f8d86831c59de38ba9",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/onboarding-dark.aria.txt": "eb401ba364a03a5a265795722c265313711d7f43501ec0f59604702d6938d43c",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/onboarding-dark.json": "f8699c7fe2fdd10b85f8ffba98813d465afb711b66872e8005fb9ec620ec4acf",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/onboarding-dark.png": "32315bec64938612d07778aeb5c71c8719f90a5d69d74b9dcbdbf3b0a6c9a3c9",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/onboarding-light.aria.txt": "eb401ba364a03a5a265795722c265313711d7f43501ec0f59604702d6938d43c",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/onboarding-light.json": "54af97528ae30750a91793618f846201ae17c086b3c03df437ef4a529b3aa111",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/onboarding-light.png": "aa86f746d367e3c2baeadbb18f7aa255e7369b442e78766cb95ececd8307d2eb",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/providers-dark.aria.txt": "56b6aa196e3c0ef7cf0494fcc2b8ba75d0d5a26a5aaf2a0769545cf10f83ed0c",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/providers-dark.json": "728c5bfb5f1e215298d7ef6a9ba772e27e429e62367636d1e1da10e975e1fd02",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/providers-dark.png": "4525294c47b008744e30d083bc3bcabacdc66e9a0d6d1a4b7ba89d4ee7def37c",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/providers-light.aria.txt": "36e3508bf92a78eff7b47df4d717eb2576decee625347d878cc9f36747f4da47",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/providers-light.json": "4151dbc70a0d8f2421f40c278800e4618475b6214d7e7dc03e74883c6020b287",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/providers-light.png": "495ecf744a17bcf852fbc803b732095b6d2e64f69dc8ed2c3f011f3e63f7cb6b",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/run-receipt.json": "7a496148903c1c5ec84bd0daaefccb5b0fa49886f5070fe30689deb37ceb6f3e",
+    "docs/plans/rune-port/evidence/ui-chat-slice/reference-f7dc35c0/manifest.json": "2aedbc04be851f60a171f23d8f3ab785ed0f4bb3b6c4be8e34b61ad3c48c7074",
+    "docs/plans/rune-port/evidence/ui-editor-cap/native/chat-minimum-light.png": "0d6e83f2e114941c8eea5d33bd6c794a5c4a5c09c2c718aa1d216a7d58b6e2e6",
+    "docs/plans/rune-port/evidence/ui-editor-cap/native/providers-light.png": "ee84456919d3a1019798835a30aad93d16384ecd1c9866e8736c47150fe610c1",
+    "docs/plans/rune-port/evidence/ui-editor-cap/native/providers-dark.png": "60a96b14c283fffed5306b86fee9eef803e757f0ecefcbeb328c3f001845efc6",
+    "docs/plans/rune-port/evidence/ui-editor-cap/native/chat-light.png": "9365c4b22a073e7766082874fec45b423ecf327f36d6aecd9a05c18dee399c9f",
+    "docs/plans/rune-port/evidence/ui-editor-cap/native/onboarding-dark.png": "ca1a1025f9cc9f63a8d11ae4bafe8128387ce0c1db823e180149b304fa825f59",
+    "docs/plans/rune-port/evidence/ui-editor-cap/native/chat-minimum-dark.png": "4a2f82ba3ba4a737025ab96bead353d8c7681c022dc27b986186c9c883dcd6e8",
+    "docs/plans/rune-port/evidence/ui-editor-cap/native/onboarding-light.png": "e146bc90b8fbc841aee4d0385e63708e4d842c198febaf9634fba2e0a7f946a3",
+    "docs/plans/rune-port/evidence/ui-editor-cap/native/chat-dark.png": "ad146fcb4f1d7f5a9f6404e1900161a3c7c21e369320aa59f0333962f8a0c7e7",
+    "docs/plans/rune-port/evidence/ui-editor-cap/unchanged-short-fixtures.json": "deb01108c621133d2f6bdd3db143ab0e11bf152630e3adf75f1b6a4a5e640974"
+  },
+  "unchanged_rune_sources": {
+    "packages/rune-macos/src/ui.rs": {
+      "baseline": "068121efa542ee975f0346785109211d5d2a116a",
+      "blob": "d37e737ee045ebaa878de8cb240f73dfde523b68",
+      "sha256": "357f11da86fe957ccc1fb6abfed3f0e487a070d63b0ff70b4bc349080ebef837"
+    },
+    "packages/rune-macos/src/theme.rs": {
+      "baseline": "068121efa542ee975f0346785109211d5d2a116a",
+      "blob": "f3150f0a9fe63114955e9eebd21c40daf435fe92",
+      "sha256": "ac68157317fa8af0ecaabcd160ed127a4f515b107b25ec69b17c81ea31bd3fc6"
+    },
+    "packages/rune-macos/src/controller.rs": {
+      "baseline": "068121efa542ee975f0346785109211d5d2a116a",
+      "blob": "5e45fb875956986884d87e522957096099099c44",
+      "sha256": "1d41f79097b8a1a5586edc88819d349653230af751c90868f3fb6b80d902107b"
+    },
+    "packages/rune-macos/src/remote.rs": {
+      "baseline": "068121efa542ee975f0346785109211d5d2a116a",
+      "blob": "676a91d7dad738b7ed7a54a067b8ba37bd11b928",
+      "sha256": "f14a3fa8629326ff53b2f17dee2946c95ed72f912902f8842f946d26abffee8d"
+    }
+  }
+}
