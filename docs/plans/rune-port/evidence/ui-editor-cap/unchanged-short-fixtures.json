@@ -1,0 +1,34 @@
+{
+  "chat-minimum-light.png": {
+    "sha256": "0d6e83f2e114941c8eea5d33bd6c794a5c4a5c09c2c718aa1d216a7d58b6e2e6",
+    "unchanged_from": "docs/plans/rune-port/evidence/ui-chat-slice/after/chat-minimum-light.png"
+  },
+  "providers-light.png": {
+    "sha256": "ee84456919d3a1019798835a30aad93d16384ecd1c9866e8736c47150fe610c1",
+    "unchanged_from": "docs/plans/rune-port/evidence/ui-chat-slice/after/providers-light.png"
+  },
+  "providers-dark.png": {
+    "sha256": "60a96b14c283fffed5306b86fee9eef803e757f0ecefcbeb328c3f001845efc6",
+    "unchanged_from": "docs/plans/rune-port/evidence/ui-chat-slice/after/providers-dark.png"
+  },
+  "chat-light.png": {
+    "sha256": "9365c4b22a073e7766082874fec45b423ecf327f36d6aecd9a05c18dee399c9f",
+    "unchanged_from": "docs/plans/rune-port/evidence/ui-chat-slice/after/chat-light.png"
+  },
+  "onboarding-dark.png": {
+    "sha256": "ca1a1025f9cc9f63a8d11ae4bafe8128387ce0c1db823e180149b304fa825f59",
+    "unchanged_from": "docs/plans/rune-port/evidence/ui-chat-slice/after/onboarding-dark.png"
+  },
+  "chat-minimum-dark.png": {
+    "sha256": "4a2f82ba3ba4a737025ab96bead353d8c7681c022dc27b986186c9c883dcd6e8",
+    "unchanged_from": "docs/plans/rune-port/evidence/ui-chat-slice/after/chat-minimum-dark.png"
+  },
+  "onboarding-light.png": {
+    "sha256": "e146bc90b8fbc841aee4d0385e63708e4d842c198febaf9634fba2e0a7f946a3",
+    "unchanged_from": "docs/plans/rune-port/evidence/ui-chat-slice/after/onboarding-light.png"
+  },
+  "chat-dark.png": {
+    "sha256": "ad146fcb4f1d7f5a9f6404e1900161a3c7c21e369320aa59f0333962f8a0c7e7",
+    "unchanged_from": "docs/plans/rune-port/evidence/ui-chat-slice/after/chat-dark.png"
+  }
+}

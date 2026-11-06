@@ -1470,11 +1470,10 @@ fn composer(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
                 }
             })
     };
-    let editor = col().key("composer-input").w_full().child(
-        rune::auto_grow(field, 1, 7)
-            .min_h(COMPOSER_INPUT_HEIGHT)
-            .max_h(180.0),
-    );
+    let editor = col()
+        .key("composer-input")
+        .w_full()
+        .child(rune::auto_grow(field, 1, 7).min_h(COMPOSER_INPUT_HEIGHT));
     let action_kit = theme::chat_action_kit(k);
     let action = if s.busy {
         IconButton::new(&STOP_ICON)
@@ -1738,37 +1737,59 @@ mod tests {
 
     #[test]
     fn minimum_composer_edits_unicode_and_submits_without_consuming_the_draft() {
-        let mut state = connected();
-        let original = "A long line that wraps in the minimum chat window. ".repeat(12);
-        state.draft = TextEdit::new(&original);
-        let mut rt = Runtime::new(state, view, (680.0, 560.0), Env::new(false, 1.0));
-        rt.frame(0.0);
-        rt.frame(0.0);
-        click(&mut rt, "composer-input/scroll/input");
-        rt.ime(rune::Ime::Preedit("你".into(), None));
-        rt.frame(0.0);
-        rt.ime(rune::Ime::Commit("你好 👋".into()));
-        rt.frame(0.0);
-        assert!(rt.state.draft.text.contains("你好 👋"));
-        assert_eq!(rt.state.draft.text.replace("你好 👋", ""), original);
-        let draft = rt.state.draft.text.clone();
-        let send = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("send"))
-            .unwrap();
-        assert!(send.rect[0] >= 0.0 && send.rect[1] >= 0.0);
-        assert!(
-            send.rect[0] + send.rect[2] <= 680.0 && send.rect[1] + send.rect[3] <= 560.0,
-            "a long draft must keep Send inside the minimum window"
-        );
-        assert_eq!(send.label.as_deref(), Some("Send"));
-        click(&mut rt, "send");
-        assert_eq!(rt.state.pending_actions, vec![UiAction::Send]);
-        assert_eq!(
-            rt.state.draft.text, draft,
-            "only host admission may consume the draft"
-        );
+        // Twenty explicit lines exceed the accepted seven-line viewport at
+        // either width. The independent 147px bound is seven 21px editor lines.
+        for size in [(680.0, 560.0), (1200.0, 800.0)] {
+            let mut state = connected();
+            let original =
+                "A long draft line with enough content to wrap at narrow widths.\n".repeat(20);
+            state.draft = TextEdit::new(&original);
+            let mut rt = Runtime::new(state, view, size, Env::new(false, 1.0));
+            rt.frame(0.0);
+            rt.frame(0.0);
+            let editor = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("composer-input"))
+                .unwrap();
+            assert!(
+                editor.rect[3] >= 64.0,
+                "the blank editor hit area must remain at least64px"
+            );
+            assert!(
+                editor.rect[3] <= 147.0,
+                "long drafts must scroll within seven lines, got {:?} at {size:?}",
+                editor.rect
+            );
+            let (x, y) = (editor.rect[0] + 20.0, editor.rect[1] + 10.0);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
+            rt.ime(rune::Ime::Preedit("你".into(), None));
+            rt.frame(0.0);
+            rt.ime(rune::Ime::Commit("你好 👋".into()));
+            rt.frame(0.0);
+            assert!(rt.state.draft.text.contains("你好 👋"));
+            assert_eq!(rt.state.draft.text.replace("你好 👋", ""), original);
+            let draft = rt.state.draft.text.clone();
+            let send = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("send"))
+                .unwrap();
+            assert!(send.rect[0] >= 0.0 && send.rect[1] >= 0.0);
+            assert!(
+                send.rect[0] + send.rect[2] <= size.0 && send.rect[1] + send.rect[3] <= size.1,
+                "a long draft must keep Send inside the window"
+            );
+            assert_eq!(send.label.as_deref(), Some("Send"));
+            click(&mut rt, "send");
+            assert_eq!(rt.state.pending_actions, vec![UiAction::Send]);
+            assert_eq!(
+                rt.state.draft.text, draft,
+                "only host admission may consume the draft"
+            );
+        }
     }
 
     #[test]
