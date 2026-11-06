@@ -27,9 +27,13 @@ function snapshot(ref) {
       discovered.push({ id: `HOST-${kind}-${stableId(key + ':' + ordinal)}`, kind, value, line: ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1, ...(dynamic ? { unresolved: true } : {}) });
     };
     const unwrap = n => { while (n && (ts.isAsExpression(n) || ts.isParenthesizedExpression(n) || ts.isSatisfiesExpression(n))) n = n.expression; return n; };
+    const bindingNames = name => ts.isIdentifier(name) ? [name.text] : name.elements.flatMap(element => ts.isOmittedExpression(element) ? [] : bindingNames(element.name));
     function visit(n) {
       if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && /electron|platform\.js/.test(n.moduleSpecifier.text)) electron.push(n.moduleSpecifier.text);
-      if (n.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) && n.name) exports.push(n.name.getText(ast));
+      if (n.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) {
+        if (ts.isVariableStatement(n)) for (const declaration of n.declarationList.declarations) exports.push(...bindingNames(declaration.name));
+        else if (n.name) exports.push(n.name.getText(ast));
+      }
       if (ts.isCallExpression(n)) {
         const name = n.expression.getText(ast), arg = n.arguments[0];
         if (/\.handle$|\.handleOnce$/.test(name) || (/\.on$/.test(name) && /ipc|Ipc/.test(name)) || (entry.path.startsWith('main/handlers/') && name === 'handle')) record('ipc', arg && ts.isStringLiteral(arg) ? arg.text : arg?.getText(ast) ?? '<missing>', n, !arg || !ts.isStringLiteral(arg));

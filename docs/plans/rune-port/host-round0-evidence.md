@@ -24,7 +24,7 @@ SHA-256 after the successful lane build and checks:
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `host-discovery.json` | `9ff60a097199d08649f9ea0be1faaa195e8e0505305a2d73927ce712efef4d87` |
+| `host-discovery.json` | `26e9d900c39999144e1d575a674c702f4c68dc7174d713eaf2be1728a0b0ab1f` |
 | `packages/cli/dist/app/embedded-host.js` | `116824b64500aad1eaacdca94c058296ff0d7a0323598b15e7bee30d003b890c` |
 | `packages/cli/dist/parity-test-api.js` | `cdb0b39db1046b2646cca78a3b8e2aef2798f5eb1f334f9ac2522df8b5fee032` |
 
@@ -52,3 +52,5 @@ The file write appends, so executing the tool twice changes its contents and fai
 ## Review
 
 Fresh GPT-6.1 Sol high review is required against the local candidate commit before integration. Findings and final confirmation are recorded in the follow-up review entry after the candidate commit. No main merge, push, release or acceptance-app installation is authorized by this evidence.
+
+The fresh review of candidate `62f83c62b64e361ac6f85d08df1dfc5ce188b33b` found three P2 fixture/discovery gaps. The [review record](host-round0-review.md) records their corrections. After those corrections, the embedded suite again passed all 7 tests. An in-memory fixture mutation that removes owner-invalidation callbacks now fails before shutdown with "late login committed before cleanup". A separate check verified the preload exported constants and NotificationChannel in all three generated snapshots. The full CLI result above belongs to the initial candidate; the affected complete embedded suite was rerun after the fixes.

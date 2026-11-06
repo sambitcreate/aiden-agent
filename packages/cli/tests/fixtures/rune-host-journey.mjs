@@ -37,7 +37,7 @@ async function authOracle() {
       assert.equal(commits, cancel ? 1 : 0);
       if (cancel) for (const listener of [...listeners]) listener();
       releaseLogin();
-      if (cancel) { await coordinator.shutdown(); assert.equal(frames.some(f => f.channel === 'providers:auth:done' && f.payload.flowId === request.flowId), false, 'invalidated owner received a late completion'); }
+      if (cancel) { await until(() => listeners.size === 0, 'invalidated auth settlement'); assert.equal(commits, 1, 'late login committed before cleanup'); assert.equal(frames.some(f => f.channel === 'providers:auth:done' && f.payload.flowId === request.flowId), false, 'invalidated owner received a late completion'); }
       else { const done = await until(() => frames.find(f => f.channel === 'providers:auth:done' && f.payload.flowId === request.flowId), 'auth completion'); assert.equal(done.payload.cancelled, false); }
     }
     await coordinator.shutdown(); assert.equal(commits, 1, 'late login committed after owner invalidation');
@@ -143,8 +143,9 @@ export async function comparePortableHostJourney(t, launchHost, fetchJson) {
     await settle('cancelled');
     const stopped = contentOf(await history()); assert.deepEqual(stopped, [...completed, { role: 'user', content: 'Stop fixture' }, { role: 'assistant', content: 'Partial fixture reply' }]);
     if (mode === 'daemon') { assert.equal(events.filter(e => e.channel === 'chat:done').length, 0); assert.equal(events.find(e => e.channel === 'chat:error')?.value.cancelled, true); }
+    assert.equal(requests.length, 3, `${mode} Stop issued extra inference`);
     const old = host?.ready.credential, count = requests.length;
-    await shutdown(); await boot(); assert.deepEqual(contentOf(await history()), stopped); assert.equal(requests.length, count, 'restart replayed inference');
+    await shutdown(); await boot(); assert.deepEqual(contentOf(await history()), stopped); assert.equal(requests.length, count, 'restart replayed inference'); assert.equal(requests.length, 3, `${mode} restart changed the independent request budget`);
     if (mode === 'embedded-https') { const revoked = await json(`/chats/${chatId}`, undefined, old); assert.equal(revoked.status, 403); assert.equal(revoked.body.error.code, 'credential_revoked'); }
     results.push({ mode, messages: stopped, marker: readFileSync(marker, 'utf8'), inferenceRequests: count });
     await shutdown();
