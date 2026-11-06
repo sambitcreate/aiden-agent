@@ -13,8 +13,8 @@ import { parseArtificialAnalysisUserCache } from "../../../main/services/artific
 import { parseOpenRouterBenchmarkCache } from "../../../main/services/openrouter-benchmark-catalog-core.js";
 import { insightCredentials } from "./credentials.ts";
 import { atomicJson, readJson, JsonStore } from "./state.ts";
-import { rmSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
 
 export async function importProviders(agentDir: string, value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a models.json object.");
@@ -61,17 +61,43 @@ export function createCliModelRuntime(agentDir: string) {
 /** One host's inventory only. Execution and sign-in keep their own runtimes. */
 export function createCliProviderInventory(agentDir: string) {
   let runtime: Awaited<ReturnType<typeof buildCliModelRuntime>> | undefined;
+  let catalogFingerprint: string | undefined;
   let tail = Promise.resolve();
+  const fingerprint = () => {
+    let content: Buffer | string;
+    try { content = readFileSync(join(agentDir, "models-store.json")); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // FileModelsStore creates this exact empty document on its first read.
+      // Missing means empty; permission and parse failures remain failures.
+      content = "{}";
+    }
+    return createHash("sha256").update(content).digest("hex");
+  };
   return () => {
     const read = tail.then(async () => {
       // Every read reopens configuration, catalogs and credentials offline.
       // Keep migrations live too, as with a newly constructed runtime.
       migrateCliAzureConfig(agentDir);
-      runtime ??= await buildCliModelRuntime(agentDir, true);
-      await runtime.refresh({ allowNetwork: false });
-      const error = runtime.getError();
-      if (error) throw new Error(error);
-      return projectCliProviders(runtime);
+      try {
+        const currentCatalog = fingerprint();
+        // Some native providers retain mutable catalog state when a persisted
+        // entry disappears. Reconstruct only when catalog bytes change, keeping
+        // their fresh-runtime fallback semantics without caching authority.
+        if (!runtime || currentCatalog !== catalogFingerprint) runtime = await buildCliModelRuntime(agentDir, true);
+        const refreshed = await runtime.refresh({ allowNetwork: false });
+        if (refreshed.errors.size) throw new AggregateError(refreshed.errors.values(), "Cannot refresh the offline provider inventory.");
+        if (refreshed.aborted) throw new Error("Offline provider inventory refresh was aborted.");
+        const error = runtime.getError();
+        if (error) throw new Error(error);
+        if (fingerprint() !== currentCatalog) throw new Error("Offline model catalog changed during inventory refresh. Read the inventory again.");
+        catalogFingerprint = currentCatalog;
+        return projectCliProviders(runtime);
+      } catch (error) {
+        // A failed pass may have partially mutated native provider state.
+        runtime = undefined;
+        throw error;
+      }
     });
     tail = read.then(() => undefined, () => undefined);
     return read;

@@ -124,7 +124,7 @@ The desktop-only `request_access` tool is not offered by the CLI host. Its Bots 
 
 CLI Bots also omit `propose_plan` and `plan_step`. The CLI supplies no plan coverage port and does not advertise `bot:plans`; ordinary tool approvals remain required. Plan cards and checklists belong to desktop-hosted Bots and their supported phones; see [plan approval](../../docs/bot-rules.md#approve-a-plan-once).
 
-Bot model availability reads refresh local configuration, cached catalogs and credentials offline on every authority check. Unreadable configuration fails closed. A Bot host reuses only its inventory runtime; execution and sign-in retain separate runtimes and the existing live admission checks.
+Bot model availability reads refresh local configuration, cached catalogs and credentials offline on every authority check. Unreadable configuration or catalog refresh failures fail closed. A Bot host reuses its inventory runtime while catalog contents are unchanged and reconstructs native provider state after catalog changes or failed refreshes; execution and sign-in retain separate runtimes and the existing live admission checks.
 
 - `aiden bots list|get|catalog|notice|acknowledge|create|update|access` use the shared notice, revision and capability contracts.
 - `aiden bots pause <id>` and `bots unpause <id>` pause a Bot as a whole: running turns stop and new ones, including manual routine runs, are refused until it is unpaused.
