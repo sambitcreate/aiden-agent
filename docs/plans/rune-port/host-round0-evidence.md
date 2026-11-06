@@ -51,6 +51,6 @@ The file write appends, so executing the tool twice changes its contents and fai
 
 ## Review
 
-Fresh GPT-6.1 Sol high review is required against the local candidate commit before integration. Findings and final confirmation are recorded in the follow-up review entry after the candidate commit. No main merge, push, release or acceptance-app installation is authorized by this evidence.
+Fresh GPT-6.1 Sol high review and confirmation completed. The reviewer found three P2 issues at initial candidate62f83c62b and confirmed their corrections with no remaining actionable findings at `af4752ad393bdf3c31c84c249ea146227b9cecd9`. See the [review record](host-round0-review.md). No main merge, push, release or acceptance-app installation is authorized by this evidence.
 
 The fresh review of candidate `62f83c62b64e361ac6f85d08df1dfc5ce188b33b` found three P2 fixture/discovery gaps. The [review record](host-round0-review.md) records their corrections. After those corrections, the embedded suite again passed all 7 tests. An in-memory fixture mutation that removes owner-invalidation callbacks now fails before shutdown with "late login committed before cleanup". A separate check verified the preload exported constants and NotificationChannel in all three generated snapshots. The full CLI result above belongs to the initial candidate; the affected complete embedded suite was rerun after the fixes.
