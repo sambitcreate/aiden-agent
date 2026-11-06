@@ -32,6 +32,7 @@ for (const [label, ref] of Object.entries(snapshots)) {
       { permission: 'clipboard-read', origin: 'https://example.com', page: 'https://example.com/other', frame: true, owner: true, allow: false },
       { permission: 'media', origin: 'https://example.com', page: 'https://example.com/other', frame: true, owner: true, allow: false },
       { permission: 'clipboard-sanitized-write', origin: 'https://attacker.test', page: 'https://attacker.test', frame: true, owner: true, allow: false },
+      { permission: 'clipboard-sanitized-write', origin: 'https://attacker.test', page: 'https://example.com/page', frame: true, owner: true, checkAllow: false, requestAllow: true },
       { permission: 'clipboard-sanitized-write', origin: 'https://example.com', page: 'https://example.com/other', frame: false, owner: true, allow: false },
       { permission: 'clipboard-sanitized-write', origin: 'https://example.com', page: 'https://example.com/other', frame: true, owner: false, allow: false },
       { permission: 'clipboard-sanitized-write', origin: 'https://example.com', page: 'file:///tmp/page', frame: true, owner: true, allow: false },
@@ -39,10 +40,10 @@ for (const [label, ref] of Object.entries(snapshots)) {
     for (const c of cases) {
       const guest = c.owner ? owner : {};
       const details = { isMainFrame: c.frame, requestingUrl: c.page };
-      assert.equal(check(guest, c.permission, c.origin, details), c.allow);
+      assert.equal(check(guest, c.permission, c.origin, details), c.checkAllow ?? c.allow);
       const replies = [];
       request(guest, c.permission, (allowed) => replies.push(allowed), details);
-      assert.deepEqual(replies, [c.allow], 'request callback must decide exactly once');
+      assert.deepEqual(replies, [c.requestAllow ?? c.allow], 'request callback must decide exactly once');
     }
     destroyed = true;
     const replies = [];
