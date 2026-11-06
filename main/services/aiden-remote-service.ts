@@ -138,6 +138,8 @@ export interface AidenRemoteServiceOptions {
   appVersion: string;
   botCapabilitiesSupported?: () => boolean;
   hostname?: string;
+  /** Private embedded host: HTTPS on IPv4 loopback, no discovery or pairing. */
+  loopbackOnly?: boolean;
   loadTlsIdentity(): Promise<AidenRemoteTlsIdentity>;
   /**
    * How often a running LAN listener reloads its TLS identity so a renewed
@@ -582,6 +584,7 @@ export class AidenRemoteService {
     this.lastError = undefined;
     this.lastErrorCode = undefined;
     try {
+      if (this.options.loopbackOnly && (state.connectionMode !== "lan" || state.tailscaleOwnership || state.tailscalePendingOutcome)) throw new Error("Private host requires local-only state.");
       const tlsIdentity = await this.options.loadTlsIdentity();
       const workspaceApi = await this.options.workspaceApi?.(state.instanceId);
       this.settleRemoteApi = workspaceApi?.settle;
@@ -599,7 +602,7 @@ export class AidenRemoteService {
         // Desktop pairing earns host-wide run authority only where it is served.
         () => Boolean(workspaceApi?.hostFeed && workspaceApi.hostRuns && workspaceApi.chats),
       );
-      pairingRequests = this.options.pairingRequestSettings
+      pairingRequests = !this.options.loopbackOnly && this.options.pairingRequestSettings
         ? new AidenRemotePairingRequestService({
             instanceId: state.instanceId,
             devices: {
@@ -637,6 +640,7 @@ export class AidenRemoteService {
         peerRoutes: async () => {
           const current = await this.options.state.snapshot();
           const routes: Array<import("./peer-transport.js").PeerTrust & { addresses?: string[] }> = [];
+          if (this.options.loopbackOnly) return routes;
           if (!current.enabled) return routes;
           const key = JSON.stringify([current.connectionMode, current.tailscaleOwnership, current.tailscalePendingOutcome, Boolean(this.lanServer), Boolean(this.tailscaleServer)]);
           routeKey = key;
@@ -699,7 +703,7 @@ export class AidenRemoteService {
         || options.allowEndpointRelocation === true;
       const externallyReservedPorts = new Set<number>();
       try {
-        const tailscaleStatus = await this.options.tailscale.status();
+        const tailscaleStatus = this.options.loopbackOnly ? { installed: false } : await this.options.tailscale.status();
         for (const configured of tailscaleStatus.serveStatus
           ? aidenTailscaleCanonicalLoopbackTargets(tailscaleStatus.serveStatus)
           : []) {
@@ -784,53 +788,55 @@ export class AidenRemoteService {
           // without it cannot open the socket (EAFNOSUPPORT), and one with it
           // turned off by sysctl cannot bind "::" (EADDRNOTAVAIL).
           try {
-            await listen(lanServer, candidate, "::");
+            await listen(lanServer, candidate, this.options.loopbackOnly ? "127.0.0.1" : "::");
           } catch (error) {
             const code = (error as NodeJS.ErrnoException | undefined)?.code;
-            if (code !== "EAFNOSUPPORT" && code !== "EADDRNOTAVAIL") throw error;
+            if (this.options.loopbackOnly || (code !== "EAFNOSUPPORT" && code !== "EADDRNOTAVAIL")) throw error;
             await listen(lanServer, candidate, "0.0.0.0");
           }
           await this.options.afterListenerBound?.({ transport: "lan", port: candidate });
 
-          const tailscaleHandler = createAidenRemoteRequestHandler({
-            ...routerDependencies,
-            acceptStrippedBasePath: true,
-          });
-          tailscaleServer = createHttpServer((request, response) => {
-            const mode = this.activeState?.connectionMode ?? state.connectionMode;
-            if (mode === "lan") {
-              response.writeHead(404).end();
-              return;
-            }
-            tailscaleHandler(request, response);
-          });
-          const tailscaleUpgrade = createAidenRemoteUpgradeHandler({
-            ...routerDependencies,
-            acceptStrippedBasePath: true,
-          });
-          tailscaleServer.on("upgrade", (request, socket, head) => {
-            const mode = this.activeState?.connectionMode ?? state.connectionMode;
-            if (mode === "lan") {
-              socket.destroy();
-              return;
-            }
-            tailscaleUpgrade(request, socket, head);
-          });
-          tailscaleServer.prependListener("connection", (socket) => {
-            const mode = this.activeState?.connectionMode ?? state.connectionMode;
-            if (mode === "lan") {
-              socket.destroy();
-              return;
-            }
-            this.tailscaleConnections.add(socket);
-            socket.once("close", () => this.tailscaleConnections.delete(socket));
-          });
-          configureServer(tailscaleServer);
-          await listen(tailscaleServer, tailscaleLoopbackPort(candidate), "127.0.0.1");
-          await this.options.afterListenerBound?.({
-            transport: "tailscale",
-            port: tailscaleLoopbackPort(candidate),
-          });
+          if (!this.options.loopbackOnly) {
+            const tailscaleHandler = createAidenRemoteRequestHandler({
+              ...routerDependencies,
+              acceptStrippedBasePath: true,
+            });
+            tailscaleServer = createHttpServer((request, response) => {
+              const mode = this.activeState?.connectionMode ?? state.connectionMode;
+              if (mode === "lan") {
+                response.writeHead(404).end();
+                return;
+              }
+              tailscaleHandler(request, response);
+            });
+            const tailscaleUpgrade = createAidenRemoteUpgradeHandler({
+              ...routerDependencies,
+              acceptStrippedBasePath: true,
+            });
+            tailscaleServer.on("upgrade", (request, socket, head) => {
+              const mode = this.activeState?.connectionMode ?? state.connectionMode;
+              if (mode === "lan") {
+                socket.destroy();
+                return;
+              }
+              tailscaleUpgrade(request, socket, head);
+            });
+            tailscaleServer.prependListener("connection", (socket) => {
+              const mode = this.activeState?.connectionMode ?? state.connectionMode;
+              if (mode === "lan") {
+                socket.destroy();
+                return;
+              }
+              this.tailscaleConnections.add(socket);
+              socket.once("close", () => this.tailscaleConnections.delete(socket));
+            });
+            configureServer(tailscaleServer);
+            await listen(tailscaleServer, tailscaleLoopbackPort(candidate), "127.0.0.1");
+            await this.options.afterListenerBound?.({
+              transport: "tailscale",
+              port: tailscaleLoopbackPort(candidate),
+            });
+          }
           selectedPort = candidate;
           selectedLanServer = lanServer;
           selectedTailscaleServer = tailscaleServer;
@@ -905,6 +911,7 @@ export class AidenRemoteService {
   private async publishBonjour(
     input: { instanceId: string; displayName: string; port: number; hostname?: string },
   ): Promise<void> {
+    if (this.options.loopbackOnly) return;
     try {
       const hostname = localDnsName(this.hostname);
       const hint = hostname.length <= 253 && /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.local$/u.test(hostname) ? { hostname } : {};
@@ -1098,6 +1105,7 @@ export class AidenRemoteService {
   }
 
   private async setConnectionModeInternal(connectionMode: AidenRemoteConnectionMode): Promise<void> {
+    if (this.options.loopbackOnly && connectionMode !== "lan") throw new Error("Private host is loopback-only.");
     const current = await this.options.state.snapshot();
     if (current.tailscaleOwnership && connectionMode === "lan") {
       await this.disconnectTailscaleInternal(current);
@@ -1279,6 +1287,7 @@ export class AidenRemoteService {
   }
 
   private async beginPairingInternal(transport: "lan" | "tailscale"): Promise<AidenRemoteDesktopPairing> {
+    if (this.options.loopbackOnly) throw new Error("Private host does not open pairing windows.");
     const state = await this.options.state.snapshot();
     if (!state.enabled || !this.pairing || !this.tlsIdentity) {
       throw new Error("Enable Aiden Remote before pairing a device.");
@@ -1316,7 +1325,7 @@ export class AidenRemoteService {
         || (state.connectionMode !== "lan" && state.connectionMode !== "both")
       ) throw new Error("Local-network access is not enabled.");
       return {
-        endpoint: `https://${localDnsName(this.hostname)}:${state.lanPort}${AIDEN_REMOTE_BASE_PATH}`,
+        endpoint: `https://${this.options.loopbackOnly ? "127.0.0.1" : localDnsName(this.hostname)}:${state.lanPort}${AIDEN_REMOTE_BASE_PATH}`,
         serverSpkiSha256: tlsIdentity.serverSpkiSha256,
       };
     }
@@ -1599,19 +1608,19 @@ export class AidenRemoteService {
     const state = await this.options.state.snapshot();
     let tailscaleStatus: AidenTailscaleConnectionStatus = { installed: false };
     const target = this.loopbackTarget(state);
-    const shouldAssessRoute = !state.tailscalePendingOutcome
+    const shouldAssessRoute = !this.options.loopbackOnly && !state.tailscalePendingOutcome
       && (state.connectionMode === "tailscale" || state.connectionMode === "both");
     const inspection = shouldAssessRoute && this.options.tailscale.inspectRoute
       ? await this.options.tailscale.inspectRoute(target, state.tailscaleOwnership)
       : undefined;
     if (inspection) {
       tailscaleStatus = inspection.connectionStatus;
-    } else if (state.connectionMode !== "lan" || state.tailscaleOwnership) {
+    } else if (!this.options.loopbackOnly && (state.connectionMode !== "lan" || state.tailscaleOwnership)) {
       tailscaleStatus = await this.options.tailscale.status();
     }
     const lanEndpoint = this.lanServer
       && (state.connectionMode === "lan" || state.connectionMode === "both")
-      ? `https://${localDnsName(this.hostname)}:${state.lanPort}${AIDEN_REMOTE_BASE_PATH}`
+      ? `https://${this.options.loopbackOnly ? "127.0.0.1" : localDnsName(this.hostname)}:${state.lanPort}${AIDEN_REMOTE_BASE_PATH}`
       : undefined;
     const tailscaleEndpoint = tailscaleStatus.dnsName
       ? `https://${tailscaleStatus.dnsName}${AIDEN_REMOTE_BASE_PATH}`

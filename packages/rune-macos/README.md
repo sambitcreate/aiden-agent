@@ -1,0 +1,144 @@
+# Aiden Rune prototype
+
+Aiden Rune 0.2.0 is an experimental native macOS app with its own bundled Aiden server. It runs chats and tools through the existing Node/Pi engine without Electron. Rune draws the UI with Rust and a GPU renderer. You can also connect to an existing Aiden host. The standalone app uses a separate profile and does not migrate your Electron installation.
+
+Rune and Rune Kit are pinned to [`781e2b6d87cd5f32d6f4365956fad4baaf24ee50`](https://github.com/anomalyco/rune/tree/781e2b6d87cd5f32d6f4365956fad4baaf24ee50). Keep `Cargo.lock` with this package. This is a prototype, not a production signed or notarized release.
+
+## Build and package
+
+The packaged prototype targets Apple silicon macOS. Building needs Rust, Cargo, Python 3, Xcode command-line tools, and the root/CLI dependencies installed from their own lockfiles (`npm ci --ignore-scripts` and `npm --prefix packages/cli ci --ignore-scripts`). It bundles pinned Node 22.23.4; using the installed app needs no system Node or npm. macOS supplies `/usr/bin/openssl` for local TLS identity creation and system command-line tools are used by workspace tools.
+
+Build from the repository root:
+
+```sh
+packages/rune-macos/scripts/build-app.sh
+```
+
+The script verifies/downloads pinned Node at build time, bundles the complete Aiden server and runtime dependency closure, runs `cargo build --locked --release`, and creates `packages/rune-macos/dist/Aiden Rune.app`, reuses `resources/app-icon.icns`, and signs the bundle ad hoc for local use. It verifies the plist and code signature before publishing the bundle. The app has the bundle identifier `com.aiden.rune.prototype` and version `0.2.0`. This command does not install or launch it.
+
+`target/` and `dist/` are ignored package output. Release builds disable debug symbols and incremental compilation to limit disk use. The script sets those profile overrides explicitly, including for dependency builds. The result is a single architecture build, not a universal app. Cargo may need network access to retrieve the locked dependencies on the first build.
+
+To inspect the result:
+
+```sh
+plutil -lint 'packages/rune-macos/dist/Aiden Rune.app/Contents/Info.plist'
+codesign --verify --strict --verbose=2 'packages/rune-macos/dist/Aiden Rune.app'
+```
+
+To install explicitly:
+
+```sh
+packages/rune-macos/scripts/build-app.sh --install
+open "$HOME/Applications/Aiden Rune.app"
+```
+
+`--install` copies only this prototype to `~/Applications/Aiden Rune.app`. It preserves an existing Rune bundle beside it as `Aiden Rune.app.backup-<timestamp>-<pid>` and prints that path. It refuses a symlink at the destination. To roll back, quit Rune, move the current Rune bundle aside, and move the printed backup back to `Aiden Rune.app`. Neither operation touches `Aiden Agent.app` or its data.
+
+## Bundled notices
+
+Packaging requires Python 3 and generates `Contents/Resources/ThirdPartyNotices` before signing. This folder includes Aiden's license, Rune's MIT notice, the embedded Inter font's OFL notice, Rust toolchain notices, and license texts for the locked host-target normal/build dependency graph. Build-only dependencies form a safe superset of the linked code; dev-only packages are excluded. `inventory.json` records versions, license expressions, authors, source archive URLs and exact upstream commits. Symphonia's MPL-covered source is available at the recorded unmodified source archives and repository commit.
+
+The generator reads Cargo metadata with `--locked --offline` after dependencies have been fetched. Published crates that omit notices use reviewed files under `scripts/notices/` with pinned source URLs and SHA-256 checksums. Alternative-license choices and the few upstream declarations that refer to standard MIT terms are explicit in the inventory. It never invents copyright statements. Unknown licenses or unavailable terms fail packaging. Generated notices stay under ignored `dist/` or inside the generated app; the reviewed upstream inputs are tracked.
+
+The standalone bundle also includes Node 22.23.4's full license and a separate `ThirdPartyNotices/host/inventory.json` for bundled npm inputs, copied runtime dependencies, Pi, and generated UI assets including KaTeX fonts. `scripts/fetch-node.py` downloads only the pinned macOS arm64 archive during packaging and checks the archive, executable, and license hashes. The app never downloads Node. Packaging preserves Node's own signature and V8 entitlements. Optional local voice binaries are excluded from this prototype.
+
+To regenerate notices without compiling or launching the app:
+
+```sh
+python3 packages/rune-macos/scripts/generate-notices.py
+```
+
+## Run Aiden on this Mac
+
+1. Open Aiden Rune and choose **Run on this Mac**.
+2. Press **Start Aiden**. The app launches its bundled server and authenticates over private loopback HTTPS. It does not advertise on the LAN or open a phone-pairing window.
+3. Use **Browse** to choose a project folder, then **Add workspace**. Tools default to **Ask**; choosing a folder alone does not add it.
+4. Select a provider and choose its API-key or browser sign-in method. Complete the native prompts; browser sign-in opens only when you press **Open sign-in page**. Provider validation and catalog refresh happen only for that explicit action.
+5. Choose **Open conversations**, select a configured model and send a message. **Host settings** returns to workspace/provider controls.
+
+**Stop Aiden** stops this app's server; quitting Rune also stops it, including while it is still starting. The app does not install a background service. On the next launch choose This Mac and Start again; chats and configuration persist. A lost connection never silently resends a message.
+
+Local server state lives under `~/Library/Application Support/Aiden Rune/host/agent`, with separate portable config/memory under `host/config`. It does not copy Electron's userData or `~/.aiden/agent`, and it does not inherit provider API-key environment variables. Provider credentials use the server's encrypted credential file and owner-private wrapping key, not macOS Keychain. The per-launch native/server credential stays in private pipes and memory and is revoked when the server closes; stale launch credentials are revoked before restart.
+
+This local mode does not expose device/LAN pairing, browser/CDP, terminal UI, attachments, voice or Bot-computer controls. Those require later native/platform work. A deliberate SIGKILL or abrupt Node crash can outlive the normal shutdown path for separately running connector processes; the app refuses to kill stale recorded PIDs when ownership cannot be proved. Graceful stop and the verified live-host forced fallback are covered by tests.
+
+The [local host implementation plan](../../docs/plans/rune-local-host-v02-plan.md) records architecture, evidence and remaining acceptance.
+
+## Pair an Aiden host
+
+Keep the existing Aiden Agent host running. See the [host remote access guide](../../docs/aiden-on-the-go-remote-access.md) for network and workspace permissions.
+
+1. In Aiden Agent, open **Settings → Connections → Control this device**.
+2. Choose **On the same Wi-Fi → Connect a device → Enable and show code**. An already enabled connection can open **Connect a device** directly. For an existing Tailscale setup, use its private HTTPS endpoint instead.
+3. Copy the desktop address and the 20-character setup code from the host's pairing window. Keep that window open during pairing.
+4. In Rune, enter the full address, including `/api/aiden/v1`, and the setup code. Choose **Connect**. A LAN address normally resembles `https://computer.local:PORT/api/aiden/v1`; use the exact address displayed by the host.
+
+The advanced payload input accepts the canonical `aiden-pairing-v1` JSON encoded in the host's QR. It is an alternative to the address and setup code. Rune does not include a camera scanner or nearby computer discovery. Do not substitute a bearer credential or a saved connection record for a pairing payload.
+
+The setup code authenticates the sealed bootstrap response locally and is never sent to the host. Subsequent requests validate the HTTPS certificate chain, hostname, and pinned host public key. The client refuses redirects. A hostname or certificate identity failure requires checking the host and pairing again. Do not disable TLS verification to get past it. System Settings may ask for Local Network access for a LAN connection.
+
+Rune stores its device credential in macOS Keychain under service `com.aiden.rune.remote`, separate from Aiden Agent. Non-secret connection metadata lives at `~/Library/Application Support/Aiden Rune/connection.json`. Pending mutation identities live under `pending/` as digest-indexed request IDs and timestamps; prompts and credentials are never written there. Uncertain sends retain their identity for an explicit retry, including after relaunch; nothing is resent automatically. A retry older than 23 hours requires reviewing the host conversation and deliberately starting a new chat. Pairing grants a new host device credential. Revoke that device on the host when retiring this prototype; removing an app bundle alone does not revoke it. Do not copy real pairing payloads, setup codes, credentials, or transcripts into test fixtures or logs.
+
+## Verify the client
+
+Run the package's Rust tests without opening a window:
+
+```sh
+cargo test --manifest-path packages/rune-macos/Cargo.toml --locked
+```
+
+The transport tests use scoped local TLS fixtures; normal connections always require HTTPS. Fixture tests and visual scenes do not establish that a real host, provider, or tool works.
+
+Run the compiled client's full transport path against a temporary HTTPS server with Node 22.13 or newer and OpenSSL:
+
+```sh
+node packages/rune-macos/scripts/verify-transport.mjs
+# Or use an already built development binary:
+node packages/rune-macos/scripts/verify-transport.mjs \
+  --binary packages/rune-macos/target/debug/aiden-rune
+```
+
+The script creates its own short-lived CA, localhost certificate, pairing payload, and fixture credential in a private temporary directory. It validates fixture chat and event data with the host's protocol parsers. It exercises actual TLS pairing, workspace/model/chat reads, chat creation, turn admission, incremental SSE frames, one-time approval during an open stream, cancellation, and final history. Separate runs reject a wrong public-key pin, a wrong hostname, and redirects during pairing and authenticated requests. The script checks that failed trust sends no HTTP request and that no redirect target receives a request. It also checks the client's output for the fixture secret and credential. It removes its own temporary directory and never contacts a live Aiden host.
+
+The `--verify-fixture <pairing-json-file>` client command is solely for this test path. It bypasses the saved profile and Keychain and opens no window. After the first reply completes, the fixture starts a second turn and holds its SSE connection open. The client cancels that active stream after its first text delta and verifies the resulting `cancelled` terminal event. Live provider interruption needs separate acceptance.
+
+The script also runs `--verify-controller <pairing-json-file>`. This exercises the real coordinator's queued UI actions, wake notifications, worker results and state adoption, including approval-policy hydration and active Stop. Approval and Stop responses arrive after their terminal SSE events to verify that late acknowledgements preserve settled state. The coordinator uses a separate temporary request ledger and never accesses the saved profile or Keychain. Add `--controller-only` to the script command to run only that scenario.
+
+The headless smoke script renders eight fixture scenes, `choice`, `local`, `local-auth`, `connect`, `chat`, `streaming`, `approval`, and `error`, in both themes (16 renders). It checks each PNG's dimensions and that each JSON artifact contains an accessibility tree. It requires Python 3 and a GPU backend available to Rune. These checks exercise rendering and artifact generation; inspect the images and tree for layout, text, focus, and control semantics.
+
+```sh
+packages/rune-macos/scripts/smoke-headless.sh
+# Use an existing development binary without rebuilding the release package:
+packages/rune-macos/scripts/smoke-headless.sh \
+  --binary packages/rune-macos/target/debug/aiden-rune
+```
+
+Artifacts go to `packages/rune-macos/dist/smoke/`. Snapshot and tree modes use fixture data and must not read the saved pairing, access Keychain, or contact a host. To render an individual scene at another size:
+
+```sh
+'packages/rune-macos/dist/Aiden Rune.app/Contents/MacOS/aiden-rune' \
+  --scene chat --theme dark --size 1000x700 --scale 1 --at 1 \
+  --snap packages/rune-macos/dist/chat-dark.png \
+  --tree packages/rune-macos/dist/chat-dark.json
+```
+
+The pinned [Rune tooling documentation](https://github.com/anomalyco/rune/blob/781e2b6d87cd5f32d6f4365956fad4baaf24ee50/crates/rune/README.md#agent-tooling-headless-no-window-same-renderer-fixed-virtual-clock) also documents `--script` for timestamped keyboard, pointer, scroll, and resize input. Use fixture scenes with scripts for repeatable interaction checks. Rune's default accessibility feature exposes native macOS NSAccessibility and includes an `accessibility` object in tree output.
+
+For Mac-specific acceptance, open the app through a CUA-controlled macOS app session and inspect the rendered window and native accessibility controls. Check keyboard traversal, readable labels, resize behavior, light and dark appearance, reduced motion, and connection recovery. Use a fixture scene for checks that do not need a host. A live pairing/send/stream/approval check needs an explicitly selected existing host and a disposable chat. Keep that evidence separate from Rust tests, headless renders, and signature verification. Browser Playwright tests do not drive this native Rune window.
+
+## Native chat feature boundary
+
+Supported in local and paired-host chat: saved history, workspace/chat lists, saved text history, configured model selection, new text chats, incremental replies, tool status, supported one-time approvals, Stop and explicit Refresh. Generic reopened-run approvals require host control grants; structured approvals and question answering are not implemented in this native prototype. Paired users can use the full host interface; local users can Deny/Stop and continue with a new message. Browser, terminal, attachments/images, Bot management and voice are outside this native prototype; an external Aiden Agent host can handle them, while the bundled headless host has no desktop interface for them. The preview never widens host grants. Long replies are bounded to 2 MiB of live text, after which local mode offers Stop/Refresh and paired mode directs you to the host.
+
+Command-Return sends; Return inserts a newline. Command-N starts a new chat and Command-R refreshes. Appearance follows the system until changed in the app. Snapshot mode also supports `--reduced-motion`.
+
+## Verify the bundled server
+
+```sh
+node packages/rune-macos/scripts/smoke-host.mjs
+node --test packages/cli/tests/embedded-host.test.mjs
+```
+
+The packaged smoke uses the app's exact Node and server, copies them to an isolated location, validates TLS and authentication, rejects external startup connections, checks loopback listeners and stops through parent EOF. The embedded suite additionally drives a real agent turn against a disposable local provider, then checks persisted history and per-launch credential revocation after restart. These are deterministic fixtures, not acceptance with your real provider account. See [`EMBEDDED_HOST.md`](../cli/EMBEDDED_HOST.md) for the internal private protocol.
+
+Full desktop replacement work follows the [outcome-parity migration plan](../../docs/plans/rune-outcome-parity-plan.md), with separate host, UI and platform worktrees. Its parity targets are future acceptance gates, not claims about this prototype.

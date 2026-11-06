@@ -157,13 +157,18 @@ export async function setRemoteNetwork(service: TailscaleTransportService, tails
 }
 
 /** Shared protocol services retain their own identity, revision and authorization checks. */
-export async function createCliRemote(agentDir: string, chats: ReturnType<typeof createDaemonChats>, scheduler: ReturnType<typeof createCliScheduler>, options: { port?: number; discovery?: AidenRemoteBonjourPublisher; bots?: Awaited<ReturnType<typeof createCliBots>> } = {}) {
+export async function createCliRemote(agentDir: string, chats: ReturnType<typeof createDaemonChats>, scheduler: ReturnType<typeof createCliScheduler>, options: { loopbackOnly?: boolean; port?: number; discovery?: AidenRemoteBonjourPublisher; bots?: Awaited<ReturnType<typeof createCliBots>> } = {}) {
   const bots = options.bots ?? await createCliBots(agentDir, chats);
   chats.setBots(bots);
   bots.setScheduler(scheduler);
   const stateStore = new JsonStore(join(agentDir, "remote.json"), createDefaultAidenRemoteState(undefined, "Aiden CLI", options.port ?? 49320));
   const state = new AidenRemoteStateRegistry(stateStore);
   await state.initialize();
+  // Private embedded profiles have only launch-scoped devices. Clear any credential
+  // left by a killed parent before opening a listener.
+  if (options.loopbackOnly) {
+    for (const device of await state.listDevices()) await state.revokeDevice(device.id);
+  }
   const owners = new AidenRemoteWorkspaceOwnerRegistry();
   const roots = new AidenRemoteApprovedRootService(state);
   const speech = createCliSpeech(agentDir);
@@ -200,13 +205,13 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
   let hostRuns: AidenRemoteHostRunService | undefined;
   let detachHostFeed: (() => void) | undefined;
   const closeHostFeed = () => { detachHostFeed?.(); detachHostFeed = undefined; hostFeed?.close(); hostFeed = undefined; };
-  const tailscale = new AidenRemoteTailscaleController(await createSystemTailscaleCommandRunner(), { outcomeStore: {
+  const tailscale = new AidenRemoteTailscaleController(options.loopbackOnly ? null : await createSystemTailscaleCommandRunner(), { outcomeStore: {
     begin: (outcome) => state.beginTailscalePendingOutcome(outcome), snapshot: async () => (await state.snapshot()).tailscalePendingOutcome,
     commit: (ownership) => state.commitTailscaleOutcome(ownership), clear: () => state.clearTailscalePendingOutcome(),
   } });
-  const lanHostnames = await aidenRemoteLanHostnames();
-  const service = new AidenRemoteService({ state, appVersion: VERSION, hostname: lanHostnames.endpoint, tailscale, bonjour: options.discovery ?? bonjourPublisher(),
-    loadTlsIdentity: () => loadOrCreateAidenRemoteTlsIdentity({ directory: join(agentDir, "remote-tls"), hostnames: lanHostnames.certificate, opensslPath: "openssl" }),
+  const lanHostnames = options.loopbackOnly ? { endpoint: "localhost", certificate: ["localhost"] } : await aidenRemoteLanHostnames();
+  const service = new AidenRemoteService({ state, loopbackOnly: options.loopbackOnly, appVersion: VERSION, hostname: lanHostnames.endpoint, tailscale, bonjour: options.discovery ?? bonjourPublisher(),
+    loadTlsIdentity: () => loadOrCreateAidenRemoteTlsIdentity({ directory: join(agentDir, "remote-tls"), hostnames: lanHostnames.certificate, opensslPath: options.loopbackOnly && process.platform === "darwin" ? "/usr/bin/openssl" : "openssl" }),
     workspaceApi: async (instanceId) => {
       const browser = new AidenRemoteWorkspaceBrowserService({ instanceId, state, approvalStore: agentDir });
       chatApi ??= await createCliRemoteChats(agentDir, chats, workspaces, state, idempotency, persistIdempotency, bots);
@@ -256,7 +261,7 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
         }),
         memorySettings: new AidenRemoteMemorySettingsService({ getSettings: () => settings.load(), setSettings: (patch) => settings.update((value) => { Object.assign(value, patch); return value; }) }),
         usage: createUsageStore({ load: async () => readJson(join(agentDir, "usage.json"), createEmptyUsageDatabase()), save: async (value) => atomicJson(join(agentDir, "usage.json"), value) }),
-        speech: speech.service,
+        ...(options.loopbackOnly ? {} : { speech: speech.service }),
         settle: () => chatApi!.streams.settlePersistence(),
       };
     },

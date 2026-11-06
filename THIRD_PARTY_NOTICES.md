@@ -1,5 +1,23 @@
 # Third-party notices
 
+## Aiden Rune prototype
+
+The optional native macOS prototype under `packages/rune-macos` uses Rune and
+Rune Kit at `781e2b6d87cd5f32d6f4365956fad4baaf24ee50`.
+Rune is Copyright (c) 2026 Anomaly, MIT licensed. Native Rune embeds Inter,
+Copyright (c) 2016 The Inter Project Authors, under the SIL Open Font License 1.1.
+
+The prototype's package script includes full notices, locked Cargo dependency
+inventory, source availability URLs, and Rust toolchain notices inside
+`Aiden Rune.app/Contents/Resources/ThirdPartyNotices`. See
+`packages/rune-macos/scripts/generate-notices.py` and the reviewed, immutable
+upstream notice inputs in `packages/rune-macos/scripts/notices/`.
+The standalone prototype also includes Node 22.23.4 and a bundled Aiden Node host.
+Node's full notice file and the locked npm input/runtime dependency inventory,
+including Pi and generated UI/font assets, ship in the same folder's `host/`
+subdirectory. Optional sherpa-onnx voice binaries are not included in this
+standalone prototype.
+
 ## Ghostty / libghostty-vt
 
 Aiden's in-app terminal uses a WebAssembly build of Ghostty's `libghostty-vt`

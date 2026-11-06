@@ -1,0 +1,191 @@
+{
+  "@aws-sdk/credential-provider-http@3.972.74": {
+    "license": "Apache-2.0",
+    "file": "gfx-rs-rspirv-8afc3d0a-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@aws-sdk/credential-provider-http/-/credential-provider-http-3.972.74.tgz",
+    "integrity": "sha512-u91E/hT8f4d1xy0Jl7VG4nVKJ3lxbrZkoBTeSVoJdWBiSEUMwMS/9+e0H/aJVQV//Lt5wuzP+E69v4aRSsNTmw==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  "@aws-sdk/credential-provider-login@3.972.79": {
+    "license": "Apache-2.0",
+    "file": "gfx-rs-rspirv-8afc3d0a-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@aws-sdk/credential-provider-login/-/credential-provider-login-3.972.79.tgz",
+    "integrity": "sha512-L+Z85anONJd8MaiuraO4wRxATCdEejBZ3K3eymzWI5JPXa9sOS9CkIm72PBKqXKX+Z9p9NGMX5AIMXm0LEflgw==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  "@aws-sdk/nested-clients@3.997.46": {
+    "license": "Apache-2.0",
+    "file": "gfx-rs-rspirv-8afc3d0a-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@aws-sdk/nested-clients/-/nested-clients-3.997.46.tgz",
+    "integrity": "sha512-oRxtBcka/JGHGs9l9p9IVajGoTP8vTPmoAzdHGy4Qcy9P5vPnDf6nhIeM/COQNY9k/OahImTRaLkHftoXvfcmQ==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  "@earendil-works/chord@0.87.1": {
+    "license": "MIT",
+    "file": "earendil-works-pi-f07218c4-LICENSE",
+    "gitHead": "f07218c4d4bbc12bef056a7058c3dd49dfe41abe",
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/chord/-/chord-0.87.1.tgz",
+    "integrity": "sha512-bg7IkJGFcEaMqqYgOGUiq5Ky9RghpRfrlZ8I/v/1b4bBZ02A7t3E+6uhPRbadwWb/kWsnVFbZsqOKRN4a3LLCg==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@earendil-works/chord@1.4.0": {
+    "license": "MIT",
+    "file": "earendil-works-pi-4a080252-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.4.0.tgz",
+    "integrity": "sha512-dTbgyz4xgDS5KAUFx1bFENqj0Cr1N3tYxJJOYStc6g6HS78FSBZydyoCwLoddiQRF+VgRS0fpgAi+iKxjZ3BQA==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@earendil-works/pi-agent-core@1.4.0": {
+    "license": "MIT",
+    "file": "earendil-works-pi-4a080252-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/pi-agent-core/-/pi-agent-core-1.4.0.tgz",
+    "integrity": "sha512-PoKY84SKUwnt7S5QBZaGUqfNO1kjP3KHpHUA9QpFTj4cOjaVWMYIcBPJ6FDRCdE8Zen9OSECQUd0uUfVgtSmgA==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@earendil-works/pi-ai@0.87.1": {
+    "license": "MIT",
+    "file": "earendil-works-pi-f07218c4-LICENSE",
+    "gitHead": "f07218c4d4bbc12bef056a7058c3dd49dfe41abe",
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-0.87.1.tgz",
+    "integrity": "sha512-X/3PfQBnnoeVdO9Cv8zHghUMglzlgNZYGNzoPnbRoGnHl3Rw3TlA2UKSUB7BRHUOxMryHXYa8dnjWZlbRheDZA==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@earendil-works/pi-ai@1.4.0": {
+    "license": "MIT",
+    "file": "earendil-works-pi-4a080252-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.4.0.tgz",
+    "integrity": "sha512-hQM/C4+1w8rHYACzDDf+0vQMnEnpzIop1tptIERVgR3ZeT/hHSzBNG8PaWPgxWQjqSeKCyBZSyp8uTT6eKK1pQ==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@earendil-works/pi-codemode@1.4.0": {
+    "license": "MIT",
+    "file": "earendil-works-pi-4a080252-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/pi-codemode/-/pi-codemode-1.4.0.tgz",
+    "integrity": "sha512-23CNAXpS9DuLzPMyYuvrXVVio46x4YhffCgCqaWmF7F5H8PooqjrQvX4ucF6M0BhUd+x2tV6r1J0dv8cCME4Cg==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@earendil-works/pi-coding-agent@1.4.0": {
+    "license": "MIT",
+    "file": "earendil-works-pi-4a080252-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.4.0.tgz",
+    "integrity": "sha512-Z41LpZ3yYHSC/UUps6Mr39UMFPwH8elhJBG9DY1P7kuzsE5qSK/6eMj2EHzO5evJRQWLbKSqUMw+4nCNtIyiQg==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@earendil-works/pi-durable@1.4.0": {
+    "license": "MIT",
+    "file": "earendil-works-pi-4a080252-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/pi-durable/-/pi-durable-1.4.0.tgz",
+    "integrity": "sha512-EtIyXH1MBSXdJSkodmy+CYXuwfve3gPrD4GNCZ0XmuRWLPupwRlNQ7fdaXjRcLoKb6SWkT/yEzK+sMmrqvYK+Q==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@earendil-works/pi-mcp@1.4.0": {
+    "license": "MIT",
+    "file": "earendil-works-pi-4a080252-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/pi-mcp/-/pi-mcp-1.4.0.tgz",
+    "integrity": "sha512-92aZmmGsUpHHknYuKXZHRINQfahntw5hU9If0I0ZM49GojOaFHpkl5/GF3/aatqpt7v7GjZbBfpfSygGKW+pnw==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@earendil-works/pi-telemetry@0.87.1": {
+    "license": "MIT",
+    "file": "earendil-works-pi-f07218c4-LICENSE",
+    "gitHead": "f07218c4d4bbc12bef056a7058c3dd49dfe41abe",
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-0.87.1.tgz",
+    "integrity": "sha512-MC6TRQH5lgMXpcN+Vku2WMI2T8BsiUPzMQHGo81uqFZD3/9O79WWJAysEDGuzduP6R4tvtgwMLwmqIxynM10JQ==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@earendil-works/pi-telemetry@1.4.0": {
+    "license": "MIT",
+    "file": "earendil-works-pi-4a080252-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.4.0.tgz",
+    "integrity": "sha512-MLIfowwUYIY65jSjMX82paZOrX/NTvLk6D08h+3Jq42a99RzUOewzuCR0zOlPul3D6UBfddat76VT6LvsHEs1w==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@earendil-works/pi-tui@1.4.0": {
+    "license": "MIT",
+    "file": "earendil-works-pi-4a080252-LICENSE",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.4.0.tgz",
+    "integrity": "sha512-4obPOjgOD7g4mGSlngIvxyujC1UPdmyI9zdVthbr8GufacFEX+Ce0+scPgHg++k2xj5+QjESM2d5TxvIuzCVmg==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0"
+  },
+  "@wasm-audio-decoders/common@9.0.7": {
+    "license": "MIT",
+    "file": "AccessKit-accesskit-f3026222-LICENSE-MIT",
+    "gitHead": "e4f7eef8cda48719a884023582d8efc5b8d76f6c",
+    "sourceArchive": "https://registry.npmjs.org/@wasm-audio-decoders/common/-/common-9.0.7.tgz",
+    "integrity": "sha512-WRaUuWSKV7pkttBygml/a6dIEpatq2nnZGFIoPTc5yPLkxL6Wk4YaslPM98OPQvWacvNZ+Py9xROGDtrFBDzag==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+  },
+  "data-uri-to-buffer@4.0.1": {
+    "license": "MIT",
+    "file": "AccessKit-accesskit-f3026222-LICENSE-MIT",
+    "gitHead": "85cd8c854aefbf1bb636789d80364cfac8ea1583",
+    "sourceArchive": "https://registry.npmjs.org/data-uri-to-buffer/-/data-uri-to-buffer-4.0.1.tgz",
+    "integrity": "sha512-0R9ikRb668HB7QDxT1vkpuUBtqc53YyAwMwGeUFKRojY/NWKvdZ+9UYtRfGmhqNbRkTSVpMbmyhXipFFv2cb/A==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+  },
+  "opus-decoder@0.7.12": {
+    "license": "MIT",
+    "file": "AccessKit-accesskit-f3026222-LICENSE-MIT",
+    "gitHead": "c9ff316db7f21fe95b0e89b308d0720fde6fecd2",
+    "sourceArchive": "https://registry.npmjs.org/opus-decoder/-/opus-decoder-0.7.12.tgz",
+    "integrity": "sha512-6zpHFDi/MhYvMwyYiuJPqJ2lcRkfm7wHblSvT3lUtx/kLvHkunoe/rhTn1dLKxqVGLeQj3gQi7CnR0N2p3RuOg==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+  },
+  "proxy-agent-negotiate@1.1.0": {
+    "license": "MIT",
+    "file": "AccessKit-accesskit-f3026222-LICENSE-MIT",
+    "gitHead": null,
+    "sourceArchive": "https://registry.npmjs.org/proxy-agent-negotiate/-/proxy-agent-negotiate-1.1.0.tgz",
+    "integrity": "sha512-N8IBcM3UgCVzz2L2Lqv8DVntDnnC8/hiV4nEDUPkqq72TPUgYWjQc+bdZlBPZK9LzPAvOY//gAt0S0DApoOXWQ==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+  },
+  "remark-math@6.0.0": {
+    "license": "MIT",
+    "file": "remarkjs-remark-math-d5d0660b-license",
+    "gitHead": "d5d0660b150810a535bbb07eac6cc96a4510aa24",
+    "sourceArchive": "https://registry.npmjs.org/remark-math/-/remark-math-6.0.0.tgz",
+    "integrity": "sha512-MMqgnP74Igy+S3WwnhQ7kqGlEerTETXMvJhrUzDikVZ2/uogJCb+WHUg97hK9/jcfc0dkD73s3LN8zU49cTEtA==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "cb992262f361a5359e6771c28740d33c7041e15332ae8537fae40538992591a9"
+  },
+  "standardwebhooks@1.1.1": {
+    "license": "MIT",
+    "file": "AccessKit-accesskit-f3026222-LICENSE-MIT",
+    "gitHead": "b4d2c14fc5b4ccff3ff271e3b087dff812254c59",
+    "sourceArchive": "https://registry.npmjs.org/standardwebhooks/-/standardwebhooks-1.1.1.tgz",
+    "integrity": "sha512-bCbX9ZEyFkWPsRz7Bl3NuQUJohmwGSev/yhr7vhaGPlc4AfIrspIRa6cPTBuI1ItmrTDJ4d/S2hCsfe4+vQGnQ==",
+    "policy": "Exact upstream notice where available; otherwise declared SPDX terms with package manifest authors and original source copyright lines.",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+  }
+}

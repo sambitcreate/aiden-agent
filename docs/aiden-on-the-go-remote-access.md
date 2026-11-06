@@ -2,6 +2,10 @@
 
 Aiden Agent can expose a small authenticated API to Aiden On The Go on phones and tablets. Phone access is off by default. Aiden must remain running on the desktop (Mac or Linux), although its window may be closed.
 
+## Experimental Rune Mac app
+
+[Aiden Rune v0.2](../packages/rune-macos/README.md) can run its own bundled local server without Electron. That local mode is loopback-only and cannot pair phones yet. When you choose **Connect an existing host**, it uses the same host setup, setup-code trust bootstrap and authenticated API. Enter the complete HTTPS endpoint (including `/api/aiden/v1`) and setup code in the native client. The host keeps running and owns model execution and workspace permissions. Rune stores its device credential in Mac Keychain; Disconnect forgets it locally, while revoking the device on the host removes its server access. This prototype supports text chats, model selection, streaming, one-time approvals and Stop; unsupported questions and structured approval details direct the person to the host. No Remote protocol revision or phone behavior changes are introduced.
+
 ## Local Network setup
 
 1. Open **Settings → Connections → Control this device** in Aiden Agent.

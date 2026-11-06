@@ -12,7 +12,7 @@
 
 import { ensurePrivateDirectory, hardenPrivateFile } from "../../../main/services/private-storage.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join, relative, resolve } from "node:path";
 import { daemonSocket } from "./daemon-control.ts";
@@ -67,21 +67,21 @@ export function recordServeMcpGroups(agentDir: string): () => void {
  * spawned, read before the daemon dies and its children are reparented. A group
  * id with no such member may have been reused, so it is never signalled.
  */
-function daemonMcpGroups(agentDir: string, pid: number): number[] {
+function daemonMcpGroups(agentDir: string, pid: number, timeoutMs?: number, strict = false): number[] {
   let recorded: { pid?: unknown; groups?: unknown } | undefined;
-  try { recorded = readJson<{ pid?: unknown; groups?: unknown } | undefined>(join(agentDir, SERVE_LOCK, MCP_GROUPS), undefined); } catch { return []; }
-  if (recorded?.pid !== pid || !Array.isArray(recorded.groups)) return [];
+  try { recorded = readJson<{ pid?: unknown; groups?: unknown } | undefined>(join(agentDir, SERVE_LOCK, MCP_GROUPS), undefined); } catch (error) { if (strict) throw error; return []; }
+  if (recorded?.pid !== pid || !Array.isArray(recorded.groups)) { if (strict) throw new Error("MCP ownership unavailable."); return []; }
   const wanted = new Set(recorded.groups.filter((group): group is number => validPid(group) && group !== pid));
   if (!wanted.size) return [];
   const owned = new Set<number>();
   try {
-    const out = spawnSync("ps", ["-A", "-o", "pid=,ppid=,pgid="], { encoding: "utf8" });
-    if (out.status !== 0) return [];
+    const out = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 });
+    if (out.status !== 0) { if (strict) throw new Error("Process ownership unavailable."); return []; }
     for (const line of out.stdout.split("\n")) {
       const [, ppid, pgid] = line.trim().split(/\s+/u).map(Number);
       if (ppid === pid && pgid !== undefined && wanted.has(pgid)) owned.add(pgid);
     }
-  } catch { return []; }
+  } catch (error) { if (strict) throw error; return []; }
   return [...owned];
 }
 
@@ -109,13 +109,13 @@ export function pidAlive(pid: number): boolean {
 }
 
 /** A process's command line, or undefined when the platform cannot report it. */
-function processCommandLine(pid: number): string | undefined {
+function processCommandLine(pid: number, timeoutMs?: number): string | undefined {
   try {
     const proc = `/proc/${pid}/cmdline`;
     if (existsSync(proc)) return readFileSync(proc, "utf8").replaceAll("\0", " ");
   } catch { /* fall through to ps */ }
   try {
-    const out = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" });
+    const out = spawnSync("/bin/ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: timeoutMs, maxBuffer: 65_536 });
     if (out.status === 0 && out.stdout) return out.stdout;
   } catch { /* ps unavailable */ }
   return undefined;
@@ -419,4 +419,44 @@ export async function stopDaemon(agentDir: string, timeoutMs = 15_000): Promise<
     return { stopped: true, pid, forced: true };
   }
   throw new Error(`The Aiden daemon (PID ${pid}) did not stop within ${Math.round(timeoutMs / 1000)}s — try kill -9 ${pid} and remove ${join(agentDir, SERVE_LOCK)}.`);
+}
+
+
+/**
+ * Emergency embedded-host MCP cleanup, while the supervising native parent still
+ * owns an unreaped host Child. Never stops the host or removes profile artifacts.
+ * The separate helper process works even when the host event loop is wedged.
+ */
+export function cleanupOwnedEmbeddedMcp(agentDir: string, expectedPid: number, embeddedEntry: string): boolean {
+  let fd: number | undefined;
+  try {
+    ensurePrivateDirectory(agentDir, "reject");
+    if (!validPid(expectedPid) || expectedPid === process.pid || !pidAlive(expectedPid)) return false;
+    const owner = serveOwner(agentDir);
+    if (!owner || owner.protocol !== "flock-v1" || owner.pid !== expectedPid || typeof owner.token !== "string" || !owner.token
+      || !Array.isArray(owner.argv) || owner.argv.length !== 2 || owner.argv.some((arg) => typeof arg !== "string")) return false;
+    const argv = owner.argv as string[];
+    if (realpathSync(argv[0]!) !== realpathSync(process.execPath) || realpathSync(argv[1]!) !== realpathSync(embeddedEntry)) return false;
+    const command = processCommandLine(expectedPid, 400)?.trim();
+    if (command !== argv.join(" ")) return false;
+    // Probe the existing permanent guard without creating/replacing it. Exit 10
+    // means another process still holds the lease; a free guard denies cleanup.
+    fd = openSync(leaseGuardPath(join(agentDir, "serve")), constants.O_RDWR | constants.O_NOFOLLOW);
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o077) !== 0 || (process.getuid && info.uid !== process.getuid())) return false;
+    const probe = spawnSync(cliLeaseHelperPath(), [], { stdio: ["ignore", "pipe", "pipe", fd], timeout: 500 });
+    if (probe.error || probe.signal || probe.status !== 10) return false;
+    closeSync(fd); fd = undefined;
+    const groups = daemonMcpGroups(agentDir, expectedPid, 500, true);
+    if (!pidAlive(expectedPid) || !sameOwner(serveOwner(agentDir), owner) || processCommandLine(expectedPid, 400)?.trim() !== command) return false;
+    for (const group of groups) {
+      // The host must remain alive so validated direct children have not become
+      // reparented. Its native supervisor keeps the host PID unreaped throughout.
+      if (!pidAlive(expectedPid) || !sameOwner(serveOwner(agentDir), owner)) return false;
+      try { process.kill(-group, "SIGKILL"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false; }
+    }
+    return true;
+  } catch { return false; }
+  finally { if (fd !== undefined) closeSync(fd); }
 }

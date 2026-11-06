@@ -12,7 +12,7 @@ import { createCliWorkspaceApplication } from "./workspace-application.ts";
 import { createCliBots } from "./bots.ts";
 import { createCliRemote } from "./remote.ts";
 
-type CliRemote = Awaited<ReturnType<typeof createCliRemote>>;
+export type CliRemote = Awaited<ReturnType<typeof createCliRemote>>;
 
 /** What `aiden serve status` reports about Remote: whether it is on, and where clients reach it. */
 async function serveStatus(remote: CliRemote | undefined, args: string[]) {
@@ -26,8 +26,10 @@ async function serveStatus(remote: CliRemote | undefined, args: string[]) {
     ...(status.error ? { error: status.error } : {}) } };
 }
 
+export interface ServeOptions { remote?: boolean; loopbackOnly?: boolean; privateChannel?: boolean; onReady?: (remote: CliRemote | undefined) => void | Promise<void>; }
+
 /** Local control socket is private to the agent directory's owner. */
-export async function serve(agentDir: string, signal: AbortSignal, options: { remote?: boolean; onReady?: () => void } = {}) {
+export async function serve(agentDir: string, signal: AbortSignal, options: ServeOptions = {}) {
   ensurePrivateDirectory(agentDir, "reject");
   recoverStaleServeLease(agentDir);
   // startDaemon marks the background daemon so `serve stop` may force-kill its
@@ -38,7 +40,7 @@ export async function serve(agentDir: string, signal: AbortSignal, options: { re
   const stopRecording = recordServeMcpGroups(agentDir);
   try { await serveOwned(agentDir, signal, options); } finally { stopRecording(); release(); }
 }
-async function serveOwned(agentDir: string, signal: AbortSignal, options: { remote?: boolean; onReady?: () => void }) {
+async function serveOwned(agentDir: string, signal: AbortSignal, options: ServeOptions) {
   const runtime = createCliScheduler(agentDir);
   const chats = createDaemonChats(agentDir);
   const workspaceRuntime = createCliWorkspaceApplication(agentDir, {
@@ -46,7 +48,7 @@ async function serveOwned(agentDir: string, signal: AbortSignal, options: { remo
     cancelSchedules: (id) => runtime.service.cancelWorkspace(id), resumeSchedules: (id) => runtime.service.resumeWorkspace(id),
   });
   const telegram = createCliTelegram(agentDir, chats);
-  const bots = await createCliBots(agentDir, chats); chats.setBots(bots); bots.setScheduler(runtime);
+  const bots = await createCliBots(agentDir, chats, { allowHomeSkills: !options.privateChannel }); chats.setBots(bots); bots.setScheduler(runtime);
   let remote: CliRemote | undefined;
   const path = daemonSocket(agentDir);
   const clients = new Set<import("node:net").Socket>();
@@ -78,21 +80,25 @@ async function serveOwned(agentDir: string, signal: AbortSignal, options: { remo
   });
   try {
     if (options.remote) {
-      try { remote = await createCliRemote(agentDir, chats, runtime, { bots }); await remote.start(); }
+      try { remote = await createCliRemote(agentDir, chats, runtime, { bots, loopbackOnly: options.loopbackOnly }); await remote.start(); }
       catch (error) { throw new Error(`Remote could not start: ${(error instanceof Error ? error.message : String(error)).replace(/\.*$/u, ".")} Run \`aiden serve --no-remote\` to serve without Remote.`, { cause: error }); }
     }
-    ensurePrivateDirectory(agentDir, "reject");
-    rmSync(path, { force: true });
-    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(path, () => { server.removeListener("error", reject); resolve(); }); });
-    chmodSync(path, 0o600);
+    if (!options.privateChannel) {
+      ensurePrivateDirectory(agentDir, "reject");
+      rmSync(path, { force: true });
+      await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(path, () => { server.removeListener("error", reject); resolve(); }); });
+      chmodSync(path, 0o600);
+    }
     await runtime.service.start();
-    await telegram.start();
-    process.stderr.write(`Aiden scheduler listening at ${path}\n`);
-    if (remote) {
-      const status = await remote.service.status().catch(() => undefined);
-      process.stderr.write(`Aiden Remote listening${status ? ` on port ${status.lanPort}${status.lanEndpoint ? ` (${status.lanEndpoint})` : ""}` : ""}. Pair a device with \`aiden remote pair lan|tailscale\`.\n`);
-    } else process.stderr.write("Aiden Remote is off.\n");
-    options.onReady?.();
+    if (!options.privateChannel) await telegram.start();
+    if (!options.privateChannel) {
+      process.stderr.write(`Aiden scheduler listening at ${path}\n`);
+      if (remote) {
+        const status = await remote.service.status().catch(() => undefined);
+        process.stderr.write(`Aiden Remote listening${status ? ` on port ${status.lanPort}${status.lanEndpoint ? ` (${status.lanEndpoint})` : ""}` : ""}. Pair a device with \`aiden remote pair lan|tailscale\`.\n`);
+      } else process.stderr.write("Aiden Remote is off.\n");
+    }
+    await options.onReady?.(remote);
     if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
   } finally {
     // Refuse new control requests and stop accepting connections before draining.
@@ -103,7 +109,7 @@ async function serveOwned(agentDir: string, signal: AbortSignal, options: { remo
     const settled = await Promise.allSettled([chats.stop(), bots.stop(), telegram.stopAndSettle(), remote?.stop(), runtime.service.stopAndSettle()]);
     for (const client of clients) client.destroy();
     await closed;
-    rmSync(path, { force: true });
-    for (const result of settled) if (result.status === "rejected") process.stderr.write(`aiden: Daemon shutdown cleanup failed: ${String(result.reason)}\n`);
+    if (!options.privateChannel) rmSync(path, { force: true });
+    for (const result of settled) if (result.status === "rejected") process.stderr.write(options.privateChannel ? "Aiden host cleanup failed.\n" : `aiden: Daemon shutdown cleanup failed: ${String(result.reason)}\n`);
   }
 }

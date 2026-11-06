@@ -80,7 +80,7 @@ function checkpointFile<T>(agentDir: string, name: string) {
 /** The CLI host owner's Bot capability audience (`aiden bots …`, remote Bot Files). */
 export const CLI_BOT_OWNER_AUDIENCE_ID = "cli:local";
 
-export async function createCliBots(agentDir: string, daemon: ReturnType<typeof createDaemonChats>) {
+export async function createCliBots(agentDir: string, daemon: ReturnType<typeof createDaemonChats>, options: { allowHomeSkills?: boolean } = {}) {
   const cliEntry = process.env.AIDEN_CLI_ENTRY;
   const fileMutatorBinary = cliEntry
     ? join(dirname(cliEntry), "native", "aiden-subagent-file-mutator")
@@ -132,7 +132,7 @@ export async function createCliBots(agentDir: string, daemon: ReturnType<typeof 
       discover: async (workspace) => {
         const source = workspace ? "workspace" as const : "global" as const;
         const paths = workspace ? [join(workspace, ".aiden/skills"), join(workspace, ".agents/skills"), join(workspace, ".claude/skills")]
-          : [join(agentDir, "skills"), ...[".aiden", ".agents", ".claude"].map((name) => join(homedir(), name, "skills"))];
+          : [join(agentDir, "skills"), ...(options.allowHomeSkills === false ? [] : [".aiden", ".agents", ".claude"].map((name) => join(homedir(), name, "skills")))];
         const discovered = paths.flatMap((dir) => loadSkillsFromDir({ dir, source }).skills).filter((skill) => !skill.disableModelInvocation).slice(0, 128);
         return Promise.all(discovered.map(async (skill) => {
           const handle = await open(skill.filePath, "r");

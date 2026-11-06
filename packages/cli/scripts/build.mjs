@@ -393,6 +393,7 @@ const mainResult = await build({
 	entryNames: "[dir]/[name]",
 	entryPoints: {
 		cli: join(pkgDir, "src", "cli.ts"),
+		"embedded-host": join(pkgDir, "src", "embedded-host.ts"),
 		// Spawned by path from AIDEN_CLI_ENTRY's directory.
 		"speech-worker": join(pkgDir, "src", "speech-worker.ts"),
 		"subagent-worker": join(pkgDir, "src", "subagent-worker.ts"),
@@ -662,6 +663,56 @@ writeFileSync(
 );
 
 chmodSync(join(appDir, "cli.js"), 0o755);
+
+// The native Rune bundle cannot resolve npm dependencies from an enclosing
+// checkout. Copy the permitted runtime externals and their complete dependency
+// trees into the generated app root, retaining package files and native assets.
+const packageInputs = new Map();
+for (const result of [mainResult, codemodeWorkerResult]) {
+  for (const input of Object.keys(result.metafile.inputs)) {
+    const owner = owningPackage(resolve(pkgDir, input));
+    if (owner) packageInputs.set(owner.dir, owner);
+  }
+}
+const resolveRuntimePackage = (name, from) => {
+  const require = createRequire(join(from, "package.json"));
+  try { return owningPackage(require.resolve(name)); }
+  catch {
+    // Some packages expose only ESM conditions or no main, but their manifest
+    // still resolves through ordinary Node package-directory ancestry.
+    for (let directory = from; directory !== dirname(directory); directory = dirname(directory)) {
+      const candidate = join(directory, "node_modules", ...name.split("/"));
+      if (existsSync(join(candidate, "package.json"))) return owningPackage(join(candidate, "package.json"));
+    }
+    return undefined;
+  }
+};
+function stageRuntimePackage(owner, destination, ancestors = new Set()) {
+  if (ancestors.has(owner.dir)) throw new Error(`Runtime npm dependency cycle requires an explicit package layout: ${owner.name}`);
+  packageInputs.set(owner.dir, owner);
+  cpSync(owner.dir, destination, { recursive: true, dereference: true,
+    filter: (source) => source === owner.dir || !relative(owner.dir, source).split(sep).includes("node_modules") });
+  const manifest = JSON.parse(readFileSync(join(owner.dir, "package.json"), "utf8"));
+  const optional = manifest.optionalDependencies ?? {};
+  for (const name of new Set([...Object.keys(manifest.dependencies ?? {}), ...Object.keys(optional)])) {
+    const dependency = resolveRuntimePackage(name, owner.dir);
+    if (!dependency) {
+      if (name in optional) continue; // Platform-specific optional packages may be absent.
+      throw new Error(`Missing runtime dependency ${name} required by ${owner.name}`);
+    }
+    stageRuntimePackage(dependency, join(destination, "node_modules", ...name.split("/")), new Set([...ancestors, owner.dir]));
+  }
+}
+for (const name of allowedExternalPackages) {
+  const owner = resolveRuntimePackage(name, resolve(pkgDir)) ?? resolveRuntimePackage(name, piAgentPkg);
+  if (owner) stageRuntimePackage(owner, join(appDir, "node_modules", ...name.split("/")));
+}
+// Build-only input for the notices generator. Absolute local paths never ship.
+writeFileSync(resolve(pkgDir, "dist/bundle-inputs.json"), JSON.stringify({
+  packages: [...packageInputs.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)),
+  generatedAssets: ["chart.js", "plotly.js-dist-min", "katex"].map((name) => ({ name, dir: resolve(pkgDir, "../../node_modules", name) })),
+}, null, 2) + "\n");
+chmodSync(join(appDir, "embedded-host.js"), 0o755);
 
 // Test-only entry (outside the app root so it never ships in the package):
 // the modules the parity suite drives directly.

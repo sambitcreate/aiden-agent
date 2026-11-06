@@ -233,3 +233,7 @@ packages/cli/
 From this directory, after the root install: `npm install && npm run build`. `npm test` builds nothing; run `npm run build` first, because the tests exercise the built bundle. From the repository root, `npm run test:cli` installs, builds and tests in one step.
 
 History: the CLI started as a rebranded Pi terminal app ([`docs/plans/aiden-cli-plan.md`](../../docs/plans/aiden-cli-plan.md), [parity checklist](../../docs/plans/aiden-cli-parity-checklist.md)) and became serve-only on 2026-10-30 ([`docs/plans/aiden-serve-only-cli.md`](../../docs/plans/aiden-serve-only-cli.md)).
+
+### Rune's embedded host
+
+The build also produces a private `dist/app/embedded-host.js` child-process entry for Rune's managed local server. It uses a separate profile, loopback-only HTTPS and a bounded parent pipe, with no LAN discovery or public pairing. This is not an additional CLI command. See [EMBEDDED_HOST.md](EMBEDDED_HOST.md) for its lifecycle and versioned parent protocol.

@@ -120,6 +120,7 @@ async function within<T>(promise: Promise<T>, milliseconds = 1_000): Promise<T> 
 }
 
 interface FixtureOptions {
+  loopbackOnly?: boolean;
   mode?: "lan" | "tailscale" | "both";
   lanPort?: number;
   initial?: (state: AidenRemoteStateDocument) => void;
@@ -304,6 +305,7 @@ async function fixture(
     state,
     appVersion: "0.30.0",
     hostname: "Aiden-Test",
+    loopbackOnly: options.loopbackOnly,
     ...(options.now ? { now: options.now } : {}),
     bonjour,
     tailscale,
@@ -2582,4 +2584,26 @@ test("a Remote enable that failed on a torn operations ledger succeeds once the 
   const ledger = await openAidenRemoteOperationLedger(store);
   assert.deepEqual(ledger.snapshot().entries, repaired.entries);
   assert.equal(JSON.parse(await fs.readFile(file, "utf8")).version, 1, "the repaired ledger is written back");
+});
+
+
+test("private embedded Remote uses only loopback HTTPS without discovery, pairing, or Tailscale probes", async () => {
+  const bound: Array<{ transport: string; port: number }> = [];
+  const app = await fixture({ loopbackOnly: true, afterListenerBound: async (listener) => { bound.push(listener); } });
+  try {
+    await app.service.setEnabled(true);
+    const status = await app.service.status();
+    assert.equal(status.running, true);
+    assert.equal(new URL(status.lanEndpoint!).hostname, "127.0.0.1");
+    assert.deepEqual(bound, [{ transport: "lan", port: status.lanPort }]);
+    assert.equal(app.bonjour.starts, 0);
+    assert.equal(app.tailscale.statusCalls, 0);
+    assert.equal(await canBind(status.lanPort + 1), true, "no plaintext companion is listening");
+    assert.equal((await insecureHealth(status.lanPort)).status, 200);
+    const ipv6 = createServer();
+    try { await new Promise<void>((resolve, reject) => { ipv6.once("error", (error: NodeJS.ErrnoException) => { if (error.code === "EAFNOSUPPORT" || error.code === "EADDRNOTAVAIL") resolve(); else reject(error); }); ipv6.listen(status.lanPort, "::1", resolve); }); }
+    finally { if (ipv6.listening) await closeReservedPort(ipv6); }
+    await assert.rejects(app.service.beginPairing("lan"), /does not open pairing/);
+    await assert.rejects(app.service.setConnectionMode("both"), /loopback-only/);
+  } finally { await app.cleanup(); }
 });
