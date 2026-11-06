@@ -19,3 +19,9 @@ The reviewer inspected the actual default and minimum chat images and the DOM/Ru
 Source inventory regenerated equivalently against both frozen refs. The reviewer verified all retained artifact/native source hashes and ran the five original scorer tests independently. It did not rerun Electron captures, Rust tests or the recovery-lock flake. The lane then extended scorer/publication checks to11tests and reran the changed capture journeys and their TypeScript checks in the dedicated Space.
 
 The reviewer found the ownership boundaries and explicit gaps sound. With the three corrections and resulting-head confirmation, the deliverable is suitable as a bounded Round0spike. Complete outcome/state specification, current-main integration, full Round0exit criteria, Mac font/chrome, normal motion, VoiceOver/IME, platform/live/account/device and release acceptance remain open.
+
+## Resulting-head confirmation
+
+The same independent reviewer confirmed exact correction head `45cb418e80eadd82189120e1993d34cc7ea33467`: all three P2 findings resolved, no remaining actionable findings in the correction diff, and ready for integration as a bounded Round0spike. It independently reran all11Python tests, shell syntax and diff checks; verified immutable publication/receipts, disjoint tolerance bands, regenerated visible metadata, artifact/source hashes and receipt mappings; and reconfirmed calibration images/arithmetic. It did not rerun Electron captures or Rust tests.
+
+Calibration remains29.5earned, six unknown slots, unverified hard gates and `accepted: false`. The rubric remains candidate. Full Round0,95-point fidelity, Mac/live and replacement acceptance remain open. This final documentation-only record does not change the reviewed implementation or evidence.
