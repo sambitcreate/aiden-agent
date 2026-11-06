@@ -18,3 +18,16 @@ The tests deliberately exercise concurrent same-key questions and, separately, a
 The executed legacy/main replay difference is preserved in the observations. Root D011 chooses inspected-main ownership/unrecorded semantics as the target when root reconciles main. The current-checkout test must then explicitly expect unknown; historical profiles retain their exact older expectation.
 
 Fresh independent GPT-6.1 Sol high review is pending against the candidate commit. The lane will fix findings and obtain final exact-head confirmation before handing this slice back for integration.
+
+## Pinned-runtime confirmation, 2026-11-06
+
+Root requested a second execution with the installed bundled Node runtime. The executable `/Users/sambitbiswas/Applications/Aiden Rune.app/Contents/Helpers/node` reported `v22.23.4`. No app launch, rebuild, installation or shared build-output mutation occurred.
+
+```sh
+'/Users/sambitbiswas/Applications/Aiden Rune.app/Contents/Helpers/node' --import tsx --test main/services/aiden-remote-streams.test.ts main/services/tool-approval.test.ts main/services/ask-user-question-coordinator.test.ts
+'/Users/sambitbiswas/Applications/Aiden Rune.app/Contents/Helpers/node' packages/cli/scripts/rune-response-compare.mjs /tmp/rune-response-node22-comparison.json
+```
+
+The focused suites passed117/117,0failed/skipped, about7.5seconds. All18historical executions passed. The loader's children use `process.execPath`, so their scenario code also ran under Node22.23.4. The new pinned-runtime receipt is byte-for-byte identical to the original committed Node26 receipt, SHA-256 `44b5f395cd10da4c975418af73b9810b11d504643782854902d487a6a1f2e0ac`. The original Node26 evidence above is retained as the earlier execution, not relabeled.
+
+Fresh independent GPT-6.1 Sol high review of candidate `7cbc25ad19db4bd22863a964b21bec2357c402b7` found no actionable findings. The reviewer independently passed117focused tests and18historical executions and reproduced the receipt byte for byte. See [review record](host-response-review.md). The pinned runtime added execution evidence only; no code or expected behavior changed.
