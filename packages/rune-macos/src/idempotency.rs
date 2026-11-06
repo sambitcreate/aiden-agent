@@ -480,9 +480,15 @@ mod tests {
             unsafe {
                 libc::close(parent.as_raw_fd());
                 let byte = [1u8];
-                libc::write(child.as_raw_fd(), byte.as_ptr().cast(), 1);
+                if libc::write(child.as_raw_fd(), byte.as_ptr().cast(), 1) != 1 {
+                    libc::_exit(2);
+                }
                 let mut release = [0u8];
-                libc::read(child.as_raw_fd(), release.as_mut_ptr().cast(), 1);
+                if libc::read(child.as_raw_fd(), release.as_mut_ptr().cast(), 1) != 1
+                    || release != [1]
+                {
+                    libc::_exit(3);
+                }
                 libc::_exit(0);
             }
         }
@@ -493,7 +499,12 @@ mod tests {
         let recovered = retain_in(&connection, "send", &body, Some(&dir));
         let _ = parent.write_all(&[1]);
         let mut status = 0;
-        let reaped = unsafe { libc::waitpid(pid, &mut status, 0) };
+        let reaped = loop {
+            let result = unsafe { libc::waitpid(pid, &mut status, 0) };
+            if result != -1 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                break result;
+            }
+        };
         fs::remove_dir_all(dir).unwrap();
         synchronized.unwrap();
         assert_eq!(ready, [1]);

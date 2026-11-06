@@ -250,9 +250,11 @@
     "test:transcript-images": "tsx --test main/services/transcript-image-fetch.test.ts main/handlers/transcript-images.test.ts renderer/components/transcript-image.test.tsx renderer/components/markdown-math.test.tsx",
     "test:work-details": "tsx --test renderer/lib/work-details.test.ts renderer/components/chat-preferences.test.tsx renderer/components/reasoning-block.test.tsx renderer/lib/reasoning-disclosure.test.ts renderer/components/activity-feed.test.tsx renderer/main/bots/bot-activity-recap.test.tsx",
     "test:e2e:space": "bash scripts/cua-space-e2e.sh",
-    "test:rune": "cargo test --manifest-path packages/rune-macos/Cargo.toml --locked",
+    "test:rune": "cargo test --manifest-path packages/rune-macos/Cargo.toml --locked && npm run test:rune:platform",
     "rune:build": "packages/rune-macos/scripts/build-app.sh",
-    "rune:verify": "node packages/rune-macos/scripts/verify-transport.mjs && packages/rune-macos/scripts/smoke-headless.sh"
+    "rune:verify": "node packages/rune-macos/scripts/verify-transport.mjs && packages/rune-macos/scripts/smoke-headless.sh",
+    "test:rune:platform": "node --test packages/rune-macos/tests/platform/policy-spike.test.mjs",
+    "rune:compare:platform": "AIDEN_RUNE_COMPARE_REFS=1 node --test packages/rune-macos/tests/platform/policy-spike.test.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "1.7.0",
