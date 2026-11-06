@@ -144,3 +144,9 @@ The machine-readable JSON is authoritative for per-ref blobs, exact import sites
 | `scripts/linux-electron-role-probe/main.cjs` | value-load candidate | unchanged |
 | `scripts/run-foreground-file-tools-smoke.mjs` | value-load candidate | unchanged |
 | `scripts/smoke-foreground-file-tools.ts` | value-load candidate | unchanged |
+
+## Startup cancellation fixture follow-up
+
+2026-11-06: the UI lane's unchanged platform test failed with an empty PID parse (59 passed/one failed; all26UI cases passed). The child opened the final PID path before writing/closing its buffered contents, while the parent treated existence as readiness. The fixture now closes a temporary file in the same directory and atomically renames it to the final path. Production lifecycle code, deadlines and cancellation/reaping/unrelated-process assertions are unchanged. The existing behavioral case covers the correction; no assertion was weakened and no retry was added.
+
+Platform focused cancellation test and all57Rust tests pass (`/tmp/rune-platform-startup-fixture-focused.log`, `/tmp/rune-platform-startup-fixture-full.log`). These are platform-tree results; the UI branch's extra tests remain separate until integration. Independent review is pending before root integration.
