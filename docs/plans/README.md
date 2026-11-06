@@ -8,7 +8,7 @@ Research addition 2026-10-03 against `main` at `3f86d41af` (0.52.0): [all-PR inv
 
 ## Active and partial
 
-- [Aiden Rune outcome-parity migration](rune-outcome-parity-plan.md) — Active Round 0 (2026-11-06); parent owns platform/integration and separate GPT-6.1 Sol high host/UI threads are running; three isolated lanes for host outcomes, native UI and Mac integration; 100% backend contract and ≥95% per-screen UI acceptance targets, shared status and GPT-6.1 Sol high review each round.
+- [Aiden Rune outcome-parity migration](rune-outcome-parity-plan.md) — Active Round 0 (2026-11-06); parent owns platform/integration; reviewed bounded host/UI/platform checkpoints are integrated, with full Round 0 acceptance still open; three isolated lanes for host outcomes, native UI and Mac integration; 100% backend contract and ≥95% per-screen UI acceptance targets, shared status and GPT-6.1 Sol high review each round.
 - [Aiden Rune managed local server v0.2](rune-local-host-v02-plan.md) — Implemented and locally validated (2026-11-06); live-provider and signed-distribution acceptance open. Bundled Node/Pi host, private loopback transport, provider/workspace setup and owned shutdown.
 - [Aiden Rune for Mac v0.1](rune-macos-v01-plan.md) — Implemented locally (2026-11-06); live-host acceptance pending. Experimental native Rust/Rune client paired to an existing Aiden host; 30 behavioral tests and six HTTPS fixture scenarios pass. Separate from replacing the Electron host.
 

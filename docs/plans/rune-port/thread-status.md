@@ -15,3 +15,7 @@ The app associates the two new threads with the saved local Aiden project. Their
 Shared status/decisions: `/Users/sambitbiswas/.codex-workspaces/rune-port-coordination/2026-11-06/`. Root has already sent both threads the common baseline and platform seam findings. Explicit Codex thread messages relay dependencies; shared files retain durable decisions and evidence. Fresh GPT-6.1 Sol high reviews remain mandatory after every lane round and integrated round.
 
 Initial platform inspection: `main/services/terminal.ts` has owner and PTY injection seams; `main/services/browser/service.ts` directly owns Electron browser views, session partitions and popup/permission lifetimes. This is source evidence for adapter work, not completed engine feasibility or parity acceptance. The parent continues the platform inventory and acceptance work in that lane.
+
+## Bounded first checkpoint
+
+All three independently reviewed deliverables are integrated; see [checkpoint](round0-checkpoint.md). Host and UI threads are paused at their integration-ready boundaries. Root owns combined validation and a fresh integrated review before publishing the next shared baseline. Full Round 0 remains open.
