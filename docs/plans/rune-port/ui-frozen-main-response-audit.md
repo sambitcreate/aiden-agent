@@ -71,4 +71,6 @@ The existing ARIA captures describe Electron's settled chat only. Rune questions
 
 The [callback proposal](ui-response-boundary-proposal.md) describes the intended `ui.rs` inputs and intents. It requests root assignment for authority projection, typed snapshots, stable attempts/receipts, daemon responder lifetime, transport serialization, deadline and follow-up policy, capability admission and behavioral fixtures. No callback name or wire change is accepted by this document.
 
+UI activation/navigation ownership is ephemeral; the unresolved attempt's identity and immutable response payload must survive relaunch under root's durable storage policy. Invalidating a UI binding must not delete that receipt. A changed answer or scope cannot reuse its key with a changed body, and ambiguity cannot authorize a fresh key.
+
 No plan status changed. Root retains the plan index, reconciliation/CI gate, manifests and installation. After a fresh independent GPT-6.1 Sol high review, this lane stops at the documentation handoff until root publishes an accepted baseline and assigns implementation boundaries.
