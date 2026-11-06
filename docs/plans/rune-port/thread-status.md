@@ -1,0 +1,17 @@
+# Active Rune migration threads
+
+2026-11-06: user assigned the parent one lane and requested the other two be launched as separate threads. Round 0 is active; no lane completion or full-parity claim is made here.
+
+| Lane | Owner | Execution checkout |
+| --- | --- | --- |
+| Host | **Aiden Rune — backend outcome parity**, GPT-6.1 Sol high; local thread `01a1b1c1-c0df-79e1-a7ff-b4b24a34f85d` | `/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos` |
+| UI | **Aiden Rune — native UI parity**, GPT-6.1 Sol high; local thread `01a1b1c1-c30c-7c71-b1ee-526458efd6a3` | `/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos` |
+| Platform/integration | Parent thread; lane implementation stays on `feature/rune-port-platform`, integration stays on `feature/rune-port-integration` | Platform: `/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-platform/aiden-macos`; integration: original `ios-723af320` checkout |
+
+All lanes started at `b8c3a0da1d5a71724908d766acbebfb2b156fc85`. Root fetched and verified current main `f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc`: 360 commits and 969 files changed beyond reference `bc663001`. The host lane confirms Remote revision53→59. Inventories must cover both exact refs before a coordinated baseline update; no lane merges main independently.
+
+The app associates the two new threads with the saved local Aiden project. Their launch instructions explicitly require every command/edit to use the prepared worktree; both threads' actual command working directories were verified. They must not edit the default main checkout or create duplicate worktrees.
+
+Shared status/decisions: `/Users/sambitbiswas/.codex-workspaces/rune-port-coordination/2026-11-06/`. Root has already sent both threads the common baseline and platform seam findings. Explicit Codex thread messages relay dependencies; shared files retain durable decisions and evidence. Fresh GPT-6.1 Sol high reviews remain mandatory after every lane round and integrated round.
+
+Initial platform inspection: `main/services/terminal.ts` has owner and PTY injection seams; `main/services/browser/service.ts` directly owns Electron browser views, session partitions and popup/permission lifetimes. This is source evidence for adapter work, not completed engine feasibility or parity acceptance. The parent continues the platform inventory and acceptance work in that lane.

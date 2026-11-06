@@ -1,6 +1,6 @@
 # Aiden Rune outcome-parity migration
 
-Status: Planned; standalone v0.2 foundation delivered locally, three isolated lane checkouts prepared (2026-11-06). This is the active full-port plan. The [v0.1 record](rune-macos-v01-plan.md) and [managed-host v0.2 record](rune-local-host-v02-plan.md) describe prototypes, not desktop replacement acceptance.
+Status: Active Round 0 (2026-11-06); parent owns Mac platform/integration, and dedicated GPT-6.1 Sol high backend/UI threads are running in their prepared worktrees. This is the active full-port plan. The [v0.1 record](rune-macos-v01-plan.md) and [managed-host v0.2 record](rune-local-host-v02-plan.md) describe prototypes, not desktop replacement acceptance.
 
 ## Objective and reference
 
