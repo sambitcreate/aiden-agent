@@ -44,3 +44,9 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer AIDEN_ANALYTICS=0 
 ```
 
 Fresh independent GPT-6.1 Sol high review is required before integration. It must keep the demonstrated stored-leaf repair separate from the original unexplained fresh-profile failure. Full Rune parity, accepted baseline advancement and real-account/device/release gates remain open.
+
+## Recurrent failure and exact-handshake diagnostics
+
+The corrected canonical run on the inventory correctness repair again failed default Remote startup with `CERT_SIGNATURE_FAILURE`:261total,256passed,2failed,3skipped ([log](evidence/cli-gates/canonical-cli-review-fix.log.txt)). The retention helper preserved the actual fixture's public certificates in [startup-e8dhWJ](evidence/cli-gates/startup-e8dhWJ/verification.json). Post-failure Node checks report valid CA and leaf signatures; independent OpenSSL and the still-running listener's new strict handshake also verify successfully, and that new presented chain matches the retained disk identities. These observations do not prove which CA and peer bytes the original failed handshake used. The wrong-issuer repair remains a separately demonstrated correction; neither original gate is accepted.
+
+The startup fixture now additionally captures the exact CA buffer passed to the failing HTTPS request and its bounded public peer DER chain at Node's `secure` event, before authorization failure can destroy the socket. Only failed requests persist these public bytes. Strict verification and the original exception remain intact; there is no handshake retry or verification bypass. A deterministic wrong-CA HTTPS fixture independently proves zero admitted HTTP requests, exact CA/peer byte retention, and failed leaf verification under the supplied CA ([capture test](evidence/cli-gates/tls-capture-green.log.txt)). This closes an evidence gap; it does not establish the recurrent TLS failure's cause.

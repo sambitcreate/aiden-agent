@@ -1,0 +1,20 @@
+{
+  "node": "v22.23.4",
+  "originalCode": "CERT_SIGNATURE_FAILURE",
+  "originalMessage": "certificate signature failure",
+  "caSha256": "b9d9b4044abf438618478dfb98583ae293757e95609c9adf2f4061defdb9162f",
+  "leafSha256": "c827d6a2f72a1959b86d62ac7a69f9ceac73743edf03c1fc689afd3ed9b4554c",
+  "caSelfSignature": true,
+  "leafSignature": true,
+  "openssl": "OpenSSL 4.1.0 23 Oct 2026 (Library: OpenSSL 4.1.0 23 Oct 2026)",
+  "independentVerify": {
+    "status": 0,
+    "stdout": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/build/tls-failures/startup-e8dhWJ/server-certificate.pem: OK\n",
+    "stderr": ""
+  },
+  "presentedChain": {
+    "status": 0,
+    "stderr": "Connecting to 127.0.0.1\nCan't use SSL_get_servername\ndepth=1 CN=Aiden Agent Local CA\nverify return:1\ndepth=0 CN=Aiden Agent Local\nverify return:1\nDONE\n",
+    "certificateCount": 2
+  }
+}

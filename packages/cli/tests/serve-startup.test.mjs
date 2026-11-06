@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { request as httpsRequest } from "node:https";
+import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,12 +52,32 @@ async function startServing(t, command, args, env, ready) {
   return { child, output };
 }
 
-function unauthenticatedRemoteRequest(agentDir, port) {
+function unauthenticatedRemoteRequest(agentDir, port, evidence) {
   const ca = readFileSync(join(agentDir, "remote-tls", "ca-certificate.pem"));
+  if (evidence) evidence.requestCa = Buffer.from(ca);
   return new Promise((resolveRequest, reject) => {
     const request = httpsRequest({ hostname: "127.0.0.1", port, ca, path: "/api/aiden/v1/workspaces", headers: { "aiden-protocol-version": "1" } }, (response) => {
       response.resume();
       response.on("end", () => resolveRequest(response.statusCode));
+    });
+    if (evidence) request.once("socket", (socket) => {
+      const capture = () => {
+        try {
+          const chain = [], seen = new Set();
+          let certificate = socket.getPeerCertificate(true);
+          while (certificate?.raw && chain.length < 8) {
+            const fingerprint = createHash("sha256").update(certificate.raw).digest("hex");
+            if (seen.has(fingerprint)) break;
+            seen.add(fingerprint); chain.push(Buffer.from(certificate.raw));
+            certificate = certificate.issuerCertificate;
+          }
+          if (chain.length) evidence.requestPeerDer = chain;
+        } catch (error) { evidence.captureError = error.message; }
+      };
+      // Node 22 emits secure before onConnectSecure validates and may destroy
+      // the socket. Observe public certificates without changing that decision.
+      socket.prependListener("secure", capture);
+      socket.once("error", capture);
     });
     request.setTimeout(15_000, () => request.destroy(new Error("Remote request timed out")));
     request.on("error", reject);
@@ -66,10 +86,13 @@ function unauthenticatedRemoteRequest(agentDir, port) {
 }
 
 /** Preserve only public certificates from this fixture's disposable profile. */
-function retainSyntheticTlsFailure(agentDir, port, error) {
+function retainSyntheticTlsFailure(agentDir, port, error, evidence) {
   const base = join(pkg, "build", "tls-failures"); mkdirSync(base, { recursive: true, mode: 0o700 });
   const directory = mkdtempSync(join(base, "startup-"));
   for (const name of ["ca-certificate.pem", "server-certificate.pem"]) copyFileSync(join(agentDir, "remote-tls", name), join(directory, name));
+  if (evidence?.requestCa) writeFileSync(join(directory, "request-ca.pem"), evidence.requestCa, { mode: 0o600 });
+  const requestPeer = (evidence?.requestPeerDer ?? []).map(der => new X509Certificate(der));
+  if (requestPeer.length) writeFileSync(join(directory, "request-peer-chain.pem"), requestPeer.map(c => c.toString()).join("\n"), { mode: 0o600 });
   const ca = new X509Certificate(readFileSync(join(directory, "ca-certificate.pem")));
   const leaf = new X509Certificate(readFileSync(join(directory, "server-certificate.pem")));
   const verify = spawnSync("openssl", ["verify", "-purpose", "sslserver", "-CAfile", join(directory, "ca-certificate.pem"), join(directory, "server-certificate.pem")], { encoding: "utf8", timeout: 5000 });
@@ -79,6 +102,12 @@ function retainSyntheticTlsFailure(agentDir, port, error) {
   if (presented.length) writeFileSync(join(directory, "presented-chain.pem"), presented.join("\n") + "\n", { mode: 0o600 });
   const digest = certificate => createHash("sha256").update(certificate.raw).digest("hex");
   writeFileSync(join(directory, "verification.json"), JSON.stringify({ node: process.version, originalCode: error.code, originalMessage: error.message,
+    failedRequest: {
+      caSha256: evidence?.requestCa ? digest(new X509Certificate(evidence.requestCa)) : null,
+      peerSha256: requestPeer.map(digest),
+      leafSignatureWithRequestCa: requestPeer.length && evidence?.requestCa ? requestPeer[0].verify(new X509Certificate(evidence.requestCa).publicKey) : null,
+      captureError: evidence?.captureError ?? null,
+    },
     caSha256: digest(ca), leafSha256: digest(leaf), caSelfSignature: ca.verify(ca.publicKey), leafSignature: leaf.verify(ca.publicKey),
     openssl: spawnSync("openssl", ["version"], { encoding: "utf8", timeout: 5000 }).stdout?.trim(),
     independentVerify: { status: verify.status, stdout: verify.stdout, stderr: verify.stderr },
@@ -86,6 +115,37 @@ function retainSyntheticTlsFailure(agentDir, port, error) {
   }, null, 2), { mode: 0o600 });
   return directory;
 }
+
+test("startup TLS diagnostics retain the failed request's exact CA and public peer chain under strict verification", async (t) => {
+  const { agentDir } = sandbox(t), directory = join(agentDir, "remote-tls");
+  mkdirSync(directory, { recursive: true });
+  const certificate = join(directory, "server-certificate.pem"), key = join(directory, "server-key.pem"), ca = join(directory, "ca-certificate.pem");
+  for (const [output, privateKey] of [[certificate, key], [ca, join(directory, "wrong-ca-key.pem")]]) {
+    const generated = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1", "-subj", "/CN=Startup TLS evidence fixture", "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", privateKey, "-out", output], { encoding: "utf8", timeout: 5000 });
+    assert.equal(generated.status, 0, generated.stderr);
+  }
+  const actualCertificate = new X509Certificate(readFileSync(certificate)), requestCa = readFileSync(ca), evidence = {};
+  let admittedRequests = 0;
+  const server = createHttpsServer({ key: readFileSync(key), cert: readFileSync(certificate) }, (_request, response) => { admittedRequests++; response.end("must not be admitted"); });
+  await new Promise(resolveListen => server.listen(0, "127.0.0.1", resolveListen));
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolveClose => server.close(resolveClose)); });
+  let failure;
+  await assert.rejects(unauthenticatedRemoteRequest(agentDir, server.address().port, evidence), error => { failure = error; return typeof error.code === "string"; });
+  assert.equal(admittedRequests, 0, "strict verification must reject the wrong CA before any HTTP request");
+  assert.deepEqual(evidence.requestCa, requestCa);
+  assert.ok(evidence.requestPeerDer.length >= 1, "capture must run before authorization failure destroys the socket");
+  assert.deepEqual(evidence.requestPeerDer[0], actualCertificate.raw);
+  assert.equal(new X509Certificate(evidence.requestPeerDer[0]).verify(new X509Certificate(requestCa).publicKey), false);
+  const retained = retainSyntheticTlsFailure(agentDir, server.address().port, failure, evidence);
+  t.after(() => rmSync(retained, { recursive: true, force: true }));
+  assert.deepEqual(readFileSync(join(retained, "request-ca.pem")), requestCa);
+  assert.deepEqual(new X509Certificate(readFileSync(join(retained, "request-peer-chain.pem"))).raw, actualCertificate.raw);
+  const verification = JSON.parse(readFileSync(join(retained, "verification.json")));
+  assert.equal(verification.originalCode, failure.code);
+  assert.equal(verification.failedRequest.leafSignatureWithRequestCa, false);
+  assert.equal(verification.failedRequest.caSha256, createHash("sha256").update(new X509Certificate(requestCa).raw).digest("hex"));
+  assert.equal(verification.failedRequest.peerSha256[0], createHash("sha256").update(actualCertificate.raw).digest("hex"));
+});
 
 test("aiden serve starts Remote by default, reports it, and opens no pairing window without a terminal", async (t) => {
   const { agentDir, env } = sandbox(t);
@@ -98,9 +158,10 @@ test("aiden serve starts Remote by default, reports it, and opens no pairing win
   assert.match(status.remote.lanEndpoint, new RegExp(`^https://[^/]+:${status.remote.lanPort}/api/aiden/v1$`));
 
   // The listener is real and admits nobody without a paired credential.
-  try { assert.equal(await unauthenticatedRemoteRequest(agentDir, status.remote.lanPort), 401); }
+  const tlsRequestEvidence = {};
+  try { assert.equal(await unauthenticatedRemoteRequest(agentDir, status.remote.lanPort, tlsRequestEvidence), 401); }
   catch (error) {
-    try { t.diagnostic(`Synthetic TLS failure evidence: ${retainSyntheticTlsFailure(agentDir, status.remote.lanPort, error)}`); }
+    try { t.diagnostic(`Synthetic TLS failure evidence: ${retainSyntheticTlsFailure(agentDir, status.remote.lanPort, error, tlsRequestEvidence)}`); }
     catch (capture) { t.diagnostic(`TLS evidence capture also failed: ${capture.message}`); }
     throw error;
   }
