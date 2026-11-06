@@ -19,3 +19,7 @@ The reviewer found one P2 factual ambiguity in UI-Q-02. The initial wording said
 This audit ran no tests, builds, installations or new captures. Hash checks and source review are appropriate to its documentation-only scope. No plan status, accepted source baseline, protocol, UI score or installed artifact changes. The final review-record commit adds this receipt and a lane memory update; exact-head scope confirmation is requested separately before handoff.
 
 The [audit](ui-frozen-main-response-audit.md) and [callback proposal](ui-response-boundary-proposal.md) identify implementation and accessibility gaps. Root retains reconciliation acceptance and the daemon/controller/transport/UI assignment.
+
+## Root integration review
+
+Root fast-forwarded the identical final lane tree at `a21ebbb493416498047251ac12da60a90aab7acb`. A fresh independent GPT-6.1 Sol high integration reviewer found no actionable issues in that exact candidate against `068121efa`. It independently verified all 38 source versions, 35 artifact hashes, four unchanged Rune source hashes and eight short-fixture PNG comparisons, checked the corrected keyboard semantics against frozen f7, and reviewed ephemeral binding versus durable immutable intent and unresolved receipts. Checkout and diff checks were clean. Archive execution provenance from the earlier lane review was not repeated. This is documentation acceptance only; production source remains equivalent to 068, installed source remains e917, and frozen-main runtime reconciliation is still pending.

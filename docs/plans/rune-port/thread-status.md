@@ -19,3 +19,7 @@ Initial platform inspection: `main/services/terminal.ts` has owner and PTY injec
 ## Bounded first checkpoint
 
 All three independently reviewed deliverables are integrated; see [checkpoint](round0-checkpoint.md). The first shared checkpoint is `87b623d30`; its integrated checks and fresh review passed. The UI daily-chat slice and editor-cap correction have passed lane/root source reviews and are integrated; see [integration record](ui-chat-integration.md). The host response-contract slice has also passed lane/root reviews and integrated Node22 checks; see [response review](host-response-review.md). Host runtime wiring awaits root-owned baseline/interface reconciliation. Full Round 0 remains open.
+
+## UI response audit accepted
+
+Documentation-only candidate `a21ebbb493416498047251ac12da60a90aab7acb` is integrated after fresh lane and root GPT-6.1 Sol high reviews. See [audit](ui-frozen-main-response-audit.md), [boundary proposal](ui-response-boundary-proposal.md) and [review](ui-response-audit-review.md). Production source remains equivalent to `068121efa`; the installed app remains `e91708da`. UI waits for root-assigned daemon/controller/transport interfaces. Host is repairing the two intermittent CLI failures on a separate frozen-main working candidate; that candidate has not advanced the accepted production baseline.
