@@ -1,0 +1,16 @@
+{
+  "id": "rune-ui-round0-v1",
+  "workspace": "Notes",
+  "model": "Aiden E2E Vision",
+  "provider": "LM Studio",
+  "prompt": "Explain the fixture in one sentence.",
+  "title": "Deterministic E2E response received",
+  "reply": "This synthetic conversation checks the same text in both Aiden interfaces.",
+  "draft": "Continue with a short example.",
+  "profile": "E2E Local User",
+  "viewport": [1200, 800],
+  "minimum": [680, 560],
+  "scale": 1,
+  "settledSeconds": 1,
+  "themes": ["light", "dark"]
+}

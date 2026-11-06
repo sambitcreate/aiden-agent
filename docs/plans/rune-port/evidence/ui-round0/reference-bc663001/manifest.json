@@ -1,0 +1,40 @@
+{
+  "source_ref": "bc663001f5efe88e94d26be8d2e7828ed92cfec4",
+  "source_archive_sha256": "4d770d6bd435fd8447e56e4344eeedf3b66b0a4a91107082b33dfbc42e2dfc0e",
+  "fixture_id": "rune-ui-round0-v1",
+  "source_environment": "exact git archive over isolated Space source; npm ci using that ref lockfile",
+  "platform": "Linux arm64 Cua Space rune-ui",
+  "command": "bash packages/rune-macos/tests/ui-parity/capture-reference.sh bc663001f5efe88e94d26be8d2e7828ed92cfec4",
+  "result": "2 Playwright scenarios passed; 8 PNGs + geometry + ARIA snapshots",
+  "limitations": [
+    "Linux fonts/window controls are not Mac parity evidence",
+    "Generated workspace suffix, response timing and usage are unmasked",
+    "Reduced-motion settled stills, no timed motion trace"
+  ],
+  "artifacts": {
+    "chat-dark.aria.txt": "c894c893a643122819fa3510087729af482d6bf2152d342f224d4d20d2fb72c2",
+    "chat-dark.json": "6873b2378dca7f089a301c151953253b41d75edabe515662e6257cc5af483f1a",
+    "chat-dark.png": "3ba44d09ca1b2fec7aac2850bccc01f853626c91e109c4e1a115520c90254464",
+    "chat-light.aria.txt": "10effe42aaecc439cadaaa777a91ce454064b04f609c9864c472704a0084947a",
+    "chat-light.json": "b44b31d3c66558f86e1efb50a84ce38d9db9b8c08bb54f1be6ed394fead1ccf2",
+    "chat-light.png": "395fbcbdf98d070f2f4e3113a4d493e9b30259ae521eaf363ae8f283591821a8",
+    "chat-minimum-dark.aria.txt": "17b0cdaba03715139111f80a2a265264900ac1ac07dafa5524a9163b6dc651dd",
+    "chat-minimum-dark.json": "435975bbac3c2ae9133ac203d6c810f45e5a5ca5f694a8b2191b21fcc97d4beb",
+    "chat-minimum-dark.png": "157d7554eff8c9ced52d1d4ffd2f16c5e6cf63fdd414be09838a37279112aaa0",
+    "chat-minimum-light.aria.txt": "5d25933589c98ba05e785cb81a93bbdf2905991ad1c3de101da3f60111275d22",
+    "chat-minimum-light.json": "cc79c5e87dd7f92290e75eb76b2a683117ec2d6787cb9edfba5eeecdf749efc1",
+    "chat-minimum-light.png": "60009b294158e56aa289700bae397c8ceab5650fee4f1ee41a50d20a27bb9e1e",
+    "onboarding-dark.aria.txt": "eb401ba364a03a5a265795722c265313711d7f43501ec0f59604702d6938d43c",
+    "onboarding-dark.json": "59631f0c7d51c9393f88a955ceffe44d7bdaef4eec29689e5b52c01da12d02d4",
+    "onboarding-dark.png": "32315bec64938612d07778aeb5c71c8719f90a5d69d74b9dcbdbf3b0a6c9a3c9",
+    "onboarding-light.aria.txt": "eb401ba364a03a5a265795722c265313711d7f43501ec0f59604702d6938d43c",
+    "onboarding-light.json": "6ed6704d40cb64c4e751eaff317e3d617ed3c37efe80a48b87a521d8914b428e",
+    "onboarding-light.png": "aa86f746d367e3c2baeadbb18f7aa255e7369b442e78766cb95ececd8307d2eb",
+    "providers-dark.aria.txt": "76296ebb8e6492e8bd2e34635b47bb3a542871d749981373ef1f718b2a17d7e2",
+    "providers-dark.json": "276f57fc06325d51513c080f5da1b12a30edf7d693cd2d85868ec65998334892",
+    "providers-dark.png": "929692fca4808e819020f787f4fbf77ff31f4791ef9a54e5dba07445f93d92c9",
+    "providers-light.aria.txt": "6436bcbcb867b4a8adad81656fccaa166b37007bab0718782fb0af5d5e7ed925",
+    "providers-light.json": "b3ac8420971946984915bb645c89573ee61e96f80dffb6a898d314b8ba52450c",
+    "providers-light.png": "5b920ed2250b7193bd57218293f8886b2c596e30af043df57c5697bc8553f99a"
+  }
+}

@@ -1,0 +1,23 @@
+- status
+- region "Notifications alt+T"
+- dialog "Set up Aiden":
+  - heading "Set up Aiden" [level=2]
+  - paragraph: Add your profile and a model connection, then review Aiden's core features.
+  - region "Set up Aiden":
+    - complementary:
+      - heading "Set up Aiden" [level=1]
+      - paragraph: Add your profile and one model connection. You can change either later in Settings.
+      - list "Setup progress":
+        - listitem: 1 Your profile
+        - listitem: 2 Model provider
+        - listitem: 3 Ready to go
+    - text: Step 1 of 3
+    - main:
+      - heading "What should Aiden call you?" [level=2]
+      - paragraph: This personalizes your profile and model context on this device.
+      - text: Name
+      - textbox "Name":
+        - /placeholder: Your name
+      - text: Stored privately on this device.
+    - button "Back" [disabled]
+    - button "Next" [disabled]

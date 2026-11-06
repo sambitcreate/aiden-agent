@@ -1,0 +1,21 @@
+{
+  "score": 29.5,
+  "categories": {
+    "layout": 12.5,
+    "typography": 5.0,
+    "surfaces": 7.0,
+    "controls": 2.5,
+    "state_motion": 2.5
+  },
+  "unmeasured": [
+    "typography.family",
+    "typography.metrics",
+    "surfaces.radii",
+    "state_motion.feedback",
+    "state_motion.transitions",
+    "state_motion.reduced_motion"
+  ],
+  "hard_gates_pass": false,
+  "independently_confirmed": false,
+  "accepted": false
+}

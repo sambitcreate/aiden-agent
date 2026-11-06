@@ -1,0 +1,37 @@
+{
+  "fixture": "rune-ui-round0-v1",
+  "head": "b8c3a0da1d5a71724908d766acbebfb2b156fc85",
+  "platform": "macOS",
+  "scale": 1,
+  "motion": "reduced, settled stills only",
+  "binary_sha256": "ba6b3fa740174d831e4bc87a88403fcf6f56bb0bc9a78b1e42b1b6a0474c86fb",
+  "source_sha256": {
+    "packages/rune-macos/src/ui.rs": "657c35351d0d27922a1b2693af9595a015a4af1e1507f7c2ad8885d8b106f056",
+    "packages/rune-macos/src/theme.rs": "6ce9dc572e62e065e1b16fb151a835a72ea4315b94327505d7ae32190f3242c7",
+    "packages/rune-macos/examples/ui-parity.rs": "cedaee88d760d9b775df2d824ec8b067bc5c350c439a0aff06350ea5d5bb359b",
+    "packages/rune-macos/tests/ui-parity/core.json": "c39a3731ec1184dc11d0db0a837ebe20aec37485405afad101325ab1d8ceabbd"
+  },
+  "artifacts": {
+    "chat-dark.json": "30cec7e99dc27be704528e538e9599eaaa4ff3d756414dbc2058a63f056eed14",
+    "chat-dark.png": "9b9c30c9966ebaf461d1d0e24ffdd6132dd0a9d3758f0fb1dffe243ac19d6dfc",
+    "chat-light.json": "ce42a7d5c56f0843ab56cc0df7622b17c8b1833773dc4839d2f24d92de99f36c",
+    "chat-light.png": "be75bf888695e9412cfd9a1cc70d52628f9bea4693b5d729505cb5bb6cb1dce4",
+    "chat-minimum-dark.json": "eede4cf198f68228e0d8dbce71ba1ea177cca80b5a1fdd748960f4c571fa63f3",
+    "chat-minimum-dark.png": "b294f2f77d905034a65360eb6e8fab3d0536f8613ab8c9556efa4fd1b6a061aa",
+    "chat-minimum-light.json": "290d2d9d5c7a86406af885e3dde32d5c987675ef5a7d4492f87059648b4a7d34",
+    "chat-minimum-light.png": "58805015998bd560633a84fcefe92c653b4fc12746ad96296f4a08b4c0fdef12",
+    "onboarding-dark.json": "1ec9f039ba6fc0a8e2d915212f541fe69393aadfcad5ec5c0d3a588389cbf831",
+    "onboarding-dark.png": "ca1a1025f9cc9f63a8d11ae4bafe8128387ce0c1db823e180149b304fa825f59",
+    "onboarding-light.json": "8c6f0bdcbb5fd9f04b51b021c9dddafd53a8a0df875394669dde6d5c4e27bbc6",
+    "onboarding-light.png": "e146bc90b8fbc841aee4d0385e63708e4d842c198febaf9634fba2e0a7f946a3",
+    "providers-dark.json": "c71e997051ffda76df99e48b262229a91489b4ec19fbbb1c31529adcdb7a64d1",
+    "providers-dark.png": "60a96b14c283fffed5306b86fee9eef803e757f0ecefcbeb328c3f001845efc6",
+    "providers-light.json": "efb62c5697c88e550fed90599f62344875455c5c19b13783a55d8f260b79175c",
+    "providers-light.png": "ee84456919d3a1019798835a30aad93d16384ecd1c9866e8736c47150fe610c1"
+  },
+  "limitations": [
+    "No worker or real server",
+    "No motion timing evidence",
+    "No VoiceOver, IME or live account acceptance"
+  ]
+}
