@@ -1,0 +1,47 @@
+{
+  "fixture": "rune-ui-round0-v1",
+  "head": "e5910b8cc268916997756a1106fe3f7e7bc3f43d",
+  "platform": "macOS",
+  "scale": 1,
+  "motion": "reduced, settled stills only",
+  "pointer": "rest, [viewport width - 8, viewport height / 2], scripted before settle",
+  "capture_source_sha256": "b03ada8c4d2a3770a3006dc4c29b17c66d90955b2a103b6a76d6715d9771becc",
+  "binary_sha256": "1b39b548322f980fdfaf0c313e2924561c5eade2717d02e7b268f0fd57fd6a84",
+  "source_sha256": {
+    "packages/rune-macos/src/ui.rs": "357f11da86fe957ccc1fb6abfed3f0e487a070d63b0ff70b4bc349080ebef837",
+    "packages/rune-macos/src/theme.rs": "ac68157317fa8af0ecaabcd160ed127a4f515b107b25ec69b17c81ea31bd3fc6",
+    "packages/rune-macos/examples/ui-parity.rs": "cedaee88d760d9b775df2d824ec8b067bc5c350c439a0aff06350ea5d5bb359b",
+    "packages/rune-macos/tests/ui-parity/core.json": "c39a3731ec1184dc11d0db0a837ebe20aec37485405afad101325ab1d8ceabbd"
+  },
+  "artifacts": {
+    "onboarding-light.png": "e146bc90b8fbc841aee4d0385e63708e4d842c198febaf9634fba2e0a7f946a3",
+    "onboarding-light.json": "8c6f0bdcbb5fd9f04b51b021c9dddafd53a8a0df875394669dde6d5c4e27bbc6",
+    "onboarding-light.pointer.json": "2a1f7f5226ea487db924a07af751529754b6b7fb1e8390fe343fdf85e812a187",
+    "providers-light.png": "ee84456919d3a1019798835a30aad93d16384ecd1c9866e8736c47150fe610c1",
+    "providers-light.json": "efb62c5697c88e550fed90599f62344875455c5c19b13783a55d8f260b79175c",
+    "providers-light.pointer.json": "2a1f7f5226ea487db924a07af751529754b6b7fb1e8390fe343fdf85e812a187",
+    "chat-light.png": "9365c4b22a073e7766082874fec45b423ecf327f36d6aecd9a05c18dee399c9f",
+    "chat-light.json": "e6b396b1094d49635d0c345cd57007fcdc4f6708aeac6658c2cf823d7795d069",
+    "chat-light.pointer.json": "2a1f7f5226ea487db924a07af751529754b6b7fb1e8390fe343fdf85e812a187",
+    "chat-minimum-light.png": "0d6e83f2e114941c8eea5d33bd6c794a5c4a5c09c2c718aa1d216a7d58b6e2e6",
+    "chat-minimum-light.json": "34b0c37a4832b23eda3df0a5541c45bdcfc16252eed2c2c8bef190c4848a2c7c",
+    "chat-minimum-light.pointer.json": "355f779ff117a15bf5fef1ee13890964f232b9c60189ee5fe208615cca256622",
+    "onboarding-dark.png": "ca1a1025f9cc9f63a8d11ae4bafe8128387ce0c1db823e180149b304fa825f59",
+    "onboarding-dark.json": "1ec9f039ba6fc0a8e2d915212f541fe69393aadfcad5ec5c0d3a588389cbf831",
+    "onboarding-dark.pointer.json": "2a1f7f5226ea487db924a07af751529754b6b7fb1e8390fe343fdf85e812a187",
+    "providers-dark.png": "60a96b14c283fffed5306b86fee9eef803e757f0ecefcbeb328c3f001845efc6",
+    "providers-dark.json": "c71e997051ffda76df99e48b262229a91489b4ec19fbbb1c31529adcdb7a64d1",
+    "providers-dark.pointer.json": "2a1f7f5226ea487db924a07af751529754b6b7fb1e8390fe343fdf85e812a187",
+    "chat-dark.png": "ad146fcb4f1d7f5a9f6404e1900161a3c7c21e369320aa59f0333962f8a0c7e7",
+    "chat-dark.json": "634da2512c4c41201caf4e11c5997f88a0d6a20607917ca7fcbaa46d40be9204",
+    "chat-dark.pointer.json": "2a1f7f5226ea487db924a07af751529754b6b7fb1e8390fe343fdf85e812a187",
+    "chat-minimum-dark.png": "4a2f82ba3ba4a737025ab96bead353d8c7681c022dc27b986186c9c883dcd6e8",
+    "chat-minimum-dark.json": "edb21f7381dc5a438b91b68493dc2f6dcd5dd4df526deb1a5f4592cea5a2b0f8",
+    "chat-minimum-dark.pointer.json": "355f779ff117a15bf5fef1ee13890964f232b9c60189ee5fe208615cca256622"
+  },
+  "limitations": [
+    "No worker or real server",
+    "No motion timing evidence",
+    "No VoiceOver, IME or live account acceptance"
+  ]
+}

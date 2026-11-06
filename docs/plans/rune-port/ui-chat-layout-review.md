@@ -11,3 +11,7 @@ The original 59-pass/one-failure full run and its single targeted rerun are reta
 The [slice record](ui-chat-layout-slice.md) and [retained evidence](evidence/ui-chat-slice) contain the exact commands, source references and measured differences. No scoring rubric was frozen and no new overall score was proposed. Default horizontal offset, minimum Linux/native scrollbar occupancy, font rasterization/baselines, exact corners, motion, VoiceOver, real Mac IME, Retina/multiple displays, mobile/live/provider/device and installed-release acceptance remain open. Missing controls, questions and structured approvals remain separate root-assigned work.
 
 The final documentation/result commit contains only this report, corrected test logs and status documentation. Exact-head confirmation of that commit is recorded in the shared UI status before root integration. Production source and captured images remain the reviewed candidate's exact content.
+
+## Root integration finding, 2026-11-06
+
+The root integration reviewer later found that the editor's `.max_h(180)` replaced the seven-line limit installed by Rune `auto_grow`. The earlier lane review missed this regression; the integrated/staged candidate was not accepted or installed. The [editor cap correction](ui-editor-cap-correction.md) records the reproduced 180px failure, corrected independent height/reachability test at both window sizes, 60/60 Rust result and unchanged short-fixture captures. Corrected-candidate confirmation is recorded separately before root integration.

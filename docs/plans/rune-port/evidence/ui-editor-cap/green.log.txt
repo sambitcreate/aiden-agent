@@ -1,0 +1,114 @@
+   Compiling aiden-rune v0.2.0 (/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos)
+warning: field `0` is never read
+  --> src/host.rs:31:13
+   |
+31 |     OpenUrl(String),
+   |     ------- ^^^^^^
+   |     |
+   |     field in this variant
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+   |
+31 -     OpenUrl(String),
+31 +     OpenUrl(()),
+   |
+
+warning: function `retain` is never used
+   --> src/idempotency.rs:270:8
+    |
+270 | pub fn retain(c: &Connection, kind: &str, body: &serde_json::Value) -> Result<String, RemoteError> {
+    |        ^^^^^^
+
+warning: function `complete` is never used
+   --> src/idempotency.rs:292:8
+    |
+292 | pub fn complete(
+    |        ^^^^^^^^
+
+warning: field `no_workspace` is never read
+   --> src/remote.rs:121:9
+    |
+116 | pub struct Workspace {
+    |            --------- field in this struct
+...
+121 |     pub no_workspace: bool,
+    |         ^^^^^^^^^^^^
+    |
+    = note: `Workspace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `workspace_id` and `revision` are never read
+   --> src/remote.rs:127:9
+    |
+125 | pub struct Chat {
+    |            ---- fields in this struct
+126 |     pub id: String,
+127 |     pub workspace_id: String,
+    |         ^^^^^^^^^^^^
+...
+133 |     pub revision: String,
+    |         ^^^^^^^^
+    |
+    = note: `Chat` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: field `features` is never read
+   --> src/remote.rs:160:9
+    |
+156 | pub struct Server {
+    |            ------ field in this struct
+...
+160 |     pub features: Vec<String>,
+    |         ^^^^^^^^
+    |
+    = note: `Server` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `turn_id` and `status` are never read
+   --> src/remote.rs:166:9
+    |
+165 | pub struct TurnReceipt {
+    |            ----------- fields in this struct
+166 |     pub turn_id: String,
+    |         ^^^^^^^
+167 |     pub stream_id: String,
+168 |     pub status: String,
+    |         ^^^^^^
+    |
+    = note: `TurnReceipt` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: methods `stream_status`, `current_run_events`, `run_events`, and `run_events_cancellable` are never used
+   --> src/remote.rs:670:12
+    |
+482 | impl Client {
+    | ----------- methods in this implementation
+...
+670 |     pub fn stream_status(&self, id: &str) -> Result<Value> {
+    |            ^^^^^^^^^^^^^
+...
+745 |     pub fn current_run_events(
+    |            ^^^^^^^^^^^^^^^^^^
+...
+767 |     pub fn run_events(
+    |            ^^^^^^^^^^
+...
+775 |     pub fn run_events_cancellable(
+    |            ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `path` is never read
+   --> src/ui.rs:113:9
+    |
+110 | pub struct WorkspaceRow {
+    |            ------------ field in this struct
+...
+113 |     pub path: String,
+    |         ^^^^
+    |
+    = note: `WorkspaceRow` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: `aiden-rune` (bin "aiden-rune" test) generated 9 warnings
+    Finished `test` profile [unoptimized] target(s) in 1.83s
+     Running unittests src/main.rs (packages/rune-macos/target/debug/deps/aiden_rune-e2538c846e2c655a)
+
+running 1 test
+test ui::tests::minimum_composer_edits_unicode_and_submits_without_consuming_the_draft ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 0.09s
