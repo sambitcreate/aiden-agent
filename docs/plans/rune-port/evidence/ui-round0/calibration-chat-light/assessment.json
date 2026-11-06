@@ -1,0 +1,116 @@
+{
+  "fixture": "rune-ui-round0-v1/chat/light/1200x800",
+  "reference": "bc663001f5efe88e94d26be8d2e7828ed92cfec4",
+  "rubric": "round0-proposal-v1",
+  "slots": {
+    "layout.regions": {
+      "anchor": "major",
+      "reason": "Both have sidebar/transcript/composer, but header and workspace grouping are materially different; no missing major-region credit is assigned to the absent icon controls.",
+      "evidence": "reference [0,0,1200,410], native [0,0,1200,240]"
+    },
+    "layout.alignment": {
+      "anchor": "major",
+      "reason": "Composer left edge 411.5 versus314, error97.5px. Top edge652 versus633, error19px.",
+      "evidence": "chat.json composer anchor; native composer rect"
+    },
+    "layout.dimensions": {
+      "anchor": "major",
+      "reason": "Composer width640 versus832, error192px/30%; sidebar width272 versus260, error12px/4.4%.",
+      "evidence": "chat.json ASIDE/composer; native sidebar/composer rectangles"
+    },
+    "layout.density": {
+      "anchor": "missing",
+      "reason": "The required workspace navigation includes Scheduled, Bots, grouped Workspaces/Chats and Profile/Settings. Native instead shows one flat chat list and host controls. The layout treatment is fundamentally different.",
+      "evidence": "reference [0,80,272,720], native [0,60,260,740]"
+    },
+    "layout.reflow": {
+      "anchor": "major",
+      "reason": "Minimum views have different collapsed navigation and composer arrangements. This slot is the responsive layout comparison, not a claim that all controls work.",
+      "evidence": "reference chat-minimum-light.png; native chat-minimum-light.png"
+    },
+    "typography.family": {
+      "anchor": "unmeasured",
+      "reason": "System font resolves on different operating systems. Native Mac pair with fixed effective fonts is missing.",
+      "evidence": "reference chat.json font stacks; native manifest.json platform"
+    },
+    "typography.metrics": {
+      "anchor": "unmeasured",
+      "reason": "The native BODY14/20 token is known, but the reference transcript effective metrics were not exported in this first still. Do not award metrics points from source declarations alone.",
+      "evidence": "native theme.rs BODY; reference chat-light.png [411,160,650,40]"
+    },
+    "typography.wrapping": {
+      "anchor": "major",
+      "reason": "Native selected title wraps across two lines in a204px text box; Electron truncates the same title on one line. Reply and draft each fit one line.",
+      "evidence": "reference [10,299,242,36], native [28,168,204,40]"
+    },
+    "typography.hierarchy": {
+      "anchor": "major",
+      "reason": "Native adds You/Aiden role labels and changes header/workspace hierarchy; reference uses the message shape and inline metadata.",
+      "evidence": "reference [300,0,800,225], native [284,0,892,225]"
+    },
+    "surfaces.palette": {
+      "anchor": "major",
+      "reason": "Neutral canvas/sidebar samples differ by at most1channel and selected-row fill matches209,224,240. But reference Send fill is0,99,199 at[1018,754] versus native25,120,218 at[1066,726], max channel error25 >8. The worst sampled palette mismatch controls this slot.",
+      "evidence": "reference chat-light.png samples[80,450],[600,400],[20,315],[1018,754]; native matching roles[80,450],[600,400],[20,180],[1066,726]"
+    },
+    "surfaces.fills": {
+      "anchor": "minor",
+      "reason": "Reference raised composer interior251,251,251 versus255,255,255, max error4. User-message tint/raised state treatment also differs.",
+      "evidence": "reference [1000,730], native [1000,730]"
+    },
+    "surfaces.radii": {
+      "anchor": "unmeasured",
+      "reason": "Both claim40px composer radius but different extents prevent pixel-aligned corner measurement. Exact squircle versus native path equivalence is unverified.",
+      "evidence": "reference chat.json radius40px; native composer geometry and theme RADIUS_COMPOSER"
+    },
+    "surfaces.elevation": {
+      "anchor": "missing",
+      "reason": "Reference composer has visible low shadow around its perimeter; native is flat. Fundamental missing elevation treatment.",
+      "evidence": "reference [406,647,650,138], native [309,628,842,137]"
+    },
+    "controls.glyphs": {
+      "anchor": "missing",
+      "reason": "Native lacks the reference existing model provider mark and send arrow glyph family. Absent shell/composer controls are counted separately in affordances and hard gates.",
+      "evidence": "reference [810,740,232,28], native [338,708,792,36]"
+    },
+    "controls.geometry": {
+      "anchor": "major",
+      "reason": "Reference Send target is28x28 at1013.5,740. Native is71x36 at1059,708; width/center errors exceed4px.",
+      "evidence": "reference chat.json control Send message; native key send"
+    },
+    "controls.affordances": {
+      "anchor": "missing",
+      "reason": "Reference composer offers Attach, workspace access, context/usage, thinking and dictation. Native composer has only model selector and Send. Required control affordances are absent.",
+      "evidence": "reference [422,735,620,38], native [330,700,810,52]"
+    },
+    "state_motion.content": {
+      "anchor": "major",
+      "reason": "Prompt/reply/draft/model/workspace/title match. Native adds role labels, host subtitle and shortcut hint, and lacks response details. Workspace suffix/time/usage are documented fixture limitations.",
+      "evidence": "core.json; both chat-light.png and accessible trees"
+    },
+    "state_motion.feedback": {
+      "anchor": "unmeasured",
+      "reason": "Only settled text was compared. Active/disabled/loading/error feedback needs paired interactive scenarios.",
+      "evidence": "Round0 fixture list; settled chat pair"
+    },
+    "state_motion.transitions": {
+      "anchor": "unmeasured",
+      "reason": "No paired timed motion trace exists. Stills cannot establish transition timing.",
+      "evidence": "native manifest motion=settled stills only"
+    },
+    "state_motion.reduced_motion": {
+      "anchor": "unmeasured",
+      "reason": "The pair is a complete visible still with reduced motion on, but no interaction trace proves transitions preserve that pose.",
+      "evidence": "both chat-light.png; pending reduced-motion interaction trace"
+    }
+  },
+  "hard_gates": {
+    "interaction_outcomes": "unverified",
+    "keyboard_focus": "unverified",
+    "accessibility": "unverified",
+    "input_ime": "unverified",
+    "error_recovery": "unverified",
+    "consent_completion": "unverified"
+  },
+  "independent_reviewer": null
+}

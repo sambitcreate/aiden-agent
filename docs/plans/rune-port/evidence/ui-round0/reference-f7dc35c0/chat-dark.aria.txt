@@ -1,0 +1,67 @@
+- status
+- complementary:
+  - searchbox "Search chats…"
+  - navigation "Primary":
+    - button "New Agent"
+    - button "New chat in…"
+    - button "Scheduled"
+    - button "Bots"
+  - text: Workspaces
+  - button "Organize sidebar"
+  - button "Add workspace"
+  - button "Collapse Notes, No folder · w-mw58m2" [expanded]: Notes No folder · w-mw58m2
+  - button "New chat in Notes"
+  - button "Actions for Notes, No folder · w-mw58m2"
+  - button "Deterministic E2E response received"
+  - button "More for Deterministic E2E response received"
+  - button "Collapse Chats" [expanded]: Chats
+  - button "New chat without a workspace"
+  - button "Actions for Chats"
+  - button "New chat"
+  - button "Profile"
+  - button "Settings"
+  - button "Device connections · Off"
+- separator "Resize sidebar"
+- main:
+  - heading "Deterministic E2E response received" [level=1]:
+    - button "Deterministic E2E response received"
+  - text: Notes
+  - button "Show Quick View"
+  - button "Show terminal" [disabled]
+  - button "Show Browser"
+  - button "More workspace tools"
+  - button "Show Environment"
+  - region "Conversation":
+    - text: Explain the fixture in one sentence.
+    - button "Copy message"
+    - status
+    - button "Edit in fork"
+    - paragraph: This synthetic conversation checks the same text in both Aiden interfaces.
+    - button "Copy message"
+    - status
+    - button "Fork from here"
+    - button "Set up read aloud"
+    - status
+    - paragraph: "Response details: Took 0.2s, Model aiden-e2e-vision."
+  - text: Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.
+  - textbox "Follow up": Continue with a short example.
+  - status
+  - button "Attach files or images"
+  - status
+  - 'button "Workspace access: Ask first. Show access options."': Ask first
+  - button "Context usage, 28 percent": 28%
+  - switch "Hide local model reasoning" [checked]: Reasoning
+  - 'button "Selected model: Aiden E2E Vision. Choose a model."': Aiden E2E Vision
+  - button "Start voice input"
+  - button "Send message"
+- button "Main menu"
+- button "Hide sidebar" [pressed]
+- button "Go back" [disabled]
+- button "Go forward" [disabled]
+- button "Set up Aiden Live": Live
+- status: Start Live
+- group "Window":
+  - button "Minimize"
+  - button "Maximize"
+  - button "Close"
+- region "Notifications alt+T"

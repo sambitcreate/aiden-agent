@@ -1,0 +1,97 @@
+- status
+- complementary:
+  - button "Back to app"
+  - text: All settings
+  - searchbox "Search settings"
+  - navigation "Settings":
+    - text: Models & Context
+    - button "Providers"
+    - button "Model Pad"
+    - button "Context & Limits"
+    - text: Capabilities
+    - button "Skills"
+    - button "Connectors"
+    - button "Web Search"
+    - button "Image Generation"
+    - button "Memory"
+    - text: Autonomy & Devices
+    - button "Bots & Approvals"
+    - button "Scheduled tasks"
+    - text: Voice & Channels
+    - button "Voice & Speech"
+    - button "Connections"
+    - text: App
+    - button "Appearance"
+    - button "Keyboard shortcuts"
+    - button "About"
+- separator "Resize sidebar"
+- main:
+  - heading "Settings" [level=1]
+  - heading "Providers" [level=1]
+  - button "About provider connections"
+  - text: Connect models to Aiden and manage the providers you already use.
+  - button "Add provider"
+  - group "ChatGPT / Codex":
+    - status: ChatGPT / Codex Built in Sign in needed Use your ChatGPT account for Codex models. Your sign-in is saved securely on this device. Sign in with ChatGPT to make Codex models available in the model picker.
+    - button "Sign in"
+  - paragraph: Chat title provider
+  - paragraph: Automatic uses your selected chat model. Choose Selected chat model to make that preference explicit.
+  - combobox "Chat title provider": Automatic
+  - text: Built into Aiden
+  - button "About providers built into Aiden"
+  - text: Connect with credentials when required; Aiden keeps their model catalogs current. OpenAI 42 available models
+  - button "Set up"
+  - separator
+  - text: Anthropic 17 available models
+  - button "Set up"
+  - separator
+  - text: Google 20 available models
+  - button "Set up"
+  - separator
+  - text: xAI 4 available models
+  - button "Set up"
+  - separator
+  - text: Concentrate 0 available models
+  - button "Set up"
+  - separator
+  - text: OpenRouter 401 available models
+  - button "Set up"
+  - separator
+  - text: DeepSeek 2 available models
+  - button "Set up"
+  - separator
+  - text: Vercel AI Gateway 305 available models
+  - button "Set up"
+  - separator
+  - text: OpenCode Zen 83 available models
+  - button "Set up"
+  - separator
+  - text: OpenCode Go 29 available models
+  - button "Set up"
+  - separator
+  - text: Z.AI Coding CN 4 available models
+  - button "Set up"
+  - separator
+  - text: Kimi For Coding 4 available models
+  - button "Set up"
+  - separator
+  - button "Show 31 more providers"
+  - text: Custom connections Configure local, private, and vendor-compatible endpoints here. LM Studio (local) No key needed 1 model · http://127.0.0.1:19260/v1
+  - button "Manage"
+  - button "Remove LM Studio (local)"
+  - group "Model catalog":
+    - text: Model catalog
+    - button "About model catalogs"
+    - text: "Model details: bundled snapshot Updating contacts built-in catalog services and models.dev. It sends no prompts, chats or device identifier. A provider's own catalog service may use your sign-in for that provider; models.dev gets no credentials."
+    - button "Update model catalogs"
+- button "Main menu"
+- button "Hide sidebar" [pressed]
+- button "Go back"
+- button "Go forward" [disabled]
+- button "Set up Aiden Live": Live
+- status: Start Live
+- group "Window":
+  - button "Minimize"
+  - button "Maximize"
+  - button "Close"
+- region "Notifications alt+T"
