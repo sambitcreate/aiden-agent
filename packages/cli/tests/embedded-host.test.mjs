@@ -32,7 +32,7 @@ test("parent EOF invalidates an active command and suppresses later replies", as
 function fetchJson(ready, suffix, credential = ready.credential, options = {}) {
   const ca = Buffer.from(ready.connection.trust.caCertificateDerBase64, "base64");
   const pem = `-----BEGIN CERTIFICATE-----\n${ca.toString("base64").match(/.{1,64}/g).join("\n")}\n-----END CERTIFICATE-----\n`;
-  return new Promise((resolve, reject) => { const req = request(ready.connection.endpoint + suffix, { ca: pem, signal: AbortSignal.timeout(20_000), method: options.body ? "POST" : "GET", headers: { ...(options.body ? { "content-type": "application/json", "idempotency-key": crypto.randomUUID() } : {}), Authorization: `Bearer ${credential}`, "aiden-protocol-version": "1" } }, (res) => { let data = ""; res.setEncoding("utf8"); res.on("data", (chunk) => { data += chunk; }); res.on("end", () => resolve({ status: res.statusCode, data })); }); req.on("error", reject); req.end(options.body ? JSON.stringify(options.body) : undefined); });
+  return new Promise((resolve, reject) => { const req = request(ready.connection.endpoint + suffix, { ca: pem, signal: AbortSignal.timeout(20_000), method: options.body ? "POST" : "GET", headers: { ...(options.body ? { "content-type": "application/json", "idempotency-key": options.key ?? crypto.randomUUID() } : {}), Authorization: `Bearer ${credential}`, "aiden-protocol-version": "1" } }, (res) => { let data = ""; res.setEncoding("utf8"); res.on("data", (chunk) => { data += chunk; if (options.until && data.includes(options.until)) { resolve({ status: res.statusCode, data }); req.destroy(); } }); res.on("end", () => resolve({ status: res.statusCode, data })); }); req.on("error", reject); req.end(options.body ? JSON.stringify(options.body) : undefined); });
 }
 async function launchHost(t, agent, config) {
     const child = spawn(process.execPath, [new URL("../dist/app/embedded-host.js", import.meta.url).pathname], { env: { HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, AIDEN_CODING_AGENT_DIR: agent, AIDEN_CONFIG_DIR: config }, stdio: ["pipe", "pipe", "pipe"] });
@@ -182,4 +182,11 @@ setInterval(() => {}, 1e9);`);
   mkdirSync(join(dir, "serve.lock"), { mode: 0o700 });
   writeFileSync(ownerFile, JSON.stringify(owner)); writeFileSync(groupsFile, JSON.stringify(groups));
   assert.equal(cleanupOwnedEmbeddedMcp(dir, parent.pid, entry), false, "live PID metadata without a held lease is insufficient");
+});
+
+
+test("Rune Round 0 portable host comparison obeys consent, Stop and restart oracle", { timeout: 90_000 }, async (t) => {
+  const { comparePortableHostJourney } = await import("./fixtures/rune-host-journey.mjs");
+  const results = await comparePortableHostJourney(t, launchHost, fetchJson);
+  assert.equal(results.length, 2);
 });
