@@ -1,0 +1,2798 @@
+{
+  "schema": "aiden.rune.platform-discovery.v1",
+  "refs": {
+    "reference": "bc663001f5efe88e94d26be8d2e7828ed92cfec4",
+    "seed": "b8c3a0da1d5a71724908d766acbebfb2b156fc85",
+    "main": "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc"
+  },
+  "warning": "AST import/namespace discovery, not executable dependency closure or behavioral parity. Value imports may be elided by compilation. Dynamic aliases, eval, native code and computed loads require separate inspection.",
+  "counts": {
+    "reference": {
+      "scannedModules": 2307,
+      "electronModules": 40,
+      "valueImportSites": 27,
+      "typeOnlyImportSites": 18,
+      "namespaceOnlyModules": 21
+    },
+    "seed": {
+      "scannedModules": 2310,
+      "electronModules": 40,
+      "valueImportSites": 27,
+      "typeOnlyImportSites": 18,
+      "namespaceOnlyModules": 21
+    },
+    "main": {
+      "scannedModules": 2459,
+      "electronModules": 40,
+      "valueImportSites": 27,
+      "typeOnlyImportSites": 18,
+      "namespaceOnlyModules": 21
+    }
+  },
+  "unresolvedLoads": {
+    "reference": [
+      {
+        "path": "main/services/bot-runtime/test-support/kill-harness.mjs",
+        "line": 83,
+        "expression": "import"
+      },
+      {
+        "path": "main/services/subagents/subagent-inference-worker-bootstrap.ts",
+        "line": 49,
+        "expression": "import"
+      },
+      {
+        "path": "renderer/lib/ghostty-terminal/runtime.ts",
+        "line": 18,
+        "expression": "import"
+      },
+      {
+        "path": "renderer/lib/ghostty-terminal/runtime.ts",
+        "line": 19,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-foreground-file-tools.ts",
+        "line": 48,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-git-reads.mjs",
+        "line": 19,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-workspace-metadata.ts",
+        "line": 38,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-workspace-metadata.ts",
+        "line": 39,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/linux-electron-role-probe/main.cjs",
+        "line": 25,
+        "expression": "require"
+      }
+    ],
+    "seed": [
+      {
+        "path": "main/services/bot-runtime/test-support/kill-harness.mjs",
+        "line": 83,
+        "expression": "import"
+      },
+      {
+        "path": "main/services/subagents/subagent-inference-worker-bootstrap.ts",
+        "line": 49,
+        "expression": "import"
+      },
+      {
+        "path": "renderer/lib/ghostty-terminal/runtime.ts",
+        "line": 18,
+        "expression": "import"
+      },
+      {
+        "path": "renderer/lib/ghostty-terminal/runtime.ts",
+        "line": 19,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-foreground-file-tools.ts",
+        "line": 48,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-git-reads.mjs",
+        "line": 19,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-workspace-metadata.ts",
+        "line": 38,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-workspace-metadata.ts",
+        "line": 39,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/linux-electron-role-probe/main.cjs",
+        "line": 25,
+        "expression": "require"
+      }
+    ],
+    "main": [
+      {
+        "path": "main/services/bot-runtime/test-support/kill-harness.mjs",
+        "line": 83,
+        "expression": "import"
+      },
+      {
+        "path": "main/services/subagents/subagent-inference-worker-bootstrap.ts",
+        "line": 49,
+        "expression": "import"
+      },
+      {
+        "path": "renderer/lib/ghostty-terminal/runtime.ts",
+        "line": 18,
+        "expression": "import"
+      },
+      {
+        "path": "renderer/lib/ghostty-terminal/runtime.ts",
+        "line": 19,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-foreground-file-tools.ts",
+        "line": 48,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-git-reads.mjs",
+        "line": 19,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-workspace-metadata.ts",
+        "line": 38,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/benchmark-workspace-metadata.ts",
+        "line": 39,
+        "expression": "import"
+      },
+      {
+        "path": "scripts/linux-electron-role-probe/main.cjs",
+        "line": 25,
+        "expression": "require"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "path": "main/bootstrap.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "abe6a9e976a57d64d1b009946e37f55a43db7506",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/bootstrap.ts",
+        "sites": [
+          {
+            "line": 2,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "abe6a9e976a57d64d1b009946e37f55a43db7506",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/bootstrap.ts",
+        "sites": [
+          {
+            "line": 2,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "58ce77b288502fd2d39a12e0f01d763a1c128c02",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/bootstrap.ts",
+        "sites": [
+          {
+            "line": 2,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "changed"
+    },
+    {
+      "path": "main/handlers/app-controls.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "04969f794a54a0a0ad2f43697276af598d8e50f2",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/app-controls.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          9
+        ]
+      },
+      "seed": {
+        "blob": "04969f794a54a0a0ad2f43697276af598d8e50f2",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/app-controls.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          9
+        ]
+      },
+      "main": {
+        "blob": "04969f794a54a0a0ad2f43697276af598d8e50f2",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/app-controls.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          9
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/assistant-live.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "27c0d205edd82effcb40077769e1492a8796d043",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/assistant-live.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          21
+        ]
+      },
+      "seed": {
+        "blob": "27c0d205edd82effcb40077769e1492a8796d043",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/assistant-live.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          21
+        ]
+      },
+      "main": {
+        "blob": "27c0d205edd82effcb40077769e1492a8796d043",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/assistant-live.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          21
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/bots.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "ac333a8e4a3d9177f9f78d9bcd2f0dcfd5e0a1c4",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/bots.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          107,
+          195,
+          218,
+          228,
+          233,
+          264,
+          273,
+          317
+        ]
+      },
+      "seed": {
+        "blob": "ac333a8e4a3d9177f9f78d9bcd2f0dcfd5e0a1c4",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/bots.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          107,
+          195,
+          218,
+          228,
+          233,
+          264,
+          273,
+          317
+        ]
+      },
+      "main": {
+        "blob": "8c7ffeb3b77748122a91f9e9e91df9c193546ae6",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/bots.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          118,
+          206,
+          236,
+          246,
+          250,
+          255,
+          260,
+          267,
+          272,
+          278,
+          309,
+          318,
+          362
+        ]
+      },
+      "referenceToMain": "changed"
+    },
+    {
+      "path": "main/handlers/browser.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "e75f5e930d2f9c7ad51030541ddda4b9e8dc4da3",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/browser.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "e75f5e930d2f9c7ad51030541ddda4b9e8dc4da3",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/browser.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "e75f5e930d2f9c7ad51030541ddda4b9e8dc4da3",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/browser.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/chat-pending-attention-main.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "5d690aeeba745ff2a69bdc719ef2a10f641aed15",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/chat-pending-attention-main.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          12
+        ]
+      },
+      "seed": {
+        "blob": "5d690aeeba745ff2a69bdc719ef2a10f641aed15",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/chat-pending-attention-main.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          12
+        ]
+      },
+      "main": {
+        "blob": "5d690aeeba745ff2a69bdc719ef2a10f641aed15",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/chat-pending-attention-main.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          12
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/chat-renderer-mutations.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "d5512cfb842b069688dce0342a98619b66be15c5",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/chat-renderer-mutations.ts",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "d5512cfb842b069688dce0342a98619b66be15c5",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/chat-renderer-mutations.ts",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "d5512cfb842b069688dce0342a98619b66be15c5",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/chat-renderer-mutations.ts",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/computer-use.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "88011aab2ac237499c617417eec3cbaa61c57204",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/computer-use.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          17,
+          25
+        ]
+      },
+      "seed": {
+        "blob": "88011aab2ac237499c617417eec3cbaa61c57204",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/computer-use.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          17,
+          25
+        ]
+      },
+      "main": {
+        "blob": "88011aab2ac237499c617417eec3cbaa61c57204",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/computer-use.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          17,
+          25
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/create-images/index.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "23dedf9d8881034554bcab0939941f984fca35cc",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/create-images/index.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          14,
+          20,
+          31,
+          44,
+          55
+        ]
+      },
+      "seed": {
+        "blob": "23dedf9d8881034554bcab0939941f984fca35cc",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/create-images/index.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          14,
+          20,
+          31,
+          44,
+          55
+        ]
+      },
+      "main": {
+        "blob": "23dedf9d8881034554bcab0939941f984fca35cc",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/create-images/index.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          14,
+          20,
+          31,
+          44,
+          55
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/design/projects.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "6d668bfeef2532a809c199c5a5628143f0bc829f",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/design/projects.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "6d668bfeef2532a809c199c5a5628143f0bc829f",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/design/projects.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "6d668bfeef2532a809c199c5a5628143f0bc829f",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/design/projects.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/design/register.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "0fd36ccc12d8a34798ee8c64ff74310fa4eddc4e",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/design/register.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          12
+        ]
+      },
+      "seed": {
+        "blob": "0fd36ccc12d8a34798ee8c64ff74310fa4eddc4e",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/design/register.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          12
+        ]
+      },
+      "main": {
+        "blob": "0fd36ccc12d8a34798ee8c64ff74310fa4eddc4e",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/design/register.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          12
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/design/run.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "39795ee738c701788eb75d1478aaf4962674c0b8",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/design/run.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "39795ee738c701788eb75d1478aaf4962674c0b8",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/design/run.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "39795ee738c701788eb75d1478aaf4962674c0b8",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/design/run.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/devices.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "707099604332b5c65af08ca2b1e3248ef3c73f23",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/devices.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          189,
+          200,
+          205
+        ]
+      },
+      "seed": {
+        "blob": "707099604332b5c65af08ca2b1e3248ef3c73f23",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/devices.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          189,
+          200,
+          205
+        ]
+      },
+      "main": {
+        "blob": "707099604332b5c65af08ca2b1e3248ef3c73f23",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/devices.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          189,
+          200,
+          205
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/diagnostics.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "6645146e6e24c437f23fc4923226e231b30b59ed",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/diagnostics.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": [
+          40
+        ]
+      },
+      "seed": {
+        "blob": "6645146e6e24c437f23fc4923226e231b30b59ed",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/diagnostics.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": [
+          40
+        ]
+      },
+      "main": {
+        "blob": "299dc391dfe8173e586bdb3c3802f36a56ccf27b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/diagnostics.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": [
+          34
+        ]
+      },
+      "referenceToMain": "changed"
+    },
+    {
+      "path": "main/handlers/form-fill.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "06e9521a3d5f4152847ba34a3cb7b968899d511b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/form-fill.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          18
+        ]
+      },
+      "seed": {
+        "blob": "06e9521a3d5f4152847ba34a3cb7b968899d511b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/form-fill.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          18
+        ]
+      },
+      "main": {
+        "blob": "06e9521a3d5f4152847ba34a3cb7b968899d511b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/form-fill.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          18
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/index.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "ee47e092f4328eb7da3deb135de901b119024d28",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/index.ts",
+        "sites": [
+          {
+            "line": 24,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "ee47e092f4328eb7da3deb135de901b119024d28",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/index.ts",
+        "sites": [
+          {
+            "line": 24,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "ee47e092f4328eb7da3deb135de901b119024d28",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/index.ts",
+        "sites": [
+          {
+            "line": 24,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/local-runs-main.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "674a0a325a3c615ac5b96610a85baf2a1b84a53a",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/local-runs-main.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          20
+        ]
+      },
+      "seed": {
+        "blob": "674a0a325a3c615ac5b96610a85baf2a1b84a53a",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/local-runs-main.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          20
+        ]
+      },
+      "main": {
+        "blob": "674a0a325a3c615ac5b96610a85baf2a1b84a53a",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/local-runs-main.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          20
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/peer-hosts.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "e945d7c17e8eae3df6bb9c747cb69535422533e4",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/peer-hosts.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          17,
+          27,
+          35,
+          64,
+          81
+        ]
+      },
+      "seed": {
+        "blob": "e945d7c17e8eae3df6bb9c747cb69535422533e4",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/peer-hosts.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          17,
+          27,
+          35,
+          64,
+          81
+        ]
+      },
+      "main": {
+        "blob": "e945d7c17e8eae3df6bb9c747cb69535422533e4",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/peer-hosts.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          17,
+          27,
+          35,
+          64,
+          81
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/phase2.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "89c38f4fc00a2b69ee8f1e82bacb277d1f1b0846",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/phase2.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          154,
+          312,
+          513,
+          536,
+          728,
+          744
+        ]
+      },
+      "seed": {
+        "blob": "89c38f4fc00a2b69ee8f1e82bacb277d1f1b0846",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/phase2.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          154,
+          312,
+          513,
+          536,
+          728,
+          744
+        ]
+      },
+      "main": {
+        "blob": "42a18c82c5f023fb0b93befd63c5178ca551bda3",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/phase2.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          158,
+          316,
+          517,
+          545,
+          555,
+          747,
+          763
+        ]
+      },
+      "referenceToMain": "changed"
+    },
+    {
+      "path": "main/handlers/provider-catalog-handlers.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "4523d790f28f482f21e0da714ae3cda3ddecaa60",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/provider-catalog-handlers.ts",
+        "sites": [
+          {
+            "line": 5,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "4523d790f28f482f21e0da714ae3cda3ddecaa60",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/provider-catalog-handlers.ts",
+        "sites": [
+          {
+            "line": 5,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "4523d790f28f482f21e0da714ae3cda3ddecaa60",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/provider-catalog-handlers.ts",
+        "sites": [
+          {
+            "line": 5,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/providers.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "90ba86435ea4a659321ef94700c330dcb0143300",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/providers.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          270
+        ]
+      },
+      "seed": {
+        "blob": "90ba86435ea4a659321ef94700c330dcb0143300",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/providers.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          270
+        ]
+      },
+      "main": {
+        "blob": "896616ff8d0cb700204b9aaa0f82cd07320e2d07",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/providers.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          270
+        ]
+      },
+      "referenceToMain": "changed"
+    },
+    {
+      "path": "main/handlers/shortcuts.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "41bddb591f71a30ccafd2a46bfcbc06f5399890c",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/shortcuts.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          58
+        ]
+      },
+      "seed": {
+        "blob": "41bddb591f71a30ccafd2a46bfcbc06f5399890c",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/shortcuts.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          58
+        ]
+      },
+      "main": {
+        "blob": "41bddb591f71a30ccafd2a46bfcbc06f5399890c",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/shortcuts.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          58
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/terminal.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "70e4d9ca0af30466f740641702133cc1fbf4c870",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/terminal.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          40
+        ]
+      },
+      "seed": {
+        "blob": "70e4d9ca0af30466f740641702133cc1fbf4c870",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/terminal.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          40
+        ]
+      },
+      "main": {
+        "blob": "70e4d9ca0af30466f740641702133cc1fbf4c870",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/terminal.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          40
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/tts.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "2d94407bf0745045691b7c46f916a5df95ffc7e7",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/tts.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          14
+        ]
+      },
+      "seed": {
+        "blob": "2d94407bf0745045691b7c46f916a5df95ffc7e7",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/tts.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          14
+        ]
+      },
+      "main": {
+        "blob": "2d94407bf0745045691b7c46f916a5df95ffc7e7",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/tts.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          14
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/handlers/workspaces.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "4dcdaac42717e3c676034af0cc48d64b92aa3086",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/handlers/workspaces.ts",
+        "sites": [
+          {
+            "line": 4,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "4dcdaac42717e3c676034af0cc48d64b92aa3086",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/handlers/workspaces.ts",
+        "sites": [
+          {
+            "line": 4,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "4dcdaac42717e3c676034af0cc48d64b92aa3086",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/handlers/workspaces.ts",
+        "sites": [
+          {
+            "line": 4,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/index.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "84d9c120d4d3c4e1d93d7560563719d207b81a96",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/index.ts",
+        "sites": [
+          {
+            "line": 13,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "84d9c120d4d3c4e1d93d7560563719d207b81a96",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/index.ts",
+        "sites": [
+          {
+            "line": 13,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "7ff451cf30098202f26cd3e9ca27b8f49c411bec",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/index.ts",
+        "sites": [
+          {
+            "line": 13,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "changed"
+    },
+    {
+      "path": "main/linux-graphics-flags.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "29bc4eda615064e7ba00dfc518296c662b874456",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/linux-graphics-flags.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "29bc4eda615064e7ba00dfc518296c662b874456",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/linux-graphics-flags.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "29bc4eda615064e7ba00dfc518296c662b874456",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/linux-graphics-flags.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/platform.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "dd9a8dc3e794d50cf7afaf71008cb79abfa2a676",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/platform.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "dd9a8dc3e794d50cf7afaf71008cb79abfa2a676",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/platform.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "dd9a8dc3e794d50cf7afaf71008cb79abfa2a676",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/platform.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/runtime-profile.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "8475dba4162e97ea1e2b5e2ef7cee845fff24b86",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/runtime-profile.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "8475dba4162e97ea1e2b5e2ef7cee845fff24b86",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/runtime-profile.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "8475dba4162e97ea1e2b5e2ef7cee845fff24b86",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/runtime-profile.ts",
+        "sites": [
+          {
+            "line": 3,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/application-menu-core.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "dac2d473d502288c98283056d5be120b5560421b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/application-menu-core.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "dac2d473d502288c98283056d5be120b5560421b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/application-menu-core.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "dac2d473d502288c98283056d5be120b5560421b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/application-menu-core.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/bot-computers/rfb-screen-main.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "2f949ae3cd533ebdd18aa325ad2d76ce8c72a888",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/bot-computers/rfb-screen-main.ts",
+        "sites": [
+          {
+            "line": 16,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "2f949ae3cd533ebdd18aa325ad2d76ce8c72a888",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/bot-computers/rfb-screen-main.ts",
+        "sites": [
+          {
+            "line": 16,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "2f949ae3cd533ebdd18aa325ad2d76ce8c72a888",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/bot-computers/rfb-screen-main.ts",
+        "sites": [
+          {
+            "line": 16,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/bot-connection-setup.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "6c8848dcfc9e7bed6af7f970b2eada3cf6868341",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/bot-connection-setup.ts",
+        "sites": [
+          {
+            "line": 6,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "6c8848dcfc9e7bed6af7f970b2eada3cf6868341",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/bot-connection-setup.ts",
+        "sites": [
+          {
+            "line": 6,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "6c8848dcfc9e7bed6af7f970b2eada3cf6868341",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/bot-connection-setup.ts",
+        "sites": [
+          {
+            "line": 6,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/browser/import.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "ae1a1854bc0a476d4ab74bc725a02023c5c72912",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/browser/import.ts",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "ae1a1854bc0a476d4ab74bc725a02023c5c72912",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/browser/import.ts",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "ae1a1854bc0a476d4ab74bc725a02023c5c72912",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/browser/import.ts",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/browser/permission-policy.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "bcacb165f3d7e4f9c7cfce36c1a4f3f953c1fd99",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/browser/permission-policy.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "bcacb165f3d7e4f9c7cfce36c1a4f3f953c1fd99",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/browser/permission-policy.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "bcacb165f3d7e4f9c7cfce36c1a4f3f953c1fd99",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/browser/permission-policy.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/browser/service.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "906a445614b0d6da99b8d0e81ddbacd4d564886f",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/browser/service.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "906a445614b0d6da99b8d0e81ddbacd4d564886f",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/browser/service.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "14478d4c5e2e9de5c59ad92be7e2fe5bc59ca9da",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/browser/service.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "changed"
+    },
+    {
+      "path": "main/services/chat-attachment-protocol.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "5930fc2c587f142f4983b8c9a40cc599adf01d50",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/chat-attachment-protocol.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "5930fc2c587f142f4983b8c9a40cc599adf01d50",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/chat-attachment-protocol.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "5930fc2c587f142f4983b8c9a40cc599adf01d50",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/chat-attachment-protocol.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/chat-generation-owner.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "1b40e23cfeb3a45f5a30d5e43e316d6e7e8dcab3",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/chat-generation-owner.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          99
+        ]
+      },
+      "seed": {
+        "blob": "1b40e23cfeb3a45f5a30d5e43e316d6e7e8dcab3",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/chat-generation-owner.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          99
+        ]
+      },
+      "main": {
+        "blob": "1b40e23cfeb3a45f5a30d5e43e316d6e7e8dcab3",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/chat-generation-owner.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          99
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/custom-schemes.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "78db5836cac0618ff65a7ece65345450227c88c6",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/custom-schemes.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "78db5836cac0618ff65a7ece65345450227c88c6",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/custom-schemes.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "78db5836cac0618ff65a7ece65345450227c88c6",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/custom-schemes.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/external-editors.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "14970ccaafb956c2019b0a2d84fea1799138bc11",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/external-editors.ts",
+        "sites": [
+          {
+            "line": 574,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          },
+          {
+            "line": 702,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "14970ccaafb956c2019b0a2d84fea1799138bc11",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/external-editors.ts",
+        "sites": [
+          {
+            "line": 574,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          },
+          {
+            "line": 702,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "14970ccaafb956c2019b0a2d84fea1799138bc11",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/external-editors.ts",
+        "sites": [
+          {
+            "line": 574,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          },
+          {
+            "line": 702,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/gemini-live/display-capture-acceptance.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "b8078ea57f55481fba857c21c0246eb516fc1609",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/gemini-live/display-capture-acceptance.ts",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": [
+          154
+        ]
+      },
+      "seed": {
+        "blob": "b8078ea57f55481fba857c21c0246eb516fc1609",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/gemini-live/display-capture-acceptance.ts",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": [
+          154
+        ]
+      },
+      "main": {
+        "blob": "b8078ea57f55481fba857c21c0246eb516fc1609",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/gemini-live/display-capture-acceptance.ts",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": [
+          154
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/gemini-live/display-media-contract.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "d5486c1e025fb94c04a5320923a1dbe2e48532bf",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/gemini-live/display-media-contract.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          4,
+          19,
+          21,
+          27,
+          35,
+          50,
+          104,
+          107,
+          112,
+          115,
+          121,
+          122,
+          125,
+          169
+        ]
+      },
+      "seed": {
+        "blob": "d5486c1e025fb94c04a5320923a1dbe2e48532bf",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/gemini-live/display-media-contract.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          4,
+          19,
+          21,
+          27,
+          35,
+          50,
+          104,
+          107,
+          112,
+          115,
+          121,
+          122,
+          125,
+          169
+        ]
+      },
+      "main": {
+        "blob": "d5486c1e025fb94c04a5320923a1dbe2e48532bf",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/gemini-live/display-media-contract.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          4,
+          19,
+          21,
+          27,
+          35,
+          50,
+          104,
+          107,
+          112,
+          115,
+          121,
+          122,
+          125,
+          169
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/gemini-live/service-main.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "25753595c30ef04e9a059f47af66dc9adccd0166",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/gemini-live/service-main.ts",
+        "sites": [
+          {
+            "line": 18,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "25753595c30ef04e9a059f47af66dc9adccd0166",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/gemini-live/service-main.ts",
+        "sites": [
+          {
+            "line": 18,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "25753595c30ef04e9a059f47af66dc9adccd0166",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/gemini-live/service-main.ts",
+        "sites": [
+          {
+            "line": 18,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/generative-ui-protocol.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "b61b06bfd1f0030d58d314c5ec346180e6b24ad6",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/generative-ui-protocol.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "b61b06bfd1f0030d58d314c5ec346180e6b24ad6",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/generative-ui-protocol.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "b61b06bfd1f0030d58d314c5ec346180e6b24ad6",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/generative-ui-protocol.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/inbox-dock-badge-main.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "0048b47b027a6346c66db1fdee28d5c85efa81ed",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/inbox-dock-badge-main.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          146,
+          147
+        ]
+      },
+      "seed": {
+        "blob": "0048b47b027a6346c66db1fdee28d5c85efa81ed",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/inbox-dock-badge-main.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          146,
+          147
+        ]
+      },
+      "main": {
+        "blob": "0048b47b027a6346c66db1fdee28d5c85efa81ed",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/inbox-dock-badge-main.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          146,
+          147
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/local-speech-worker-host.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "605967c79bf1c30ca3946b4c514b250c0aefca1a",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/local-speech-worker-host.ts",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "605967c79bf1c30ca3946b4c514b250c0aefca1a",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/local-speech-worker-host.ts",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "605967c79bf1c30ca3946b4c514b250c0aefca1a",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/local-speech-worker-host.ts",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/local-speech.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "c4e4c6a6960e79593281223061914884eb65bb85",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/local-speech.ts",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          },
+          {
+            "line": 115,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          },
+          {
+            "line": 132,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "c4e4c6a6960e79593281223061914884eb65bb85",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/local-speech.ts",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          },
+          {
+            "line": 115,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          },
+          {
+            "line": 132,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "30a9bb5d541616b8aca88851e6c16a194ecfd9b1",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/local-speech.ts",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          },
+          {
+            "line": 115,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          },
+          {
+            "line": 132,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "changed"
+    },
+    {
+      "path": "main/services/main-window-state.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "5c18a8c713c050a257b1e06e4657dec01fd68d69",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/main-window-state.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "5c18a8c713c050a257b1e06e4657dec01fd68d69",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/main-window-state.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "5c18a8c713c050a257b1e06e4657dec01fd68d69",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/main-window-state.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/provider-auth-owner.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "1f2d1342462fc83117d21060e2a5770815776077",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/provider-auth-owner.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          5
+        ]
+      },
+      "seed": {
+        "blob": "1f2d1342462fc83117d21060e2a5770815776077",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/provider-auth-owner.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          5
+        ]
+      },
+      "main": {
+        "blob": "1f2d1342462fc83117d21060e2a5770815776077",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/provider-auth-owner.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          5
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/renderer-document-owner.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "6db21b2adb661eecf977b2af95008b14ecc9d0d9",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/renderer-document-owner.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          17,
+          33,
+          58,
+          62,
+          70,
+          86,
+          107,
+          114
+        ]
+      },
+      "seed": {
+        "blob": "6db21b2adb661eecf977b2af95008b14ecc9d0d9",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/renderer-document-owner.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          17,
+          33,
+          58,
+          62,
+          70,
+          86,
+          107,
+          114
+        ]
+      },
+      "main": {
+        "blob": "6db21b2adb661eecf977b2af95008b14ecc9d0d9",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/renderer-document-owner.ts",
+        "sites": [],
+        "electronNamespaceLines": [
+          17,
+          33,
+          58,
+          62,
+          70,
+          86,
+          107,
+          114
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/startup-ipc-admission.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "cde5e153a3a399b4ec3d984821fdc46b88b8e77f",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/startup-ipc-admission.ts",
+        "sites": [
+          {
+            "line": 11,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "cde5e153a3a399b4ec3d984821fdc46b88b8e77f",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/startup-ipc-admission.ts",
+        "sites": [
+          {
+            "line": 11,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "cde5e153a3a399b4ec3d984821fdc46b88b8e77f",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/startup-ipc-admission.ts",
+        "sites": [
+          {
+            "line": 11,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/studio-assets/protocol.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "5c722e68ffb5017eb7fea7ff576ea80b576966d1",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/studio-assets/protocol.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "5c722e68ffb5017eb7fea7ff576ea80b576966d1",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/studio-assets/protocol.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "5c722e68ffb5017eb7fea7ff576ea80b576966d1",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/studio-assets/protocol.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/services/subagents/subagent-inference-process.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "919c7177078685f7d26f976cf257af4ede3c4057",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/services/subagents/subagent-inference-process.ts",
+        "sites": [
+          {
+            "line": 4,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          },
+          {
+            "line": 346,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "919c7177078685f7d26f976cf257af4ede3c4057",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/services/subagents/subagent-inference-process.ts",
+        "sites": [
+          {
+            "line": 4,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          },
+          {
+            "line": 346,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "5d9cb93f9b2d67ba81748ebf6aa35c552a906c47",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/services/subagents/subagent-inference-process.ts",
+        "sites": [
+          {
+            "line": 4,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          },
+          {
+            "line": 353,
+            "kind": "dynamic-import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "changed"
+    },
+    {
+      "path": "main/windows/main-window-options.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "d637d90a6693c8a40a142194ebe4b33e8307eeaf",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/windows/main-window-options.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "d637d90a6693c8a40a142194ebe4b33e8307eeaf",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/windows/main-window-options.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "d637d90a6693c8a40a142194ebe4b33e8307eeaf",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/windows/main-window-options.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "main/windows/pill-window.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "a84dcac84450cb2aa4effe6c8e20130466378b8b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/main/windows/pill-window.ts",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "a84dcac84450cb2aa4effe6c8e20130466378b8b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/main/windows/pill-window.ts",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "a84dcac84450cb2aa4effe6c8e20130466378b8b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/main/windows/pill-window.ts",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "renderer/preload-pill.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "067ca0a92a44d5eb5d15ac90ab40f7116292d2e4",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/renderer/preload-pill.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": [
+          24
+        ]
+      },
+      "seed": {
+        "blob": "067ca0a92a44d5eb5d15ac90ab40f7116292d2e4",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/renderer/preload-pill.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": [
+          24
+        ]
+      },
+      "main": {
+        "blob": "067ca0a92a44d5eb5d15ac90ab40f7116292d2e4",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/renderer/preload-pill.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": [
+          24
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "renderer/preload.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "00ac588bd3f38ccd832af4b435c050afacc0f87b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/renderer/preload.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          },
+          {
+            "line": 2,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": [
+          34
+        ]
+      },
+      "seed": {
+        "blob": "00ac588bd3f38ccd832af4b435c050afacc0f87b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/renderer/preload.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          },
+          {
+            "line": 2,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": [
+          34
+        ]
+      },
+      "main": {
+        "blob": "00ac588bd3f38ccd832af4b435c050afacc0f87b",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/renderer/preload.ts",
+        "sites": [
+          {
+            "line": 1,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          },
+          {
+            "line": 2,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": true
+          }
+        ],
+        "electronNamespaceLines": [
+          34
+        ]
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "scripts/gemini-live-electron-spike.mjs",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "ed19804f88ac5ef9a0d256b0110c6109feb489a1",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/scripts/gemini-live-electron-spike.mjs",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "ed19804f88ac5ef9a0d256b0110c6109feb489a1",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/scripts/gemini-live-electron-spike.mjs",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "ed19804f88ac5ef9a0d256b0110c6109feb489a1",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/scripts/gemini-live-electron-spike.mjs",
+        "sites": [
+          {
+            "line": 7,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "scripts/gemini-live-google-acceptance.mjs",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "09d6eef94674e5a5115ac8557c36b3f15e84cca2",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/scripts/gemini-live-google-acceptance.mjs",
+        "sites": [
+          {
+            "line": 21,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "09d6eef94674e5a5115ac8557c36b3f15e84cca2",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/scripts/gemini-live-google-acceptance.mjs",
+        "sites": [
+          {
+            "line": 21,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "09d6eef94674e5a5115ac8557c36b3f15e84cca2",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/scripts/gemini-live-google-acceptance.mjs",
+        "sites": [
+          {
+            "line": 21,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "scripts/linux-electron-role-probe/main.cjs",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "4d2156e1df7a3bfe7dfc69d184ddaf191aa0dccc",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/scripts/linux-electron-role-probe/main.cjs",
+        "sites": [
+          {
+            "line": 2,
+            "kind": "require",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "4d2156e1df7a3bfe7dfc69d184ddaf191aa0dccc",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/scripts/linux-electron-role-probe/main.cjs",
+        "sites": [
+          {
+            "line": 2,
+            "kind": "require",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "4d2156e1df7a3bfe7dfc69d184ddaf191aa0dccc",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/scripts/linux-electron-role-probe/main.cjs",
+        "sites": [
+          {
+            "line": 2,
+            "kind": "require",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "scripts/run-foreground-file-tools-smoke.mjs",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "b951b59a8160aa48889e955921e66f03fe0bfd3c",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/scripts/run-foreground-file-tools-smoke.mjs",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "b951b59a8160aa48889e955921e66f03fe0bfd3c",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/scripts/run-foreground-file-tools-smoke.mjs",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "b951b59a8160aa48889e955921e66f03fe0bfd3c",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/scripts/run-foreground-file-tools-smoke.mjs",
+        "sites": [
+          {
+            "line": 8,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    },
+    {
+      "path": "scripts/smoke-foreground-file-tools.ts",
+      "status": "requires-semantic-inventory",
+      "reference": {
+        "blob": "28b5a596d0e9fc98032be52f095014d20d634f4d",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/bc663001f5efe88e94d26be8d2e7828ed92cfec4/scripts/smoke-foreground-file-tools.ts",
+        "sites": [
+          {
+            "line": 2,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "seed": {
+        "blob": "28b5a596d0e9fc98032be52f095014d20d634f4d",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/b8c3a0da1d5a71724908d766acbebfb2b156fc85/scripts/smoke-foreground-file-tools.ts",
+        "sites": [
+          {
+            "line": 2,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "main": {
+        "blob": "28b5a596d0e9fc98032be52f095014d20d634f4d",
+        "source": "https://github.com/sambitcreate/aiden-agent/blob/f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/scripts/smoke-foreground-file-tools.ts",
+        "sites": [
+          {
+            "line": 2,
+            "kind": "import",
+            "specifier": "electron",
+            "typeOnly": false
+          }
+        ],
+        "electronNamespaceLines": []
+      },
+      "referenceToMain": "unchanged"
+    }
+  ]
+}
