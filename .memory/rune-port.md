@@ -1,0 +1,10 @@
+# Rune port handoff
+
+Lane:host; branch:feature/rune-port-host; common seed:b8c3a0da1d5a71724908d766acbebfb2b156fc85.
+Read docs/plans/rune-outcome-parity-plan.md and docs/plans/rune-port/host-thread.md. Shared status is /Users/sambitbiswas/.codex-workspaces/rune-port-coordination/2026-11-06/. Round0 not started. Preserve boundaries; GPT-6.1 Sol high fresh review after each round. Source prototype72e511f76 has56Rust tests and corrected uncertainty recovery; account/fullparity acceptance remains open.
+
+## Host lane Round 0, 2026-11-06
+
+Host worktree remains on seed baseline b8c3a0da1. `docs/plans/rune-port/host-contracts.md` and generated `host-discovery.json` enumerate exact reference/seed/main production modules and registration candidates, including unresolved dynamic expressions. Main f7dc35c01 has Remote revision 59 versus seed/reference 53, with changed daemon lifetime/turn/approval ownership and new Bot contracts. Root alone reconciles main.
+
+The registered CLI embedded-host suite now includes a synthetic independent oracle comparing direct production daemon calls with the built embedded private HTTPS process. It covers ask/default workspace, one approval, same-key retry, stream, Stop and graceful restart/history/revocation. Auth coordinator ownership is a separate controlled-backend fixture. This is not Electron-reference or Rune-native acceptance. Complete outcome inventory, dynamic tools, questions/structured scopes, stale acknowledgements across host switches, source-main reconciliation and mobile/live acceptance remain open. See lane catalog and shared host.md for test/review/commit evidence.
