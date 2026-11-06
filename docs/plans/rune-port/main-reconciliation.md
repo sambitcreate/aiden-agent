@@ -1,6 +1,6 @@
 # Frozen main reconciliation — 2026-11-06
 
-Status: candidate under review. The shared accepted checkpoint remains `068121efa542ee975f0346785109211d5d2a116a`. Do not start dependent lane changes from this candidate until root publishes acceptance.
+Status: source merge reviewed; acceptance held by two intermittent CLI failures. The shared accepted checkpoint remains `068121efa542ee975f0346785109211d5d2a116a`. Do not start dependent lane changes from this candidate until root publishes acceptance.
 
 ## Source and contract boundaries
 
@@ -20,8 +20,16 @@ D011 now applies to the registered current-checkout response test: a decision wh
 - CI policy suite: 82 passed. The new macOS Rune job participates in the required aggregate for desktop/CLI changes; hosted execution is pending.
 - Android focused JVM consumers: 217 passed. iOS simulator consumers: 253 passed, five expected physical/signed-device skips. No physical-device, real paired-host or release acceptance claim. Exact commands, logs and results are retained under `build/rune-reconciliation-mobile/validation-summary.md` in the platform checkout.
 
-The full canonical CLI run is not green: 252 passed, two failed, three skipped. Failures were `durable CLI Bots can message each other` (reply deadline) and default Remote startup (`CERT_SIGNATURE_FAILURE`). They are under investigation; assertions and deadlines have not been weakened. An earlier invocation from the wrong repository directory passed these cases but failed a service fixture's relative child path; that invocation is not a substitute for the package-directory suite. Logs are retained as `/tmp/rune-reconcile-cli-package-tests.log` and `/tmp/rune-reconcile-cli-tests.log`.
+The full canonical CLI run is not green: 252 passed, two failed, three skipped. Failures were `durable CLI Bots can message each other` (reply deadline) and default Remote startup (`CERT_SIGNATURE_FAILURE`). Exactly one focused rerun passed both cases (two passed, no skips), but neither failure is waived. Retained synthetic Bot state proves the reply was submitted about 14 seconds after the original turn completed, beyond the existing ten-second polling allowance; it does not show a lost courier wakeup. The TLS cause remains unproven because the failed fixture removed its certificate. Assertions and deadlines have not been weakened. An earlier invocation from the wrong repository directory passed these cases but failed a service fixture's relative child path; that invocation is not a substitute for the package-directory suite. Logs are retained as `/tmp/rune-reconcile-cli-package-tests.log` and `/tmp/rune-reconcile-cli-tests.log`.
 
 ## Artifact and next round
 
 The installed and accepted app remains built from `e91708da488f1f5665f7fb8bf5123c7f3dfd9158`; this source candidate has not replaced it. Fresh GPT-6.1 Sol high review, resolution of the failing gate and root integration acceptance precede a new common checkpoint. Host/UI threads remain at the accepted checkpoint meanwhile. Structured questions, scoped approvals, missing platform capabilities, real provider acceptance and the full UI/state parity matrix remain open.
+
+## Independent source review
+
+Fresh GPT-6.1 Sol high reviewer `reconcile_baseline_review` found no actionable issues in exact merge `78520e0dbe13a19c69473b478cbc2ce054320119`, covering the seven resolutions and private lifetime/ownership, profile isolation and durable-response seams. This was a bounded source review, not approval of all 360 incoming commits or a waiver of the CLI failures. Root retained validation logs and hashes under `build/rune-reconciliation-evidence/`.
+
+Fresh GPT-6.1 Sol high reviewer `rune_ci_review` found no actionable issues in exact CI/docs commit `19d92d581b83b6c31f18d2aa777834b2765d7c52`. Reviewed clean-checkout prerequisites, required-job selection and failure handling, behavioral tests and bounded claims. The job still requires its first hosted run.
+
+Host now owns bounded repair of the two CLI failures, with explicit permission to merge candidate `19d92d581` into its isolated worktree for that repair. This does not advance the accepted common checkpoint. UI remains at `068121efa` and audits invalidated reference captures and question/approval presentation contracts without new runtime wiring. Root retains platform and integration.

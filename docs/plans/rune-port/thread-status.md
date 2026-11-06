@@ -22,4 +22,6 @@ All three independently reviewed deliverables are integrated; see [checkpoint](r
 
 ## Frozen main candidate
 
-Root has committed the frozen-main merge candidate `78520e0db` in the platform worktree. [Reconciliation evidence](main-reconciliation.md) records passed checks and the two failing CLI cases still under investigation. Fresh review is running; the common accepted checkpoint remains `068121efa`, and the installed app remains source `e91708da`. Host and UI must wait for the explicit accepted baseline before dependent implementation.
+Root has committed the frozen-main merge candidate `78520e0db` in the platform worktree. [Reconciliation evidence](main-reconciliation.md) records passed checks and the two failing CLI cases still under investigation. Fresh source and CI reviews found no actionable issues, but the CLI gate remains unresolved; the common accepted checkpoint remains `068121efa`, and the installed app remains source `e91708da`. Host and UI must wait for the explicit accepted baseline before dependent implementation.
+
+Host has a bounded repair assignment and may merge working candidate `19d92d581` into its own worktree for that purpose. UI stays at accepted `068121efa` for reference/state-contract audit. This exception does not authorize dependent runtime implementation or an accepted baseline advance.

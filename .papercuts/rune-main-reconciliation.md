@@ -8,3 +8,6 @@
 
 - Canonical CLI run found two additional failures: Bot reply deadline and startup CERT_SIGNATURE_FAILURE. Earlier wrong-cwd run passed both. Investigate causes before acceptance; no raised timeouts or weakened TLS.
 - Frozen upstream includes a trailing blank line in schedule-consent.test.mjs, reported by cached diff-check. Kept upstream bytes; root changes pass diff-check.
+
+- One focused rerun passed both CLI failures; they remain intermittent failures. Retained synthetic Bot SQLite state shows reply preparation exceeded the existing budget. TLS fixture cleanup discarded certificates needed for diagnosis.
+- Broad merge-status/source output truncated during review; bounded reads resolved it. A review rg glob needed shell quoting and one guessed path did not exist; narrowed file discovery corrected both.
