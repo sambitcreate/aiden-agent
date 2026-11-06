@@ -1,0 +1,317 @@
+{
+  "schema": "aiden.rune.response-contracts.v1",
+  "warning": "Shared-service composition fixture, not production daemon/native wiring or full parity. Same-process uncertain receipt policy differs explicitly by pinned source.",
+  "results": [
+    {
+      "name": "reference",
+      "commit": "bc663001f5efe88e94d26be8d2e7828ed92cfec4",
+      "replay": "resolved",
+      "fixtureSha256": "708719ee8b8034d3dbf5322b8d84545eb6082506b2bf04b2eee9c88ae74f1e4a",
+      "bundleSha256": "12f34482e6b462b2765ca0316a9b6c1856d9b372307738808d79932763b6d47d",
+      "sourceHashes": {
+        "main/native-ipc-core.ts": "c3d9ceaaedcc09ca5175065990daa1839846c5b0f6ec684a8221e49a465322e6",
+        "main/platform.ts": "1310e07105dc57edc9a2c69320b409f1bcafea6e6aa325dd3c044fa56a603a27",
+        "main/services/aiden-remote-approval-schedule.ts": "6d3359e7e28aba2eb5bb22bd346fa8f84d38a59571ba06e63330300b04718d90",
+        "main/services/aiden-remote-errors.ts": "0c8ccaacc22667688bb9e3fa714d97bfed9c366a42372903f0c183b376686f9d",
+        "main/services/aiden-remote-operation-contract.ts": "9f4613e1945574d687f83d8d29cf38538b03526e0a8f4a6210313519ce5a81cf",
+        "main/services/aiden-remote-protocol.ts": "fd1dacb45a1b8ccb16d32f4b96098c8c9e7ee0b895cf26f230a2aca1a69f6424",
+        "main/services/aiden-remote-sse.ts": "9eb6144bb10d98ffdb295a985ec381fcc7f29556bb1ea6621f1a5a36d7a22989",
+        "main/services/aiden-remote-stream-journal.ts": "e10cbb3a5eca5628946efbf56a69d7461a6b767a5bb704a12fd467e0838f9775",
+        "main/services/aiden-remote-streams.ts": "0edde5849f48e7b927979b0053378ffb4894f36bb8503974716f71432d9bd6e6",
+        "main/services/ask-user-question-coordinator.ts": "56010d012174ba1681012b474ebeb5c34858451266b272a830d078ce0fea7810",
+        "main/services/chat-generation-owner.ts": "5ccb289044dec44743e3b50d546cdd4d726b06fdf34d7a6304604aa23207230a",
+        "main/services/data-store.ts": "3bce979a21790c2c97c91ad952997a101582e10e956161e096032c83605d49b5",
+        "main/services/diagnostic-health.ts": "a56880445427fef7b0a58e1a7c44debd603f133eca8942c85dd412ce24995997",
+        "main/services/diagnostic-journal.ts": "afcaa154af4e62fc68be9cb4a3528957dd5999205ce3e98ba0c5480f465e2843",
+        "main/services/diagnostics-contract.ts": "83af258ef609df839e3e43f5b1c3e90bb1e5899f17432b73e4d3334bab2edbfe",
+        "main/services/host-platform-capabilities.ts": "d45bc66a5188f62f2b76039ba1f27188c1eb3912b6205e14da885e2ad1618b7f",
+        "main/services/regular-file-read.ts": "23a7770e17486edd738dae05272f8c21359b7d4878bb6ee35cab2330182f6598",
+        "main/services/renderer-document-owner.ts": "5ade2d51ca33562f3edadb12dcf9e4ddc1c78efeac6d344554078eb4d9551679",
+        "main/services/run-event-projection.ts": "f0e954891cd739392a2a4a54a509e44967fb1daa2cd7f1a57dcb3a6a30af11ab",
+        "main/services/test-support/rune-response-scenarios.ts": "708719ee8b8034d3dbf5322b8d84545eb6082506b2bf04b2eee9c88ae74f1e4a",
+        "main/services/tool-approval-rules.ts": "bf7d687f06fa58ab44613dda1a692ccca5e2bbc652504008ec52d992de84a5a4",
+        "main/services/tool-approval.ts": "03e84bcdb20044b75f5405fd09523d4a72bcba6c6a4292869d0caa7dec830c1e",
+        "packages/cli/src/vendor/electron-stub.ts": "d1940425e8d69cde3781d51cf5f63c93d1c6059d0e1b3c88ee64dda971e257ad",
+        "renderer/shared/app-controls.ts": "94cd2d01bcb935f7a7a512d127c56d7e8ab51ca29373fdc2b757757474b2e79e",
+        "renderer/shared/appearance.ts": "42bf46e38fa8b81d9441043c42d96382929c5b7579ca5cb5f68ec1a3a6e2311e",
+        "renderer/shared/ask-user-question.ts": "d7dfac48cbf787aec5dde29db52424b5c1a682063adec733826df1fc20bffce8",
+        "renderer/shared/assistant.ts": "fa1548dad20f2cbfbcc6b893926fe47ee24eb0789ae674475378d565fe877ed0",
+        "renderer/shared/bot-capabilities.ts": "45448ba30c5c8ef6fa99a1792c495447d47fa004ad732e12035beff2358fe49c",
+        "renderer/shared/bot-handoffs.ts": "d7c816802488354688b153d176367646ff41804133d4f447bda3a65d312b21e1",
+        "renderer/shared/bot-issues.ts": "aaef549ac87154fa7a10a96238fe1c70ed5c81a52cebde9f4224db34440e9043",
+        "renderer/shared/bot-memory.ts": "966dbeeee0857ebbd6671719cdd5f745118b0ba5a0886bb12d71f9af95d1c525",
+        "renderer/shared/bot-routine-schedule.ts": "d84f524ff365dcd2f49b728be4c9ce7d2c685e0898a9d19aa5b9b7ef988ed268",
+        "renderer/shared/bot-rules.ts": "077318b483520ac07d8e0899469ccf2f41251953d963b2decfe2f9ab1745829b",
+        "renderer/shared/bots.ts": "4e8431305e46e5119ae5068279f3a0d3ff1a402b5747ee719bb06e08feb45cbe",
+        "renderer/shared/browser-recording.ts": "2f3c4279746da9319e5d83cc78b04be4cf5494c8ca63726d73e8b6171190e13c",
+        "renderer/shared/chat-copy-contract.ts": "71c595a07a76306f7f2a059a106cc8bfe2a8c54c201949e7c85ca889824c0ff1",
+        "renderer/shared/chat-row-state.ts": "bf3b9d8369b525a654c1750d62a2be0e1ce829c977104c64b99a1bc8e672974d",
+        "renderer/shared/chat-visibility.ts": "da5ce1277f8d64c77f635fe6c4717b90ee5c4c7f434f8b2af11361b4ca7ded37",
+        "renderer/shared/chat-workspace.ts": "48f1c0abeacde587c8bf29d9f817ca6e74d2a720010bb5b452991fd335c43fa4",
+        "renderer/shared/computer-use-access.ts": "4ecc82e4fc7c34b64609b4db87a38590d8cc1cccbf6288ed18597651de5780be",
+        "renderer/shared/credential-tokens.ts": "5f9f900e715d5db8643041900c21ea85e55680241719caae01a2aef6ce044844",
+        "renderer/shared/device-ssh-hosts.ts": "4211089e500eb9618c8c80cd2fdaed944cf9ce589b93b925e4c7e08ad6cd5ac7",
+        "renderer/shared/devices.ts": "8afabe77bbe493227a2f8a34cec22ea0a36ac42556bb4bbbb7299d9ad805385d",
+        "renderer/shared/diagnostics.ts": "50185510f1800286b033a37ce653477e5eafc86e9dc6e4e892d0b4405796013c",
+        "renderer/shared/generation-timeline.ts": "e69af79dd5d98fe1d4b903d6c0dfc031277b7111cba7e6b6bf61d5fddb4e4bf3",
+        "renderer/shared/inbox-state.ts": "6797a92b670075d78c0a42e29083fa18ca661019ee4398251018279d8c7cd77c",
+        "renderer/shared/produced-file.ts": "9cbdfb4ec6a2547c58c98dec8ebfc62e9cf76c107efd1da8d223c2fb77f95bae",
+        "renderer/shared/provider-failure.ts": "4e1a234d3ab6aeceeff7ed51aaefcd4d46a7d4628182c3e076160cbaf90297c6",
+        "renderer/shared/scheduled-task-presentation.ts": "55df537ef258c3ccbac0ebd0f39f9b71101fb31674ea8f206a5b3331a816ba52",
+        "renderer/shared/tool-approval-scope.ts": "081746b7845d34a3d0d3be903fb427f1f9201ea981e42d313cfadce817f986b9",
+        "renderer/shared/web-extract.ts": "b1ba92771db1bd02f67f06d3419f9a63ec0d3dcce205596dd98f2cb39c9d9c0a",
+        "renderer/shared/window-chrome.ts": "efac44abac1a1585a0e43dbc911d5a1cb8823513df9da967cef6a74085df43cf"
+      },
+      "observations": {
+        "questionResponseScenario": {
+          "answered": 1,
+          "duplicateEffects": 0,
+          "restoredReceipt": true,
+          "selected": [
+            "Report",
+            "Costs",
+            "Risks"
+          ]
+        },
+        "staleQuestionScenario": {
+          "oldAnswerRejected": true,
+          "oldState": "cancelled",
+          "replacementUnaffected": true
+        },
+        "scopedApprovalScenario": {
+          "allowed": 1,
+          "scope": "always",
+          "ruleSurvivedRestart": true,
+          "exactTargetOnly": true,
+          "revokedDurably": true
+        },
+        "staleApprovalScenario": {
+          "oldAllowRejected": true,
+          "replacementUnaffected": true,
+          "grantedRules": 0
+        },
+        "hostOnlyApprovalScenario": {
+          "mobileAllow": "capability_denied",
+          "hostDetailsPreserved": true,
+          "denied": 1,
+          "scopeGranted": false
+        },
+        "uncertainApprovalScenario": {
+          "outcomeWriteLost": true,
+          "restartedReplay": "unknown",
+          "sameProcessReplay": "resolved",
+          "allowedEffects": 1
+        }
+      }
+    },
+    {
+      "name": "accepted-checkpoint",
+      "commit": "87b623d3027e346cee1f3a40a8d29141ec96cf21",
+      "replay": "resolved",
+      "fixtureSha256": "708719ee8b8034d3dbf5322b8d84545eb6082506b2bf04b2eee9c88ae74f1e4a",
+      "bundleSha256": "12f34482e6b462b2765ca0316a9b6c1856d9b372307738808d79932763b6d47d",
+      "sourceHashes": {
+        "main/native-ipc-core.ts": "c3d9ceaaedcc09ca5175065990daa1839846c5b0f6ec684a8221e49a465322e6",
+        "main/platform.ts": "1310e07105dc57edc9a2c69320b409f1bcafea6e6aa325dd3c044fa56a603a27",
+        "main/services/aiden-remote-approval-schedule.ts": "6d3359e7e28aba2eb5bb22bd346fa8f84d38a59571ba06e63330300b04718d90",
+        "main/services/aiden-remote-errors.ts": "0c8ccaacc22667688bb9e3fa714d97bfed9c366a42372903f0c183b376686f9d",
+        "main/services/aiden-remote-operation-contract.ts": "9f4613e1945574d687f83d8d29cf38538b03526e0a8f4a6210313519ce5a81cf",
+        "main/services/aiden-remote-protocol.ts": "fd1dacb45a1b8ccb16d32f4b96098c8c9e7ee0b895cf26f230a2aca1a69f6424",
+        "main/services/aiden-remote-sse.ts": "9eb6144bb10d98ffdb295a985ec381fcc7f29556bb1ea6621f1a5a36d7a22989",
+        "main/services/aiden-remote-stream-journal.ts": "e10cbb3a5eca5628946efbf56a69d7461a6b767a5bb704a12fd467e0838f9775",
+        "main/services/aiden-remote-streams.ts": "0edde5849f48e7b927979b0053378ffb4894f36bb8503974716f71432d9bd6e6",
+        "main/services/ask-user-question-coordinator.ts": "56010d012174ba1681012b474ebeb5c34858451266b272a830d078ce0fea7810",
+        "main/services/chat-generation-owner.ts": "5ccb289044dec44743e3b50d546cdd4d726b06fdf34d7a6304604aa23207230a",
+        "main/services/data-store.ts": "3bce979a21790c2c97c91ad952997a101582e10e956161e096032c83605d49b5",
+        "main/services/diagnostic-health.ts": "a56880445427fef7b0a58e1a7c44debd603f133eca8942c85dd412ce24995997",
+        "main/services/diagnostic-journal.ts": "afcaa154af4e62fc68be9cb4a3528957dd5999205ce3e98ba0c5480f465e2843",
+        "main/services/diagnostics-contract.ts": "83af258ef609df839e3e43f5b1c3e90bb1e5899f17432b73e4d3334bab2edbfe",
+        "main/services/host-platform-capabilities.ts": "d45bc66a5188f62f2b76039ba1f27188c1eb3912b6205e14da885e2ad1618b7f",
+        "main/services/regular-file-read.ts": "23a7770e17486edd738dae05272f8c21359b7d4878bb6ee35cab2330182f6598",
+        "main/services/renderer-document-owner.ts": "5ade2d51ca33562f3edadb12dcf9e4ddc1c78efeac6d344554078eb4d9551679",
+        "main/services/run-event-projection.ts": "f0e954891cd739392a2a4a54a509e44967fb1daa2cd7f1a57dcb3a6a30af11ab",
+        "main/services/test-support/rune-response-scenarios.ts": "708719ee8b8034d3dbf5322b8d84545eb6082506b2bf04b2eee9c88ae74f1e4a",
+        "main/services/tool-approval-rules.ts": "bf7d687f06fa58ab44613dda1a692ccca5e2bbc652504008ec52d992de84a5a4",
+        "main/services/tool-approval.ts": "03e84bcdb20044b75f5405fd09523d4a72bcba6c6a4292869d0caa7dec830c1e",
+        "packages/cli/src/vendor/electron-stub.ts": "d1940425e8d69cde3781d51cf5f63c93d1c6059d0e1b3c88ee64dda971e257ad",
+        "renderer/shared/app-controls.ts": "94cd2d01bcb935f7a7a512d127c56d7e8ab51ca29373fdc2b757757474b2e79e",
+        "renderer/shared/appearance.ts": "42bf46e38fa8b81d9441043c42d96382929c5b7579ca5cb5f68ec1a3a6e2311e",
+        "renderer/shared/ask-user-question.ts": "d7dfac48cbf787aec5dde29db52424b5c1a682063adec733826df1fc20bffce8",
+        "renderer/shared/assistant.ts": "fa1548dad20f2cbfbcc6b893926fe47ee24eb0789ae674475378d565fe877ed0",
+        "renderer/shared/bot-capabilities.ts": "45448ba30c5c8ef6fa99a1792c495447d47fa004ad732e12035beff2358fe49c",
+        "renderer/shared/bot-handoffs.ts": "d7c816802488354688b153d176367646ff41804133d4f447bda3a65d312b21e1",
+        "renderer/shared/bot-issues.ts": "aaef549ac87154fa7a10a96238fe1c70ed5c81a52cebde9f4224db34440e9043",
+        "renderer/shared/bot-memory.ts": "966dbeeee0857ebbd6671719cdd5f745118b0ba5a0886bb12d71f9af95d1c525",
+        "renderer/shared/bot-routine-schedule.ts": "d84f524ff365dcd2f49b728be4c9ce7d2c685e0898a9d19aa5b9b7ef988ed268",
+        "renderer/shared/bot-rules.ts": "077318b483520ac07d8e0899469ccf2f41251953d963b2decfe2f9ab1745829b",
+        "renderer/shared/bots.ts": "4e8431305e46e5119ae5068279f3a0d3ff1a402b5747ee719bb06e08feb45cbe",
+        "renderer/shared/browser-recording.ts": "2f3c4279746da9319e5d83cc78b04be4cf5494c8ca63726d73e8b6171190e13c",
+        "renderer/shared/chat-copy-contract.ts": "71c595a07a76306f7f2a059a106cc8bfe2a8c54c201949e7c85ca889824c0ff1",
+        "renderer/shared/chat-row-state.ts": "bf3b9d8369b525a654c1750d62a2be0e1ce829c977104c64b99a1bc8e672974d",
+        "renderer/shared/chat-visibility.ts": "da5ce1277f8d64c77f635fe6c4717b90ee5c4c7f434f8b2af11361b4ca7ded37",
+        "renderer/shared/chat-workspace.ts": "48f1c0abeacde587c8bf29d9f817ca6e74d2a720010bb5b452991fd335c43fa4",
+        "renderer/shared/computer-use-access.ts": "4ecc82e4fc7c34b64609b4db87a38590d8cc1cccbf6288ed18597651de5780be",
+        "renderer/shared/credential-tokens.ts": "5f9f900e715d5db8643041900c21ea85e55680241719caae01a2aef6ce044844",
+        "renderer/shared/device-ssh-hosts.ts": "4211089e500eb9618c8c80cd2fdaed944cf9ce589b93b925e4c7e08ad6cd5ac7",
+        "renderer/shared/devices.ts": "8afabe77bbe493227a2f8a34cec22ea0a36ac42556bb4bbbb7299d9ad805385d",
+        "renderer/shared/diagnostics.ts": "50185510f1800286b033a37ce653477e5eafc86e9dc6e4e892d0b4405796013c",
+        "renderer/shared/generation-timeline.ts": "e69af79dd5d98fe1d4b903d6c0dfc031277b7111cba7e6b6bf61d5fddb4e4bf3",
+        "renderer/shared/inbox-state.ts": "6797a92b670075d78c0a42e29083fa18ca661019ee4398251018279d8c7cd77c",
+        "renderer/shared/produced-file.ts": "9cbdfb4ec6a2547c58c98dec8ebfc62e9cf76c107efd1da8d223c2fb77f95bae",
+        "renderer/shared/provider-failure.ts": "4e1a234d3ab6aeceeff7ed51aaefcd4d46a7d4628182c3e076160cbaf90297c6",
+        "renderer/shared/scheduled-task-presentation.ts": "55df537ef258c3ccbac0ebd0f39f9b71101fb31674ea8f206a5b3331a816ba52",
+        "renderer/shared/tool-approval-scope.ts": "081746b7845d34a3d0d3be903fb427f1f9201ea981e42d313cfadce817f986b9",
+        "renderer/shared/web-extract.ts": "b1ba92771db1bd02f67f06d3419f9a63ec0d3dcce205596dd98f2cb39c9d9c0a",
+        "renderer/shared/window-chrome.ts": "efac44abac1a1585a0e43dbc911d5a1cb8823513df9da967cef6a74085df43cf"
+      },
+      "observations": {
+        "questionResponseScenario": {
+          "answered": 1,
+          "duplicateEffects": 0,
+          "restoredReceipt": true,
+          "selected": [
+            "Report",
+            "Costs",
+            "Risks"
+          ]
+        },
+        "staleQuestionScenario": {
+          "oldAnswerRejected": true,
+          "oldState": "cancelled",
+          "replacementUnaffected": true
+        },
+        "scopedApprovalScenario": {
+          "allowed": 1,
+          "scope": "always",
+          "ruleSurvivedRestart": true,
+          "exactTargetOnly": true,
+          "revokedDurably": true
+        },
+        "staleApprovalScenario": {
+          "oldAllowRejected": true,
+          "replacementUnaffected": true,
+          "grantedRules": 0
+        },
+        "hostOnlyApprovalScenario": {
+          "mobileAllow": "capability_denied",
+          "hostDetailsPreserved": true,
+          "denied": 1,
+          "scopeGranted": false
+        },
+        "uncertainApprovalScenario": {
+          "outcomeWriteLost": true,
+          "restartedReplay": "unknown",
+          "sameProcessReplay": "resolved",
+          "allowedEffects": 1
+        }
+      }
+    },
+    {
+      "name": "inspected-main",
+      "commit": "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc",
+      "replay": "unknown",
+      "fixtureSha256": "708719ee8b8034d3dbf5322b8d84545eb6082506b2bf04b2eee9c88ae74f1e4a",
+      "bundleSha256": "e61c550d2c2c3a6124c13cd207383b6dbacd6dfb644e2f1f46ca4eee8d941300",
+      "sourceHashes": {
+        "main/native-ipc-core.ts": "c3d9ceaaedcc09ca5175065990daa1839846c5b0f6ec684a8221e49a465322e6",
+        "main/platform.ts": "1310e07105dc57edc9a2c69320b409f1bcafea6e6aa325dd3c044fa56a603a27",
+        "main/services/aiden-remote-approval-schedule.ts": "6d3359e7e28aba2eb5bb22bd346fa8f84d38a59571ba06e63330300b04718d90",
+        "main/services/aiden-remote-durable-operation.ts": "6b5d8bd5d626774a8b9a94e89bcb4428ad2e169835d1d3727f22c13db951ea9a",
+        "main/services/aiden-remote-errors.ts": "0c8ccaacc22667688bb9e3fa714d97bfed9c366a42372903f0c183b376686f9d",
+        "main/services/aiden-remote-operation-contract.ts": "f819cfd5610c0ae0498e040b3447a5896906e2e59c081caa73bb2fca0ab083d0",
+        "main/services/aiden-remote-operation-state.ts": "bd1dc8910f208b2f0eb708417360a2fb812cc180638ad698cc47f35aec93f06e",
+        "main/services/aiden-remote-protocol.ts": "808cc495e7bbe00bdcaf63b7819d93b8da2f2b35881c28d0d7a7c635c55ca531",
+        "main/services/aiden-remote-sse.ts": "9eb6144bb10d98ffdb295a985ec381fcc7f29556bb1ea6621f1a5a36d7a22989",
+        "main/services/aiden-remote-stream-journal.ts": "e10cbb3a5eca5628946efbf56a69d7461a6b767a5bb704a12fd467e0838f9775",
+        "main/services/aiden-remote-streams.ts": "ac101361b225cfd319d50461d28e6a5d62f690c24c166646b84772b157adf8c7",
+        "main/services/ask-user-question-coordinator.ts": "56010d012174ba1681012b474ebeb5c34858451266b272a830d078ce0fea7810",
+        "main/services/chat-generation-owner.ts": "5ccb289044dec44743e3b50d546cdd4d726b06fdf34d7a6304604aa23207230a",
+        "main/services/data-store.ts": "3bce979a21790c2c97c91ad952997a101582e10e956161e096032c83605d49b5",
+        "main/services/diagnostic-health.ts": "a56880445427fef7b0a58e1a7c44debd603f133eca8942c85dd412ce24995997",
+        "main/services/diagnostic-journal.ts": "69254360d9a81f100e9bca9b9ba4f70d826da94db3e055b0bc78b5d16ca108c4",
+        "main/services/diagnostics-contract.ts": "f7707dda110825a5250a7fb2bd11efe6d39c74fcf86158100656fd8e269664b6",
+        "main/services/host-platform-capabilities.ts": "d45bc66a5188f62f2b76039ba1f27188c1eb3912b6205e14da885e2ad1618b7f",
+        "main/services/regular-file-read.ts": "23a7770e17486edd738dae05272f8c21359b7d4878bb6ee35cab2330182f6598",
+        "main/services/renderer-document-owner.ts": "5ade2d51ca33562f3edadb12dcf9e4ddc1c78efeac6d344554078eb4d9551679",
+        "main/services/run-event-projection.ts": "f0e954891cd739392a2a4a54a509e44967fb1daa2cd7f1a57dcb3a6a30af11ab",
+        "main/services/test-support/rune-response-scenarios.ts": "708719ee8b8034d3dbf5322b8d84545eb6082506b2bf04b2eee9c88ae74f1e4a",
+        "main/services/tool-approval-rules.ts": "add0e5724dacd2b0644635e910d7610c9103950e8720760d1f10e20b3258f39a",
+        "main/services/tool-approval.ts": "03e84bcdb20044b75f5405fd09523d4a72bcba6c6a4292869d0caa7dec830c1e",
+        "packages/cli/src/vendor/electron-stub.ts": "d1940425e8d69cde3781d51cf5f63c93d1c6059d0e1b3c88ee64dda971e257ad",
+        "renderer/shared/app-controls.ts": "94cd2d01bcb935f7a7a512d127c56d7e8ab51ca29373fdc2b757757474b2e79e",
+        "renderer/shared/appearance.ts": "42bf46e38fa8b81d9441043c42d96382929c5b7579ca5cb5f68ec1a3a6e2311e",
+        "renderer/shared/ask-user-question.ts": "d7dfac48cbf787aec5dde29db52424b5c1a682063adec733826df1fc20bffce8",
+        "renderer/shared/assistant.ts": "fa1548dad20f2cbfbcc6b893926fe47ee24eb0789ae674475378d565fe877ed0",
+        "renderer/shared/bot-access-requests.ts": "9e99af8f550927dadcb104e2deeccd3d5c10d45348a73b34fa9234efc8902f04",
+        "renderer/shared/bot-capabilities.ts": "45448ba30c5c8ef6fa99a1792c495447d47fa004ad732e12035beff2358fe49c",
+        "renderer/shared/bot-handoffs.ts": "d7c816802488354688b153d176367646ff41804133d4f447bda3a65d312b21e1",
+        "renderer/shared/bot-issues.ts": "6bcf15b739819f7573c03ba1d800f56396dca4b8ba6ab18a7c313574223c9edd",
+        "renderer/shared/bot-memory.ts": "966dbeeee0857ebbd6671719cdd5f745118b0ba5a0886bb12d71f9af95d1c525",
+        "renderer/shared/bot-open-work.ts": "fd097426b8666222ad4188dd742016b43beb258455b00652ddbc3abf47eba053",
+        "renderer/shared/bot-peers.ts": "c879b68d40ccbf92f171cb63d3dfbecfb0c7f9024fc604c7e42cb64a9c8c8907",
+        "renderer/shared/bot-routine-schedule.ts": "d84f524ff365dcd2f49b728be4c9ce7d2c685e0898a9d19aa5b9b7ef988ed268",
+        "renderer/shared/bot-rules.ts": "e6c2286a4acdded1c00cdea2690bf1fdacfff1e4b968579025894297a8dddbe7",
+        "renderer/shared/bots.ts": "17c099f3e5e0815ff822ff8020e36da628f5ecbe3162fbb54f0aebd73b0e8071",
+        "renderer/shared/browser-recording.ts": "2f3c4279746da9319e5d83cc78b04be4cf5494c8ca63726d73e8b6171190e13c",
+        "renderer/shared/chat-copy-contract.ts": "71c595a07a76306f7f2a059a106cc8bfe2a8c54c201949e7c85ca889824c0ff1",
+        "renderer/shared/chat-row-state.ts": "bf3b9d8369b525a654c1750d62a2be0e1ce829c977104c64b99a1bc8e672974d",
+        "renderer/shared/chat-visibility.ts": "da5ce1277f8d64c77f635fe6c4717b90ee5c4c7f434f8b2af11361b4ca7ded37",
+        "renderer/shared/chat-workspace.ts": "48f1c0abeacde587c8bf29d9f817ca6e74d2a720010bb5b452991fd335c43fa4",
+        "renderer/shared/computer-use-access.ts": "4ecc82e4fc7c34b64609b4db87a38590d8cc1cccbf6288ed18597651de5780be",
+        "renderer/shared/credential-tokens.ts": "5f9f900e715d5db8643041900c21ea85e55680241719caae01a2aef6ce044844",
+        "renderer/shared/device-ssh-hosts.ts": "4211089e500eb9618c8c80cd2fdaed944cf9ce589b93b925e4c7e08ad6cd5ac7",
+        "renderer/shared/devices.ts": "8afabe77bbe493227a2f8a34cec22ea0a36ac42556bb4bbbb7299d9ad805385d",
+        "renderer/shared/diagnostics.ts": "90b6769fdbb7209df7921c6c7dac458acaeed210cda87fad17bb0eba9eed2c1a",
+        "renderer/shared/generation-timeline.ts": "e69af79dd5d98fe1d4b903d6c0dfc031277b7111cba7e6b6bf61d5fddb4e4bf3",
+        "renderer/shared/inbox-state.ts": "6797a92b670075d78c0a42e29083fa18ca661019ee4398251018279d8c7cd77c",
+        "renderer/shared/produced-file.ts": "9cbdfb4ec6a2547c58c98dec8ebfc62e9cf76c107efd1da8d223c2fb77f95bae",
+        "renderer/shared/provider-failure.ts": "4e1a234d3ab6aeceeff7ed51aaefcd4d46a7d4628182c3e076160cbaf90297c6",
+        "renderer/shared/scheduled-task-presentation.ts": "55df537ef258c3ccbac0ebd0f39f9b71101fb31674ea8f206a5b3331a816ba52",
+        "renderer/shared/tool-approval-scope.ts": "e26ccc576b71eb303c221586b8c3257eb02fedf324331bd2dace10b93a345f3c",
+        "renderer/shared/web-extract.ts": "b1ba92771db1bd02f67f06d3419f9a63ec0d3dcce205596dd98f2cb39c9d9c0a",
+        "renderer/shared/window-chrome.ts": "efac44abac1a1585a0e43dbc911d5a1cb8823513df9da967cef6a74085df43cf"
+      },
+      "observations": {
+        "questionResponseScenario": {
+          "answered": 1,
+          "duplicateEffects": 0,
+          "restoredReceipt": true,
+          "selected": [
+            "Report",
+            "Costs",
+            "Risks"
+          ]
+        },
+        "staleQuestionScenario": {
+          "oldAnswerRejected": true,
+          "oldState": "cancelled",
+          "replacementUnaffected": true
+        },
+        "scopedApprovalScenario": {
+          "allowed": 1,
+          "scope": "always",
+          "ruleSurvivedRestart": true,
+          "exactTargetOnly": true,
+          "revokedDurably": true
+        },
+        "staleApprovalScenario": {
+          "oldAllowRejected": true,
+          "replacementUnaffected": true,
+          "grantedRules": 0
+        },
+        "hostOnlyApprovalScenario": {
+          "mobileAllow": "capability_denied",
+          "hostDetailsPreserved": true,
+          "denied": 1,
+          "scopeGranted": false
+        },
+        "uncertainApprovalScenario": {
+          "outcomeWriteLost": true,
+          "restartedReplay": "unknown",
+          "sameProcessReplay": "unknown",
+          "allowedEffects": 1
+        }
+      }
+    }
+  ]
+}

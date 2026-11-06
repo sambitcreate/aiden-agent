@@ -492,7 +492,7 @@ mod tests {
         private_dir(&root).unwrap();
         let entry = root.join("waiting.py");
         let marker = root.join("pid");
-        fs::write(&entry,"import sys,os,json\nif len(sys.argv)>1 and sys.argv[1]=='--cleanup-owned-mcp': sys.exit(0)\nopen('../pid','w').write(str(os.getpid()))\nfor line in sys.stdin:\n r=json.loads(line)\n if r['method']=='shutdown': break\n").unwrap();
+        fs::write(&entry,"import sys,os,json\nif len(sys.argv)>1 and sys.argv[1]=='--cleanup-owned-mcp': sys.exit(0)\nwith open('../pid.tmp','w') as marker: marker.write(str(os.getpid()))\nos.replace('../pid.tmp','../pid')\nfor line in sys.stdin:\n r=json.loads(line)\n if r['method']=='shutdown': break\n").unwrap();
         struct Unrelated(Child);
         impl Drop for Unrelated {
             fn drop(&mut self) {
