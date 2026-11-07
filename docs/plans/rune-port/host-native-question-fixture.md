@@ -1,0 +1,17 @@
+# Native managed-question composition fixture
+
+This root-assigned manual acceptance fixture is separate from the completed ordinary daemon question feature. It changes only `packages/cli/tests/fixtures/rune-native-question.mjs` and dedicated documentation/notes. It is not registered in the canonical CLI script because that suite does not ship a matching native binary. Root owns registration, the Rust driver, patched SDK build, production capability gate and packaging acceptance.
+
+Run from the host lane with pinned Node 22.23.4 after root releases the runtime hold:
+
+```sh
+node packages/cli/tests/fixtures/rune-native-question.mjs --binary /absolute/path/to/matching-native-binary
+```
+
+The script requires an executable absolute path. It launches the current matching `packages/cli/dist/app/embedded-host.js`, a synthetic OpenAI-compatible provider and the native driver with `--verify-managed-question <private-json-file>`. All children use a disposable HOME, agent/config and XDG directories. The JSON contains only `{connection: ready.connection, credential: ready.credential}`, is created exclusively with mode 0600 inside the owned temporary directory, and is never printed. Child output and caught exceptions are not forwarded. Cleanup reaps owned children and closes the provider before deleting the private directory.
+
+The Node parent creates exactly one scratch workspace through the private host channel. It checks the HTTPS workspace DTO has `noWorkspace: true`, no chat exists, the configured provider/model is `question-process` / `fixture`, and provider startup calls remain zero. The Rust driver selects that workspace/model, creates its own chat and uses the actual Runtime and Controller. Root's driver contract covers Ready without an answer, keyboard and accessibility focus on option zero, Enter followed by Command-Enter, final reply, pending-question removal and clearing the original typed durable guard. Driver exit zero is required; Node does not substitute API submissions for these interactions.
+
+After the driver exits, independent Node checks require exactly two provider requests, the declared question tool, literal tool answer `1. Choose a route.\nAnswer: Safe (Recommended)`, final authoritative chat text `Question complete`, and exactly one answered recap with display answer `Safe`. Strict HTTPS uses the embedded ready frame's private CA. The parent ends the owned host's stdin, requires clean exit zero and persisted private-device revocation, and confirms no additional provider call. The outer deadline stays 60 seconds; native execution stays 15 seconds. There are no retries or deadline overrides.
+
+Current validation: syntax plus three argument rejection cases passed under Node 22.23.4. These checks launch no provider, daemon or native binary. Actual composition execution is held until root supplies its matching driver and reviewed SDK build. A fresh Sol/high source review is required before final acceptance. This fixture cannot establish signing, installed-app behavior, real-provider access, current-profile migration, physical-device acceptance or release readiness.
