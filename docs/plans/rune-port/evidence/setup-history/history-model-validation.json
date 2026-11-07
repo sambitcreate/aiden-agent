@@ -1,0 +1,35 @@
+{
+  "date": "2026-11-07",
+  "baseline": "ea8f65dc44284077c527e6731c0ad1a0243b3684",
+  "historyReviewed": "b5f568a962f71ad68a1f7b594e80f5de0ad7cf71",
+  "modelReviewed": "35ecb2bdfaeda06134443d2270207fa8da0b2037",
+  "historyFocused": 13,
+  "checkpointFocused": 5,
+  "setupModelFocused": 11,
+  "android": {
+    "passed": 60,
+    "failed": 0,
+    "skipped": 0
+  },
+  "ios": {
+    "passed": 11,
+    "failed": 0,
+    "skipped": 0,
+    "ownedSimulatorRemoved": true
+  },
+  "independentReview": "GPT-6.1 Sol high; no remaining actionable bounded history/model findings",
+  "limitations": [
+    "Backend immutable boundary and native onboarding composition pending",
+    "Installed build4 unchanged",
+    "No full UI/backend parity, live provider, device, hosted CI or notarization acceptance"
+  ],
+  "evidence": {
+    "controller-initial-failure.log": "9526c11cbb32fe16de0955df5c81c4811742712a0f6b021f63dee42a4b2ec2ba",
+    "review-races-red.log": "6ecdf064e38bb2469a13a940166c12744def028674f30b0219e23db97b5c932e",
+    "retained-run-red.log": "677e8f3d30cc5f59bbbcacc2f84ce5a569579fda4fcca7d7b0000a062e6fbba2",
+    "retained-run-green.log": "67c0a73bdde00d9d8fedfa15d470974f6b2a1ce2a481083067516bf61a2ba392",
+    "rust-reviewed-fixes.log": "21a3682168d2e7b0f9ff62e163c4ec90e76ab511aae8aaba85784ddb6e9361f3",
+    "android-summary.json": "3f417306c0b10bd761687f60609766e0ef5e3b0e86bb21107ba63beea3f20c78",
+    "ios-summary.json": "2d6677d8e5c645931a6079084257a8e0cfe396b5e5baa9c5947d265035ac74da"
+  }
+}

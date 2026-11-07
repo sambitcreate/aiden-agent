@@ -31,3 +31,7 @@ Initial candidate `31cba100` passed 162 native cases; independent GPT-6.1 Sol hi
 Focused mobile consumers: Android ForeignRun and RemoteClient 60 passed; iOS 11 selected checkpoint, retained-prefix and history-handoff cases passed with zero skips. Source was unchanged in both clients. The dedicated simulator was removed and absence verified. These are local consumer gates, not physical-device/live-account acceptance. A fresh corrected-source review is required before acceptance.
 
 A second review pass identified that a new saved assistant ID alone does not bind a reply to its run: completed retained runs can already be in initial history, and a later generation could be new. Both schedules reproduced RED. Handoff now requires the original terminal `done.messageId` or matching generation identity; thirteen focused history cases pass. Private availability uses `{id, modelCount}` rather than copying all model IDs into the 65,536-byte pipe; the ordinary model catalog retains full model selection. Backend boundary review and composed onboarding remain pending.
+
+## Bounded history and model acceptance
+
+Independent GPT-6.1 Sol high confirmation clears history through `b5f568a9` and private DTO through `35ecb2bd`. Independent checks: thirteen history, five checkpoint HTTPS and eleven private-model cases pass. The [validation summary](evidence/setup-history/history-model-validation.json) retains exact source and log hashes, mobile results and limits. Native onboarding UI/private host composition remains in progress. Installed build 4 is unchanged.
