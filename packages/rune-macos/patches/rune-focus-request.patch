@@ -3,7 +3,7 @@ Subject: [PATCH ARTIFACT, NOT APPLIED] Add one-shot Tx focus requests
 Upstream: https://github.com/anomalyco/rune
 Base-commit: 781e2b6d87cd5f32d6f4365956fad4baaf24ee50
 License: MIT; upstream Copyright (c) 2026 Anomaly. Retain upstream LICENSE.
-Validation: source/diff checks only; compilation and behavioral execution deferred.
+Validation: author SDK tx_focus 18/18 and unchanged tx_blur 2/2 passed; independent review and Aiden integration remain open.
 Scope: framework API and tests only; no Aiden dependency integration.
 Format: blank context lines omit the prefix space; hunk counts are unchanged.
 
@@ -252,10 +252,10 @@ index fdd278eaff0e89d1c7ff43cca50aa5f9e6980eec..b8b516fbc5f2e15ee77ac3c0e8669bad
              if let Some(input) = &old.input
 diff --git a/crates/rune/tests/tx_focus.rs b/crates/rune/tests/tx_focus.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e9eec5efb1b9f02605e72da8cb5baf24139a7214
+index 0000000000000000000000000000000000000000..b2a5d2ff50c809ed498ee1f23870a477d411e816
 --- /dev/null
 +++ b/crates/rune/tests/tx_focus.rs
-@@ -0,0 +1,412 @@
+@@ -0,0 +1,413 @@
 +//! Explicit focus requests run against the new view and share keyboard/AX focus.
 +use rune::tok::TextStyle;
 +use rune::{Cx, El, Env, Ime, Key, KeyEvent, Mods, Runtime, TextEdit, col, el, text_input};
@@ -283,7 +283,7 @@ index 0000000000000000000000000000000000000000..e9eec5efb1b9f02605e72da8cb5baf24
 +    let mut root = col().key("form").size(400.0, 600.0)
 +        .child(control("outside"))
 +        .child(control("disabled").disabled(true).focusable(true))
-+        .child(col().key("inert").inert(true).child(control("inert-child")))
++        .child(col().key("inert").inert().child(control("inert-child")))
 +        .child(col().key("hidden").opacity(0.0).child(control("hidden-child")))
 +        .child(col().key("ax-hidden").a11y_hidden().child(control("ax-hidden-child")))
 +        .child(control("zero").size(0.0, 0.0))
@@ -383,9 +383,10 @@ index 0000000000000000000000000000000000000000..e9eec5efb1b9f02605e72da8cb5baf24
 +#[test]
 +fn binding_replacement_resolves_the_new_key_and_never_revives_the_removed_path() {
 +    let mut rt = runtime(Form { question: true, ..Form::default() });
-+    rt.update(|_, tx| tx.focus("question-0/first"));
++    rt.update(|_, tx| tx.focus("question-0/options/first"));
 +    rt.frame(0.0);
-+    rt.update(|s, tx| { s.binding = 1; tx.focus("question-0/first"); });
++    assert_eq!(focus(&rt).as_deref(), Some("first"), "establish focus inside the outgoing binding");
++    rt.update(|s, tx| { s.binding = 1; tx.focus("question-0/options/first"); });
 +    rt.frame(0.0);
 +    assert_eq!(focus(&rt).as_deref(), Some("outside"), "normal return-focus survives an invalid explicit target");
 +    assert!(!rt.elements().iter().any(|e| e.focused && e.path.contains("/question-0/")));
