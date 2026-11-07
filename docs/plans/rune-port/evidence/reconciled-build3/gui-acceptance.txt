@@ -1,0 +1,1 @@
+Native installed build3 accepted through CUA on November6. Host choice -> local settings -> Start -> Running -> Stop -> Stopped -> host choice. App left open, local server stopped. No provider sign-in, API key, workspace addition or inference used.

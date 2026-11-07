@@ -160,3 +160,5 @@ The reviewed [daily-chat layout checkpoint](../../docs/plans/rune-port/ui-chat-i
 The required **Native Rune Mac tests** CI job runs `npm run test:rune` for desktop or CLI changes on macOS 26 with Rust 1.99.1 and Node 22.23.4. This checks source behavior and the evidence harness; packaging, installed-app acceptance and visual parity remain separate gates. The initial wiring has passed local policy checks; hosted execution is pending.
 
 Build 3 uses frozen Aiden source `f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc` plus the reviewed Rune host adapters and inventory/TLS corrections. [Reconciliation evidence](../../docs/plans/rune-port/main-reconciliation.md) records the passing local suites and earlier intermittent startup TLS failures whose cause remains unproven. This preview retains the existing text-chat scope; questionnaire controls under development are not exposed in build 3.
+
+The [build 3 delivery record](../../docs/plans/rune-port/reconciled-build3.md) contains the locally installed artifact, archive and acceptance receipts. The app is ad hoc signed for the local prototype.
