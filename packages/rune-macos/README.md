@@ -14,7 +14,7 @@ Build from the repository root:
 packages/rune-macos/scripts/build-app.sh
 ```
 
-The script verifies/downloads pinned Node at build time, bundles the complete Aiden server and runtime dependency closure, runs `cargo build --locked --release`, and creates `packages/rune-macos/dist/Aiden Rune.app`, reuses `resources/app-icon.icns`, and signs the bundle ad hoc for local use. It verifies the plist and code signature before publishing the bundle. The app has the bundle identifier `com.aiden.rune.prototype` and version `0.2.0`. This command does not install or launch it.
+The script verifies/downloads pinned Node at build time, bundles the complete Aiden server and runtime dependency closure, runs `cargo build --locked --release`, and creates `packages/rune-macos/dist/Aiden Rune.app`, reuses `resources/app-icon.icns`, and signs the bundle ad hoc for local use. It verifies the plist and code signature before publishing the bundle. The app has the bundle identifier `com.aiden.rune.prototype` and version `0.2.0`, build `3`. This command does not install or launch it.
 
 `target/` and `dist/` are ignored package output. Release builds disable debug symbols and incremental compilation to limit disk use. The script sets those profile overrides explicitly, including for dependency builds. The result is a single architecture build, not a universal app. Cargo may need network access to retrieve the locked dependencies on the first build.
 

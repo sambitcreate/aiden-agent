@@ -13,3 +13,5 @@
 - Broad merge-status/source output truncated during review; bounded reads resolved it. A review rg glob needed shell quoting and one guessed path did not exist; narrowed file discovery corrected both.
 
 - Combining accepted UI audit documentation with the platform candidate produced two documentation conflicts. Preserved both status histories and the complete upstream plan inventory; no production files conflicted.
+
+- Two guessed evidence-script/document filenames did not exist. Used tracked file discovery and commit file lists to locate the actual receipts; no files were changed by those reads.
