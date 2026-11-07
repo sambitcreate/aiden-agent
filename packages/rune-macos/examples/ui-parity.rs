@@ -21,6 +21,9 @@ mod host;
 #[path = "../src/idempotency.rs"]
 mod idempotency;
 #[cfg(test)]
+#[path = "../src/local_setup.rs"]
+mod local_setup;
+#[cfg(test)]
 #[path = "../src/remote.rs"]
 mod remote;
 

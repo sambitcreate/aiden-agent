@@ -6,3 +6,5 @@
 - Child-module impl methods need pub(super) for parent controller calls; initial compile visibility error corrected before behavior checks.
 - Independent review found successful history reads can still be stale, and saved replies may arrive before queued SSE suffixes. Both schedules now have behavioral RED reproductions; keep one live generation until terminal and require saved-current-reply evidence before dropping output.
 - zsh treats unmatched globs as errors; use rg file inventories before reading optional paths.
+- UI lane mirrored the pending-run guard beside busy while root placed it beside loading. Git merged both without a textual conflict, creating duplicate Rust fields/defaults and guards. First assembly compile caught this; resolve the semantic overlap to one field/default/guard before testing composition.
+- Early private-controller review caught auth cancel ACK vs terminal cleanup and stale prompt-error ownership; fixture now follows original coordinator semantics rather than treating any ACK as settlement.

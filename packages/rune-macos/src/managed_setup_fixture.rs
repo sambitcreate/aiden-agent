@@ -1,0 +1,263 @@
+//! Disposable acceptance with the native controller owning both private host launches.
+use super::*;
+use rune::{Env, Runtime};
+use serde::Deserialize;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+struct Shutdown;
+impl Drop for Shutdown {
+    fn drop(&mut self) {
+        shutdown();
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Fixture {
+    profile_name: String,
+    provider_id: String,
+    workspace_path: String,
+}
+
+fn pump(
+    rt: &mut Runtime<UiState>,
+    wakes: &mpsc::Receiver<()>,
+    deadline: Instant,
+    ready: impl Fn(&UiState) -> bool,
+) -> Result<(), String> {
+    loop {
+        rt.frame(0.0);
+        if let Some(error) = &rt.state.error {
+            return Err(format!("Managed setup chat failed: {error}"));
+        }
+        if let Some(error) = &rt.state.local_host.error {
+            return Err(format!("Managed setup host failed: {error}"));
+        }
+        if let Some(error) = rt
+            .state
+            .onboarding
+            .as_ref()
+            .and_then(|p| p.snapshot.error.as_ref())
+        {
+            return Err(format!("Managed setup failed: {error}"));
+        }
+        if ready(&rt.state) && rt.state.pending_actions.is_empty() {
+            return Ok(());
+        }
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("Managed setup exceeded its 30-second deadline.")?;
+        wakes
+            .recv_timeout(remaining)
+            .map_err(|_| "Managed setup did not publish its next owned state.")?;
+    }
+}
+
+fn intent(rt: &mut Runtime<UiState>, intent: OnboardingIntent) -> Result<(), String> {
+    let binding = rt
+        .state
+        .onboarding
+        .as_ref()
+        .ok_or("No native onboarding presentation.")?
+        .snapshot
+        .binding
+        .clone();
+    rt.state.dispatch(UiAction::Onboarding { binding, intent });
+    Ok(())
+}
+
+fn client() -> Result<Client, String> {
+    ACTIVE
+        .with(|slot| slot.borrow().as_ref().and_then(|c| c.client.clone()))
+        .ok_or_else(|| "No managed HTTPS client.".to_string())
+}
+
+pub(super) fn run(path: &str) -> Result<(), String> {
+    let home = std::env::var_os("HOME").ok_or("Fixture HOME is required.")?;
+    let home = Path::new(&home)
+        .canonicalize()
+        .map_err(|_| "Fixture HOME is unavailable.")?;
+    let manifest = Path::new(path)
+        .canonicalize()
+        .map_err(|_| "Fixture manifest is unavailable.")?;
+    let data = std::fs::read(&manifest).map_err(|_| "Could not read setup fixture.")?;
+    let fixture: Fixture = serde_json::from_slice(&data).map_err(|_| "Invalid setup fixture.")?;
+    let workspace = Path::new(&fixture.workspace_path)
+        .canonicalize()
+        .map_err(|_| "Fixture workspace is unavailable.")?;
+    if fixture.profile_name != "Rune setup fixture"
+        || fixture.provider_id != "setup-process"
+        || !manifest.starts_with(&home)
+        || !workspace.starts_with(&home)
+        || std::fs::read_to_string(home.join(".aiden-rune-setup-fixture"))
+            .ok()
+            .as_deref()
+            != Some("managed-setup-fixture-v1\n")
+        || std::fs::read_to_string(workspace.join(".aiden-rune-setup-project"))
+            .ok()
+            .as_deref()
+            != Some("owned-setup-project-v1\n")
+    {
+        return Err(
+            "Managed setup requires the isolated launcher fixture and workspace marker.".into(),
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let _shutdown = Shutdown;
+    let (sender, wakes) = mpsc::channel();
+    let wake: Waker = Arc::new(move || {
+        let _ = sender.send(());
+    });
+    let mut state = UiState::default();
+    state.host_mode = Some(HostMode::Local);
+    state.set_action_waker(wake.clone());
+    ACTIVE.with(|slot| *slot.borrow_mut() = Some(Controller::new(wake)));
+    let mut rt = Runtime::new(
+        state,
+        crate::ui::view,
+        (1200.0, 800.0),
+        Env::new(false, 1.0),
+    );
+    rt.poll = Some(poll);
+    rt.state.dispatch(UiAction::StartLocalHost);
+    pump(&mut rt, &wakes, deadline, |s| {
+        s.onboarding.as_ref().is_some_and(|p| {
+            p.snapshot.busy == OnboardingBusy::Idle && !p.snapshot.revision.is_empty()
+        })
+    })?;
+    let initial = &rt.state.onboarding.as_ref().unwrap().snapshot;
+    if initial.step != OnboardingStep::Profile
+        || initial.profile_ready
+        || initial.provider_ready
+        || !initial.profile_name.is_empty()
+    {
+        return Err("Fresh setup manufactured profile/provider readiness.".into());
+    }
+    intent(
+        &mut rt,
+        OnboardingIntent::SaveProfile {
+            name: fixture.profile_name.clone(),
+        },
+    )?;
+    pump(&mut rt, &wakes, deadline, |s| {
+        s.onboarding.as_ref().is_some_and(|p| {
+            p.snapshot.step == OnboardingStep::Provider
+                && p.snapshot.busy == OnboardingBusy::Idle
+                && s.local_host
+                    .providers
+                    .iter()
+                    .any(|provider| provider.id == "openai" && provider.supports_api_key)
+        })
+    })?;
+    intent(
+        &mut rt,
+        OnboardingIntent::BeginProvider {
+            provider_id: "openai".into(),
+            auth_type: "api_key".into(),
+        },
+    )?;
+    pump(&mut rt, &wakes, deadline, |s| {
+        s.auth_prompt.is_some()
+            && s.auth_flow
+                .as_ref()
+                .is_some_and(|f| f.provider_id == "openai")
+    })?;
+    if !rt.state.auth_response.text.is_empty() {
+        return Err("Unsubmitted sign-in unexpectedly has an answer.".into());
+    }
+    let flow_id = rt.state.auth_flow.as_ref().unwrap().flow_id.clone();
+    intent(&mut rt, OnboardingIntent::CancelAuth { flow_id })?;
+    pump(&mut rt, &wakes, deadline, |s| {
+        s.auth_flow.is_none()
+            && s.onboarding.as_ref().is_some_and(|p| {
+                p.snapshot.busy == OnboardingBusy::Idle && !p.snapshot.provider_ready
+            })
+    })?;
+    intent(
+        &mut rt,
+        OnboardingIntent::UseProvider {
+            provider_id: fixture.provider_id.clone(),
+        },
+    )?;
+    pump(&mut rt, &wakes, deadline, |s| {
+        s.onboarding.as_ref().is_some_and(|p| {
+            p.snapshot.step == OnboardingStep::Tour
+                && p.snapshot.provider_ready
+                && p.snapshot.busy == OnboardingBusy::Idle
+        })
+    })?;
+    intent(
+        &mut rt,
+        OnboardingIntent::Finish {
+            provider_skipped: false,
+        },
+    )?;
+    pump(&mut rt, &wakes, deadline, |s| s.onboarding.is_none())?;
+    rt.state
+        .workspace_path
+        .replace_text(&fixture.workspace_path);
+    rt.state.dispatch(UiAction::AddLocalWorkspace);
+    pump(&mut rt, &wakes, deadline, |s| {
+        !s.loading
+            && s.local_host.operation == LocalOperation::Idle
+            && s.selected_workspace.is_some()
+    })?;
+    let model = format!("{}\0fixture", fixture.provider_id);
+    if !rt.state.models.iter().any(|m| m.id == model) {
+        return Err("Synthetic setup model is absent from the native catalog.".into());
+    }
+    rt.state.dispatch(UiAction::SelectModel(model));
+    rt.frame(0.0);
+    if !rt.state.show_local_conversations() {
+        return Err("Completed setup did not admit workspace conversations.".into());
+    }
+    rt.frame(0.0);
+    rt.state.dispatch(UiAction::NewChat);
+    rt.frame(0.0);
+    rt.state.draft.replace_text("Verify managed setup");
+    rt.state.dispatch(UiAction::Send);
+    pump(&mut rt, &wakes, deadline, |s| {
+        !s.busy
+            && !s.run_state_pending
+            && s.messages.iter().any(|m| {
+                m.role == "assistant" && m.id != "live-assistant" && m.text == "Setup complete"
+            })
+    })?;
+    let settings_path = host::profile()?.join("agent/aiden.json");
+    let settings: Value = serde_json::from_slice(
+        &std::fs::read(&settings_path).map_err(|_| "Setup settings were not saved.")?,
+    )
+    .map_err(|_| "Invalid saved setup settings.")?;
+    if settings["profileName"] != fixture.profile_name
+        || settings["onboarding"]["outcome"] != "completed"
+    {
+        return Err("Original profile/completion settings were not persisted.".into());
+    }
+    let first = client()?;
+    rt.state.dispatch(UiAction::StopLocalHost);
+    pump(&mut rt, &wakes, deadline, |s| {
+        s.local_host.phase == LocalHostPhase::Stopped
+    })?;
+    if first.server().is_ok() {
+        return Err("First owned host survived Stop.".into());
+    }
+    rt.state.dispatch(UiAction::StartLocalHost);
+    pump(&mut rt, &wakes, deadline, |s| {
+        s.local_host.phase == LocalHostPhase::Ready && s.onboarding.is_none()
+    })?;
+    let second = client()?;
+    rt.state.dispatch(UiAction::StopLocalHost);
+    pump(&mut rt, &wakes, deadline, |s| {
+        s.local_host.phase == LocalHostPhase::Stopped
+    })?;
+    if second.server().is_ok() {
+        return Err("Relaunched owned host survived Stop.".into());
+    }
+    println!(
+        "Verified native owned setup, cancelled unsubmitted sign-in, durable completion, workspace chat, saved reply and two stopped host launches."
+    );
+    Ok(())
+}

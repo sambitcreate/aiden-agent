@@ -554,6 +554,13 @@ impl Controller {
             return None;
         };
         if !self.owns_setup(s, binding)
+            || self.setup.requires_reload
+            || self.setup.cancelling_flow.is_some()
+            || self
+                .setup
+                .auth
+                .as_ref()
+                .is_none_or(|(flow, _)| flow != flow_id)
             || s.auth_flow.as_ref().is_none_or(|f| &f.flow_id != flow_id)
         {
             return None;
@@ -580,6 +587,14 @@ impl Controller {
                 }
             }
             OnboardingIntent::CancelAuth { flow_id } => {
+                if self
+                    .setup
+                    .auth
+                    .as_ref()
+                    .is_none_or(|(flow, _)| flow != &flow_id)
+                {
+                    return;
+                }
                 if s.auth_flow.as_ref().is_none_or(|f| f.flow_id != flow_id) {
                     return;
                 }
@@ -601,6 +616,11 @@ impl Controller {
             }
             OnboardingIntent::RespondAuth { flow_id, prompt_id } => {
                 if self.setup.requires_reload
+                    || self
+                        .setup
+                        .auth
+                        .as_ref()
+                        .is_none_or(|(flow, _)| flow != &flow_id)
                     || s.auth_flow.as_ref().is_none_or(|f| f.flow_id != flow_id)
                     || s.auth_prompt
                         .as_ref()

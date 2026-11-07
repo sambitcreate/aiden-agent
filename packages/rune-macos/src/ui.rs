@@ -200,7 +200,6 @@ pub struct UiState {
     pub connected: bool,
     pub saved_connection: bool,
     pub loading: bool,
-    pub run_state_pending: bool,
     pub busy: bool,
     pub run_state_pending: bool,
     pub host_name: String,
@@ -260,7 +259,6 @@ impl Default for UiState {
             connected: false,
             saved_connection: false,
             loading: false,
-            run_state_pending: false,
             busy: false,
             run_state_pending: false,
             host_name: String::new(),
@@ -451,7 +449,6 @@ impl UiState {
             && self.pending_question.is_none()
             && self.auth_flow.is_none()
             && !self.loading
-            && !self.run_state_pending
             && !self.busy
             && !self.run_state_pending
             && self.selected_workspace.is_some()

@@ -248,6 +248,17 @@ fn verify_fixture(path: &str) -> Result<(), String> {
 }
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--verify-managed-setup") {
+        let result = args
+            .get(i + 1)
+            .ok_or_else(|| "An isolated managed-setup fixture is required.".to_string())
+            .and_then(|p| controller::verify_managed_setup_fixture(p));
+        if let Err(error) = result {
+            eprintln!("Managed setup verification failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(i) = args.iter().position(|a| a == "--verify-managed-question") {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -257,12 +268,23 @@ fn main() {
             workspace_id: String,
         }
         let result = (|| -> Result<(), String> {
-            let path = args.get(i + 1).ok_or("A private managed-host fixture file is required.")?;
-            let data = std::fs::read_to_string(path).map_err(|_| "Could not read the private managed-host fixture.")?;
-            let mut fixture: Fixture = serde_json::from_str(&data).map_err(|_| "Invalid managed-host fixture.")?;
-            let client = remote::Client::new(fixture.connection.clone(), fixture.credential.clone()).map_err(|e| e.to_string())?;
-            fixture.connection.capabilities = client.server().map_err(|e| e.to_string())?.capabilities;
-            controller::verify_managed_question_fixture(remote::Client::new(fixture.connection, fixture.credential).map_err(|e| e.to_string())?, fixture.workspace_id)
+            let path = args
+                .get(i + 1)
+                .ok_or("A private managed-host fixture file is required.")?;
+            let data = std::fs::read_to_string(path)
+                .map_err(|_| "Could not read the private managed-host fixture.")?;
+            let mut fixture: Fixture =
+                serde_json::from_str(&data).map_err(|_| "Invalid managed-host fixture.")?;
+            let client =
+                remote::Client::new(fixture.connection.clone(), fixture.credential.clone())
+                    .map_err(|e| e.to_string())?;
+            fixture.connection.capabilities =
+                client.server().map_err(|e| e.to_string())?.capabilities;
+            controller::verify_managed_question_fixture(
+                remote::Client::new(fixture.connection, fixture.credential)
+                    .map_err(|e| e.to_string())?,
+                fixture.workspace_id,
+            )
         })();
         if let Err(error) = result {
             eprintln!("Managed question verification failed: {error}");

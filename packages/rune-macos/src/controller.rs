@@ -21,7 +21,14 @@ thread_local! { static ACTIVE: RefCell<Option<Controller>> = const { RefCell::ne
 mod history;
 #[path = "managed_question_fixture.rs"]
 mod managed_question_fixture;
+#[path = "managed_setup_fixture.rs"]
+mod managed_setup_fixture;
+#[path = "controller_onboarding.rs"]
+mod onboarding;
 
+pub fn verify_managed_setup_fixture(path: &str) -> Result<(), String> {
+    managed_setup_fixture::run(path)
+}
 pub fn verify_managed_question_fixture(client: Client, workspace_id: String) -> Result<(), String> {
     managed_question_fixture::run(client, &workspace_id)
 }
@@ -175,6 +182,7 @@ enum Update {
     LocalStatus(Value),
     LocalAction(String, Result<Value, String>),
     LocalCatalog(Vec<Workspace>, Vec<Provider>),
+    SetupResult(u64, Result<Value, String>),
     Connected(Client, Vec<Workspace>, Vec<Provider>),
     Empty,
     Chats(Vec<Chat>),
@@ -237,6 +245,7 @@ struct Controller {
     live_reasoning: String,
     live_timeline: Option<Value>,
     terminal_message_id: Option<String>,
+    setup: onboarding::SetupState,
 }
 fn key() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -289,6 +298,7 @@ impl Controller {
             live_reasoning: String::new(),
             live_timeline: None,
             terminal_message_id: None,
+            setup: onboarding::SetupState::default(),
         }
     }
     fn spawn(&self, navigation: Option<u64>, f: impl FnOnce() -> Update + Send + 'static) {
@@ -306,6 +316,7 @@ impl Controller {
             return;
         }
         self.epoch += 1;
+        self.reset_setup(s);
         self.navigate(s);
         self.client = None;
         clear_host_context(s);
@@ -352,6 +363,7 @@ impl Controller {
         let Some(host) = self.local_host.take() else {
             return;
         };
+        self.reset_setup(s);
         self.epoch += 1;
         self.navigate(s);
         self.client = None;
@@ -454,6 +466,7 @@ impl Controller {
     fn local_event(&mut self, s: &mut UiState, event: host::Event) {
         match event {
             host::Event::Exited => {
+                self.reset_setup(s);
                 if let Some(host) = self.local_host.take() {
                     std::thread::spawn(move || host.stop());
                 }
@@ -477,6 +490,9 @@ impl Controller {
                 if value["flowId"].as_str() != Some(&flow.flow_id)
                     || value["providerId"].as_str() != Some(&flow.provider_id)
                 {
+                    return;
+                }
+                if self.setup_auth_event(s, &channel, &value) {
                     return;
                 }
                 match channel.as_str() {
@@ -1136,8 +1152,64 @@ impl Controller {
             }
         });
     }
+    fn start_provider_auth(&self, s: &mut UiState, provider_id: String, auth_type: String) {
+        if s.auth_flow.is_some() || s.local_host.phase != LocalHostPhase::Ready {
+            return;
+        }
+        if !s.local_host.providers.iter().any(|p| {
+            p.id == provider_id
+                && ((auth_type == "api_key" && p.supports_api_key)
+                    || (auth_type == "oauth" && p.supports_oauth))
+        }) {
+            return;
+        }
+        clear_auth(s);
+        s.local_host.error = None;
+        s.local_host.operation = LocalOperation::Authenticating;
+        let flow_id = key();
+        s.auth_flow = Some(LocalAuthFlow {
+            flow_id: flow_id.clone(),
+            provider_id: provider_id.clone(),
+            auth_type: auth_type.clone(),
+        });
+        self.local_request(
+            "auth.start",
+            serde_json::json!({"flowId":flow_id,"providerId":provider_id,"authType":auth_type}),
+        );
+    }
+    fn respond_provider_auth(&self, s: &mut UiState) {
+        let (Some(flow), Some(prompt)) = (&s.auth_flow, &s.auth_prompt) else {
+            return;
+        };
+        if s.auth_response.text.len() > 8192 {
+            return;
+        }
+        self.local_request("auth.respond", serde_json::json!({"flowId":flow.flow_id,"providerId":flow.provider_id,"authType":flow.auth_type,"promptId":prompt.prompt_id,"value":s.auth_response.text}));
+    }
     fn action(&mut self, s: &mut UiState, action: UiAction) {
+        if s.onboarding.is_some()
+            && matches!(
+                action,
+                UiAction::ConnectLocalProvider { .. }
+                    | UiAction::RespondLocalAuth
+                    | UiAction::CancelLocalAuth
+                    | UiAction::OpenAuthUrl
+                    | UiAction::Send
+                    | UiAction::NewChat
+                    | UiAction::Refresh
+                    | UiAction::SelectChat(_)
+                    | UiAction::SelectWorkspace(_)
+                    | UiAction::SelectModel(_)
+                    | UiAction::AddLocalWorkspace
+                    | UiAction::SubmitQuestion { .. }
+                    | UiAction::DecideApproval { .. }
+                    | UiAction::Stop
+            )
+        {
+            return;
+        }
         match action {
+            UiAction::Onboarding { binding, intent } => self.onboarding_action(s, binding, intent),
             UiAction::ChooseHostMode(mode) => {
                 if matches!(
                     s.local_host.phase,
@@ -1156,6 +1228,7 @@ impl Controller {
                 clear_auth(s);
                 s.connected = false;
                 s.loading = false;
+                self.reset_setup(s);
                 s.host_mode = Some(mode);
                 if mode == HostMode::Remote {
                     self.connect(s, true);
@@ -1182,37 +1255,8 @@ impl Controller {
             UiAction::ConnectLocalProvider {
                 provider_id,
                 auth_type,
-            } => {
-                if s.auth_flow.is_some() || s.local_host.phase != LocalHostPhase::Ready {
-                    return;
-                }
-                if !s.local_host.providers.iter().any(|p| {
-                    p.id == provider_id
-                        && ((auth_type == "api_key" && p.supports_api_key)
-                            || (auth_type == "oauth" && p.supports_oauth))
-                }) {
-                    return;
-                }
-                clear_auth(s);
-                s.local_host.error = None;
-                s.local_host.operation = LocalOperation::Authenticating;
-                let flow_id = key();
-                s.auth_flow = Some(LocalAuthFlow {
-                    flow_id: flow_id.clone(),
-                    provider_id: provider_id.clone(),
-                    auth_type: auth_type.clone(),
-                });
-                self.local_request("auth.start", serde_json::json!({"flowId":flow_id,"providerId":provider_id,"authType":auth_type}));
-            }
-            UiAction::RespondLocalAuth => {
-                let (Some(flow), Some(prompt)) = (&s.auth_flow, &s.auth_prompt) else {
-                    return;
-                };
-                if s.auth_response.text.len() > 8192 {
-                    return;
-                }
-                self.local_request("auth.respond", serde_json::json!({"flowId":flow.flow_id,"providerId":flow.provider_id,"authType":flow.auth_type,"promptId":prompt.prompt_id,"value":s.auth_response.text}));
-            }
+            } => self.start_provider_auth(s, provider_id, auth_type),
+            UiAction::RespondLocalAuth => self.respond_provider_auth(s),
             UiAction::CancelLocalAuth => {
                 if let Some(flow) = &s.auth_flow {
                     self.local_request("auth.cancel", serde_json::json!({"flowId":flow.flow_id,"providerId":flow.provider_id,"authType":flow.auth_type}));
@@ -1371,8 +1415,10 @@ impl Controller {
                 s.local_host.error = None;
                 self.update(s, Update::Connected(client, workspaces, providers));
                 self.local_request("status", serde_json::json!({}));
+                self.read_setup(s);
             }
             Update::LocalFailed(message) => {
+                self.reset_setup(s);
                 s.local_host.phase = LocalHostPhase::Failed;
                 s.local_host.owned = false;
                 s.local_host.error = Some(message);
@@ -1380,6 +1426,7 @@ impl Controller {
                 s.connected = false;
             }
             Update::LocalStopped => {
+                self.reset_setup(s);
                 s.local_host.phase = LocalHostPhase::Stopped;
                 s.local_host.owned = false;
                 s.local_host.status = "Stopped. Your work is saved on this Mac.".into();
@@ -1418,7 +1465,11 @@ impl Controller {
             Update::LocalCatalog(workspaces, providers) => {
                 self.adopt_catalog(s, workspaces, providers)
             }
+            Update::SetupResult(generation, result) => self.adopt_setup(s, generation, result),
             Update::LocalAction(method, result) => {
+                if self.setup_local_action(s, &method, &result) {
+                    return;
+                }
                 let mut parts = method.split('|');
                 let action = parts.next().unwrap_or("");
                 let owner = parts.next();
@@ -2041,7 +2092,19 @@ pub fn poll(s: &mut UiState, _time: f64, tx: &mut Tx) -> bool {
         let Some(c) = slot.as_mut() else { return false };
         let mut changed = false;
         for action in std::mem::take(&mut s.pending_actions) {
+            if let Some(url) = c.onboarding_open_url(s, &action) {
+                if tx.open_url(&url).is_err() {
+                    if let Some(p) = &mut s.onboarding {
+                        p.snapshot.error = Some("Could not open the provider sign-in page.".into());
+                    }
+                }
+                changed = true;
+                continue;
+            }
             if action == UiAction::OpenAuthUrl {
+                if s.onboarding.is_some() {
+                    continue;
+                }
                 if s.auth_flow.is_some() {
                     if let Some(url) = s.auth_url.as_deref().filter(|u| safe_auth_url(u)) {
                         if tx.open_url(url).is_err() {
