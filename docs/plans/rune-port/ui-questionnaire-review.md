@@ -25,3 +25,5 @@ The reviewer inspected Rune's pinned focus and reveal implementations. Return fo
 Sources, hashes and logs are under [evidence/ui-questionnaire](evidence/ui-questionnaire/summary.json). Failed typing-timing capture, oversized fixture, stale custom answer and missing composer focus evidence are preserved. Fixture corrections did not weaken assertions, change production bounds, add retries or raise deadlines.
 
 The [slice record](ui-questionnaire-slice.md) describes the typed intent and controller boundary. Root still owns production responder/clock/capability wiring, immutable durable response receipts, cold/rebinding/accessibility focus, exact integration acceptance and any live exposure. This is a bounded synthetic presentation handoff with no 95% score, installation or release claim. A final documentation/evidence commit requires exact-head scope confirmation before delivery.
+
+Raw test logs retain Cargo's trailing blank lines. `git diff --check` therefore reports seven evidence-log EOF warnings; those logs are preserved verbatim. Source and authored-document whitespace checks pass. No whole-diff whitespace-clean claim is made.
