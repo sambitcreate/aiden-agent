@@ -50,6 +50,9 @@ for line in sys.stdin:
         reply["result"] = state
     elif method == "onboarding.get":
         reply["result"] = state
+    elif method == "auth.cancel":
+        # Acknowledgment precedes provider cleanup and its terminal auth event.
+        reply["result"] = {"cancelled": True}
     else:
         reply["result"] = {}
     send(reply)

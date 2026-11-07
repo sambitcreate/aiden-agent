@@ -90,6 +90,19 @@ mod tests {
     fn binding(s: &UiState) -> String {
         s.onboarding.as_ref().unwrap().snapshot.binding.clone()
     }
+    fn cancellation_ack(c: &mut Controller, s: &mut UiState) {
+        loop {
+            let envelope = c
+                .receiver
+                .recv_timeout(Duration::from_secs(5))
+                .expect("cancel acknowledgment");
+            let seen = matches!(&envelope.update,Update::LocalAction(method,_) if method.starts_with("auth.cancel|"));
+            c.receive(s, envelope);
+            if seen {
+                break;
+            }
+        }
+    }
     fn methods(storage: &Storage) -> Vec<String> {
         fs::read_to_string(storage.0.join("calls.jsonl"))
             .unwrap()
@@ -224,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_auth_waits_for_its_receipt_and_late_done_cannot_advance_setup() {
+    fn cancelled_auth_waits_for_terminal_cleanup_and_late_done_cannot_advance_setup() {
         let (mut c, mut s, storage) = fixture();
         save(&mut c, &mut s, "Draft name");
         let current = binding(&s);
@@ -254,11 +267,26 @@ mod tests {
                 auth_type: "api_key".into(),
             },
         );
-        assert!(
-            s.auth_flow.is_none(),
-            "a replacement cannot outrun cancel acknowledgment"
+        assert_eq!(
+            s.auth_flow.as_ref().unwrap().flow_id,
+            flow,
+            "replacement cannot outrun cancellation"
         );
-        pump(&mut c, &mut s, |c, _| c.setup.busy == OnboardingBusy::Idle);
+        cancellation_ack(&mut c, &mut s);
+        assert_eq!(
+            c.setup.busy,
+            OnboardingBusy::ConnectingProvider,
+            "an ack is not provider cleanup"
+        );
+        c.local_event(
+            &mut s,
+            host::Event::Auth(
+                "providers:auth:done".into(),
+                json!({"flowId":flow,"providerId":"openai","cancelled":true}),
+            ),
+        );
+        assert_eq!(c.setup.busy, OnboardingBusy::Idle);
+        assert!(s.auth_flow.is_none());
         c.local_event(
             &mut s,
             host::Event::Auth(
@@ -268,6 +296,102 @@ mod tests {
         );
         assert!(!s.onboarding.as_ref().unwrap().snapshot.provider_ready);
         assert!(!methods(&storage).iter().any(|m| m == "onboarding.setStep"));
+        c.local_host.take().unwrap().stop();
+    }
+
+    #[test]
+    fn finishing_and_lost_cancel_responses_cannot_release_the_provider_slot() {
+        let (mut c, mut s, _storage) = fixture();
+        save(&mut c, &mut s, "Draft name");
+        let current = binding(&s);
+        c.onboarding_action(
+            &mut s,
+            current.clone(),
+            OnboardingIntent::BeginProvider {
+                provider_id: "openai".into(),
+                auth_type: "api_key".into(),
+            },
+        );
+        pump(&mut c, &mut s, |_, s| s.auth_prompt.is_some());
+        let flow = s.auth_flow.as_ref().unwrap().flow_id.clone();
+        c.onboarding_action(
+            &mut s,
+            current.clone(),
+            OnboardingIntent::CancelAuth {
+                flow_id: flow.clone(),
+            },
+        );
+        let method = format!("auth.cancel|{flow}|");
+        c.setup_local_action(
+            &mut s,
+            &method,
+            &Ok(json!({"cancelled":false,"reason":"finishing"})),
+        );
+        assert_eq!(c.setup.busy, OnboardingBusy::ConnectingProvider);
+        assert!(s.auth_note.contains("Finishing"));
+        c.setup_local_action(&mut s, &method, &Err("Lost acknowledgment".into()));
+        c.onboarding_action(&mut s, current.clone(), OnboardingIntent::Reload);
+        c.onboarding_action(
+            &mut s,
+            current,
+            OnboardingIntent::BeginProvider {
+                provider_id: "openai".into(),
+                auth_type: "api_key".into(),
+            },
+        );
+        assert_eq!(s.auth_flow.as_ref().unwrap().flow_id, flow);
+        assert_eq!(c.setup.busy, OnboardingBusy::ConnectingProvider);
+        assert!(s.onboarding.as_ref().unwrap().snapshot.requires_reload);
+        cancellation_ack(&mut c, &mut s);
+        assert_eq!(c.setup.busy, OnboardingBusy::ConnectingProvider);
+        c.local_event(
+            &mut s,
+            host::Event::Auth(
+                "providers:auth:done".into(),
+                json!({"flowId":flow,"providerId":"openai","cancelled":true}),
+            ),
+        );
+        assert_eq!(c.setup.busy, OnboardingBusy::Idle);
+        assert!(!s.onboarding.as_ref().unwrap().snapshot.requires_reload);
+        c.local_host.take().unwrap().stop();
+    }
+
+    #[test]
+    fn delayed_failure_for_an_earlier_auth_prompt_does_not_poison_the_current_prompt() {
+        let (mut c, mut s, _storage) = fixture();
+        save(&mut c, &mut s, "Draft name");
+        let current = binding(&s);
+        c.onboarding_action(
+            &mut s,
+            current.clone(),
+            OnboardingIntent::BeginProvider {
+                provider_id: "openai".into(),
+                auth_type: "api_key".into(),
+            },
+        );
+        pump(&mut c, &mut s, |_, s| s.auth_prompt.is_some());
+        let flow = s.auth_flow.as_ref().unwrap().flow_id.clone();
+        c.local_event(&mut s,host::Event::Auth("providers:auth:prompt".into(),json!({"flowId":flow,"providerId":"openai","promptId":"next-prompt","type":"secret","message":"New prompt"})));
+        c.update(
+            &mut s,
+            Update::LocalAction(
+                format!("auth.respond|{flow}|prompt_fixture"),
+                Err("Old failure".into()),
+            ),
+        );
+        assert_eq!(s.auth_prompt.as_ref().unwrap().prompt_id, "next-prompt");
+        assert!(!s.onboarding.as_ref().unwrap().snapshot.requires_reload);
+        assert!(c.setup.auth.is_some());
+        s.auth_response.replace_text("synthetic response");
+        c.onboarding_action(
+            &mut s,
+            current,
+            OnboardingIntent::RespondAuth {
+                flow_id: flow,
+                prompt_id: "next-prompt".into(),
+            },
+        );
+        assert_eq!(c.setup.submitted_prompt.as_deref(), Some("next-prompt"));
         c.local_host.take().unwrap().stop();
     }
 
@@ -459,9 +583,15 @@ impl Controller {
                 if s.auth_flow.as_ref().is_none_or(|f| f.flow_id != flow_id) {
                     return;
                 }
-                self.setup.cancelling_flow = Some(flow_id);
-                self.action(s, UiAction::CancelLocalAuth);
-                self.setup.auth = None;
+                if self.setup.cancelling_flow.is_some() {
+                    return;
+                }
+                self.setup.cancelling_flow = Some(flow_id.clone());
+                let flow = s.auth_flow.as_ref().unwrap();
+                self.local_request("auth.cancel", serde_json::json!({"flowId":flow.flow_id,"providerId":flow.provider_id,"authType":flow.auth_type}));
+                s.set_local_auth_prompt(None);
+                s.auth_url = None;
+                s.auth_note = "Cancelling sign-in…".into();
                 self.setup.submitted_prompt = None;
                 // Wait for this exact cancellation's acknowledgment before a
                 // different sign-in may start. Late auth events cannot advance setup.
@@ -481,7 +611,7 @@ impl Controller {
                     return;
                 }
                 self.setup.submitted_prompt = Some(prompt_id);
-                self.action(s, UiAction::RespondLocalAuth);
+                self.respond_provider_auth(s);
             }
             OnboardingIntent::OpenAuthUrl { .. } => {} // Tx handles this on the main thread.
             intent => {
@@ -518,13 +648,7 @@ impl Controller {
                         if !saved.onboarding.profile_ready {
                             return;
                         }
-                        self.action(
-                            s,
-                            UiAction::ConnectLocalProvider {
-                                provider_id: provider_id.clone(),
-                                auth_type,
-                            },
-                        );
+                        self.start_provider_auth(s, provider_id.clone(), auth_type);
                         if let Some(flow) = &s.auth_flow {
                             if flow.provider_id == provider_id {
                                 self.setup.auth = Some((flow.flow_id.clone(), provider_id));
@@ -586,14 +710,27 @@ impl Controller {
         let action = parts.next().unwrap_or("");
         let owner = parts.next().unwrap_or("");
         if action == "auth.cancel" && self.setup.cancelling_flow.as_deref() == Some(owner) {
-            self.setup.cancelling_flow = None;
-            self.setup.busy = OnboardingBusy::Idle;
-            if let Err(error) = result {
-                self.setup.requires_reload = true;
-                self.setup.error = Some(format!("{error} Reload setup before continuing."));
+            match result {
+                Ok(value) if value["cancelled"] == true => {
+                    s.auth_note = "Cancelling sign-in…".into()
+                }
+                Ok(value) if value["cancelled"] == false && value["reason"] == "finishing" => {
+                    s.auth_note = "Finishing sign-in…".into()
+                }
+                _ => {
+                    self.setup.requires_reload = true;
+                    self.setup.error=Some("Cancellation could not be confirmed. Wait for sign-in to finish, or stop Aiden on this Mac.".into());
+                }
             }
+            // The terminal auth event, not this receipt, establishes slot reuse.
             self.publish_setup(s);
             return true;
+        }
+        let prompt = parts.next();
+        if action == "auth.respond"
+            && s.auth_prompt.as_ref().map(|p| p.prompt_id.as_str()) != prompt
+        {
+            return false;
         }
         if action.starts_with("auth.")
             && result.is_err()
@@ -613,15 +750,34 @@ impl Controller {
         false
     }
 
-    pub(super) fn setup_auth_event(&mut self, s: &mut UiState, channel: &str, value: &Value) {
+    pub(super) fn setup_auth_event(
+        &mut self,
+        s: &mut UiState,
+        channel: &str,
+        value: &Value,
+    ) -> bool {
         let Some((flow, provider)) = &self.setup.auth else {
-            return;
+            return false;
         };
         if value["flowId"].as_str() != Some(flow) || value["providerId"].as_str() != Some(provider)
         {
-            return;
+            return false;
+        }
+        if self.setup.cancelling_flow.is_some()
+            && !matches!(channel, "providers:auth:done" | "providers:auth:error")
+        {
+            return true;
         }
         if channel == "providers:auth:done" {
+            if value["cancelled"].as_bool().is_none() {
+                self.setup.requires_reload = true;
+                self.setup.error=Some("Sign-in settlement could not be confirmed. Stop Aiden on this Mac to reset the owned flow.".into());
+                self.publish_setup(s);
+                return true;
+            }
+            self.setup.cancelling_flow = None;
+            self.setup.requires_reload = false;
+            self.setup.error = None;
             let provider = provider.clone();
             self.setup.auth = None;
             self.setup.submitted_prompt = None;
@@ -642,6 +798,7 @@ impl Controller {
                 self.publish_setup(s);
             }
         } else if channel == "providers:auth:error" {
+            self.setup.cancelling_flow = None;
             self.setup.auth = None;
             self.setup.submitted_prompt = None;
             self.setup.busy = OnboardingBusy::Idle;
@@ -649,5 +806,6 @@ impl Controller {
             self.setup.requires_reload = true;
             self.publish_setup(s);
         }
+        false
     }
 }
