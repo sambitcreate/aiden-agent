@@ -12,7 +12,7 @@ All 1,739 files match the staged, installed and extracted apps. Strict signature
 
 The exact packaged binary passed six HTTPS fixture scenarios and 16 headless renders. Its relocated bundled host passed offline readiness, strict TLS, credential checks, loopback-only listeners and parent-EOF shutdown. CUA observed the installed app's Start, Running, Stop and Stopped states, then returned it to host selection. No credentials or provider inference were used. Source acceptance includes canonical CLI 260 passed, zero failed, three macOS PTY skips; integrated Rust/policy/Python tests, typechecks and transport checks also passed.
 
-Fresh independent GPT-6.1 Sol high artifact review found no actionable issues. It independently verified all files and archive entries, 748 directory modes, signatures, 17 native Mach-O sections, 319 packaged host files, lock/pin provenance and 820 package notice hashes. The review checked retained execution receipts and did not rerun the app or independently reproduce the build.
+Fresh independent GPT-6.1 Sol high artifact review found no actionable issues. It independently verified all 1,739 app files and ZIP app-file entries, 748 directory modes, signatures, 17 native Mach-O sections, 319 packaged host files, lock/pin provenance and 820 package notice hashes. The review checked every archive path for safety and uniqueness, and compared app-file bytes and modes. It excluded `__MACOSX` metadata content from that comparison. It checked retained execution receipts and did not rerun the app or independently reproduce the build.
 
 ## Remaining acceptance
 

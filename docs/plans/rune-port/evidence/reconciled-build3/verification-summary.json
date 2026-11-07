@@ -43,7 +43,7 @@
     "findings": [],
     "verified": [
       "1739 files and 748 directory modes match staged/installed/extracted",
-      "All archive entries, size, SHA256 and safe paths",
+      "All 1,739 ZIP app-file bytes/modes, archive size/SHA256, and safe unique paths",
       "Deep strict signatures and arm64 executables",
       "Node original signature and entitlements",
       "17 native Mach-O sections and 319 packaged host files",
@@ -51,6 +51,6 @@
       "Three source lock hashes and pinned Rune/Node provenance",
       "Retained six HTTPS, offline host, 16 renders and GUI observations"
     ],
-    "limits": "Read/hash/signature review, not an independently reproduced build or repeated execution."
+    "limits": "Read/hash/signature review, not an independently reproduced build or repeated execution. __MACOSX metadata content excluded from byte/mode comparison."
   }
 }
