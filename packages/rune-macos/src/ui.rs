@@ -163,6 +163,12 @@ pub struct ApprovalRow {
     pub can_allow: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ConversationPresentation {
+    compact: bool,
+    interactive: bool,
+}
+
 pub struct UiState {
     pub host_mode: Option<HostMode>,
     pub local_host: LocalHostState,
@@ -200,6 +206,8 @@ pub struct UiState {
     pub reduced_motion: bool,
     pub pending_actions: Vec<UiAction>,
     action_waker: Option<rune::Waker>,
+    // The view is the only owner of the layout breakpoint. Poll has no tree/layout API.
+    conversation_presentation: std::cell::Cell<Option<ConversationPresentation>>,
     question_rejected_edit: TextEdit,
     search: TextEdit,
     model_picker_open: bool,
@@ -254,6 +262,7 @@ impl Default for UiState {
             reduced_motion: false,
             pending_actions: vec![],
             action_waker: None,
+            conversation_presentation: std::cell::Cell::new(None),
             question_rejected_edit: TextEdit::new(""),
             search: TextEdit::new(""),
             model_picker_open: false,
@@ -280,7 +289,7 @@ impl UiState {
         self.question_recaps = rows;
         Ok(())
     }
-    /// Only synthetic fixtures populate this until root assigns the production responder.
+    /// Accepts validated controller prompts or explicit fixtures; admission stays in the controller.
     pub fn set_pending_question(
         &mut self,
         prompt: Option<QuestionPrompt>,
@@ -377,6 +386,43 @@ impl UiState {
             }
     }
 
+    fn conversation_visible_at(&self, compact: bool) -> bool {
+        self.chat_visible() && !(compact && self.narrow_sidebar_open)
+    }
+
+    fn conversation_uncovered(&self) -> bool {
+        self.auth_flow.is_none()
+            && self.auth_prompt.is_none()
+            && !self.model_picker_open
+            && !self.workspace_picker_open
+            && !self.local_provider_picker_open
+    }
+
+    /// Window shortcuts and deferred focus share the view's mounted conversation boundary.
+    /// Recheck live state as well, so a handler that hides it cannot reuse old metadata.
+    pub fn conversation_interactive(&self) -> bool {
+        self.conversation_presentation
+            .get()
+            .is_some_and(|presentation| {
+                presentation.interactive
+                    && self.conversation_visible_at(presentation.compact)
+                    && self.conversation_uncovered()
+            })
+    }
+
+    fn record_conversation_presentation(&self, compact: bool) {
+        let presentation = ConversationPresentation {
+            compact,
+            interactive: self.conversation_visible_at(compact) && self.conversation_uncovered(),
+        };
+        if self.conversation_presentation.replace(Some(presentation)) != Some(presentation) {
+            // One follow-up poll observes the committed layout. Stable rebuilds never wake.
+            if let Some(wake) = &self.action_waker {
+                wake();
+            }
+        }
+    }
+
     pub fn show_local_conversations(&mut self) -> bool {
         let ready = self.local_conversations_ready();
         if ready {
@@ -407,6 +453,10 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     }
     let k = theme::kit(s.dark.unwrap_or_else(|| cx.system_dark()));
     let mut overlays = Vec::new();
+    let compact = cx
+        .layout_size("aiden-window")
+        .is_some_and(|size| size[0] < 850.0);
+    s.record_conversation_presentation(compact);
     let content = if s.host_mode.is_none() {
         host_choice(k)
     } else if s.host_mode == Some(HostMode::Local)
@@ -414,11 +464,8 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     {
         local_settings(s, k, &mut overlays)
     } else if s.connected {
-        let compact = cx
-            .layout_size("aiden-window")
-            .is_some_and(|size| size[0] < 850.0);
         let show_sidebar = s.sidebar_visible && !compact;
-        if compact && s.narrow_sidebar_open {
+        if !s.conversation_visible_at(compact) {
             col()
                 .key("compact-navigation")
                 .w_full()
@@ -1680,6 +1727,123 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
+    }
+
+    #[test]
+    fn question_visibility_hidden_composer_shortcuts_preserve_draft_until_wide_return() {
+        let mut state = connected();
+        state.draft.replace_text("Keep this 日本語 draft");
+        let mut rt = runtime(state);
+        rt.on_key = Some(crate::on_key);
+        rt.set_viewport((680.0, 560.0), 1.0);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        click(&mut rt, "show-conversations");
+        assert!(
+            rt.find("close-conversations").is_some(),
+            "compact navigation is open"
+        );
+        assert!(!rt.state.conversation_interactive());
+        rt.pointer_down(670.0, 550.0);
+        rt.pointer_up(670.0, 550.0);
+        rt.frame(0.0);
+        for key in [
+            rune::Key::Enter,
+            rune::Key::Text("n".into()),
+            rune::Key::Text("r".into()),
+        ] {
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods {
+                    cmd: true,
+                    ..Default::default()
+                },
+            });
+            rt.frame(0.0);
+            assert!(
+                rt.state.pending_actions.is_empty(),
+                "hidden chat shortcuts cannot act"
+            );
+            assert_eq!(rt.state.draft.text, "Keep this 日本語 draft");
+        }
+        rt.set_viewport((1200.0, 800.0), 1.0);
+        rt.frame(0.0);
+        assert!(rt.find("composer-input").is_some());
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.pending_actions, vec![UiAction::Send]);
+        assert_eq!(rt.state.draft.text, "Keep this 日本語 draft");
+    }
+
+    #[test]
+    fn question_visibility_presentation_wakes_on_changes_and_stable_rebuilds_sleep() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let observed = wakes.clone();
+        let mut state = connected();
+        state.set_action_waker(Arc::new(move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert!(
+            !state.conversation_interactive(),
+            "no view has committed yet"
+        );
+        let mut rt = runtime(state);
+        assert!(rt.state.conversation_interactive());
+        let initial = wakes.load(Ordering::SeqCst);
+        assert!(
+            initial > 0,
+            "first mounted presentation schedules a follow-up poll"
+        );
+        rt.invalidate();
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert_eq!(wakes.load(Ordering::SeqCst), initial);
+        rt.set_viewport((680.0, 560.0), 1.0);
+        rt.frame(0.0);
+        let compact = wakes.load(Ordering::SeqCst);
+        assert!(compact > initial);
+        rt.state.narrow_sidebar_open = true;
+        assert!(
+            !rt.state.conversation_interactive(),
+            "a hide rejects stale positive presentation metadata immediately"
+        );
+        rt.invalidate();
+        rt.frame(0.0);
+        let hidden = wakes.load(Ordering::SeqCst);
+        assert!(
+            hidden > compact,
+            "the hidden presentation schedules the focus reset poll"
+        );
+        rt.invalidate();
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            hidden,
+            "stable hidden views do not busy-poll"
+        );
+        rt.set_viewport((1200.0, 800.0), 1.0);
+        rt.frame(0.0);
+        assert!(rt.state.conversation_interactive());
+        let visible = wakes.load(Ordering::SeqCst);
+        assert!(
+            visible > hidden,
+            "a wide return schedules the deferred focus poll"
+        );
+        rt.invalidate();
+        rt.frame(0.0);
+        assert_eq!(wakes.load(Ordering::SeqCst), visible);
     }
 
     #[test]

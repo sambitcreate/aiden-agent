@@ -1,0 +1,9 @@
+(node:43771) ExperimentalWarning: stripTypeScriptTypes is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+Passed HTTPS fixture: wrong-pin
+Passed HTTPS fixture: wrong-hostname
+Passed HTTPS fixture: redirect-pair
+Passed HTTPS fixture: redirect-auth
+Passed HTTPS fixture: happy
+Passed HTTPS fixture: controller
+Real HTTPS pairing, pin/hostname rejection, redirect rejection, incremental SSE, approval, cancellation, coordinator adoption, and history checks passed.

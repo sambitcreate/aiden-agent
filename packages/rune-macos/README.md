@@ -2,11 +2,11 @@
 
 Aiden Rune 0.2.0 is an experimental native macOS app with its own bundled Aiden server. It runs chats and tools through the existing Node/Pi engine without Electron. Rune draws the UI with Rust and a GPU renderer. You can also connect to an existing Aiden host. The standalone app uses a separate profile and does not migrate your Electron installation.
 
-Rune and Rune Kit are pinned to [`781e2b6d87cd5f32d6f4365956fad4baaf24ee50`](https://github.com/anomalyco/rune/tree/781e2b6d87cd5f32d6f4365956fad4baaf24ee50). Keep `Cargo.lock` with this package. This is a prototype, not a production signed or notarized release.
+Rune and Rune Kit share upstream base [`781e2b6d87cd5f32d6f4365956fad4baaf24ee50`](https://github.com/anomalyco/rune/tree/781e2b6d87cd5f32d6f4365956fad4baaf24ee50). Rune uses a tracked source projection with a reviewed focus-request patch; Rune Kit and the four sibling dependencies retain that exact Git pin. The [delivery record](../../docs/plans/rune-port/rune-focus-delivery.md) describes deterministic reconstruction, verification and the unchanged dependency graph. Keep `Cargo.lock` with this package. This is a prototype, not a production signed or notarized release.
 
 ## Build and package
 
-The packaged prototype targets Apple silicon macOS. Building needs Rust, Cargo, Python 3, Xcode command-line tools, and the root/CLI dependencies installed from their own lockfiles (`npm ci --ignore-scripts` and `npm --prefix packages/cli ci --ignore-scripts`). It bundles pinned Node 22.23.4; using the installed app needs no system Node or npm. macOS supplies `/usr/bin/openssl` for local TLS identity creation and system command-line tools are used by workspace tools.
+The packaged prototype targets Apple silicon macOS. Building needs Rust, Cargo, Python 3.11 or newer, Xcode command-line tools, and the root/CLI dependencies installed from their own lockfiles (`npm ci --ignore-scripts` and `npm --prefix packages/cli ci --ignore-scripts`). It bundles pinned Node 22.23.4; using the installed app needs no system Node or npm. macOS supplies `/usr/bin/openssl` for local TLS identity creation and system command-line tools are used by workspace tools.
 
 Build from the repository root:
 
@@ -14,7 +14,7 @@ Build from the repository root:
 packages/rune-macos/scripts/build-app.sh
 ```
 
-The script verifies/downloads pinned Node at build time, bundles the complete Aiden server and runtime dependency closure, runs `cargo build --locked --release`, and creates `packages/rune-macos/dist/Aiden Rune.app`, reuses `resources/app-icon.icns`, and signs the bundle ad hoc for local use. It verifies the plist and code signature before publishing the bundle. The app has the bundle identifier `com.aiden.rune.prototype` and version `0.2.0`, build `3`. This command does not install or launch it.
+The script verifies/downloads pinned Node at build time, bundles the complete Aiden server and runtime dependency closure, runs `cargo build --locked --release`, and creates `packages/rune-macos/dist/Aiden Rune.app`, reuses `resources/app-icon.icns`, and signs the bundle ad hoc for local use. It verifies the plist and code signature before publishing the bundle. The app has the bundle identifier `com.aiden.rune.prototype` and version `0.2.0`, build `4`. This command does not install or launch it.
 
 `target/` and `dist/` are ignored package output. Release builds disable debug symbols and incremental compilation to limit disk use. The script sets those profile overrides explicitly, including for dependency builds. The result is a single architecture build, not a universal app. Cargo may need network access to retrieve the locked dependencies on the first build.
 
@@ -36,7 +36,7 @@ open "$HOME/Applications/Aiden Rune.app"
 
 ## Bundled notices
 
-Packaging requires Python 3 and generates `Contents/Resources/ThirdPartyNotices` before signing. This folder includes Aiden's license, Rune's MIT notice, the embedded Inter font's OFL notice, Rust toolchain notices, and license texts for the locked host-target normal/build dependency graph. Build-only dependencies form a safe superset of the linked code; dev-only packages are excluded. `inventory.json` records versions, license expressions, authors, source archive URLs and exact upstream commits. Symphonia's MPL-covered source is available at the recorded unmodified source archives and repository commit.
+Packaging requires Python 3.11 or newer and generates `Contents/Resources/ThirdPartyNotices` before signing. This folder includes Aiden's license, Rune's MIT notice, the embedded Inter font's OFL notice, Rust toolchain notices, and license texts for the locked host-target normal/build dependency graph. Build-only dependencies form a safe superset of the linked code; dev-only packages are excluded. `inventory.json` records versions, license expressions, authors, source archive URLs and exact upstream commits. Modified Rune source is explicitly identified with its base, reviewed patch, standalone manifest transformation and verified source inventory; the patch and provenance are included alongside its MIT and Inter/Plex font notices. Symphonia's MPL-covered source is available at the recorded unmodified source archives and repository commit.
 
 The generator reads Cargo metadata with `--locked --offline` after dependencies have been fetched. Published crates that omit notices use reviewed files under `scripts/notices/` with pinned source URLs and SHA-256 checksums. Alternative-license choices and the few upstream declarations that refer to standard MIT terms are explicit in the inventory. It never invents copyright statements. Unknown licenses or unavailable terms fail packaging. Generated notices stay under ignored `dist/` or inside the generated app; the reviewed upstream inputs are tracked.
 
@@ -128,9 +128,9 @@ For Mac-specific acceptance, open the app through a CUA-controlled macOS app ses
 
 ## Native chat feature boundary
 
-Supported in local and paired-host chat: saved history, workspace/chat lists, saved text history, configured model selection, new text chats, incremental replies, tool status, supported one-time approvals, Stop and explicit Refresh. Generic reopened-run approvals require host control grants; structured approvals and question answering are not implemented in this native prototype. Paired users can use the full host interface; local users can Deny/Stop and continue with a new message. Browser, terminal, attachments/images, Bot management and voice are outside this native prototype; an external Aiden Agent host can handle them, while the bundled headless host has no desktop interface for them. The preview never widens host grants. Long replies are bounded to 2 MiB of live text, after which local mode offers Stop/Refresh and paired mode directs you to the host.
+Supported in local and paired-host chat: saved history, workspace/chat lists, saved text history, configured model selection, new text chats, incremental replies, tool status, supported one-time approvals, Stop and explicit Refresh. Generic reopened-run approvals require host control grants; structured approvals remain outside this native prototype. Structured questions support option, multi-select, custom, skipped and dismissed answers through existing host routes and actual device grants. Reopened-run responses also require run-control grants. Uncertain responses remain Unknown across Refresh and relaunch; Refresh reads host state and never repeats a response automatically. Paired users can use the full host interface; local users can Deny/Stop and continue with a new message. Browser, terminal, attachments/images, Bot management and voice are outside this native prototype; an external Aiden Agent host can handle them, while the bundled headless host has no desktop interface for them. The preview never widens host grants. Long replies are bounded to 2 MiB of live text, after which local mode offers Stop/Refresh and paired mode directs you to the host.
 
-The offline `ui-parity` example also has `questions`, `questions-expired` and `questions-unknown` scenes for questionnaire presentation and local drafts. These synthetic fixtures emit presentation intents only. The production controller does not populate them or send answers. Run the focused behavioral tests with `cargo test --manifest-path packages/rune-macos/Cargo.toml --locked ui::question::tests`. See [the questionnaire slice](../../docs/plans/rune-port/ui-questionnaire-slice.md) for its callback boundary, capture commands and remaining validation. These scenes do not enable question answering in the installed app.
+The offline `ui-parity` example also has `questions`, `questions-expired` and `questions-unknown` scenes for questionnaire presentation and local drafts. These synthetic fixtures emit presentation intents only. The production controller separately hydrates validated host prompts, checks durable unresolved presence before admission and sends typed answers through the original authority binding. Saved replies carry authoritative answer recaps; Refresh replaces those cards without duplicating them. Recaps currently follow the saved assistant message rather than splitting its prose around tool activity. Run the focused behavioral tests with `cargo test --manifest-path packages/rune-macos/Cargo.toml --locked ui::question::tests`. See [the questionnaire slice](../../docs/plans/rune-port/ui-questionnaire-slice.md) for its callback boundary, capture commands and remaining validation. Offline scenes make no network requests and do not validate the installed app. Build 3 below predates live question wiring.
 
 Read-only settled-recap fixtures are available as `recap-answered`, `recap-dismissed`, `recap-expired` and `recap-long`. They display supplied authoritative snapshots, with no controller mapping or local settlement. Run their pure tests with `cargo test --manifest-path packages/rune-macos/Cargo.toml --locked ui::question_recap::tests`. See [the recap slice](../../docs/plans/rune-port/ui-question-recap-slice.md) for input, anchoring and replay limits.
 
@@ -166,3 +166,15 @@ The required **Native Rune Mac tests** CI job runs `npm run test:rune` for deskt
 Build 3 uses frozen Aiden source `f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc` plus the reviewed Rune host adapters and inventory/TLS corrections. [Reconciliation evidence](../../docs/plans/rune-port/main-reconciliation.md) records the passing local suites and earlier intermittent startup TLS failures whose cause remains unproven. This preview retains the existing text-chat scope; questionnaire controls under development are not exposed in build 3.
 
 The [build 3 delivery record](../../docs/plans/rune-port/reconciled-build3.md) contains the locally installed artifact, archive and acceptance receipts. The app is ad hoc signed for the local prototype.
+
+## Question validation commands
+
+`npm run test:rune` first verifies every tracked SDK projection file against its pinned provenance, then runs native behavior, platform policy, UI harness and Python build-tool tests. `npm run rune:verify:sdk` performs that read-only projection check alone, without Git or network access.
+
+After building the CLI and native debug binary, run the disposable composed question check with Node 22.23.4:
+
+```sh
+npm run rune:verify:questions -- --binary "$PWD/packages/rune-macos/target/debug/aiden-rune"
+```
+
+This uses a synthetic provider and isolated profile. It verifies the native keyboard answer, private daemon response, one model continuation, saved recap and owned shutdown. It is a manual composition gate and is separate from hosted CI. See the [fixture guide](../../docs/plans/rune-port/host-native-question-fixture.md).

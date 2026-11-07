@@ -137,7 +137,12 @@ pub struct Message {
     pub id: String,
     pub role: String,
     pub text: String,
+    #[serde(default)]
+    pub timeline: Option<Value>,
 }
+#[path = "remote_question_recaps.rs"]
+mod question_recaps;
+pub use question_recaps::{RecapAnswerKind, RecapOutcome, SettledQuestionRecap, settled_question_recaps};
 #[derive(Clone, Debug, Deserialize)]
 pub struct Provider {
     pub id: String,

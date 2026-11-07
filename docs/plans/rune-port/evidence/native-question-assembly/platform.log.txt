@@ -1,0 +1,36 @@
+TAP version 13
+# (node:27504) ExperimentalWarning: stripTypeScriptTypes is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: checkout: browser check/request callbacks preserve origin, frame and owner boundaries
+ok 1 - checkout: browser check/request callbacks preserve origin, frame and owner boundaries
+  ---
+  duration_ms: 25.838958
+  type: 'test'
+  ...
+# Subtest: checkout: Bot sign-in names a public HTTPS origin without widening local access
+ok 2 - checkout: Bot sign-in names a public HTTPS origin without widening local access
+  ---
+  duration_ms: 4.101917
+  type: 'test'
+  ...
+# Subtest: checkout: Mac-only and architecture-specific capabilities stay explicit
+ok 3 - checkout: Mac-only and architecture-specific capabilities stay explicit
+  ---
+  duration_ms: 0.736542
+  type: 'test'
+  ...
+# Subtest: checkout: terminal helper discovery works outside Electron ASAR without inventing a shell path
+ok 4 - checkout: terminal helper discovery works outside Electron ASAR without inventing a shell path
+  ---
+  duration_ms: 2.982333
+  type: 'test'
+  ...
+1..4
+# tests 4
+# suites 0
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 76.284917

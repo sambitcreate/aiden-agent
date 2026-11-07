@@ -42,3 +42,9 @@ Installed preview is now [version 0.2.0 build 3](reconciled-build3.md), source `
 ## Question components accepted
 
 [Native question components](native-question-components.md) at assembly `8b931ed57` passed fresh component/root reviews and 104 Rust, four policy, 13 Python and six HTTPS checks. Production controller and complete host-to-native question flow remain under development. The generic focus patch remains unapplied; cold-mount and VoiceOver gates are open. Installed build 3 remains source `45534bc4`.
+
+## Native question assembly, November 6
+
+Root integrated the reviewed daemon adapter, native response authority and durable ledger, mounted-view focus/shortcut guard, and authoritative saved answer recaps. The applied Rune focus projection retains upstream base `781e2b6d` and every dependency version. Local source validation passes 150 Rust, four policy, 13 UI harness and 32 tooling tests, plus six HTTPS scenarios.
+
+Retained consumer evidence: canonical CLI 274 passed with three platform skips; Android 75 passed; iOS 238 passed with five configuration skips. Actual private-daemon/native Runtime composition passes in 2.551 seconds, with zero startup inference calls, exactly one question and continuation, raw-answer identity, native and host recaps, and owned EOF shutdown. Source review is clear; build 4 packaging is next. Installed build 3 remains unchanged until delivery acceptance. Full Round 0, measured UI parity, the complete backend outcome catalog, VoiceOver, live providers, hosted CI and notarization remain open.

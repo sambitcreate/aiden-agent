@@ -1,0 +1,8 @@
+................................
+----------------------------------------------------------------------
+Ran 32 tests in 6.336s
+
+OK
+Generated complete offline notices for 2 packages: /private/var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/rune-notices-test-oq1h2oun/generated
+Generated complete offline notices for 2 packages: /private/var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/rune-notices-test-66zdfm4r/generated
+Generated complete offline notices for 2 packages: /private/var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/rune-notices-test-cm4o2deo/generated

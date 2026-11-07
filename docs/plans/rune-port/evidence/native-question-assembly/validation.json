@@ -1,0 +1,70 @@
+{
+  "sourceManifestSha256": "c2d22bccb9824f7d5f294341b854f7a9751ab4e5012a4016f234825e855349d1",
+  "debugBinarySha256": "361b4bdd243269f0712e1093f66a8f2e04cba72436e32180385f23ef38f6b095",
+  "native": {
+    "passed": 150,
+    "failed": 0,
+    "durationSeconds": 17.5,
+    "testThreads": "default",
+    "cargoJobs": 1
+  },
+  "platform": 4,
+  "uiHarness": 13,
+  "tooling": 32,
+  "https": 6,
+  "composed": {
+    "passed": true,
+    "durationSeconds": 2.55081375,
+    "nativeDeadlineSeconds": 15,
+    "outerDeadlineSeconds": 60,
+    "fixtureReceipt": "../native-question/validation-final.json"
+  },
+  "review": {
+    "model": "GPT-6.1 Sol high",
+    "focusedRustPassed": 15,
+    "sourceClear": true,
+    "finalTestOnlyIdleFixtureClear": true,
+    "finalGitIdentity": "pending source commit"
+  },
+  "sdk": {
+    "payloadFiles": 834,
+    "provenanceFiles": 1,
+    "payloadBytes": 13475390,
+    "base": "781e2b6d87cd5f32d6f4365956fad4baaf24ee50",
+    "allTargetResolvedNodes": 526,
+    "sameFeaturesAndEdges": true,
+    "onlyLockChange": "Rune source line removed"
+  },
+  "notices": {
+    "packages": 336,
+    "evidenceEntriesVerified": 629
+  },
+  "logs": {
+    "native.log.txt": "8a1f8064f9735d4dc8a2ea0bc6144bd03bc5da0358dc38830c99267cb23d1902",
+    "native-initial-idle-fixture-failure.log.txt": "bfecd28656bd99a0c579913f8d94757bb8135ef7a4b0ee0da51b43f079e7cf1f",
+    "https.log.txt": "a04114382a2d63b1e1547ca1810642ac31cd581dac3d18afc2c3ab1b4ad2f339",
+    "tooling.log.txt": "e4a0dfdf807fc5ad2ea7caa50d9c545a7e1e9bf8a7ee4e78d6658848c4452269",
+    "ui-harness.log.txt": "2b4526cc3c575c4f751f044ab90381c9927d8eddd506516ec00ca3bbe66cdaf5",
+    "platform.log.txt": "43b68b7b5b277a8a69c9408d5a4252c04df6f1855d0ebf4efb20bf72214a19e6",
+    "build.log.txt": "34b52e9dffe5ae4b18b44e98d72c9d58ff9b54440619e5f2fa21ac8202055c71",
+    "focus-initial-default-fixture-failure.log.txt": "a8f6142a8c3c93c289ce4cf7b89b972f0e07af52aeeec5edb9c1db3e630a60e2",
+    "focus.log.txt": "c595fdbb2d7b804f0605b427c5edd335dc03449f262aa4c991cf89e6cd255cbd",
+    "graph-validation.json": "b738ad2e01e5953f1176a71b7e9cd54abdc6bd1937e91ad32463632115b1ce3c",
+    "sdk-verify.json": "8f22054b4a30d8b92e4505ec15fe71d5208fecc17474b75cb01f603bbb2598ea",
+    "notices-validation.json": "07052c7c1ca2f77cfe7ac108d36b083a0b139bb806dac5a9d951220bec9051f9",
+    "source-binary.json": "fbf2187dea3f0e7e7c3ab84e4a9f4a9d6b57e75f78f5259da2e09e509c43683f",
+    "focus-red.log.txt": "4f7e58eca80db7877ecd9401cf927d2297cb0959ff89fb7838a62ad6b79a3afd",
+    "independent-visibility.log.txt": "b3a96a19fcc856f5b0554b8a9a86aecb93944d757d2cf3ee1e51d0676aa5df47",
+    "independent-focus.log.txt": "ffe261fdbb1ec47c2bcfa113f816ceb4b99db56bef7128b6f93460a5da166486",
+    "independent-recaps.log.txt": "e61c8e275a762e47eb283e5bcb1a79eb434ee30ffda89effcfef0197ca67d602",
+    "independent-mapping.log.txt": "050b98e101deb3e0552539670a78d5c77d14962c9d558c048be90eb727a029ab"
+  },
+  "limits": [
+    "packaged build4 acceptance pending",
+    "live provider and physical device acceptance pending",
+    "physical VoiceOver and IME pending",
+    "full UI/backend catalog parity not established",
+    "hosted CI and signed distribution pending",
+    "earlier intermittent startup TLS cause unproven"
+  ]
+}

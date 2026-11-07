@@ -1,0 +1,28 @@
+{
+  "packages": 336,
+  "verifiedEvidenceEntries": 629,
+  "modifiedRune": {
+    "modified": true,
+    "origin": {
+      "repository": "https://github.com/anomalyco/rune",
+      "commit": "781e2b6d87cd5f32d6f4365956fad4baaf24ee50"
+    },
+    "baseSource": "https://github.com/anomalyco/rune/tree/781e2b6d87cd5f32d6f4365956fad4baaf24ee50",
+    "vendoredCrate": "packages/rune-macos/vendor/rune/crates/rune",
+    "patchSha256": "a32fa514fd9ae3fb2a297efe1a8d6cef6a368ca6d3e233776c92496c359cf890",
+    "provenanceSha256": "4e991a5d81dfe4c8a3c6a414d3daef5bd51441a0d64c723e49745171a5da80ac",
+    "inventorySha256": "3fde6cddadfe4a377be9adf9ec282a1f4680878fcd261a015b4e9ebb998d8266",
+    "description": "Modified Rune source: reviewed focus-request patch and standalone manifest transformation. The tracked projection and bundled provenance describe the exact source; the upstream commit alone is not the distributed source.",
+    "evidence": [
+      {
+        "file": "crates/rune-0.0.1/rune-focus-request.patch",
+        "sha256": "a32fa514fd9ae3fb2a297efe1a8d6cef6a368ca6d3e233776c92496c359cf890"
+      },
+      {
+        "file": "crates/rune-0.0.1/rune-focus-provenance.json",
+        "sha256": "4e991a5d81dfe4c8a3c6a414d3daef5bd51441a0d64c723e49745171a5da80ac"
+      }
+    ]
+  },
+  "unavailable": []
+}

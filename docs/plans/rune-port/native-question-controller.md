@@ -1,5 +1,7 @@
 # Native question controller
 
+Current root assembly enables the reviewed question path with actual device grants, mounted-view shortcut/focus guards and saved authoritative recaps. See [integrated validation](native-question-integration.md). The dated component sections below retain the original gated implementation and its review history.
+
 2026-11-06. Bounded controller integration on the assembled native questionnaire, transport and durable response ledger. The internal `Controller.question_ui_enabled` gate defaults to false. Only the disposable compiled HTTPS verification driver and tests enable it. Production does not populate question UI or change negotiated capabilities. Root owns live exposure, focus acceptance and eventual installation.
 
 The controller reads device-owned stream questions through `GET /streams/{streamId}/question`. Run prompts come from validated run SSE events and gap/reset snapshots using their actual `questions` and `pendingQuestionIds` fields. There is no run-question GET. Existing connection grants must include `questions:respond`; run responses also require `runs:control`. These client checks are conservative and the server remains authoritative. Server feature support and physical colocation grant no authority.

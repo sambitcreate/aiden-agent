@@ -16,6 +16,12 @@ use std::{
 };
 
 thread_local! { static ACTIVE: RefCell<Option<Controller>> = const { RefCell::new(None) }; }
+#[path = "managed_question_fixture.rs"]
+mod managed_question_fixture;
+
+pub fn verify_managed_question_fixture(client: Client, workspace_id: String) -> Result<(), String> {
+    managed_question_fixture::run(client, &workspace_id)
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
     Stream(String),
@@ -213,13 +219,14 @@ struct Controller {
     // Verification injects an ephemeral ledger; product requests use the private profile.
     ledger_directory: Option<std::path::PathBuf>,
     create_intent: String,
-    // Root must explicitly enable this after whole-path and focus acceptance.
+    // Internal fixture switch; production still requires actual device grants.
     question_ui_enabled: bool,
     question_generation: u64,
     question: Option<QuestionBinding>,
     question_attempt: Option<String>,
     question_admission: bool,
     question_stopped: Option<Target>,
+    question_focus_binding: Option<String>,
 }
 fn key() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -259,12 +266,13 @@ impl Controller {
             models: vec![],
             ledger_directory: None,
             create_intent: String::new(),
-            question_ui_enabled: false,
+            question_ui_enabled: true,
             question_generation: 0,
             question: None,
             question_attempt: None,
             question_admission: false,
             question_stopped: None,
+            question_focus_binding: None,
         }
     }
     fn spawn(&self, navigation: Option<u64>, f: impl FnOnce() -> Update + Send + 'static) {
@@ -519,6 +527,7 @@ impl Controller {
         self.question = None;
         self.question_attempt = None;
         self.question_admission = false;
+        self.question_focus_binding = None;
         s.pending_question = None;
     }
     fn stop_question(&mut self, s: &mut UiState, target: &Target) {
@@ -640,6 +649,32 @@ impl Controller {
             .map_err(|e| e.to_string());
             Update::QuestionRecovery(generation, binding, result)
         });
+    }
+    fn focus_ready_question(&mut self, s: &UiState, tx: &mut Tx) -> bool {
+        if !s.conversation_interactive() {
+            // Visibility is ephemeral. Keep the Ready binding, answers and authority intact.
+            self.question_focus_binding = None;
+            return false;
+        }
+        let Some(binding) = self.question.as_ref() else {
+            return false;
+        };
+        if !self.question_admission
+            || !self.owns_question(s, binding)
+            || !s
+                .pending_question
+                .as_ref()
+                .is_some_and(|q| q.display == QuestionDisplayState::Ready)
+            || self.question_focus_binding.as_deref() == Some(&binding.token)
+        {
+            return false;
+        }
+        // Poll cannot inspect Runtime focus through Tx::focused(). Resolve this
+        // one-shot request against the committed tree, preserving a valid search,
+        // sidebar or editor owner and recovering only absent/removed focus.
+        tx.focus_if_unfocused("question-options");
+        self.question_focus_binding = Some(binding.token.clone());
+        true
     }
     fn read_question(&mut self, s: &UiState, target: Target) {
         if !self.question_authorized(&target) || self.question_stopped.as_ref() == Some(&target) {
@@ -775,6 +810,7 @@ impl Controller {
         self.reset_stream();
         self.clear_question(s);
         self.question_stopped = None;
+        s.question_recaps.clear();
         s.busy = false;
         s.approvals.clear();
         s.error = None;
@@ -1448,7 +1484,7 @@ impl Controller {
             Update::History(chat) => {
                 s.loading = false;
                 s.busy = false;
-                s.messages = chat.messages.iter().map(message_row).collect();
+                apply_saved_history(s, &chat);
                 s.status = "Ready".into();
                 if let (Some(p), Some(m)) = (&chat.provider_id, &chat.model_id) {
                     let id = format!("{p}\0{m}");
@@ -1536,7 +1572,7 @@ impl Controller {
                 }
             }
             Update::SettledHistory(chat) => {
-                s.messages = chat.messages.iter().map(message_row).collect();
+                apply_saved_history(s, &chat);
                 if let Some(row) = s.chats.iter_mut().find(|c| c.id == chat.id) {
                     row.title = chat.title;
                 }
@@ -1672,6 +1708,60 @@ fn chat_row(c: &Chat) -> ChatRow {
         },
         subtitle: String::new(),
         running: false,
+    }
+}
+fn saved_question_rows(chat: &remote::Chat) -> Result<Vec<QuestionRecapRow>, String> {
+    let mut rows = vec![];
+    for message in &chat.messages {
+        for remote::SettledQuestionRecap { id, recap } in remote::settled_question_recaps(message)?
+        {
+            let outcome = match recap.outcome {
+                remote::RecapOutcome::Answered => QuestionRecapOutcome::Answered,
+                remote::RecapOutcome::Dismissed => QuestionRecapOutcome::Dismissed,
+                remote::RecapOutcome::Expired => QuestionRecapOutcome::Expired,
+            };
+            let mut items = vec![];
+            for item in recap.items {
+                let answer = match item.kind {
+                    remote::RecapAnswerKind::Option => QuestionRecapAnswer::Option(
+                        item.answers
+                            .into_iter()
+                            .next()
+                            .ok_or("Missing saved option answer.")?,
+                    ),
+                    remote::RecapAnswerKind::Multi => QuestionRecapAnswer::Multi(item.answers),
+                    remote::RecapAnswerKind::Custom => QuestionRecapAnswer::Custom(
+                        item.answers
+                            .into_iter()
+                            .next()
+                            .ok_or("Missing saved custom answer.")?,
+                    ),
+                    remote::RecapAnswerKind::Skipped => QuestionRecapAnswer::Skipped,
+                };
+                items.push(QuestionRecapItem {
+                    question: item.question,
+                    header: item.header,
+                    answer,
+                });
+            }
+            rows.push(QuestionRecapRow {
+                id,
+                after_message_id: message.id.clone(),
+                recap: QuestionRecap { outcome, items },
+            });
+        }
+    }
+    Ok(rows)
+}
+fn apply_saved_history(s: &mut UiState, chat: &remote::Chat) {
+    s.messages = chat.messages.iter().map(message_row).collect();
+    if saved_question_rows(chat)
+        .and_then(|rows| s.set_question_recaps(rows))
+        .is_err()
+    {
+        // Never retain another snapshot's cards after a malformed replacement.
+        s.question_recaps.clear();
+        s.error = Some("Some saved question details could not be shown.".into());
     }
 }
 fn message_row(m: &remote::Message) -> MessageRow {
@@ -1841,6 +1931,7 @@ fn clear_host_context(s: &mut UiState) {
     s.chats.clear();
     s.models.clear();
     s.messages.clear();
+    s.question_recaps.clear();
     s.approvals.clear();
     s.busy = false;
 }
@@ -1908,6 +1999,7 @@ pub fn poll(s: &mut UiState, _time: f64, tx: &mut Tx) -> bool {
                 Err(_) => break,
             }
         }
+        changed |= c.focus_ready_question(s, tx);
         if changed {
             (c.wake)();
         }
@@ -1955,9 +2047,17 @@ mod tests {
         );
         rt.poll = Some(poll);
         rt.frame(0.0);
+        wake_receiver
+            .try_recv()
+            .expect("the initial committed visibility schedules one follow-up poll");
         assert!(
             wake_receiver.try_recv().is_err(),
-            "the idle controller should not schedule busy polling"
+            "one mount cannot schedule repeated wakeups"
+        );
+        rt.frame(0.0);
+        assert!(
+            wake_receiver.try_recv().is_err(),
+            "the stable idle controller should not schedule busy polling"
         );
         let (x, y) = rt.find("new-chat").expect("native New chat button");
         rt.pointer_down(x, y);
@@ -2699,8 +2799,497 @@ mod question_controller_tests {
             .is_err()
         );
     }
+    fn focus_runtime(c: Controller, mut s: UiState) -> rune::Runtime<UiState> {
+        s.host_mode = Some(HostMode::Remote);
+        s.connected = true;
+        s.selected_workspace = Some("workspace_fixture".into());
+        ACTIVE.with(|slot| *slot.borrow_mut() = Some(c));
+        let mut rt = rune::Runtime::new(
+            s,
+            crate::ui::view,
+            (1200.0, 800.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.poll = Some(poll);
+        rt.frame(0.0); // Mount the view and publish its presentation metadata.
+        rt
+    }
+    struct ClearFocusController;
+    impl Drop for ClearFocusController {
+        fn drop(&mut self) {
+            ACTIVE.with(|slot| {
+                slot.borrow_mut().take();
+            });
+        }
+    }
+    fn focused_control(rt: &rune::Runtime<UiState>) -> Option<String> {
+        let focused: Vec<_> = rt.elements().into_iter().filter(|e| e.focused).collect();
+        assert!(focused.len() <= 1, "keyboard focus has one owner");
+        let key = focused.into_iter().next().and_then(|e| e.key);
+        let tree = rt.accessibility_tree();
+        let ax = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .and_then(|(_, node)| node.author_id().map(str::to_owned));
+        assert_eq!(ax, key, "keyboard and accessibility focus must agree");
+        key
+    }
     #[test]
-    fn production_gate_and_actual_grants_fail_closed() {
+    fn question_focus_cold_mount_does_not_select_or_submit() {
+        let (mut c, mut s, _storage) = ready();
+        present(&mut c, &mut s, snapshot("Brief"));
+        let _clear = ClearFocusController;
+        let mut rt = focus_runtime(c, s);
+        rt.frame(0.0);
+        assert_eq!(focused_control(&rt).as_deref(), Some("question-option-0"));
+        assert!(
+            rt.state
+                .pending_question
+                .as_ref()
+                .unwrap()
+                .answers()
+                .is_empty()
+        );
+        assert!(rt.state.pending_actions.is_empty());
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.pending_question.as_ref().unwrap().answers(),
+            vec![QuestionAnswer::Option {
+                question_index: 0,
+                answer: "Brief".into()
+            }]
+        );
+        assert!(
+            rt.state.pending_actions.is_empty(),
+            "choosing an option cannot submit the questionnaire"
+        );
+    }
+    #[test]
+    fn question_focus_waits_for_admission_and_refresh_preserves_search() {
+        let (mut c, mut s, _storage) = ready();
+        let starting_answers = s.pending_question.as_ref().unwrap().answers();
+        c.question_admission = false;
+        s.pending_question.as_mut().unwrap().display = QuestionDisplayState::Loading;
+        let _clear = ClearFocusController;
+        let mut rt = focus_runtime(c, s);
+        rt.frame(0.0);
+        assert_eq!(focused_control(&rt), None);
+        ACTIVE.with(|slot| slot.borrow_mut().as_mut().unwrap().question_admission = true);
+        rt.update(|s, _| {
+            s.pending_question.as_mut().unwrap().display = QuestionDisplayState::Ready
+        });
+        rt.frame(0.0);
+        assert_eq!(focused_control(&rt).as_deref(), Some("question-option-0"));
+        let (x, y) = rt.find("chat-search").expect("native sidebar search");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        let focused_search = focused_control(&rt).expect("search has focus");
+        assert_ne!(focused_search, "question-option-0");
+        ACTIVE.with(|slot| {
+            present(
+                slot.borrow_mut().as_mut().unwrap(),
+                &mut rt.state,
+                snapshot("Brief (Recommended)"),
+            )
+        });
+        rt.frame(0.0);
+        assert_eq!(
+            focused_control(&rt),
+            Some(focused_search),
+            "identical replay cannot steal search focus"
+        );
+        assert_eq!(
+            rt.state.pending_question.as_ref().unwrap().answers(),
+            starting_answers
+        );
+    }
+    #[test]
+    fn question_focus_replacement_recovers_from_removed_custom_editor() {
+        let (c, s, _storage) = ready();
+        let _clear = ClearFocusController;
+        let mut rt = focus_runtime(c, s);
+        rt.frame(0.0);
+        let (x, y) = rt.find("question-custom").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        let old_focus = focused_control(&rt).unwrap();
+        assert_ne!(old_focus, "question-option-0");
+        ACTIVE.with(|slot| {
+            present(
+                slot.borrow_mut().as_mut().unwrap(),
+                &mut rt.state,
+                snapshot("A different question"),
+            )
+        });
+        rt.frame(0.0);
+        assert_eq!(focused_control(&rt).as_deref(), Some("question-option-0"));
+        assert!(
+            rt.state
+                .pending_question
+                .as_ref()
+                .unwrap()
+                .answers()
+                .is_empty()
+        );
+        assert!(rt.state.pending_actions.is_empty());
+    }
+    fn visibility_runtime() -> (rune::Runtime<UiState>, TestStorage) {
+        let (mut c, mut s, storage) = ready();
+        let question = remote::parse_run_question(
+            json!({
+            "promptId":"visibility_question", "toolCallId":"visibility_call", "questions":[
+                {"header":"Route","question":"Which route?","multiSelect":false,"options":[
+                    {"label":"Safe (Recommended)","description":"Preserve data"},
+                    {"label":"Fast","description":"Finish sooner"}]}
+            ]}),
+            "run_fixture",
+        )
+        .unwrap();
+        present(&mut c, &mut s, QuestionSnapshot::Run(question));
+        let mut rt = focus_runtime(c, s);
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        (rt, storage)
+    }
+    fn visibility_click(rt: &mut rune::Runtime<UiState>, key: &str) {
+        rt.update(|_, tx| {
+            tx.scroll_into_view(key);
+            tx.settle();
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+    }
+    fn visibility_blank(rt: &mut rune::Runtime<UiState>) {
+        rt.pointer_down(1190.0, 790.0);
+        rt.pointer_up(1190.0, 790.0);
+        rt.frame(0.0);
+        assert_eq!(focused_control(rt), None, "blank window space clears focus");
+    }
+    fn assert_hidden_question_keys(rt: &mut rune::Runtime<UiState>) {
+        assert!(rt.find("question-options").is_none());
+        rt.poll = None; // Observe the actual window hook's intent before worker consumption.
+        visibility_blank(rt);
+        let before = rt.state.pending_question.as_ref().unwrap().answers();
+        for (key, mods) in [
+            (
+                rune::Key::Enter,
+                rune::Mods {
+                    cmd: true,
+                    ..Default::default()
+                },
+            ),
+            (rune::Key::Escape, rune::Mods::default()),
+            (rune::Key::Text("2".into()), rune::Mods::default()),
+            (rune::Key::Enter, rune::Mods::default()),
+        ] {
+            rt.key(rune::KeyEvent { key, mods });
+            rt.frame(0.0);
+            assert!(
+                rt.state.pending_actions.is_empty(),
+                "a hidden question cannot publish an intent"
+            );
+            assert_eq!(
+                rt.state.pending_question.as_ref().unwrap().answers(),
+                before,
+                "a hidden question cannot change its answers"
+            );
+            assert_eq!(
+                rt.state.pending_question.as_ref().unwrap().display,
+                QuestionDisplayState::Ready
+            );
+        }
+        rt.poll = Some(poll);
+    }
+    fn show_visibility_local_chat(rt: &mut rune::Runtime<UiState>) {
+        rt.update(|s, _| {
+            s.host_mode = Some(HostMode::Local);
+            s.local_host.phase = LocalHostPhase::Ready;
+            s.workspaces = vec![crate::ui::WorkspaceRow {
+                id: "workspace_fixture".into(),
+                ..Default::default()
+            }];
+            s.models = vec![crate::ui::ModelRow {
+                id: "model_fixture".into(),
+                ..Default::default()
+            }];
+            s.selected_model = Some("model_fixture".into());
+            assert!(s.show_local_conversations());
+        });
+        rt.frame(0.0);
+    }
+    #[test]
+    fn question_visibility_host_settings_blocks_hidden_keys_and_refocuses_same_binding() {
+        let _clear = ClearFocusController;
+        let (mut rt, _storage) = visibility_runtime();
+        show_visibility_local_chat(&mut rt);
+        let before = rt.state.pending_question.as_ref().unwrap().answers();
+        let binding = rt
+            .state
+            .pending_question
+            .as_ref()
+            .unwrap()
+            .prompt()
+            .binding
+            .clone();
+        visibility_click(&mut rt, "host-settings");
+        assert_hidden_question_keys(&mut rt);
+        visibility_click(&mut rt, "open-local-conversations");
+        assert_eq!(
+            rt.state.pending_question.as_ref().unwrap().prompt().binding,
+            binding
+        );
+        assert_eq!(
+            rt.state.pending_question.as_ref().unwrap().answers(),
+            before
+        );
+        // The back button is removed, so the original Ready binding must recover focus.
+        assert!(
+            rt.find("question-options").is_some(),
+            "returned conversation mounts the question"
+        );
+        assert_eq!(focused_control(&rt).as_deref(), Some("question-option-0"));
+        assert!(rt.state.pending_actions.is_empty());
+    }
+    #[test]
+    fn question_visibility_compact_navigation_blocks_keys_then_wide_resize_recovers() {
+        let _clear = ClearFocusController;
+        let (mut rt, _storage) = visibility_runtime();
+        rt.set_viewport((680.0, 560.0), 1.0);
+        rt.frame(0.0);
+        visibility_click(&mut rt, "show-conversations");
+        assert!(rt.find("close-conversations").is_some());
+        // Clear focus through the actual blank compact navigation background.
+        rt.poll = None;
+        rt.pointer_down(670.0, 550.0);
+        rt.pointer_up(670.0, 550.0);
+        rt.frame(0.0);
+        assert_eq!(focused_control(&rt), None);
+        let before = rt.state.pending_question.as_ref().unwrap().answers();
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.state.pending_actions.is_empty(),
+            "compact navigation cannot answer its hidden question"
+        );
+        assert_eq!(
+            rt.state.pending_question.as_ref().unwrap().answers(),
+            before
+        );
+        rt.poll = Some(poll);
+        rt.set_viewport((1200.0, 800.0), 1.0);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("close-conversations").is_none());
+        assert!(
+            rt.find("question-options").is_some(),
+            "wide layout shows chat even while the narrow flag remains set"
+        );
+        assert_eq!(focused_control(&rt).as_deref(), Some("question-option-0"));
+        assert_eq!(
+            rt.state.pending_question.as_ref().unwrap().answers(),
+            before
+        );
+        rt.poll = None;
+        visibility_blank(&mut rt);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.0);
+        assert!(
+            matches!(rt.state.pending_actions.as_slice(), [UiAction::SubmitQuestion { answers, .. }] if answers == &before),
+            "the visible window fallback preserves the recommended answer and explicit submit"
+        );
+    }
+    #[test]
+    fn question_visibility_ready_arriving_in_settings_defers_focus_until_conversation_returns() {
+        let _clear = ClearFocusController;
+        let (mut rt, _storage) = visibility_runtime();
+        show_visibility_local_chat(&mut rt);
+        visibility_click(&mut rt, "host-settings");
+        ACTIVE.with(|slot| {
+            present(
+                slot.borrow_mut().as_mut().unwrap(),
+                &mut rt.state,
+                snapshot("New report"),
+            )
+        });
+        rt.invalidate();
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("question-options").is_none());
+        visibility_click(&mut rt, "open-local-conversations");
+        assert_eq!(focused_control(&rt).as_deref(), Some("question-option-0"));
+        assert!(
+            rt.state
+                .pending_question
+                .as_ref()
+                .unwrap()
+                .answers()
+                .is_empty()
+        );
+        assert!(rt.state.pending_actions.is_empty());
+    }
+    #[test]
+    fn question_visibility_workspace_popover_owns_keys_and_focus() {
+        let _clear = ClearFocusController;
+        let (mut rt, _storage) = visibility_runtime();
+        show_visibility_local_chat(&mut rt);
+        visibility_click(&mut rt, "workspace-trigger");
+        assert!(rt.find("workspace-content").is_some());
+        let before = rt.state.pending_question.as_ref().unwrap().answers();
+        rt.poll = None;
+        rt.update(|_, tx| tx.blur());
+        rt.frame(0.0);
+        assert_ne!(focused_control(&rt).as_deref(), Some("question-option-0"));
+        assert!(!rt.state.conversation_interactive());
+        // Modal restoration normally supplies focus. Also exercise the real window
+        // callback with Runtime's unfocused non-key transaction, so the fallback
+        // remains safe if an overlay has temporarily lost its focus owner.
+        rt.update(|s, tx| {
+            assert!(tx.focused().is_none());
+            assert!(!crate::on_key(
+                s,
+                &rune::KeyEvent {
+                    key: rune::Key::Enter,
+                    mods: rune::Mods {
+                        cmd: true,
+                        ..Default::default()
+                    },
+                },
+                tx
+            ));
+        });
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.state.pending_actions.is_empty(),
+            "an unfocused popover cannot answer the question behind it"
+        );
+        assert_eq!(
+            rt.state.pending_question.as_ref().unwrap().answers(),
+            before
+        );
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        assert_ne!(focused_control(&rt).as_deref(), Some("question-option-0"));
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("workspace-content").is_none());
+        assert_eq!(
+            focused_control(&rt).as_deref(),
+            Some("workspace-trigger"),
+            "closing a picker preserves its native focus return"
+        );
+        assert_eq!(
+            rt.state.pending_question.as_ref().unwrap().answers(),
+            before
+        );
+        assert!(rt.state.pending_actions.is_empty());
+    }
+    fn saved_recap_chat() -> remote::Chat {
+        serde_json::from_value(json!({"id":"chat_fixture","workspaceId":"workspace_fixture","title":"Saved","revision":"1",
+            "messages":[{"id":"message_fixture","role":"assistant","text":"Saved reply","timeline":{
+                "version":3,"generationId":"generation_fixture","status":"completed","startedAt":0,"finishedAt":1,
+                "steps":[{"id":"tool-1","order":0,"kind":"tool","toolCallId":"call-1","toolName":"ask_user_question",
+                    "label":"Ask","status":"completed","startedAt":0,"updatedAt":1,"finishedAt":1,
+                    "questionnaire":{"version":1,"outcome":"answered","items":[{
+                        "question":"Choose a route.","header":"Route","kind":"option","answers":["Safe"]
+                    }]}}]
+            }}]})).unwrap()
+    }
+    #[test]
+    fn saved_question_recaps_replace_replay_preserve_unknown_and_clear_on_navigation() {
+        let (mut c, mut s, _storage) = ready();
+        s.pending_question.as_mut().unwrap().display = QuestionDisplayState::Unknown;
+        let answers = s.pending_question.as_ref().unwrap().answers();
+        let mut chat = saved_recap_chat();
+        let mut second = chat.messages[0].clone();
+        second.id = "second_message".into();
+        chat.messages.push(second);
+        apply_saved_history(&mut s, &chat);
+        apply_saved_history(&mut s, &chat);
+        assert_eq!(s.question_recaps.len(), 2, "replay replaces, never appends");
+        assert_ne!(s.question_recaps[0].id, s.question_recaps[1].id);
+        assert_eq!(s.question_recaps[0].after_message_id, "message_fixture");
+        assert_eq!(s.question_recaps[1].after_message_id, "second_message");
+        assert_eq!(
+            s.question_recaps[0].recap.items[0].answer,
+            QuestionRecapAnswer::Option("Safe".into())
+        );
+        assert_eq!(
+            s.pending_question.as_ref().unwrap().display,
+            QuestionDisplayState::Unknown
+        );
+        assert_eq!(s.pending_question.as_ref().unwrap().answers(), answers);
+        assert!(s.pending_actions.is_empty());
+        chat.messages.pop();
+        apply_saved_history(&mut s, &chat);
+        assert_eq!(
+            s.question_recaps.len(),
+            1,
+            "removed history drops its cards"
+        );
+        c.navigate(&mut s);
+        assert!(s.question_recaps.is_empty());
+        apply_saved_history(&mut s, &chat);
+        clear_host_context(&mut s);
+        assert!(
+            s.question_recaps.is_empty(),
+            "host replacement cannot retain another host's recaps"
+        );
+    }
+    #[test]
+    fn malformed_saved_question_replacement_keeps_text_and_discards_stale_cards() {
+        let mut s = UiState::default();
+        let mut chat = saved_recap_chat();
+        apply_saved_history(&mut s, &chat);
+        assert_eq!(s.question_recaps.len(), 1);
+        chat.messages[0].timeline.as_mut().unwrap()["steps"][0]["status"] = json!("running");
+        apply_saved_history(&mut s, &chat);
+        assert!(s.question_recaps.is_empty());
+        assert_eq!(s.messages.len(), 1);
+        assert_eq!(s.messages[0].text, "Saved reply");
+        assert_eq!(
+            s.error.as_deref(),
+            Some("Some saved question details could not be shown.")
+        );
+        assert!(s.pending_actions.is_empty());
+    }
+    #[test]
+    fn internal_gate_and_actual_grants_fail_closed() {
         let (mut c, mut s, _storage) = ready();
         c.clear_question(&mut s);
         c.question_ui_enabled = false;
@@ -2712,7 +3301,6 @@ mod question_controller_tests {
             present(&mut c, &mut s, snapshot("Brief"));
             assert!(s.pending_question.is_none());
         }
-        assert!(!Controller::new(Arc::new(|| {})).question_ui_enabled);
     }
     #[test]
     fn foreign_or_replaced_binding_and_late_ack_cannot_unlock_replacement() {

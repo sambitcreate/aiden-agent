@@ -65,7 +65,7 @@ Evidence so far:
 
 ## Boundaries and next milestones
 
-This is a standalone local text-agent prototype, not full Electron desktop parity. Browser/CDP, terminal UI, attachments, voice, Bot-computer UI and phone/LAN pairing are not exposed in v0.2. Native question answering and structured approvals beyond the displayed Allow/Deny subset remain incomplete; local recovery offers Deny/Stop rather than a nonexistent Electron interface. The host reuses existing services, but UI feature presence must be verified individually before advertising it. iOS/Android wire contracts remain unchanged; the local listener policy is constructor-only and cannot be selected over Remote.
+This is a standalone local text-agent prototype, not full Electron desktop parity. Browser/CDP, terminal UI, attachments, voice, Bot-computer UI and phone/LAN pairing are not exposed in v0.2. Native question answering and saved answer recaps are implemented in the build 4 source with locally validated private-daemon composition. Structured approvals beyond the displayed Allow/Deny subset remain incomplete; local recovery offers Deny/Stop rather than a nonexistent Electron interface. The host reuses existing services, but UI feature presence must be verified individually before advertising it. iOS/Android wire contracts remain unchanged; the local listener policy is constructor-only and cannot be selected over Remote.
 
 Next: attended real-provider OAuth/API-key acceptance, long-running tool and connector recovery, native accessibility/IME, explicitly configured device sharing, then the three-lane [outcome-parity migration](rune-outcome-parity-plan.md). Compare performance using the full native-plus-Node process tree; no memory or battery improvement is claimed here.
 

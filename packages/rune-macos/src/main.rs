@@ -111,16 +111,23 @@ fn init() -> UiState {
     s
 }
 fn on_key(s: &mut UiState, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
-    if controller::question_ui_enabled() && ui::question::unfocused_key(s, event, tx) {
+    if s.conversation_interactive()
+        && controller::question_ui_enabled()
+        && ui::question::unfocused_key(s, event, tx)
+    {
         return true;
     }
-    if event.mods.cmd && event.key == rune::Key::Enter && s.can_send() {
+    if event.mods.cmd
+        && event.key == rune::Key::Enter
+        && s.conversation_interactive()
+        && s.can_send()
+    {
         s.dispatch(UiAction::Send);
         true
-    } else if event.is_command('n') && s.chat_visible() && !s.busy {
+    } else if event.is_command('n') && s.conversation_interactive() && !s.busy {
         s.dispatch(UiAction::NewChat);
         true
-    } else if event.is_command('r') && s.chat_visible() && !s.loading {
+    } else if event.is_command('r') && s.conversation_interactive() && !s.loading {
         s.dispatch(UiAction::Refresh);
         true
     } else {
@@ -240,6 +247,28 @@ fn verify_fixture(path: &str) -> Result<(), String> {
 }
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--verify-managed-question") {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fixture {
+            connection: remote::Connection,
+            credential: String,
+            workspace_id: String,
+        }
+        let result = (|| -> Result<(), String> {
+            let path = args.get(i + 1).ok_or("A private managed-host fixture file is required.")?;
+            let data = std::fs::read_to_string(path).map_err(|_| "Could not read the private managed-host fixture.")?;
+            let mut fixture: Fixture = serde_json::from_str(&data).map_err(|_| "Invalid managed-host fixture.")?;
+            let client = remote::Client::new(fixture.connection.clone(), fixture.credential.clone()).map_err(|e| e.to_string())?;
+            fixture.connection.capabilities = client.server().map_err(|e| e.to_string())?.capabilities;
+            controller::verify_managed_question_fixture(remote::Client::new(fixture.connection, fixture.credential).map_err(|e| e.to_string())?, fixture.workspace_id)
+        })();
+        if let Err(error) = result {
+            eprintln!("Managed question verification failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(i) = args.iter().position(|a| a == "--verify-controller") {
         let result = (|| -> Result<(), String> {
             let path = args

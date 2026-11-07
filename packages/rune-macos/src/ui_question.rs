@@ -1,4 +1,4 @@
-//! Fixture-only questionnaire presentation. No clock, networking, grants or durable receipts.
+//! Questionnaire presentation and drafts. No clock, networking, grants or durable receipts.
 use super::{UiAction, UiState};
 use crate::theme::{self, BODY, CAPTION, RADIUS_BUTTON, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row, text, text_input};
@@ -420,7 +420,7 @@ fn card_key(s: &mut UiState, event: &KeyEvent, tx: &mut Tx, binding: &str, promp
     false
 }
 
-/// Fixture AppSpec hook. Root must assign the production window hook separately.
+/// Window/fixture fallback; production callers require a mounted, uncovered conversation.
 /// This admits explicit keys when no control has focus; it does not move native focus.
 pub fn unfocused_key(s: &mut UiState, event: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.focused().is_some() || s.loading {

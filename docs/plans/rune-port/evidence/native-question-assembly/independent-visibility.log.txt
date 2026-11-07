@@ -1,0 +1,120 @@
+warning: field `0` is never read
+  --> src/host.rs:31:13
+   |
+31 |     OpenUrl(String),
+   |     ------- ^^^^^^
+   |     |
+   |     field in this variant
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+   |
+31 -     OpenUrl(String),
+31 +     OpenUrl(()),
+   |
+
+warning: function `retain` is never used
+   --> src/idempotency.rs:270:8
+    |
+270 | pub fn retain(c: &Connection, kind: &str, body: &serde_json::Value) -> Result<String, RemoteError> {
+    |        ^^^^^^
+
+warning: function `complete` is never used
+   --> src/idempotency.rs:292:8
+    |
+292 | pub fn complete(
+    |        ^^^^^^^^
+
+warning: field `no_workspace` is never read
+   --> src/remote.rs:121:9
+    |
+116 | pub struct Workspace {
+    |            --------- field in this struct
+...
+121 |     pub no_workspace: bool,
+    |         ^^^^^^^^^^^^
+    |
+    = note: `Workspace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `workspace_id` and `revision` are never read
+   --> src/remote.rs:127:9
+    |
+125 | pub struct Chat {
+    |            ---- fields in this struct
+126 |     pub id: String,
+127 |     pub workspace_id: String,
+    |         ^^^^^^^^^^^^
+...
+133 |     pub revision: String,
+    |         ^^^^^^^^
+    |
+    = note: `Chat` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: field `features` is never read
+   --> src/remote.rs:165:9
+    |
+161 | pub struct Server {
+    |            ------ field in this struct
+...
+165 |     pub features: Vec<String>,
+    |         ^^^^^^^^
+    |
+    = note: `Server` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `turn_id` and `status` are never read
+   --> src/remote.rs:171:9
+    |
+170 | pub struct TurnReceipt {
+    |            ----------- fields in this struct
+171 |     pub turn_id: String,
+    |         ^^^^^^^
+172 |     pub stream_id: String,
+173 |     pub status: String,
+    |         ^^^^^^
+    |
+    = note: `TurnReceipt` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: methods `stream_status`, `current_run_events`, `run_events`, and `run_events_cancellable` are never used
+    --> src/remote.rs:1028:12
+     |
+ 840 | impl Client {
+     | ----------- methods in this implementation
+...
+1028 |     pub fn stream_status(&self, id: &str) -> Result<Value> {
+     |            ^^^^^^^^^^^^^
+...
+1168 |     pub fn current_run_events(
+     |            ^^^^^^^^^^^^^^^^^^
+...
+1190 |     pub fn run_events(
+     |            ^^^^^^^^^^
+...
+1198 |     pub fn run_events_cancellable(
+     |            ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `path` is never read
+   --> src/ui.rs:134:9
+    |
+131 | pub struct WorkspaceRow {
+    |            ------------ field in this struct
+...
+134 |     pub path: String,
+    |         ^^^^
+    |
+    = note: `WorkspaceRow` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: `aiden-rune` (bin "aiden-rune" test) generated 9 warnings
+    Finished `test` profile [unoptimized] target(s) in 0.37s
+     Running unittests src/main.rs (packages/rune-macos/target/debug/deps/aiden_rune-052043ba3f9edaff)
+
+running 6 tests
+ICU4X data error: No segmentation model for complex script: Chinese/Japanese
+test ui::tests::question_visibility_presentation_wakes_on_changes_and_stable_rebuilds_sleep ... ok
+test ui::tests::question_visibility_hidden_composer_shortcuts_preserve_draft_until_wide_return ... ok
+test controller::question_controller_tests::question_visibility_compact_navigation_blocks_keys_then_wide_resize_recovers ... ok
+test controller::question_controller_tests::question_visibility_ready_arriving_in_settings_defers_focus_until_conversation_returns ... ok
+test controller::question_controller_tests::question_visibility_workspace_popover_owns_keys_and_focus ... ok
+test controller::question_controller_tests::question_visibility_host_settings_blocks_hidden_keys_and_refocuses_same_binding ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 0.28s
+
