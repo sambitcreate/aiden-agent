@@ -449,7 +449,7 @@ fn valid_digest(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn response_record(path: &Path, time: u64) -> Result<(ResponseReceipt, fs::File), RemoteError> {
+fn response_record(path: &Path) -> Result<(ResponseReceipt, fs::File), RemoteError> {
     // Unlike legacy chat files, new response files require the private writer's
     // ownership and mode, and the opened descriptor must never follow a symlink.
     let mut options = fs::OpenOptions::new();
@@ -499,19 +499,11 @@ fn response_record(path: &Path, time: u64) -> Result<(ResponseReceipt, fs::File)
     {
         return Err(error("Invalid saved response ownership. Nothing was sent."));
     }
-    if time.saturating_sub(record.created) > 23 * 60 * 60
-        || record.created > time.saturating_add(60)
-    {
-        return Err(error(
-            "An uncertain response is too old to retry safely. Refresh authoritative state and resolve response recovery before continuing.",
-        ));
-    }
     Ok((record, file))
 }
 fn response_records(
     dir: &Path,
     stable: &str,
-    time: u64,
 ) -> Result<(usize, Option<(ResponseReceipt, fs::File)>), RemoteError> {
     let entries = fs::read_dir(dir).map_err(|_| error("Could not inspect response recovery."))?;
     let wanted = format!("response-v1-{stable}.json");
@@ -546,7 +538,7 @@ fn response_records(
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             return Err(error("Response recovery is unsafe. Nothing was sent."));
         }
-        let record = response_record(&entry.path(), time)?;
+        let record = response_record(&entry.path())?;
         if name == wanted {
             matching = Some(record);
         }
@@ -716,11 +708,21 @@ fn retain_response_at(
     let dir = response_directory(location)?;
     let _lock = lock_directory(&dir, false)?;
     let time = now();
-    let (count, saved) = response_records(&dir, &stable, time)?;
+    let (count, saved) = response_records(&dir, &stable)?;
     if let Some((saved, file)) = saved {
         if saved.device_id != c.device_id || saved.intent_digest != intent_digest {
             return Err(error(
                 "An unresolved response owns this interaction. Restore its original connection and intent, or refresh authoritative state before continuing.",
+            ));
+        }
+        // Retry age belongs only to this attempt. Other valid aged receipts
+        // still count toward capacity, and exact late acknowledgements may
+        // retire them without admitting another network mutation.
+        if time.saturating_sub(saved.created) > 23 * 60 * 60
+            || saved.created > time.saturating_add(60)
+        {
+            return Err(error(
+                "This uncertain response cannot be retried safely at the current time. Refresh authoritative state before continuing.",
             ));
         }
         let path = dir.join(format!("response-v1-{stable}.json"));
@@ -773,7 +775,7 @@ pub(crate) fn complete_response_in(
     }
     let dir = response_directory(&response_location(override_dir)?)?;
     let _lock = lock_directory(&dir, true)?;
-    let (_, saved) = response_records(&dir, &stable, now())?;
+    let (_, saved) = response_records(&dir, &stable)?;
     let (saved, _file) =
         saved.ok_or_else(|| error("No matching original response attempt was retained."))?;
     if saved.device_id != c.device_id || saved.key != key || saved.intent_digest != intent_digest {
@@ -1137,8 +1139,83 @@ mod tests {
         );
         fs::remove_dir_all(dir).unwrap();
     }
+
     #[test]
-    fn response_corrupt_or_expired_storage_blocks_admission_and_completion_without_mutation() {
+    fn response_aged_target_stays_gated_while_other_target_and_late_completion_succeed() {
+        for created in [now() - 24 * 3600, now() + 120] {
+            let dir = response_temp();
+            let c = connection("device_a");
+            let a = response_target();
+            let b = ResponseTarget {
+                interaction: ResponseInteraction::Approval("independent_approval"),
+                ..a
+            };
+            let intent = serde_json::json!({"decision":"deny"});
+            let key_a = retain_response_in(&c, &a, &intent, Some(&dir)).unwrap();
+            let path_a = response_path(&dir, &c, &a);
+            let mut aged: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path_a).unwrap()).unwrap();
+            aged["created"] = created.into();
+            fs::write(&path_a, serde_json::to_vec(&aged).unwrap()).unwrap();
+            let saved_a = fs::read(&path_a).unwrap();
+            assert!(retain_response_in(&c, &a, &intent, Some(&dir)).is_err());
+            assert!(
+                retain_response_in(&c, &a, &serde_json::json!({"decision":"allow"}), Some(&dir))
+                    .is_err()
+            );
+            assert_eq!(fs::read(&path_a).unwrap(), saved_a);
+
+            let key_b = retain_response_in(&c, &b, &intent, Some(&dir))
+                .expect("an unrelated valid aged receipt must not block an independent prompt");
+            assert_ne!(key_a, key_b);
+            let path_b = response_path(&dir, &c, &b);
+            let saved_b = fs::read(&path_b).unwrap();
+            assert_eq!(fs::read(&path_a).unwrap(), saved_a);
+            assert!(
+                complete_response_in(
+                    &connection("foreign_device"),
+                    &a,
+                    &intent,
+                    &key_a,
+                    Some(&dir)
+                )
+                .is_err()
+            );
+            assert!(complete_response_in(&c, &a, &intent, &key_b, Some(&dir)).is_err());
+            assert!(
+                complete_response_in(
+                    &c,
+                    &a,
+                    &serde_json::json!({"decision":"allow"}),
+                    &key_a,
+                    Some(&dir)
+                )
+                .is_err()
+            );
+            assert_eq!(fs::read(&path_a).unwrap(), saved_a);
+
+            // A definite late acknowledgement still must not accept damaged
+            // ownership, even though retry age no longer gates completion.
+            aged["key"] = "damaged_key".into();
+            fs::write(&path_a, serde_json::to_vec(&aged).unwrap()).unwrap();
+            let damaged = fs::read(&path_a).unwrap();
+            assert!(complete_response_in(&c, &a, &intent, &key_a, Some(&dir)).is_err());
+            assert_eq!(fs::read(&path_a).unwrap(), damaged);
+            assert_eq!(fs::read(&path_b).unwrap(), saved_b);
+            fs::write(&path_a, &saved_a).unwrap();
+            complete_response_in(&c, &a, &intent, &key_a, Some(&dir))
+                .expect("an exact definite acknowledgement may retire its original aged receipt");
+            assert!(!path_a.exists());
+            assert_eq!(fs::read(&path_b).unwrap(), saved_b);
+            assert_eq!(
+                retain_response_in(&c, &b, &intent, Some(&dir)).unwrap(),
+                key_b
+            );
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+    #[test]
+    fn response_corrupt_storage_blocks_admission_and_completion_without_mutation() {
         let dir = response_temp();
         let c = connection("device_a");
         let target = response_target();
@@ -1146,17 +1223,11 @@ mod tests {
         let key = retain_response_in(&c, &target, &intent, Some(&dir)).unwrap();
         let path = response_path(&dir, &c, &target);
         let original = fs::read(&path).unwrap();
-        let mut old: serde_json::Value = serde_json::from_slice(&original).unwrap();
-        old["created"] = (now() - 24 * 3600).into();
-        let mut future = old.clone();
-        future["created"] = (now() + 120).into();
-        let mut wrong_version = old.clone();
+        let mut wrong_version: serde_json::Value = serde_json::from_slice(&original).unwrap();
         wrong_version["version"] = 99.into();
         for invalid in [
             b"{broken".to_vec(),
             vec![b'x'; 1025],
-            serde_json::to_vec(&old).unwrap(),
-            serde_json::to_vec(&future).unwrap(),
             serde_json::to_vec(&wrong_version).unwrap(),
         ] {
             fs::write(&path, &invalid).unwrap();
@@ -1251,6 +1322,16 @@ mod tests {
             )
             .unwrap();
         }
+        let aged = ResponseTarget {
+            chat_id: "chat_99",
+            ..target
+        };
+        let aged_path = response_path(&dir, &c, &aged);
+        let mut aged_receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(&aged_path).unwrap()).unwrap();
+        aged_receipt["created"] = (now() - 24 * 3600).into();
+        fs::write(&aged_path, serde_json::to_vec(&aged_receipt).unwrap()).unwrap();
+        let saved_aged = fs::read(&aged_path).unwrap();
         let other = ResponseTarget {
             chat_id: "overflow_chat",
             ..target
@@ -1263,6 +1344,7 @@ mod tests {
         );
         complete_response_in(&c, &target, &intent, &key, Some(&dir)).unwrap();
         assert!(retain_response_in(&c, &other, &intent, Some(&dir)).is_ok());
+        assert_eq!(fs::read(&aged_path).unwrap(), saved_aged);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
