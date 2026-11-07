@@ -38,7 +38,15 @@
   "correction": {
     "description": "Record original failure before fallible retention, separate evidence failures, protect persistence and send filtered original attribution through child IPC.",
     "validation": "Syntax/help/three invalid-argument checks only, no second bounded batch.",
-    "freshConfirmation": "pending"
+    "freshConfirmation": {
+      "candidate": "3a14b65487dbe3384c6d2f16541a00fbfc645323",
+      "model": "GPT-6.1 Sol",
+      "effort": "high",
+      "sourceOnly": true,
+      "originalP2Resolved": true,
+      "newP0P2": 0,
+      "runtimeRepeated": false
+    }
   },
   "limits": [
     "No reproduction within the fixed bound; original b80 TLS cause remains unresolved.",
