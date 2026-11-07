@@ -1,0 +1,2651 @@
+{
+  "claim": "Before/after diagnostics only. No full-family or full-product acceptance score is inferred.",
+  "source_head": "a84a746c688418b868debf208daa85b7ca3c03ac",
+  "source_git_blobs": {
+    "packages/rune-macos/src/ui.rs": "53efa4952ada7ca6aa0fdc9d635a73b62e6ce7d9",
+    "packages/rune-macos/src/ui_onboarding.rs": "adce3bd43a7da725d8bb6d7486c3413170eba968",
+    "packages/rune-macos/src/theme.rs": "144d77140279ebecd2e820781f7a2e519cf66e89",
+    "packages/rune-macos/examples/ui-parity.rs": "04fc3ed41457769f6b11a3e65c99d46a18e1af5a"
+  },
+  "reference_receipt_sha256": "2f545d31217a09709f713a0846016253c97be487d5fdb4e74b9a70cb9fd14af4",
+  "before_receipt_sha256": "f47e48e838064dd0fd6f922adfaa3d4d53c9227d4a8e9129d31f80cf443632cf",
+  "after_receipt_sha256": "05e6d1ad7189dc9d3b333b87bf93be83362726e7f27926df6875f54abb3fb1cf",
+  "before_run": "f1003d1dbeea4205b3ae518353c29a39",
+  "after_run": "6cc1970432eb493089a18561610cc278",
+  "after_binary_sha256": "54c62574e36e0753a9a37101718f96b03b54677a53900c1944adb491316366ed",
+  "artifact_hashes_verified": {
+    "reference": 136,
+    "before": 160,
+    "after": 184
+  },
+  "normalization": "Reference has28px custom chrome, native headless has0. Normalize by each client-area center; native geometry is not padded.",
+  "cases": {
+    "profile-empty-light": {
+      "scope": "profile presentation",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-light/profile-empty.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/profile-1200-light.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/profile-1200-light.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            170,
+            114,
+            860,
+            600
+          ],
+          "reference_client_normalized": [
+            170,
+            100.0,
+            860,
+            600
+          ],
+          "before": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ],
+          "after": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            390,
+            114,
+            640,
+            56
+          ],
+          "reference_client_normalized": [
+            390,
+            100.0,
+            640,
+            56
+          ],
+          "before": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ],
+          "after": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            390,
+            649,
+            640,
+            65
+          ],
+          "reference_client_normalized": [
+            390,
+            635.0,
+            640,
+            65
+          ],
+          "before": [
+            390.0,
+            632.0,
+            640.0,
+            68.0
+          ],
+          "after": [
+            390.0,
+            635.0,
+            640.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            390,
+            170,
+            640,
+            479
+          ],
+          "reference_client_normalized": [
+            390,
+            156.0,
+            640,
+            479
+          ],
+          "before": [
+            390.0,
+            156.0,
+            640.0,
+            476.0
+          ],
+          "after": [
+            390.0,
+            156.0,
+            640.0,
+            479.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            414,
+            666,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            414,
+            652.0,
+            90,
+            32
+          ],
+          "before": null,
+          "after": [
+            414.0,
+            652.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            917.375,
+            666,
+            88.625,
+            32
+          ],
+          "reference_client_normalized": [
+            917.375,
+            652.0,
+            88.625,
+            32
+          ],
+          "before": [
+            938.0,
+            648.0,
+            68.0,
+            36.0
+          ],
+          "after": [
+            919.0,
+            652.0,
+            87.0,
+            32.0
+          ]
+        },
+        "name-input": {
+          "reference_raw": [
+            414,
+            289,
+            448,
+            40
+          ],
+          "reference_client_normalized": [
+            414,
+            275.0,
+            448,
+            40
+          ],
+          "before": [
+            422.0,
+            270.0,
+            432.0,
+            32.0
+          ],
+          "after": [
+            414.0,
+            275.0,
+            448.0,
+            40.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "reference": {
+          "point": [
+            600,
+            734
+          ],
+          "rgb": [
+            217,
+            217,
+            218
+          ]
+        },
+        "before": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            246,
+            247,
+            249
+          ]
+        },
+        "after": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            217,
+            218,
+            219
+          ]
+        }
+      },
+      "score": null
+    },
+    "profile-filled-focus-light": {
+      "scope": "profile presentation",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-light/profile-filled-focus.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/profile-filled-1200-light.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/profile-filled-1200-light.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            170,
+            114,
+            860,
+            600
+          ],
+          "reference_client_normalized": [
+            170,
+            100.0,
+            860,
+            600
+          ],
+          "before": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ],
+          "after": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            390,
+            114,
+            640,
+            56
+          ],
+          "reference_client_normalized": [
+            390,
+            100.0,
+            640,
+            56
+          ],
+          "before": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ],
+          "after": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            390,
+            649,
+            640,
+            65
+          ],
+          "reference_client_normalized": [
+            390,
+            635.0,
+            640,
+            65
+          ],
+          "before": [
+            390.0,
+            632.0,
+            640.0,
+            68.0
+          ],
+          "after": [
+            390.0,
+            635.0,
+            640.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            390,
+            170,
+            640,
+            479
+          ],
+          "reference_client_normalized": [
+            390,
+            156.0,
+            640,
+            479
+          ],
+          "before": [
+            390.0,
+            156.0,
+            640.0,
+            476.0
+          ],
+          "after": [
+            390.0,
+            156.0,
+            640.0,
+            479.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            414,
+            666,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            414,
+            652.0,
+            90,
+            32
+          ],
+          "before": null,
+          "after": [
+            414.0,
+            652.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            917.375,
+            666,
+            88.625,
+            32
+          ],
+          "reference_client_normalized": [
+            917.375,
+            652.0,
+            88.625,
+            32
+          ],
+          "before": [
+            938.0,
+            648.0,
+            68.0,
+            36.0
+          ],
+          "after": [
+            919.0,
+            652.0,
+            87.0,
+            32.0
+          ]
+        },
+        "name-input": {
+          "reference_raw": [
+            414,
+            289,
+            448,
+            40
+          ],
+          "reference_client_normalized": [
+            414,
+            275.0,
+            448,
+            40
+          ],
+          "before": [
+            422.0,
+            270.0,
+            432.0,
+            32.0
+          ],
+          "after": [
+            414.0,
+            275.0,
+            448.0,
+            40.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "reference": {
+          "point": [
+            600,
+            734
+          ],
+          "rgb": [
+            217,
+            217,
+            218
+          ]
+        },
+        "before": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            246,
+            247,
+            249
+          ]
+        },
+        "after": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            217,
+            218,
+            219
+          ]
+        }
+      },
+      "score": null
+    },
+    "profile-minimum-light": {
+      "scope": "profile presentation",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-light/profile-minimum.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/profile-filled-720-light.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/profile-filled-720-light.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            16,
+            44,
+            688,
+            500
+          ],
+          "reference_client_normalized": [
+            16,
+            30.0,
+            688,
+            500
+          ],
+          "before": [
+            16.0,
+            30.0,
+            688.0,
+            500.0
+          ],
+          "after": [
+            16.0,
+            30.0,
+            688.0,
+            500.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            16,
+            44,
+            688,
+            56
+          ],
+          "reference_client_normalized": [
+            16,
+            30.0,
+            688,
+            56
+          ],
+          "before": [
+            16.0,
+            30.0,
+            688.0,
+            56.0
+          ],
+          "after": [
+            16.0,
+            30.0,
+            688.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            16,
+            479,
+            688,
+            65
+          ],
+          "reference_client_normalized": [
+            16,
+            465.0,
+            688,
+            65
+          ],
+          "before": [
+            16.0,
+            462.0,
+            688.0,
+            68.0
+          ],
+          "after": [
+            16.0,
+            465.0,
+            688.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            16,
+            100,
+            688,
+            379
+          ],
+          "reference_client_normalized": [
+            16,
+            86.0,
+            688,
+            379
+          ],
+          "before": [
+            16.0,
+            86.0,
+            688.0,
+            376.0
+          ],
+          "after": [
+            16.0,
+            86.0,
+            688.0,
+            379.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            40,
+            496,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            40,
+            482.0,
+            90,
+            32
+          ],
+          "before": null,
+          "after": [
+            40.0,
+            482.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            591.375,
+            496,
+            88.625,
+            32
+          ],
+          "reference_client_normalized": [
+            591.375,
+            482.0,
+            88.625,
+            32
+          ],
+          "before": [
+            612.0,
+            478.0,
+            68.0,
+            36.0
+          ],
+          "after": [
+            593.0,
+            482.0,
+            87.0,
+            32.0
+          ]
+        },
+        "name-input": {
+          "reference_raw": [
+            40,
+            219,
+            448,
+            40
+          ],
+          "reference_client_normalized": [
+            40,
+            205.0,
+            448,
+            40
+          ],
+          "before": [
+            48.0,
+            200.0,
+            432.0,
+            32.0
+          ],
+          "after": [
+            40.0,
+            205.0,
+            448.0,
+            40.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "before": {
+          "point": [
+            360,
+            550
+          ],
+          "rgb": [
+            246,
+            247,
+            249
+          ]
+        },
+        "after": {
+          "point": [
+            360,
+            550
+          ],
+          "rgb": [
+            217,
+            218,
+            219
+          ]
+        }
+      },
+      "score": null
+    },
+    "provider-unconnected-light": {
+      "scope": "wizard shell proxy only",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-light/provider-unconnected.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/provider-1200-light.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/provider-1200-light.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            170,
+            114,
+            860,
+            600
+          ],
+          "reference_client_normalized": [
+            170,
+            100.0,
+            860,
+            600
+          ],
+          "before": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ],
+          "after": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            390,
+            114,
+            640,
+            56
+          ],
+          "reference_client_normalized": [
+            390,
+            100.0,
+            640,
+            56
+          ],
+          "before": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ],
+          "after": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            390,
+            649,
+            640,
+            65
+          ],
+          "reference_client_normalized": [
+            390,
+            635.0,
+            640,
+            65
+          ],
+          "before": [
+            390.0,
+            632.0,
+            640.0,
+            68.0
+          ],
+          "after": [
+            390.0,
+            635.0,
+            640.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            390,
+            170,
+            640,
+            479
+          ],
+          "reference_client_normalized": [
+            390,
+            156.0,
+            640,
+            479
+          ],
+          "before": [
+            390.0,
+            156.0,
+            640.0,
+            476.0
+          ],
+          "after": [
+            390.0,
+            156.0,
+            640.0,
+            479.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            414,
+            666,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            414,
+            652.0,
+            90,
+            32
+          ],
+          "before": [
+            414.0,
+            648.0,
+            70.0,
+            36.0
+          ],
+          "after": [
+            414.0,
+            652.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            917.375,
+            666,
+            88.625,
+            32
+          ],
+          "reference_client_normalized": [
+            917.375,
+            652.0,
+            88.625,
+            32
+          ],
+          "before": [
+            938.0,
+            648.0,
+            68.0,
+            36.0
+          ],
+          "after": [
+            919.0,
+            652.0,
+            87.0,
+            32.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "reference": {
+          "point": [
+            600,
+            734
+          ],
+          "rgb": [
+            217,
+            217,
+            218
+          ]
+        },
+        "before": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            246,
+            247,
+            249
+          ]
+        },
+        "after": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            217,
+            218,
+            219
+          ]
+        }
+      },
+      "score": null
+    },
+    "tour-skipped-light": {
+      "scope": "wizard shell proxy only",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-light/tour-skipped.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/tour-skipped-1200-light.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/tour-skipped-1200-light.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            170,
+            114,
+            860,
+            600
+          ],
+          "reference_client_normalized": [
+            170,
+            100.0,
+            860,
+            600
+          ],
+          "before": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ],
+          "after": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            390,
+            114,
+            640,
+            56
+          ],
+          "reference_client_normalized": [
+            390,
+            100.0,
+            640,
+            56
+          ],
+          "before": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ],
+          "after": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            390,
+            649,
+            640,
+            65
+          ],
+          "reference_client_normalized": [
+            390,
+            635.0,
+            640,
+            65
+          ],
+          "before": [
+            390.0,
+            632.0,
+            640.0,
+            68.0
+          ],
+          "after": [
+            390.0,
+            635.0,
+            640.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            390,
+            170,
+            640,
+            479
+          ],
+          "reference_client_normalized": [
+            390,
+            156.0,
+            640,
+            479
+          ],
+          "before": [
+            390.0,
+            156.0,
+            640.0,
+            476.0
+          ],
+          "after": [
+            390.0,
+            156.0,
+            640.0,
+            479.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            414,
+            666,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            414,
+            652.0,
+            90,
+            32
+          ],
+          "before": [
+            414.0,
+            648.0,
+            70.0,
+            36.0
+          ],
+          "after": [
+            414.0,
+            652.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            829.234375,
+            666,
+            176.765625,
+            32
+          ],
+          "reference_client_normalized": [
+            829.234375,
+            652.0,
+            176.765625,
+            32
+          ],
+          "before": [
+            854.0,
+            648.0,
+            152.0,
+            36.0
+          ],
+          "after": [
+            836.0,
+            652.0,
+            170.0,
+            32.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "reference": {
+          "point": [
+            600,
+            734
+          ],
+          "rgb": [
+            217,
+            217,
+            218
+          ]
+        },
+        "before": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            246,
+            247,
+            249
+          ]
+        },
+        "after": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            217,
+            218,
+            219
+          ]
+        }
+      },
+      "score": null
+    },
+    "tour-minimum-light": {
+      "scope": "wizard shell proxy only",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-light/tour-minimum.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/tour-skipped-720-light.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/tour-skipped-720-light.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            16,
+            44,
+            688,
+            500
+          ],
+          "reference_client_normalized": [
+            16,
+            30.0,
+            688,
+            500
+          ],
+          "before": [
+            16.0,
+            30.0,
+            688.0,
+            500.0
+          ],
+          "after": [
+            16.0,
+            30.0,
+            688.0,
+            500.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            16,
+            44,
+            688,
+            56
+          ],
+          "reference_client_normalized": [
+            16,
+            30.0,
+            688,
+            56
+          ],
+          "before": [
+            16.0,
+            30.0,
+            688.0,
+            56.0
+          ],
+          "after": [
+            16.0,
+            30.0,
+            688.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            16,
+            479,
+            688,
+            65
+          ],
+          "reference_client_normalized": [
+            16,
+            465.0,
+            688,
+            65
+          ],
+          "before": [
+            16.0,
+            462.0,
+            688.0,
+            68.0
+          ],
+          "after": [
+            16.0,
+            465.0,
+            688.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            16,
+            100,
+            688,
+            379
+          ],
+          "reference_client_normalized": [
+            16,
+            86.0,
+            688,
+            379
+          ],
+          "before": [
+            16.0,
+            86.0,
+            688.0,
+            376.0
+          ],
+          "after": [
+            16.0,
+            86.0,
+            688.0,
+            379.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            40,
+            496,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            40,
+            482.0,
+            90,
+            32
+          ],
+          "before": [
+            40.0,
+            478.0,
+            70.0,
+            36.0
+          ],
+          "after": [
+            40.0,
+            482.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            503.234375,
+            496,
+            176.765625,
+            32
+          ],
+          "reference_client_normalized": [
+            503.234375,
+            482.0,
+            176.765625,
+            32
+          ],
+          "before": [
+            528.0,
+            478.0,
+            152.0,
+            36.0
+          ],
+          "after": [
+            510.0,
+            482.0,
+            170.0,
+            32.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "before": {
+          "point": [
+            360,
+            550
+          ],
+          "rgb": [
+            246,
+            247,
+            249
+          ]
+        },
+        "after": {
+          "point": [
+            360,
+            550
+          ],
+          "rgb": [
+            217,
+            218,
+            219
+          ]
+        }
+      },
+      "score": null
+    },
+    "profile-empty-dark": {
+      "scope": "profile presentation",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-dark/profile-empty.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/profile-1200-dark.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/profile-1200-dark.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            170,
+            114,
+            860,
+            600
+          ],
+          "reference_client_normalized": [
+            170,
+            100.0,
+            860,
+            600
+          ],
+          "before": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ],
+          "after": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            390,
+            114,
+            640,
+            56
+          ],
+          "reference_client_normalized": [
+            390,
+            100.0,
+            640,
+            56
+          ],
+          "before": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ],
+          "after": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            390,
+            649,
+            640,
+            65
+          ],
+          "reference_client_normalized": [
+            390,
+            635.0,
+            640,
+            65
+          ],
+          "before": [
+            390.0,
+            632.0,
+            640.0,
+            68.0
+          ],
+          "after": [
+            390.0,
+            635.0,
+            640.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            390,
+            170,
+            640,
+            479
+          ],
+          "reference_client_normalized": [
+            390,
+            156.0,
+            640,
+            479
+          ],
+          "before": [
+            390.0,
+            156.0,
+            640.0,
+            476.0
+          ],
+          "after": [
+            390.0,
+            156.0,
+            640.0,
+            479.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            414,
+            666,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            414,
+            652.0,
+            90,
+            32
+          ],
+          "before": null,
+          "after": [
+            414.0,
+            652.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            917.375,
+            666,
+            88.625,
+            32
+          ],
+          "reference_client_normalized": [
+            917.375,
+            652.0,
+            88.625,
+            32
+          ],
+          "before": [
+            938.0,
+            648.0,
+            68.0,
+            36.0
+          ],
+          "after": [
+            919.0,
+            652.0,
+            87.0,
+            32.0
+          ]
+        },
+        "name-input": {
+          "reference_raw": [
+            414,
+            289,
+            448,
+            40
+          ],
+          "reference_client_normalized": [
+            414,
+            275.0,
+            448,
+            40
+          ],
+          "before": [
+            422.0,
+            270.0,
+            432.0,
+            32.0
+          ],
+          "after": [
+            414.0,
+            275.0,
+            448.0,
+            40.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "reference": {
+          "point": [
+            600,
+            734
+          ],
+          "rgb": [
+            17,
+            18,
+            23
+          ]
+        },
+        "before": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            24,
+            27,
+            33
+          ]
+        },
+        "after": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            17,
+            19,
+            24
+          ]
+        }
+      },
+      "score": null
+    },
+    "profile-filled-focus-dark": {
+      "scope": "profile presentation",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-dark/profile-filled-focus.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/profile-filled-1200-dark.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/profile-filled-1200-dark.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            170,
+            114,
+            860,
+            600
+          ],
+          "reference_client_normalized": [
+            170,
+            100.0,
+            860,
+            600
+          ],
+          "before": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ],
+          "after": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            390,
+            114,
+            640,
+            56
+          ],
+          "reference_client_normalized": [
+            390,
+            100.0,
+            640,
+            56
+          ],
+          "before": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ],
+          "after": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            390,
+            649,
+            640,
+            65
+          ],
+          "reference_client_normalized": [
+            390,
+            635.0,
+            640,
+            65
+          ],
+          "before": [
+            390.0,
+            632.0,
+            640.0,
+            68.0
+          ],
+          "after": [
+            390.0,
+            635.0,
+            640.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            390,
+            170,
+            640,
+            479
+          ],
+          "reference_client_normalized": [
+            390,
+            156.0,
+            640,
+            479
+          ],
+          "before": [
+            390.0,
+            156.0,
+            640.0,
+            476.0
+          ],
+          "after": [
+            390.0,
+            156.0,
+            640.0,
+            479.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            414,
+            666,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            414,
+            652.0,
+            90,
+            32
+          ],
+          "before": null,
+          "after": [
+            414.0,
+            652.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            917.375,
+            666,
+            88.625,
+            32
+          ],
+          "reference_client_normalized": [
+            917.375,
+            652.0,
+            88.625,
+            32
+          ],
+          "before": [
+            938.0,
+            648.0,
+            68.0,
+            36.0
+          ],
+          "after": [
+            919.0,
+            652.0,
+            87.0,
+            32.0
+          ]
+        },
+        "name-input": {
+          "reference_raw": [
+            414,
+            289,
+            448,
+            40
+          ],
+          "reference_client_normalized": [
+            414,
+            275.0,
+            448,
+            40
+          ],
+          "before": [
+            422.0,
+            270.0,
+            432.0,
+            32.0
+          ],
+          "after": [
+            414.0,
+            275.0,
+            448.0,
+            40.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "reference": {
+          "point": [
+            600,
+            734
+          ],
+          "rgb": [
+            17,
+            18,
+            23
+          ]
+        },
+        "before": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            24,
+            27,
+            33
+          ]
+        },
+        "after": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            17,
+            19,
+            24
+          ]
+        }
+      },
+      "score": null
+    },
+    "profile-minimum-dark": {
+      "scope": "profile presentation",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-dark/profile-minimum.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/profile-filled-720-dark.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/profile-filled-720-dark.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            16,
+            44,
+            688,
+            500
+          ],
+          "reference_client_normalized": [
+            16,
+            30.0,
+            688,
+            500
+          ],
+          "before": [
+            16.0,
+            30.0,
+            688.0,
+            500.0
+          ],
+          "after": [
+            16.0,
+            30.0,
+            688.0,
+            500.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            16,
+            44,
+            688,
+            56
+          ],
+          "reference_client_normalized": [
+            16,
+            30.0,
+            688,
+            56
+          ],
+          "before": [
+            16.0,
+            30.0,
+            688.0,
+            56.0
+          ],
+          "after": [
+            16.0,
+            30.0,
+            688.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            16,
+            479,
+            688,
+            65
+          ],
+          "reference_client_normalized": [
+            16,
+            465.0,
+            688,
+            65
+          ],
+          "before": [
+            16.0,
+            462.0,
+            688.0,
+            68.0
+          ],
+          "after": [
+            16.0,
+            465.0,
+            688.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            16,
+            100,
+            688,
+            379
+          ],
+          "reference_client_normalized": [
+            16,
+            86.0,
+            688,
+            379
+          ],
+          "before": [
+            16.0,
+            86.0,
+            688.0,
+            376.0
+          ],
+          "after": [
+            16.0,
+            86.0,
+            688.0,
+            379.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            40,
+            496,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            40,
+            482.0,
+            90,
+            32
+          ],
+          "before": null,
+          "after": [
+            40.0,
+            482.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            591.375,
+            496,
+            88.625,
+            32
+          ],
+          "reference_client_normalized": [
+            591.375,
+            482.0,
+            88.625,
+            32
+          ],
+          "before": [
+            612.0,
+            478.0,
+            68.0,
+            36.0
+          ],
+          "after": [
+            593.0,
+            482.0,
+            87.0,
+            32.0
+          ]
+        },
+        "name-input": {
+          "reference_raw": [
+            40,
+            219,
+            448,
+            40
+          ],
+          "reference_client_normalized": [
+            40,
+            205.0,
+            448,
+            40
+          ],
+          "before": [
+            48.0,
+            200.0,
+            432.0,
+            32.0
+          ],
+          "after": [
+            40.0,
+            205.0,
+            448.0,
+            40.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "before": {
+          "point": [
+            360,
+            550
+          ],
+          "rgb": [
+            24,
+            27,
+            33
+          ]
+        },
+        "after": {
+          "point": [
+            360,
+            550
+          ],
+          "rgb": [
+            17,
+            19,
+            24
+          ]
+        }
+      },
+      "score": null
+    },
+    "provider-unconnected-dark": {
+      "scope": "wizard shell proxy only",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-dark/provider-unconnected.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/provider-1200-dark.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/provider-1200-dark.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            170,
+            114,
+            860,
+            600
+          ],
+          "reference_client_normalized": [
+            170,
+            100.0,
+            860,
+            600
+          ],
+          "before": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ],
+          "after": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            390,
+            114,
+            640,
+            56
+          ],
+          "reference_client_normalized": [
+            390,
+            100.0,
+            640,
+            56
+          ],
+          "before": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ],
+          "after": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            390,
+            649,
+            640,
+            65
+          ],
+          "reference_client_normalized": [
+            390,
+            635.0,
+            640,
+            65
+          ],
+          "before": [
+            390.0,
+            632.0,
+            640.0,
+            68.0
+          ],
+          "after": [
+            390.0,
+            635.0,
+            640.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            390,
+            170,
+            640,
+            479
+          ],
+          "reference_client_normalized": [
+            390,
+            156.0,
+            640,
+            479
+          ],
+          "before": [
+            390.0,
+            156.0,
+            640.0,
+            476.0
+          ],
+          "after": [
+            390.0,
+            156.0,
+            640.0,
+            479.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            414,
+            666,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            414,
+            652.0,
+            90,
+            32
+          ],
+          "before": [
+            414.0,
+            648.0,
+            70.0,
+            36.0
+          ],
+          "after": [
+            414.0,
+            652.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            917.375,
+            666,
+            88.625,
+            32
+          ],
+          "reference_client_normalized": [
+            917.375,
+            652.0,
+            88.625,
+            32
+          ],
+          "before": [
+            938.0,
+            648.0,
+            68.0,
+            36.0
+          ],
+          "after": [
+            919.0,
+            652.0,
+            87.0,
+            32.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "reference": {
+          "point": [
+            600,
+            734
+          ],
+          "rgb": [
+            17,
+            18,
+            23
+          ]
+        },
+        "before": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            24,
+            27,
+            33
+          ]
+        },
+        "after": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            17,
+            19,
+            24
+          ]
+        }
+      },
+      "score": null
+    },
+    "tour-skipped-dark": {
+      "scope": "wizard shell proxy only",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-dark/tour-skipped.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/tour-skipped-1200-dark.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/tour-skipped-1200-dark.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            170,
+            114,
+            860,
+            600
+          ],
+          "reference_client_normalized": [
+            170,
+            100.0,
+            860,
+            600
+          ],
+          "before": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ],
+          "after": [
+            170.0,
+            100.0,
+            860.0,
+            600.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            390,
+            114,
+            640,
+            56
+          ],
+          "reference_client_normalized": [
+            390,
+            100.0,
+            640,
+            56
+          ],
+          "before": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ],
+          "after": [
+            390.0,
+            100.0,
+            640.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            390,
+            649,
+            640,
+            65
+          ],
+          "reference_client_normalized": [
+            390,
+            635.0,
+            640,
+            65
+          ],
+          "before": [
+            390.0,
+            632.0,
+            640.0,
+            68.0
+          ],
+          "after": [
+            390.0,
+            635.0,
+            640.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            390,
+            170,
+            640,
+            479
+          ],
+          "reference_client_normalized": [
+            390,
+            156.0,
+            640,
+            479
+          ],
+          "before": [
+            390.0,
+            156.0,
+            640.0,
+            476.0
+          ],
+          "after": [
+            390.0,
+            156.0,
+            640.0,
+            479.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            414,
+            666,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            414,
+            652.0,
+            90,
+            32
+          ],
+          "before": [
+            414.0,
+            648.0,
+            70.0,
+            36.0
+          ],
+          "after": [
+            414.0,
+            652.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            829.234375,
+            666,
+            176.765625,
+            32
+          ],
+          "reference_client_normalized": [
+            829.234375,
+            652.0,
+            176.765625,
+            32
+          ],
+          "before": [
+            854.0,
+            648.0,
+            152.0,
+            36.0
+          ],
+          "after": [
+            836.0,
+            652.0,
+            170.0,
+            32.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "reference": {
+          "point": [
+            600,
+            734
+          ],
+          "rgb": [
+            17,
+            18,
+            23
+          ]
+        },
+        "before": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            24,
+            27,
+            33
+          ]
+        },
+        "after": {
+          "point": [
+            600,
+            720
+          ],
+          "rgb": [
+            17,
+            19,
+            24
+          ]
+        }
+      },
+      "score": null
+    },
+    "tour-minimum-dark": {
+      "scope": "wizard shell proxy only",
+      "reference": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-dark/tour-minimum.json",
+      "before": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/tour-skipped-720-dark.json",
+      "after": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/6cc1970432eb493089a18561610cc278/tour-skipped-720-dark.json",
+      "client_center_shift": [
+        0,
+        14.0
+      ],
+      "regions_and_controls": {
+        "onboarding-window": {
+          "reference_raw": [
+            16,
+            44,
+            688,
+            500
+          ],
+          "reference_client_normalized": [
+            16,
+            30.0,
+            688,
+            500
+          ],
+          "before": [
+            16.0,
+            30.0,
+            688.0,
+            500.0
+          ],
+          "after": [
+            16.0,
+            30.0,
+            688.0,
+            500.0
+          ]
+        },
+        "onboarding-header": {
+          "reference_raw": [
+            16,
+            44,
+            688,
+            56
+          ],
+          "reference_client_normalized": [
+            16,
+            30.0,
+            688,
+            56
+          ],
+          "before": [
+            16.0,
+            30.0,
+            688.0,
+            56.0
+          ],
+          "after": [
+            16.0,
+            30.0,
+            688.0,
+            56.0
+          ]
+        },
+        "onboarding-footer": {
+          "reference_raw": [
+            16,
+            479,
+            688,
+            65
+          ],
+          "reference_client_normalized": [
+            16,
+            465.0,
+            688,
+            65
+          ],
+          "before": [
+            16.0,
+            462.0,
+            688.0,
+            68.0
+          ],
+          "after": [
+            16.0,
+            465.0,
+            688.0,
+            65.0
+          ]
+        },
+        "onboarding-scroll": {
+          "reference_raw": [
+            16,
+            100,
+            688,
+            379
+          ],
+          "reference_client_normalized": [
+            16,
+            86.0,
+            688,
+            379
+          ],
+          "before": [
+            16.0,
+            86.0,
+            688.0,
+            376.0
+          ],
+          "after": [
+            16.0,
+            86.0,
+            688.0,
+            379.0
+          ]
+        },
+        "onboarding-back": {
+          "reference_raw": [
+            40,
+            496,
+            90,
+            32
+          ],
+          "reference_client_normalized": [
+            40,
+            482.0,
+            90,
+            32
+          ],
+          "before": [
+            40.0,
+            478.0,
+            70.0,
+            36.0
+          ],
+          "after": [
+            40.0,
+            482.0,
+            89.0,
+            32.0
+          ]
+        },
+        "onboarding-next": {
+          "reference_raw": [
+            503.234375,
+            496,
+            176.765625,
+            32
+          ],
+          "reference_client_normalized": [
+            503.234375,
+            482.0,
+            176.765625,
+            32
+          ],
+          "before": [
+            528.0,
+            478.0,
+            152.0,
+            36.0
+          ],
+          "after": [
+            510.0,
+            482.0,
+            170.0,
+            32.0
+          ]
+        }
+      },
+      "shadow_interior_diagnostic": {
+        "before": {
+          "point": [
+            360,
+            550
+          ],
+          "rgb": [
+            24,
+            27,
+            33
+          ]
+        },
+        "after": {
+          "point": [
+            360,
+            550
+          ],
+          "rgb": [
+            17,
+            19,
+            24
+          ]
+        }
+      },
+      "score": null
+    }
+  },
+  "actual_minimum_usability_only": {
+    "profile-light": {
+      "viewport": [
+        680.0,
+        560.0
+      ],
+      "forward_action": [
+        553.0,
+        482.0,
+        87.0,
+        32.0
+      ],
+      "reference": null,
+      "score": null,
+      "warnings": []
+    },
+    "provider-light": {
+      "viewport": [
+        680.0,
+        560.0
+      ],
+      "forward_action": [
+        553.0,
+        482.0,
+        87.0,
+        32.0
+      ],
+      "reference": null,
+      "score": null,
+      "warnings": []
+    },
+    "tour-light": {
+      "viewport": [
+        680.0,
+        560.0
+      ],
+      "forward_action": [
+        470.0,
+        482.0,
+        170.0,
+        32.0
+      ],
+      "reference": null,
+      "score": null,
+      "warnings": []
+    },
+    "profile-dark": {
+      "viewport": [
+        680.0,
+        560.0
+      ],
+      "forward_action": [
+        553.0,
+        482.0,
+        87.0,
+        32.0
+      ],
+      "reference": null,
+      "score": null,
+      "warnings": []
+    },
+    "provider-dark": {
+      "viewport": [
+        680.0,
+        560.0
+      ],
+      "forward_action": [
+        553.0,
+        482.0,
+        87.0,
+        32.0
+      ],
+      "reference": null,
+      "score": null,
+      "warnings": []
+    },
+    "tour-dark": {
+      "viewport": [
+        680.0,
+        560.0
+      ],
+      "forward_action": [
+        470.0,
+        482.0,
+        170.0,
+        32.0
+      ],
+      "reference": null,
+      "score": null,
+      "warnings": []
+    }
+  },
+  "limitations": [
+    "Linux versus macOS effective face/chrome not independently accepted",
+    "No IME, VoiceOver, normal-motion, daemon, persistence, live-provider or installed-app acceptance",
+    "Provider/tour content differs from the frozen reference; only shell geometry is compared"
+  ]
+}
