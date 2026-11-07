@@ -1,5 +1,8 @@
 //! Production global chat shortcuts, shared by native and offline interaction tests.
-use crate::{controller, ui::*};
+use crate::{
+    controller,
+    ui::{self, *},
+};
 
 pub(crate) fn on_key(s: &mut UiState, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if s.conversation_interactive()

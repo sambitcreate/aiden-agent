@@ -7,3 +7,5 @@
 - Independent review found that navigation-bound workspace creation also needs catalog request freshness after adoption. Preserve the failing delayed-old-catalog schedule; fence success and error callbacks with the same generation.
 
 - Reserving heavy-test windows before a diagnostic is runtime-ready delayed independent UI work. Reserve only after source review and matching artifacts are ready; distinguish CPU builds from a short network-isolation window.
+
+- Shared shortcut extraction needed the ui module alias as well as its glob import; the first production compile caught it. A transport command was launched before that failure was inspected and used retained debug SHA7d81169d, so debug-transport.log is explicitly stale and excluded from acceptance. The corrected build gates the next launch on successful compilation and records the binary digest; use debug-build-corrected.log/debug-transport-current.log instead.
