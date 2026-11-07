@@ -1,0 +1,9 @@
+# Managed setup backend review
+
+Fresh GPT-6.1 Sol high reviewer `setup_backend_review` inspected immutable feature `ebfca61ef535ad51820f5b89519b4c1c88626b56` against accepted `ea8f65dc44284077c527e6731c0ad1a0243b3684`. It independently passed 12 focused CLI and 19 shared cases and verified all original source receipts. It found two P2s: uncertain post-replacement persistence did not invalidate the old revision, and availability-only preflight admitted a maximum profile that made setup responses inaccessible.
+
+Correction `3a2912337b40e563210c44f795d745335a9253a2` marks attempted commits before storage and reserves the entire worst valid snapshot before effects. Behavioral tests reproduce both old failures using real directory fsync fault injection and a near-limit private-channel inventory. Retained RED is two failures; focused GREEN is two passes. Full corrected CLI setup is 15 passed with no failures/skips, including the actual private pipe/auth/EOF/restart/synthetic-Pi case. Shared factories remain identical to the 19-case and root type-check pass; own rebuild and CLI type check pass.
+
+The reviewer confirmed the exact correction with no remaining actionable findings and independently passed all 14 focused CLI cases. It verified current source/test hashes, unchanged factory hashes and complete JSON escaping/request-envelope coverage. No edits or broad/native validation were performed by the reviewer.
+
+The source boundary is four managed private methods, original V2 profile/onboarding formats, offline complete model counts, owner/revision commit guards and preserved desktop policy. It changes no shared Remote wire, model routing, dependency pins or runtime startup fetch posture. Root owns CLI test registration, native integration and broader acceptance. The separate native-owned-host setup launcher is not part of this completed backend source gate.
