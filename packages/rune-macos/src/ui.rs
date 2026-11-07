@@ -11,6 +11,8 @@ use rune_kit::{
     MarkdownStyle, RadioGroup, RadioItem, Select, TextInput,
 };
 
+#[path = "ui_desktop.rs"]
+pub mod desktop;
 #[path = "ui_onboarding.rs"]
 pub mod onboarding;
 #[allow(unused_imports)] // Public adapter seam; root supplies authoritative setup snapshots.
@@ -234,6 +236,12 @@ pub struct UiState {
     local_chat_open: bool,
     local_provider_picker_open: bool,
     settings_open: bool,
+    desktop_workspace_picker_open: bool,
+    desktop_workspace_search: TextEdit,
+    desktop_folder_pending: bool,
+    desktop_folder_request: u64,
+    desktop_workspace_error: Option<String>,
+    composer_rejected_edit: TextEdit,
 }
 
 impl Default for UiState {
@@ -294,6 +302,12 @@ impl Default for UiState {
             local_chat_open: false,
             local_provider_picker_open: false,
             settings_open: false,
+            desktop_workspace_picker_open: false,
+            desktop_workspace_search: TextEdit::new(""),
+            desktop_folder_pending: false,
+            desktop_folder_request: 0,
+            desktop_workspace_error: None,
+            composer_rejected_edit: TextEdit::new("").secure(),
         }
     }
 }
@@ -343,6 +357,25 @@ impl UiState {
     }
 
     pub fn dispatch(&mut self, action: UiAction) {
+        if self.desktop_mode
+            && (self.settings_open
+                || self.desktop_workspace_picker_open
+                || self.desktop_folder_pending)
+            && matches!(
+                action,
+                UiAction::NewChat
+                    | UiAction::SelectChat(_)
+                    | UiAction::SelectWorkspace(_)
+                    | UiAction::SelectModel(_)
+                    | UiAction::Send
+                    | UiAction::Stop
+                    | UiAction::Refresh
+                    | UiAction::DecideApproval { .. }
+                    | UiAction::SubmitQuestion { .. }
+            )
+        {
+            return;
+        }
         if self.onboarding.is_some()
             && !matches!(
                 action,
@@ -448,6 +481,8 @@ impl UiState {
     pub fn can_send(&self) -> bool {
         self.chat_visible()
             && self.onboarding.is_none()
+            && !self.desktop_workspace_picker_open
+            && !self.desktop_folder_pending
             && self.pending_question.is_none()
             && self.auth_flow.is_none()
             && !self.loading
@@ -477,6 +512,8 @@ impl UiState {
     fn conversation_uncovered(&self) -> bool {
         self.auth_flow.is_none()
             && !self.settings_open
+            && !self.desktop_workspace_picker_open
+            && !self.desktop_folder_pending
             && self.onboarding.is_none()
             && self.auth_prompt.is_none()
             && !self.model_picker_open
@@ -528,8 +565,46 @@ impl UiState {
         if ready {
             self.settings_open = false;
             self.local_chat_open = true;
+            self.desktop_workspace_picker_open = false;
         }
         ready
+    }
+
+    fn open_desktop_settings(&mut self) -> bool {
+        if !self.desktop_mode
+            || self.host_mode != Some(HostMode::Local)
+            || self.onboarding.is_some()
+            || self.auth_flow.is_some()
+        {
+            return false;
+        }
+        self.settings_open = true;
+        self.desktop_workspace_picker_open = false;
+        self.model_picker_open = false;
+        self.workspace_picker_open = false;
+        self.narrow_sidebar_open = false;
+        true
+    }
+
+    fn return_to_desktop(&mut self) {
+        if !self.desktop_mode
+            || self.host_mode != Some(HostMode::Local)
+            || self.onboarding.is_some()
+            || self.auth_flow.is_some()
+        {
+            return;
+        }
+        self.settings_open = false;
+        self.local_chat_open = self.connected && self.local_host.phase == LocalHostPhase::Ready;
+    }
+
+    fn open_desktop_workspace_picker(&mut self) -> bool {
+        if !desktop::navigation_ready(self) {
+            return false;
+        }
+        self.desktop_workspace_search.replace_text("");
+        self.desktop_workspace_picker_open = true;
+        true
     }
 
     fn local_conversations_ready(&self) -> bool {
@@ -561,6 +636,17 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     s.record_conversation_presentation(compact);
     let content = if s.onboarding.is_some() {
         onboarding::view(s, cx, k)
+    } else if s.desktop_mode
+        && s.host_mode != Some(HostMode::Remote)
+        && !s.settings_open
+        && (s.host_mode.is_none()
+            || !s.connected
+            || s.local_host.phase != LocalHostPhase::Ready
+            || !s.local_chat_open)
+    {
+        desktop::startup(s, k)
+    } else if s.desktop_mode && s.settings_open && s.host_mode == Some(HostMode::Local) {
+        local_settings(s, k, &mut overlays)
     } else if s.host_mode.is_none() {
         host_choice(k)
     } else if s.host_mode == Some(HostMode::Local)
@@ -597,6 +683,7 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     } else {
         connect(s, k)
     };
+    desktop::project_picker(s, k, &mut overlays);
     rune_kit::root(
         col()
             .key("aiden-window")
@@ -878,7 +965,15 @@ fn local_settings(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
         .max_w(640.0)
         .self_center()
         .gap(SPACE_XL)
-        .child(text("Host settings").font(HEADING).color(k.c.text_base))
+        .child(
+            text(if s.desktop_mode {
+                "Connection settings"
+            } else {
+                "Host settings"
+            })
+            .font(HEADING)
+            .color(k.c.text_base),
+        )
         .child(body("Run Aiden on this Mac", k))
         .child(group("Aiden server", server, k))
         .child(group("Workspaces", workspace, k))
@@ -899,6 +994,16 @@ fn local_settings(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
         );
     }
     let mut header = row().w_full().gap(SPACE_SM).center_y();
+    if s.desktop_mode {
+        header = header.child(
+            Button::new("Back to Aiden")
+                .variant(ButtonVariant::Ghost)
+                .disabled(s.auth_flow.is_some())
+                .on_press(|s: &mut UiState| s.return_to_desktop())
+                .build(k)
+                .key("desktop-return"),
+        );
+    }
     if matches!(
         s.local_host.phase,
         LocalHostPhase::Stopped | LocalHostPhase::Failed
@@ -1185,7 +1290,14 @@ fn connect(s: &UiState, k: &Kit) -> El {
                     Button::new("Choose another host")
                         .variant(ButtonVariant::Ghost)
                         .disabled(s.loading)
-                        .on_press(|s: &mut UiState| s.host_mode = None)
+                        .on_press(|s: &mut UiState| {
+                            if s.desktop_mode {
+                                s.settings_open = false;
+                                s.dispatch(UiAction::ChooseHostMode(HostMode::Local));
+                            } else {
+                                s.host_mode = None;
+                            }
+                        })
                         .build(k)
                         .key("choose-another-host"),
                 )
@@ -1229,22 +1341,26 @@ fn sidebar(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
         .workspaces
         .iter()
         .position(|w| Some(&w.id) == s.selected_workspace.as_ref());
-    let workspace = Select::new("workspace", &names)
-        .width(SIDEBAR_WIDTH - SPACE_XL * 2.0)
-        .current(selected.map(|i| names[i].as_str()))
-        .placeholder("Choose workspace")
-        .open(s.workspace_picker_open)
-        .disabled(s.loading || s.busy)
-        .on_toggle(|s: &mut UiState| s.workspace_picker_open = !s.workspace_picker_open)
-        .on_close(|s: &mut UiState| s.workspace_picker_open = false)
-        .on_choose(|s: &mut UiState, name, _| {
-            s.workspace_picker_open = false;
-            if let Some(w) = s.workspaces.iter().find(|w| w.name == name) {
-                s.dispatch(UiAction::SelectWorkspace(w.id.clone()));
-            }
-        })
-        .build(k, overlays)
-        .label("Workspace");
+    let workspace = if s.desktop_mode && s.host_mode == Some(HostMode::Local) {
+        desktop::workspace_button(s, k)
+    } else {
+        Select::new("workspace", &names)
+            .width(SIDEBAR_WIDTH - SPACE_XL * 2.0)
+            .current(selected.map(|i| names[i].as_str()))
+            .placeholder("Choose workspace")
+            .open(s.workspace_picker_open)
+            .disabled(s.loading || s.busy)
+            .on_toggle(|s: &mut UiState| s.workspace_picker_open = !s.workspace_picker_open)
+            .on_close(|s: &mut UiState| s.workspace_picker_open = false)
+            .on_choose(|s: &mut UiState, name, _| {
+                s.workspace_picker_open = false;
+                if let Some(w) = s.workspaces.iter().find(|w| w.name == name) {
+                    s.dispatch(UiAction::SelectWorkspace(w.id.clone()));
+                }
+            })
+            .build(k, overlays)
+            .label("Workspace")
+    };
     let query = s.search.text.to_lowercase();
     let matching: Vec<_> = s
         .chats
@@ -1375,12 +1491,22 @@ fn sidebar(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
                     k,
                 ))
                 .child(if s.host_mode == Some(HostMode::Local) {
-                    Button::new("Host settings")
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::ExtraLarge)
-                        .on_press(|s: &mut UiState| s.local_chat_open = false)
-                        .build(k)
-                        .key("host-settings")
+                    Button::new(if s.desktop_mode {
+                        "Settings"
+                    } else {
+                        "Host settings"
+                    })
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::ExtraLarge)
+                    .on_press(|s: &mut UiState| {
+                        if s.desktop_mode {
+                            s.open_desktop_settings();
+                        } else {
+                            s.local_chat_open = false;
+                        }
+                    })
+                    .build(k)
+                    .key("host-settings")
                 } else {
                     button(
                         "Disconnect",
@@ -1449,6 +1575,17 @@ fn conversation(s: &UiState, k: &Kit, has_sidebar: bool, overlays: &mut Vec<El>)
             false,
             k,
         ));
+        if s.desktop_mode && s.host_mode == Some(HostMode::Local) {
+            header = header.child(desktop::workspace_button(s, k)).child(
+                Button::new("Settings")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut UiState| {
+                        s.open_desktop_settings();
+                    })
+                    .build(k)
+                    .key("desktop-header-settings"),
+            );
+        }
     }
     let mut content = col()
         .grow(1.0)
@@ -1483,7 +1620,11 @@ fn conversation(s: &UiState, k: &Kit, has_sidebar: bool, overlays: &mut Vec<El>)
         .gap(SPACE_XL)
         .py(SPACE_XL);
     if s.messages.is_empty() {
-        transcript = transcript.child(empty_thread(s, k));
+        transcript = transcript.child(if desktop::is_welcome(s) {
+            desktop::welcome(s, k)
+        } else {
+            empty_thread(s, k)
+        });
     } else {
         for message in &s.messages {
             transcript = transcript.child(message_view(message, k));
@@ -1755,7 +1896,9 @@ fn composer(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
         .label("Model");
     // Use the same native editor/binding machinery as TextArea, with Aiden's
     // 14/21 editor metrics instead of the kit wrapper's fixed 17.5pt line height.
-    let disabled = s.loading || s.selected_workspace.is_none();
+    let disabled = s.loading
+        || (s.selected_workspace.is_none()
+            && !(s.desktop_mode && s.host_mode == Some(HostMode::Local)));
     let field = text_input(&s.draft, EDITOR)
         .key("input")
         .w_full()
@@ -1771,8 +1914,17 @@ fn composer(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
         field
     } else {
         field
-            .on_edit(|s: &mut UiState| &mut s.draft)
+            .on_edit(|s: &mut UiState| {
+                if s.conversation_interactive() && !s.loading && s.pending_question.is_none() {
+                    &mut s.draft
+                } else {
+                    &mut s.composer_rejected_edit
+                }
+            })
             .on_input_key(|s: &mut UiState, event, tx| {
+                if !s.conversation_interactive() {
+                    return true;
+                }
                 if event.key != rune::Key::Enter {
                     return false;
                 }
