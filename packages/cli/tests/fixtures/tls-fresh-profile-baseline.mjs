@@ -40,12 +40,16 @@ if (process.argv.length === 3 && process.argv[2] === "--help") {
   Object.assign(env, { HOME: home, TMPDIR: temporary, XDG_CONFIG_HOME: join(home, "config"), XDG_CACHE_HOME: join(home, "cache"),
     PI_OFFLINE: "1", PI_TELEMETRY: "0", AIDEN_ANALYTICS: "0", DO_NOT_TRACK: "1", AIDEN_CLI_ENTRY: join(pkg, "dist/app/cli.js") });
   const child = spawn(process.execPath, [self, "--child", root, evidence, nonce], { env, detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
-  let timedOut = false, grace, settled = false;
+  let timedOut = false, grace, settled = false, originalFailure = null;
   const signalOwned = signal => { if (!settled && child.pid && child.exitCode === null && child.signalCode === null) { try { process.kill(-child.pid, signal); } catch { /* The owned child may have just exited. */ } } };
   const timer = setTimeout(() => { timedOut = true; signalOwned("SIGTERM"); grace = setTimeout(() => signalOwned("SIGKILL"), LIMITS.cleanupMs); }, LIMITS.diagnosticMs);
   child.on("message", message => {
     if (message?.type === "progress" && Number.isInteger(message.completed) && message.completed >= 0 && message.completed <= LIMITS.profiles) {
       process.stdout.write(`TLS baseline completed ${message.completed}/${LIMITS.profiles} profiles.\n`);
+    }
+    if (message?.type === "failure" && typeof message.tls === "boolean") {
+      originalFailure = { code: safeCode(message), tls: message.tls,
+        evidenceErrors: Number.isSafeInteger(message.evidenceErrors) && message.evidenceErrors >= 0 ? message.evidenceErrors : null };
     }
   });
   const outcome = await new Promise(resolveExit => {
@@ -55,7 +59,7 @@ if (process.argv.length === 3 && process.argv[2] === "--help") {
   settled = true; clearTimeout(timer); clearTimeout(grace);
   let cleanupError = false;
   try { rmSync(root, { recursive: true, force: true }); } catch { cleanupError = true; }
-  writeJson(join(evidence, "supervisor.json"), { limits: LIMITS, ...outcome, timedOut, profileRootRemoved: !existsSync(root), cleanupError });
+  writeJson(join(evidence, "supervisor.json"), { limits: LIMITS, ...outcome, timedOut, profileRootRemoved: !existsSync(root), cleanupError, originalFailure });
   const passed = outcome.exitCode === 0 && !timedOut && !cleanupError;
   process.stdout.write(`TLS baseline ${passed ? "completed without reproduction" : "stopped without acceptance"}. Public diagnostic receipt: ${evidence}\n`);
   process.exitCode = passed ? 0 : 1;
@@ -72,7 +76,7 @@ if (process.argv.length === 3 && process.argv[2] === "--help") {
   const receipt = { limits: LIMITS, node: process.version, openssl: process.versions.openssl,
     hashes: Object.fromEntries([self, join(pkg, "dist/parity-test-api.js"), join(pkg, "dist/app/cli.js"), fileURLToPath(new URL("./question-tls-observer.mjs", import.meta.url))].map(file => [file === self ? "launcher" : file.endsWith("question-tls-observer.mjs") ? "observer" : file.endsWith("parity-test-api.js") ? "parityBundle" : "cliEntry", digest(readFileSync(file))])),
     issuer: null, endpoint: null, profilesStarted: 0, profilesCompleted: 0, requestsAttempted: 0, requestsCompleted: 0, uniqueCaCount: 0,
-    stopReason: "running", stage: "port reservation", failureCode: null, failure: null, cleanupErrors: 0, ledger: [] };
+    stopReason: "running", stage: "port reservation", failureCode: null, failure: null, originalRequestFailure: null, evidenceErrors: 0, cleanupErrors: 0, ledger: [] };
   const persist = () => writeJson(join(evidence, "baseline.json"), receipt);
   let remote, scheduler, daemon, agentDir, currentRequest, interrupted = false;
   process.once("SIGTERM", () => { interrupted = true; currentRequest?.destroy(Object.assign(new Error("Diagnostic budget exhausted"), { code: "DIAGNOSTIC_ABORT" })); });
@@ -156,9 +160,15 @@ if (process.argv.length === 3 && process.argv[2] === "--help") {
       });
       receipt.requestsCompleted++;
     } catch (error) {
-      receipt.failure = preserveFailure(error, observation);
+      // Retention failures must not replace the original request's authority.
+      receipt.originalRequestFailure = { code: safeCode(error), tls: isTlsError(error) };
+      try { receipt.failure = preserveFailure(error, observation); }
+      catch { receipt.evidenceErrors++; receipt.failure = { captureError: true, originalCode: safeCode(error) }; }
       throw error;
-    } finally { currentRequest = undefined; persist(); }
+    } finally {
+      currentRequest = undefined;
+      try { persist(); } catch (error) { receipt.evidenceErrors++; if (!receipt.originalRequestFailure) throw error; }
+    }
   }
   try {
     const version = spawnSync("openssl", ["version"], { encoding: "utf8", timeout: 5000, maxBuffer: 65536 });
@@ -191,11 +201,14 @@ if (process.argv.length === 3 && process.argv[2] === "--help") {
     }
     receipt.stopReason = "no reproduction within fixed bound";
   } catch (error) {
-    receipt.failureCode = safeCode(error); receipt.stopReason = isTlsError(error) ? "original TLS failure" : interrupted ? "diagnostic budget interrupted" : "setup or protocol failure";
+    receipt.failureCode = receipt.originalRequestFailure ? receipt.originalRequestFailure.code : safeCode(error);
+    receipt.stopReason = (receipt.originalRequestFailure?.tls || isTlsError(error)) ? "original TLS failure" : interrupted ? "diagnostic budget interrupted" : "setup or protocol failure";
     process.exitCode = 1;
   } finally {
     await stopOwned(); if (receipt.cleanupErrors) process.exitCode = 1;
-    persist(); process.disconnect();
+    try { persist(); } catch { receipt.evidenceErrors++; process.exitCode = 1; }
+    if (process.exitCode) process.send({ type: "failure", code: receipt.failureCode, tls: receipt.stopReason === "original TLS failure", evidenceErrors: receipt.evidenceErrors });
+    process.disconnect();
   }
 } else {
   process.stderr.write("Usage: node tls-fresh-profile-baseline.mjs --run\n"); process.exitCode = 1;

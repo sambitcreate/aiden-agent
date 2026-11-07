@@ -1,0 +1,50 @@
+{
+  "executedSource": "8fa715f725a4f2fc2b2f82e01cf0fb4981d61bb5",
+  "executedLauncherSha256": "5b0b812310bf9645414ae9b33c4a5fe47138b8c2dc682086935f286f84ec5f6c",
+  "correctedLauncherSha256": "70da762776d22305a9d3dd24597e12390fd6f3d64c71fa651f62c0b195dbfa1a",
+  "runs": 1,
+  "profilesCompleted": 32,
+  "uniqueCas": 32,
+  "requestsCompleted": 64,
+  "secureEvents": 32,
+  "reusedSockets": 32,
+  "tlsSessionResumptions": 0,
+  "endpoint": 60312,
+  "supervisor": {
+    "limits": {
+      "profiles": 32,
+      "readsPerProfile": 2,
+      "requestMs": 15000,
+      "diagnosticMs": 180000,
+      "cleanupMs": 5000
+    },
+    "exitCode": 0,
+    "signal": null,
+    "spawnCode": null,
+    "timedOut": false,
+    "profileRootRemoved": true,
+    "cleanupError": false
+  },
+  "failureProduced": false,
+  "productionChanged": false,
+  "initialSourceReview": {
+    "candidate": "8fa715f725a4f2fc2b2f82e01cf0fb4981d61bb5",
+    "findings": [
+      "P2: evidence retention or persistence could replace the original request failure before classification."
+    ],
+    "otherP0P2": 0,
+    "sourceOnly": true
+  },
+  "correction": {
+    "description": "Record original failure before fallible retention, separate evidence failures, protect persistence and send filtered original attribution through child IPC.",
+    "validation": "Syntax/help/three invalid-argument checks only, no second bounded batch.",
+    "freshConfirmation": "pending"
+  },
+  "limits": [
+    "No reproduction within the fixed bound; original b80 TLS cause remains unresolved.",
+    "No production fix, canonical waiver or full backend parity.",
+    "Passing batch exercised source8fa, not the later failure-path correction.",
+    "No original-failure capture, forced-timeout cleanup or retention-filesystem failure exercised by the passing batch.",
+    "No inference, Pi/WASM warmup, subject-name contrast, additional batch, mobile/app/release acceptance."
+  ]
+}
