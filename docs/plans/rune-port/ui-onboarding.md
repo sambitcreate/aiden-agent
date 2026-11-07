@@ -57,7 +57,7 @@ The native profile copy intentionally describes a name preference. The frozen re
 
 Reload reads private local state and never initiates model discovery or a network request. First-time setup for a keyless provider with no cached models is incomplete in this bounded native round. The UI explains that discovery is unavailable and allows another provider or explicit skip. A future explicit connection-check action needs separate backend review. Unknown auth cancellation retains the flow until a terminal event proves cleanup. Stop local server remains reachable on requires-reload errors.
 
-Root approved `round0-proposal-v1` for provisional per-state measurements. Every slot needs evidence, unknowns receive zero credit and each hard gate is evaluated separately. The rubric remains labelled candidate in source. There is no 95 percent acceptance claim. Native per-state measurements and focused interaction results will be added after the rendering/tests are complete. Full live-provider, physical input/IME, VoiceOver, normal motion and installed-app acceptance remain open.
+Root approved `round0-proposal-v1` for provisional per-state measurements. Every slot needs evidence, unknowns receive zero credit and each hard gate is evaluated separately. The rubric remains labelled candidate in source. There is no 95 percent acceptance claim. Native per-state measurements and focused interaction results are recorded below. Full live-provider, physical input/IME, VoiceOver, normal motion and installed-app acceptance remain open.
 
 ## Reviewed source and native evidence
 
@@ -71,11 +71,12 @@ The [provisional assessment](evidence/ui-onboarding/provisional-assessments.json
 
 | State group, in each theme | Provisional accounted credit | Main limits |
 | --- | --- | --- |
-| Profile empty/minimum | 31.25 / 100 | Twelve unknown slots; origin 14 px above reference; placeholder app mark, footer geometry and shadow differ |
-| Other captured profile states | 26.25 / 100 | Thirteen unknown slots; focused/error/saving states have no exact feedback counterpart |
-| Provider shell proxies | 17.5 / 100 | Fourteen unknown slots; body grid/inventory differs and exact content is unmeasured |
-| Tour skipped/minimum | 20 / 100 | Thirteen unknown slots; gallery layout differs and content is filtered to native capabilities |
-| Tour ready | 17.5 / 100 | Fourteen unknown slots; exact content remains unmeasured |
+| Profile filled-focus/minimum | 26.25 / 100 | Thirteen unknown slots; missing brand/forward glyphs; minor shell dimensions and normalized region alignment |
+| Other captured profile states | 21.25 / 100 | Fourteen unknown slots; exact focused/error/saving feedback and full control geometry remain unmeasured |
+| Provider and tour shell proxies | 12.5 / 100 | Fifteen unknown slots; exact body content and distinct reflow remain unmeasured |
 | Expanded/custom/auth modal and workspace/completed states | 0 / 100 | All twenty slots unmeasured for an exact native counterpart |
 
 These numbers are partial evidence accounting, not an estimate of overall UI quality or backend completion. No case is accepted. Every hard gate remains unknown at the full product level, despite focused behavioral coverage. The report records exact source Git blobs, reference/native receipt hashes and binary hash, and verifies every receipt artifact before scoring. `onboarding_report.py` reproduces it using the documented immutable run directories and `--source-head 5393ec896021c24a4b3e77f249295dd75d353b56`; it refuses stale source blobs. The scoring arithmetic is delegated to the existing `score.py` rather than a second calculator.
+
+
+Independent arithmetic review reproduced all 44 results and all capture/source hashes, then required stricter inputs. The corrected record samples dialog, header, body and footer dimensions, uses the worst minor anchor for the 3 px footer/body mismatch, assigns zero for missing forward/brand glyphs, and leaves whole-family control geometry unmeasured instead of crediting a single forward button. The minimum profile now pairs with Avery-filled native evidence. Gallery reflow no longer repeats its grid-to-list regions deduction. Linux reference custom chrome is 28 px; dialog placement is compared relative to each client area's center, then major regions relative to the dialog. The raw 14 px origin difference is retained as data and does not cause artificial native padding or a fidelity deduction. The remaining normalized footer/body boundary alignment error is 3 px.

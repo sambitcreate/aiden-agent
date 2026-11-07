@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[4]
 RUBRIC = json.loads(Path(__file__).with_name("rubric.json").read_text())
 SHELLS = {
     "profile-empty": "profile", "profile-filled-focus": "profile-filled",
-    "profile-minimum": "profile", "profile-saving": "profile-saving", "profile-error": "profile-error",
+    "profile-minimum": "profile-filled", "profile-saving": "profile-saving", "profile-error": "profile-error",
     "profile-back": "profile-filled", "provider-unconnected": "provider", "provider-resume": "provider",
     "provider-no-models": "provider-error", "provider-resume-after-skip": "provider",
     "tour-skipped": "tour-skipped", "tour-minimum": "tour-skipped", "tour-ready": "tour",
@@ -58,17 +58,30 @@ def assess(reference_path, native_path, state, theme, native_state):
     assert tree["viewport"] == ref["viewport"]
     profile = native_state.startswith("profile")
     slots["layout.regions"] = observation("within" if profile else "major", evidence + " wizard body", "Profile retains sidebar/header/body/footer order." if profile else "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density.")
-    edge_errors = [abs(source[i] - actual[i]) for i in (0, 1)]
+    reference_header = next(item for item in ref["anchors"] if item["tag"] == "HEADER" and item["y"] == frame["y"])
+    reference_footer = next(item for item in ref["anchors"] if item["tag"] == "FOOTER")
+    native_next = node(tree, "onboarding-next")
+    native_footer = next(item for item in tree["elements"] if item["path"] == native_next["path"].rsplit("/",1)[0])
+    step_label = next(item for item in tree["elements"] if item.get("text","").startswith("Step "))
+    native_header = next(item for item in tree["elements"] if item["path"] == step_label["path"].rsplit("/",1)[0])
+    rh, rf = rect(reference_header), rect(reference_footer)
+    nh, nf = native_header["rect"], native_footer["rect"]
+    regions = {"dialog": [source, actual], "header": [rh,nh], "footer": [rf,nf], "body": [[rh[0],rh[1]+rh[3],rh[2],rf[1]-rh[1]-rh[3]],node(tree,"onboarding-scroll")["rect"]]}
+    # Electron's Linux custom titlebar takes28px. Compare each dialog's placement relative
+    # to its own client-area center, then its major regions relative to that dialog.
+    reference_chrome = 28.0
+    rcenter = [ref["viewport"][0]/2,(ref["viewport"][1]+reference_chrome)/2]
+    ncenter = [tree["viewport"][0]/2,tree["viewport"][1]/2]
+    edge_errors = [abs((source[i]+source[i+2]/2-rcenter[i])-(actual[i]+actual[i+2]/2-ncenter[i])) for i in (0,1)]
+    edge_errors += [abs((rr[i]-source[i])-(nn[i]-actual[i])) for name,(rr,nn) in regions.items() if name!="dialog" for i in (0,1)]
     align = "within" if max(edge_errors) <= 2 else "minor" if max(edge_errors) <= 4 else "major"
-    slots["layout.alignment"] = observation(align, evidence + " dialog origin", f"Reference xy={source[:2]}, native xy={actual[:2]}; maximum edge error={max(edge_errors):g}px. No chrome-offset normalization was applied.")
-    bands = [measurement_anchor("dimension", source[i], actual[i], RUBRIC) for i in (2, 3)]
+    slots["layout.alignment"] = observation(align, evidence + " normalized shell regions", f"Reference xy={source[:2]}, native xy={actual[:2]}; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error={max(edge_errors):g}px, from the footer/body boundary. No native padding is added.")
+    bands = [measurement_anchor("dimension", rr[i], nn[i], RUBRIC) for rr,nn in regions.values() for i in (2, 3)]
     dimension = max(bands, key=("within", "minor", "major").index)
-    slots["layout.dimensions"] = observation(dimension, evidence + " dialog width/height", f"Reference wh={source[2:]}, native wh={actual[2:]}; disjoint rubric dimension bands applied to both axes.")
+    slots["layout.dimensions"] = observation(dimension, evidence + " all shell region dimensions", f"Measured dialog/header/body/footer, both axes. Footer heights reference={rf[3]:g}, native={nf[3]:g}; body heights reference={regions['body'][0][3]:g}, native={regions['body'][1][3]:g}. Worst disjoint dimension band is {dimension}; outer dialog match alone does not earn the slot.")
     # Reflow requires the same state at both widths. Only these explicit reference pairs exist.
-    if state in ("profile-empty", "profile-minimum"):
-        slots["layout.reflow"] = observation("within", evidence + " profile default/minimum pair", "Both captured profiles remove the220px sidebar at720px and retain one content column plus a reachable footer; default frame860x600 and minimum688x500. Body text wrapping is not credited here.")
-    elif state in ("tour-skipped", "tour-minimum"):
-        slots["layout.reflow"] = observation("major", evidence + " skipped tour default/minimum pair", "The sidebar disappears at minimum width, but source gallery reflow differs from the native single-column capability cards. Typography wrapping receives no credit.")
+    if state in ("profile-filled-focus", "profile-minimum"):
+        slots["layout.reflow"] = observation("within", evidence + " Avery profile default/minimum pair", "Reference filled-focus/default and filled/minimum both show Avery; paired native profile-filled1200/720 also show Avery. Both remove the220px sidebar at720px and retain one content column plus a reachable footer; default frame860x600 and minimum688x500. Focus feedback and text wrapping are not credited here.")
     source_png, native_png = Image.open(reference_path.with_suffix(".png")).convert("RGB"), Image.open(native_path.with_suffix(".png")).convert("RGB")
     samples = {}
     for label, rp, np in [
@@ -83,12 +96,11 @@ def assess(reference_path, native_path, state, theme, native_state):
     # These are useful diagnostics, but do not award an entire palette slot from only backgrounds.
     slots["surfaces.palette"] = observation("unmeasured", evidence + " sampled interiors", f"Structural interior RGB worst-channel error={worst}; samples are recorded. Full text, icon, selected, disabled and focus-state palette has not been sampled, so this slot receives zero credit.")
     slots["surfaces.elevation"] = observation("missing", evidence + " outside dialog", "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference.")
-    slots["controls.glyphs"] = observation("major", evidence + " sidebar and footer", "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot.")
+    slots["controls.glyphs"] = observation("missing", evidence + " sidebar and footer", "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor.")
     reference_next = [item for item in ref["anchors"] if item["tag"] == "BUTTON"][-1]
-    native_next = node(tree, "onboarding-next")
     control_error = max(abs(reference_next[key]-native_next["rect"][i]) for i,key in ((2,"width"),(3,"height")))
     geometry = "within" if control_error <= 2 else "minor" if control_error <= 4 else "major"
-    slots["controls.geometry"] = observation(geometry, evidence + " footer forward action", f"Reference forward wh={[reference_next['width'],reference_next['height']]}, native wh={native_next['rect'][2:]}; worst size error={control_error:g}px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit.")
+    slots["controls.geometry"] = observation("unmeasured", evidence + " incomplete control sampling", f"Forward action alone has reference wh={[reference_next['width'],reference_next['height']]}, native wh={native_next['rect'][2:]}, size error={control_error:g}px ({geometry}). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero.")
     if profile:
         slots["state_motion.content"] = observation("minor", evidence + " profile copy", "Heading, name preference and private-device storage copy are present. Model-context personalization and future name-edit promises are intentionally corrected to supported native behavior; required state text is not an exact copy.")
         if state in ("profile-error", "profile-saving", "profile-filled-focus"):
@@ -96,7 +108,7 @@ def assess(reference_path, native_path, state, theme, native_state):
     else:
         slots["state_motion.content"] = observation("unmeasured", evidence + " proxy body", "Native provider inventory/capabilities or filtered gallery differs from the reference fixture. Shell measurements are valid, but exact per-state body/content equivalence has not been established.")
     gates = {gate: "unknown" for gate in RUBRIC["hard_gates"]}
-    assessment = {"state": state, "theme": theme, "comparison_scope": "profile presentation" if profile else "wizard shell proxy only", "reference_artifact": str(reference_path), "native_artifact": str(native_path), "measurements": {"reference_dialog": source, "native_dialog": actual, "interior_samples": samples}, "slots": slots, "hard_gates": gates, "independent_reviewer": None}
+    assessment = {"state": state, "theme": theme, "comparison_scope": "profile presentation" if profile else "wizard shell proxy only", "reference_artifact": str(reference_path), "native_artifact": str(native_path), "measurements": {"reference_dialog": source, "native_dialog": actual, "shell_regions":regions,"coordinate_normalization":{"reference_chrome_top":28,"native_chrome_top":0,"method":"client-center placement then dialog-relative regions"},"interior_samples": samples}, "slots": slots, "hard_gates": gates, "independent_reviewer": None}
     return {"assessment": assessment, "result": score(assessment, RUBRIC)}
 
 

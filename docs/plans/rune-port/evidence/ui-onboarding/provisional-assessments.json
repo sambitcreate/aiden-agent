@@ -36,6 +36,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -106,14 +169,14 @@
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-empty.json / profile-1200-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-empty.json / profile-1200-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-empty.json / profile-1200-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-empty.json / profile-1200-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -121,9 +184,9 @@
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "layout.reflow": {
-            "anchor": "within",
-            "evidence": "profile-empty.json / profile-1200-light.json with same-stem PNG and accessibility artifacts profile default/minimum pair",
-            "reason": "Both captured profiles remove the220px sidebar at720px and retain one content column plus a reachable footer; default frame860x600 and minimum688x500. Body text wrapping is not credited here."
+            "anchor": "unmeasured",
+            "evidence": "profile-empty.json / profile-1200-light.json with same-stem PNG and accessibility artifacts",
+            "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.family": {
             "anchor": "unmeasured",
@@ -166,14 +229,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "profile-empty.json / profile-1200-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-empty.json / profile-1200-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-empty.json / profile-1200-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -212,16 +275,17 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 31.25,
+        "score": 21.25,
         "categories": {
-          "layout": 22.5,
+          "layout": 17.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
           "layout.density",
+          "layout.reflow",
           "typography.family",
           "typography.metrics",
           "typography.wrapping",
@@ -229,6 +293,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -259,6 +324,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -329,14 +457,14 @@
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-filled-focus.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-filled-focus.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-filled-focus.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-filled-focus.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -344,9 +472,9 @@
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "layout.reflow": {
-            "anchor": "unmeasured",
-            "evidence": "profile-filled-focus.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts",
-            "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
+            "anchor": "within",
+            "evidence": "profile-filled-focus.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts Avery profile default/minimum pair",
+            "reason": "Reference filled-focus/default and filled/minimum both show Avery; paired native profile-filled1200/720 also show Avery. Both remove the220px sidebar at720px and retain one content column plus a reachable footer; default frame860x600 and minimum688x500. Focus feedback and text wrapping are not credited here."
           },
           "typography.family": {
             "anchor": "unmeasured",
@@ -389,14 +517,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "profile-filled-focus.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-filled-focus.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-filled-focus.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -437,15 +565,14 @@
       "result": {
         "score": 26.25,
         "categories": {
-          "layout": 17.5,
+          "layout": 22.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
           "layout.density",
-          "layout.reflow",
           "typography.family",
           "typography.metrics",
           "typography.wrapping",
@@ -453,6 +580,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -469,7 +597,7 @@
         "theme": "light",
         "comparison_scope": "profile presentation",
         "reference_artifact": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-light/profile-minimum.json",
-        "native_artifact": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/profile-720-light.json",
+        "native_artifact": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/profile-filled-720-light.json",
         "measurements": {
           "reference_dialog": [
             16,
@@ -483,6 +611,69 @@
             688.0,
             500.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                16,
+                44,
+                688,
+                500
+              ],
+              [
+                16.0,
+                30.0,
+                688.0,
+                500.0
+              ]
+            ],
+            "header": [
+              [
+                16,
+                44,
+                688,
+                56
+              ],
+              [
+                16.0,
+                30.0,
+                688.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                16,
+                479,
+                688,
+                65
+              ],
+              [
+                16.0,
+                462.0,
+                688.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                16,
+                100,
+                688,
+                379
+              ],
+              [
+                16.0,
+                86.0,
+                688.0,
+                376.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -529,102 +720,102 @@
         "slots": {
           "layout.regions": {
             "anchor": "within",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts wizard body",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts wizard body",
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[16, 44], native xy=[16.0, 30.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[16, 44], native xy=[16.0, 30.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[688, 500], native wh=[688.0, 500.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=379, native=376. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "layout.reflow": {
             "anchor": "within",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts profile default/minimum pair",
-            "reason": "Both captured profiles remove the220px sidebar at720px and retain one content column plus a reachable footer; default frame860x600 and minimum688x500. Body text wrapping is not credited here."
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts Avery profile default/minimum pair",
+            "reason": "Reference filled-focus/default and filled/minimum both show Avery; paired native profile-filled1200/720 also show Avery. Both remove the220px sidebar at720px and retain one content column plus a reachable footer; default frame860x600 and minimum688x500. Focus feedback and text wrapping are not credited here."
           },
           "typography.family": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.metrics": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.wrapping": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.hierarchy": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "surfaces.palette": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts sampled interiors",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts sampled interiors",
             "reason": "Structural interior RGB worst-channel error=21; samples are recorded. Full text, icon, selected, disabled and focus-state palette has not been sampled, so this slot receives zero credit."
           },
           "surfaces.fills": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "surfaces.radii": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "surfaces.elevation": {
             "anchor": "missing",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts outside dialog",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts outside dialog",
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "anchor": "missing",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "state_motion.content": {
             "anchor": "minor",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts profile copy",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts profile copy",
             "reason": "Heading, name preference and private-device storage copy are present. Model-context personalization and future name-edit promises are intentionally corrected to supported native behavior; required state text is not an exact copy."
           },
           "state_motion.feedback": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "state_motion.transitions": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "state_motion.reduced_motion": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-light.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-light.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           }
         },
@@ -639,12 +830,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 31.25,
+        "score": 26.25,
         "categories": {
           "layout": 22.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
@@ -656,6 +847,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -686,6 +878,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -756,14 +1011,14 @@
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-saving.json / profile-saving-1200-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-saving.json / profile-saving-1200-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-saving.json / profile-saving-1200-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-saving.json / profile-saving-1200-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -816,14 +1071,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "profile-saving.json / profile-saving-1200-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-saving.json / profile-saving-1200-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-saving.json / profile-saving-1200-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -862,12 +1117,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 26.25,
+        "score": 21.25,
         "categories": {
           "layout": 17.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
@@ -880,6 +1135,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -910,6 +1166,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -980,14 +1299,14 @@
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-error.json / profile-error-1200-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-error.json / profile-error-1200-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-error.json / profile-error-1200-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-error.json / profile-error-1200-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -1040,14 +1359,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "profile-error.json / profile-error-1200-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-error.json / profile-error-1200-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-error.json / profile-error-1200-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -1086,12 +1405,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 26.25,
+        "score": 21.25,
         "categories": {
           "layout": 17.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
@@ -1104,6 +1423,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -1134,6 +1454,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -1204,14 +1587,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "provider-unconnected.json / provider-1200-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "provider-unconnected.json / provider-1200-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "provider-unconnected.json / provider-1200-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "provider-unconnected.json / provider-1200-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -1264,14 +1647,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "provider-unconnected.json / provider-1200-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "provider-unconnected.json / provider-1200-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "provider-unconnected.json / provider-1200-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -1310,12 +1693,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 17.5,
+        "score": 12.5,
         "categories": {
           "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
@@ -1328,6 +1711,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -1359,6 +1743,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -1429,14 +1876,14 @@
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-back.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-back.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-back.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-back.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -1489,14 +1936,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "profile-back.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-back.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-back.json / profile-filled-1200-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -1535,12 +1982,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 26.25,
+        "score": 21.25,
         "categories": {
           "layout": 17.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
@@ -1553,6 +2000,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -1583,6 +2031,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -1653,14 +2164,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "provider-resume.json / provider-1200-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "provider-resume.json / provider-1200-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "provider-resume.json / provider-1200-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "provider-resume.json / provider-1200-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -1713,14 +2224,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "provider-resume.json / provider-1200-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "provider-resume.json / provider-1200-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "provider-resume.json / provider-1200-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -1759,12 +2270,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 17.5,
+        "score": 12.5,
         "categories": {
           "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
@@ -1777,6 +2288,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -2583,6 +3095,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -2653,14 +3228,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "provider-no-models.json / provider-error-1200-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "provider-no-models.json / provider-error-1200-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "provider-no-models.json / provider-error-1200-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "provider-no-models.json / provider-error-1200-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -2713,14 +3288,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "provider-no-models.json / provider-error-1200-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "provider-no-models.json / provider-error-1200-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "provider-no-models.json / provider-error-1200-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -2759,12 +3334,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 17.5,
+        "score": 12.5,
         "categories": {
           "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
@@ -2777,6 +3352,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -2808,6 +3384,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -2878,14 +3517,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "tour-skipped.json / tour-skipped-1200-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "tour-skipped.json / tour-skipped-1200-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "tour-skipped.json / tour-skipped-1200-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "tour-skipped.json / tour-skipped-1200-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -2893,9 +3532,9 @@
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "layout.reflow": {
-            "anchor": "major",
-            "evidence": "tour-skipped.json / tour-skipped-1200-light.json with same-stem PNG and accessibility artifacts skipped tour default/minimum pair",
-            "reason": "The sidebar disappears at minimum width, but source gallery reflow differs from the native single-column capability cards. Typography wrapping receives no credit."
+            "anchor": "unmeasured",
+            "evidence": "tour-skipped.json / tour-skipped-1200-light.json with same-stem PNG and accessibility artifacts",
+            "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.family": {
             "anchor": "unmeasured",
@@ -2938,14 +3577,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "tour-skipped.json / tour-skipped-1200-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "tour-skipped.json / tour-skipped-1200-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[176.765625, 32], native wh=[152.0, 36.0]; worst size error=24.7656px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "tour-skipped.json / tour-skipped-1200-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[176.765625, 32], native wh=[152.0, 36.0], size error=24.7656px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -2984,16 +3623,17 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 20.0,
+        "score": 12.5,
         "categories": {
-          "layout": 15.0,
+          "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
           "layout.density",
+          "layout.reflow",
           "typography.family",
           "typography.metrics",
           "typography.wrapping",
@@ -3001,6 +3641,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -3032,6 +3673,69 @@
             688.0,
             500.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                16,
+                44,
+                688,
+                500
+              ],
+              [
+                16.0,
+                30.0,
+                688.0,
+                500.0
+              ]
+            ],
+            "header": [
+              [
+                16,
+                44,
+                688,
+                56
+              ],
+              [
+                16.0,
+                30.0,
+                688.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                16,
+                479,
+                688,
+                65
+              ],
+              [
+                16.0,
+                462.0,
+                688.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                16,
+                100,
+                688,
+                379
+              ],
+              [
+                16.0,
+                86.0,
+                688.0,
+                376.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -3082,14 +3786,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "tour-minimum.json / tour-skipped-720-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[16, 44], native xy=[16.0, 30.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "tour-minimum.json / tour-skipped-720-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[16, 44], native xy=[16.0, 30.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "tour-minimum.json / tour-skipped-720-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[688, 500], native wh=[688.0, 500.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "tour-minimum.json / tour-skipped-720-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=379, native=376. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -3097,9 +3801,9 @@
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "layout.reflow": {
-            "anchor": "major",
-            "evidence": "tour-minimum.json / tour-skipped-720-light.json with same-stem PNG and accessibility artifacts skipped tour default/minimum pair",
-            "reason": "The sidebar disappears at minimum width, but source gallery reflow differs from the native single-column capability cards. Typography wrapping receives no credit."
+            "anchor": "unmeasured",
+            "evidence": "tour-minimum.json / tour-skipped-720-light.json with same-stem PNG and accessibility artifacts",
+            "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.family": {
             "anchor": "unmeasured",
@@ -3142,14 +3846,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "tour-minimum.json / tour-skipped-720-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "tour-minimum.json / tour-skipped-720-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[176.765625, 32], native wh=[152.0, 36.0]; worst size error=24.7656px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "tour-minimum.json / tour-skipped-720-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[176.765625, 32], native wh=[152.0, 36.0], size error=24.7656px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -3188,16 +3892,17 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 20.0,
+        "score": 12.5,
         "categories": {
-          "layout": 15.0,
+          "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
           "layout.density",
+          "layout.reflow",
           "typography.family",
           "typography.metrics",
           "typography.wrapping",
@@ -3205,6 +3910,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -3236,6 +3942,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -3306,14 +4075,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "provider-resume-after-skip.json / provider-1200-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "provider-resume-after-skip.json / provider-1200-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "provider-resume-after-skip.json / provider-1200-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "provider-resume-after-skip.json / provider-1200-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -3366,14 +4135,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "provider-resume-after-skip.json / provider-1200-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "provider-resume-after-skip.json / provider-1200-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "provider-resume-after-skip.json / provider-1200-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -3412,12 +4181,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 17.5,
+        "score": 12.5,
         "categories": {
           "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
@@ -3430,6 +4199,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -3461,6 +4231,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -3531,14 +4364,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "tour-ready.json / tour-1200-light.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "tour-ready.json / tour-1200-light.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "tour-ready.json / tour-1200-light.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "tour-ready.json / tour-1200-light.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -3591,14 +4424,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "tour-ready.json / tour-1200-light.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "tour-ready.json / tour-1200-light.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[176.765625, 32], native wh=[152.0, 36.0]; worst size error=24.7656px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "tour-ready.json / tour-1200-light.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[176.765625, 32], native wh=[152.0, 36.0], size error=24.7656px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -3637,12 +4470,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 17.5,
+        "score": 12.5,
         "categories": {
           "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
@@ -3655,6 +4488,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -4306,6 +5140,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -4376,14 +5273,14 @@
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-empty.json / profile-1200-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-empty.json / profile-1200-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-empty.json / profile-1200-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-empty.json / profile-1200-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -4391,9 +5288,9 @@
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "layout.reflow": {
-            "anchor": "within",
-            "evidence": "profile-empty.json / profile-1200-dark.json with same-stem PNG and accessibility artifacts profile default/minimum pair",
-            "reason": "Both captured profiles remove the220px sidebar at720px and retain one content column plus a reachable footer; default frame860x600 and minimum688x500. Body text wrapping is not credited here."
+            "anchor": "unmeasured",
+            "evidence": "profile-empty.json / profile-1200-dark.json with same-stem PNG and accessibility artifacts",
+            "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.family": {
             "anchor": "unmeasured",
@@ -4436,14 +5333,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "profile-empty.json / profile-1200-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-empty.json / profile-1200-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-empty.json / profile-1200-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -4482,16 +5379,17 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 31.25,
+        "score": 21.25,
         "categories": {
-          "layout": 22.5,
+          "layout": 17.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
           "layout.density",
+          "layout.reflow",
           "typography.family",
           "typography.metrics",
           "typography.wrapping",
@@ -4499,6 +5397,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -4529,6 +5428,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -4599,14 +5561,14 @@
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-filled-focus.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-filled-focus.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-filled-focus.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-filled-focus.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -4614,9 +5576,9 @@
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "layout.reflow": {
-            "anchor": "unmeasured",
-            "evidence": "profile-filled-focus.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts",
-            "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
+            "anchor": "within",
+            "evidence": "profile-filled-focus.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts Avery profile default/minimum pair",
+            "reason": "Reference filled-focus/default and filled/minimum both show Avery; paired native profile-filled1200/720 also show Avery. Both remove the220px sidebar at720px and retain one content column plus a reachable footer; default frame860x600 and minimum688x500. Focus feedback and text wrapping are not credited here."
           },
           "typography.family": {
             "anchor": "unmeasured",
@@ -4659,14 +5621,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "profile-filled-focus.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-filled-focus.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-filled-focus.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -4707,15 +5669,14 @@
       "result": {
         "score": 26.25,
         "categories": {
-          "layout": 17.5,
+          "layout": 22.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
           "layout.density",
-          "layout.reflow",
           "typography.family",
           "typography.metrics",
           "typography.wrapping",
@@ -4723,6 +5684,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -4739,7 +5701,7 @@
         "theme": "dark",
         "comparison_scope": "profile presentation",
         "reference_artifact": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-parity/onboarding-reference-f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc/runs/770f8e4e42404cc18bdb9eaf7bf4044c/extracted/test-results/rune-ui-onboarding-reference/onboarding-reference-onboarding-reference-dark/profile-minimum.json",
-        "native_artifact": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/profile-720-dark.json",
+        "native_artifact": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/dist/ui-onboarding/native/runs/f1003d1dbeea4205b3ae518353c29a39/profile-filled-720-dark.json",
         "measurements": {
           "reference_dialog": [
             16,
@@ -4753,6 +5715,69 @@
             688.0,
             500.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                16,
+                44,
+                688,
+                500
+              ],
+              [
+                16.0,
+                30.0,
+                688.0,
+                500.0
+              ]
+            ],
+            "header": [
+              [
+                16,
+                44,
+                688,
+                56
+              ],
+              [
+                16.0,
+                30.0,
+                688.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                16,
+                479,
+                688,
+                65
+              ],
+              [
+                16.0,
+                462.0,
+                688.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                16,
+                100,
+                688,
+                379
+              ],
+              [
+                16.0,
+                86.0,
+                688.0,
+                376.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -4799,102 +5824,102 @@
         "slots": {
           "layout.regions": {
             "anchor": "within",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts wizard body",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts wizard body",
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[16, 44], native xy=[16.0, 30.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[16, 44], native xy=[16.0, 30.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[688, 500], native wh=[688.0, 500.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=379, native=376. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "layout.reflow": {
             "anchor": "within",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts profile default/minimum pair",
-            "reason": "Both captured profiles remove the220px sidebar at720px and retain one content column plus a reachable footer; default frame860x600 and minimum688x500. Body text wrapping is not credited here."
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts Avery profile default/minimum pair",
+            "reason": "Reference filled-focus/default and filled/minimum both show Avery; paired native profile-filled1200/720 also show Avery. Both remove the220px sidebar at720px and retain one content column plus a reachable footer; default frame860x600 and minimum688x500. Focus feedback and text wrapping are not credited here."
           },
           "typography.family": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.metrics": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.wrapping": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.hierarchy": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "surfaces.palette": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts sampled interiors",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts sampled interiors",
             "reason": "Structural interior RGB worst-channel error=7; samples are recorded. Full text, icon, selected, disabled and focus-state palette has not been sampled, so this slot receives zero credit."
           },
           "surfaces.fills": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "surfaces.radii": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "surfaces.elevation": {
             "anchor": "missing",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts outside dialog",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts outside dialog",
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "anchor": "missing",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "state_motion.content": {
             "anchor": "minor",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts profile copy",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts profile copy",
             "reason": "Heading, name preference and private-device storage copy are present. Model-context personalization and future name-edit promises are intentionally corrected to supported native behavior; required state text is not an exact copy."
           },
           "state_motion.feedback": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "state_motion.transitions": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "state_motion.reduced_motion": {
             "anchor": "unmeasured",
-            "evidence": "profile-minimum.json / profile-720-dark.json with same-stem PNG and accessibility artifacts",
+            "evidence": "profile-minimum.json / profile-filled-720-dark.json with same-stem PNG and accessibility artifacts",
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           }
         },
@@ -4909,12 +5934,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 31.25,
+        "score": 26.25,
         "categories": {
           "layout": 22.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
@@ -4926,6 +5951,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -4956,6 +5982,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -5026,14 +6115,14 @@
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-saving.json / profile-saving-1200-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-saving.json / profile-saving-1200-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-saving.json / profile-saving-1200-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-saving.json / profile-saving-1200-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -5086,14 +6175,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "profile-saving.json / profile-saving-1200-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-saving.json / profile-saving-1200-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-saving.json / profile-saving-1200-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -5132,12 +6221,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 26.25,
+        "score": 21.25,
         "categories": {
           "layout": 17.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
@@ -5150,6 +6239,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -5180,6 +6270,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -5250,14 +6403,14 @@
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-error.json / profile-error-1200-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-error.json / profile-error-1200-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-error.json / profile-error-1200-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-error.json / profile-error-1200-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -5310,14 +6463,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "profile-error.json / profile-error-1200-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-error.json / profile-error-1200-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-error.json / profile-error-1200-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -5356,12 +6509,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 26.25,
+        "score": 21.25,
         "categories": {
           "layout": 17.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
@@ -5374,6 +6527,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -5404,6 +6558,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -5474,14 +6691,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "provider-unconnected.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "provider-unconnected.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "provider-unconnected.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "provider-unconnected.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -5534,14 +6751,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "provider-unconnected.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "provider-unconnected.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "provider-unconnected.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -5580,12 +6797,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 17.5,
+        "score": 12.5,
         "categories": {
           "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
@@ -5598,6 +6815,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -5629,6 +6847,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -5699,14 +6980,14 @@
             "reason": "Profile retains sidebar/header/body/footer order."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "profile-back.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "profile-back.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "profile-back.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "profile-back.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -5759,14 +7040,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "profile-back.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "profile-back.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "profile-back.json / profile-filled-1200-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -5805,12 +7086,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 26.25,
+        "score": 21.25,
         "categories": {
           "layout": 17.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 3.75
         },
         "unmeasured": [
@@ -5823,6 +7104,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.feedback",
           "state_motion.transitions",
@@ -5853,6 +7135,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -5923,14 +7268,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "provider-resume.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "provider-resume.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "provider-resume.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "provider-resume.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -5983,14 +7328,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "provider-resume.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "provider-resume.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "provider-resume.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -6029,12 +7374,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 17.5,
+        "score": 12.5,
         "categories": {
           "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
@@ -6047,6 +7392,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -6853,6 +8199,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -6923,14 +8332,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "provider-no-models.json / provider-error-1200-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "provider-no-models.json / provider-error-1200-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "provider-no-models.json / provider-error-1200-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "provider-no-models.json / provider-error-1200-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -6983,14 +8392,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "provider-no-models.json / provider-error-1200-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "provider-no-models.json / provider-error-1200-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "provider-no-models.json / provider-error-1200-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -7029,12 +8438,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 17.5,
+        "score": 12.5,
         "categories": {
           "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
@@ -7047,6 +8456,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -7078,6 +8488,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -7148,14 +8621,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "tour-skipped.json / tour-skipped-1200-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "tour-skipped.json / tour-skipped-1200-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "tour-skipped.json / tour-skipped-1200-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "tour-skipped.json / tour-skipped-1200-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -7163,9 +8636,9 @@
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "layout.reflow": {
-            "anchor": "major",
-            "evidence": "tour-skipped.json / tour-skipped-1200-dark.json with same-stem PNG and accessibility artifacts skipped tour default/minimum pair",
-            "reason": "The sidebar disappears at minimum width, but source gallery reflow differs from the native single-column capability cards. Typography wrapping receives no credit."
+            "anchor": "unmeasured",
+            "evidence": "tour-skipped.json / tour-skipped-1200-dark.json with same-stem PNG and accessibility artifacts",
+            "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.family": {
             "anchor": "unmeasured",
@@ -7208,14 +8681,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "tour-skipped.json / tour-skipped-1200-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "tour-skipped.json / tour-skipped-1200-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[176.765625, 32], native wh=[152.0, 36.0]; worst size error=24.7656px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "tour-skipped.json / tour-skipped-1200-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[176.765625, 32], native wh=[152.0, 36.0], size error=24.7656px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -7254,16 +8727,17 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 20.0,
+        "score": 12.5,
         "categories": {
-          "layout": 15.0,
+          "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
           "layout.density",
+          "layout.reflow",
           "typography.family",
           "typography.metrics",
           "typography.wrapping",
@@ -7271,6 +8745,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -7302,6 +8777,69 @@
             688.0,
             500.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                16,
+                44,
+                688,
+                500
+              ],
+              [
+                16.0,
+                30.0,
+                688.0,
+                500.0
+              ]
+            ],
+            "header": [
+              [
+                16,
+                44,
+                688,
+                56
+              ],
+              [
+                16.0,
+                30.0,
+                688.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                16,
+                479,
+                688,
+                65
+              ],
+              [
+                16.0,
+                462.0,
+                688.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                16,
+                100,
+                688,
+                379
+              ],
+              [
+                16.0,
+                86.0,
+                688.0,
+                376.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -7352,14 +8890,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "tour-minimum.json / tour-skipped-720-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[16, 44], native xy=[16.0, 30.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "tour-minimum.json / tour-skipped-720-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[16, 44], native xy=[16.0, 30.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "tour-minimum.json / tour-skipped-720-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[688, 500], native wh=[688.0, 500.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "tour-minimum.json / tour-skipped-720-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=379, native=376. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -7367,9 +8905,9 @@
             "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "layout.reflow": {
-            "anchor": "major",
-            "evidence": "tour-minimum.json / tour-skipped-720-dark.json with same-stem PNG and accessibility artifacts skipped tour default/minimum pair",
-            "reason": "The sidebar disappears at minimum width, but source gallery reflow differs from the native single-column capability cards. Typography wrapping receives no credit."
+            "anchor": "unmeasured",
+            "evidence": "tour-minimum.json / tour-skipped-720-dark.json with same-stem PNG and accessibility artifacts",
+            "reason": "No independent full-role measurement for this slot; no credit inferred from a settled screenshot."
           },
           "typography.family": {
             "anchor": "unmeasured",
@@ -7412,14 +8950,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "tour-minimum.json / tour-skipped-720-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "tour-minimum.json / tour-skipped-720-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[176.765625, 32], native wh=[152.0, 36.0]; worst size error=24.7656px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "tour-minimum.json / tour-skipped-720-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[176.765625, 32], native wh=[152.0, 36.0], size error=24.7656px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -7458,16 +8996,17 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 20.0,
+        "score": 12.5,
         "categories": {
-          "layout": 15.0,
+          "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
           "layout.density",
+          "layout.reflow",
           "typography.family",
           "typography.metrics",
           "typography.wrapping",
@@ -7475,6 +9014,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -7506,6 +9046,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -7576,14 +9179,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "provider-resume-after-skip.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "provider-resume-after-skip.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "provider-resume-after-skip.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "provider-resume-after-skip.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -7636,14 +9239,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "provider-resume-after-skip.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "provider-resume-after-skip.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[88.625, 32], native wh=[68.0, 36.0]; worst size error=20.625px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "provider-resume-after-skip.json / provider-1200-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[88.625, 32], native wh=[68.0, 36.0], size error=20.625px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -7682,12 +9285,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 17.5,
+        "score": 12.5,
         "categories": {
           "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
@@ -7700,6 +9303,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
@@ -7731,6 +9335,69 @@
             860.0,
             600.0
           ],
+          "shell_regions": {
+            "dialog": [
+              [
+                170,
+                114,
+                860,
+                600
+              ],
+              [
+                170.0,
+                100.0,
+                860.0,
+                600.0
+              ]
+            ],
+            "header": [
+              [
+                390,
+                114,
+                640,
+                56
+              ],
+              [
+                390.0,
+                100.0,
+                640.0,
+                56.0
+              ]
+            ],
+            "footer": [
+              [
+                390,
+                649,
+                640,
+                65
+              ],
+              [
+                390.0,
+                632.0,
+                640.0,
+                68.0
+              ]
+            ],
+            "body": [
+              [
+                390,
+                170,
+                640,
+                479
+              ],
+              [
+                390.0,
+                156.0,
+                640.0,
+                476.0
+              ]
+            ]
+          },
+          "coordinate_normalization": {
+            "reference_chrome_top": 28,
+            "native_chrome_top": 0,
+            "method": "client-center placement then dialog-relative regions"
+          },
           "interior_samples": {
             "page": {
               "reference_point": [
@@ -7801,14 +9468,14 @@
             "reason": "Shell regions remain, but source provider grid or tour gallery is replaced by a native vertical list. This deduction belongs to regions, not density."
           },
           "layout.alignment": {
-            "anchor": "major",
-            "evidence": "tour-ready.json / tour-1200-dark.json with same-stem PNG and accessibility artifacts dialog origin",
-            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; maximum edge error=14px. No chrome-offset normalization was applied."
+            "anchor": "minor",
+            "evidence": "tour-ready.json / tour-1200-dark.json with same-stem PNG and accessibility artifacts normalized shell regions",
+            "reason": "Reference xy=[170, 114], native xy=[170.0, 100.0]; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error=3px, from the footer/body boundary. No native padding is added."
           },
           "layout.dimensions": {
-            "anchor": "within",
-            "evidence": "tour-ready.json / tour-1200-dark.json with same-stem PNG and accessibility artifacts dialog width/height",
-            "reason": "Reference wh=[860, 600], native wh=[860.0, 600.0]; disjoint rubric dimension bands applied to both axes."
+            "anchor": "minor",
+            "evidence": "tour-ready.json / tour-1200-dark.json with same-stem PNG and accessibility artifacts all shell region dimensions",
+            "reason": "Measured dialog/header/body/footer, both axes. Footer heights reference=65, native=68; body heights reference=479, native=476. Worst disjoint dimension band is minor; outer dialog match alone does not earn the slot."
           },
           "layout.density": {
             "anchor": "unmeasured",
@@ -7861,14 +9528,14 @@
             "reason": "Reference modal has a visible cast shadow; native modal has no shadow treatment. The elevation slot is the primary deduction for this difference."
           },
           "controls.glyphs": {
-            "anchor": "major",
+            "anchor": "missing",
             "evidence": "tour-ready.json / tour-1200-dark.json with same-stem PNG and accessibility artifacts sidebar and footer",
-            "reason": "Wide native sidebar uses an A placeholder instead of the reference app mark; native forward actions also omit the reference chevron. At minimum width the missing forward chevron remains. Semantic body icons alone cannot earn the whole slot."
+            "reason": "Required forward chevrons are absent at both sizes. The wide app mark is replaced by A and the minimum app mark is absent. This required missing treatment earns zero; semantic body icons cannot offset the worst missing glyph anchor."
           },
           "controls.geometry": {
-            "anchor": "major",
-            "evidence": "tour-ready.json / tour-1200-dark.json with same-stem PNG and accessibility artifacts footer forward action",
-            "reason": "Reference forward wh=[176.765625, 32], native wh=[152.0, 36.0]; worst size error=24.7656px. Footer is independently reachable in minimum Runtime tests. Other controls remain a coverage limit."
+            "anchor": "unmeasured",
+            "evidence": "tour-ready.json / tour-1200-dark.json with same-stem PNG and accessibility artifacts incomplete control sampling",
+            "reason": "Forward action alone has reference wh=[176.765625, 32], native wh=[152.0, 36.0], size error=24.7656px (major). Back, inputs and provider choices are not fully sampled, so the whole control geometry slot earns zero."
           },
           "controls.affordances": {
             "anchor": "unmeasured",
@@ -7907,12 +9574,12 @@
         "independent_reviewer": null
       },
       "result": {
-        "score": 17.5,
+        "score": 12.5,
         "categories": {
           "layout": 12.5,
           "typography": 0,
           "surfaces": 0,
-          "controls": 5.0,
+          "controls": 0,
           "state_motion": 0
         },
         "unmeasured": [
@@ -7925,6 +9592,7 @@
           "surfaces.palette",
           "surfaces.fills",
           "surfaces.radii",
+          "controls.geometry",
           "controls.affordances",
           "state_motion.content",
           "state_motion.feedback",
