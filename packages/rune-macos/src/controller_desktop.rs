@@ -7,6 +7,7 @@ pub(super) struct DesktopState {
     pub restoring: bool,
     pub resume_navigation: Option<u64>,
     pub creation: Option<Creation>,
+    pub workspace_paths: std::collections::HashMap<String, String>,
 }
 pub(super) struct Creation {
     navigation: u64,
@@ -14,6 +15,61 @@ pub(super) struct Creation {
 }
 
 impl Controller {
+    pub(super) fn clear_workspace_metadata(&mut self) {
+        self.desktop.workspace_paths.clear();
+        self.local_status_generation += 1;
+    }
+
+    pub(super) fn workspace_row(&self, s: &UiState, workspace: Workspace) -> WorkspaceRow {
+        let path = if s.host_mode == Some(HostMode::Local) && s.local_host.owned {
+            self.desktop
+                .workspace_paths
+                .get(&workspace.id)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            workspace.permission
+        };
+        WorkspaceRow {
+            id: workspace.id,
+            name: workspace.name,
+            path,
+        }
+    }
+
+    pub(super) fn adopt_private_workspace_paths(&mut self, s: &mut UiState, value: &Value) {
+        if s.host_mode != Some(HostMode::Local)
+            || !s.local_host.owned
+            || s.local_host.phase != LocalHostPhase::Ready
+            || !s.connected
+        {
+            return;
+        }
+        let Some(workspaces) = value["workspaces"].as_array() else {
+            return;
+        };
+        self.desktop.workspace_paths = workspaces
+            .iter()
+            .filter_map(|workspace| {
+                let id = workspace["id"].as_str()?;
+                let path = workspace["folderPath"].as_str()?;
+                (!id.is_empty()
+                    && id.len() <= 512
+                    && path.len() <= 32_768
+                    && std::path::Path::new(path).is_absolute())
+                .then(|| (id.into(), path.into()))
+            })
+            .collect();
+        for row in &mut s.workspaces {
+            row.path = self
+                .desktop
+                .workspace_paths
+                .get(&row.id)
+                .cloned()
+                .unwrap_or_default();
+        }
+    }
+
     pub(super) fn remember_workspace(&self, s: &UiState, id: &str) {
         if s.desktop_mode && s.host_mode == Some(HostMode::Local) {
             if let Some(path) = &self.desktop.session_path {
@@ -58,7 +114,9 @@ impl Controller {
         {
             return;
         }
-        let path = s.workspace_path.text.trim().to_string();
+        // The native picker supplied an exact filesystem identity. Whitespace
+        // in a folder name is significant; never select its trimmed sibling.
+        let path = s.workspace_path.text.clone();
         if !std::path::Path::new(&path).is_absolute() {
             s.local_host.error = Some("Choose a folder using its full path.".into());
             return;
@@ -66,6 +124,7 @@ impl Controller {
         self.desktop.resume_navigation = None;
         // A pre-mutation read cannot describe the result of this creation.
         self.local_catalog_generation += 1;
+        self.local_status_generation += 1;
         self.desktop.creation = Some(Creation {
             navigation: self.navigation,
             id: None,
@@ -156,6 +215,7 @@ mod tests {
         s.desktop_mode = true;
         s.host_mode = Some(HostMode::Local);
         s.local_host.phase = LocalHostPhase::Ready;
+        s.local_host.owned = true;
         s.connected = true;
         (c, s)
     }
@@ -225,6 +285,65 @@ mod tests {
         c.action(&mut s, UiAction::SelectWorkspace("foreign".into()));
         assert_eq!(c.navigation, nav);
         assert_eq!(s.selected_workspace.as_deref(), Some("owned"));
+    }
+
+    #[test]
+    fn same_named_local_projects_display_authoritative_private_folder_paths() {
+        let (mut c, mut s) = setup();
+        let mut a = workspace("one");
+        a.name = "project".into();
+        let mut b = workspace("two");
+        b.name = "project".into();
+        // The ordinary Remote DTO intentionally contains permission, not a path.
+        c.update(
+            &mut s,
+            Update::LocalStatus(serde_json::json!({"workspaces":[
+                {"id":"one","folderPath":"/a/project"}, {"id":"two","folderPath":"/b/project"}
+            ]})),
+        );
+        c.adopt_catalog(&mut s, vec![a.clone(), b.clone()], vec![]);
+        assert_eq!(s.workspaces[0].path, "/a/project");
+        assert_eq!(s.workspaces[1].path, "/b/project");
+        // A later private response must enrich already-mounted rows as well.
+        c.update(
+            &mut s,
+            Update::LocalStatus(serde_json::json!({"workspaces":[
+                {"id":"one","folderPath":"/moved/project"}, {"id":"two","folderPath":"/b/project"}
+            ]})),
+        );
+        assert_eq!(s.workspaces[0].path, "/moved/project");
+        // Local paths never become data for the public/paired connection UI.
+        s.host_mode = Some(HostMode::Remote);
+        s.local_host.owned = false;
+        c.adopt_catalog(&mut s, vec![a, b], vec![]);
+        assert_eq!(s.workspaces[0].path, "ask");
+        assert_eq!(s.workspaces[1].path, "ask");
+    }
+
+    #[test]
+    fn late_private_status_cannot_replace_newer_paths_or_cross_a_host_reset() {
+        let (mut c, mut s) = setup();
+        c.adopt_catalog(&mut s, vec![workspace("owned")], vec![]);
+        c.local_status_generation = 2;
+        let status =
+            |path: &str| serde_json::json!({"workspaces":[{"id":"owned","folderPath":path}]});
+        c.update(
+            &mut s,
+            Update::LocalAction("status|2".into(), Ok(status("/new/project"))),
+        );
+        c.update(
+            &mut s,
+            Update::LocalAction("status|1".into(), Ok(status("/old/project"))),
+        );
+        assert_eq!(s.workspaces[0].path, "/new/project");
+        c.clear_workspace_metadata();
+        c.update(
+            &mut s,
+            Update::LocalAction("status|2".into(), Ok(status("/new/project"))),
+        );
+        c.adopt_catalog(&mut s, vec![workspace("owned")], vec![]);
+        assert!(s.workspaces[0].path.is_empty());
+        assert!(c.desktop.workspace_paths.is_empty());
     }
 
     #[test]

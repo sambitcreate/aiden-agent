@@ -18,9 +18,13 @@ try { accessSync(binary, constants.X_OK); assert.ok(lstatSync(binary).isFile());
 catch { process.stderr.write("Native setup binary is not an executable file.\n"); process.exit(1); }
 if (process.versions.node !== "22.23.4") { process.stderr.write("Native setup fixture requires pinned Node 22.23.4.\n"); process.exit(1); }
 
-const root = mkdtempSync(join(tmpdir(), "rune-native-setup-")), home = join(root, "home"), project = join(home, "project");
+const root = mkdtempSync(join(tmpdir(), "rune-native-setup-")), home = join(root, "home");
+// Exact native paths matter: the trimmed sibling is a different real folder.
+const project = join(home, "chosen", "project "), trimmedSibling = join(home, "chosen", "project");
+const existingProject = join(home, "existing", "project");
 const managed = join(home, "Library/Application Support/Aiden Rune/host"), agent = join(managed, "agent"), config = join(managed, "config");
-for (const path of [home, project, agent, config, join(root, "tmp")]) mkdirSync(path, { recursive: true, mode: 0o700 });
+for (const path of [home, project, trimmedSibling, existingProject, agent, config, join(root, "tmp")]) mkdirSync(path, { recursive: true, mode: 0o700 });
+writeFileSync(join(agent, "workspaces.json"), JSON.stringify([{ id: "workspace_existing", name: "project", folderPath: realpathSync(existingProject), access: "ask", createdAt: 1, updatedAt: 1 }]), { mode: 0o600, flag: "wx" });
 const homeMarker = join(home, ".aiden-rune-setup-fixture"), projectMarker = join(project, ".aiden-rune-setup-project");
 writeFileSync(homeMarker, "managed-setup-fixture-v1\n", { mode: 0o600, flag: "wx" });
 writeFileSync(projectMarker, "owned-setup-project-v1\n", { mode: 0o600, flag: "wx" });
@@ -99,11 +103,16 @@ try {
   assert.equal(settings.profileName, "Rune setup fixture");
   assert.deepEqual(settings.onboarding, { version: 2, outcome: "completed", lastSatisfiedStep: "tour", selectedProviderId: "setup-process" });
   const workspaces = JSON.parse(readFileSync(join(agent, "workspaces.json"), "utf8"));
-  assert.equal(workspaces.length, 1); assert.equal(workspaces[0].folderPath, realpathSync(project)); assert.equal(workspaces[0].access, "ask");
+  assert.equal(workspaces.length, 2);
+  assert.equal(workspaces.find(workspace => workspace.id === "workspace_existing")?.folderPath, realpathSync(existingProject));
+  const selectedWorkspace = workspaces.find(workspace => workspace.folderPath === realpathSync(project));
+  assert.ok(selectedWorkspace, "Native selection must preserve the exact chosen folder.");
+  assert.equal(selectedWorkspace.access, "ask");
+  assert.equal(workspaces.some(workspace => workspace.folderPath === realpathSync(trimmedSibling)), false, "A trimmed sibling must not be registered.");
   const chatsRoot = join(agent, "daemon-chats"), index = JSON.parse(readFileSync(join(chatsRoot, "index.json"), "utf8"));
   assert.equal(index.length, 1); assert.match(index[0].id, /^[A-Za-z0-9_-]+$/u);
   const chat = JSON.parse(readFileSync(join(chatsRoot, `${index[0].id}.json`), "utf8"));
-  assert.equal(chat.workspaceId, workspaces[0].id);
+  assert.equal(chat.workspaceId, selectedWorkspace.id);
   assert.equal(chat.messages.filter(message => message.role === "user").length, 1);
   assert.equal(chat.messages.find(message => message.role === "user").content, "Verify managed setup");
   assert.equal(chat.messages.at(-1).role, "assistant"); assert.equal(chat.messages.at(-1).content, "Setup complete");

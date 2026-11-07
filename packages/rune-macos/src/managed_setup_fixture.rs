@@ -226,8 +226,31 @@ pub(super) fn run(path: &str) -> Result<(), String> {
         s.workspaces.iter().any(|w| w.id == workspace_id)
     })?;
     pump(&mut rt, &wakes, deadline, |s| {
-        !s.loading && s.selected_workspace.as_deref() == Some(&workspace_id)
+        !s.loading
+            && s.selected_workspace.as_deref() == Some(&workspace_id)
+            && s.workspaces
+                .iter()
+                .any(|w| w.id == workspace_id && w.path == fixture.workspace_path)
     })?;
+    // Both projects have the same basename. Search their real parent path,
+    // which the public Remote DTO deliberately never supplies.
+    click(&mut rt, "desktop-workspaces")?;
+    click(&mut rt, "desktop-workspace-search")?;
+    rt.key(KeyEvent {
+        key: Key::Text("chosen".into()),
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    if rt
+        .find(&format!("desktop-workspace-{workspace_id}"))
+        .is_none()
+        || rt.find("desktop-workspace-workspace_existing").is_some()
+    {
+        return Err(
+            "The mounted workspace picker could not search authoritative local paths.".into(),
+        );
+    }
+    click(&mut rt, "desktop-close-workspaces")?;
     let model = format!("{}\0fixture", fixture.provider_id);
     if !rt.state.models.iter().any(|m| m.id == model) {
         return Err("Synthetic setup model is absent from the native catalog.".into());
@@ -306,6 +329,9 @@ pub(super) fn run(path: &str) -> Result<(), String> {
             && s.onboarding.is_none()
             && s.selected_workspace.as_deref() == Some(&workspace_id)
             && s.selected_chat.as_deref() == Some(&saved_chat_id)
+            && s.workspaces
+                .iter()
+                .any(|w| w.id == workspace_id && w.path == fixture.workspace_path)
             && !s.loading
             && !s.run_state_pending
             && s.messages

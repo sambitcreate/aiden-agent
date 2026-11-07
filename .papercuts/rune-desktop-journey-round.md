@@ -13,3 +13,6 @@
 - Simulator runtime27.1 lists only iPhone Duo support, so creating iPhone17Pro failed before any tests/device existed. Select a device/runtime pair from supportedDeviceTypes rather than assuming every available iOS runtime supports the chosen phone.
 
 - Android tests need explicit task environment in this isolated worktree: system java_home has no registered JDK, so use Android Studio's bundled JBR; sdk.dir is intentionally not copied, so set ANDROID_HOME to the existing device-local SDK. The first attempts stopped before test execution; no test timeout/assertion changed.
+
+- Composed review caught realistic offline workspace paths that production could not supply through its redacted Remote DTO. Use the existing owned private status response for local presentation and test both arrival orders and remote isolation.
+- Native folder selection exposed a different real trimmed sibling: trimming an absolute path changed its filesystem identity. Preserve exact paths, seed an existing first project plus a whitespace-named second project, and test mounted path search/reopen without an extra Select override.

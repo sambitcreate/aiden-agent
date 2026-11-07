@@ -228,6 +228,7 @@ struct Controller {
     local_host: Option<host::Host>,
     local_launch: Arc<host::Launch>,
     local_catalog_generation: u64,
+    local_status_generation: u64,
     cancel: Arc<AtomicBool>,
     target: Option<Target>,
     models: Vec<(String, String, String)>,
@@ -285,6 +286,7 @@ impl Controller {
             local_host: None,
             local_launch: Arc::new(host::Launch::default()),
             local_catalog_generation: 0,
+            local_status_generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             target: None,
             models: vec![],
@@ -322,6 +324,7 @@ impl Controller {
             return;
         }
         self.epoch += 1;
+        self.clear_workspace_metadata();
         self.desktop.creation = None;
         self.desktop.resume_navigation = None;
         self.reset_setup(s);
@@ -374,6 +377,7 @@ impl Controller {
         self.reset_setup(s);
         self.desktop.creation = None;
         self.desktop.resume_navigation = None;
+        self.clear_workspace_metadata();
         self.epoch += 1;
         self.navigate(s);
         self.client = None;
@@ -407,8 +411,18 @@ impl Controller {
             Update::LocalAction(tag, result)
         });
     }
+    fn request_local_status(&mut self) {
+        let Some(host) = self.local_host.clone() else {
+            return;
+        };
+        self.local_status_generation += 1;
+        let tag = format!("status|{}", self.local_status_generation);
+        self.spawn(None, move || {
+            Update::LocalAction(tag, host.request("status", serde_json::json!({})))
+        });
+    }
     fn refresh_local(&mut self) {
-        self.local_request("status", serde_json::json!({}));
+        self.request_local_status();
         self.local_catalog_generation += 1;
         let generation = self.local_catalog_generation;
         if let Some(client) = self.client.clone() {
@@ -431,11 +445,7 @@ impl Controller {
     ) {
         s.workspaces = workspaces
             .into_iter()
-            .map(|w| WorkspaceRow {
-                id: w.id,
-                name: w.name,
-                path: w.permission,
-            })
+            .map(|w| self.workspace_row(s, w))
             .collect();
         self.models.clear();
         s.models.clear();
@@ -483,6 +493,7 @@ impl Controller {
     fn local_event(&mut self, s: &mut UiState, event: host::Event) {
         match event {
             host::Event::Exited => {
+                self.clear_workspace_metadata();
                 self.desktop.creation = None;
                 self.desktop.resume_navigation = None;
                 self.reset_setup(s);
@@ -1245,6 +1256,7 @@ impl Controller {
                     return;
                 }
                 self.epoch += 1;
+                self.clear_workspace_metadata();
                 self.desktop.creation = None;
                 self.desktop.resume_navigation = None;
                 self.navigate(s);
@@ -1433,10 +1445,11 @@ impl Controller {
                 s.local_host.status = "Aiden is running on this Mac".into();
                 s.local_host.error = None;
                 self.update(s, Update::Connected(client, workspaces, providers));
-                self.local_request("status", serde_json::json!({}));
+                self.request_local_status();
                 self.read_setup(s);
             }
             Update::LocalFailed(message) => {
+                self.clear_workspace_metadata();
                 self.desktop.creation = None;
                 self.desktop.resume_navigation = None;
                 self.reset_setup(s);
@@ -1455,6 +1468,7 @@ impl Controller {
             }
             Update::LocalEvent(event) => self.local_event(s, event),
             Update::LocalStatus(value) => {
+                self.adopt_private_workspace_paths(s, &value);
                 s.local_host.providers = value["providers"]
                     .as_array()
                     .map(|providers| {
@@ -1501,6 +1515,12 @@ impl Controller {
                 let action = parts.next().unwrap_or("");
                 let owner = parts.next();
                 let prompt_id = parts.next();
+                if action == "status"
+                    && owner.and_then(|n| n.parse::<u64>().ok())
+                        != Some(self.local_status_generation)
+                {
+                    return;
+                }
                 if action.starts_with("auth.")
                     && s.auth_flow.as_ref().map(|f| f.flow_id.as_str()) != owner
                 {
@@ -1552,11 +1572,7 @@ impl Controller {
                 s.pairing_code.replace_text("");
                 s.workspaces = workspaces
                     .into_iter()
-                    .map(|w| WorkspaceRow {
-                        id: w.id,
-                        name: w.name,
-                        path: w.permission,
-                    })
+                    .map(|w| self.workspace_row(s, w))
                     .collect();
                 self.models.clear();
                 s.models.clear();
@@ -1587,6 +1603,7 @@ impl Controller {
             }
             Update::Forgot => {
                 self.client = None;
+                self.clear_workspace_metadata();
                 let desktop_mode = s.desktop_mode;
                 *s = UiState::default();
                 s.set_action_waker(self.wake.clone());
