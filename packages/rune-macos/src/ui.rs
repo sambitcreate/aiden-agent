@@ -11,6 +11,14 @@ use rune_kit::{
     MarkdownStyle, RadioGroup, RadioItem, Select, TextInput,
 };
 
+#[path = "ui_question.rs"]
+pub mod question;
+#[allow(unused_imports)] // Public fixture seam; production host does not populate it yet.
+pub use question::{
+    QuestionAnswer, QuestionDisplayState, QuestionOption, QuestionPrompt, QuestionSpec,
+    QuestionnaireState,
+};
+
 static SEND_ICON: rune::Icon = rune::Icon {
     name: "aiden-send",
     view: 24.0,
@@ -51,6 +59,13 @@ pub enum UiAction {
     DecideApproval {
         id: String,
         allow: bool,
+    },
+    // Presentation intent only. The controller owns authority, serialization and receipts.
+    SubmitQuestion {
+        binding: String,
+        prompt_id: String,
+        cancelled: bool,
+        answers: Vec<QuestionAnswer>,
     },
 }
 
@@ -170,6 +185,7 @@ pub struct UiState {
     pub models: Vec<ModelRow>,
     pub messages: Vec<MessageRow>,
     pub approvals: Vec<ApprovalRow>,
+    pub pending_question: Option<QuestionnaireState>,
     pub selected_workspace: Option<String>,
     pub selected_chat: Option<String>,
     pub selected_model: Option<String>,
@@ -177,6 +193,7 @@ pub struct UiState {
     pub reduced_motion: bool,
     pub pending_actions: Vec<UiAction>,
     action_waker: Option<rune::Waker>,
+    question_rejected_edit: TextEdit,
     search: TextEdit,
     model_picker_open: bool,
     workspace_picker_open: bool,
@@ -221,6 +238,7 @@ impl Default for UiState {
             models: vec![],
             messages: vec![],
             approvals: vec![],
+            pending_question: None,
             selected_workspace: None,
             selected_chat: None,
             selected_model: None,
@@ -228,6 +246,7 @@ impl Default for UiState {
             reduced_motion: false,
             pending_actions: vec![],
             action_waker: None,
+            question_rejected_edit: TextEdit::new(""),
             search: TextEdit::new(""),
             model_picker_open: false,
             workspace_picker_open: false,
@@ -241,6 +260,26 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// Only synthetic fixtures populate this until root assigns the production responder.
+    pub fn set_pending_question(
+        &mut self,
+        prompt: Option<QuestionPrompt>,
+        display: QuestionDisplayState,
+    ) -> Result<(), String> {
+        let Some(prompt) = prompt else {
+            self.pending_question = None;
+            return Ok(());
+        };
+        prompt.validate()?;
+        if let Some(current) = &mut self.pending_question {
+            if current.prompt() == &prompt {
+                current.display = display;
+                return Ok(());
+            }
+        }
+        self.pending_question = Some(QuestionnaireState::new(prompt, display)?);
+        Ok(())
+    }
     pub fn set_local_auth_prompt(&mut self, prompt: Option<LocalAuthPrompt>) {
         self.auth_submitting = false;
         self.auth_response.replace_text("");
@@ -253,6 +292,20 @@ impl UiState {
     }
 
     pub fn dispatch(&mut self, action: UiAction) {
+        if let UiAction::SubmitQuestion {
+            binding,
+            prompt_id,
+            cancelled,
+            answers,
+        } = &action
+        {
+            let Some(question) = &mut self.pending_question else {
+                return;
+            };
+            if self.loading || !question.admit_response(binding, prompt_id, *cancelled, answers) {
+                return;
+            }
+        }
         if action == UiAction::RespondLocalAuth {
             if self.auth_submitting || self.auth_prompt.is_none() || self.auth_flow.is_none() {
                 return;
@@ -284,6 +337,7 @@ impl UiState {
     }
     pub fn can_send(&self) -> bool {
         self.chat_visible()
+            && self.pending_question.is_none()
             && self.auth_flow.is_none()
             && !self.loading
             && !self.busy
@@ -1219,7 +1273,11 @@ fn conversation(s: &UiState, k: &Kit, has_sidebar: bool, overlays: &mut Vec<El>)
             k,
         ));
     }
-    dock = dock.child(composer(s, k, overlays));
+    dock = if let Some(question) = &s.pending_question {
+        dock.child(question::view(question, s.loading, s.busy, k))
+    } else {
+        dock.child(composer(s, k, overlays))
+    };
     content.child(col().w_full().pb(CHAT_FOOTER_INSET).child(dock))
 }
 

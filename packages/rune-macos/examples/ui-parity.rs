@@ -99,6 +99,66 @@ fn providers(s: &mut UiState) {
     s.selected_local_provider = Some("custom:lmstudio".into());
 }
 
+fn questions(s: &mut UiState) {
+    chat(s);
+    s.draft.replace_text("");
+    s.messages.push(MessageRow {
+        id: "fixture-question-user".into(),
+        role: "user".into(),
+        text: "Choose the prototype review approach.".into(),
+        streaming: false,
+    });
+    s.set_pending_question(
+        Some(QuestionPrompt {
+            binding: "synthetic-host-activation-1".into(),
+            prompt_id: "q-synthetic-questionnaire".into(),
+            expires_at: None,
+            questions: vec![
+                QuestionSpec {
+                    header: "Approach".into(),
+                    question: "Which approach should we use?".into(),
+                    multi_select: false,
+                    options: vec![
+                        QuestionOption {
+                            label: "Small change (Recommended)".into(),
+                            description: "Keep the existing flow and improve one step.".into(),
+                        },
+                        QuestionOption {
+                            label: "Explore first".into(),
+                            description: "Compare alternatives before making a change.".into(),
+                        },
+                    ],
+                },
+                QuestionSpec {
+                    header: "Checks".into(),
+                    question: "Which checks should we include?".into(),
+                    multi_select: true,
+                    options: vec![
+                        QuestionOption {
+                            label: "Keyboard (Recommended)".into(),
+                            description: "Exercise focus and shortcuts.".into(),
+                        },
+                        QuestionOption {
+                            label: "Layout (Recommended)".into(),
+                            description: "Check the minimum window.".into(),
+                        },
+                    ],
+                },
+            ],
+        }),
+        QuestionDisplayState::Ready,
+    )
+    .unwrap();
+}
+fn questions_expired(s: &mut UiState) {
+    questions(s);
+    s.pending_question.as_mut().unwrap().display = QuestionDisplayState::Expired;
+}
+fn questions_unknown(s: &mut UiState) {
+    questions(s);
+    s.pending_question.as_mut().unwrap().display = QuestionDisplayState::Unknown;
+}
+
 fn init() -> UiState {
     let mut s = UiState::default();
     s.reduced_motion = std::env::args().any(|a| a == "--reduced-motion");
@@ -120,6 +180,9 @@ fn main() {
             ("onboarding", |_| {}),
             ("providers", providers),
             ("chat", chat),
+            ("questions", questions),
+            ("questions-expired", questions_expired),
+            ("questions-unknown", questions_unknown),
         ],
         families: ("-apple-system, BlinkMacSystemFont, Inter", "ui-monospace"),
         ..AppSpec::new("Aiden UI comparison fixture", (1200.0, 800.0), init, view)
