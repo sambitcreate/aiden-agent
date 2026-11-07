@@ -449,7 +449,7 @@ fn valid_digest(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn response_record(path: &Path, time: u64) -> Result<ResponseReceipt, RemoteError> {
+fn response_record(path: &Path, time: u64) -> Result<(ResponseReceipt, fs::File), RemoteError> {
     // Unlike legacy chat files, new response files require the private writer's
     // ownership and mode, and the opened descriptor must never follow a symlink.
     let mut options = fs::OpenOptions::new();
@@ -459,7 +459,7 @@ fn response_record(path: &Path, time: u64) -> Result<ResponseReceipt, RemoteErro
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options
+    let mut file = options
         .open(path)
         .map_err(|_| error("Could not read response recovery. Nothing was sent."))?;
     let metadata = file
@@ -483,7 +483,8 @@ fn response_record(path: &Path, time: u64) -> Result<ResponseReceipt, RemoteErro
         }
     }
     let mut bytes = Vec::new();
-    file.take(1025)
+    (&mut file)
+        .take(1025)
         .read_to_end(&mut bytes)
         .map_err(|_| error("Could not read response recovery."))?;
     if bytes.len() > 1024 {
@@ -505,13 +506,13 @@ fn response_record(path: &Path, time: u64) -> Result<ResponseReceipt, RemoteErro
             "An uncertain response is too old to retry safely. Refresh authoritative state and resolve response recovery before continuing.",
         ));
     }
-    Ok(record)
+    Ok((record, file))
 }
 fn response_records(
     dir: &Path,
     stable: &str,
     time: u64,
-) -> Result<(usize, Option<ResponseReceipt>), RemoteError> {
+) -> Result<(usize, Option<(ResponseReceipt, fs::File)>), RemoteError> {
     let entries = fs::read_dir(dir).map_err(|_| error("Could not inspect response recovery."))?;
     let wanted = format!("response-v1-{stable}.json");
     let mut count = 0;
@@ -552,15 +553,137 @@ fn response_records(
     }
     Ok((count, matching))
 }
-fn response_directory(override_dir: Option<&Path>) -> Result<PathBuf, RemoteError> {
-    let pending = override_dir
-        .map(Path::to_path_buf)
-        .map(Ok)
-        .unwrap_or_else(directory)?;
-    private_directory(&pending)?;
-    let responses = pending.join("responses");
-    private_directory(&responses)?;
-    Ok(responses)
+// HOME is the production trusted durable anchor. An injected pending directory
+// is itself an explicit trusted durable anchor and must already exist. Never
+// promote an arbitrary nearest-existing path after partially failed creation.
+struct ResponseLocation {
+    anchor: PathBuf,
+    pending: PathBuf,
+}
+fn response_location(override_dir: Option<&Path>) -> Result<ResponseLocation, RemoteError> {
+    if let Some(pending) = override_dir {
+        return Ok(ResponseLocation {
+            anchor: pending.to_path_buf(),
+            pending: pending.to_path_buf(),
+        });
+    }
+    let anchor = PathBuf::from(
+        std::env::var_os("HOME").ok_or_else(|| error("The home directory is unavailable."))?,
+    );
+    let pending = anchor.join("Library/Application Support/Aiden Rune/pending");
+    Ok(ResponseLocation { anchor, pending })
+}
+fn check_response_directory(path: &Path) -> Result<(), RemoteError> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|_| error("The trusted response recovery directory is unavailable."))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(error("The response recovery directory is unsafe."));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != unsafe { libc::geteuid() } {
+            return Err(error(
+                "The response recovery directory has a different owner.",
+            ));
+        }
+    }
+    Ok(())
+}
+fn response_directory(location: &ResponseLocation) -> Result<PathBuf, RemoteError> {
+    if !location.anchor.is_absolute()
+        || location.anchor.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(error(
+            "The trusted response recovery anchor must be absolute.",
+        ));
+    }
+    check_response_directory(&location.anchor)?;
+    let relative = location
+        .pending
+        .strip_prefix(&location.anchor)
+        .map_err(|_| error("Response recovery is outside its trusted anchor."))?;
+    if relative
+        .components()
+        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(error("Response recovery has an invalid directory path."));
+    }
+    let mut path = location.anchor.clone();
+    for part in relative
+        .components()
+        .chain(std::iter::once(std::path::Component::Normal(
+            std::ffi::OsStr::new("responses"),
+        )))
+    {
+        path.push(part.as_os_str());
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(error("Could not create response recovery storage.")),
+        }
+        check_response_directory(&path)?;
+    }
+    // Existing HOME, Library and Application Support permissions belong to the
+    // user. Enforce private mode only inside Aiden's owned namespace.
+    if let Some(app) = location
+        .pending
+        .parent()
+        .filter(|_| location.pending != location.anchor)
+    {
+        private_directory(app)?;
+    }
+    private_directory(&location.pending)?;
+    private_directory(&path)?;
+    Ok(path)
+}
+fn sync_response_directory(
+    path: &Path,
+    sync: &mut impl FnMut(&fs::File, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    }
+    sync(&options.open(path)?, path)
+}
+fn sync_response_admission(
+    file: &fs::File,
+    receipt_path: &Path,
+    dir: &Path,
+    location: &ResponseLocation,
+    sync: &mut impl FnMut(&fs::File, &Path) -> std::io::Result<()>,
+) -> Result<(), RemoteError> {
+    let mut persist = || -> std::io::Result<()> {
+        sync(file, receipt_path)?;
+        // Retry every owned entry boundary even when it already exists. A prior
+        // failed fsync can leave readable JSON and a complete directory chain.
+        for boundary in dir.ancestors() {
+            sync_response_directory(boundary, sync)?;
+            if boundary == location.anchor {
+                return Ok(());
+            }
+        }
+        Err(std::io::Error::other("missing trusted response anchor"))
+    };
+    persist().map_err(|_| error("Could not persist the response identity. Nothing was sent."))
+}
+fn response_sync(file: &fs::File, _: &Path) -> std::io::Result<()> {
+    file.sync_all()
 }
 /// Retain the original attempt key for this host/pin/target and immutable intent.
 /// This grants no authority and validates no host payload. Callers must capture
@@ -573,18 +696,35 @@ pub(crate) fn retain_response_in(
     intent: &serde_json::Value,
     override_dir: Option<&Path>,
 ) -> Result<String, RemoteError> {
+    retain_response_at(
+        c,
+        target,
+        intent,
+        &response_location(override_dir)?,
+        &mut response_sync,
+    )
+}
+fn retain_response_at(
+    c: &Connection,
+    target: &ResponseTarget<'_>,
+    intent: &serde_json::Value,
+    location: &ResponseLocation,
+    sync: &mut impl FnMut(&fs::File, &Path) -> std::io::Result<()>,
+) -> Result<String, RemoteError> {
     let stable = response_identity(c, target)?;
     let intent_digest = response_intent_digest(intent)?;
-    let dir = response_directory(override_dir)?;
+    let dir = response_directory(location)?;
     let _lock = lock_directory(&dir, false)?;
     let time = now();
     let (count, saved) = response_records(&dir, &stable, time)?;
-    if let Some(saved) = saved {
+    if let Some((saved, file)) = saved {
         if saved.device_id != c.device_id || saved.intent_digest != intent_digest {
             return Err(error(
                 "An unresolved response owns this interaction. Restore its original connection and intent, or refresh authoritative state before continuing.",
             ));
         }
+        let path = dir.join(format!("response-v1-{stable}.json"));
+        sync_response_admission(&file, &path, &dir, location, sync)?;
         return Ok(saved.key);
     }
     if count >= RESPONSE_RECORD_LIMIT {
@@ -609,15 +749,11 @@ pub(crate) fn retain_response_in(
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options
-        .open(path)
+        .open(&path)
         .map_err(|_| error("Could not persist the response identity. Nothing was sent."))?;
     file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .and_then(|_| fs::File::open(&dir)?.sync_all())
-        .and_then(|_| {
-            fs::File::open(dir.parent().expect("response directory has pending parent"))?.sync_all()
-        })
         .map_err(|_| error("Could not persist the response identity. Nothing was sent."))?;
+    sync_response_admission(&file, &path, &dir, location, sync)?;
     Ok(record.key)
 }
 /// Retire only a definite acknowledgement of this exact original attempt.
@@ -635,10 +771,10 @@ pub(crate) fn complete_response_in(
     if !valid_key(key) {
         return Err(error("Invalid response attempt key."));
     }
-    let dir = response_directory(override_dir)?;
+    let dir = response_directory(&response_location(override_dir)?)?;
     let _lock = lock_directory(&dir, true)?;
     let (_, saved) = response_records(&dir, &stable, now())?;
-    let saved =
+    let (saved, _file) =
         saved.ok_or_else(|| error("No matching original response attempt was retained."))?;
     if saved.device_id != c.device_id || saved.key != key || saved.intent_digest != intent_digest {
         return Err(error(
@@ -671,6 +807,16 @@ mod tests {
         std::env::temp_dir().join(format!("aiden-rune-ledger-{}", uuid::Uuid::new_v4()))
     }
 
+    fn response_temp() -> PathBuf {
+        let path = temp();
+        private_directory(&path).unwrap();
+        fs::File::open(&path).unwrap().sync_all().unwrap();
+        fs::File::open(path.parent().unwrap())
+            .unwrap()
+            .sync_all()
+            .unwrap();
+        path
+    }
     fn response_target() -> ResponseTarget<'static> {
         ResponseTarget {
             chat_id: "chat_fixture",
@@ -684,9 +830,168 @@ mod tests {
             response_identity(c, target).unwrap()
         ))
     }
+
+    #[test]
+    fn response_missing_injected_anchor_cannot_admit_or_create_storage() {
+        let missing = temp();
+        assert!(
+            retain_response_in(
+                &connection("device_a"),
+                &response_target(),
+                &serde_json::json!({"decision":"deny"}),
+                Some(&missing)
+            )
+            .is_err()
+        );
+        assert!(!missing.exists());
+    }
+    #[test]
+    fn response_failed_file_sync_keeps_original_key_but_never_admits_until_sync_succeeds() {
+        let dir = response_temp();
+        let c = connection("device_a");
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"deny"});
+        let location = response_location(Some(&dir)).unwrap();
+        let path = response_path(&dir, &c, &target);
+        let mut failed_sync = |file: &fs::File, boundary: &Path| {
+            if boundary == path {
+                Err(std::io::Error::other("injected receipt sync failure"))
+            } else {
+                file.sync_all()
+            }
+        };
+        assert!(retain_response_at(&c, &target, &intent, &location, &mut failed_sync).is_err());
+        // write_all succeeded, so the next process can read valid JSON. That is
+        // not sufficient evidence that the attempt was durably admitted.
+        let original_bytes = fs::read(&path).unwrap();
+        let original: serde_json::Value = serde_json::from_slice(&original_bytes).unwrap();
+        let key = original["key"].as_str().unwrap().to_owned();
+        assert!(
+            retain_response_at(
+                &connection("device_a"),
+                &response_target(),
+                &intent,
+                &response_location(Some(&dir)).unwrap(),
+                &mut failed_sync
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+        assert_eq!(
+            retain_response_in(&c, &target, &intent, Some(&dir)).unwrap(),
+            key
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    #[cfg(unix)]
+    fn response_missing_chain_and_readable_retry_require_every_directory_boundary() {
+        use std::os::unix::fs::PermissionsExt;
+        let anchor = response_temp();
+        // Generic user directories keep their existing permissions. Only the
+        // missing Aiden namespace and its children are created privately.
+        fs::set_permissions(&anchor, fs::Permissions::from_mode(0o755)).unwrap();
+        let library = anchor.join("Library");
+        fs::create_dir(&library).unwrap();
+        fs::set_permissions(&library, fs::Permissions::from_mode(0o750)).unwrap();
+        let support = library.join("Application Support");
+        fs::create_dir(&support).unwrap();
+        fs::set_permissions(&support, fs::Permissions::from_mode(0o711)).unwrap();
+        let location = ResponseLocation {
+            pending: support.join("Aiden Rune/pending"),
+            anchor: anchor.clone(),
+        };
+        let c = connection("device_a");
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"deny"});
+        let path = response_path(&location.pending, &c, &target);
+        let mut expected_key = None;
+        for boundary in [
+            location.pending.join("responses"),
+            location.pending.clone(),
+            support.join("Aiden Rune"),
+            support.clone(),
+            library.clone(),
+            anchor.clone(),
+        ] {
+            let mut failed_sync = |file: &fs::File, current: &Path| {
+                if current == boundary {
+                    Err(std::io::Error::other("injected directory sync failure"))
+                } else {
+                    file.sync_all()
+                }
+            };
+            assert!(
+                retain_response_at(&c, &target, &intent, &location, &mut failed_sync).is_err(),
+                "a missing directory durability boundary must block key admission"
+            );
+            let receipt: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let saved = receipt["key"].as_str().unwrap().to_owned();
+            if let Some(key) = &expected_key {
+                assert_eq!(&saved, key);
+            } else {
+                expected_key = Some(saved);
+            }
+            assert!(
+                retain_response_at(&c, &target, &intent, &location, &mut failed_sync).is_err(),
+                "readable existing chain must retry its failed durability boundary"
+            );
+        }
+        assert_eq!(
+            retain_response_at(&c, &target, &intent, &location, &mut response_sync).unwrap(),
+            expected_key.unwrap()
+        );
+        for (dir, mode) in [(&anchor, 0o755), (&library, 0o750), (&support, 0o711)] {
+            assert_eq!(
+                fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
+        for dir in [
+            support.join("Aiden Rune"),
+            location.pending.clone(),
+            location.pending.join("responses"),
+        ] {
+            assert_eq!(
+                fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        fs::remove_dir_all(anchor).unwrap();
+    }
+    #[test]
+    fn response_fresh_home_shape_syncs_new_directory_links_through_anchor() {
+        let anchor = response_temp();
+        let location = ResponseLocation {
+            pending: anchor.join("Library/Application Support/Aiden Rune/pending"),
+            anchor: anchor.clone(),
+        };
+        let c = connection("device_a");
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"deny"});
+        let mut fail_anchor = |file: &fs::File, path: &Path| {
+            if path == anchor {
+                Err(std::io::Error::other("injected anchor sync failure"))
+            } else {
+                file.sync_all()
+            }
+        };
+        assert!(retain_response_at(&c, &target, &intent, &location, &mut fail_anchor).is_err());
+        assert!(location.pending.join("responses").is_dir());
+        let stored: serde_json::Value = serde_json::from_slice(
+            &fs::read(response_path(&location.pending, &c, &target)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            retain_response_at(&c, &target, &intent, &location, &mut response_sync).unwrap(),
+            stored["key"].as_str().unwrap()
+        );
+        fs::remove_dir_all(anchor).unwrap();
+    }
     #[test]
     fn response_same_intent_recovers_original_key_after_reopen() {
-        let dir = temp();
+        let dir = response_temp();
         let target = response_target();
         let intent = serde_json::json!({"decision":"allow", "scope":"once"});
         let first =
@@ -705,7 +1010,7 @@ mod tests {
     }
     #[test]
     fn response_changed_decision_scope_answers_or_cancellation_cannot_replace_uncertainty() {
-        let dir = temp();
+        let dir = response_temp();
         let c = connection("device_a");
         let approval = response_target();
         let original = serde_json::json!({"decision":"allow", "scope":"once"});
@@ -741,7 +1046,7 @@ mod tests {
     }
     #[test]
     fn response_foreign_device_cannot_admit_or_retire_original() {
-        let dir = temp();
+        let dir = response_temp();
         let target = response_target();
         let intent = serde_json::json!({"decision":"deny"});
         let c = connection("device_a");
@@ -757,7 +1062,7 @@ mod tests {
     }
     #[test]
     fn response_host_pin_target_kind_chat_and_interaction_have_separate_guards() {
-        let dir = temp();
+        let dir = response_temp();
         let c = connection("device_a");
         let target = response_target();
         let intent = serde_json::json!({"decision":"deny"});
@@ -817,7 +1122,7 @@ mod tests {
     }
     #[test]
     fn response_stale_acknowledgement_cannot_retire_replacement_attempt() {
-        let dir = temp();
+        let dir = response_temp();
         let c = connection("device_a");
         let target = response_target();
         let intent = serde_json::json!({"decision":"deny"});
@@ -834,7 +1139,7 @@ mod tests {
     }
     #[test]
     fn response_corrupt_or_expired_storage_blocks_admission_and_completion_without_mutation() {
-        let dir = temp();
+        let dir = response_temp();
         let c = connection("device_a");
         let target = response_target();
         let intent = serde_json::json!({"decision":"deny"});
@@ -873,7 +1178,7 @@ mod tests {
     }
     #[test]
     fn response_receipt_is_content_free_and_isolated_from_legacy_chat_scan() {
-        let dir = temp();
+        let dir = response_temp();
         let c = connection("device_a");
         let target = response_target();
         let intent = serde_json::json!({"answers":["Never persist this answer"],"prompt":"Never persist prompt","credential":"Never persist credential"});
@@ -927,7 +1232,7 @@ mod tests {
     }
     #[test]
     fn response_record_limit_blocks_new_guards_without_replacing_original() {
-        let dir = temp();
+        let dir = response_temp();
         let c = connection("device_a");
         let target = response_target();
         let intent = serde_json::json!({"decision":"deny"});
@@ -964,7 +1269,7 @@ mod tests {
     #[cfg(unix)]
     fn response_symlinked_directory_record_and_hardlink_fail_closed() {
         use std::os::unix::fs::symlink;
-        let dir = temp();
+        let dir = response_temp();
         let external = temp();
         private_directory(&dir).unwrap();
         private_directory(&external).unwrap();
@@ -1016,7 +1321,7 @@ mod tests {
             return;
         }
         use std::os::unix::process::CommandExt;
-        let dir = temp();
+        let dir = response_temp();
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command
             .args([
@@ -1051,7 +1356,7 @@ mod tests {
     }
     #[test]
     fn response_overlapping_transaction_blocks_mutation_and_preserves_key() {
-        let dir = temp();
+        let dir = response_temp();
         let c = connection("device_a");
         let target = response_target();
         let intent = serde_json::json!({"decision":"deny"});
