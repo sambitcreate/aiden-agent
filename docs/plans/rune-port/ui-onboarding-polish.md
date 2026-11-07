@@ -15,3 +15,22 @@ Implementation uses the existing local PNG through Rune's asynchronous image cac
 Fresh review of `86169b2b6` identified insufficient contrast for white progress numerals on the raw dark accent. Reached steps now use the existing solid-label accent token, with a rendered contrast test in both themes. Review also confirmed two older retained local callbacks needed source-step and auth-visibility checks. Behavioral tests first establish a working Back or provider choice, then reject it after a local step/auth transition, preserving explicit Skip and selection. The suite now passes 76 tests, zero failures, in 10.73 seconds. Profile/provider/tour footer bounds are checked at both 720 and the app's actual 680 px minimum width. The optional `--include-minimum` capture flag adds six 680 by 560 usability views, explicitly without a reference score.
 
 The first after run `650e1988263e4bc6b306f2a045a9d91b` is retained. Visual inspection also showed the modal shadow was clipped by its own rounded content. The existing shadow role now sits outside that inner clip; dialog sizing and client normalization stay unchanged. Final immutable captures and exact-head confirmation follow these fixes.
+
+## Reviewed candidate and final evidence
+
+Source `a84a746c688418b868debf208daa85b7ca3c03ac` is independently confirmed by a fresh GPT-6.1 Sol high reviewer with no unresolved actionable finding. The reviewer checked actual images in both themes and at the 680 px minimum, plus all 184 required artifact hashes, 46 PNGs and the binary hash. Provider/tour content remains in the scroll area and sampled footer controls do not overlap or clip.
+
+The final offline example built in 3.78 seconds. Binary SHA-256 is `54c62574e36e0753a9a37101718f96b03b54677a53900c1944adb491316366ed`. Final run `6cc1970432eb493089a18561610cc278` has 40 comparison captures and six additional 680 by 560 usability views, with no Runtime warnings. Each minimum view records `reference: null` and no score. Source Git blobs and all receipt hashes are recorded in the [before/after diagnostics](evidence/ui-onboarding/polish-diagnostics.json). No installed app was changed by this lane.
+
+The profile's measured changes after client-area normalization are:
+
+| Region/control | Frozen reference | Before | After |
+| --- | --- | --- | --- |
+| Footer height | 65 px | 68 px | 65 px |
+| Body height, default | 479 px | 476 px | 479 px |
+| Forward action | 88.625 by 32 px | 68 by 36 px | 87 by 32 px |
+| Back action | 90 by 32 px | Absent at profile | 89 by 32 px |
+| Name input | x414, y275, 448 by 40 px | x422, y270, 432 by 32 px | x414, y275, 448 by 40 px |
+| Shadow sample 20 px below dialog | RGB 217,217,218 | RGB 246,247,249 | RGB 217,218,219 |
+
+These are diagnostics, not a new full-family or full-product score. The report contains twelve comparison records across profile and shell proxy states, plus six unscored minimum views. Its source blobs remain exactly `a84a746c6`. Existing before-state scores at `0294c2d1e` stay historical; the anchored `onboarding_report.py` now explicitly refuses other source versions so its old missing-brand conclusions cannot be reused against changed markup. Typography face resolution, full control-state palettes, motion, IME, VoiceOver, live auth/persistence and installed-app gates remain open. No 95 percent acceptance claim is made.

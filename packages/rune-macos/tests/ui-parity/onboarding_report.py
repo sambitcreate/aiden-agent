@@ -10,6 +10,7 @@ from score import measurement_anchor, score
 
 ROOT = Path(__file__).resolve().parents[4]
 RUBRIC = json.loads(Path(__file__).with_name("rubric.json").read_text())
+BASELINE_SOURCE_HEAD = "5393ec896021c24a4b3e77f249295dd75d353b56"
 SHELLS = {
     "profile-empty": "profile", "profile-filled-focus": "profile-filled",
     "profile-minimum": "profile-filled", "profile-saving": "profile-saving", "profile-error": "profile-error",
@@ -127,6 +128,8 @@ def main():
     parser.add_argument("--source-head", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.source_head != BASELINE_SOURCE_HEAD:
+        parser.error("This anchored assessment is calibrated only for baseline5393ec896; changed markup requires a new assessment.")
     reference, native = args.reference.resolve(), args.native.resolve()
     rr, nr = verify_run(reference), verify_run(native)
     assert rr["reference"] == "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc"
