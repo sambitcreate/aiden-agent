@@ -1,3 +1,5 @@
 # TLS parity recurrence
 
 2026-11-07 root b80 canonical failed parity HTTPS with CERT_SIGNATURE_FAILURE, 293 passed/1 failed/3 skips. Original CA/peer bytes were lost because that helper had no observer; existing startup and embedded observers do not cover it. Original log and digest preserved under build/rune-tls-recurrence. Approved test-only diagnostic now attaches existing observer with cloned CA, original secure-event public peer chain, byte bounds and filtered request stage metadata. Strict wrong-CA behavioral self-test passes. Production unchanged, original cause unknown. Source review and one authorized instrumented original case pending. No retry, bypass or deadline change.
+
+Candidate fb25c956b cleared fresh Sol/high source-only review with no findings. Exactly one instrumented original case passed in 2357.865167 ms under Node 22.23.4; host/root bundles match. No failed-handshake evidence produced; runtime stopped. Dedicated validation receipt and logs committed. No production fix or canonical acceptance; root owns any bounded next reproduction decision.
