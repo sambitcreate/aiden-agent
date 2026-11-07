@@ -61,7 +61,14 @@
     "root": true,
     "cli": true
   },
-  "sourceReview": "pending",
+  "sourceReview": {
+    "candidate": "c55bbc7539d8773c92f4f9c5de856c92b9aad2ab",
+    "model": "GPT-6.1 Sol",
+    "effort": "high",
+    "findings": [],
+    "sourceAndEvidenceOnly": true,
+    "gatesRepeated": false
+  },
   "limits": [
     "Historicalb80 originalbytes unavailable; causalmechanism matcheserrorclass, attribution of that specific lost handshake remains inference.",
     "UnmodifiedlegacyLAN that passed its oldprobe before newprivatecheck then binds later is not atomicallycontrolled; ordinaryalreadyboundlegacy endpoints are avoided.",

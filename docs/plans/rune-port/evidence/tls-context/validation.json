@@ -20,7 +20,12 @@
     "newFindings": 0,
     "sourceOnly": true
   },
-  "finalConfirmation": "pending",
+  "finalConfirmation": {
+    "candidate": "1e7c940d716bc9d8fb90d06347c1104ebd575743",
+    "sourceAndEvidenceOnly": true,
+    "findings": [],
+    "runtimeRepeated": false
+  },
   "limits": [
     "Original b80 TLS cause remains unresolved; no production fix or waiver.",
     "Six selected pre-handshake cases, not the complete35-case prefix or concurrent fullcanonical.",

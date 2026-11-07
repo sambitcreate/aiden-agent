@@ -88,3 +88,5 @@ The one selected-context experiment completed30fresh workers/210existing case ex
 ## Proven listener ownership cause and repair
 
 A deterministic real LAN/private-host interleaving reproduced CERT_SIGNATURE_FAILURE with the exact captured peer belonging to the other host, while both disk identities independently verified. A positive own-CA endpoint regression has genuine RED/GREEN coverage. The shared service now reserves actual loopback TLS ownership before adding its same-identity network companion, rolls back and renews both listeners, and avoids already-running legacy listeners. [Causal proof, repair and limits](host-tls-listener-ownership.md). The deleted historical b80 handshake remains an inference, not recovered evidence; cross-version unmodified closed-probe races remain qualified. No client verification workaround or public CLI feature was added.
+
+Fresh GPT-6.1 Sol high review cleared the listener repair and managed private recovery at `c55bbc7539d8773c92f4f9c5de856c92b9aad2ab`. No actionable P0-P2 findings; source/evidence checks only, with no gate repeated. Root owns integrated canonical, mobile, native and packaged acceptance.
