@@ -1,0 +1,3 @@
+# Bounded TLS baseline
+
+2026-11-07 root approved one standalone experiment after instrumented canonical 295/0/3 produced no failure. Original b80 remains unresolved. Manual tls-fresh-profile-baseline.mjs uses original production composition with unique fresh CAs, same committed endpoint, default globalAgent/session settings, at most32profiles/64reads sequential,15srequest/180sdiagnostic+5scleanup. Stop first error, capture original public handshake and separate diskcerts beforecleanup, no inference/warmup. Static checks pass; one authorized batch and fresh source review pending. No production changes or acceptance waiver.
