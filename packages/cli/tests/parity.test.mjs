@@ -2166,172 +2166,139 @@ test("CLI Bot spending stays with the runner, persists limits and refuses unread
   assert.equal(readFileSync(join(dir, "spending.json"), "utf8"), "broken");
 });
 
-test("durable CLI Bots can message each other", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "aiden-cli-messaging-")), daemon = api.createDaemonChats(dir), requests = [];
-  let preparingReply = false, unrelatedAvailabilityReads = 0;
-  const original = process.env.AIDEN_CLI_ENTRY;
-  process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
-  t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
-  const server = createServer(async (request, response) => {
-    let body = ""; for await (const chunk of request) body += chunk;
-    const parsed = JSON.parse(body); requests.push(parsed);
-    const last = parsed.messages.at(-1), content = JSON.stringify(last.content);
-    const call = last.role === "user" && content.includes("Ask Beta for Ping")
-      ? { id: "message-beta", name: "message_bot", arguments: { bot: "Beta", message: "Ping" } } : undefined;
-    const text = content.includes("<bot_message") ? "Pong" : content.includes("<bot_reply") ? "Beta says Pong" : "Sent";
-    if (content.includes("<bot_message")) preparingReply = true;
-    response.writeHead(200, { "content-type": "text/event-stream" });
-    response.write(`data: ${JSON.stringify({ id: "messaging", object: "chat.completion.chunk", choices: [{ index: 0, delta: call ? { role: "assistant", tool_calls: [{ index: 0, id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] } : { role: "assistant", content: text }, finish_reason: null }] })}\n\n`);
-    response.write(`data: ${JSON.stringify({ id: "messaging", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: call ? "tool_calls" : "stop" }] })}\n\n`);
-    response.end("data: [DONE]\n\n");
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => { server.closeAllConnections(); server.close(); });
-  api.atomicJson(join(dir, "models.json"), { providers: { "cli-test": { api: "openai-completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "test-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
-  let host = await api.createCliBots(dir, daemon);
+test("Bot inventory reuses construction while every read observes model and credential changes", async (t) => {
+  const originalFetch = globalThis.fetch; let fetches = 0;
+  globalThis.fetch = async () => { fetches++; throw new Error("Inventory must stay offline"); };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const dir = temporary(t), modelsFile = join(dir, "models.json");
+  const model = (id) => ({ id, name: id, reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+  const save = (ids, keyed = true) => api.atomicJson(modelsFile, { providers: { "inventory-fixture": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", ...(keyed ? { apiKey: "synthetic-only" } : {}), models: ids.map(model) } } });
+  save(["First"]);
+  const probe = await api.createCliModelRuntime(dir), Constructor = probe.constructor, originalCreate = Constructor.create;
+  let constructions = 0;
+  Constructor.create = async function (...args) { constructions++; return originalCreate.apply(this, args); };
+  t.after(() => { Constructor.create = originalCreate; });
+  const daemon = api.createDaemonChats(dir), host = await api.createCliBots(dir, daemon, { allowHomeSkills: false });
   t.after(async () => { await host.stop(); await daemon.stop(); });
-  daemon.setBots(host);
-  const audienceId = "cli:local", notice = await host.application.noticeStatus(audienceId);
-  await host.application.acknowledgeNotice(audienceId, { version: notice.version, decision: "customize_first", confirmedForeground: true });
-  const bots = [];
-  for (const name of ["Alpha", "Beta", "Gamma"]) {
-    const catalog = await host.application.capabilityCatalog(audienceId), provider = catalog.providers.find((item) => item.label === "cli-test");
-    bots.push(await host.application.createBot({ audienceId, bot: { name, instructions: "Reply briefly", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision, custom: { providerId: provider.id, modelId: provider.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } }));
-  }
-  await host.command(["enable-durable"]); await host.stop();
-  host = await api.createCliBots(dir, daemon); daemon.setBots(host);
-  const readModelAuthority = host.capabilities.getBotModelAuthority.bind(host.capabilities);
-  host.capabilities.getBotModelAuthority = async (botId) => {
-    if (preparingReply && botId === bots[2].id) unrelatedAvailabilityReads++;
-    return readModelAuthority(botId);
-  };
-  const sent = await host.durable.runtime.send(bots[0].id, { text: "Ask Beta for Ping", requestId: "ask-beta" });
-  assert.equal((await host.durable.runtime.awaitReply(bots[0].id, sent.submissionId, AbortSignal.timeout(20_000))).kind, "completed");
-  const entries = async (id) => api.projectBotTranscript((await (await host.durable.runtime.conversation(id)).context(api.BACKGROUND_CONTEXT)).entries);
-  const deadline = Date.now() + 10_000;
-  while (!(await entries(bots[0].id)).some((entry) => entry.type === "assistant" && entry.text === "Beta says Pong")) {
-    if (Date.now() > deadline) assert.fail(`Bot reply did not arrive: ${JSON.stringify({entries: await entries(bots[0].id), state: await host.durable.runtime.state(bots[0].id), requests: requests.map((request) => request.messages.at(-1)), ledger: JSON.parse(readFileSync(join(dir, "bots/bot-messages.json")))})}`);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  preparingReply = false;
-  assert.equal(unrelatedAvailabilityReads, 0, "reply preparation must not inspect an unrelated Bot's availability");
-  const incoming = (await entries(bots[1].id)).find((entry) => entry.type === "bot_message");
-  assert.equal(incoming.text, "Ping");
-  assert.equal(incoming.botId, bots[0].id);
-  const reply = (await entries(bots[0].id)).find((entry) => entry.type === "bot_message" && entry.kind === "reply");
-  assert.equal(reply.text, "Pong");
-  assert.ok(requests[0].tools.some((tool) => tool.function.name === "message_bot"));
-  assert.ok(requests.find((request) => JSON.stringify(request.messages.at(-1).content).includes("<bot_reply")).tools.every((tool) => tool.function.name !== "message_bot"));
-  const offeredNames = new Set(requests.flatMap((request) => request.tools.map((tool) => tool.function.name)));
-  assert.equal(offeredNames.has("request_access"), false, "CLI has no temporary-access cards");
-  assert.equal(offeredNames.has("propose_plan"), false, "CLI does not host plan approvals");
-  assert.equal(offeredNames.has("plan_step"), false, "CLI does not install plan tools");
-  assert.equal(statSync(join(dir, "bots/bot-messages.json")).mode & 0o777, 0o600);
-
-  // Once accepted, an absent identity must fail before opening its session.
-  // Keep list() unchanged so the full posting roster still sees both Bots.
-  const absentId = "10000000-0000-4000-8000-000000000008";
-  const accepted = await host.durable.messages.post({ fromBotId: bots[0].id, target: bots[1].id,
-    message: "Ping", deliveryId: absentId, runRequestIds: [undefined] });
-  assert.equal(accepted.status, "sent");
-  const getBot = host.botStore.get;
-  const state = host.durable.runtime.state;
-  const beforeAbsent = requests.length;
-  let absentSessionReads = 0;
-  host.botStore.get = async id => id === bots[1].id ? null : getBot(id);
-  host.durable.runtime.state = async id => {
-    if (id === bots[1].id) absentSessionReads++;
-    return state(id);
-  };
-  try {
-    const missingDeadline = Date.now() + 10_000;
-    const missingRow = () => JSON.parse(readFileSync(join(dir, "bots/bot-messages.json"))).rows.find(row => row.id === absentId);
-    while (missingRow()?.status !== "failed") {
-      if (Date.now() > missingDeadline) assert.fail("Missing Bot identity did not settle its accepted delivery");
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    assert.equal(absentSessionReads, 0, "the real CLI existence port refuses an absent Bot before session inspection");
-    assert.equal(requests.length, beforeAbsent, "no model call starts for the absent identity");
-  } finally {
-    host.botStore.get = getBot;
-    host.durable.runtime.state = state;
-  }
-
-  // Exercise the actual CLI HTTPS adapter, including an older paired device.
-  const scheduler = api.createCliScheduler(dir);
-  const remote = await api.createCliRemote(dir, daemon, scheduler, { bots: host, discovery: { async start() {}, stop() {} } });
-  t.after(async () => { await remote.stop(); await scheduler.service.stopAndSettle(); rmSync(dir, { recursive: true, force: true }); });
-  await remote.start();
-  const { lanPort } = await remote.service.status(), ca = readFileSync(join(dir, "remote-tls/ca-certificate.pem"));
-  const modern = await remote.state.issueDevice({ name: "Messaging phone", type: "iphone", clientVersion: "test", capabilities: ["server:read", "chat:read", "bot:read", "bot:write", "bot:messaging"], acceptsBotCapabilities: true });
-  const older = await remote.state.issueDevice({ name: "Older phone", type: "iphone", clientVersion: "test", capabilities: ["server:read", "chat:read", "bot:read", "bot:write"], acceptsBotCapabilities: true });
-  const request = (device, path, method = "GET", body, headers = {}) => new Promise((resolve, reject) => {
-    const req = httpsRequest({ hostname: "127.0.0.1", port: lanPort, ca, path: `/api/aiden/v1${path}`, method,
-      headers: { authorization: `Bearer ${device.credential}`, "aiden-protocol-version": "1", ...(body ? { "content-type": "application/json" } : {}), ...headers } }, (response) => {
-      let data = ""; response.on("data", (chunk) => { data += chunk; }); response.on("end", () => resolve({ status: response.statusCode, data: JSON.parse(data) }));
-    });
-    req.setTimeout(15_000, () => req.destroy(new Error(`Messaging request timed out: ${path}`)));
-    req.on("error", reject); req.end(body ? JSON.stringify(body) : undefined);
-  });
-  const capabilities = await request(modern, "/server");
-  assert.equal(capabilities.status, 200);
-  assert.equal(capabilities.data.serverCapabilities.includes("bot:allowed"), false, "CLI never advertises desktop remembered approvals");
-  assert.equal((await request(modern, `/bots/${bots[0].id}/allowed`)).status, 404, "CLI supplies no remembered-approval endpoint");
-  const list = await request(modern, "/bots");
-  assert.equal(list.status, 200); assert.deepEqual(list.data.messaging, { enabled: true });
-  assert.equal((await request(older, "/bots")).data.messaging, undefined);
-  const detail = await request(modern, `/bots/${bots[0].id}`);
-  assert.deepEqual(detail.data.botMessaging, { receive: true, send: true });
-  assert.equal((await request(older, `/bots/${bots[0].id}`)).data.botMessaging, undefined);
-  assert.equal((await request(older, "/bots/messaging", "PUT", { enabled: false })).status, 403);
-  assert.equal((await request(modern, "/bots/messaging", "PUT", { enabled: "false" })).status, 400);
-  assert.deepEqual((await request(modern, "/bots/messaging", "PUT", { enabled: false })).data, { enabled: false });
-  assert.equal(JSON.parse(readFileSync(join(dir, "aiden.json"))).botMessaging, false);
-  const post = (deliveryId) => host.durable.messages.post({ fromBotId: bots[0].id, target: bots[1].id, message: "Ping", deliveryId, runRequestIds: [undefined] });
-  assert.equal((await post("10000000-0000-4000-8000-000000000001")).code, "switched_off");
-  assert.deepEqual((await request(modern, "/bots/messaging", "PUT", { enabled: true })).data, { enabled: true });
-  assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(dir, "aiden.json"))), "botMessaging"), false);
-  const patched = await request(modern, `/bots/${bots[0].id}`, "PATCH", { botMessaging: { send: false } }, { "if-match": detail.data.revision });
-  assert.equal(patched.status, 200, JSON.stringify(patched));
-  assert.deepEqual(patched.data.botMessaging, { receive: true, send: false });
-  assert.equal((await post("10000000-0000-4000-8000-000000000002")).code, "switched_off");
-  const restored = await request(modern, `/bots/${bots[0].id}`, "PATCH", { botMessaging: { send: true } }, { "if-match": patched.data.revision });
-  assert.equal(restored.status, 200, JSON.stringify(restored));
-  assert.equal((await host.botStore.get(bots[0].id)).messagesOtherBots, undefined, "on is represented by absence");
-
-  const receiveDetail = await request(modern, `/bots/${bots[1].id}`);
-  const receiveOff = await request(modern, `/bots/${bots[1].id}`, "PATCH", { botMessaging: { receive: false } }, { "if-match": receiveDetail.data.revision });
-  assert.equal(receiveOff.status, 200, JSON.stringify(receiveOff));
-  assert.deepEqual(receiveOff.data.botMessaging, { receive: false, send: true });
-  assert.equal((await post("10000000-0000-4000-8000-000000000003")).code, "switched_off");
-  const receiveOn = await request(modern, `/bots/${bots[1].id}`, "PATCH", { botMessaging: { receive: true } }, { "if-match": receiveOff.data.revision });
-  assert.equal(receiveOn.status, 200, JSON.stringify(receiveOn));
-  const beforeChecks = requests.length;
-  await host.command(["pause", bots[1].id]);
-  assert.equal((await post("10000000-0000-4000-8000-000000000004")).code, "bot_paused");
-  await host.command(["unpause", bots[1].id]);
-  api.atomicJson(join(dir, "aiden.json"), { spendingLimits: { botMonthUsd: 1 } });
-  const spending = api.createCliBotSpending(dir);
-  spending.register(bots[1].id, { local: false, provider: { id: "cli-test" }, models: { checkAuth: async () => ({ type: "api_key" }) } });
-  await spending.record(bots[1].id, [undefined], { usage: { cost: { total: 1.25 } } });
-  assert.equal((await post("10000000-0000-4000-8000-000000000005")).code, "spending_limit");
-  writeFileSync(join(dir, "spending.json"), "broken");
-  assert.equal((await post("10000000-0000-4000-8000-000000000006")).code, "unavailable");
-  assert.equal(readFileSync(join(dir, "spending.json"), "utf8"), "broken");
-  rmSync(join(dir, "spending.json"));
-  assert.equal(requests.length, beforeChecks, "switches, availability and spending checks never invoke a provider");
-
-  // Public CLI approval output must omit the host's private run and input provenance.
-  const pending = host.durable.approvals.requestOutcome({ botId: bots[0].id, waitId: "private-approval", toolCallId: "private-tool", toolName: "test", summary: "Allow test?", signal: undefined,
-    owner: { runId: "private-run", inputs: [{ submissionId: "private-submission", requestId: "private-input" }] } });
-  assert.deepEqual(await host.command(["approvals", bots[0].id]), [{ botId: bots[0].id, waitId: "private-approval", toolCallId: "private-tool", toolName: "test", summary: "Allow test?" }]);
-  host.durable.approvals.decide("private-approval", "deny"); await pending;
-
-  await host.durable.runtime.deleteBot(bots[1].id);
-  assert.equal(await host.botStore.get(bots[1].id), null);
-  assert.ok(readdirSync(join(dir, "bots/.bot-messages.json.pending-purges")).length > 0);
-  assert.equal((await post("10000000-0000-4000-8000-000000000007")).code, "unknown_bot");
+  const available = async () => (await host.application.capabilityCatalog("cli:local")).providers.find(p => p.label === "inventory-fixture")?.models.map(m => m.label) ?? [];
+  assert.deepEqual(await available(), ["First"]);
+  const notice = await host.application.noticeStatus("cli:local");
+  await host.application.acknowledgeNotice("cli:local", { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await host.application.capabilityCatalog("cli:local"), provider = catalog.providers.find(p => p.label === "inventory-fixture");
+  const bot = await host.application.createBot({ audienceId: "cli:local", bot: { name: "Fresh inventory", instructions: "Stay scoped", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision, custom: { providerId: provider.id, modelId: provider.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } });
+  const chat = await host.application.createChat({ audienceId: "cli:local", botId: bot.id, providerId: "inventory-fixture", model: "First" });
+  const lease = await host.authority.admit({ audienceId: "cli:local", botId: bot.id, chatId: chat.id });
+  save(["Second"]);
+  try { await assert.rejects(lease.revalidateBeforeEffect(), "changed model inventory must invalidate an existing runtime admission"); }
+  finally { lease.release(); }
+  save(["Second"]); assert.deepEqual(await available(), ["Second"]);
+  save(["Third"]); assert.deepEqual(await available(), ["Third"]);
+  save(["Third"], false); assert.deepEqual(await available(), [], "removing credentials must revoke available models immediately");
+  const credentials = api.createCliProviderCredentials(join(dir, "auth.json"));
+  await credentials.modify("inventory-fixture", async () => ({ type: "api_key", key: "synthetic-stored" }));
+  assert.deepEqual(await available(), ["Third"]);
+  await credentials.delete("inventory-fixture"); assert.deepEqual(await available(), []);
+  save(["Restored"]); assert.deepEqual(await available(), ["Restored"]);
+  assert.ok(constructions <= 1, `ordinary authority inventories constructed ${constructions} complete runtimes`);
+  writeFileSync(modelsFile, "not json"); await assert.rejects(available());
+  save(["Recovered"]); assert.deepEqual(await Promise.all([available(), available()]), [["Recovered"], ["Recovered"]], "failed refresh must not poison subsequent serialized reads");
+  api.atomicJson(modelsFile, { providers: {} }); assert.deepEqual(await available(), [], "removed providers cannot survive in a cached runtime");
+  const other = temporary(t);
+  api.atomicJson(join(other, "models.json"), { providers: { "other-profile": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", apiKey: "synthetic-other", models: [model("Other")] } } });
+  const otherInventory = api.createCliProviderInventory(other);
+  assert.equal((await otherInventory()).find(p => p.id === "other-profile").models[0], "Other");
+  assert.deepEqual(await available(), [], "another profile's inventory must not restore this profile's removed provider");
+  assert.equal(fetches, 0, "inventory reads must never fetch model/provider catalogs");
 });
+
+test("Bot inventory refuses an unreadable cached native catalog and recovers without stale authority", async (t) => {
+  const originalFetch = globalThis.fetch, originalKey = process.env.OPENAI_API_KEY; let fetches = 0;
+  globalThis.fetch = async () => { fetches++; throw new Error("Inventory must stay offline"); };
+  process.env.OPENAI_API_KEY = "synthetic-catalog-only";
+  t.after(() => { globalThis.fetch = originalFetch; if (originalKey === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = originalKey; });
+  const dir = temporary(t), store = join(dir, "models-store.json"), first = "inventory-cached-first", second = "inventory-cached-second";
+  const save = (id) => api.atomicJson(store, { openai: { models: [{ id, name: id, provider: "openai", api: "openai-responses", baseUrl: "https://api.openai.com/v1", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }], lastModified: Date.now(), checkedAt: Date.now() } });
+  save(first);
+  const daemon = api.createDaemonChats(dir), host = await api.createCliBots(dir, daemon, { allowHomeSkills: false });
+  t.after(async () => { await host.stop(); await daemon.stop(); });
+  const catalog = () => host.application.capabilityCatalog("cli:local");
+  const cached = async () => (await catalog()).providers.find(p => p.label === "OpenAI")?.models.filter(m => m.label.startsWith("inventory-cached-")).map(m => m.label) ?? [];
+  assert.deepEqual(await cached(), [first]);
+  const notice = await host.application.noticeStatus("cli:local");
+  await host.application.acknowledgeNotice("cli:local", { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const initial = await catalog(), provider = initial.providers.find(p => p.label === "OpenAI"), selected = provider.models.find(m => m.label === first);
+  const bot = await host.application.createBot({ audienceId: "cli:local", bot: { name: "Cached model", instructions: "Stay scoped", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: initial.revision, custom: { providerId: provider.id, modelId: selected.id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } });
+  const chat = await host.application.createChat({ audienceId: "cli:local", botId: bot.id, providerId: "openai", model: first });
+  const lease = await host.authority.admit({ audienceId: "cli:local", botId: bot.id, chatId: chat.id });
+  try {
+    const validSnapshot = readFileSync(store);
+    writeFileSync(store, "not json");
+    assert.equal((await api.listCliProviders(dir)).find(p => p.id === "openai").models.includes(first), false, "a fresh runtime omits a cached model it cannot read");
+    await assert.rejects(cached(), "inventory must report catalog read errors instead of projecting the previous snapshot");
+    await assert.rejects(lease.revalidateBeforeEffect(), "a corrupt catalog cannot preserve an admitted model's authority");
+    writeFileSync(store, validSnapshot);
+    assert.deepEqual(await cached(), [first], "the same valid bytes recover after an unsuccessful refresh");
+    save(second);
+    assert.deepEqual(await Promise.all([cached(), cached()]), [[second], [second]], "queued reads recover using the replacement native catalog");
+    await assert.rejects(lease.revalidateBeforeEffect(), "replacement catalog still revokes the removed model");
+    api.atomicJson(store, {});
+    assert.deepEqual(await cached(), [], "a removed native cache cannot survive in the inventory runtime");
+    assert.equal(fetches, 0, "native catalog restoration never contacts the network");
+  } finally { lease.release(); }
+});
+
+test("CLI native inventory drops removed Concentrate cache entries and reloads configuration offline", async (t) => {
+  const originalFetch = globalThis.fetch, originalKey = process.env.CONCENTRATE_API_KEY; let fetches = 0;
+  globalThis.fetch = async () => { fetches++; throw new Error("Inventory must stay offline"); };
+  process.env.CONCENTRATE_API_KEY = "synthetic-concentrate-only";
+  t.after(() => { globalThis.fetch = originalFetch; if (originalKey === undefined) delete process.env.CONCENTRATE_API_KEY; else process.env.CONCENTRATE_API_KEY = originalKey; });
+  const dir = temporary(t), store = join(dir, "models-store.json"), config = join(dir, "models.json");
+  const model = (id) => ({ id, name: id, provider: "concentrate", api: "openai-responses", baseUrl: "https://api.concentrate.ai/v1", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+  const save = (id) => api.atomicJson(store, { concentrate: { models: [model(id)], checkedAt: Date.now() } });
+  const inventory = api.createCliProviderInventory(dir), ids = async () => (await inventory()).find(p => p.id === "concentrate").models;
+  save("Cache A"); assert.deepEqual(await ids(), ["Cache A"]);
+  save("Cache B"); assert.deepEqual(await ids(), ["Cache B"]);
+  api.atomicJson(config, { providers: { concentrate: { models: [model("Config overlay")] } } });
+  assert.deepEqual(new Set(await ids()), new Set(["Cache B", "Config overlay"]));
+  api.atomicJson(config, { providers: {} }); assert.deepEqual(await ids(), ["Cache B"]);
+  delete process.env.CONCENTRATE_API_KEY; assert.deepEqual(await ids(), []);
+  process.env.CONCENTRATE_API_KEY = "synthetic-restored"; assert.deepEqual(await ids(), ["Cache B"]);
+  api.atomicJson(store, {});
+  assert.deepEqual((await api.listCliProviders(dir)).find(p => p.id === "concentrate").models, []);
+  assert.deepEqual(await ids(), [], "removed cache entries must clear native provider memory");
+  save("Restored"); assert.deepEqual(await Promise.all([ids(), ids()]), [["Restored"], ["Restored"]]);
+  rmSync(store); assert.deepEqual(await ids(), [], "deleting the cache file also removes its native models");
+  assert.equal(fetches, 0);
+});
+
+test("CLI inventory rejects a catalog changed during refresh and recovers on queued reads", async (t) => {
+  const dir = temporary(t), store = join(dir, "models-store.json"), inventory = api.createCliProviderInventory(dir);
+  api.atomicJson(store, {});
+  const probe = await api.createCliModelRuntime(dir), prototype = Object.getPrototypeOf(probe), originalRefresh = prototype.refresh;
+  let changeDuringRefresh = false;
+  prototype.refresh = async function (...args) {
+    const result = await originalRefresh.apply(this, args);
+    if (changeDuringRefresh) { changeDuringRefresh = false; api.atomicJson(store, { openai: { models: [], checkedAt: Date.now() } }); }
+    return result;
+  };
+  t.after(() => { prototype.refresh = originalRefresh; });
+  await inventory();
+  changeDuringRefresh = true;
+  await assert.rejects(inventory(), /catalog changed during inventory refresh/u);
+  const recovered = await Promise.all([inventory(), inventory()]);
+  assert.deepEqual(recovered[0], recovered[1], "a mismatched pass cannot poison later serialized inventories");
+});
+
+test("durable CLI Bots can message each other", (t) => runIsolatedBotFixture(t, "durable CLI Bots can message each other"));
+
+test("CLI home skills remain live and revoke edited or deleted instructions", (t) => runIsolatedBotFixture(t, "CLI home skills remain live and revoke edited or deleted instructions"));
+
+function runIsolatedBotFixture(t, name) {
+  const home = temporary(t), env = { ...process.env, HOME: home, AIDEN_TEST_BOT_HOME: home, AIDEN_CODING_AGENT_DIR: join(home, "agent"), AIDEN_CLI_ENTRY: join(pkg, "dist/app/cli.js"), AIDEN_ANALYTICS: "0", DO_NOT_TRACK: "1" };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ["--test", "--test-name-pattern", `^${name}$`, join(pkg, "tests/fixtures/bot-messaging-child.mjs")], { env, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+}
 
 test("durable CLI Bot migration preserves history, dedupes across restart, and fences revoked access", async (t) => {
   const dir = temporary(t), daemon = api.createDaemonChats(dir);

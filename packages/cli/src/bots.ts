@@ -12,7 +12,7 @@ import { createBotSubagentTool, deleteCliBotSubagentHistory } from "./bot-subage
 import { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { createVisionAnalysisTool } from "../../../main/services/vision-analysis-tool-core.js";
 import { resolveRuntimeFromContext } from "./pi-bridge/model-runtime.ts";
-import { createCliModelRuntime } from "./providers.ts";
+import { createCliModelRuntime, createCliProviderInventory } from "./providers.ts";
 import { recordUsageRecord } from "./usage-ledger.ts";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "@earendil-works/pi-ai";
@@ -53,7 +53,6 @@ import { verifyApprovedRootIdentity } from "../../../main/services/aiden-remote-
 import type { BotAccessUpdate, BotChatAccessUpdate, BotNoticeAcknowledgement } from "../../../renderer/shared/bot-capabilities.js";
 import type { BotCreateInput, BotUpdateInput } from "../../../renderer/shared/bots.js";
 import { JsonStore, readJson } from "./state.ts";
-import { listCliProviders } from "./providers.ts";
 import type { createDaemonChats } from "./daemon-chats.ts";
 
 export interface CliBotGenerationRuntime {
@@ -153,9 +152,10 @@ export async function createCliBots(agentDir: string, daemon: ReturnType<typeof 
     });
   }
   const mcpScopeCache = createBotMcpScopeCache({ generation: () => inventoryLeases.revision() });
+  const providerInventory = createCliProviderInventory(agentDir);
   const catalog = createBotCapabilityCatalogMainService(createBotCapabilityInventoryPorts({
     loadOpaqueSelectionKey: () => keyStore.load(), loadNoticeStatus: (id) => capabilities.noticeStatus(id),
-    listProviders: () => listCliProviders(agentDir),
+    listProviders: providerInventory,
     providerCredentialSignature: async (provider) => createHmac("sha256", await keyStore.load()).update(JSON.stringify({
       provider: provider.id, auth: readJson<{ entries?: Record<string, unknown> }>(join(agentDir, "auth.json"), {}).entries?.[provider.id],
       models: readJson(join(agentDir, "models.json"), {}),

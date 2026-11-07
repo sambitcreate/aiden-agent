@@ -1,0 +1,50 @@
+{
+  "before": {
+    "create": {
+      "count": 175,
+      "sumMilliseconds": 18075.70600800004,
+      "medianMilliseconds": 94.35879200000272
+    },
+    "refresh": {
+      "count": 355,
+      "sumMilliseconds": 22710.773911000037,
+      "medianMilliseconds": 51.67412499999773
+    },
+    "providerRequests": []
+  },
+  "after": {
+    "create": {
+      "count": 33,
+      "sumMilliseconds": 1828.6950030000014,
+      "medianMilliseconds": 25.39483400000063
+    },
+    "refresh": {
+      "count": 215,
+      "sumMilliseconds": 8324.719625000018,
+      "medianMilliseconds": 31.728957999999693
+    },
+    "providerRequests": [
+      {
+        "at": 5186.017917,
+        "role": "user",
+        "botReply": false
+      },
+      {
+        "at": 8100.602292,
+        "role": "tool",
+        "botReply": false
+      },
+      {
+        "at": 11116.543875,
+        "role": "user",
+        "botReply": false
+      },
+      {
+        "at": 13382.609792,
+        "role": "user",
+        "botReply": true
+      }
+    ]
+  },
+  "limitations": "One instrumented synthetic journey per version, each including five microbenchmark creates. Timings overlap and are not additive wall time or production/CI latency acceptance. Before request timestamps were not instrumented. Original deadlines/assertions unchanged."
+}

@@ -1,0 +1,11 @@
+{
+  "samples": 64,
+  "issuers": {
+    "/opt/homebrew/bin/openssl": 48,
+    "/usr/bin/openssl": 16
+  },
+  "invalid": 0,
+  "allNodeLeafAndCaSignaturesValid": true,
+  "allBothOpenSslVerifiersValid": true,
+  "limitations": "Fresh generated synthetic identities only. Original failing startup certificates were deleted by its fixture and remain unavailable. This diagnostic does not establish the original flake root cause."
+}

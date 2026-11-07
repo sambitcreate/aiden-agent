@@ -1,0 +1,31 @@
+{
+  "suites": [
+    {
+      "name": "sbtbiswas.AidenOnTheGo.AidenRemoteCoordinatorClientTest",
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "sbtbiswas.AidenOnTheGo.AidenRemoteClientTest",
+      "tests": 52,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "sbtbiswas.AidenOnTheGo.AidenRemotePhase0Test",
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  ],
+  "totals": {
+    "tests": 66,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  }
+}

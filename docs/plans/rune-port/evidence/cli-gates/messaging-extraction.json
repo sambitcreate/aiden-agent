@@ -1,0 +1,9 @@
+{
+  "originalCommit": "e3d9155fd97243c876b3b0f0e993896d1b6a78bb",
+  "originalPath": "packages/cli/tests/parity.test.mjs",
+  "destinationPath": "packages/cli/tests/fixtures/bot-messaging-child.mjs",
+  "testStatementByteIdentical": true,
+  "statementBytes": 14162,
+  "sha256": "63b943ea662eba5b9397c2a8b28ebf3d6bd27f502b7e182863073eae0c6559df",
+  "scope": "Mechanical move receipt only; runtime outcome and deadline acceptance remain separate."
+}
