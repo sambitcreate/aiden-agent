@@ -1,0 +1,32 @@
+{
+  "executedSource": "820677dacee10b05a5ac7e928b4b304588953fcc",
+  "sourceFilesUnchangedSinceExecution": true,
+  "experimentRuns": 1,
+  "freshWorkers": 30,
+  "casesPassed": 210,
+  "originalRemoteCasesPassed": 30,
+  "failedCases": 0,
+  "elapsedSeconds": 118.59480958298082,
+  "originalFailureCaptures": 0,
+  "workerTimeouts": 0,
+  "cleanupErrors": 0,
+  "allOwnedRootsRemoved": true,
+  "originalBundleSha256": "7fd72dcd8a99b44138d3a09070deabe0863b3139d804969cafce92a45e0aea85",
+  "sourceReview": {
+    "initialCandidate": "fde13c36c",
+    "finding": "P2 owned-process group cleanup depended on leader state and could exceed combined grace.",
+    "correctedCandidate": "efe644d315b47086f731d563a0e6675bee95ac64",
+    "resolved": true,
+    "newFindings": 0,
+    "sourceOnly": true
+  },
+  "finalConfirmation": "pending",
+  "limits": [
+    "Original b80 TLS cause remains unresolved; no production fix or waiver.",
+    "Six selected pre-handshake cases, not the complete35-case prefix or concurrent fullcanonical.",
+    "No actual failure/diskcapture produced by the experiment. Augmented strictwrongCA selftest independently exercises public supplied/peer/disk retention.",
+    "The current tool-parent TLS/crypto environment overrides were absent; originalb80 environment identity is not reconstructed.",
+    "No secondexperiment, publicCLIfeature, appinstall, mergeMain or fullbackendparity claim.",
+    "Remaining source-grounded candidate: preceding speech-status loads sherpa native addon in same-process workerthread; omitted from this experiment, not proven causal."
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "NODE_OPTIONS": {
+    "present": false,
+    "nonempty": false
+  },
+  "NODE_EXTRA_CA_CERTS": {
+    "present": false,
+    "nonempty": false
+  },
+  "NODE_USE_SYSTEM_CA": {
+    "present": false,
+    "nonempty": false
+  },
+  "OPENSSL_CONF": {
+    "present": false,
+    "nonempty": false
+  },
+  "OPENSSL_MODULES": {
+    "present": false,
+    "nonempty": false
+  },
+  "SSL_CERT_FILE": {
+    "present": false,
+    "nonempty": false
+  },
+  "SSL_CERT_DIR": {
+    "present": false,
+    "nonempty": false
+  },
+  "DYLD_LIBRARY_PATH": {
+    "present": false,
+    "nonempty": false
+  },
+  "DYLD_INSERT_LIBRARIES": {
+    "present": false,
+    "nonempty": false
+  },
+  "OPENSSL_ENGINES": {
+    "present": false,
+    "nonempty": false
+  },
+  "OPENSSL_FORCE_FIPS_MODE": {
+    "present": false,
+    "nonempty": false
+  },
+  "OPENSSL_armcap": {
+    "present": false,
+    "nonempty": false
+  }
+}

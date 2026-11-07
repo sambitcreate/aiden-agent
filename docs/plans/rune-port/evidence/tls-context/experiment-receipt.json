@@ -1,0 +1,1290 @@
+{
+  "maxWorkers": 30,
+  "outerSeconds": 300,
+  "workerSeconds": 60,
+  "cleanupSeconds": 5,
+  "requestMillisecondsUnchanged": 15000,
+  "selection": [
+    "insight keys use authenticated file encryption and separate provider names",
+    "daemon chat generation persists context and denies revoked workspace authority",
+    "a daemon turn that fails before its session opens still stops the MCP servers it started",
+    "portable chat import persists user-only conversations and never changes its source",
+    "portable chat import keeps assistant attachments through a CLI export round trip",
+    "desktop v4 import reads through the repository port into an independent CLI journal",
+    "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices"
+  ],
+  "workers": [
+    {
+      "ordinal": 1,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 4.164710208016913
+    },
+    {
+      "ordinal": 2,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 8.099200540978927
+    },
+    {
+      "ordinal": 3,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 11.979492416023277
+    },
+    {
+      "ordinal": 4,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 15.819316415989306
+    },
+    {
+      "ordinal": 5,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 19.91118416597601
+    },
+    {
+      "ordinal": 6,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 24.155233666009735
+    },
+    {
+      "ordinal": 7,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 28.117610624991357
+    },
+    {
+      "ordinal": 8,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 31.99415087501984
+    },
+    {
+      "ordinal": 9,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 35.94395741599146
+    },
+    {
+      "ordinal": 10,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 39.80483995802933
+    },
+    {
+      "ordinal": 11,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 43.64707875001477
+    },
+    {
+      "ordinal": 12,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 47.6179181659827
+    },
+    {
+      "ordinal": 13,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 51.557668082998134
+    },
+    {
+      "ordinal": 14,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 55.46921512502013
+    },
+    {
+      "ordinal": 15,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 59.40025649999734
+    },
+    {
+      "ordinal": 16,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 63.39418270799797
+    },
+    {
+      "ordinal": 17,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 67.30799620802281
+    },
+    {
+      "ordinal": 18,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 71.16151120798895
+    },
+    {
+      "ordinal": 19,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 75.0521377910045
+    },
+    {
+      "ordinal": 20,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 78.95660308300285
+    },
+    {
+      "ordinal": 21,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 83.22824983298779
+    },
+    {
+      "ordinal": 22,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 87.19629054097459
+    },
+    {
+      "ordinal": 23,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 91.15299470798345
+    },
+    {
+      "ordinal": 24,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 95.03776837501209
+    },
+    {
+      "ordinal": 25,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 98.92416699999012
+    },
+    {
+      "ordinal": 26,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 102.75037625001278
+    },
+    {
+      "ordinal": 27,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 106.67223345802631
+    },
+    {
+      "ordinal": 28,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 110.59376712498488
+    },
+    {
+      "ordinal": 29,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 114.47863495798083
+    },
+    {
+      "ordinal": 30,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 118.59441770799458
+    }
+  ],
+  "stopReason": "no reproduction in 30 fresh workers",
+  "rootsRemoved": true,
+  "rawChildLogsRetained": false,
+  "source": "820677dacee10b05a5ac7e928b4b304588953fcc",
+  "hashes": {
+    "tests/fixtures/tls-prefix-experiment.py": "1a2f2ff99c3554b01e087425be9072ac6e6298e199eb4373da15ab0bd87ee2d2",
+    "tests/parity.test.mjs": "2fba388551d7d7ed07782ce503b9c28e3456d9924bad76c6aad7da0223f2e7ab",
+    "tests/fixtures/question-tls-observer.mjs": "c584fc3fb0c8cf6202e1382774a7895c0d78ca2fe7e54e67df7e5acab0617585",
+    "dist/parity-test-api.js": "7fd72dcd8a99b44138d3a09070deabe0863b3139d804969cafce92a45e0aea85",
+    "dist/app/cli.js": "24cd29c0e48f0fdd1c3af6fc07b177dc17f2a1d4e7e9b018d7f971f62fcf8b3e"
+  },
+  "elapsedSeconds": 118.59480958298082
+}
