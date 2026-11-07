@@ -1530,6 +1530,9 @@ fn composer(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
     };
     let editor = col()
         .key("composer-input")
+        // Return only this real editor's focus when a question replaces it.
+        // Rune resolves the target in the new tree; unrelated controls keep focus.
+        .focus_return("question-options")
         .w_full()
         .child(rune::auto_grow(field, 1, 7).min_h(COMPOSER_INPUT_HEIGHT));
     let action_kit = theme::chat_action_kit(k);

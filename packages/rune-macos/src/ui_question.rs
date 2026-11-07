@@ -1473,7 +1473,7 @@ mod tests {
         assert_eq!(question(&rt).custom[0].text, "Keep this custom draft");
     }
     #[test]
-    fn fixture_mount_from_focused_composer_admits_keys_without_claiming_focus_handoff() {
+    fn composer_transition_focuses_question_without_stealing_other_control_focus() {
         let mut s = state();
         s.pending_question = None;
         s.selected_workspace = Some("fixture-workspace".into());
@@ -1492,8 +1492,15 @@ mod tests {
             .unwrap();
         rt.invalidate();
         rt.frame(0.0);
-        // Actual pinned Rune behavior: the removed composer leaves no control focused.
-        assert!(!rt.elements().into_iter().any(|e| e.focused));
+        assert_eq!(
+            rt.elements()
+                .into_iter()
+                .filter(|e| e.focused)
+                .map(|e| e.key.unwrap())
+                .collect::<Vec<_>>(),
+            vec!["question-option-0"],
+            "the actual composer transfers focus to the selected option"
+        );
         assert!(
             rt.state.pending_actions.is_empty(),
             "mount/preselection never submits"
@@ -1511,6 +1518,52 @@ mod tests {
         );
         assert!(
             matches!(&rt.state.pending_actions[..],[UiAction::SubmitQuestion{answers,..}] if matches!(&answers[0],QuestionAnswer::Option{answer,..} if answer=="Explore first"))
+        );
+        // Cold mount still has no prior control from which to return focus.
+        let mut cold = runtime((1200.0, 800.0));
+        assert!(!cold.elements().into_iter().any(|e| e.focused));
+        assert!(cold.state.pending_actions.is_empty());
+        key(
+            &mut cold,
+            Key::Enter,
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        );
+        assert_eq!(
+            question(&cold).active,
+            1,
+            "explicit fixture fallback remains available at cold mount"
+        );
+
+        let mut s = state();
+        s.pending_question = None;
+        let mut sidebar =
+            Runtime::new(s, super::super::view, (1200.0, 800.0), Env::new(false, 1.0));
+        sidebar.on_key = Some(unfocused_key);
+        sidebar.frame(0.0);
+        let search = sidebar
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("input") && e.path.contains("chat-search"))
+            .expect("sidebar search editor");
+        click(&mut sidebar, &search.path);
+        assert!(sidebar.state.search.focused);
+        sidebar
+            .state
+            .set_pending_question(Some(prompt()), QuestionDisplayState::Ready)
+            .unwrap();
+        sidebar.invalidate();
+        sidebar.frame(0.0);
+        assert!(
+            sidebar.state.search.focused,
+            "presenting a question must not steal sidebar focus"
+        );
+        key(&mut sidebar, Key::Text("2".into()), Mods::default());
+        assert_eq!(sidebar.state.search.text, "2");
+        assert!(
+            matches!(&question(&sidebar).answers[0],Some(QuestionAnswer::Option{answer,..}) if answer=="Small change (Recommended)")
         );
         // No-focus fallback cannot steal a live control's key.
         let mut rt = runtime((1200.0, 800.0));
