@@ -65,6 +65,51 @@ fn key(runtime: &mut Runtime<UiState>, key: Key, command: bool) {
 }
 
 #[test]
+fn desktop_sidebar_identifies_this_mac_and_preserves_paired_host_names() {
+    let mut state = ready();
+    state.host_name = "Aiden CLI".into();
+    let mut runtime = runtime(state);
+    let visible_text = |runtime: &Runtime<UiState>| {
+        runtime
+            .elements()
+            .into_iter()
+            .filter(|element| {
+                !element.exiting && element.visible[2] > 0.0 && element.visible[3] > 0.0
+            })
+            .filter_map(|element| element.text)
+            .collect::<Vec<_>>()
+    };
+    let texts = visible_text(&runtime);
+    assert!(texts.iter().any(|text| text == "Aiden on this Mac"));
+    assert!(!texts.iter().any(|text| text == "Aiden CLI"));
+    assert_eq!(runtime.state.host_name, "Aiden CLI");
+
+    runtime.state.host_mode = Some(HostMode::Remote);
+    for name in ["Studio Mac", "Aiden CLI", ""] {
+        runtime.state.host_name = name.into();
+        runtime.invalidate();
+        runtime.frame(0.0);
+        let texts = visible_text(&runtime);
+        assert!(texts.iter().any(|text| text
+            == if name.is_empty() {
+                "Connected to Aiden"
+            } else {
+                name
+            }));
+        assert!(!texts.iter().any(|text| text == "Aiden on this Mac"));
+    }
+
+    runtime.state.host_mode = Some(HostMode::Local);
+    runtime.invalidate();
+    runtime.frame(0.0);
+    assert!(
+        visible_text(&runtime)
+            .iter()
+            .any(|text| text == "Aiden on this Mac")
+    );
+}
+
+#[test]
 fn actual_settings_navigation_preserves_draft_and_rejects_hidden_editor_shortcuts() {
     let mut runtime = runtime(ready());
     click(&mut runtime, "composer-input");

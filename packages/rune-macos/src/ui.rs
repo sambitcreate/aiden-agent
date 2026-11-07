@@ -1481,7 +1481,9 @@ fn sidebar(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
                 .child(chats),
         )
         .child(caption(
-            if s.host_name.is_empty() {
+            if s.desktop_mode && s.host_mode == Some(HostMode::Local) {
+                "Aiden on this Mac"
+            } else if s.host_name.is_empty() {
                 "Connected to Aiden"
             } else {
                 &s.host_name
