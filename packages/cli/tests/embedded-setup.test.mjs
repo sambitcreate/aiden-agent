@@ -7,6 +7,8 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as api from "../dist/parity-test-api.js";
 
 const readyProvider = () => ({ id: "fixture", kind: "openai", label: "Fixture", baseUrl: "http://127.0.0.1:1/v1",
@@ -162,6 +164,28 @@ test("partial profile persistence keeps original state and invalidates the old r
   assert.equal(finished.onboarding.profileReady, true);
 });
 
+test("post-rename directory fsync failure invalidates the original setup revision", async t => {
+  const f = fixture(t), state = await f.setup.get(), directory = fs.statSync(f.dir);
+  const original = fs.fsyncSync; let injected = false;
+  fs.fsyncSync = descriptor => {
+    const target = fs.fstatSync(descriptor);
+    if (!injected && target.isDirectory() && target.ino === directory.ino && target.dev === directory.dev) {
+      injected = true; throw new Error("Injected post-rename directory fsync failure");
+    }
+    return original(descriptor);
+  };
+  syncBuiltinESMExports();
+  try { await assert.rejects(f.setup.saveProfile({ revision: state.revision, name: "Written before acknowledgement" }), /post-rename/u); }
+  finally { fs.fsyncSync = original; syncBuiltinESMExports(); }
+  assert.equal(injected, true);
+  assert.equal((await f.store.load()).profileName, "Written before acknowledgement");
+  const persisted = readFileSync(f.store.file, "utf8");
+  await assert.rejects(f.setup.saveProfile({ revision: state.revision, name: "Must not overwrite" }), /Setup changed/u);
+  assert.equal(readFileSync(f.store.file, "utf8"), persisted);
+  const recovered = await f.setup.get();
+  assert.equal(recovered.profile.name, "Written before acknowledgement");
+});
+
 test("corrupt durable setup fails closed without replacing the original file", async t => {
   const f = fixture(t), broken = '{"profileName":"Partial';
   writeFileSync(f.store.file, broken, { mode: 0o600 });
@@ -196,6 +220,28 @@ test("oversized provider inventories reject every setup response without closing
   const recovered = await pipe.request("onboarding.get", {});
   assert.equal(recovered.result.profile.name, "Original"); assert.equal(recovered.result.onboarding.outcome, "incomplete");
   assert.equal(pipe.stopped(), 0);
+});
+
+test("near-limit inventory cannot admit a valid profile that makes setup unreadable", { timeout: 10_000 }, async t => {
+  const f = fixture(t); await f.setup.get(); const before = readFileSync(f.store.file, "utf8");
+  f.providers(Array.from({ length: 426 }, (_, index) => ({ ...readyProvider(), id: `provider-${index}-`.padEnd(128, "x") })));
+  const pipe = privateSetupPipe(t, f.setup), opened = await pipe.request("onboarding.get", {});
+  if (opened.result) {
+    const saved = await pipe.request("onboarding.saveProfile", { revision: opened.result.revision, name: "🧭".repeat(80) });
+    assert.equal(saved.error, undefined, "an admitted inventory must support a maximum valid profile without losing access");
+    assert.equal((await pipe.request("onboarding.get", {})).error, undefined);
+  } else {
+    assert.equal(opened.error.code, "request_failed");
+    assert.equal(readFileSync(f.store.file, "utf8"), before, "bounded rejection happens before writes");
+  }
+  assert.equal(pipe.stopped(), 0);
+  f.providers([readyProvider()]);
+  const recovered = (await pipe.request("onboarding.get", {})).result;
+  assert.ok(recovered);
+  const name = "🧭".repeat(80);
+  const saved = await pipe.request("onboarding.saveProfile", { revision: recovered.revision, name });
+  assert.equal(saved.result.profile.name, name);
+  assert.equal((await pipe.request("onboarding.get", {})).result.onboarding.profileReady, true);
 });
 
 for (const mode of ["cancel", "owner loss"]) test(`explicit auth ${mode} cannot commit late credentials or provider setup`, { timeout: 10_000 }, async t => {

@@ -1,0 +1,35 @@
+{
+  "reviewedBase": "ebfca61ef535ad51820f5b89519b4c1c88626b56",
+  "sourceSha256": {
+    "packages/cli/src/embedded-setup.ts": "da79b4f660ae4e63b398af5bf9c28769de2292bb28918d41f724e361dde987be",
+    "packages/cli/tests/embedded-setup.test.mjs": "6059cae6af19a7efaa39cb7e931bcfdeacc88bfdf9f8f582d6552ee3e921a362"
+  },
+  "reviewFindings": [
+    "P2 post-rename directory fsync failure must invalidate old revision",
+    "P2 preflight must reserve complete worst valid snapshot before writes"
+  ],
+  "behavioralRed": {
+    "failed": 2,
+    "passed": 0,
+    "durationMs": 524.103833
+  },
+  "focusedGreen": {
+    "passed": 2,
+    "failed": 0,
+    "durationMs": 502.873
+  },
+  "correctedCliSetup": {
+    "passed": 15,
+    "failed": 0,
+    "skipped": 0,
+    "durationMs": 3396.0005
+  },
+  "cliBuild": "pass",
+  "cliTypecheck": "pass",
+  "rootTypecheckAndShared19": "unchanged original/shared factory source from initial pass",
+  "limits": [
+    "Exact correction review and integration pending.",
+    "No broad canonical/mobile run or native-owned-host setup launcher execution.",
+    "No dependency, shared Remote, deadline, retry or test-concurrency changes."
+  ]
+}

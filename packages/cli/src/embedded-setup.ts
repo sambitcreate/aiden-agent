@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createOnboardingStateService } from "../../../main/services/onboarding-state-service.js";
-import { createProfileService, normalizeProfileName } from "../../../main/services/profile-core.js";
+import { createProfileService, normalizeProfileName, MAX_PROFILE_NAME_LENGTH } from "../../../main/services/profile-core.js";
 import type { AppSettings, Provider } from "../../../main/services/types.js";
 import type { OnboardingSnapshot } from "../../../renderer/shared/onboarding.js";
 import { listCliProviders } from "./providers.ts";
@@ -55,17 +55,18 @@ export function createEmbeddedSetup(options: {
     const operation = tail.catch(() => undefined).then(async () => {
       current();
       if (expected !== undefined && expected !== revision()) throw new Error("Setup changed. Read its current state before continuing.");
-      let wrote = false;
+      let attemptedCommit = false;
       const admitted = revision();
       const isCurrent = () => options.isCurrent() && admitted === revision();
       const settings = {
         getSettings: () => store.load(),
         async setSettings(patch: Partial<AppSettings>, authorized: () => boolean = () => true) {
+          // Replacement may succeed before a later durability acknowledgement fails.
+          attemptedCommit = true;
           const saved = await store.update(draft => {
             Object.assign(draft, patch);
             return structuredClone(draft);
           }, () => isCurrent() && authorized());
-          wrote = true;
           return saved;
         },
       };
@@ -74,8 +75,14 @@ export function createEmbeddedSetup(options: {
         current();
         const availableProviders = providers.filter(provider => provider.models.length > 0 && (!provider.needsKey || provider.hasKey === true))
           .map(provider => ({ id: provider.id, modelCount: provider.models.length }));
-        // Reject pathological inventories before a setup mutation or migration.
-        assertResponseFits({ availableProviders });
+        // Reserve every valid profile/state field before a mutation or migration.
+        // Lone surrogates use six JSON bytes, more than any valid scalar or quote.
+        assertResponseFits({ revision: "x".repeat(128),
+          profile: { name: "\ud800".repeat(MAX_PROFILE_NAME_LENGTH) },
+          onboarding: { version: 2, outcome: "incomplete", lastSatisfiedStep: "provider",
+            selectedProviderId: "\ud800".repeat(128), profileReady: false, providerReady: false },
+          availableProviders,
+        });
         const onboarding = createOnboardingStateService({ settings, listProviders: async () => providers });
         const profile = createProfileService({ ...settings,
           // Snapshot reads never seed a system name. This host only calls setName.
@@ -91,9 +98,9 @@ export function createEmbeddedSetup(options: {
         counter++;
         return result;
       } catch (error) {
-        // A failed second write can leave the same partial progress as desktop.
-        // A caller must refresh before acting on that changed durable state.
-        if (wrote) counter++;
+        // A failed write may already have replaced the file. Never infer absence
+        // from a rejected acknowledgement; refresh before another mutation.
+        if (attemptedCommit) counter++;
         throw error;
       }
     });
