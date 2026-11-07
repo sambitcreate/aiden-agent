@@ -1,4 +1,7 @@
 //! Aiden Desktop entry and project presentation. Lifecycle and saved identity belong to root.
+#[cfg(test)]
+#[path = "ui_desktop_tests.rs"]
+mod tests;
 use super::{HostMode, LocalHostPhase, LocalOperation, UiAction, UiState, body, caption};
 use crate::theme::{
     self, BODY, CHAT_WIDTH, HEADING, RADIUS_CARD, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL,
@@ -72,6 +75,8 @@ pub fn startup(s: &UiState, k: &Kit) -> El {
                 .on_press(|s: &mut UiState| {
                     if s.desktop_mode
                         && s.onboarding.is_none()
+                        && matches!(s.host_mode, None | Some(HostMode::Local))
+                        && !s.connected
                         && !s.local_host.owned
                         && matches!(
                             s.local_host.phase,

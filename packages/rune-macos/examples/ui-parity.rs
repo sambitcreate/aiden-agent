@@ -111,6 +111,91 @@ fn providers(s: &mut UiState) {
     s.selected_local_provider = Some("custom:lmstudio".into());
 }
 
+fn desktop_starting(s: &mut UiState) {
+    s.desktop_mode = true;
+    s.host_mode = Some(HostMode::Local);
+    s.local_host.phase = LocalHostPhase::Starting;
+    s.local_host.owned = true;
+}
+
+fn desktop_failed(s: &mut UiState) {
+    desktop_starting(s);
+    s.local_host.phase = LocalHostPhase::Failed;
+    s.local_host.owned = false;
+}
+
+fn desktop_stopped(s: &mut UiState) {
+    desktop_failed(s);
+    s.local_host.phase = LocalHostPhase::Stopped;
+}
+
+fn desktop_welcome(s: &mut UiState) {
+    desktop_starting(s);
+    s.local_host.phase = LocalHostPhase::Ready;
+    s.connected = true;
+    s.host_name = "Aiden".into();
+    s.status = "Ready".into();
+    assert!(s.show_desktop_conversations());
+}
+
+fn desktop_project(s: &mut UiState) {
+    chat(s);
+    desktop_welcome(s);
+    s.messages.clear();
+    s.chats.clear();
+    s.selected_chat = None;
+    s.draft.replace_text("");
+    s.workspaces[0].path = "/fixture/aiden-project".into();
+}
+
+fn desktop_model_missing(s: &mut UiState) {
+    desktop_project(s);
+    s.models.clear();
+    s.selected_model = None;
+    s.draft
+        .replace_text("Keep this draft while choosing a model.");
+}
+
+// Open overlays through their real presentation controls, not copied private flags.
+fn desktop_press(s: &mut UiState, key: &str) {
+    let mut rt = rune::Runtime::new(
+        std::mem::take(s),
+        view,
+        (1200.0, 800.0),
+        rune::Env::new(false, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.3);
+    let (x, y) = rt.find(key).expect("desktop fixture control exists");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    *s = std::mem::take(&mut rt.state);
+}
+
+fn desktop_workspaces(s: &mut UiState) {
+    desktop_project(s);
+    s.workspaces.push(WorkspaceRow {
+        id: "fixture-second-workspace".into(),
+        name: "Design notes".into(),
+        path: "/fixture/design-notes".into(),
+    });
+    desktop_press(s, "desktop-workspaces");
+}
+
+fn desktop_settings(s: &mut UiState) {
+    desktop_project(s);
+    desktop_press(s, "host-settings");
+}
+
+fn desktop_reopened(s: &mut UiState) {
+    chat(s);
+    desktop_welcome(s);
+    s.workspaces[0].path = "/fixture/aiden-project".into();
+}
+
 fn onboarding_state(
     s: &mut UiState,
     step: OnboardingStep,
@@ -418,6 +503,15 @@ fn main() {
         min_size: Some((680.0, 560.0)),
         on_key: Some(ui::question::unfocused_key),
         scenes: &[
+            ("desktop-starting", desktop_starting),
+            ("desktop-failed", desktop_failed),
+            ("desktop-stopped", desktop_stopped),
+            ("desktop-welcome", desktop_welcome),
+            ("desktop-project", desktop_project),
+            ("desktop-model-missing", desktop_model_missing),
+            ("desktop-workspaces", desktop_workspaces),
+            ("desktop-settings", desktop_settings),
+            ("desktop-reopened", desktop_reopened),
             ("onboarding", |_| {}),
             ("onboarding-profile", onboarding_profile),
             ("onboarding-profile-filled", onboarding_profile_filled),

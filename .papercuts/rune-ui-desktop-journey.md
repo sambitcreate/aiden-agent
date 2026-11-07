@@ -3,3 +3,4 @@
 - 2026-11-07: The previous acceptance flow still exposed host choice and server administration as the normal app entry. This round uses the actual Desktop chat/onboarding/project journey as its product reference.
 - 2026-11-07: Scratch and Desktop No workspace have different identities and lifecycle. Keep the supported temporary-workspace action explicitly named; do not use it to claim folderless Desktop parity.
 - 2026-11-07: Batched inspection output again exceeded the tool budget. Narrow reads by route/component and keep state/style evidence separate.
+- 2026-11-07: Shared shortcut extraction initially omitted the `crate::ui` module import and failed the first Desktop test compile. Reported to its root owner before changing that file.
