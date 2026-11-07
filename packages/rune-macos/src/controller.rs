@@ -181,6 +181,11 @@ enum Update {
         String,
         Result<Option<remote::StreamQuestion>, String>,
     ),
+    QuestionRecovery(
+        u64,
+        QuestionBinding,
+        Result<Option<idempotency::ResponseRecovery>, String>,
+    ),
     QuestionResult(QuestionAttempt, Result<(), String>),
     Stopped,
     Approved(String),
@@ -213,6 +218,7 @@ struct Controller {
     question_generation: u64,
     question: Option<QuestionBinding>,
     question_attempt: Option<String>,
+    question_admission: bool,
     question_stopped: Option<Target>,
 }
 fn key() -> String {
@@ -257,6 +263,7 @@ impl Controller {
             question_generation: 0,
             question: None,
             question_attempt: None,
+            question_admission: false,
             question_stopped: None,
         }
     }
@@ -511,6 +518,7 @@ impl Controller {
         self.question_generation += 1;
         self.question = None;
         self.question_attempt = None;
+        self.question_admission = false;
         s.pending_question = None;
     }
     fn stop_question(&mut self, s: &mut UiState, target: &Target) {
@@ -559,54 +567,79 @@ impl Controller {
         let (Some(client), Some(chat)) = (self.client.clone(), s.selected_chat.clone()) else {
             return;
         };
-        if self
+        let binding = if let Some(current) = self
             .question
             .as_ref()
-            .is_some_and(|q| q.snapshot == snapshot && self.owns_question(s, q))
+            .filter(|q| q.snapshot == snapshot && self.owns_question(s, q))
         {
-            return; // An identical authoritative replay preserves drafts and an unknown attempt.
-        }
-        self.clear_question(s);
-        let binding = QuestionBinding {
-            token: key(),
-            epoch: self.epoch,
-            navigation: self.navigation,
-            chat,
-            client,
-            snapshot,
-        };
-        let prompt = QuestionPrompt {
-            binding: binding.token.clone(),
-            prompt_id: binding.snapshot.prompt_id().into(),
-            expires_at: binding.snapshot.expires_at(),
-            questions: binding
-                .snapshot
-                .questions()
-                .iter()
-                .map(|q| QuestionSpec {
-                    header: q.header.clone(),
-                    question: q.question.clone(),
-                    multi_select: q.multi_select,
-                    options: q
-                        .options
-                        .iter()
-                        .map(|o| QuestionOption {
-                            label: o.label.clone(),
-                            description: o.description.clone(),
-                        })
-                        .collect(),
-                })
-                .collect(),
-        };
-        match s.set_pending_question(Some(prompt), QuestionDisplayState::Ready) {
-            Ok(()) => {
-                self.question = Some(binding);
-                s.error = None;
+            // A replay cannot clear a draft, active attempt or local uncertainty.
+            if self.question_attempt.is_some() {
+                return;
             }
-            Err(e) => {
-                s.error = Some(e);
+            let binding = current.clone();
+            if let Some(q) = &mut s.pending_question {
+                if q.display == QuestionDisplayState::Ready {
+                    q.display = QuestionDisplayState::Loading;
+                }
             }
-        }
+            binding
+        } else {
+            self.clear_question(s);
+            let binding = QuestionBinding {
+                token: key(),
+                epoch: self.epoch,
+                navigation: self.navigation,
+                chat,
+                client,
+                snapshot,
+            };
+            let prompt = QuestionPrompt {
+                binding: binding.token.clone(),
+                prompt_id: binding.snapshot.prompt_id().into(),
+                expires_at: binding.snapshot.expires_at(),
+                questions: binding
+                    .snapshot
+                    .questions()
+                    .iter()
+                    .map(|q| QuestionSpec {
+                        header: q.header.clone(),
+                        question: q.question.clone(),
+                        multi_select: q.multi_select,
+                        options: q
+                            .options
+                            .iter()
+                            .map(|o| QuestionOption {
+                                label: o.label.clone(),
+                                description: o.description.clone(),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            };
+            if let Err(error) = s.set_pending_question(Some(prompt), QuestionDisplayState::Loading)
+            {
+                s.error = Some(error);
+                return;
+            }
+            self.question = Some(binding.clone());
+            s.error = None;
+            binding
+        };
+        // Hydration never allocates a response key or enables a response before
+        // checking the original authority/target's durable unresolved presence.
+        self.question_admission = false;
+        self.question_generation += 1;
+        let generation = self.question_generation;
+        let directory = self.ledger_directory.clone();
+        self.spawn(Some(self.navigation), move || {
+            let result = idempotency::unresolved_response_in(
+                binding.client.connection(),
+                &binding.durable_target(),
+                directory.as_deref(),
+            )
+            .map_err(|e| e.to_string());
+            Update::QuestionRecovery(generation, binding, result)
+        });
     }
     fn read_question(&mut self, s: &UiState, target: Target) {
         if !self.question_authorized(&target) || self.question_stopped.as_ref() == Some(&target) {
@@ -645,6 +678,7 @@ impl Controller {
             || current.snapshot.prompt_id() != prompt
             || !self.owns_question(s, &current)
             || self.question_attempt.is_some()
+            || !self.question_admission
         {
             return;
         }
@@ -661,6 +695,7 @@ impl Controller {
             response,
         };
         self.question_attempt = Some(attempt.token.clone());
+        self.question_admission = false;
         if let Some(q) = &mut s.pending_question {
             q.display = QuestionDisplayState::Loading;
         }
@@ -1487,12 +1522,6 @@ impl Controller {
                 self.target = Some(target.clone());
                 apply_wire(s, &kind, &payload);
                 self.question_wire(s, &target, &kind, &payload);
-                if self.question_ui_enabled
-                    && s.pending_question.is_some()
-                    && kind == "question_required"
-                {
-                    s.error = None;
-                }
                 if matches!(kind.as_str(), "done" | "cancelled" | "run.ended" | "error") {
                     // Read durable history after host settlement. Do not start another observer here.
                     if let (Some(client), Some(id)) = (self.client.clone(), s.selected_chat.clone())
@@ -1524,8 +1553,48 @@ impl Controller {
                     Ok(Some(q)) => self.present_question(s, QuestionSnapshot::Stream(q)),
                     Ok(None) => self.clear_question(s),
                     Err(error) => {
-                        self.clear_question(s);
+                        // A failed read supplies no authoritative replacement or
+                        // settlement. Preserve the current binding and all drafts.
+                        self.question_admission = false;
+                        if let Some(q) = &mut s.pending_question {
+                            q.display = QuestionDisplayState::Unknown;
+                        }
                         s.error = Some(error);
+                    }
+                }
+            }
+            Update::QuestionRecovery(generation, binding, result) => {
+                if generation != self.question_generation
+                    || !self.owns_question(s, &binding)
+                    || self.question_attempt.is_some()
+                {
+                    return;
+                }
+                let Some(question) = &mut s.pending_question else {
+                    return;
+                };
+                match result {
+                    Ok(None) if question.display != QuestionDisplayState::Unknown => {
+                        question.display = QuestionDisplayState::Ready;
+                        self.question_admission = true;
+                        s.error = None;
+                    }
+                    Ok(None) => {} // A read cannot resolve an in-memory unknown attempt.
+                    Ok(Some(recovery)) => {
+                        question.display = QuestionDisplayState::Unknown;
+                        self.question_admission = false;
+                        s.error = Some(if recovery.original_device_matches {
+                            "A previous response still has an unknown outcome. Refresh authoritative state; no answer was resent."
+                        } else {
+                            "A response from an earlier connection still has an unknown outcome. Return to its original connection and review authoritative state; no answer was resent."
+                        }.into());
+                    }
+                    Err(error) => {
+                        question.display = QuestionDisplayState::Unknown;
+                        self.question_admission = false;
+                        s.error = Some(format!(
+                            "{error} Response recovery could not be checked; answering remains disabled."
+                        ));
                     }
                 }
             }
@@ -2073,7 +2142,11 @@ pub fn verify_fixture(client: Client) -> Result<(), String> {
                 allow: true,
             },
         )?;
-        pump(&mut state, &|s| s.pending_question.is_some())?;
+        pump(&mut state, &|s| {
+            s.pending_question
+                .as_ref()
+                .is_some_and(|q| q.display == QuestionDisplayState::Ready)
+        })?;
         let prompt = state
             .pending_question
             .as_ref()
@@ -2348,9 +2421,11 @@ mod question_controller_tests {
                     {"label":"Yes","description":"Add details"},{"label":"No","description":"No details"}]}
             ]}), "run_fixture").unwrap())
     }
-    fn ready() -> (Controller, UiState) {
+    fn ready() -> (Controller, UiState, TestStorage) {
         let mut c = Controller::new(Arc::new(|| {}));
         c.question_ui_enabled = true;
+        let storage = TestStorage(directory());
+        c.ledger_directory = Some(storage.0.clone());
         c.client = Some(client(
             "instance_fixture",
             &["questions:respond", "runs:control"],
@@ -2358,8 +2433,8 @@ mod question_controller_tests {
         c.target = Some(Target::Run("run_fixture".into()));
         let mut s = UiState::default();
         s.selected_chat = Some("chat_fixture".into());
-        c.present_question(&mut s, snapshot("Brief (Recommended)"));
-        (c, s)
+        present(&mut c, &mut s, snapshot("Brief (Recommended)"));
+        (c, s, storage)
     }
     fn attempt(c: &mut Controller) -> QuestionAttempt {
         let a = QuestionAttempt {
@@ -2376,7 +2451,186 @@ mod question_controller_tests {
     fn directory() -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("rune-question-test-{}", key()));
         std::fs::create_dir(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         path
+    }
+    struct TestStorage(std::path::PathBuf);
+    impl Drop for TestStorage {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn present(c: &mut Controller, s: &mut UiState, snapshot: QuestionSnapshot) {
+        c.present_question(s, snapshot);
+        // New hydration blocks the card while its worker checks guard presence.
+        // The baseline implementation returns Ready synchronously, which keeps
+        // the RED oracle on the visible policy rather than a missing callback.
+        while s
+            .pending_question
+            .as_ref()
+            .is_some_and(|q| q.display == QuestionDisplayState::Loading)
+            && c.question_attempt.is_none()
+        {
+            let envelope = c
+                .receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("Question hydration worker finished");
+            c.receive(s, envelope);
+        }
+    }
+    #[test]
+    fn unresolved_guard_rehydrates_unknown_after_navigation_and_new_controller() {
+        let (mut c, mut s, storage) = ready();
+        let a = attempt(&mut c);
+        let intent = serde_json::to_value(&a.response).unwrap();
+        let owner = a.binding.client.clone();
+        let request = idempotency::retain_response_in(
+            owner.connection(),
+            &a.binding.durable_target(),
+            &intent,
+            Some(&storage.0),
+        )
+        .unwrap();
+        c.update(
+            &mut s,
+            Update::QuestionResult(a, Err("lost acknowledgement".into())),
+        );
+        c.navigate(&mut s); // Refresh uses this navigation fence before replaying run SSE.
+        c.target = Some(Target::Run("run_fixture".into()));
+        present(&mut c, &mut s, snapshot("Brief (Recommended)"));
+        assert_eq!(
+            s.pending_question.as_ref().unwrap().display,
+            QuestionDisplayState::Unknown
+        );
+        let before = s.pending_actions.len();
+        let prompt = s.pending_question.as_ref().unwrap().prompt().clone();
+        s.dispatch(UiAction::SubmitQuestion {
+            binding: prompt.binding,
+            prompt_id: prompt.prompt_id,
+            cancelled: true,
+            answers: vec![],
+        });
+        assert_eq!(
+            s.pending_actions.len(),
+            before,
+            "Refresh must not offer a second response intent"
+        );
+        let mut relaunched = Controller::new(Arc::new(|| {}));
+        relaunched.question_ui_enabled = true;
+        relaunched.client = Some(owner);
+        relaunched.target = Some(Target::Run("run_fixture".into()));
+        relaunched.ledger_directory = Some(storage.0.clone());
+        let mut fresh = UiState::default();
+        fresh.selected_chat = Some("chat_fixture".into());
+        present(&mut relaunched, &mut fresh, snapshot("Brief (Recommended)"));
+        assert_eq!(
+            fresh.pending_question.as_ref().unwrap().display,
+            QuestionDisplayState::Unknown
+        );
+        let original = c.question.as_ref().unwrap();
+        assert_eq!(
+            idempotency::retain_response_in(
+                original.client.connection(),
+                &original.durable_target(),
+                &intent,
+                Some(&storage.0)
+            )
+            .unwrap(),
+            request
+        );
+    }
+    #[test]
+    fn hydration_query_error_cannot_enable_mutation() {
+        let (mut c, mut s, storage) = ready();
+        c.clear_question(&mut s);
+        std::fs::write(storage.0.join("responses"), b"unsafe response location").unwrap();
+        present(&mut c, &mut s, snapshot("Brief (Recommended)"));
+        assert_eq!(
+            s.pending_question.as_ref().unwrap().display,
+            QuestionDisplayState::Unknown
+        );
+        assert!(s.error.is_some());
+        let prompt = s.pending_question.as_ref().unwrap().prompt().clone();
+        s.dispatch(UiAction::SubmitQuestion {
+            binding: prompt.binding,
+            prompt_id: prompt.prompt_id,
+            cancelled: true,
+            answers: vec![],
+        });
+        assert!(s.pending_actions.is_empty());
+    }
+    #[test]
+    fn missing_guard_hydrates_ready_without_creating_recovery_storage() {
+        let (c, s, storage) = ready();
+        assert_eq!(
+            s.pending_question.as_ref().unwrap().display,
+            QuestionDisplayState::Ready
+        );
+        assert!(!storage.0.join("responses").exists());
+        assert!(c.question_attempt.is_none());
+    }
+    #[test]
+    fn stream_unknown_read_failure_keeps_binding_and_custom_draft() {
+        let (mut c, mut s, _storage) = ready();
+        c.clear_question(&mut s);
+        c.target = Some(Target::Stream("stream_fixture".into()));
+        let stream = remote::parse_stream_question(json!({"question":{
+            "promptId":"question_fixture","streamId":"stream_fixture","chatId":"chat_fixture","toolCallId":"call_fixture",
+            "expiresAt":"2026-11-06T12:00:00Z","questions":snapshot("Brief").questions()
+        }}), "stream_fixture", "chat_fixture").unwrap().unwrap();
+        present(&mut c, &mut s, QuestionSnapshot::Stream(stream));
+        s.host_mode = Some(HostMode::Remote);
+        s.connected = true;
+        s.selected_workspace = Some("workspace_fixture".into());
+        let mut rt = rune::Runtime::new(
+            s,
+            crate::ui::view,
+            (1200.0, 800.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+        let (x, y) = rt
+            .find("question-custom")
+            .expect("Question custom answer editor");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text("Keep 日本語 draft".into()),
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        let answers = rt.state.pending_question.as_ref().unwrap().answers();
+        assert!(
+            matches!(&answers[0], QuestionAnswer::Custom{ answer, .. } if answer == "Keep 日本語 draft")
+        );
+        let a = attempt(&mut c);
+        c.update(
+            &mut rt.state,
+            Update::QuestionResult(a.clone(), Err("lost acknowledgement".into())),
+        );
+        let generation = c.question_generation;
+        c.update(
+            &mut rt.state,
+            Update::QuestionRead(
+                generation,
+                a.binding.snapshot.target(),
+                "chat_fixture".into(),
+                Err("temporary read failure".into()),
+            ),
+        );
+        let current = rt
+            .state
+            .pending_question
+            .as_ref()
+            .expect("Unknown prompt and drafts survive a failed read");
+        assert_eq!(current.prompt().binding, a.binding.token);
+        assert_eq!(current.display, QuestionDisplayState::Unknown);
+        assert_eq!(current.answers(), answers);
     }
     #[test]
     fn maps_raw_options_multi_unicode_custom_skips_and_cancellation() {
@@ -2447,22 +2701,22 @@ mod question_controller_tests {
     }
     #[test]
     fn production_gate_and_actual_grants_fail_closed() {
-        let (mut c, mut s) = ready();
+        let (mut c, mut s, _storage) = ready();
         c.clear_question(&mut s);
         c.question_ui_enabled = false;
-        c.present_question(&mut s, snapshot("Brief"));
+        present(&mut c, &mut s, snapshot("Brief"));
         assert!(s.pending_question.is_none());
         c.question_ui_enabled = true;
         for grants in [vec!["runs:control"], vec!["questions:respond"], vec![]] {
             c.client = Some(client("instance_fixture", &grants));
-            c.present_question(&mut s, snapshot("Brief"));
+            present(&mut c, &mut s, snapshot("Brief"));
             assert!(s.pending_question.is_none());
         }
         assert!(!Controller::new(Arc::new(|| {})).question_ui_enabled);
     }
     #[test]
     fn foreign_or_replaced_binding_and_late_ack_cannot_unlock_replacement() {
-        let (mut c, mut s) = ready();
+        let (mut c, mut s, _storage) = ready();
         let old = attempt(&mut c);
         c.submit_question(
             &mut s,
@@ -2472,13 +2726,13 @@ mod question_controller_tests {
             vec![],
         );
         assert_eq!(c.question_attempt.as_deref(), Some(old.token.as_str()));
-        c.present_question(&mut s, snapshot("Brief (Recommended)"));
+        present(&mut c, &mut s, snapshot("Brief (Recommended)"));
         assert_eq!(
             c.question.as_ref().unwrap().token,
             old.binding.token,
             "identical replay keeps draft ownership"
         );
-        c.present_question(&mut s, snapshot("Different"));
+        present(&mut c, &mut s, snapshot("Different"));
         let replacement = attempt(&mut c);
         s.pending_question.as_mut().unwrap().display = QuestionDisplayState::Loading;
         c.submit_question(
@@ -2513,7 +2767,7 @@ mod question_controller_tests {
     }
     #[test]
     fn http_receipt_first_then_sse_settlement_does_not_revive_or_claim_a_later_error() {
-        let (mut c, mut s) = ready();
+        let (mut c, mut s, _storage) = ready();
         let a = attempt(&mut c);
         c.update(&mut s, Update::QuestionResult(a.clone(), Ok(())));
         assert!(s.pending_question.is_none());
@@ -2529,11 +2783,11 @@ mod question_controller_tests {
     }
     #[test]
     fn navigation_and_host_switch_reusing_ids_drop_old_results() {
-        let (mut c, mut s) = ready();
+        let (mut c, mut s, _storage) = ready();
         let old = attempt(&mut c);
         c.navigate(&mut s);
         c.target = Some(Target::Run("run_fixture".into()));
-        c.present_question(&mut s, snapshot("Brief (Recommended)"));
+        present(&mut c, &mut s, snapshot("Brief (Recommended)"));
         let nav_binding = c.question.as_ref().unwrap().token.clone();
         assert!(!c.receive(
             &mut s,
@@ -2549,14 +2803,14 @@ mod question_controller_tests {
         c.client = Some(client("other_host", &["runs:control", "questions:respond"]));
         s.selected_chat = Some("chat_fixture".into());
         c.target = Some(Target::Run("run_fixture".into()));
-        c.present_question(&mut s, snapshot("Brief (Recommended)"));
+        present(&mut c, &mut s, snapshot("Brief (Recommended)"));
         let fresh = c.question.as_ref().unwrap().token.clone();
         c.update(&mut s, Update::QuestionResult(old, Ok(())));
         assert_eq!(c.question.as_ref().unwrap().token, fresh);
     }
     #[test]
     fn authoritative_settlement_removes_presentation_but_unknown_receipt_survives_reopen() {
-        let (mut c, mut s) = ready();
+        let (mut c, mut s, _storage) = ready();
         let a = attempt(&mut c);
         let dir = directory();
         let intent = serde_json::to_value(&a.response).unwrap();
@@ -2612,7 +2866,7 @@ mod question_controller_tests {
     }
     #[test]
     fn stop_and_terminal_invalidate_reads_without_old_question_revival() {
-        let (mut c, mut s) = ready();
+        let (mut c, mut s, _storage) = ready();
         let a = attempt(&mut c);
         let generation = c.question_generation;
         c.stop_question(&mut s, &a.binding.snapshot.target());
@@ -2653,7 +2907,7 @@ mod question_controller_tests {
     }
     #[test]
     fn stale_get_cannot_restore_after_authoritative_settlement() {
-        let (mut c, mut s) = ready();
+        let (mut c, mut s, _storage) = ready();
         let stream = remote::parse_stream_question(json!({"question":{
             "promptId":"question_fixture","streamId":"stream_fixture","chatId":"chat_fixture","toolCallId":"call_fixture",
             "expiresAt":"2026-11-06T12:00:00Z","questions":snapshot("Brief").questions()
@@ -2710,7 +2964,7 @@ mod question_controller_tests {
             )
             .unwrap();
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let (mut c, mut s) = ready();
+            let (mut c, mut s, _storage) = ready();
             let mut connection = c.client.as_ref().unwrap().connection().clone();
             connection.endpoint = format!(
                 "https://localhost:{}/api/aiden/v1",
@@ -2725,13 +2979,14 @@ mod question_controller_tests {
             };
             c.client = Some(Client::new(connection, "fixture-only-token".into()).unwrap());
             c.clear_question(&mut s);
-            c.present_question(&mut s, snapshot("Brief (Recommended)"));
+            present(&mut c, &mut s, snapshot("Brief (Recommended)"));
             let binding = c.question.as_ref().unwrap().clone();
             let dir = directory();
             c.ledger_directory = Some(dir.clone());
             let (consumed, consumed_rx) = mpsc::channel();
             let (finished, finished_rx) = mpsc::channel();
             let server = std::thread::spawn(move || {
+                let config = Arc::new(config);
                 listener.set_nonblocking(true).unwrap();
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
                 let socket = loop {
@@ -2751,7 +3006,7 @@ mod question_controller_tests {
                     .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                     .unwrap();
                 let mut tls = rustls::StreamOwned::new(
-                    rustls::ServerConnection::new(Arc::new(config)).unwrap(),
+                    rustls::ServerConnection::new(config.clone()).unwrap(),
                     socket,
                 );
                 let mut bytes = vec![];
@@ -2791,13 +3046,70 @@ mod question_controller_tests {
                     tls.flush().unwrap();
                 }
                 drop(tls);
-                finished_rx
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                    .unwrap();
+                for route in [
+                    "/chats/chat_fixture",
+                    "/chats/chat_fixture/runs/current/events",
+                ] {
+                    let socket = loop {
+                        match listener.accept() {
+                            Ok((socket, _)) => break socket,
+                            Err(e)
+                                if e.kind() == std::io::ErrorKind::WouldBlock
+                                    && std::time::Instant::now() < deadline =>
+                            {
+                                std::thread::sleep(std::time::Duration::from_millis(5))
+                            }
+                            Err(e) => panic!("Refresh read was not received: {e}"),
+                        }
+                    };
+                    socket.set_nonblocking(false).unwrap();
+                    socket
+                        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .unwrap();
+                    let mut tls = rustls::StreamOwned::new(
+                        rustls::ServerConnection::new(config.clone()).unwrap(),
+                        socket,
+                    );
+                    let mut headers = vec![];
+                    while !headers.ends_with(b"\r\n\r\n") {
+                        let mut byte = [0];
+                        tls.read_exact(&mut byte).unwrap();
+                        headers.push(byte[0]);
+                        assert!(headers.len() < 32768);
+                    }
+                    let headers = String::from_utf8(headers).unwrap();
+                    assert!(
+                        headers.starts_with(&format!(
+                            "GET /api/aiden/v1{route}{} ",
+                            if route.ends_with("/events") {
+                                "?after=0"
+                            } else {
+                                ""
+                            }
+                        )),
+                        "Refresh must only read the original host"
+                    );
+                    if route.ends_with("/events") {
+                        let payload = match snapshot("Brief (Recommended)") {
+                            QuestionSnapshot::Run(q) => serde_json::to_value(q.question).unwrap(),
+                            _ => unreachable!(),
+                        };
+                        let event = json!({"protocolVersion":1,"streamId":"run_fixture","sequence":1,"type":"question_required","payload":payload});
+                        write!(tls, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n").unwrap();
+                        tls.flush().unwrap();
+                        finished_rx
+                            .recv_timeout(std::time::Duration::from_secs(5))
+                            .unwrap();
+                    } else {
+                        let chat = json!({"id":"chat_fixture","workspaceId":"workspace_fixture","title":"Fixture","revision":"1","messages":[]}).to_string();
+                        write!(tls, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", chat.len(), chat).unwrap();
+                        tls.flush().unwrap();
+                    }
+                }
                 assert_eq!(
                     listener.accept().unwrap_err().kind(),
                     std::io::ErrorKind::WouldBlock,
-                    "unknown response must not automatically retry"
+                    "Refresh/replay of an unknown response must not POST again"
                 );
             });
             s.dispatch(UiAction::SubmitQuestion {
@@ -2852,8 +3164,40 @@ mod question_controller_tests {
                 )
                 .is_err()
             );
+            let old_navigation = c.navigation;
+            c.action(&mut s, UiAction::Refresh);
+            assert!(c.navigation > old_navigation);
+            while s
+                .pending_question
+                .as_ref()
+                .is_none_or(|q| q.display == QuestionDisplayState::Loading)
+            {
+                let event = c
+                    .receiver
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("Refresh replays its authoritative pending run question");
+                c.receive(&mut s, event);
+            }
+            let display = s.pending_question.as_ref().unwrap().display;
+            let prompt = s.pending_question.as_ref().unwrap().prompt().clone();
+            s.dispatch(UiAction::SubmitQuestion {
+                binding: prompt.binding,
+                prompt_id: prompt.prompt_id,
+                cancelled: true,
+                answers: vec![],
+            });
+            c.cancel.store(true, Ordering::Relaxed);
             finished.send(()).unwrap();
             server.join().unwrap();
+            assert_eq!(
+                display,
+                QuestionDisplayState::Unknown,
+                "Actual Refresh/run SSE replay retains durable attempt uncertainty"
+            );
+            assert!(
+                s.pending_actions.is_empty(),
+                "No second response intent is enabled"
+            );
             std::fs::remove_dir_all(dir).unwrap();
         }
     }
