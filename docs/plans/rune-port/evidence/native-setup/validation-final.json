@@ -1,0 +1,51 @@
+{
+  "launcherHead": "7a2889d84b8978f95bc109663019ae8de7990c90",
+  "rootSource": "4dc51fe2d3dfdc522c42d236ecf36881dff78d44",
+  "sourceSha256": {
+    "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-platform/aiden-macos/packages/rune-macos/target/debug/aiden-rune": "7d81169dc22f3efa24e5a39ff5a0a855eb305e35170a3e7b2d844bfbb784143d",
+    "packages/cli/tests/fixtures/rune-native-setup.mjs": "19b8dad56fbf2ce9039206c3c9d07dc04fa02b9abb66b77ddbc2aaf1061d236c",
+    "packages/cli/tests/fixtures/native-setup-oracles.mjs": "8954e44a8fa8e404584642fb3f7a9ed5793f4f6e4108a377d597c287a2ae5a10",
+    "packages/cli/dist/app/embedded-host.js": "050b012dda16d8d919f6cebbc504d7f29c96320ddcb90e9f0273332ed752af22"
+  },
+  "node": "22.23.4",
+  "attempt": 2,
+  "exitCode": 0,
+  "durationSeconds": 2.8483533749822527,
+  "beforeAndAfterHashesMatch": true,
+  "deadlines": {
+    "outerMs": 60000,
+    "nativeMs": 30000
+  },
+  "result": "PASS",
+  "oracles": [
+    "one total provider arrival: POST /v1/chat/completions model fixture",
+    "exactly one foreground user message with canonical text Verify managed setup; only string or one plain text part allowed",
+    "saved display profile absent from request messages",
+    "exact original profile name and V2 completed/tour/selected-provider state",
+    "exactly one Ask workspace at canonical owned project path",
+    "exact saved chat binding, one user and final assistant content Setup complete",
+    "two distinct launch devices with valid original numeric revocation timestamps",
+    "managed serve lease/socket released after native-owned stops",
+    "HOME/project marker contents unchanged",
+    "native driver exit zero for mounted setup/auth cancellation/provider/Tour/workspace/chat/relaunch actions",
+    "success provider closure and full temporary profile/root cleanup"
+  ],
+  "pureDecoderTests": {
+    "passed": 5,
+    "failed": 0,
+    "durationMs": 43.285084
+  },
+  "priorAttempt": {
+    "receipt": "first-failure.json",
+    "attribution": "first-attribution.json",
+    "cause": "valid structured user-text representation mismatch in fixture, corrected without dropping content",
+    "rawPrivateDiagnosticsCommitted": false
+  },
+  "limits": [
+    "Actual native Controller/Runtime and native-owned Host supervision with synthetic provider/profile, not OS-window or installed-app acceptance.",
+    "No real keys/accounts/provider login, physical device, signing, distribution or full UI/backend parity acceptance.",
+    "Backend canonical 289 passed/3 platform skips is separate retained root evidence; new pure file registration remains root-owned.",
+    "No third run after pass; original fixture deadlines and core production source unchanged.",
+    "Unrelated earlier intermittent TLS startup cause remains unknown."
+  ]
+}
