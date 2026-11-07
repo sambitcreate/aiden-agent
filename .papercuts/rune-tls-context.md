@@ -1,3 +1,6 @@
 # TLS pre-handshake context investigation
 
 - 2026-11-07T19:57:55.510666+00:00: Preserved notes before fast-forward to205. Source audit has not established a process-global crypto defect. A few shell searches used globs with no matches under zsh; use explicit files or rg --glob so missing files do not hide requested output.
+
+- Preflight caught bundle drift after an early status incorrectly called them equal. Own rebuilt source205 retains exact failedb80 parity hash7fd72d; root differs only by one legacyUUIDinitializer call. Relevant sources/locks/esbuild match. Attribute both rather than rebuild repeatedly.
+- Source review caught runner cleanup authority/combined-deadline P2; persistent unreaped group-anchor plus one5s deadline fixed it. Harmless descendants ignoringSIGTERM are reaped in both normal/timeout checks. Import-based validation created one pycache; removed only its known generated file.

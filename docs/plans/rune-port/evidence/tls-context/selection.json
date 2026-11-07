@@ -1,0 +1,22 @@
+{
+  "selection": [
+    "insight keys use authenticated file encryption and separate provider names",
+    "daemon chat generation persists context and denies revoked workspace authority",
+    "a daemon turn that fails before its session opens still stops the MCP servers it started",
+    "portable chat import persists user-only conversations and never changes its source",
+    "portable chat import keeps assistant attachments through a CLI export round trip",
+    "desktop v4 import reads through the repository port into an independent CLI journal",
+    "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices"
+  ],
+  "count": 7,
+  "maxWorkers": 30,
+  "outerSeconds": 300,
+  "workerSeconds": 60,
+  "cleanupSeconds": 5,
+  "requestMsUnchanged": 15000,
+  "wrongCaSelftestExcluded": true,
+  "allUnrelatedAndLaterCasesExcluded": true,
+  "selftestPassed": 1,
+  "selftestDurationMs": 71.271875,
+  "rawChildLogsPersisted": false
+}
