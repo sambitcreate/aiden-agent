@@ -1,0 +1,55 @@
+{
+  "source": "8c9861c87e6d309a17211744d9dc7eda442a784b",
+  "kind": "bounded-desktop-ui-validation",
+  "capture_run": "3a9d1b4df37947769ea05c9ee5257c59",
+  "artifact_root": "packages/rune-macos/dist/ui-desktop/native/runs/3a9d1b4df37947769ea05c9ee5257c59",
+  "receipt_sha256": "c4eef192a767f2ab329c18803988b1f03a65693f0d2c93c5229372468fbd1398",
+  "before_capture_run": "52576154a0b8437e8fb16aaf5451ccce",
+  "before_source": "5501c890cb44155a7e0b3ddadd27c5f71ffdd589",
+  "ui_tests": {
+    "passed": 89,
+    "failed": 0,
+    "seconds": 10.24,
+    "command": "CARGO_BUILD_JOBS=2 cargo test --manifest-path packages/rune-macos/Cargo.toml --bin aiden-rune ui:: -- --nocapture",
+    "log": "/tmp/rune-ui-desktop-final-tests.log"
+  },
+  "independent_desktop_tests": {
+    "passed": 13,
+    "failed": 0,
+    "seconds": 0.3,
+    "command": "CARGO_BUILD_JOBS=2 cargo test --locked --offline --bin aiden-rune ui::desktop:: -- --test-threads=2"
+  },
+  "red_reproductions": [
+    {
+      "case": "Configured Desktop Settings exposes ineffective Open conversations",
+      "base": "5501c890cb44155a7e0b3ddadd27c5f71ffdd589",
+      "log": "/tmp/rune-ui-desktop-settings-red.log"
+    },
+    {
+      "case": "Stopped or failed Settings retains cover after Remote readiness",
+      "base": "334710ef6c6168f6a5ee18070dd048f063f61afc",
+      "log": "/tmp/rune-ui-desktop-remote-red.log"
+    }
+  ],
+  "review": {
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "scope": "Fresh immutable source, bounded fixes, source/binary/artifact hashes and default/minimum light/dark captures",
+    "findings": 0,
+    "prior_p2_resolved": 2
+  },
+  "desktop_reference": {
+    "source": "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc",
+    "capture_run": "770f8e4e42404cc18bdb9eaf7bf4044c",
+    "views": [
+      "workspace-unselected",
+      "workspace-picker"
+    ],
+    "score": null
+  },
+  "limits": [
+    "Synthetic acknowledged UI snapshots; root owns real managed runtime/Node and reopen acceptance",
+    "Hidden No workspace lifecycle, Clone and scratch creation omitted",
+    "No live provider, IME, VoiceOver, normal motion, full parity or installed-app acceptance from this lane"
+  ]
+}
