@@ -1,0 +1,653 @@
+//! First-run intent ownership and private host effects. Views never persist readiness.
+use super::*;
+use crate::local_setup::{FinishOutcome, Request, Snapshot};
+
+#[derive(Default)]
+pub(super) struct SetupState {
+    generation: u64,
+    binding: String,
+    snapshot: Option<Snapshot>,
+    busy: OnboardingBusy,
+    error: Option<String>,
+    requires_reload: bool,
+    auth: Option<(String, String)>,
+    cancelling_flow: Option<String>,
+    submitted_prompt: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{fs, path::PathBuf, time::Duration};
+
+    struct Storage(PathBuf, Option<host::Host>);
+    impl Drop for Storage {
+        fn drop(&mut self) {
+            if let Some(host) = self.1.take() {
+                host.stop();
+            }
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fixture() -> (Controller, UiState, Storage) {
+        let mut storage = Storage(
+            std::env::temp_dir().join(format!("rune-setup-controller-{}", key())),
+            None,
+        );
+        fs::create_dir(&storage.0).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&storage.0, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let entry = storage.0.join("host.py");
+        fs::write(&entry, include_str!("../tests/fixtures/local-setup.py")).unwrap();
+        let mut c = Controller::new(Arc::new(|| {}));
+        let (sender, wake, epoch) = (c.sender.clone(), c.wake.clone(), c.epoch);
+        c.local_host = Some(
+            host::Host::start_test_at(&entry, &storage.0, move |event| {
+                report(&sender, &wake, epoch, None, Update::LocalEvent(event))
+            })
+            .unwrap(),
+        );
+        storage.1 = c.local_host.clone();
+        let mut s = UiState::default();
+        s.host_mode = Some(HostMode::Local);
+        s.local_host.phase = LocalHostPhase::Ready;
+        s.local_host.owned = true;
+        s.local_host.providers = vec![LocalProviderRow {
+            id: "openai".into(),
+            label: "OpenAI".into(),
+            supports_api_key: true,
+            ..Default::default()
+        }];
+        c.reset_setup(&mut s);
+        c.read_setup(&mut s);
+        assert_eq!(
+            s.onboarding.as_ref().unwrap().snapshot.busy,
+            OnboardingBusy::Loading
+        );
+        pump(&mut c, &mut s, |c, s| {
+            c.setup.busy == OnboardingBusy::Idle && s.onboarding.is_some()
+        });
+        (c, s, storage)
+    }
+
+    fn pump(c: &mut Controller, s: &mut UiState, done: impl Fn(&Controller, &UiState) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !done(c, s) {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let update = c
+                .receiver
+                .recv_timeout(remaining)
+                .expect("owned setup response");
+            c.receive(s, update);
+        }
+    }
+
+    fn binding(s: &UiState) -> String {
+        s.onboarding.as_ref().unwrap().snapshot.binding.clone()
+    }
+    fn methods(storage: &Storage) -> Vec<String> {
+        fs::read_to_string(storage.0.join("calls.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<Value>(line).unwrap()["method"]
+                    .as_str()
+                    .unwrap()
+                    .into()
+            })
+            .collect()
+    }
+    fn save(c: &mut Controller, s: &mut UiState, name: &str) {
+        c.onboarding_action(
+            s,
+            binding(s),
+            OnboardingIntent::SaveProfile { name: name.into() },
+        );
+        pump(c, s, |c, _| c.setup.busy == OnboardingBusy::Idle);
+    }
+
+    #[test]
+    fn profile_and_provider_progress_wait_for_ack_and_old_bindings_cannot_finish() {
+        let (mut c, mut s, storage) = fixture();
+        let old = binding(&s);
+        c.onboarding_action(
+            &mut s,
+            old.clone(),
+            OnboardingIntent::SaveProfile {
+                name: "Draft name".into(),
+            },
+        );
+        assert!(!s.onboarding.as_ref().unwrap().snapshot.profile_ready);
+        assert_eq!(
+            s.onboarding.as_ref().unwrap().snapshot.busy,
+            OnboardingBusy::SavingProfile
+        );
+        pump(&mut c, &mut s, |c, _| c.setup.busy == OnboardingBusy::Idle);
+        assert_eq!(
+            s.onboarding.as_ref().unwrap().snapshot.profile_name,
+            "Saved name"
+        );
+        assert_eq!(
+            s.onboarding.as_ref().unwrap().snapshot.step,
+            OnboardingStep::Provider
+        );
+        c.onboarding_action(
+            &mut s,
+            old,
+            OnboardingIntent::Finish {
+                provider_skipped: true,
+            },
+        );
+        let current = binding(&s);
+        c.onboarding_action(
+            &mut s,
+            current.clone(),
+            OnboardingIntent::Finish {
+                provider_skipped: false,
+            },
+        );
+        assert!(!methods(&storage).iter().any(|m| m == "onboarding.finish"));
+        c.onboarding_action(
+            &mut s,
+            current,
+            OnboardingIntent::UseProvider {
+                provider_id: "fixture".into(),
+            },
+        );
+        assert!(!s.onboarding.as_ref().unwrap().snapshot.provider_ready);
+        pump(&mut c, &mut s, |c, _| c.setup.busy == OnboardingBusy::Idle);
+        assert_eq!(
+            s.onboarding.as_ref().unwrap().snapshot.step,
+            OnboardingStep::Tour
+        );
+        let current = binding(&s);
+        c.onboarding_action(
+            &mut s,
+            current,
+            OnboardingIntent::Finish {
+                provider_skipped: false,
+            },
+        );
+        assert!(s.onboarding.is_some());
+        pump(&mut c, &mut s, |_, s| s.onboarding.is_none());
+        assert_eq!(
+            methods(&storage)
+                .iter()
+                .filter(|m| m.as_str() == "onboarding.finish")
+                .count(),
+            1
+        );
+        c.local_host.take().unwrap().stop();
+    }
+
+    #[test]
+    fn partial_write_requires_explicit_read_and_never_automatically_repeats_save() {
+        let (mut c, mut s, storage) = fixture();
+        save(&mut c, &mut s, "Fail after save");
+        assert!(s.onboarding.as_ref().unwrap().snapshot.requires_reload);
+        assert!(!s.onboarding.as_ref().unwrap().snapshot.profile_ready);
+        let old = binding(&s);
+        c.onboarding_action(
+            &mut s,
+            old.clone(),
+            OnboardingIntent::SaveProfile {
+                name: "Changed intent".into(),
+            },
+        );
+        assert_eq!(
+            methods(&storage)
+                .iter()
+                .filter(|m| m.as_str() == "onboarding.saveProfile")
+                .count(),
+            1
+        );
+        c.onboarding_action(&mut s, old, OnboardingIntent::Reload);
+        pump(&mut c, &mut s, |c, _| c.setup.busy == OnboardingBusy::Idle);
+        assert_eq!(
+            s.onboarding.as_ref().unwrap().snapshot.step,
+            OnboardingStep::Provider
+        );
+        assert!(!s.onboarding.as_ref().unwrap().snapshot.requires_reload);
+        assert_eq!(
+            methods(&storage)
+                .iter()
+                .filter(|m| m.as_str() == "onboarding.saveProfile")
+                .count(),
+            1
+        );
+        c.local_host.take().unwrap().stop();
+    }
+
+    #[test]
+    fn cancelled_auth_waits_for_its_receipt_and_late_done_cannot_advance_setup() {
+        let (mut c, mut s, storage) = fixture();
+        save(&mut c, &mut s, "Draft name");
+        let current = binding(&s);
+        c.onboarding_action(
+            &mut s,
+            current.clone(),
+            OnboardingIntent::BeginProvider {
+                provider_id: "openai".into(),
+                auth_type: "api_key".into(),
+            },
+        );
+        pump(&mut c, &mut s, |_, s| s.auth_prompt.is_some());
+        let flow = s.auth_flow.as_ref().unwrap().flow_id.clone();
+        c.onboarding_action(
+            &mut s,
+            current.clone(),
+            OnboardingIntent::CancelAuth {
+                flow_id: flow.clone(),
+            },
+        );
+        assert!(s.auth_prompt.is_none());
+        c.onboarding_action(
+            &mut s,
+            current.clone(),
+            OnboardingIntent::BeginProvider {
+                provider_id: "openai".into(),
+                auth_type: "api_key".into(),
+            },
+        );
+        assert!(
+            s.auth_flow.is_none(),
+            "a replacement cannot outrun cancel acknowledgment"
+        );
+        pump(&mut c, &mut s, |c, _| c.setup.busy == OnboardingBusy::Idle);
+        c.local_event(
+            &mut s,
+            host::Event::Auth(
+                "providers:auth:done".into(),
+                json!({"flowId":flow,"providerId":"openai","cancelled":false}),
+            ),
+        );
+        assert!(!s.onboarding.as_ref().unwrap().snapshot.provider_ready);
+        assert!(!methods(&storage).iter().any(|m| m == "onboarding.setStep"));
+        c.local_host.take().unwrap().stop();
+    }
+
+    #[test]
+    fn host_replacement_drops_delayed_setup_and_retired_actions() {
+        let (mut c, mut s, _storage) = fixture();
+        let retired = binding(&s);
+        let generation = c.setup.generation;
+        let old = serde_json::to_value(c.setup.snapshot.as_ref().unwrap()).unwrap();
+        c.reset_setup(&mut s);
+        c.adopt_setup(&mut s, generation, Ok(old));
+        assert!(s.onboarding.is_none());
+        c.onboarding_action(
+            &mut s,
+            retired,
+            OnboardingIntent::SaveProfile {
+                name: "Retired".into(),
+            },
+        );
+        assert!(s.onboarding.is_none());
+        c.local_host.take().unwrap().stop();
+    }
+}
+
+impl Controller {
+    pub(super) fn reset_setup(&mut self, s: &mut UiState) {
+        let generation = self.setup.generation + 1;
+        self.setup = SetupState {
+            generation,
+            binding: key(),
+            ..Default::default()
+        };
+        s.onboarding = None;
+    }
+
+    fn setup_host_ready(&self, s: &UiState) -> bool {
+        s.host_mode == Some(HostMode::Local)
+            && s.local_host.phase == LocalHostPhase::Ready
+            && self.local_host.as_ref().is_some_and(host::Host::is_alive)
+    }
+
+    fn publish_setup(&self, s: &mut UiState) {
+        if self
+            .setup
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| !snapshot.needs_onboarding())
+        {
+            s.onboarding = None;
+            return;
+        }
+        let saved = self.setup.snapshot.as_ref();
+        let snapshot = OnboardingSnapshot {
+            binding: self.setup.binding.clone(),
+            revision: saved.map(|v| v.revision.clone()).unwrap_or_default(),
+            step: match saved.map(Snapshot::step_index).unwrap_or(0) {
+                0 => OnboardingStep::Profile,
+                1 => OnboardingStep::Provider,
+                _ => OnboardingStep::Tour,
+            },
+            profile_name: saved
+                .and_then(|v| v.profile.as_ref())
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
+            profile_ready: saved.is_some_and(|v| v.onboarding.profile_ready),
+            provider_ready: saved.is_some_and(|v| v.onboarding.provider_ready),
+            selected_provider_id: saved.and_then(|v| v.onboarding.selected_provider_id.clone()),
+            usable_provider_ids: saved
+                .map(|v| {
+                    v.available_providers
+                        .iter()
+                        .filter(|p| p.model_count > 0)
+                        .map(|p| p.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            provider_skipped: false,
+            busy: self.setup.busy,
+            error: self.setup.error.clone(),
+            requires_reload: self.setup.requires_reload,
+        };
+        if let Some(presentation) = &mut s.onboarding {
+            presentation.apply_snapshot(snapshot);
+        } else {
+            s.onboarding = Some(OnboardingPresentation::new(snapshot));
+        }
+    }
+
+    pub(super) fn read_setup(&mut self, s: &mut UiState) {
+        if self.setup.busy != OnboardingBusy::Idle {
+            return;
+        }
+        if self.setup.binding.is_empty() {
+            self.setup.binding = key();
+        }
+        self.request_setup(s, Request::get(), OnboardingBusy::Loading);
+    }
+
+    fn request_setup(&mut self, s: &mut UiState, request: Request, busy: OnboardingBusy) {
+        if !self.setup_host_ready(s) {
+            return;
+        }
+        let Some(host) = self.local_host.clone() else {
+            return;
+        };
+        self.setup.generation += 1;
+        let generation = self.setup.generation;
+        self.setup.busy = busy;
+        self.setup.error = None;
+        self.publish_setup(s);
+        self.spawn(None, move || {
+            let (method, params) = request.into_parts();
+            Update::SetupResult(generation, host.request(method, params))
+        });
+    }
+
+    pub(super) fn adopt_setup(
+        &mut self,
+        s: &mut UiState,
+        generation: u64,
+        result: Result<Value, String>,
+    ) {
+        if generation != self.setup.generation || !self.setup_host_ready(s) {
+            return;
+        }
+        self.setup.busy = OnboardingBusy::Idle;
+        match result.and_then(Snapshot::parse) {
+            Ok(snapshot) => {
+                if self.setup.snapshot.as_ref().map(|v| &v.revision) != Some(&snapshot.revision) {
+                    self.setup.binding = key();
+                }
+                self.setup.snapshot = Some(snapshot);
+                self.setup.requires_reload = false;
+                self.setup.error = None;
+            }
+            Err(error) => {
+                // An error may follow a partial durable write. Only a read can
+                // establish its new revision; never automatically repeat a mutation.
+                self.setup.requires_reload = true;
+                self.setup.error = Some(format!("{error} Reload setup before continuing."));
+            }
+        }
+        self.publish_setup(s);
+    }
+
+    fn owns_setup(&self, s: &UiState, binding: &str) -> bool {
+        self.setup_host_ready(s)
+            && self.setup.binding == binding
+            && s.onboarding
+                .as_ref()
+                .is_some_and(|p| p.snapshot.binding == binding)
+    }
+
+    pub(super) fn onboarding_open_url(&self, s: &UiState, action: &UiAction) -> Option<String> {
+        let UiAction::Onboarding {
+            binding,
+            intent: OnboardingIntent::OpenAuthUrl { flow_id },
+        } = action
+        else {
+            return None;
+        };
+        if !self.owns_setup(s, binding)
+            || s.auth_flow.as_ref().is_none_or(|f| &f.flow_id != flow_id)
+        {
+            return None;
+        }
+        s.auth_url
+            .as_deref()
+            .filter(|url| safe_auth_url(url))
+            .map(str::to_owned)
+    }
+
+    pub(super) fn onboarding_action(
+        &mut self,
+        s: &mut UiState,
+        binding: String,
+        intent: OnboardingIntent,
+    ) {
+        if !self.owns_setup(s, &binding) {
+            return;
+        }
+        match intent {
+            OnboardingIntent::Reload => {
+                if self.setup.busy == OnboardingBusy::Idle && s.auth_flow.is_none() {
+                    self.read_setup(s);
+                }
+            }
+            OnboardingIntent::CancelAuth { flow_id } => {
+                if s.auth_flow.as_ref().is_none_or(|f| f.flow_id != flow_id) {
+                    return;
+                }
+                self.setup.cancelling_flow = Some(flow_id);
+                self.action(s, UiAction::CancelLocalAuth);
+                self.setup.auth = None;
+                self.setup.submitted_prompt = None;
+                // Wait for this exact cancellation's acknowledgment before a
+                // different sign-in may start. Late auth events cannot advance setup.
+                self.setup.busy = OnboardingBusy::ConnectingProvider;
+                self.setup.error = None;
+                self.publish_setup(s);
+            }
+            OnboardingIntent::RespondAuth { flow_id, prompt_id } => {
+                if self.setup.requires_reload
+                    || s.auth_flow.as_ref().is_none_or(|f| f.flow_id != flow_id)
+                    || s.auth_prompt
+                        .as_ref()
+                        .is_none_or(|p| p.prompt_id != prompt_id)
+                    || self.setup.submitted_prompt.as_deref() == Some(&prompt_id)
+                    || s.auth_response.text.len() > 8192
+                {
+                    return;
+                }
+                self.setup.submitted_prompt = Some(prompt_id);
+                self.action(s, UiAction::RespondLocalAuth);
+            }
+            OnboardingIntent::OpenAuthUrl { .. } => {} // Tx handles this on the main thread.
+            intent => {
+                if self.setup.busy != OnboardingBusy::Idle
+                    || self.setup.requires_reload
+                    || s.auth_flow.is_some()
+                {
+                    return;
+                }
+                let Some(saved) = &self.setup.snapshot else {
+                    return;
+                };
+                let request = match intent {
+                    OnboardingIntent::SaveProfile { name } => {
+                        Request::save_profile(&saved.revision, &name)
+                    }
+                    OnboardingIntent::UseProvider { provider_id } => {
+                        if !saved.onboarding.profile_ready {
+                            return;
+                        }
+                        if !saved
+                            .available_providers
+                            .iter()
+                            .any(|p| p.id == provider_id && p.model_count > 0)
+                        {
+                            return;
+                        }
+                        Request::set_provider(&saved.revision, &provider_id)
+                    }
+                    OnboardingIntent::BeginProvider {
+                        provider_id,
+                        auth_type,
+                    } => {
+                        if !saved.onboarding.profile_ready {
+                            return;
+                        }
+                        self.action(
+                            s,
+                            UiAction::ConnectLocalProvider {
+                                provider_id: provider_id.clone(),
+                                auth_type,
+                            },
+                        );
+                        if let Some(flow) = &s.auth_flow {
+                            if flow.provider_id == provider_id {
+                                self.setup.auth = Some((flow.flow_id.clone(), provider_id));
+                                self.setup.busy = OnboardingBusy::ConnectingProvider;
+                                self.setup.error = None;
+                                self.setup.submitted_prompt = None;
+                                self.publish_setup(s);
+                            }
+                        }
+                        return;
+                    }
+                    OnboardingIntent::Finish { provider_skipped } => {
+                        if !saved.onboarding.profile_ready
+                            || (!provider_skipped && !saved.onboarding.provider_ready)
+                        {
+                            return;
+                        }
+                        Request::finish(
+                            &saved.revision,
+                            if provider_skipped {
+                                FinishOutcome::Deferred
+                            } else {
+                                FinishOutcome::Completed
+                            },
+                            if provider_skipped {
+                                None
+                            } else {
+                                saved.onboarding.selected_provider_id.as_deref()
+                            },
+                        )
+                    }
+                    _ => return,
+                };
+                match request {
+                    Ok(request) => {
+                        let busy = match request.method() {
+                            "onboarding.saveProfile" => OnboardingBusy::SavingProfile,
+                            "onboarding.finish" => OnboardingBusy::Finishing,
+                            _ => OnboardingBusy::ConnectingProvider,
+                        };
+                        self.request_setup(s, request, busy);
+                    }
+                    Err(error) => {
+                        self.setup.error = Some(error);
+                        self.publish_setup(s);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn setup_local_action(
+        &mut self,
+        s: &mut UiState,
+        method: &str,
+        result: &Result<Value, String>,
+    ) -> bool {
+        let mut parts = method.split('|');
+        let action = parts.next().unwrap_or("");
+        let owner = parts.next().unwrap_or("");
+        if action == "auth.cancel" && self.setup.cancelling_flow.as_deref() == Some(owner) {
+            self.setup.cancelling_flow = None;
+            self.setup.busy = OnboardingBusy::Idle;
+            if let Err(error) = result {
+                self.setup.requires_reload = true;
+                self.setup.error = Some(format!("{error} Reload setup before continuing."));
+            }
+            self.publish_setup(s);
+            return true;
+        }
+        if action.starts_with("auth.")
+            && result.is_err()
+            && self
+                .setup
+                .auth
+                .as_ref()
+                .is_some_and(|(flow, _)| flow == owner)
+        {
+            self.setup.auth = None;
+            self.setup.submitted_prompt = None;
+            self.setup.busy = OnboardingBusy::Idle;
+            self.setup.requires_reload = true;
+            self.setup.error = result.as_ref().err().cloned();
+            self.publish_setup(s);
+        }
+        false
+    }
+
+    pub(super) fn setup_auth_event(&mut self, s: &mut UiState, channel: &str, value: &Value) {
+        let Some((flow, provider)) = &self.setup.auth else {
+            return;
+        };
+        if value["flowId"].as_str() != Some(flow) || value["providerId"].as_str() != Some(provider)
+        {
+            return;
+        }
+        if channel == "providers:auth:done" {
+            let provider = provider.clone();
+            self.setup.auth = None;
+            self.setup.submitted_prompt = None;
+            self.setup.busy = OnboardingBusy::Idle;
+            if value["cancelled"] != true {
+                if let Some(snapshot) = &self.setup.snapshot {
+                    match Request::set_provider(&snapshot.revision, &provider) {
+                        Ok(request) => {
+                            self.request_setup(s, request, OnboardingBusy::ConnectingProvider)
+                        }
+                        Err(error) => {
+                            self.setup.error = Some(error);
+                            self.publish_setup(s);
+                        }
+                    }
+                }
+            } else {
+                self.publish_setup(s);
+            }
+        } else if channel == "providers:auth:error" {
+            self.setup.auth = None;
+            self.setup.submitted_prompt = None;
+            self.setup.busy = OnboardingBusy::Idle;
+            self.setup.error = Some(string(value, "message").into());
+            self.setup.requires_reload = true;
+            self.publish_setup(s);
+        }
+    }
+}

@@ -190,6 +190,23 @@ fn paths() -> Result<(PathBuf, PathBuf), String> {
     }
 }
 impl Host {
+    #[cfg(test)]
+    pub(crate) fn start_test_at(
+        entry: &Path,
+        root: &Path,
+        events: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        Self::start_at(
+            Path::new("/usr/bin/python3"),
+            entry,
+            root,
+            Arc::new(events),
+            Duration::from_secs(3),
+            Arc::new(Launch::default()),
+        )
+        .map(|(host, _)| host)
+    }
+
     pub fn start(
         launch: Arc<Launch>,
         events: impl Fn(Event) + Send + Sync + 'static,
