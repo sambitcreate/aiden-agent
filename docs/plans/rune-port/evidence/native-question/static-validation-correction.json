@@ -1,0 +1,43 @@
+{
+  "node": "22.23.4",
+  "checks": [
+    {
+      "args": [
+        "--check",
+        "packages/cli/tests/fixtures/rune-native-question.mjs"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "packages/cli/tests/fixtures/rune-native-question.mjs"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "Usage: node rune-native-question.mjs --binary /absolute/native-binary\n"
+    },
+    {
+      "args": [
+        "packages/cli/tests/fixtures/rune-native-question.mjs",
+        "--binary",
+        "relative-binary"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "Usage: node rune-native-question.mjs --binary /absolute/native-binary\n"
+    },
+    {
+      "args": [
+        "packages/cli/tests/fixtures/rune-native-question.mjs",
+        "--binary",
+        "/nonexistent-rune-fixture-binary"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "Native question binary is not an executable file.\n"
+    }
+  ],
+  "runtime": "HELD pending root matching driver/SDK binary"
+}
