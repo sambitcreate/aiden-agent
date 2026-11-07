@@ -7,3 +7,7 @@
 
 - Fresh launcher review caught an oracle gap: checking only the final provider user message could omit an unintended earlier setup message. Require the complete user-content list to equal the one agreed foreground prompt.
 - The review request accidentally concatenated the Node executable path and version; corrected the exact pinned path. An unmatched zsh source glob also failed before rg; use discovered explicit paths. No runtime was substituted or launched.
+
+- The first released native-owned-host run reached native exit zero and one provider request, then failed an independent durable-outcome check. Private diagnostics retained; lease released, profile removed, no timeout. Stopped without rerun or executable edit pending root attribution.
+
+- Targeted first-failure diagnosis found valid OpenAI content represented as one text part rather than a string. Grounded a strict decoder in the pinned serializer and added five pure cases, retaining full one-user/one-POST semantics. Audited every later raw-storage assertion before another run; numeric revocation timestamps and distinct IDs are now explicit. No production change or rerun.

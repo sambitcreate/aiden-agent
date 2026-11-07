@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertSetupPrompt, assertStoppedSetupLaunches } from "./native-setup-oracles.mjs";
 
 const args = process.argv.slice(2);
 if (args.length !== 2 || args[0] !== "--binary" || !isAbsolute(args[1])) {
@@ -92,7 +93,7 @@ try {
   assert.equal(requests.length, 1, "Only the one explicit foreground chat may contact the provider.");
   assert.equal(requests[0].method, "POST"); assert.equal(requests[0].path, "/v1/chat/completions");
   assert.equal(requests[0].body.model, "fixture");
-  assert.deepEqual(requests[0].body.messages.filter(message => message.role === "user").map(message => message.content), ["Verify managed setup"]);
+  assertSetupPrompt(requests[0].body.messages);
   assert.equal(JSON.stringify(requests[0].body.messages).includes("Rune setup fixture"), false, "a display profile must not be injected into the prompt");
   const settings = JSON.parse(readFileSync(join(agent, "aiden.json"), "utf8"));
   assert.equal(settings.profileName, "Rune setup fixture");
@@ -107,7 +108,7 @@ try {
   assert.equal(chat.messages.find(message => message.role === "user").content, "Verify managed setup");
   assert.equal(chat.messages.at(-1).role, "assistant"); assert.equal(chat.messages.at(-1).content, "Setup complete");
   const remote = JSON.parse(readFileSync(join(agent, "remote.json"), "utf8"));
-  assert.equal(remote.devices.length, 2); assert.ok(remote.devices.every(device => device.revokedAt !== undefined));
+  assertStoppedSetupLaunches(remote.devices);
   assert.equal(leaseReleased(), true, "Native Stop must release its managed host lease and socket.");
   assert.equal(readFileSync(homeMarker, "utf8"), "managed-setup-fixture-v1\n");
   assert.equal(readFileSync(projectMarker, "utf8"), "owned-setup-project-v1\n");

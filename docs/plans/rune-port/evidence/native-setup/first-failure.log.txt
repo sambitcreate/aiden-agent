@@ -1,0 +1,1 @@
+Native setup diagnostics retained: /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/rune-native-setup-QC4F3f/diagnostics

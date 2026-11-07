@@ -1,0 +1,44 @@
+{
+  "launcherHead": "0815bdd676a9c257153ed27e827968e2384e4e32",
+  "launcherSha256": "c9c2707fab32fa16595cca477e6b01be12161e8d04dd5b2570d41c0bd6b93efa",
+  "rootSource": "4dc51fe2d3dfdc522c42d236ecf36881dff78d44",
+  "binary": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-platform/aiden-macos/packages/rune-macos/target/debug/aiden-rune",
+  "binarySha256": "7d81169dc22f3efa24e5a39ff5a0a855eb305e35170a3e7b2d844bfbb784143d",
+  "embeddedEntrySha256": "050b012dda16d8d919f6cebbc504d7f29c96320ddcb90e9f0273332ed752af22",
+  "node": "22.23.4",
+  "attempt": 1,
+  "exitCode": 1,
+  "durationSeconds": 3.697573415993247,
+  "deadlines": {
+    "outerMs": 60000,
+    "nativeMs": 30000
+  },
+  "privateDiagnosticDirectory": "/var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/rune-native-setup-QC4F3f/diagnostics",
+  "metadata": {
+    "stage": "independent provider and durable setup outcomes",
+    "node": "v22.23.4",
+    "native": {
+      "code": 0,
+      "signal": null
+    },
+    "nativeTimedOut": false,
+    "outerAborted": false,
+    "providerRequests": 1,
+    "managedLeaseReleased": true,
+    "profileRemoved": true,
+    "certificates": "Owned public identity only, not captured native peer bytes.",
+    "logs": {
+      "native-stdout.log": {
+        "keptBytes": 139,
+        "totalBytes": 139,
+        "truncated": false
+      },
+      "fixture-error.log": {
+        "keptBytes": 446,
+        "totalBytes": 446,
+        "truncated": false
+      }
+    }
+  },
+  "attribution": "Pending root targeted private error inspection; no retry or source change."
+}
