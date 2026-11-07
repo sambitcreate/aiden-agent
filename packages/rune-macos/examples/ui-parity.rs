@@ -5,6 +5,12 @@ mod theme;
 #[path = "../src/ui.rs"]
 mod ui;
 
+#[cfg(test)]
+#[path = "../src/app_shortcuts.rs"]
+mod app_shortcuts;
+#[cfg(test)]
+use app_shortcuts::on_key;
+
 // One existing production UI test feeds real wire events through the coordinator.
 // Keep that test available under `cargo test --all-targets`; these modules are
 // absent from the normal offline fixture executable.
