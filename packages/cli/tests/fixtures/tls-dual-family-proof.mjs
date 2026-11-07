@@ -15,7 +15,7 @@ const base=join(pkg,'build/tls-dual-family');mkdirSync(base,{recursive:true,mode
 const {observeQuestionTls}=await import('./question-tls-observer.mjs');
 const api=await import('../../dist/parity-test-api.js');
 const digest=data=>createHash('sha256').update(data).digest('hex');
-const result={source:'1e7c940d716bc9d8fb90d06347c1104ebd575743',proof:'LAN preflight then private bind then real LAN wildcard bind',requests:0,stage:'setup',bothReadySamePort:false,ownEndpointReached:false,strictErrorCode:null,publicCapture:null,cleanupErrors:0};
+const result={baseSource:'1e7c940d716bc9d8fb90d06347c1104ebd575743',fixtureSha256:digest(readFileSync(fileURLToPath(import.meta.url))),proof:'LAN preflight then private bind then real LAN wildcard bind',requests:0,stage:'setup',bothReadySamePort:false,ownEndpointReached:false,strictErrorCode:null,publicCapture:null,cleanupErrors:0};
 let lan,priv,ls,ps,ld,pd,observation,release=()=>{},originalListen=NetServer.prototype.listen;
 const abort=new AbortController();const deadline=setTimeout(()=>{abort.abort();release();},60000);
 try{
