@@ -1,0 +1,40 @@
+TAP version 13
+# Subtest: setup request preserves exact text in both pinned serializer representations
+ok 1 - setup request preserves exact text in both pinned serializer representations
+  ---
+  duration_ms: 0.560458
+  type: 'test'
+  ...
+# Subtest: an earlier user message cannot hide behind the expected final message
+ok 2 - an earlier user message cannot hide behind the expected final message
+  ---
+  duration_ms: 0.690958
+  type: 'test'
+  ...
+# Subtest: additional text, nontext parts and unexpected fields are never discarded
+ok 3 - additional text, nontext parts and unexpected fields are never discarded
+  ---
+  duration_ms: 0.980667
+  type: 'test'
+  ...
+# Subtest: malformed or altered text is neither coerced nor trimmed
+ok 4 - malformed or altered text is neither coerced nor trimmed
+  ---
+  duration_ms: 3.132375
+  type: 'test'
+  ...
+# Subtest: two stopped launches require distinct IDs and numeric persisted revocations
+ok 5 - two stopped launches require distinct IDs and numeric persisted revocations
+  ---
+  duration_ms: 0.218
+  type: 'test'
+  ...
+1..5
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 43.285084

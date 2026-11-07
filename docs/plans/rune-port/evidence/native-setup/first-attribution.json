@@ -1,0 +1,26 @@
+{
+  "failedAttempt": 1,
+  "failedLauncherHead": "0815bdd676a9c257153ed27e827968e2384e4e32",
+  "failureLine": 95,
+  "cause": "Valid structured OpenAI user content was compared as a string. Actual single text part contains exactly the agreed foreground text.",
+  "nativeResult": "exit zero; generic driver summary reported setup/cancel/completion/workspace/chat/two stopped launches",
+  "requestCount": 1,
+  "laterNodeStorageAssertions": "Not reached in failed run; checked against original source before correction.",
+  "serializer": {
+    "package": "@earendil-works/pi-ai",
+    "version": "1.4.0",
+    "path": "packages/cli/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js",
+    "sha256": "106eb312121137abbe9ad8050e2c9baa1ea27315233c7b8bee8c7820c8b3a6cf",
+    "sourceRange": "convertMessages user branch, lines 933-965, string and structured content forms"
+  },
+  "storageSourceAudit": {
+    "settings": "original AppSettings/profile/onboarding via JsonStore raw aiden.json",
+    "workspaces": "workspace-application.ts saveWorkspace stores raw array with access and folderPath",
+    "index": "chat-store-core.ts writeIndexDurably JSON serializes sorted metadata array",
+    "chat": "chat-store-core.ts writeChat/withStoredImages returns original Chat; types.ts ChatMessage.content is a string",
+    "devices": "remote.ts JsonStore remote.json; aiden-remote-state.ts StoredAidenRemoteDevice.revokedAt is optional number, revokeDevice assigns now()",
+    "lease": "serve.ts finally releases state.ts lease, removing serve.lock; socket cleanup unchanged"
+  },
+  "correction": "Exactly one user message; literal string OR exactly one plain text part; reject extra parts, fields and earlier users. Typed revocation assertion strengthened to distinct launch IDs and numeric timestamps.",
+  "privacy": "Raw private error/stdout and certificate bytes remain uncommitted. No production changes or unmodified rerun."
+}

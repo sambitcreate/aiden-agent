@@ -1,0 +1,55 @@
+{
+  "reviewedBase": "b88a92fd4efd13c6874aac0ac1d8f0f55dc4fe5f",
+  "node": "22.23.4",
+  "fixtureSha256": "c9c2707fab32fa16595cca477e6b01be12161e8d04dd5b2570d41c0bd6b93efa",
+  "checks": [
+    {
+      "args": [
+        "--check",
+        "packages/cli/tests/fixtures/rune-native-setup.mjs"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "packages/cli/tests/fixtures/rune-native-setup.mjs"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "Usage: node rune-native-setup.mjs --binary /absolute/native-binary\n"
+    },
+    {
+      "args": [
+        "packages/cli/tests/fixtures/rune-native-setup.mjs",
+        "--binary",
+        "relative-binary"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "Usage: node rune-native-setup.mjs --binary /absolute/native-binary\n"
+    },
+    {
+      "args": [
+        "packages/cli/tests/fixtures/rune-native-setup.mjs",
+        "--binary",
+        "/nonexistent-rune-setup-fixture-binary"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "Native setup binary is not an executable file.\n"
+    },
+    {
+      "args": [
+        "packages/cli/tests/fixtures/rune-native-setup.mjs",
+        "--binary",
+        "/"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "Native setup binary is not an executable file.\n"
+    }
+  ],
+  "runtime": "HELD pending matching compiled native-owned-host driver and source identity"
+}
