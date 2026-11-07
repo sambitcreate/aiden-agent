@@ -41,7 +41,7 @@ pub fn prepare_assets() -> Result<(), String> {
         .map_err(ToString::to_string)
 }
 
-fn brand(s: &UiState, size: f32) -> El {
+pub(super) fn brand(s: &UiState, size: f32) -> El {
     let asset = brand_asset();
     *asset.wake.lock().unwrap_or_else(|p| p.into_inner()) = if asset.image.is_ready() {
         None
