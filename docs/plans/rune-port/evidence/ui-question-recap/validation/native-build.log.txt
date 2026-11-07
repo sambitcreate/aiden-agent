@@ -1,0 +1,2 @@
+   Compiling aiden-rune v0.2.0 (/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos)
+    Finished `dev` profile [unoptimized] target(s) in 3.67s

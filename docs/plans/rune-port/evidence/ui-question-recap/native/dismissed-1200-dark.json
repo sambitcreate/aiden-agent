@@ -1,0 +1,2055 @@
+{
+  "accessibility": {
+    "bounds": [
+      0.0,
+      0.0,
+      1200.0,
+      800.0
+    ],
+    "children": [
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          1200.0,
+          800.0
+        ],
+        "children": [
+          {
+            "bounds": [
+              0.0,
+              0.0,
+              1200.0,
+              800.0
+            ],
+            "children": [
+              {
+                "bounds": [
+                  0.0,
+                  0.0,
+                  1200.0,
+                  800.0
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      0.0,
+                      0.0,
+                      272.0,
+                      800.0
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          16.0,
+                          22.0,
+                          50.0,
+                          24.0
+                        ],
+                        "name": "Aiden",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus"
+                        ],
+                        "bounds": [
+                          156.0,
+                          16.0,
+                          100.0,
+                          36.0
+                        ],
+                        "key": "new-chat",
+                        "name": "New chat",
+                        "role": "button"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus",
+                          "expand"
+                        ],
+                        "bounds": [
+                          16.0,
+                          68.0,
+                          240.0,
+                          24.0
+                        ],
+                        "key": "workspace-trigger",
+                        "name": "Workspace",
+                        "role": "combo-box",
+                        "states": [
+                          "collapsed"
+                        ],
+                        "value": "Notes"
+                      },
+                      {
+                        "bounds": [
+                          16.0,
+                          108.0,
+                          240.0,
+                          32.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              16.0,
+                              108.0,
+                              232.0,
+                              32.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "click",
+                                  "focus",
+                                  "set-value",
+                                  "replace-selected-text",
+                                  "set-text-selection"
+                                ],
+                                "bounds": [
+                                  24.0,
+                                  114.0,
+                                  224.0,
+                                  20.0
+                                ],
+                                "key": "input",
+                                "name": "Search conversations",
+                                "placeholder": "Search conversations",
+                                "role": "text-input",
+                                "value": ""
+                              }
+                            ],
+                            "key": "value",
+                            "role": "group"
+                          }
+                        ],
+                        "key": "chat-search",
+                        "name": "Search conversations",
+                        "role": "group"
+                      },
+                      {
+                        "actions": [
+                          "scroll-up",
+                          "scroll-down",
+                          "set-scroll-offset"
+                        ],
+                        "bounds": [
+                          16.0,
+                          156.0,
+                          240.0,
+                          500.0
+                        ],
+                        "children": [
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              16.0,
+                              156.0,
+                              240.0,
+                              64.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "click",
+                                  "focus",
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  16.0,
+                                  156.0,
+                                  240.0,
+                                  64.0
+                                ],
+                                "children": [
+                                  {
+                                    "actions": [
+                                      "scroll-into-view"
+                                    ],
+                                    "bounds": [
+                                      28.0,
+                                      168.0,
+                                      216.0,
+                                      20.0
+                                    ],
+                                    "name": "Deterministic E2E response received",
+                                    "role": "label"
+                                  },
+                                  {
+                                    "actions": [
+                                      "scroll-into-view"
+                                    ],
+                                    "bounds": [
+                                      28.0,
+                                      192.0,
+                                      216.0,
+                                      16.0
+                                    ],
+                                    "name": "Today",
+                                    "role": "label"
+                                  }
+                                ],
+                                "key": "chat-fixture-chat",
+                                "name": "Deterministic E2E response received",
+                                "role": "button"
+                              }
+                            ],
+                            "key": "chat-list",
+                            "role": "group"
+                          }
+                        ],
+                        "role": "scroll-view",
+                        "scroll": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ],
+                        "states": [
+                          "clips"
+                        ]
+                      },
+                      {
+                        "bounds": [
+                          16.0,
+                          672.0,
+                          240.0,
+                          16.0
+                        ],
+                        "name": "Comparison fixture",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus"
+                        ],
+                        "bounds": [
+                          16.0,
+                          704.0,
+                          88.0,
+                          36.0
+                        ],
+                        "key": "refresh",
+                        "name": "Refresh",
+                        "role": "button"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus"
+                        ],
+                        "bounds": [
+                          108.0,
+                          704.0,
+                          112.0,
+                          36.0
+                        ],
+                        "key": "disconnect",
+                        "name": "Disconnect",
+                        "role": "button"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus"
+                        ],
+                        "bounds": [
+                          16.0,
+                          756.0,
+                          240.0,
+                          28.0
+                        ],
+                        "key": "appearance",
+                        "name": "Light appearance",
+                        "role": "button"
+                      }
+                    ],
+                    "key": "sidebar",
+                    "name": "Workspaces and conversations",
+                    "role": "navigation"
+                  },
+                  {
+                    "bounds": [
+                      272.0,
+                      0.0,
+                      928.0,
+                      52.0
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          300.0,
+                          16.0,
+                          243.0,
+                          20.0
+                        ],
+                        "name": "Deterministic E2E response received",
+                        "role": "label"
+                      },
+                      {
+                        "bounds": [
+                          555.0,
+                          18.0,
+                          34.0,
+                          16.0
+                        ],
+                        "name": "Notes",
+                        "role": "label"
+                      }
+                    ],
+                    "key": "chat-header",
+                    "role": "group"
+                  },
+                  {
+                    "actions": [
+                      "scroll-up",
+                      "scroll-down",
+                      "set-scroll-offset"
+                    ],
+                    "bounds": [
+                      272.0,
+                      52.0,
+                      928.0,
+                      600.0
+                    ],
+                    "children": [
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          320.0,
+                          52.0,
+                          832.0,
+                          424.0
+                        ],
+                        "children": [
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              416.0,
+                              76.0,
+                              640.0,
+                              40.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  791.0,
+                                  76.0,
+                                  265.0,
+                                  40.0
+                                ],
+                                "name": "Explain the fixture in one sentence.",
+                                "role": "label"
+                              }
+                            ],
+                            "key": "message-fixture-user",
+                            "name": "Message from You",
+                            "role": "group"
+                          },
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              416.0,
+                              140.0,
+                              640.0,
+                              24.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  416.0,
+                                  140.0,
+                                  640.0,
+                                  24.0
+                                ],
+                                "key": "b0",
+                                "name": "This synthetic conversation checks the same text in both Aiden interfaces.",
+                                "role": "label"
+                              }
+                            ],
+                            "key": "message-fixture-assistant",
+                            "name": "Message from Aiden",
+                            "role": "group"
+                          },
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              544.0,
+                              188.0,
+                              512.0,
+                              264.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  544.0,
+                                  188.0,
+                                  512.0,
+                                  60.0
+                                ],
+                                "description": "Dismissed",
+                                "key": "question-recap-synthetic-settled-step-item-0",
+                                "name": "Which format should we use?",
+                                "position": 1,
+                                "role": "list-item"
+                              },
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  544.0,
+                                  256.0,
+                                  512.0,
+                                  60.0
+                                ],
+                                "description": "Dismissed",
+                                "key": "question-recap-synthetic-settled-step-item-1",
+                                "name": "Which checks should run?",
+                                "position": 2,
+                                "role": "list-item"
+                              },
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  544.0,
+                                  324.0,
+                                  512.0,
+                                  60.0
+                                ],
+                                "description": "Dismissed",
+                                "key": "question-recap-synthetic-settled-step-item-2",
+                                "name": "Any extra guidance?",
+                                "position": 3,
+                                "role": "list-item"
+                              },
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  544.0,
+                                  392.0,
+                                  512.0,
+                                  60.0
+                                ],
+                                "description": "Dismissed",
+                                "key": "question-recap-synthetic-settled-step-item-3",
+                                "name": "Anything else?",
+                                "position": 4,
+                                "role": "list-item"
+                              }
+                            ],
+                            "key": "question-recap-synthetic-settled-step",
+                            "name": "Your answers",
+                            "role": "list",
+                            "setSize": 4
+                          }
+                        ],
+                        "key": "transcript-content",
+                        "role": "group"
+                      }
+                    ],
+                    "key": "transcript",
+                    "name": "Conversation",
+                    "role": "log",
+                    "scroll": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "states": [
+                      "live-polite",
+                      "clips"
+                    ]
+                  },
+                  {
+                    "bounds": [
+                      416.0,
+                      652.0,
+                      640.0,
+                      128.0
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          416.0,
+                          652.0,
+                          640.0,
+                          128.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              426.0,
+                              662.0,
+                              620.0,
+                              64.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "scroll-up",
+                                  "scroll-down",
+                                  "set-scroll-offset"
+                                ],
+                                "bounds": [
+                                  426.0,
+                                  662.0,
+                                  620.0,
+                                  64.0
+                                ],
+                                "children": [
+                                  {
+                                    "actions": [
+                                      "click",
+                                      "focus",
+                                      "set-value",
+                                      "replace-selected-text",
+                                      "set-text-selection",
+                                      "scroll-into-view"
+                                    ],
+                                    "bounds": [
+                                      426.0,
+                                      662.0,
+                                      620.0,
+                                      64.0
+                                    ],
+                                    "key": "input",
+                                    "name": "Message Aiden",
+                                    "placeholder": "Message Aiden…",
+                                    "role": "multiline-text-input",
+                                    "selection": [
+                                      1,
+                                      30,
+                                      1,
+                                      30
+                                    ],
+                                    "value": "Continue with a short example."
+                                  }
+                                ],
+                                "key": "scroll",
+                                "role": "scroll-view",
+                                "scroll": [
+                                  0.0,
+                                  0.0,
+                                  0.0
+                                ],
+                                "states": [
+                                  "clips"
+                                ]
+                              }
+                            ],
+                            "key": "composer-input",
+                            "role": "group"
+                          },
+                          {
+                            "actions": [
+                              "click",
+                              "focus",
+                              "expand"
+                            ],
+                            "bounds": [
+                              785.0,
+                              742.0,
+                              225.0,
+                              24.0
+                            ],
+                            "key": "model-trigger",
+                            "name": "Model",
+                            "role": "combo-box",
+                            "states": [
+                              "collapsed"
+                            ],
+                            "value": "Aiden E2E Vision · LM Studio"
+                          },
+                          {
+                            "actions": [
+                              "click",
+                              "focus"
+                            ],
+                            "bounds": [
+                              1018.0,
+                              740.0,
+                              28.0,
+                              28.0
+                            ],
+                            "description": "Send message",
+                            "key": "send",
+                            "name": "Send",
+                            "role": "button",
+                            "shortcut": "⌘↩"
+                          }
+                        ],
+                        "key": "composer",
+                        "role": "group"
+                      }
+                    ],
+                    "description": "Command-Return sends. Runs on your Aiden host.",
+                    "key": "composer-dock",
+                    "role": "group"
+                  }
+                ],
+                "key": "connected-split",
+                "role": "group"
+              }
+            ],
+            "key": "aiden-window",
+            "name": "Aiden",
+            "role": "window"
+          }
+        ],
+        "key": "kit-root",
+        "role": "group"
+      }
+    ],
+    "name": "Aiden UI comparison fixture",
+    "role": "window"
+  },
+  "anim_t": 1.0000000000000013,
+  "animating": false,
+  "dark_system": true,
+  "elements": [
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "kit-root",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root",
+      "rect": [
+        0.0,
+        0.0,
+        1200.0,
+        800.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#181b21ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "aiden-window",
+      "label": "Aiden",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window",
+      "rect": [
+        0.0,
+        0.0,
+        1200.0,
+        800.0
+      ],
+      "role": "window",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "connected-split",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split",
+      "rect": [
+        0.0,
+        0.0,
+        1200.0,
+        800.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#20242cff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar",
+      "label": "Workspaces and conversations",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar",
+      "rect": [
+        0.0,
+        0.0,
+        272.0,
+        800.0
+      ],
+      "role": "navigation",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#0",
+      "rect": [
+        16.0,
+        16.0,
+        240.0,
+        36.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#0/#0",
+      "rect": [
+        16.0,
+        22.0,
+        50.0,
+        24.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Aiden"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#0/#1",
+      "rect": [
+        66.0,
+        34.0,
+        90.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "new-chat",
+      "label": "New chat",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#0/new-chat",
+      "rect": [
+        156.0,
+        16.0,
+        100.0,
+        36.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#0/new-chat/label",
+      "rect": [
+        174.0,
+        24.0,
+        64.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "New chat"
+    },
+    {
+      "blur": 0.0,
+      "expanded": false,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "workspace-trigger",
+      "label": "Workspace",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/workspace-trigger",
+      "rect": [
+        16.0,
+        68.0,
+        240.0,
+        24.0
+      ],
+      "role": "combobox",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "value",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/workspace-trigger/value",
+      "rect": [
+        24.0,
+        72.0,
+        40.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Notes"
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "chevron",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/workspace-trigger/chevron",
+      "rect": [
+        68.0,
+        72.0,
+        16.0,
+        16.0
+      ],
+      "role": "icon",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "chat-search",
+      "label": "Search conversations",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/chat-search",
+      "rect": [
+        16.0,
+        108.0,
+        240.0,
+        32.0
+      ],
+      "role": "textbox",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "value",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/chat-search/value",
+      "rect": [
+        16.0,
+        108.0,
+        232.0,
+        32.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/chat-search/value/#0",
+      "rect": [
+        16.0,
+        124.0,
+        2.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "input",
+      "label": "Search conversations",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/chat-search/value/input",
+      "rect": [
+        24.0,
+        114.0,
+        224.0,
+        20.0
+      ],
+      "role": "textbox",
+      "scale": 1.0,
+      "text": ""
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#3",
+      "rect": [
+        16.0,
+        156.0,
+        240.0,
+        500.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "chat-list",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#3/chat-list",
+      "rect": [
+        16.0,
+        156.0,
+        240.0,
+        64.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#3e97f62e",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "chat-fixture-chat",
+      "label": "Deterministic E2E response received",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#3/chat-list/chat-fixture-chat",
+      "rect": [
+        16.0,
+        156.0,
+        240.0,
+        64.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#3/chat-list/chat-fixture-chat/#0",
+      "rect": [
+        28.0,
+        168.0,
+        216.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Deterministic E2E response received"
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#3/chat-list/chat-fixture-chat/#1",
+      "rect": [
+        28.0,
+        192.0,
+        216.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Today"
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#4",
+      "rect": [
+        16.0,
+        672.0,
+        240.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Comparison fixture"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#5",
+      "rect": [
+        16.0,
+        704.0,
+        240.0,
+        36.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "refresh",
+      "label": "Refresh",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#5/refresh",
+      "rect": [
+        16.0,
+        704.0,
+        88.0,
+        36.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#5/refresh/label",
+      "rect": [
+        34.0,
+        712.0,
+        52.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Refresh"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "disconnect",
+      "label": "Disconnect",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#5/disconnect",
+      "rect": [
+        108.0,
+        704.0,
+        112.0,
+        36.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/#5/disconnect/label",
+      "rect": [
+        126.0,
+        712.0,
+        76.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Disconnect"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "appearance",
+      "label": "Light appearance",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/appearance",
+      "rect": [
+        16.0,
+        756.0,
+        240.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/sidebar/appearance/label",
+      "rect": [
+        78.0,
+        760.0,
+        116.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Light appearance"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#181b21ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1",
+      "rect": [
+        272.0,
+        0.0,
+        928.0,
+        800.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "chat-header",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/chat-header",
+      "rect": [
+        272.0,
+        0.0,
+        928.0,
+        52.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/chat-header/#0",
+      "rect": [
+        300.0,
+        16.0,
+        872.0,
+        20.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/chat-header/#0/#0",
+      "rect": [
+        300.0,
+        16.0,
+        243.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Deterministic E2E response received"
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/chat-header/#0/#1",
+      "rect": [
+        555.0,
+        18.0,
+        34.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Notes"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "transcript",
+      "label": "Conversation",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript",
+      "rect": [
+        272.0,
+        52.0,
+        928.0,
+        600.0
+      ],
+      "role": "log",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "transcript-content",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content",
+      "rect": [
+        320.0,
+        52.0,
+        832.0,
+        424.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "message-fixture-user",
+      "label": "Message from You",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/message-fixture-user",
+      "rect": [
+        416.0,
+        76.0,
+        640.0,
+        40.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#d1d4da18",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/message-fixture-user/#0",
+      "rect": [
+        791.0,
+        76.0,
+        265.0,
+        40.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Explain the fixture in one sentence."
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "message-fixture-assistant",
+      "label": "Message from Aiden",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/message-fixture-assistant",
+      "rect": [
+        416.0,
+        140.0,
+        640.0,
+        24.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/message-fixture-assistant/#0",
+      "rect": [
+        416.0,
+        140.0,
+        640.0,
+        24.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "b0",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/message-fixture-assistant/#0/b0",
+      "rect": [
+        416.0,
+        140.0,
+        640.0,
+        24.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "This synthetic conversation checks the same text in both Aiden interfaces."
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-recap-synthetic-settled-step",
+      "label": "Your answers",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step",
+      "rect": [
+        544.0,
+        188.0,
+        512.0,
+        264.0
+      ],
+      "role": "list",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#d1d4da0e",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-recap-synthetic-settled-step-item-0",
+      "label": "Which format should we use?",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-0",
+      "rect": [
+        544.0,
+        188.0,
+        512.0,
+        60.0
+      ],
+      "role": "listitem",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-0/#0",
+      "rect": [
+        560.0,
+        198.0,
+        480.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Which format should we use?"
+    },
+    {
+      "blur": 0.0,
+      "color": "#a9b2bbff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-0/#1",
+      "rect": [
+        560.0,
+        218.0,
+        480.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Dismissed"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#d1d4da0e",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-recap-synthetic-settled-step-item-1",
+      "label": "Which checks should run?",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-1",
+      "rect": [
+        544.0,
+        256.0,
+        512.0,
+        60.0
+      ],
+      "role": "listitem",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-1/#0",
+      "rect": [
+        560.0,
+        266.0,
+        480.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Which checks should run?"
+    },
+    {
+      "blur": 0.0,
+      "color": "#a9b2bbff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-1/#1",
+      "rect": [
+        560.0,
+        286.0,
+        480.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Dismissed"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#d1d4da0e",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-recap-synthetic-settled-step-item-2",
+      "label": "Any extra guidance?",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-2",
+      "rect": [
+        544.0,
+        324.0,
+        512.0,
+        60.0
+      ],
+      "role": "listitem",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-2/#0",
+      "rect": [
+        560.0,
+        334.0,
+        480.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Any extra guidance?"
+    },
+    {
+      "blur": 0.0,
+      "color": "#a9b2bbff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-2/#1",
+      "rect": [
+        560.0,
+        354.0,
+        480.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Dismissed"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#d1d4da0e",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-recap-synthetic-settled-step-item-3",
+      "label": "Anything else?",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-3",
+      "rect": [
+        544.0,
+        392.0,
+        512.0,
+        60.0
+      ],
+      "role": "listitem",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-3/#0",
+      "rect": [
+        560.0,
+        402.0,
+        480.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Anything else?"
+    },
+    {
+      "blur": 0.0,
+      "color": "#a9b2bbff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/transcript/transcript-content/question-recap-synthetic-settled-step/question-recap-synthetic-settled-step-item-3/#1",
+      "rect": [
+        560.0,
+        422.0,
+        480.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Dismissed"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2",
+      "rect": [
+        272.0,
+        652.0,
+        928.0,
+        148.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0",
+      "rect": [
+        320.0,
+        652.0,
+        832.0,
+        128.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "composer-dock",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock",
+      "rect": [
+        416.0,
+        652.0,
+        640.0,
+        128.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#292e37ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "composer",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock/composer",
+      "rect": [
+        416.0,
+        652.0,
+        640.0,
+        128.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "composer-input",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock/composer/composer-input",
+      "rect": [
+        426.0,
+        662.0,
+        620.0,
+        64.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "scroll",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock/composer/composer-input/scroll",
+      "rect": [
+        426.0,
+        662.0,
+        620.0,
+        64.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "input",
+      "label": "Message Aiden",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock/composer/composer-input/scroll/input",
+      "rect": [
+        426.0,
+        662.0,
+        620.0,
+        64.0
+      ],
+      "role": "textbox",
+      "scale": 1.0,
+      "text": "Continue with a short example."
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock/composer/#1",
+      "rect": [
+        426.0,
+        738.0,
+        620.0,
+        32.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock/composer/#1/#0",
+      "rect": [
+        426.0,
+        754.0,
+        351.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "expanded": false,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "model-trigger",
+      "label": "Model",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock/composer/#1/model-trigger",
+      "rect": [
+        785.0,
+        742.0,
+        225.0,
+        24.0
+      ],
+      "role": "combobox",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#d1d4daff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "value",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock/composer/#1/model-trigger/value",
+      "rect": [
+        793.0,
+        746.0,
+        193.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Aiden E2E Vision · LM Studio"
+    },
+    {
+      "blur": 0.0,
+      "color": "#b0b7c0ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "chevron",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock/composer/#1/model-trigger/chevron",
+      "rect": [
+        990.0,
+        746.0,
+        16.0,
+        16.0
+      ],
+      "role": "icon",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#3177c2ff",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "help": "Send message  ⌘↩",
+      "inert": false,
+      "key": "send",
+      "label": "Send",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock/composer/#1/send",
+      "rect": [
+        1018.0,
+        740.0,
+        28.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "icon",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#1/#2/#0/composer-dock/composer/#1/send/icon",
+      "rect": [
+        1024.0,
+        746.0,
+        16.0,
+        16.0
+      ],
+      "role": "icon",
+      "scale": 1.0
+    }
+  ],
+  "reduced_motion": true,
+  "scale": 1.0,
+  "t": 1.0,
+  "time_scale": 1.0,
+  "title": "Aiden UI comparison fixture",
+  "viewport": [
+    1200.0,
+    800.0
+  ],
+  "warnings": []
+}

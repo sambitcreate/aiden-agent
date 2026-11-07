@@ -1,0 +1,13 @@
+- list "Your answers":
+  - listitem:
+    - paragraph: Which format should we use?
+    - paragraph: Dismissed
+  - listitem:
+    - paragraph: Which checks should run?
+    - paragraph: Dismissed
+  - listitem:
+    - paragraph: Any extra guidance?
+    - paragraph: Dismissed
+  - listitem:
+    - paragraph: Anything else?
+    - paragraph: Dismissed

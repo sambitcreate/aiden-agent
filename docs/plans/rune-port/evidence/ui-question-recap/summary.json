@@ -1,0 +1,58 @@
+{
+  "source_candidate": "7e8dfdaf133947bb5ae8c309f5db49b963a4d0c3",
+  "baseline": "8c5f4ca90f9160888693d16246689507ff7e4647",
+  "reference": "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc",
+  "reference_owning_sources": {
+    "renderer/shared/ask-user-question.ts": {
+      "blob": "98805d21f8f2698e58f1722c0fee1c64222762ae",
+      "sha256": "d7dfac48cbf787aec5dde29db52424b5c1a682063adec733826df1fc20bffce8"
+    },
+    "renderer/components/ask-user-question-recap.tsx": {
+      "blob": "aefd21bf061d1544880295fa92eabe5b365714c3",
+      "sha256": "694a06441cb3cee8408906cf53ce7a76006886742c18fdb7ea173118cb30b4a5"
+    },
+    "renderer/lib/assistant-message-presentation.ts": {
+      "blob": "3164bb9acf6285896d760769635bea8af749e0d5",
+      "sha256": "fd59f953e2710b24db56e2287a5439992359e9278f9e0e03d47397d91131af69"
+    },
+    "renderer/components/message-list.tsx": {
+      "blob": "7290072f41775331e3ad6fee6631fe7b3580a90b",
+      "sha256": "c71fc3eb60a3c22bb96fab61972f12d04e49dd2698841a95dd011eab7347e544"
+    },
+    "renderer/styles.css": {
+      "blob": "a0da3ddaef65d7df2f36de6f11cbbdd51913eabe",
+      "sha256": "eb24e71526f110386b50e5586d11df1c7677ebf61c3ddc774287eb8eb4c72637"
+    },
+    "ios/AidenOnTheGo/Models/AidenChat.swift": {
+      "blob": "99bbd0d14fa37d4bd1f6e1ee09727e289490d86c",
+      "sha256": "d5d4f0d1dd75074df65324092205c59e93c750938b0692f581830a31daba0b79"
+    },
+    "ios/AidenOnTheGo/Features/Remote/AidenChatFeature.swift": {
+      "blob": "f16d35a380d237dc68419ac9bf4e1cf838184d8f",
+      "sha256": "f2afadc2e70289f13663b5337ab7b9a3d72de3272624853fcd3f70c5adb12abb"
+    },
+    "android/app/src/main/java/sbtbiswas/AidenOnTheGo/models/AidenQuestionnaireRecap.kt": {
+      "blob": "961b2b9e0e8841ea7451bff545062705ca89cf27",
+      "sha256": "45ec412141a9e3568c77cd51ca3cf6731943a99bf9d280f2fb6299bacd0a85fc"
+    },
+    "android/app/src/main/java/sbtbiswas/AidenOnTheGo/models/AidenChat.kt": {
+      "blob": "8f73e9e2f4417859006440255ee164e355bbdca5",
+      "sha256": "dd0c9f2de22188a673dbc8c5649dad0750896afb62100f80885e50b5c2bf028b"
+    },
+    "android/app/src/main/java/sbtbiswas/AidenOnTheGo/features/chat/AidenQuestionnaireRecapView.kt": {
+      "blob": "65965983ee6fd07190dc6d71130ff5787ed5403c",
+      "sha256": "d9b1aa7b1e897f05fe0b0925b477695e0da3c3264d3157e5789f5423f5bf6941"
+    }
+  },
+  "narrow_tests": "10passed0.23s; no broad lifecycle suite",
+  "reference_tests": "2passed1.5m; no retries, --fail-on-flaky-tests, real30s host expiry in each theme",
+  "native_states": 16,
+  "native_run": "108aebe28a9743a6906b3effb7453ba7",
+  "reference_states": 12,
+  "limits": [
+    "Fixture-only authoritative read-only inputs, no production mapping",
+    "Post-message anchoring only, not intra-prose chronology",
+    "Provided normalized recap strings preserved; no local response/timeout synthesis",
+    "No live account/mobile/VoiceOver/IME/CJK segmentation/performance/parity-score acceptance"
+  ]
+}
