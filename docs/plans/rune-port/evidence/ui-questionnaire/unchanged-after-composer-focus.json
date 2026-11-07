@@ -1,0 +1,27 @@
+{
+  "previous_run": "e3c2e88ac274478383fb0aef6fa50ef5",
+  "current_run": "0614b6429ddc4989aa92a91a6d4c6383",
+  "claim": "All20coldsyntheticstatePNGsbyteidenticalafterrealcomposerfocusmarker; actualtransitionverifiedbyRuntimeRED/GREEN, nottheseinitialstills.",
+  "sha256": {
+    "ready-1200-light.png": "4bebc911e1d8bc7d6514a11869eed3c060602ee96d18880b34b8a694f37e33fb",
+    "multi-1200-light.png": "3a44b784b9f0f54e1d411d0c8c76a2b756a335a6949305abf5c2326e50c295ef",
+    "custom-1200-light.png": "252b66024a371ae8c1e8a78df7b04e9d1a73264cde24cf299b3933e086e70670",
+    "expired-1200-light.png": "93f712c5d25b502be0a6d7f6e7c6ea137b10ac608cf0c4ed6e09fbd6915b127b",
+    "unknown-1200-light.png": "37c71ca9095c1c0b2ca42dffd4912d0620a5600a62e1dac9d5117391b07d6421",
+    "ready-680-light.png": "81a521316dafdfcd34cb02584b53b020cc939c6a01d7a8f32cf272a2f68d7e05",
+    "multi-680-light.png": "2cf71754986d556fa5646af4f049f8106adb89895fdb9e6dedaec0efd940bd2b",
+    "custom-680-light.png": "846b015fd922ec8bc0702a4227dc577dcc748f24ac3acbd13674c83e13b2523e",
+    "expired-680-light.png": "1c8ec42e9a1da9021afb10ffcbf2f3f57aa84739944d4a1b208dba91ea38f90d",
+    "unknown-680-light.png": "bdf6a13da410895d07f97de7adc957d02ea01b42d121827d271301deaad59f38",
+    "ready-1200-dark.png": "45b7f1db667bd6a307f90dd55d0289a9052c2df2bdd1a8e3afbb60f5adb2c3dc",
+    "multi-1200-dark.png": "663fddcddb41b5b636934e236390cf1cad338bf4f995a0eec04b19f81626cbdd",
+    "custom-1200-dark.png": "267e4e6100c891a51cc5e429f44a588c58d5ffc04edf7b2d2126365ae1639faf",
+    "expired-1200-dark.png": "7374f084e6bb681f326409ae501f50ea056aa563b23afba7138669f8f6eff8d1",
+    "unknown-1200-dark.png": "63bd5568b1e2403330b5d327d6b2809193af167913972d8bdb64eb3288591f34",
+    "ready-680-dark.png": "29a6d47f7689051aa6d6a68f2fa8b2c7d049914399a466577e8958aa3f4822b4",
+    "multi-680-dark.png": "fc72f26382f5aa91a5e68b1d413ae236906cc6200bf60480dcaed6a88803d443",
+    "custom-680-dark.png": "65c6d7b34020314803baba58682171e9cc96c5aaa201455db4d2ba0da8348327",
+    "expired-680-dark.png": "1bd1c50e98dc7092cf2663fe350a850178e754d135642ad1423ff7c8940659d2",
+    "unknown-680-dark.png": "e4dcc94915de8dd05322db98447383375566c7b2984f0230c9f5f9a0bd5d8cdb"
+  }
+}

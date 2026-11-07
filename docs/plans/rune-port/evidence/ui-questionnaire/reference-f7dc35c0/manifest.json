@@ -1,0 +1,71 @@
+{
+  "reference": "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc",
+  "source_archive_sha256": "e2c0b5ef4167832b9f28186cc51e2b1d165289a37a5baff5599b1de24de7637f",
+  "tools_archive_sha256": "7fd7fd14f2f56b7c4e3d0ed2d88a1bb89cc18cdd24ad2822446f3946bb6b9318",
+  "results_archive_sha256": "90bb52b837b708be04d4d2448a714659cf60dc36b71cb2ad21ab098c4f4dd980",
+  "execution": "2 passed (55.3s), no retries, --fail-on-flaky-tests; typescript check and exact archive rebuild passed",
+  "states": [
+    "ready",
+    "multi",
+    "custom"
+  ],
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "sizes": [
+    [
+      1200,
+      800
+    ],
+    [
+      680,
+      560
+    ]
+  ],
+  "limitations": [
+    "Linux Electron reference",
+    "Card state comparison only; synthetic tool transcript differs from static native history",
+    "No real IME/VoiceOver/account/performance acceptance"
+  ],
+  "artifacts": {
+    "light-.last-run.json": "91d1c43004802cd49950d78eb11c8fa7d05da8ffffe219a8b13b2f561bc00903",
+    "dark-ready-1200.aria.txt": "d169e2311f91075491fbeb3da7a62315aa03743bcdec29eac1518d7cbb3c6113",
+    "dark-ready-1200.json": "2efa4a95b6f58ddf02a6951bf3014b78017c9b0000b30e8d1fc1edf6ff947fce",
+    "dark-ready-680.aria.txt": "12a9d80213225257d9cb72eca17f390993c5cabac78e49865ad4eb81858c4c6a",
+    "dark-ready-680.png": "f75906a728f28463bcdca934d7f1ee664d7e582f46260faba62448381d6cecb4",
+    "dark-custom-1200.json": "90b104773417ca61b3cf2e4078d0841a77c7610ce511511e1cc337ced74d0130",
+    "dark-multi-1200.json": "1454c371e9e32e86e5d0301b42720a07169f3a3d6035e0f7dd2b2a8f913e2aeb",
+    "dark-multi-1200.png": "41d8fc5b495b828db760029bfbad44a58dd44429d59435e0b686b48e244adc87",
+    "dark-multi-1200.aria.txt": "6f13901039f2289462635f067037d191f83c5fa7f84d3fcbdd59fa8418550ad3",
+    "dark-multi-680.json": "8853f16c192a31fecc57b4ec835d7f439feae9967411efc57d7c7201fbbff951",
+    "dark-custom-680.json": "c7659e010e417287f39da0d96b3d1dbfd409bebde192e57b3c0d1e03db676bd2",
+    "dark-custom-1200.png": "a812bbd0ae54594a895099830d0162190c79f1b8ff7854ce5ee0eb87526cbf1c",
+    "dark-ready-1200.png": "a8c060ce55687d55d90f263349917104075f1fe6009ddcae574fbc52f907e7c3",
+    "dark-custom-1200.aria.txt": "a630162ef67a757c9a321ddacdbad37a2ca9f4e88bfbf56f2c9f9d9bd64dc063",
+    "dark-multi-680.png": "2936f57b4f5760b99d378cc480dd098e7dea7a2921816543061c21da52432cc3",
+    "dark-custom-680.png": "543979b82c7803db685626d1a4c6255d92657eb5d5d38d2f2461c46c20e7ff4c",
+    "dark-ready-680.json": "a9259d22f52e2af6376e18358a1f9bd1329a7fc4d2733504b07e887a0f4635e1",
+    "dark-custom-680.aria.txt": "e7c60c18177827608072fadaaec5f3a2facada8df4aa3a985bea653ce7c4f8d6",
+    "dark-multi-680.aria.txt": "cc2129927efb9ddb70f3b911acad8fb08b8f7993af9f283753a01e82673c173b",
+    "light-ready-1200.aria.txt": "23803d785e6801f6c58aa7b480a2de754ce391235b788b58bb07620eab288d38",
+    "light-ready-1200.json": "0c4d830012a2beaf8a12b76f0fce1f798a2369aaaf78cc041a603d33ef7cd339",
+    "light-ready-680.aria.txt": "cf15ad3d681cee45759165629360b39b431781e1e640f4b4f4316f20fde63fd0",
+    "light-ready-680.png": "54a7db17d96f92bef1fc8345bef6ea047615535eebd4b0250daac4bab64114b5",
+    "light-custom-1200.json": "17eee978370cecf17ff1318beff5ffef56ebdaaf37980c88a7bff9f3c6178104",
+    "light-multi-1200.json": "960a5fb51dcb756f08115cef9d2d6eb0f1406978d6fa1b6cfc71c862f6d68ab1",
+    "light-multi-1200.png": "a2e6b831f2ae995f233dd934458148a47a60240acfb9d23e4901ab626ca3d631",
+    "light-multi-1200.aria.txt": "f72813a15c5fbaa7c3b4e669c67dcb5a4d20801f199ac84a272dd4f2ea43ce0e",
+    "light-multi-680.json": "8af8d5a6d992312a79da131af469f6a7171a972fabd2d032155523d66af89260",
+    "light-custom-680.json": "fdf35af0207a4373f8ff442c1afd4db6b8c454c90a106a6aab86651fee3bd7f8",
+    "light-custom-1200.png": "0c69b8b49a9d0d88fc497ac07a6bc32a23f93dd0ed14c4b6fd28140cf394fd4a",
+    "light-ready-1200.png": "634c8d5cb6112612d5e35d6ee70d9e2595bbe67a1cc8cd90e39e40e9ea633c1a",
+    "light-custom-1200.aria.txt": "0f8e194e7923b2546be9f3b68e27317e2da7f21ff5db946626428214b060e324",
+    "light-multi-680.png": "d3d97a7500b288a70d3df59c672f799eb24b99c8ac5860be8cc018a66bed9b55",
+    "light-custom-680.png": "1809b13cec4117c9af651f5b5eb47c71e93c87d9ff37ce77f2b573363d9d2d79",
+    "light-ready-680.json": "e05ce1db8ff80f655e15e25c339914550453a6c6c6eaf43c9fa0588a80c310cb",
+    "light-custom-680.aria.txt": "3e1754426fe1dd8b55cb0b94789d595c1b4bf552f342fd3fc42e3b9719cf2571",
+    "light-multi-680.aria.txt": "0ac8ea90dad1a63bf12041cb96117bc3fd02dcdd4277f223818d1a89d3a6f457",
+    "run-receipt.json": "13ba1a64aeb527dc3a031ec615c99ce7308b21d94bc75ceaaf2eea08a4f10b72"
+  }
+}

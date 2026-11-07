@@ -1,0 +1,56 @@
+- status
+- separator "Resize sidebar"
+- main:
+  - heading "Deterministic E2E response received" [level=1]:
+    - button "Deterministic E2E response received"
+  - text: Notes
+  - button "Show Quick View"
+  - button "Show terminal" [disabled]
+  - button "Show Browser"
+  - button "More workspace tools"
+  - button "Show Environment"
+  - region "Conversation":
+    - text: Explain the fixture in one sentence.
+    - button "Copy message"
+    - status
+    - button "Edit in fork" [disabled]
+    - paragraph: This synthetic conversation checks the same text in both Aiden interfaces.
+    - button "Copy message"
+    - status
+    - button "Fork from here" [disabled]
+    - paragraph: "Response details: Took 1.4s, Model aiden-e2e-vision."
+    - text: Choose the prototype review approach.
+    - button "Copy message"
+    - status
+    - button "Edit in fork" [disabled]
+    - group:
+      - status "Ask a question"
+  - region "Which checks should we include?":
+    - tablist "Questions":
+      - tab "1. Approach Has an answer":
+        - text: 1. Approach
+        - img "Has an answer"
+      - tab "2. Checks Has an answer" [selected]:
+        - text: 2. Checks
+        - img "Has an answer"
+    - button "Close questionnaire"
+    - tabpanel "2. Checks Has an answer":
+      - heading "Which checks should we include?" [level=2]
+      - paragraph: 2 of 2 · Select all that apply
+      - group "Checks":
+        - checkbox "Keyboard Recommended Exercise focus and shortcuts." [checked]
+        - checkbox "Layout Recommended Check the minimum window." [checked]
+    - button "Type your own answer"
+    - button "Submit"
+    - button "Skip"
+- button "Main menu"
+- button "Show sidebar"
+- button "Go back" [disabled]
+- button "Go forward" [disabled]
+- button "Set up Aiden Live": Live
+- status: Start Live
+- group "Window":
+  - button "Minimize"
+  - button "Maximize"
+  - button "Close"
+- region "Notifications alt+T"

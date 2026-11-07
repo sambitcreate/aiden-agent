@@ -1,0 +1,56 @@
+- status
+- separator "Resize sidebar"
+- main:
+  - heading "Deterministic E2E response received" [level=1]:
+    - button "Deterministic E2E response received"
+  - button "Show Quick View"
+  - button "Show terminal" [disabled]
+  - button "More workspace tools"
+  - button "Show Environment"
+  - region "Conversation":
+    - text: Explain the fixture in one sentence.
+    - button "Copy message"
+    - status
+    - button "Edit in fork" [disabled]
+    - paragraph: This synthetic conversation checks the same text in both Aiden interfaces.
+    - button "Copy message"
+    - status
+    - button "Fork from here" [disabled]
+    - paragraph: "Response details: Took 1.3s, Model aiden-e2e-vision."
+    - text: Choose the prototype review approach.
+    - button "Copy message"
+    - status
+    - button "Edit in fork" [disabled]
+    - group:
+      - status "Ask a question"
+  - region "Which approach should we use?":
+    - tablist "Questions":
+      - tab "1. Approach Has an answer" [selected]:
+        - text: 1. Approach
+        - img "Has an answer"
+      - tab "2. Checks Has an answer":
+        - text: 2. Checks
+        - img "Has an answer"
+    - button "Close questionnaire"
+    - tabpanel "1. Approach Has an answer":
+      - heading "Which approach should we use?" [level=2]
+      - paragraph: 1 of 2 · Choose an option or write an answer
+      - group "Approach":
+        - button "1 Small change Recommended Keep the existing flow and improve one step."
+        - button "2 Explore first Compare alternatives before making a change."
+    - textbox "Custom answer for Which approach should we use?":
+      - /placeholder: Tell Aiden what to do instead
+      - text: A small, reversible step.
+    - button "Next"
+    - button "Skip"
+- button "Main menu"
+- button "Show sidebar"
+- button "Go back" [disabled]
+- button "Go forward" [disabled]
+- button "Set up Aiden Live": Live
+- status: Start Live
+- group "Window":
+  - button "Minimize"
+  - button "Maximize"
+  - button "Close"
+- region "Notifications alt+T"
