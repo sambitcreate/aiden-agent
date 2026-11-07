@@ -1,6 +1,6 @@
 # Frozen main reconciliation — 2026-11-06
 
-Status: source merge reviewed; acceptance held by two intermittent CLI failures. The shared accepted checkpoint remains `068121efa542ee975f0346785109211d5d2a116a`. Do not start dependent lane changes from this candidate until root publishes acceptance.
+Status: accepted for the bounded prototype after resumed validation and fresh lane/root reviews. The source reference advances to frozen `f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc`. Full parity and release acceptance remain open.
 
 ## Source and contract boundaries
 
@@ -20,7 +20,7 @@ D011 now applies to the registered current-checkout response test: a decision wh
 - CI policy suite: 82 passed. The new macOS Rune job participates in the required aggregate for desktop/CLI changes; hosted execution is pending.
 - Android focused JVM consumers: 217 passed. iOS simulator consumers: 253 passed, five expected physical/signed-device skips. No physical-device, real paired-host or release acceptance claim. Exact commands, logs and results are retained under `build/rune-reconciliation-mobile/validation-summary.md` in the platform checkout.
 
-The full canonical CLI run is not green: 252 passed, two failed, three skipped. Failures were `durable CLI Bots can message each other` (reply deadline) and default Remote startup (`CERT_SIGNATURE_FAILURE`). Exactly one focused rerun passed both cases (two passed, no skips), but neither failure is waived. Retained synthetic Bot state proves the reply was submitted about 14 seconds after the original turn completed, beyond the existing ten-second polling allowance; it does not show a lost courier wakeup. The TLS cause remains unproven because the failed fixture removed its certificate. Assertions and deadlines have not been weakened. An earlier invocation from the wrong repository directory passed these cases but failed a service fixture's relative child path; that invocation is not a substitute for the package-directory suite. Logs are retained as `/tmp/rune-reconcile-cli-package-tests.log` and `/tmp/rune-reconcile-cli-tests.log`.
+The initial full canonical CLI run had 252 passed, two failed and three skipped. Failures were `durable CLI Bots can message each other` (reply deadline) and default Remote startup (`CERT_SIGNATURE_FAILURE`). Exactly one focused rerun passed both cases (two passed, no skips), but neither failure is waived. Retained synthetic Bot state proves the reply was submitted about 14 seconds after the original turn completed, beyond the existing ten-second polling allowance; it does not show a lost courier wakeup. The TLS cause remains unproven because the failed fixture removed its certificate. Assertions and deadlines have not been weakened. An earlier invocation from the wrong repository directory passed these cases but failed a service fixture's relative child path; that invocation is not a substitute for the package-directory suite. Logs are retained as `/tmp/rune-reconcile-cli-package-tests.log` and `/tmp/rune-reconcile-cli-tests.log`.
 
 ## Artifact and next round
 
@@ -33,3 +33,15 @@ Fresh GPT-6.1 Sol high reviewer `reconcile_baseline_review` found no actionable 
 Fresh GPT-6.1 Sol high reviewer `rune_ci_review` found no actionable issues in exact CI/docs commit `19d92d581b83b6c31f18d2aa777834b2765d7c52`. Reviewed clean-checkout prerequisites, required-job selection and failure handling, behavioral tests and bounded claims. The job still requires its first hosted run.
 
 Host now owns bounded repair of the two CLI failures, with explicit permission to merge candidate `19d92d581` into its isolated worktree for that repair. This does not advance the accepted common checkpoint. UI remains at `068121efa` and audits invalidated reference captures and question/approval presentation contracts without new runtime wiring. Root retains platform and integration.
+
+## Resumed validation, November 6
+
+The corrected host source `2ae50eeefa458db58d85f1ac1b0c32b55f8efafe` passed the resumed package-directory CLI run: 260 passed, zero failed and three macOS skips requiring util-linux PTY support. Corrected strict TLS diagnostics and two owned-HOME Bot fixtures also pass. The host evidence candidate is `2c6780cef7e83bbf45e08fe8330fc9ba1d297a04`; see [resumption receipt](evidence/cli-gates/resumed-validation.json). Prior canonical failures remain retained, including the later recurrence with valid post-failure certificates. The original fresh-profile TLS cause remains unproven. This green run does not establish that cause.
+
+Platform assembly `8d52534ed60e9e416ff57e058cc26247cf9b2399` combines that host candidate with the accepted UI audit and identifies the next packaged preview as version 0.2.0 build 3. Fresh lane/root reviews and integrated native/transport/host checks are in progress. The accepted integration branch and installed app have not advanced to this assembly yet. Questionnaire presentation is under development behind synthetic fixtures; live response routing remains a later gate.
+
+## Accepted prototype checkpoint
+
+Fresh GPT-6.1 Sol high integration review cleared assembly `7401c1ccb6c070d3fd554b9c588591474d9c36bf` with no actionable findings after integrated checks. The [retained validation receipt](evidence/main-reconciliation/validation.json) records 60 Rust, four platform-policy, 13 Python, six HTTPS scenarios, root/CLI typechecks, rebuilt CLI and isolated offline host readiness/shutdown. The source/test delta from the reviewed host candidate is empty. The canonical CLI result is 260 passed, zero failed and three macOS PTY skips. Earlier failures remain evidence; fresh-profile TLS cause is still unproven.
+
+This advances the shared source reference for further prototype work. It does not complete the outcome inventory, prove all incoming features, establish 95% UI fidelity or replace hosted/release acceptance. Build 3 packaging and installed-artifact acceptance follow separately. Host owns the next attended question responder slice; UI owns fixture-based questionnaire presentation; root owns transport, durable response attempts and controller integration.

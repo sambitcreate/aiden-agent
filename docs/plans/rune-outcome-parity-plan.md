@@ -124,3 +124,7 @@ Use the lane prompts in [host](rune-port/host-thread.md), [UI](rune-port/ui-thre
 ## Reconciliation progress, 2026-11-06
 
 The frozen-main merge is now a local candidate, with dedicated native CI wiring and focused server/mobile evidence. See the [reconciliation record](rune-port/main-reconciliation.md) for exact refs and the failing CLI gate. It has not advanced the accepted baseline or completed Round 0.
+
+## Accepted source reference, November 6
+
+Frozen main `f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc` is now integrated for bounded prototype work after [reconciliation validation and fresh reviews](rune-port/main-reconciliation.md). Canonical CLI passes 260 cases with three platform skips; integrated native, transport, host and type checks pass. Earlier failures remain retained and the intermittent startup TLS cause is unproven. Full feature inventory and per-state UI/backend acceptance remain open. The initial reference and its historical comparison receipts remain immutable.
