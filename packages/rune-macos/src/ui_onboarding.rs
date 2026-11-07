@@ -673,7 +673,7 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         let mut sidebar = col().w(220.0).h_full().padding(SPACE_XL).gap(SPACE_LG).fill(k.c.bg_deep)
             .child(el().w(56.0).h(56.0).radius(RADIUS_CARD).fill(k.c.bg_accent).center().child(text("A").font(ONBOARDING_HEADING).color(k.c.submit_fg)))
             .child(text("Set up Aiden").font(ONBOARDING_HEADING).color(k.c.text_base).wrap())
-            .child(caption("Add your profile and one model connection. You can change either later in Settings.", k))
+            .child(caption("Set your name and connect a model provider. You can connect another provider later in local host settings.", k))
             .child(el().grow(1.0));
         for (index, label) in ["Your profile", "Model provider", "Ready to go"]
             .iter()
@@ -1149,6 +1149,142 @@ mod tests {
         assert!(!s.show_local_conversations());
         s.onboarding = None;
         assert!(s.show_local_conversations());
+    }
+
+    fn auth_only(s: &UiState, _: &mut Cx<UiState>) -> El {
+        let k = theme::kit(false);
+        match &s.onboarding {
+            Some(p) => super::super::auth_controls_for(s, k, Some(&p.snapshot.binding)),
+            None => super::super::auth_controls(s, k),
+        }
+    }
+
+    #[test]
+    fn retained_auth_editor_cannot_write_after_mount_reload_submission_or_flow_replacement() {
+        for transition in 0..5 {
+            let mut s = auth_state();
+            if transition == 0 {
+                s.onboarding = None;
+            }
+            let mut rt = Runtime::new(s, auth_only, (720.0, 560.0), Env::new(false, 1.0));
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            click(&mut rt, "local-auth-response");
+            rt.key(KeyEvent {
+                key: Key::Text("live edit".into()),
+                mods: Mods::default(),
+            });
+            rt.frame(0.0);
+            assert!(
+                rt.state.auth_response.text.contains("live edit"),
+                "the mounted editor must first demonstrate live edits"
+            );
+            // Retain the mounted input callback while an authoritative poll changes admission.
+            rt.state
+                .auth_response
+                .replace_text("keep-authoritative-response");
+            match transition {
+                0 => {
+                    rt.state.onboarding = Some(OnboardingPresentation::new(snapshot(
+                        OnboardingStep::Provider,
+                    )))
+                }
+                1 => {
+                    rt.state
+                        .onboarding
+                        .as_mut()
+                        .unwrap()
+                        .snapshot
+                        .requires_reload = true
+                }
+                2 => rt.state.auth_submitting = true,
+                3 => rt.state.onboarding.as_mut().unwrap().snapshot.busy = OnboardingBusy::Loading,
+                _ => rt.state.auth_flow.as_mut().unwrap().flow_id = "replacement-flow".into(),
+            }
+            rt.key(KeyEvent {
+                key: Key::Text("stale edit".into()),
+                mods: Mods::default(),
+            });
+            rt.frame(0.0);
+            assert_eq!(
+                rt.state.auth_response.text, "keep-authoritative-response",
+                "transition {transition}"
+            );
+        }
+    }
+
+    #[test]
+    fn retained_auth_radio_cannot_select_for_a_replacement_prompt() {
+        let mut s = auth_state();
+        s.onboarding = None;
+        s.auth_response.replace_text("first");
+        s.auth_prompt.as_mut().unwrap().options = vec![
+            ("first".into(), "First".into()),
+            ("second".into(), "Second".into()),
+        ];
+        let mut rt = Runtime::new(s, auth_only, (720.0, 560.0), Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        click(&mut rt, "local-auth-options/items/item1");
+        assert_eq!(
+            rt.state.auth_response.text, "second",
+            "the mounted radio must first demonstrate a live selection"
+        );
+        let (x, y) = rt.find("local-auth-options/items/item1").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.state.auth_prompt.as_mut().unwrap().prompt_id = "replacement-prompt".into();
+        rt.state.auth_response.replace_text("replacement-response");
+        rt.frame(0.0);
+        assert_eq!(rt.state.auth_response.text, "replacement-response");
+    }
+
+    #[test]
+    fn retained_pointer_cannot_create_chat_or_add_workspace_after_setup_covers_it() {
+        for (key, expected) in [
+            ("new-chat", UiAction::NewChat),
+            ("add-local-workspace", UiAction::AddLocalWorkspace),
+        ] {
+            let mut s = UiState::default();
+            s.reduced_motion = true;
+            s.host_mode = Some(super::super::HostMode::Local);
+            s.local_host.phase = super::super::LocalHostPhase::Ready;
+            s.connected = true;
+            s.workspaces.push(super::super::WorkspaceRow {
+                id: "workspace".into(),
+                name: "Fixture workspace".into(),
+                ..Default::default()
+            });
+            s.models.push(super::super::ModelRow {
+                id: "model".into(),
+                name: "Fixture model".into(),
+                ..Default::default()
+            });
+            s.selected_workspace = Some("workspace".into());
+            s.selected_model = Some("model".into());
+            s.workspace_path
+                .replace_text("/synthetic/no-worker-or-filesystem-action");
+            if key == "new-chat" {
+                assert!(s.show_local_conversations());
+            }
+            let mut rt = runtime(s, (1200.0, 800.0));
+            click(&mut rt, key);
+            assert_eq!(rt.state.pending_actions, vec![expected]);
+            rt.state.pending_actions.clear();
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.state.onboarding = Some(OnboardingPresentation::new(snapshot(
+                OnboardingStep::Profile,
+            )));
+            rt.frame(0.0);
+            assert!(
+                rt.state.pending_actions.is_empty(),
+                "retained {key} must be rejected before the covered layout is rebuilt"
+            );
+        }
     }
 
     #[test]

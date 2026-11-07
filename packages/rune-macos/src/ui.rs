@@ -339,12 +339,9 @@ impl UiState {
 
     pub fn dispatch(&mut self, action: UiAction) {
         if self.onboarding.is_some()
-            && matches!(
+            && !matches!(
                 action,
-                UiAction::RespondLocalAuth
-                    | UiAction::CancelLocalAuth
-                    | UiAction::OpenAuthUrl
-                    | UiAction::ConnectLocalProvider { .. }
+                UiAction::Onboarding { .. } | UiAction::StopLocalHost
             )
         {
             return;
@@ -919,14 +916,35 @@ fn auth_controls(s: &UiState, k: &Kit) -> El {
     auth_controls_for(s, k, None)
 }
 
-fn auth_controls_for(s: &UiState, k: &Kit, binding: Option<&str>) -> El {
-    let auth_enabled = !s.auth_submitting
-        && binding.is_none_or(|binding| {
-            s.onboarding.as_ref().is_some_and(|p| {
+fn auth_edit_admitted(s: &UiState, binding: Option<&str>, flow_id: &str, prompt_id: &str) -> bool {
+    !s.auth_submitting
+        && s.auth_flow
+            .as_ref()
+            .is_some_and(|flow| flow.flow_id == flow_id)
+        && s.auth_prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.prompt_id == prompt_id)
+        && match binding {
+            None => s.onboarding.is_none(),
+            Some(binding) => s.onboarding.as_ref().is_some_and(|p| {
                 p.snapshot.binding == binding
-                    && !p.snapshot.requires_reload
                     && !p.snapshot.revision.is_empty()
-            })
+                    && !p.snapshot.requires_reload
+                    && matches!(
+                        p.snapshot.busy,
+                        OnboardingBusy::Idle | OnboardingBusy::ConnectingProvider
+                    )
+            }),
+        }
+}
+
+fn auth_controls_for(s: &UiState, k: &Kit, binding: Option<&str>) -> El {
+    let auth_enabled = s
+        .auth_flow
+        .as_ref()
+        .zip(s.auth_prompt.as_ref())
+        .is_some_and(|(flow, prompt)| {
+            auth_edit_admitted(s, binding, &flow.flow_id, &prompt.prompt_id)
         });
     let bound_action = |fallback: UiAction, intent: OnboardingIntent| {
         binding.map_or(fallback, |binding| UiAction::Onboarding {
@@ -993,17 +1011,7 @@ fn auth_controls_for(s: &UiState, k: &Kit, binding: Option<&str>) -> El {
                     "Enter response"
                 })
                 .on_edit(move |s: &mut UiState| {
-                    if edit_binding.as_ref().is_none_or(|binding| {
-                        s.onboarding
-                            .as_ref()
-                            .is_some_and(|p| &p.snapshot.binding == binding)
-                            && s.auth_flow
-                                .as_ref()
-                                .is_some_and(|flow| flow.flow_id == edit_flow)
-                            && s.auth_prompt
-                                .as_ref()
-                                .is_some_and(|prompt| prompt.prompt_id == edit_prompt)
-                    }) {
+                    if auth_edit_admitted(s, edit_binding.as_deref(), &edit_flow, &edit_prompt) {
                         &mut s.auth_response
                     } else {
                         &mut s.onboarding_rejected_edit
@@ -1033,17 +1041,12 @@ fn auth_controls_for(s: &UiState, k: &Kit, binding: Option<&str>) -> El {
                 let option_prompt = prompt.prompt_id.clone();
                 options = options.item(RadioItem::new(label, selected).on_select(
                     move |s: &mut UiState| {
-                        if option_binding.as_ref().is_none_or(|binding| {
-                            s.onboarding
-                                .as_ref()
-                                .is_some_and(|p| &p.snapshot.binding == binding)
-                                && s.auth_flow
-                                    .as_ref()
-                                    .is_some_and(|flow| flow.flow_id == option_flow)
-                                && s.auth_prompt
-                                    .as_ref()
-                                    .is_some_and(|prompt| prompt.prompt_id == option_prompt)
-                        }) {
+                        if auth_edit_admitted(
+                            s,
+                            option_binding.as_deref(),
+                            &option_flow,
+                            &option_prompt,
+                        ) {
                             s.auth_response.replace_text(id.clone());
                         }
                     },
