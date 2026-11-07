@@ -132,3 +132,8 @@ Frozen main `f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc` is now integrated for bou
 ## Bounded setup/history delivery, November 7
 
 [Build 5](rune-port/setup-build5.md) delivers original durable setup/profile outcomes, reviewed native onboarding interactions and active-run history/checkpoint handoff in the local standalone prototype. Three isolated worktrees and fresh GPT-6.1 Sol high source/UI/artifact reviews were used. It does not complete Round 0: inventories, calibrated per-state UI acceptance and all backend outcome gates remain open, including the intermittent TLS failure. Next priorities are first-time keyless provider discovery, portable global instruction parity, rich approval scopes and complete activity/queue/steer presentation.
+
+
+## Bounded desktop journey and TLS delivery, November 7
+
+[Build 6](rune-port/desktop-build6.md) delivers automatic internal startup, normal project/chat navigation, exact folder paths and non-first project/history restoration. The three worktrees completed fresh GPT-6.1 Sol high source and artifact reviews. A captured wrong-peer TLS listener collision now has a strict-validation-preserving fix; historical attribution and the unmodified legacy-process startup race remain bounded limitations. Canonical CLI295/0/3, native235 plus focused UI/mobile/packaged gates pass. Installed automatic startup and workspace/model-picker presentation were observed; that does not substitute for live-account or installed restart acceptance. The current visible local host label is being corrected separately. Round0 inventory, independent UI scoring and full outcome acceptance remain active.

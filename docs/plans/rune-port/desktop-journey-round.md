@@ -1,6 +1,6 @@
 # Native desktop critical journey round
 
-Status: implementation in progress, 2026-11-07. Accepted starting checkpoint `205eb981c`, installed build 5. Frozen Aiden outcome reference remains `f7dc35c01`; no upstream rebase or new SDK pin. The product is an Aiden Desktop UI port in Rune with an internally managed Aiden engine. The self-contained server package is implementation reuse, not a CLI product or a required setup step for the person using the app.
+Status: bounded desktop/TLS slice delivered locally in build 6, 2026-11-07; full parity program remains active. Accepted starting checkpoint `205eb981c`, installed build 5. Frozen Aiden outcome reference remains `f7dc35c01`; no upstream rebase or new SDK pin. The product is an Aiden Desktop UI port in Rune with an internally managed Aiden engine. The self-contained server package is implementation reuse, not a CLI product or a required setup step for the person using the app.
 
 ## Critical journey and ownership
 
@@ -52,3 +52,12 @@ Fresh composed review of `c1e715bd` found one P2: the new project picker searche
 The stronger real native journey registers a second folder beside an existing first project, chooses a folder whose name ends in a space and searches its actual parent path in the mounted picker. A distinct trimmed sibling exists. The previous implementation selected the wrong sibling and failed before inference; the exact-folder RED and owned cleanup receipt are retained. The controller now preserves the exact native path. The corrected real native journey passes, including path-based filtering, one foreground completion, original profile/V2 data, untouched baseline workspace, and restoration of the non-first workspace/saved chat on restart. Original deadlines and strict oracles remain; full corrected gates and independent confirmation follow.
 
 The corrected complete Rune gate passes 235 Rust, four platform, thirteen Python UI and 32 tooling cases; all-target compilation passes. The stronger real native journey passes against debug SHA3764d0235e3ba3379752648aceba0e3455b0c178363e7ad64c91c966b7d7dab7 and unchanged reviewed host entry c11cda002e92d9c796d2846a44d6df4928118c49fd61a9bf112e80df9dea1b5a. The one integrated canonical CLI run passed 295 cases, zero failures and three existing PTY skips in124.193 seconds. Only native controller/manual-composition fixture changes follow that CLI run; CLI production and registered suite inputs remain unchanged. Fresh composed correction review is required before build6 packaging.
+
+
+## Delivered checkpoint, November 7
+
+Fresh composed GPT-6.1 Sol high review cleared corrected source `9603557d` with no residual P0–P2 findings. [Build 6](desktop-build6.md) passed the exact packaged HTTPS, real native setup/project/chat/restart, question/recap, offline-host and sixteen-scene gates. Independent pre-install and post-GUI artifact review verifies installed/staged/extracted/ZIP equality, signatures, provenance and notices. Installed CUA observation confirms automatic Opening Aiden and later workspace/new-conversation/model-picker presentation; no installed profile-entry or Quit/reopen acceptance is inferred. The session was left untouched. Source tests and packaged synthetic restart acceptance remain separate from that observation.
+
+The host lane's [listener-ownership repair](host-tls-listener-ownership.md) now has captured causal wrong-peer proof, behavioral RED/GREEN, narrowly scoped embedded collision recovery and fresh independent review. The original uncaptured intermittent handshake's attribution remains an inference; an unmodified legacy process can still race if its obsolete preflight precedes the new listener claim.
+
+The visible managed-local host name still says Aiden CLI in installed build 6. A bounded UI correction is being reviewed separately; remote host names must remain truthful. This does not turn the product into a CLI and no public CLI surface is added. Numerical UI/full backend outcome parity and the remaining catalog gaps listed above stay open.

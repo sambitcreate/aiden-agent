@@ -1,0 +1,184 @@
+{
+  "productionSource": "9603557d943e06582d526ae7ba127e49c85c58ac",
+  "version": "0.2.0",
+  "build": 6,
+  "status": "exact bundle gates passed; installed equality and independent post-GUI artifact review clear",
+  "sourceReviews": {
+    "desktopController": "clear1344ca2e",
+    "ui": "clear8c9861c87; final2e04f525",
+    "tls": "clearc55bbc753; final989870d3",
+    "composed": "clear9603557d after private-paths P2"
+  },
+  "checks": {
+    "rust": 235,
+    "platform": 4,
+    "pythonUiHarness": 13,
+    "tooling": 32,
+    "allTargets": "pass",
+    "uiFocused": 89,
+    "uiIndependentDesktop": 13,
+    "uiRenders": 36,
+    "uiRuntimeWarnings": 0,
+    "canonicalCli": {
+      "pass": 295,
+      "fail": 0,
+      "skip": 3,
+      "seconds": 124.193,
+      "source": "c1e715bd; unchanged CLI production and registered tests thereafter"
+    },
+    "ios": {
+      "pass": 9,
+      "fail": 0,
+      "skip": 0,
+      "ownedSimulatorRemoved": true
+    },
+    "android": {
+      "pass": 52,
+      "fail": 0,
+      "skip": 0
+    },
+    "exactBundle": {
+      "httpsScenarios": 6,
+      "nativeDesktopJourney": "pass, exact whitespace folder + path search + non-first project/chat restore + one completion + two owned shutdowns",
+      "nativeQuestion": "pass, zero startup inference + two provider requests + raw answer + saved recap",
+      "relocatedOfflineHost": "pass",
+      "headlessScenes": 16,
+      "sceneWarnings": 0
+    }
+  },
+  "logs": [
+    {
+      "path": "build/rune-desktop-journey/build6-package.log",
+      "sha256": "728c4141d425c262c036cd16a9ceb08783890afaffa04dfc52dda3a94ee33c56",
+      "bytes": 7421
+    },
+    {
+      "path": "build/rune-desktop-journey/build6-transport.log",
+      "sha256": "0c81c94e3b06ad7e661b54b97aa3ef5941d31ede08fa171359e2ba392659ae5a",
+      "bytes": 539
+    },
+    {
+      "path": "build/rune-desktop-journey/build6-desktop-journey.log",
+      "sha256": "e18fcdabdd76e2cb4e11f55e74986f4a3aba2330d031b9dd308865ee7e7852dd",
+      "bytes": 143
+    },
+    {
+      "path": "build/rune-desktop-journey/build6-question.log",
+      "sha256": "130820fd4899dad62b09cfd5be4cd85c3cdff017f2eb5060827a5a9ddf989572",
+      "bytes": 146
+    },
+    {
+      "path": "build/rune-desktop-journey/build6-host-smoke.log",
+      "sha256": "a146d90cd1fd0ae4d432fefcbb74e0ee8156d4252a94de1c421c77ac21ef91ad",
+      "bytes": 167
+    },
+    {
+      "path": "build/rune-desktop-journey/build6-structural.log",
+      "sha256": "719524ef22981c5bc93291d764c7526e0edc4b2203ce9d369f440c437b5b17e9",
+      "bytes": 378
+    },
+    {
+      "path": "build/rune-desktop-journey/paths-final-rune-suite.log",
+      "sha256": "79928e4c0a0d5f7220994bc019f97b362308b3916665809b444a1fbddf08bfe7",
+      "bytes": 29812
+    },
+    {
+      "path": "build/rune-desktop-journey/paths-all-targets.log",
+      "sha256": "e5862d5c6dd06c6b9c1fef2053af48868168ad673454cb17bcf22f1d7f5db08a",
+      "bytes": 5606
+    },
+    {
+      "path": "build/rune-desktop-journey/cli-canonical-current.log",
+      "sha256": "d2a50bc2e8f37278e37c5f348e818dd4c23c444acca1c645cda9cc7d6d4f5e99",
+      "bytes": 74813
+    },
+    {
+      "path": "build/rune-desktop-journey/private-paths-red.log",
+      "sha256": "2a39daa149ed4a804ad027b2d5f0e23d01f4ac18b8882e1f708d030b64ae9860",
+      "bytes": 3910
+    },
+    {
+      "path": "build/rune-desktop-journey/private-paths-green-corrected.log",
+      "sha256": "02d8d42d8358babfc3a7a541810571b47cb4b336671dd04f1594f26f348707b0",
+      "bytes": 4161
+    },
+    {
+      "path": "build/rune-desktop-journey/exact-folder-red.log",
+      "sha256": "04472e6e20473da3f6a7779859f9ff9f3e62d20f96556648bd2c68754b4f556e",
+      "bytes": 121
+    },
+    {
+      "path": "build/rune-desktop-journey/exact-folder-green.log",
+      "sha256": "e18fcdabdd76e2cb4e11f55e74986f4a3aba2330d031b9dd308865ee7e7852dd",
+      "bytes": 143
+    },
+    {
+      "path": "build/rune-desktop-journey/ios-tls.log",
+      "sha256": "529b6ad0ad8904fb194fb931fedc2797533cab5e5a7431d40b631736558359f3",
+      "bytes": 46690
+    },
+    {
+      "path": "build/rune-desktop-journey/android-remote-configured.log",
+      "sha256": "dfb36401bd713ecbccefa8cd26518e2b7cb6e3ea752e08fb71236b035a036e01",
+      "bytes": 2096
+    },
+    {
+      "path": "build/rune-desktop-journey/build6-installed-structural.log",
+      "sha256": "0dce55d34159005f41664ec9c3b8af632e19c5f9b2fe35a7a9d9561b05a12710",
+      "bytes": 377
+    }
+  ],
+  "limits": [
+    "No95percentUI/100percentfullbackendcatalog acceptance",
+    "No live provider, physical device, IME or VoiceOver acceptance",
+    "No hosted CI, notarization or release publishing",
+    "Historical b80 handshake was not captured; attribution to reproduced endpoint-ownership defect remains inference",
+    "An unmodified legacy LAN process whose old preflight predates the new bind can still race; ordinary already-bound legacy IPv4/IPv6 listeners are avoided"
+  ],
+  "artifact": {
+    "archiveSha256": "b98cc9acfbbd2f845bf3607dcd8ed6635cb3ced14140c9b10a381535bac0b3eb",
+    "archiveBytes": 62183237,
+    "fileCount": 1742,
+    "directoryCount": 749,
+    "nativeSha256": "d1d59dc2fba53b1f34ae959277cb5c78dadba1dcef5bf56d6512e66312cb3784",
+    "bundledHostFileCount": 319,
+    "rustPackages": 336,
+    "npmPackages": 191,
+    "noticeEvidenceEntriesVerified": 826,
+    "installedEqualsStaged": true
+  },
+  "packagedQuestionWrapper": {
+    "onlyBundledHostEntryChanged": true,
+    "originalSha256": "8e2f9199ef65eafc06aef2c332213ecdacbca965751d6cc91b1f7a22458cf65f",
+    "wrapperSha256": "3b3cf08dfbf7fc90ac9f84d3701730fa0009c52654f758a7175dc43e421e2271"
+  },
+  "installedGui": {
+    "tool": "cua_repl",
+    "observed": [
+      "Automatic Opening Aiden startup without host choice or manual Start",
+      "Later workspace projects, New conversation, bottom composer and open native Z.AI model picker"
+    ],
+    "interaction": "Read-only after startup; current workspace/model state was already present and was left untouched",
+    "notObserved": [
+      "Fresh-profile typing/empty guard in installed6",
+      "Quit/reopen of installed6",
+      "Live provider inference"
+    ],
+    "finding": "Managed-local sidebar still displays upstream Aiden CLI host label; separate bounded UI fix in progress"
+  },
+  "install": {
+    "installed": "/Users/sambitbiswas/Applications/Aiden Rune.app",
+    "backup": "/Users/sambitbiswas/Applications/Aiden Rune.app.backup-20261107T212544Z",
+    "utc": "20261107T212544Z"
+  },
+  "artifactReview": {
+    "reviewer": "GPT-6.1 Sol high independent build6_artifact_review",
+    "source": "9603557d943e06582d526ae7ba127e49c85c58ac",
+    "preInstall": "clear",
+    "postGuiInstalled": "clear",
+    "files": 1742,
+    "directories": 749,
+    "signatures": "strict installed/stage/extracted app and Node pass",
+    "independentRebuild": false
+  }
+}
