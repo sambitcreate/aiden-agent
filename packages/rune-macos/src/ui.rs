@@ -48,6 +48,8 @@ const AUTH_RESPONSE_TOO_LONG: &str = "This sign-in response is too long. Shorten
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiAction {
+    /// Explicit temporary-workspace creation, never the Desktop No workspace lifecycle.
+    CreateScratchWorkspace,
     Onboarding {
         binding: String,
         intent: OnboardingIntent,
@@ -181,6 +183,8 @@ struct ConversationPresentation {
 }
 
 pub struct UiState {
+    /// Normal app entry is managed by the controller; offline/legacy fixtures opt out.
+    pub desktop_mode: bool,
     pub onboarding: Option<OnboardingPresentation>,
     pub host_mode: Option<HostMode>,
     pub local_host: LocalHostState,
@@ -231,6 +235,7 @@ pub struct UiState {
     pairing_payload_visible: bool,
     local_chat_open: bool,
     local_provider_picker_open: bool,
+    settings_open: bool,
 }
 
 impl Default for UiState {
@@ -240,6 +245,7 @@ impl Default for UiState {
         let mut pairing_payload = TextEdit::new("");
         pairing_payload.set_secure(true);
         Self {
+            desktop_mode: false,
             onboarding: None,
             host_mode: None,
             local_host: LocalHostState::default(),
@@ -289,6 +295,7 @@ impl Default for UiState {
             pairing_payload_visible: false,
             local_chat_open: false,
             local_provider_picker_open: false,
+            settings_open: false,
         }
     }
 }
@@ -455,6 +462,7 @@ impl UiState {
 
     pub fn chat_visible(&self) -> bool {
         self.connected
+            && !self.settings_open
             && match self.host_mode {
                 Some(HostMode::Remote) => true,
                 Some(HostMode::Local) => {
@@ -470,6 +478,7 @@ impl UiState {
 
     fn conversation_uncovered(&self) -> bool {
         self.auth_flow.is_none()
+            && !self.settings_open
             && self.onboarding.is_none()
             && self.auth_prompt.is_none()
             && !self.model_picker_open
@@ -505,6 +514,21 @@ impl UiState {
     pub fn show_local_conversations(&mut self) -> bool {
         let ready = self.local_conversations_ready();
         if ready {
+            self.local_chat_open = true;
+        }
+        ready
+    }
+
+    /// Desktop visibility is independent of send readiness. Root calls this only after
+    /// authoritative startup/setup completion; workspace and model selection stay real.
+    pub fn show_desktop_conversations(&mut self) -> bool {
+        let ready = self.desktop_mode
+            && self.onboarding.is_none()
+            && self.host_mode == Some(HostMode::Local)
+            && self.local_host.phase == LocalHostPhase::Ready
+            && self.connected;
+        if ready {
+            self.settings_open = false;
             self.local_chat_open = true;
         }
         ready
