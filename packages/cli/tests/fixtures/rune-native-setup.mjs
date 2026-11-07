@@ -92,7 +92,7 @@ try {
   assert.equal(requests.length, 1, "Only the one explicit foreground chat may contact the provider.");
   assert.equal(requests[0].method, "POST"); assert.equal(requests[0].path, "/v1/chat/completions");
   assert.equal(requests[0].body.model, "fixture");
-  assert.equal(requests[0].body.messages.filter(message => message.role === "user").at(-1).content, "Verify managed setup");
+  assert.deepEqual(requests[0].body.messages.filter(message => message.role === "user").map(message => message.content), ["Verify managed setup"]);
   assert.equal(JSON.stringify(requests[0].body.messages).includes("Rune setup fixture"), false, "a display profile must not be injected into the prompt");
   const settings = JSON.parse(readFileSync(join(agent, "aiden.json"), "utf8"));
   assert.equal(settings.profileName, "Rune setup fixture");
