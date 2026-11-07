@@ -1,0 +1,41 @@
+{
+  "fixtureHead": "bc456e4049e34833ad627d02c616ec0e1158a49b",
+  "node": "22.23.4",
+  "attempt": 1,
+  "exitCode": 1,
+  "nativeCandidate": {
+    "baseHead": "8483a25cb8888d914e4b4bfde65b5fcee0f222f2",
+    "files": {
+      "packages/rune-macos/src/controller.rs": "43990eb86e26c1912caf34f6e8a6f17646396039b752512a98c671b9ec0bb6d6",
+      "packages/rune-macos/src/credentials.rs": "8dfee91d002914fd2d6537f03a998597c9d7b0c82f5a9f579eea291e7ac297dc",
+      "packages/rune-macos/src/host.rs": "9fa1d887991ab0055510386303b9f4466c7bdd628fc0fff2eb315ea170fc18c1",
+      "packages/rune-macos/src/idempotency.rs": "ac18769d80e642f3c7876e06187bc3ecf6a66d5cba996a1b5beaac59237bfaae",
+      "packages/rune-macos/src/main.rs": "94df007a75bf69fbfbadd47305443f57e6601f5e35559f577ee08f93e85b06d2",
+      "packages/rune-macos/src/managed_question_fixture.rs": "3591b3e0bc1ce8b754971568d6f103cc69823d370f75fbdb1987b5599b635bd0",
+      "packages/rune-macos/src/remote.rs": "988880556e4feb74b6fc9a07e70684a5dc3f9a404738a42d66b39ec02a747c2b",
+      "packages/rune-macos/src/remote_question_recaps.rs": "e28706343a0af9d279ec987bbddc47506433b03e35af20480195e696dd0d756b",
+      "packages/rune-macos/src/theme.rs": "ac68157317fa8af0ecaabcd160ed127a4f515b107b25ec69b17c81ea31bd3fc6",
+      "packages/rune-macos/src/ui.rs": "6f0fecc6660a835735f6da53f31d0fea6006fcdcbf5f40f60514082e22fd6b7e",
+      "packages/rune-macos/src/ui_question.rs": "15e5b790d5d372ef11aa552f6f332ce4ba10584be8eab16d0e75dc4d8eac3bdf",
+      "packages/rune-macos/src/ui_question_recap.rs": "5cbfc1591d33bd0c7a0fc807400e8cc432c7efe6e54027aee6d5e227e11725d7",
+      "packages/rune-macos/Cargo.toml": "5edcce15570bb5c74f0f1930ada22c657c31fde89985debaaaea30fff5891531",
+      "packages/rune-macos/Cargo.lock": "7f1bfc44eaddbed3655175a0a0787a35aeaf6d3fb8a74bc753cb138838fe1eab",
+      "packages/rune-macos/vendor/rune/rune-focus-provenance.json": "4e991a5d81dfe4c8a3c6a414d3daef5bd51441a0d64c723e49745171a5da80ac"
+    },
+    "binary": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-platform/aiden-macos/packages/rune-macos/target/debug/aiden-rune",
+    "sourceManifestSha256": "7b1b836d704c444943b74fb4690030c2d213de9b5a88c42e4438882d0a7d388d",
+    "binarySha256": "69e59f20fefbba3328ec490d45b14db8098bf2166dcb3592b6550889f31ba69e"
+  },
+  "stage": "embedded host startup",
+  "host": {
+    "code": 0,
+    "signal": null
+  },
+  "native": null,
+  "providerRequests": 0,
+  "outerAborted": false,
+  "privateDeviceRevoked": true,
+  "profileRemoved": true,
+  "privateDiagnosticDirectory": "/var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/rune-native-question-lA5Jf8/diagnostics",
+  "attribution": "Root inspected the targeted private assertion: noWorkspace expected true but was undefined. createScratch is a managed folder; noWorkspace denotes a different hidden per-chat workspace. Fixture seam correction only; no native/provider call or TLS request failure."
+}
