@@ -9,6 +9,24 @@ use crate::theme::{
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
+pub(super) fn connect_other_host(s: &mut UiState) {
+    if s.desktop_mode
+        && matches!(s.host_mode, None | Some(HostMode::Local))
+        && !s.connected
+        && !s.local_host.owned
+        && matches!(
+            s.local_host.phase,
+            LocalHostPhase::Stopped | LocalHostPhase::Failed
+        )
+        && s.onboarding.is_none()
+        && s.auth_flow.is_none()
+        && s.auth_prompt.is_none()
+    {
+        s.settings_open = false;
+        s.dispatch(UiAction::ChooseHostMode(HostMode::Remote));
+    }
+}
+
 pub fn startup(s: &UiState, k: &Kit) -> El {
     let (title, detail, waiting) = match s.local_host.phase {
         LocalHostPhase::Failed => (
@@ -72,21 +90,7 @@ pub fn startup(s: &UiState, k: &Kit) -> El {
         content = content.child(
             Button::new("Connect to another Aiden host…")
                 .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut UiState| {
-                    if s.desktop_mode
-                        && s.onboarding.is_none()
-                        && matches!(s.host_mode, None | Some(HostMode::Local))
-                        && !s.connected
-                        && !s.local_host.owned
-                        && matches!(
-                            s.local_host.phase,
-                            LocalHostPhase::Stopped | LocalHostPhase::Failed
-                        )
-                    {
-                        s.settings_open = false;
-                        s.dispatch(UiAction::ChooseHostMode(HostMode::Remote));
-                    }
-                })
+                .on_press(connect_other_host)
                 .build(k)
                 .key("desktop-connect-host"),
         );
@@ -513,6 +517,44 @@ mod flow_tests {
     }
 
     #[test]
+    fn advanced_remote_exit_from_stopped_settings_admits_the_connected_conversation() {
+        for phase in [LocalHostPhase::Stopped, LocalHostPhase::Failed] {
+            let mut rt = runtime(ready(), (1200.0, 800.0));
+            admit_project(&mut rt);
+            type_draft(&mut rt, "Continue on my other host");
+            click(&mut rt, "host-settings");
+            rt.state.connected = false;
+            rt.state.local_host.phase = phase;
+            rt.state.local_host.owned = false;
+            rt.invalidate();
+            rt.frame(0.0);
+            click(&mut rt, "choose-another-host");
+            // The legacy chooser path also reaches Remote before the regression fix.
+            if rt.find("choose-remote").is_some() {
+                click(&mut rt, "choose-remote");
+            }
+            assert_eq!(
+                rt.state.pending_actions,
+                vec![UiAction::ChooseHostMode(HostMode::Remote)]
+            );
+            rt.state.pending_actions.clear();
+            // Only the controller's acknowledged connection makes the remote shell usable.
+            rt.state.host_mode = Some(HostMode::Remote);
+            rt.state.connected = true;
+            rt.invalidate();
+            rt.frame(0.0);
+            assert!(
+                rt.find("composer-input").is_some(),
+                "Remote must not retain the local Settings cover"
+            );
+            assert!(rt.state.conversation_interactive());
+            assert_eq!(rt.state.draft.text, "Continue on my other host");
+            click(&mut rt, "send");
+            assert_eq!(rt.state.pending_actions, vec![UiAction::Send]);
+        }
+    }
+
+    #[test]
     fn native_folder_cancel_preserves_draft_and_picker_selection_requests_only_add() {
         let mut rt = runtime(ready(), (1200.0, 800.0));
         type_draft(&mut rt, "Draft before choosing a folder");
@@ -597,6 +639,18 @@ mod flow_tests {
         click(&mut rt, "desktop-return");
         assert!(rt.find("desktop-welcome").is_some());
         assert!(rt.state.selected_workspace.is_none() && rt.state.selected_model.is_none());
+        admit_project(&mut rt);
+        click(&mut rt, "host-settings");
+        assert!(
+            rt.find("open-local-conversations").is_none(),
+            "Desktop Settings uses its working Back to Aiden control"
+        );
+        click(&mut rt, "desktop-return");
+        assert!(rt.find("composer-input").is_some());
+        assert_eq!(
+            rt.state.selected_workspace.as_deref(),
+            Some("acknowledged-project")
+        );
     }
 
     #[test]

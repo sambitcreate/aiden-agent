@@ -981,7 +981,7 @@ fn local_settings(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
     if let Some(error) = &s.error {
         page = page.child(notice(error, true, k));
     }
-    if chat_ready {
+    if chat_ready && !s.desktop_mode {
         page = page.child(
             Button::new("Open conversations")
                 .variant(ButtonVariant::Submit)
@@ -1011,9 +1011,19 @@ fn local_settings(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
         && s.auth_flow.is_none()
     {
         header = header.child(
-            Button::new("Choose another host")
+            Button::new(if s.desktop_mode {
+                "Connect to another Aiden host…"
+            } else {
+                "Choose another host"
+            })
                 .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut UiState| s.host_mode = None)
+                .on_press(|s: &mut UiState| {
+                    if s.desktop_mode {
+                        desktop::connect_other_host(s);
+                    } else {
+                        s.host_mode = None;
+                    }
+                })
                 .build(k)
                 .key("choose-another-host"),
         );
