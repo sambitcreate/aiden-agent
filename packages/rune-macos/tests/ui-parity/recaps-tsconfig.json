@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.json","include":["recaps-reference.config.ts","recaps-reference.spec.ts"]}

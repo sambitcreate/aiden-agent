@@ -159,6 +159,66 @@ fn questions_unknown(s: &mut UiState) {
     s.pending_question.as_mut().unwrap().display = QuestionDisplayState::Unknown;
 }
 
+fn recap_answered(s: &mut UiState) {
+    chat(s);
+    s.set_question_recaps(vec![QuestionRecapRow {
+        id: "synthetic-settled-step".into(),
+        after_message_id: "fixture-assistant".into(),
+        recap: QuestionRecap {
+            outcome: QuestionRecapOutcome::Answered,
+            items: vec![
+                QuestionRecapItem {
+                    header: "Format".into(),
+                    question: "Which format should we use?".into(),
+                    answer: QuestionRecapAnswer::Option("Plain text".into()),
+                },
+                QuestionRecapItem {
+                    header: "Checks".into(),
+                    question: "Which checks should run?".into(),
+                    answer: QuestionRecapAnswer::Multi(vec!["Keyboard".into(), "Layout".into()]),
+                },
+                QuestionRecapItem {
+                    header: "Guidance".into(),
+                    question: "Any extra guidance?".into(),
+                    answer: QuestionRecapAnswer::Custom(
+                        "Keep it small.\nPreserve the existing flow.".into(),
+                    ),
+                },
+                QuestionRecapItem {
+                    header: "Optional".into(),
+                    question: "Anything else?".into(),
+                    answer: QuestionRecapAnswer::Skipped,
+                },
+            ],
+        },
+    }])
+    .unwrap();
+}
+fn recap_dismissed(s: &mut UiState) {
+    recap_answered(s);
+    let mut rows = s.question_recaps.clone();
+    rows[0].recap.outcome = QuestionRecapOutcome::Dismissed;
+    for item in &mut rows[0].recap.items {
+        item.answer = QuestionRecapAnswer::Skipped;
+    }
+    s.set_question_recaps(rows).unwrap();
+}
+fn recap_expired(s: &mut UiState) {
+    recap_dismissed(s);
+    let mut rows = s.question_recaps.clone();
+    rows[0].recap.outcome = QuestionRecapOutcome::Expired;
+    s.set_question_recaps(rows).unwrap();
+}
+fn recap_long(s: &mut UiState) {
+    recap_answered(s);
+    let mut rows = s.question_recaps.clone();
+    rows[0].recap.items.truncate(1);
+    rows[0].recap.items[0].question = "A long wrapping question. ".repeat(35);
+    rows[0].recap.items[0].answer =
+        QuestionRecapAnswer::Custom("A long answer with 日本語 and 🦀. ".repeat(30));
+    s.set_question_recaps(rows).unwrap();
+}
+
 fn init() -> UiState {
     let mut s = UiState::default();
     s.reduced_motion = std::env::args().any(|a| a == "--reduced-motion");
@@ -184,6 +244,10 @@ fn main() {
             ("questions", questions),
             ("questions-expired", questions_expired),
             ("questions-unknown", questions_unknown),
+            ("recap-answered", recap_answered),
+            ("recap-dismissed", recap_dismissed),
+            ("recap-expired", recap_expired),
+            ("recap-long", recap_long),
         ],
         families: ("-apple-system, BlinkMacSystemFont, Inter", "ui-monospace"),
         ..AppSpec::new("Aiden UI comparison fixture", (1200.0, 800.0), init, view)

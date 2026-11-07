@@ -13,10 +13,16 @@ use rune_kit::{
 
 #[path = "ui_question.rs"]
 pub mod question;
+#[path = "ui_question_recap.rs"]
+pub mod question_recap;
 #[allow(unused_imports)] // Public fixture seam; production host does not populate it yet.
 pub use question::{
     QuestionAnswer, QuestionDisplayState, QuestionOption, QuestionPrompt, QuestionSpec,
     QuestionnaireState,
+};
+#[allow(unused_imports)] // Read-only fixture seam; root owns authoritative timeline mapping.
+pub use question_recap::{
+    QuestionRecap, QuestionRecapAnswer, QuestionRecapItem, QuestionRecapOutcome, QuestionRecapRow,
 };
 
 static SEND_ICON: rune::Icon = rune::Icon {
@@ -186,6 +192,7 @@ pub struct UiState {
     pub messages: Vec<MessageRow>,
     pub approvals: Vec<ApprovalRow>,
     pub pending_question: Option<QuestionnaireState>,
+    pub question_recaps: Vec<QuestionRecapRow>,
     pub selected_workspace: Option<String>,
     pub selected_chat: Option<String>,
     pub selected_model: Option<String>,
@@ -239,6 +246,7 @@ impl Default for UiState {
             messages: vec![],
             approvals: vec![],
             pending_question: None,
+            question_recaps: vec![],
             selected_workspace: None,
             selected_chat: None,
             selected_model: None,
@@ -260,6 +268,18 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// Replace an authoritative, read-only snapshot. Never build recaps from UI submissions.
+    pub fn set_question_recaps(&mut self, rows: Vec<QuestionRecapRow>) -> Result<(), String> {
+        let mut ids = std::collections::HashSet::new();
+        for row in &rows {
+            row.validate()?;
+            if !ids.insert(&row.id) {
+                return Err("Question recap IDs must be unique within a snapshot.".into());
+            }
+        }
+        self.question_recaps = rows;
+        Ok(())
+    }
     /// Only synthetic fixtures populate this until root assigns the production responder.
     pub fn set_pending_question(
         &mut self,
@@ -1232,6 +1252,14 @@ fn conversation(s: &UiState, k: &Kit, has_sidebar: bool, overlays: &mut Vec<El>)
     } else {
         for message in &s.messages {
             transcript = transcript.child(message_view(message, k));
+            // Root supplies ordering and anchors. Orphans have no invented append position.
+            for recap in s
+                .question_recaps
+                .iter()
+                .filter(|row| row.after_message_id == message.id)
+            {
+                transcript = transcript.child(question_recap::view(recap, k));
+            }
         }
     }
     if s.busy {

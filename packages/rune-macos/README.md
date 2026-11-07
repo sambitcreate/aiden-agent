@@ -132,6 +132,8 @@ Supported in local and paired-host chat: saved history, workspace/chat lists, sa
 
 The offline `ui-parity` example also has `questions`, `questions-expired` and `questions-unknown` scenes for questionnaire presentation and local drafts. These synthetic fixtures emit presentation intents only. The production controller does not populate them or send answers. Run the focused behavioral tests with `cargo test --manifest-path packages/rune-macos/Cargo.toml --locked ui::question::tests`. See [the questionnaire slice](../../docs/plans/rune-port/ui-questionnaire-slice.md) for its callback boundary, capture commands and remaining validation. These scenes do not enable question answering in the installed app.
 
+Read-only settled-recap fixtures are available as `recap-answered`, `recap-dismissed`, `recap-expired` and `recap-long`. They display supplied authoritative snapshots, with no controller mapping or local settlement. Run their pure tests with `cargo test --manifest-path packages/rune-macos/Cargo.toml --locked ui::question_recap::tests`. See [the recap slice](../../docs/plans/rune-port/ui-question-recap-slice.md) for input, anchoring and replay limits.
+
 Command-Return sends; Return inserts a newline. Command-N starts a new chat and Command-R refreshes. Appearance follows the system until changed in the app. Snapshot mode also supports `--reduced-motion`.
 
 ## Verify the bundled server
