@@ -73,9 +73,17 @@ def assess(reference_path, native_path, state, theme, native_state):
     rcenter = [ref["viewport"][0]/2,(ref["viewport"][1]+reference_chrome)/2]
     ncenter = [tree["viewport"][0]/2,tree["viewport"][1]/2]
     edge_errors = [abs((source[i]+source[i+2]/2-rcenter[i])-(actual[i]+actual[i+2]/2-ncenter[i])) for i in (0,1)]
-    edge_errors += [abs((rr[i]-source[i])-(nn[i]-actual[i])) for name,(rr,nn) in regions.items() if name!="dialog" for i in (0,1)]
+    for name,(rr,nn) in regions.items():
+        if name=="dialog": continue
+        edge_errors.append(abs((rr[0]-source[0])-(nn[0]-actual[0])))
+        # Footer bottom is the independent anchor. Its top moves only because its height
+        # differs, which is already charged once under dimensions.
+        if name=="footer":
+            edge_errors.append(abs((rr[1]+rr[3]-source[1]-source[3])-(nn[1]+nn[3]-actual[1]-actual[3])))
+        else:
+            edge_errors.append(abs((rr[1]-source[1])-(nn[1]-actual[1])))
     align = "within" if max(edge_errors) <= 2 else "minor" if max(edge_errors) <= 4 else "major"
-    slots["layout.alignment"] = observation(align, evidence + " normalized shell regions", f"Reference xy={source[:2]}, native xy={actual[:2]}; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Major-region offsets are compared relative to the dialog. Worst remaining edge error={max(edge_errors):g}px, from the footer/body boundary. No native padding is added.")
+    slots["layout.alignment"] = observation(align, evidence + " normalized independent shell anchors", f"Reference xy={source[:2]}, native xy={actual[:2]}; reference28px custom chrome and native headless0px chrome are normalized by each client-area center. Header/body starts and footer bottom are compared relative to the dialog. Worst independent anchor error={max(edge_errors):g}px. The dependent3px footer-top/body-bottom offset is charged only to dimensions. No native padding is added.")
     bands = [measurement_anchor("dimension", rr[i], nn[i], RUBRIC) for rr,nn in regions.values() for i in (2, 3)]
     dimension = max(bands, key=("within", "minor", "major").index)
     slots["layout.dimensions"] = observation(dimension, evidence + " all shell region dimensions", f"Measured dialog/header/body/footer, both axes. Footer heights reference={rf[3]:g}, native={nf[3]:g}; body heights reference={regions['body'][0][3]:g}, native={regions['body'][1][3]:g}. Worst disjoint dimension band is {dimension}; outer dialog match alone does not earn the slot.")
