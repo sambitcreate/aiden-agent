@@ -1,0 +1,741 @@
+TAP version 13
+# (node:11253) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: Remote discovery selects the Node Bonjour backend on Linux
+ok 1 - Remote discovery selects the Node Bonjour backend on Linux
+  ---
+  duration_ms: 0.516542
+  type: 'test'
+  ...
+# Subtest: Bot-only roots do not contribute to the phone-folder settings count
+ok 2 - Bot-only roots do not contribute to the phone-folder settings count
+  ---
+  duration_ms: 8.440583
+  type: 'test'
+  ...
+# Subtest: fresh endpoint candidates are bounded, unique, and reserve a loopback companion
+ok 3 - fresh endpoint candidates are bounded, unique, and reserve a loopback companion
+  ---
+  duration_ms: 0.147334
+  type: 'test'
+  ...
+# Subtest: a fresh profile moves to the next complete port pair and advertises only the committed port
+ok 4 - a fresh profile moves to the next complete port pair and advertises only the committed port
+  ---
+  duration_ms: 29.754792
+  type: 'test'
+  ...
+# Subtest: a fresh profile skips a LAN candidate occupied only on IPv4 loopback
+ok 5 - a fresh profile skips a LAN candidate occupied only on IPv4 loopback
+  ---
+  duration_ms: 20.806625
+  type: 'test'
+  ...
+# Subtest: racing LAN and private hosts keep each published endpoint under its own CA
+ok 6 - racing LAN and private hosts keep each published endpoint under its own CA
+  ---
+  duration_ms: 41.073333
+  type: 'test'
+  ...
+# Subtest: a private host preserves an already running legacy dual-stack endpoint
+ok 7 - a private host preserves an already running legacy dual-stack endpoint
+  ---
+  duration_ms: 34.088041
+  type: 'test'
+  ...
+# Subtest: a private host preserves an already running legacy IPv4 endpoint
+ok 8 - a private host preserves an already running legacy IPv4 endpoint
+  ---
+  duration_ms: 35.263417
+  type: 'test'
+  ...
+# Subtest: LAN host startup keeps both profiles' endpoint trust and releases their listeners
+ok 9 - LAN host startup keeps both profiles' endpoint trust and releases their listeners
+  ---
+  duration_ms: 37.66
+  type: 'test'
+  ...
+# Subtest: private host startup keeps both profiles' endpoint trust and releases their listeners
+ok 10 - private host startup keeps both profiles' endpoint trust and releases their listeners
+  ---
+  duration_ms: 34.193125
+  type: 'test'
+  ...
+# Subtest: a host without IPv6 serves LAN on the IPv4 wildcard
+ok 11 - a host without IPv6 serves LAN on the IPv4 wildcard
+  ---
+  duration_ms: 34.749625
+  type: 'test'
+  ...
+# Subtest: a failed loopback companion bind rolls back the partial LAN listener before retrying
+ok 12 - a failed loopback companion bind rolls back the partial LAN listener before retrying
+  ---
+  duration_ms: 16.945125
+  type: 'test'
+  ...
+# Subtest: single-transport profiles lease the inactive half and retain the pair when enabling both
+ok 13 - single-transport profiles lease the inactive half and retain the pair when enabling both
+  ---
+  duration_ms: 29.591667
+  type: 'test'
+  ...
+# Subtest: inactive transports retain their lease while rejecting connections at the socket boundary
+ok 14 - inactive transports retain their lease while rejecting connections at the socket boundary
+  ---
+  duration_ms: 29.553916
+  type: 'test'
+  ...
+# Subtest: mode transitions terminate keep-alive sockets accepted by the newly inactive transport
+ok 15 - mode transitions terminate keep-alive sockets accepted by the newly inactive transport
+  ---
+  duration_ms: 17.072292
+  type: 'test'
+  ...
+# Subtest: LAN-only and Tailscale-only profiles racing for one pair cannot split its ownership
+ok 16 - LAN-only and Tailscale-only profiles racing for one pair cannot split its ownership
+  ---
+  duration_ms: 17.855625
+  type: 'test'
+  ...
+# Subtest: an enabled mode transition never releases its pair to a competing fresh profile
+ok 17 - an enabled mode transition never releases its pair to a competing fresh profile
+  ---
+  duration_ms: 30.150292
+  type: 'test'
+  ...
+# Subtest: a canonical Serve target owned elsewhere is excluded from fresh allocation
+ok 18 - a canonical Serve target owned elsewhere is excluded from fresh allocation
+  ---
+  duration_ms: 17.157917
+  type: 'test'
+  ...
+# Subtest: all exact Aiden Serve targets are reserved even with ambiguous authorities and either pair half
+ok 19 - all exact Aiden Serve targets are reserved even with ambiguous authorities and either pair half
+  ---
+  duration_ms: 15.9955
+  type: 'test'
+  ...
+# Subtest: two fresh profiles racing for the same candidates commit distinct endpoints
+ok 20 - two fresh profiles racing for the same candidates commit distinct endpoints
+  ---
+  duration_ms: 17.331958
+  type: 'test'
+  ...
+# Subtest: a committed endpoint remains stable across restart even when alternatives are offered
+ok 21 - a committed endpoint remains stable across restart even when alternatives are offered
+  ---
+  duration_ms: 29.024125
+  type: 'test'
+  ...
+# Subtest: committed legacy port 65535 remains restart-compatible in every connection mode
+ok 22 - committed legacy port 65535 remains restart-compatible in every connection mode # SKIP legacy endpoint ports are occupied on this host
+  ---
+  duration_ms: 0.23625
+  type: 'test'
+  ...
+# Subtest: an exact live legacy Serve owner restarts and reaches canonical migration
+ok 23 - an exact live legacy Serve owner restarts and reaches canonical migration
+  ---
+  duration_ms: 14.903791
+  type: 'test'
+  ...
+# Subtest: ordinary odd committed legacy ports remain restart-compatible
+ok 24 - ordinary odd committed legacy ports remain restart-compatible
+  ---
+  duration_ms: 15.522958
+  type: 'test'
+  ...
+# Subtest: a paired profile fails closed with typed remediation instead of moving its endpoint
+ok 25 - a paired profile fails closed with typed remediation instead of moving its endpoint
+  ---
+  duration_ms: 57.962958
+  type: 'test'
+  ...
+# Subtest: a paired profile moves only after explicit endpoint repair
+ok 26 - a paired profile moves only after explicit endpoint repair
+  ---
+  duration_ms: 58.170292
+  type: 'test'
+  ...
+# Subtest: explicit endpoint repair fails closed when Tailscale routes cannot be inventoried
+ok 27 - explicit endpoint repair fails closed when Tailscale routes cannot be inventoried
+  ---
+  duration_ms: 56.374
+  type: 'test'
+  ...
+# Subtest: explicitly disabling Remote Access clears stale port remediation
+ok 28 - explicitly disabling Remote Access clears stale port remediation
+  ---
+  duration_ms: 55.403875
+  type: 'test'
+  ...
+# Subtest: explicit endpoint repair refuses to orphan an owned Tailscale route
+ok 29 - explicit endpoint repair refuses to orphan an owned Tailscale route
+  ---
+  duration_ms: 14.235542
+  type: 'test'
+  ...
+# Subtest: candidate exhaustion leaves a fresh profile uncommitted and publishes nothing
+ok 30 - candidate exhaustion leaves a fresh profile uncommitted and publishes nothing
+  ---
+  duration_ms: 15.249709
+  type: 'test'
+  ...
+# Subtest: a failed endpoint commit releases every listener and never advertises
+ok 31 - a failed endpoint commit releases every listener and never advertises
+  ---
+  duration_ms: 16.648291
+  type: 'test'
+  ...
+# Subtest: Bonjour launch rejection rolls back listeners and never reports a running service
+ok 32 - Bonjour launch rejection rolls back listeners and never reports a running service
+  ---
+  duration_ms: 18.111542
+  type: 'test'
+  ...
+# Subtest: unexpected Bonjour termination stops the transport and exposes safe recovery
+ok 33 - unexpected Bonjour termination stops the transport and exposes safe recovery
+  ---
+  duration_ms: 15.007417
+  type: 'test'
+  ...
+# Subtest: a failed workspace API build is retried by the next enable instead of wedging Remote Access
+ok 34 - a failed workspace API build is retried by the next enable instead of wedging Remote Access
+  ---
+  duration_ms: 16.974542
+  type: 'test'
+  ...
+# Subtest: disabled startup creates no identity, listener, or Bonjour advertisement
+ok 35 - disabled startup creates no identity, listener, or Bonjour advertisement
+  ---
+  duration_ms: 0.349166
+  type: 'test'
+  ...
+# Subtest: Bonjour labels disambiguate duplicate Mac names with a stable bounded instance suffix
+ok 36 - Bonjour labels disambiguate duplicate Mac names with a stable bounded instance suffix
+  ---
+  duration_ms: 0.289292
+  type: 'test'
+  ...
+# Subtest: explicit enable serves authenticated API shell over LAN HTTPS and stops cleanly
+ok 37 - explicit enable serves authenticated API shell over LAN HTTPS and stops cleanly
+  ---
+  duration_ms: 15.363292
+  type: 'test'
+  ...
+# Subtest: a running LAN listener serves a renewed certificate without a restart or a new key
+ok 38 - a running LAN listener serves a renewed certificate without a restart or a new key
+  ---
+  duration_ms: 75.492041
+  type: 'test'
+  ...
+# Subtest: renaming the Mac updates authenticated projection and Bonjour without rotating identity
+ok 39 - renaming the Mac updates authenticated projection and Bonjour without rotating identity
+  ---
+  duration_ms: 96.298916
+  type: 'test'
+  ...
+# Subtest: Tailscale connect ownership persists only after connect and explicit disable clears only it
+ok 40 - Tailscale connect ownership persists only after connect and explicit disable clears only it
+  ---
+  duration_ms: 15.549042
+  type: 'test'
+  ...
+# Subtest: Tailscale operator denial resolves as a settings latch instead of rejecting connect
+ok 41 - Tailscale operator denial resolves as a settings latch instead of rejecting connect
+  ---
+  duration_ms: 14.617875
+  type: 'test'
+  ...
+# Subtest: Tailscale operator denial latch clears after a successful connect
+ok 42 - Tailscale operator denial latch clears after a successful connect
+  ---
+  duration_ms: 14.495916
+  type: 'test'
+  ...
+# Subtest: Tailscale pairing TLS probe failures stay classified and create no pairing session
+ok 43 - Tailscale pairing TLS probe failures stay classified and create no pairing session
+  ---
+  duration_ms: 14.834917
+  type: 'test'
+  ...
+# Subtest: Tailscale connect removes only a persisted origin-only route before canonical migration
+ok 44 - Tailscale connect removes only a persisted origin-only route before canonical migration
+  ---
+  duration_ms: 14.461542
+  type: 'test'
+  ...
+# Subtest: Tailscale connect repoints an exactly owned pre-migration development route
+ok 45 - Tailscale connect repoints an exactly owned pre-migration development route
+  ---
+  duration_ms: 14.043167
+  type: 'test'
+  ...
+# Subtest: Tailscale disconnect clears an exactly owned pre-migration development route
+ok 46 - Tailscale disconnect clears an exactly owned pre-migration development route
+  ---
+  duration_ms: 14.265625
+  type: 'test'
+  ...
+# Subtest: Tailscale takeover review stays main-owned and persists only after confirmed takeover
+ok 47 - Tailscale takeover review stays main-owned and persists only after confirmed takeover
+  ---
+  duration_ms: 14.088875
+  type: 'test'
+  ...
+# Subtest: service status consumes one atomic Tailscale route inspection
+ok 48 - service status consumes one atomic Tailscale route inspection
+  ---
+  duration_ms: 14.296208
+  type: 'test'
+  ...
+# Subtest: Funnel and unavailable owned routes are not presented or paired as connected
+ok 49 - Funnel and unavailable owned routes are not presented or paired as connected
+  ---
+  duration_ms: 41.650417
+  type: 'test'
+  ...
+# Subtest: a persisted Tailscale handler without TCP 443 HTTPS is neither connected nor pairable
+ok 50 - a persisted Tailscale handler without TCP 443 HTTPS is neither connected nor pairable
+  ---
+  duration_ms: 14.214125
+  type: 'test'
+  ...
+# Subtest: a durable unknown Tailscale outcome blocks pairing until explicit reconciliation
+ok 51 - a durable unknown Tailscale outcome blocks pairing until explicit reconciliation
+  ---
+  duration_ms: 14.244917
+  type: 'test'
+  ...
+# Subtest: a pending disconnect blocks every direct Tailscale operation and pairing until reconciliation
+ok 52 - a pending disconnect blocks every direct Tailscale operation and pairing until reconciliation
+  ---
+  duration_ms: 15.184959
+  type: 'test'
+  ...
+# Subtest: pairing windows expose no secret until a local desktop action begins one
+ok 53 - pairing windows expose no secret until a local desktop action begins one
+  ---
+  duration_ms: 14.614875
+  type: 'test'
+  ...
+# Subtest: revoked devices can re-pair through a fresh local window without reviving the old credential
+ok 54 - revoked devices can re-pair through a fresh local window without reviving the old credential
+  ---
+  duration_ms: 171.641917
+  type: 'test'
+  ...
+# Subtest: two paired devices authenticate independently and revoking one leaves the other active
+ok 55 - two paired devices authenticate independently and revoking one leaves the other active
+  ---
+  duration_ms: 222.764042
+  type: 'test'
+  ...
+# Subtest: Tailscale not_connected supersedes an earlier operator denial
+ok 56 - Tailscale not_connected supersedes an earlier operator denial
+  ---
+  duration_ms: 16.843625
+  type: 'test'
+  ...
+# Subtest: Tailscale https_unavailable supersedes an earlier operator denial
+ok 57 - Tailscale https_unavailable supersedes an earlier operator denial
+  ---
+  duration_ms: 15.760625
+  type: 'test'
+  ...
+# Subtest: Tailscale status_unavailable supersedes an earlier operator denial
+ok 58 - Tailscale status_unavailable supersedes an earlier operator denial
+  ---
+  duration_ms: 14.32475
+  type: 'test'
+  ...
+# Subtest: guided LAN setup enables access and issues one expiring pairing in one operation
+ok 59 - guided LAN setup enables access and issues one expiring pairing in one operation
+  ---
+  duration_ms: 14.539625
+  type: 'test'
+  ...
+# Subtest: guided setup rejects a stale review before enabling listeners
+ok 60 - guided setup rejects a stale review before enabling listeners
+  ---
+  duration_ms: 0.426834
+  type: 'test'
+  ...
+# Subtest: guided setup checks Tailscale prerequisites without changing access
+ok 61 - guided setup checks Tailscale prerequisites without changing access
+  ---
+  duration_ms: 0.601875
+  type: 'test'
+  ...
+# Subtest: guided Tailscale setup enables the owned route and returns a sealed code
+ok 62 - guided Tailscale setup enables the owned route and returns a sealed code
+  ---
+  duration_ms: 16.670791
+  type: 'test'
+  ...
+# Subtest: guided setup rolls back newly enabled listeners if its owning window closes
+ok 63 - guided setup rolls back newly enabled listeners if its owning window closes
+  ---
+  duration_ms: 15.247125
+  type: 'test'
+  ...
+# Subtest: a failed fresh Tailscale pairing restores the original connection mode
+ok 64 - a failed fresh Tailscale pairing restores the original connection mode
+  ---
+  duration_ms: 14.405375
+  type: 'test'
+  ...
+# Subtest: a route-cleanup failure still disables fresh local access and restores its mode
+ok 65 - a route-cleanup failure still disables fresh local access and restores its mode
+  ---
+  duration_ms: 14.414375
+  type: 'test'
+  ...
+# Subtest: a route-cleanup failure preserves existing local access and reports that outcome
+ok 66 - a route-cleanup failure preserves existing local access and reports that outcome
+  ---
+  duration_ms: 14.298583
+  type: 'test'
+  ...
+# Subtest: simultaneous guided setup cannot issue competing pairing sessions
+ok 67 - simultaneous guided setup cannot issue competing pairing sessions
+  ---
+  duration_ms: 14.61125
+  type: 'test'
+  ...
+# Subtest: failed guided setup preserves an already enabled local connection
+ok 68 - failed guided setup preserves an already enabled local connection
+  ---
+  duration_ms: 14.950875
+  type: 'test'
+  ...
+# Subtest: guided setup preserves an uncertain external route for explicit reconciliation
+ok 69 - guided setup preserves an uncertain external route for explicit reconciliation
+  ---
+  duration_ms: 0.5275
+  type: 'test'
+  ...
+# Subtest: failed pairing removes only the new route when existing access stays enabled
+ok 70 - failed pairing removes only the new route when existing access stays enabled
+  ---
+  duration_ms: 15.09
+  type: 'test'
+  ...
+# Subtest: guided setup never changes the mode of a saved private connection
+ok 71 - guided setup never changes the mode of a saved private connection
+  ---
+  duration_ms: 14.677334
+  type: 'test'
+  ...
+# Subtest: guided Tailscale setup preserves operator denial and rolls back fresh access
+ok 72 - guided Tailscale setup preserves operator denial and rolls back fresh access
+  ---
+  duration_ms: 16.076584
+  type: 'test'
+  ...
+# Subtest: guided Tailscale TLS failure stays classified while rolling back the new route
+ok 73 - guided Tailscale TLS failure stays classified while rolling back the new route
+  ---
+  duration_ms: 14.231416
+  type: 'test'
+  ...
+# Subtest: unknown LAN requesters need a current host-opened window and old requests cannot survive renewal
+ok 74 - unknown LAN requesters need a current host-opened window and old requests cannot survive renewal
+  ---
+  duration_ms: 17.1595
+  type: 'test'
+  ...
+# Subtest: an approved LAN connection request seals a pinned credential that authenticates /server
+ok 75 - an approved LAN connection request seals a pinned credential that authenticates /server
+  ---
+  duration_ms: 98.143291
+  type: 'test'
+  ...
+# Subtest: withdrawing an approved pairing closes its host feed while another peer continues
+ok 76 - withdrawing an approved pairing closes its host feed while another peer continues
+  ---
+  duration_ms: 223.217917
+  type: 'test'
+  ...
+# Subtest: turning connection requests off persists, cancels open requests and refuses new ones
+ok 77 - turning connection requests off persists, cancels open requests and refuses new ones
+  ---
+  duration_ms: 17.977417
+  type: 'test'
+  ...
+# Subtest: a persisted off setting is honoured from the first request after startup
+ok 78 - a persisted off setting is honoured from the first request after startup
+  ---
+  duration_ms: 19.257
+  type: 'test'
+  ...
+# Subtest: turning Remote access off revokes an approval nobody collected
+ok 79 - turning Remote access off revokes an approval nobody collected
+  ---
+  duration_ms: 54.545917
+  type: 'test'
+  ...
+# Subtest: Tailscale connection requests seal the Serve identity and reuse a recent pin probe
+ok 80 - Tailscale connection requests seal the Serve identity and reuse a recent pin probe
+  ---
+  duration_ms: 56.290041
+  type: 'test'
+  ...
+# Subtest: identity reads and healthy LAN wake do not await optional Tailscale inspection
+ok 81 - identity reads and healthy LAN wake do not await optional Tailscale inspection
+  ---
+  duration_ms: 466.045125
+  type: 'test'
+  ...
+# Subtest: identity reads and healthy LAN wake do not await optional Tailscale pin
+ok 82 - identity reads and healthy LAN wake do not await optional Tailscale pin
+  ---
+  duration_ms: 387.53
+  type: 'test'
+  ...
+# Subtest: a Remote enable that failed on a torn operations ledger succeeds once the file is repaired
+ok 83 - a Remote enable that failed on a torn operations ledger succeeds once the file is repaired
+  ---
+  duration_ms: 20.4515
+  type: 'test'
+  ...
+# Subtest: private embedded Remote uses only loopback HTTPS without discovery, pairing, or Tailscale probes
+ok 84 - private embedded Remote uses only loopback HTTPS without discovery, pairing, or Tailscale probes
+  ---
+  duration_ms: 17.124333
+  type: 'test'
+  ...
+# Subtest: TLS identity persists one P-256 server key and renews without changing its pin
+ok 85 - TLS identity persists one P-256 server key and renews without changing its pin
+  ---
+  duration_ms: 40.096792
+  type: 'test'
+  ...
+# Subtest: TLS identity reissues its certificate for a new LAN name and keeps the pin
+ok 86 - TLS identity reissues its certificate for a new LAN name and keeps the pin
+  ---
+  duration_ms: 32.17575
+  type: 'test'
+  ...
+# Subtest: TLS identity directory and every persisted identity file are owner-only
+ok 87 - TLS identity directory and every persisted identity file are owner-only
+  ---
+  duration_ms: 18.916834
+  type: 'test'
+  ...
+# Subtest: TLS identity fails closed instead of silently rotating an incomplete identity
+ok 88 - TLS identity fails closed instead of silently rotating an incomplete identity
+  ---
+  duration_ms: 7.421667
+  type: 'test'
+  ...
+# Subtest: TLS endpoint probe failures classify into stable pairing codes
+ok 89 - TLS endpoint probe failures classify into stable pairing codes
+  ---
+  duration_ms: 0.305959
+  type: 'test'
+  ...
+# Subtest: invalid TLS endpoints fail closed without opening a socket
+ok 90 - invalid TLS endpoints fail closed without opening a socket
+  ---
+  duration_ms: 0.111292
+  type: 'test'
+  ...
+# Subtest: TLS identity repairs a wrong-issuer leaf without changing trusted CA or server pin
+ok 91 - TLS identity repairs a wrong-issuer leaf without changing trusted CA or server pin
+  ---
+  duration_ms: 76.950041
+  type: 'test'
+  ...
+# Subtest: TLS identity refuses a tampered CA signature without replacing its trust or keys
+ok 92 - TLS identity refuses a tampered CA signature without replacing its trust or keys
+  ---
+  duration_ms: 41.19075
+  type: 'test'
+  ...
+# Subtest: grants are 256-bit loopback tokens that rotate per mint
+ok 93 - grants are 256-bit loopback tokens that rotate per mint
+  ---
+  duration_ms: 5.666333
+  type: 'test'
+  ...
+# Subtest: missing, wrong, and expired tokens are refused before reaching the hub
+ok 94 - missing, wrong, and expired tokens are refused before reaching the hub
+  ---
+  duration_ms: 12.584042
+  type: 'test'
+  ...
+# Subtest: only allowlisted routes reach the hub, and never exec, tools, or traversal
+ok 95 - only allowlisted routes reach the hub, and never exec, tools, or traversal
+  ---
+  duration_ms: 18.259958
+  type: 'test'
+  ...
+# Subtest: only screenshot capture accepts POST, and read routes answer 405
+ok 96 - only screenshot capture accepts POST, and read routes answer 405
+  ---
+  duration_ms: 1.699042
+  type: 'test'
+  ...
+# Subtest: the grant and host selector are stripped and credentials never cross
+ok 97 - the grant and host selector are stripped and credentials never cross
+  ---
+  duration_ms: 1.372667
+  type: 'test'
+  ...
+# Subtest: foreign origins and rebinding hosts are refused, and preflight is scoped
+ok 98 - foreign origins and rebinding hosts are refused, and preflight is scoped
+  ---
+  duration_ms: 3.371125
+  type: 'test'
+  ...
+# Subtest: redirects and hop-by-hop headers never reach the renderer
+ok 99 - redirects and hop-by-hop headers never reach the renderer
+  ---
+  duration_ms: 0.125
+  type: 'test'
+  ...
+# Subtest: closing a host ends its open sockets and leaves other hosts alone
+ok 100 - closing a host ends its open sockets and leaves other hosts alone
+  ---
+  duration_ms: 2.080167
+  type: 'test'
+  ...
+# Subtest: a hub that resets mid-response ends that response without crashing the proxy
+ok 101 - a hub that resets mid-response ends that response without crashing the proxy
+  ---
+  duration_ms: 71.047792
+  type: 'test'
+  ...
+# Subtest: a still MJPEG frame reaches the client twice, so a browser paints it
+ok 102 - a still MJPEG frame reaches the client twice, so a browser paints it
+  ---
+  duration_ms: 105.471334
+  type: 'test'
+  ...
+# Subtest: a stopped hub answers 503
+ok 103 - a stopped hub answers 503
+  ---
+  duration_ms: 0.995792
+  type: 'test'
+  ...
+# Subtest: allowlisted WebSocket upgrades are piped end to end
+ok 104 - allowlisted WebSocket upgrades are piped end to end
+  ---
+  duration_ms: 9.208375
+  type: 'test'
+  ...
+# Subtest: main's hub headers reach a loopback hub on requests and upgrades, and the caller cannot supply or override them
+ok 105 - main's hub headers reach a loopback hub on requests and upgrades, and the caller cannot supply or override them
+  ---
+  duration_ms: 1.523625
+  type: 'test'
+  ...
+# Subtest: the renderer origins are the packaged file:// renderer plus a well-formed dev server
+ok 106 - the renderer origins are the packaged file:// renderer plus a well-formed dev server
+  ---
+  duration_ms: 0.119542
+  type: 'test'
+  ...
+# Subtest: a client that resets while its host resolves never crashes the proxy
+ok 107 - a client that resets while its host resolves never crashes the proxy
+  ---
+  duration_ms: 74.696708
+  type: 'test'
+  ...
+# Subtest: WebSocket upgrades on other paths are refused without reaching the hub
+ok 108 - WebSocket upgrades on other paths are refused without reaching the hub
+  ---
+  duration_ms: 3.80125
+  type: 'test'
+  ...
+# Subtest: a paired Mac's hub is reached over pinned TLS with main's credential, never the renderer's parameters
+ok 109 - a paired Mac's hub is reached over pinned TLS with main's credential, never the renderer's parameters
+  ---
+  duration_ms: 27.267334
+  type: 'test'
+  ...
+# Subtest: each serve-emu route takes only its own mutating method, and fold writes need operate scope
+ok 110 - each serve-emu route takes only its own mutating method, and fold writes need operate scope
+  ---
+  duration_ms: 0.16575
+  type: 'test'
+  ...
+# Subtest: serve-emu's video and gesture socket is proxied for a named emulator
+ok 111 - serve-emu's video and gesture socket is proxied for a named emulator
+  ---
+  duration_ms: 1.096334
+  type: 'test'
+  ...
+# Subtest: fold posture POSTs and stream-mode PUTs reach the hub with their bodies
+ok 112 - fold posture POSTs and stream-mode PUTs reach the hub with their bodies
+  ---
+  duration_ms: 1.212458
+  type: 'test'
+  ...
+# (node:11256) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: desktop manual pairing consumes the native clients' canonical cryptographic vector
+ok 113 - desktop manual pairing consumes the native clients' canonical cryptographic vector
+  ---
+  duration_ms: 6.04425
+  type: 'test'
+  ...
+# Subtest: closed peer operations reject injected routes and require mutation identity
+ok 114 - closed peer operations reject injected routes and require mutation identity
+  ---
+  duration_ms: 86.660417
+  type: 'test'
+  ...
+# (node:11256) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# Subtest: real HTTPS verifies CA and SPKI, rejects redirects/oversized JSON, and parses chunked SSE
+ok 115 - real HTTPS verifies CA and SPKI, rejects redirects/oversized JSON, and parses chunked SSE
+  ---
+  duration_ms: 162.736667
+  type: 'test'
+  ...
+# Subtest: SSE one-byte trickles and heartbeat floods have bounded work and size
+ok 116 - SSE one-byte trickles and heartbeat floods have bounded work and size
+  ---
+  duration_ms: 193.007083
+  type: 'test'
+  ...
+# Subtest: a Mac holding attachments:raw sends a picture to a real host as its own bytes, and anything else as JSON
+ok 117 - a Mac holding attachments:raw sends a picture to a real host as its own bytes, and anything else as JSON
+  ---
+  duration_ms: 20.596917
+  type: 'test'
+  ...
+# Subtest: pairing tolerates bounded skew but rejects nonsense expiry
+ok 118 - pairing tolerates bounded skew but rejects nonsense expiry
+  ---
+  duration_ms: 0.132083
+  type: 'test'
+  ...
+# Subtest: every exposed operation rejects malformed DTOs and preserves legitimate content
+ok 119 - every exposed operation rejects malformed DTOs and preserves legitimate content
+  ---
+  duration_ms: 21.81975
+  type: 'test'
+  ...
+# Subtest: a host's own explanation reaches this Mac, so a refused request says what to do
+ok 120 - a host's own explanation reaches this Mac, so a refused request says what to do
+  ---
+  duration_ms: 0.298666
+  type: 'test'
+  ...
+# Subtest: transport diagnoses fixed OS codes without forwarding error text
+ok 121 - transport diagnoses fixed OS codes without forwarding error text
+  ---
+  duration_ms: 0.169792
+  type: 'test'
+  ...
+1..121
+# tests 121
+# suites 0
+# pass 120
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 3624.371459

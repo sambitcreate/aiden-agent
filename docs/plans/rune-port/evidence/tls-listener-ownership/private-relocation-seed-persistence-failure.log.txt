@@ -1,0 +1,35 @@
+TAP version 13
+# (node:15639) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: embedded host runs a selected model through the real agent and retains its streamed reply after restart
+not ok 1 - embedded host runs a selected model through the real agent and retains its streamed reply after restart
+  ---
+  duration_ms: 1800.085542
+  type: 'test'
+  location: '/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/embedded-host.test.mjs:104:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    
+    49320 !== 56000
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 56000
+  actual: 49320
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/embedded-host.test.mjs:157:10)
+    process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 2037.710166

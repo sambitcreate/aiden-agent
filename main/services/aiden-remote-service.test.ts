@@ -58,6 +58,17 @@ async function availablePortPair(): Promise<number> {
   throw new Error("No test port pair was available.");
 }
 
+async function supportsIpv6Loopback(): Promise<boolean> {
+  const server = createServer();
+  try {
+    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "::1", resolve); });
+    return true;
+  } catch (error) {
+    if (["EAFNOSUPPORT", "EADDRNOTAVAIL"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+    throw error;
+  } finally { if (server.listening) await closeReservedPort(server); }
+}
+
 async function availablePortPairs(count: number): Promise<number[]> {
   const ports: number[] = [];
   for (let port = 51_000; port < 55_000 && ports.length < count; port += 2) {
@@ -531,6 +542,105 @@ test("a fresh profile skips a LAN candidate occupied only on IPv4 loopback", asy
   }
 });
 
+async function strictHealth(app: Awaited<ReturnType<typeof fixture>>): Promise<void> {
+  const observerPath = path.resolve("packages/cli/tests/fixtures/question-tls-observer.mjs");
+  const { observeQuestionTls } = await import(observerPath);
+  const status = await app.service.status();
+  const ca = await fs.readFile(path.join(app.directory, "identity/ca-certificate.pem"));
+  await new Promise<void>((resolve, reject) => {
+    const request = https.request({ hostname: "127.0.0.1", port: status.lanPort, ca, path: "/api/aiden/v1/health" }, (response) => {
+      response.resume(); response.once("end", () => { try { assert.equal(response.statusCode, 200); resolve(); } catch (error) { reject(error); } });
+    });
+    observeQuestionTls(request, ca, { ordinal: 1, method: "GET", identityDirectory: path.join(app.directory, "identity") });
+    request.setTimeout(15_000, () => request.destroy(new Error("Strict endpoint request timed out")));
+    request.once("error", reject); request.end();
+  });
+}
+
+test("racing LAN and private hosts keep each published endpoint under its own CA", async () => {
+  const [port, fallback] = await availablePortPairs(2);
+  const lan = await fixture({ lanPort: port, portCandidates: [port, fallback] });
+  const local = await fixture({ loopbackOnly: true, lanPort: port, portCandidates: [port, fallback] });
+  const original = NetServer.prototype.listen;
+  let reached!: () => void, release!: () => void;
+  const waiting = new Promise<void>((resolve) => { reached = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let delayed = false;
+  NetServer.prototype.listen = function (this: NetServer, ...args: unknown[]) {
+    const input = typeof args[0] === "object" ? args[0] as { port?: number; host?: string } : { port: args[0], host: args[1] };
+    if (!delayed && input.port === port && input.host === "::") {
+      delayed = true; reached();
+      void gate.then(() => (original as (...rest: unknown[]) => NetServer).apply(this, args));
+      return this;
+    }
+    return (original as (...rest: unknown[]) => NetServer).apply(this, args);
+  } as typeof original;
+  const starting = lan.service.setEnabled(true); void starting.catch(() => undefined);
+  try {
+    await within(waiting, 15_000);
+    await local.service.setEnabled(true);
+    release(); await starting;
+    NetServer.prototype.listen = original;
+    await strictHealth(lan); await strictHealth(local);
+    assert.notEqual((await lan.service.status()).lanPort, (await local.service.status()).lanPort);
+  } finally {
+    release(); NetServer.prototype.listen = original;
+    await starting.catch(() => undefined);
+    await Promise.all([lan.cleanup(), local.cleanup()]);
+  }
+});
+
+for (const [label, host] of [["dual-stack", "::"], ["IPv4", "0.0.0.0"]] as const) {
+  test(`a private host preserves an already running legacy ${label} endpoint`, async () => {
+    const [port, fallback] = await availablePortPairs(2);
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-legacy-listener-"));
+    const identity = await loadOrCreateAidenRemoteTlsIdentity({ directory });
+    let requests = 0;
+    const legacy = https.createServer({ key: identity.privateKey, cert: identity.certificateChain }, (_request, response) => { requests++; response.end("legacy"); });
+    legacy.on("tlsClientError", () => undefined);
+    const local = await fixture({ loopbackOnly: true, lanPort: port, portCandidates: [port, fallback] });
+    try {
+      await new Promise<void>((resolve, reject) => { legacy.once("error", reject); legacy.listen(port, host, resolve); });
+      await local.service.setEnabled(true);
+      const observerPath = path.resolve("packages/cli/tests/fixtures/question-tls-observer.mjs");
+      const { observeQuestionTls } = await import(observerPath);
+      await new Promise<void>((resolve, reject) => {
+        const request = https.request({ hostname: "127.0.0.1", port, ca: identity.caCertificate, path: "/" }, (response) => {
+          let text = ""; response.setEncoding("utf8"); response.on("data", chunk => { text += chunk; });
+          response.once("end", () => { try { assert.equal(text, "legacy"); resolve(); } catch (error) { reject(error); } });
+        });
+        observeQuestionTls(request, identity.caCertificate, { ordinal: 1, method: "GET", identityDirectory: directory });
+        request.setTimeout(15_000, () => request.destroy(new Error("Legacy endpoint request timed out")));
+        request.once("error", reject); request.end();
+      });
+      assert.equal(requests, 1, "startup sends no HTTP to the legacy host");
+      assert.notEqual((await local.service.status()).lanPort, port);
+    } finally {
+      await local.cleanup(); legacy.closeAllConnections(); await closeReservedPort(legacy);
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const first of ["LAN", "private"] as const) {
+  test(`${first} host startup keeps both profiles' endpoint trust and releases their listeners`, async () => {
+    const [port, fallback] = await availablePortPairs(2);
+    const lan = await fixture({ lanPort: port, portCandidates: [port, fallback] });
+    const local = await fixture({ loopbackOnly: true, lanPort: port, portCandidates: [port, fallback] });
+    let lanPort = port, privatePort = fallback;
+    try {
+      for (const app of first === "LAN" ? [lan, local] : [local, lan]) await app.service.setEnabled(true);
+      lanPort = (await lan.service.status()).lanPort;
+      privatePort = (await local.service.status()).lanPort;
+      assert.notEqual(lanPort, privatePort);
+      await strictHealth(lan); await strictHealth(local);
+    } finally { await Promise.all([lan.cleanup(), local.cleanup()]); }
+    assert.equal(await canBind(lanPort), true, "LAN loopback endpoint was released");
+    assert.equal(await canBind(privatePort), true, "private loopback endpoint was released");
+    if (await supportsIpv6Loopback()) assert.equal(await canBind(lanPort, "::"), true, "LAN network listener was released");
+  });
+}
+
 test("a host without IPv6 serves LAN on the IPv4 wildcard", async () => {
   // A kernel without IPv6 refuses the "::" socket; one with IPv6 turned off by sysctl refuses the bind.
   for (const code of ["EAFNOSUPPORT", "EADDRNOTAVAIL"]) {
@@ -538,8 +648,9 @@ test("a host without IPv6 serves LAN on the IPv4 wildcard", async () => {
     const original = NetServer.prototype.listen;
     const lanHosts: unknown[] = [];
     NetServer.prototype.listen = function (this: NetServer, ...args: unknown[]) {
-      if (args[0] === lanPort) lanHosts.push(args[1]);
-      if (args[1] === "::") {
+      const input = typeof args[0] === "object" ? args[0] as { port?: number; host?: string } : { port: args[0], host: args[1] };
+      if (input.port === lanPort) lanHosts.push(input.host);
+      if (input.host === "::") {
         process.nextTick(() => this.emit("error", Object.assign(new Error(`listen ${code}`), { code })));
         return this;
       }
@@ -548,8 +659,8 @@ test("a host without IPv6 serves LAN on the IPv4 wildcard", async () => {
     const app = await fixture({ mode: "lan", lanPort, portCandidates: [lanPort] });
     try {
       await app.service.setEnabled(true);
-      // The port probe binds IPv4 loopback first; the listener itself tries "::" and then falls back.
-      assert.deepEqual(lanHosts.filter((host) => host !== "127.0.0.1"), ["::", "0.0.0.0"], code);
+      assert.ok(lanHosts.includes("::"), "the unsupported IPv6 bind was exercised");
+      assert.ok(lanHosts.includes("0.0.0.0"), "LAN IPv4 remains served");
       assert.equal(app.persisted().lanPort, lanPort, "the IPv4 fallback keeps the chosen port instead of moving on");
       assert.equal((await app.service.status()).running, true);
       assert.deepEqual(await insecureHealth(lanPort), {
@@ -1237,15 +1348,19 @@ test("explicit enable serves authenticated API shell over LAN HTTPS and stops cl
   }
 });
 
-async function servedCertificate(port: number): Promise<X509Certificate> {
+async function servedCertificate(app: Awaited<ReturnType<typeof fixture>>, hostname = "127.0.0.1"): Promise<X509Certificate> {
+  const port = app.persisted().lanPort;
+  const ca = await fs.readFile(path.join(app.directory, "identity/ca-certificate.pem"));
   return new Promise((resolve, reject) => {
     const request = https.get(
-      `https://127.0.0.1:${port}/api/aiden/v1/health`,
-      { rejectUnauthorized: false, timeout: 3_000, agent: false },
+      // Certificate renewal must inspect a full fresh handshake, as before.
+      { hostname, port, path: "/api/aiden/v1/health", ca, timeout: 3_000, agent: false },
       (response) => {
-        const socket = response.socket as import("node:tls").TLSSocket;
-        resolve(new X509Certificate(socket.getPeerCertificate().raw));
-        response.resume();
+        try {
+          const socket = response.socket as import("node:tls").TLSSocket;
+          resolve(new X509Certificate(socket.getPeerCertificate().raw));
+        } catch (error) { reject(error); }
+        finally { response.resume(); }
       },
     );
     request.once("error", reject);
@@ -1259,7 +1374,7 @@ test("a running LAN listener serves a renewed certificate without a restart or a
     await app.service.initialize();
     await app.service.setEnabled(true);
     const port = app.persisted().lanPort;
-    const original = await servedCertificate(port);
+    const original = await servedCertificate(app);
 
     // Advance the identity clock into the renewal window so the next load reissues.
     identityClock = new Date(Date.parse(original.validTo) - 60 * 60 * 1_000);
@@ -1267,7 +1382,7 @@ test("a running LAN listener serves a renewed certificate without a restart or a
     const deadline = Date.now() + 5_000;
     while (renewed.serialNumber === original.serialNumber && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 25));
-      renewed = await servedCertificate(port);
+      renewed = await servedCertificate(app);
     }
 
     assert.notEqual(renewed.serialNumber, original.serialNumber, "the renewed certificate is served");
@@ -1278,6 +1393,10 @@ test("a running LAN listener serves a renewed certificate without a restart or a
     );
     assert.equal(app.persisted().lanPort, port);
     assert.equal(app.bonjour.starts, 1, "the listener was not restarted");
+    if (await supportsIpv6Loopback()) {
+      const ipv6 = await servedCertificate(app, "::1");
+      assert.equal(ipv6.serialNumber, renewed.serialNumber, "the network listener renews with the loopback listener");
+    }
   } finally {
     await app.cleanup();
   }

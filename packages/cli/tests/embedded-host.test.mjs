@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request } from "node:https";
 import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { observeQuestionTls } from "./fixtures/question-tls-observer.mjs";
-import { createEmbeddedChannel, createCliAuthCoordinator } from "../dist/parity-test-api.js";
+import { createEmbeddedChannel, createCliAuthCoordinator, createCliRemote, createDaemonChats, createCliScheduler } from "../dist/parity-test-api.js";
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 test("private parent channel bounds frames and redacts command errors", async () => {
@@ -117,6 +118,25 @@ test("embedded host runs a selected model through the real agent and retains its
   t.after(() => { fixture.closeAllConnections(); fixture.close(); });
   // Disposable profile fixture only: no production profile, catalog refresh or real credential.
   writeFileSync(join(agent, "models.json"), JSON.stringify({ providers: { "rune-fixture": { api: "openai-completions", baseUrl: `http://127.0.0.1:${fixture.address().port}/v1`, apiKey: "fixture-only", models: [{ id: "fixture-model", name: "Fixture", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } }), { mode: 0o600 });
+  // Seed an unused pair outside the ordinary shared test candidate ranges.
+  let initialPort;
+  for (let candidate = 56_000; candidate < 60_000; candidate += 2) {
+    const probe = createNetServer();
+    const free = await new Promise(resolve => { probe.once("error", () => resolve(false)); probe.listen(candidate, "127.0.0.1", () => probe.close(() => resolve(true))); });
+    if (free) { initialPort = candidate; break; }
+  }
+  assert.ok(initialPort);
+  const seedDaemon = createDaemonChats(agent), seedScheduler = createCliScheduler(agent);
+  const originalEntry = process.env.AIDEN_CLI_ENTRY;
+  process.env.AIDEN_CLI_ENTRY = new URL("../dist/app/cli.js", import.meta.url).pathname;
+  try {
+    const seedRemote = await createCliRemote(agent, seedDaemon, seedScheduler, { loopbackOnly: true, port: initialPort, discovery: { async start() {}, stop() {} } });
+    await seedRemote.state.setDisplayName("Managed relocation fixture");
+    await seedRemote.stop(); await seedScheduler.service.stopAndSettle();
+  } finally {
+    if (originalEntry === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = originalEntry;
+  }
+  const savedModels = readFileSync(join(agent, "models.json"), "utf8");
   const first = await launchHost(t, agent, config);
   assert.equal(requests.length, 0, "startup must not contact the inference provider");
   const catalog = await fetchJson(first.ready, "/models"); assert.equal(catalog.status, 200);
@@ -134,10 +154,28 @@ test("embedded host runs a selected model through the real agent and retains its
   const history = await fetchJson(first.ready, `/chats/${chat.id}`); assert.equal(history.status, 200);
   assert.ok(history.data.includes(answer)); assert.ok(history.data.includes(prompt));
   const exit = once(first.child, "exit"); first.child.stdin.end(); assert.equal((await exit)[0], 0);
+  const committedPort = Number(new URL(first.ready.connection.endpoint).port);
+  assert.equal(committedPort, initialPort);
+  const unrelated = createServer((_request, response) => response.end("unrelated listener"));
+  await new Promise(resolve => unrelated.listen(committedPort, "127.0.0.1", resolve));
+  t.after(() => { unrelated.closeAllConnections(); unrelated.close(); });
   const second = await launchHost(t, agent, config);
+  assert.equal(second.ready.type, "ready", "private relaunch must recover its owned profile endpoint before publishing ready");
+  assert.notEqual(new URL(second.ready.connection.endpoint).port, String(committedPort));
+  assert.notEqual(second.ready.credential, first.ready.credential);
+  assert.equal(second.ready.connection.instanceId, first.ready.connection.instanceId);
+  assert.equal(second.ready.connection.serverSpkiSha256, first.ready.connection.serverSpkiSha256);
+  const revoked = await fetchJson(second.ready, "/server", first.ready.credential);
+  assert.equal(revoked.status, 403); assert.equal(JSON.parse(revoked.data).error.code, "credential_revoked");
+  assert.equal(readFileSync(join(agent, "models.json"), "utf8"), savedModels);
   const restored = await fetchJson(second.ready, `/chats/${chat.id}`); assert.equal(restored.status, 200);
   assert.ok(restored.data.includes(answer)); assert.ok(restored.data.includes(prompt)); assert.equal(requests.length, 1);
   const end = once(second.child, "exit"); second.child.stdin.end(); assert.equal((await end)[0], 0);
+  const stoppedState = JSON.parse(readFileSync(join(agent, "remote.json"), "utf8"));
+  assert.equal(typeof stoppedState.devices.find(device => device.id === second.ready.connection.deviceId)?.revokedAt, "number");
+  assert.equal(existsSync(join(agent, "serve.lock")), false);
+  assert.equal(unrelated.listening, true);
+  assert.equal(await (await fetch(`http://127.0.0.1:${committedPort}`, { signal: AbortSignal.timeout(15_000) })).text(), "unrelated listener");
 });
 
 test("built embedded process publishes and answers an ordinary scratch-chat question over private HTTPS", { timeout: 60_000 }, async (t) => {

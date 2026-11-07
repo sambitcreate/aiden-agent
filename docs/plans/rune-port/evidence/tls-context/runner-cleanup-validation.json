@@ -1,0 +1,24 @@
+[
+  {
+    "timedOut": false,
+    "result": {
+      "exit": 0,
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false
+    },
+    "elapsedSeconds": 0.08160058298381045,
+    "descendantRunning": false
+  },
+  {
+    "timedOut": true,
+    "result": {
+      "exit": null,
+      "timedOut": true,
+      "outputBudgetExceeded": false,
+      "cleanupError": false
+    },
+    "elapsedSeconds": 4.505132207996212,
+    "descendantRunning": false
+  }
+]

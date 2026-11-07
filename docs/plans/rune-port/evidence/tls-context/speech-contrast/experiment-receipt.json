@@ -1,0 +1,1442 @@
+{
+  "experiment": "prior context plus original speech native worker",
+  "maxWorkers": 30,
+  "outerSeconds": 300,
+  "workerSeconds": 60,
+  "cleanupSeconds": 5,
+  "requestMillisecondsUnchanged": 15000,
+  "selection": [
+    "insight keys use authenticated file encryption and separate provider names",
+    "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+    "daemon chat generation persists context and denies revoked workspace authority",
+    "a daemon turn that fails before its session opens still stops the MCP servers it started",
+    "portable chat import persists user-only conversations and never changes its source",
+    "portable chat import keeps assistant attachments through a CLI export round trip",
+    "desktop v4 import reads through the repository port into an independent CLI journal",
+    "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices"
+  ],
+  "workers": [
+    {
+      "ordinal": 1,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 4.619976666988805
+    },
+    {
+      "ordinal": 2,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 8.6782756249886
+    },
+    {
+      "ordinal": 3,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 12.573871625005268
+    },
+    {
+      "ordinal": 4,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 16.785148291965015
+    },
+    {
+      "ordinal": 5,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 20.780008082976565
+    },
+    {
+      "ordinal": 6,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 24.697362374980003
+    },
+    {
+      "ordinal": 7,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 28.700533583003562
+    },
+    {
+      "ordinal": 8,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 32.69780579197686
+    },
+    {
+      "ordinal": 9,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 36.61605862498982
+    },
+    {
+      "ordinal": 10,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 40.58642733300803
+    },
+    {
+      "ordinal": 11,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 44.55787312495522
+    },
+    {
+      "ordinal": 12,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 48.48153383296449
+    },
+    {
+      "ordinal": 13,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 52.44990383298136
+    },
+    {
+      "ordinal": 14,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 56.38796674995683
+    },
+    {
+      "ordinal": 15,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 60.48421583295567
+    },
+    {
+      "ordinal": 16,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 64.87420187500538
+    },
+    {
+      "ordinal": 17,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 68.90679937496316
+    },
+    {
+      "ordinal": 18,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 72.84074012498604
+    },
+    {
+      "ordinal": 19,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 76.81030891695991
+    },
+    {
+      "ordinal": 20,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 80.79252949997317
+    },
+    {
+      "ordinal": 21,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 84.75523120799335
+    },
+    {
+      "ordinal": 22,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 88.83004870795412
+    },
+    {
+      "ordinal": 23,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 92.74173670797609
+    },
+    {
+      "ordinal": 24,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 96.75868562498363
+    },
+    {
+      "ordinal": 25,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 100.81915612495504
+    },
+    {
+      "ordinal": 26,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 104.72813825000776
+    },
+    {
+      "ordinal": 27,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 108.65821774996584
+    },
+    {
+      "ordinal": 28,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 112.63260749995243
+    },
+    {
+      "ordinal": 29,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 116.53737549996004
+    },
+    {
+      "ordinal": 30,
+      "exit": 0,
+      "cases": [
+        {
+          "name": "insight keys use authenticated file encryption and separate provider names",
+          "passed": true
+        },
+        {
+          "name": "CLI speech uses an isolated worker and rejects uninstalled models without downloading",
+          "passed": true
+        },
+        {
+          "name": "daemon chat generation persists context and denies revoked workspace authority",
+          "passed": true
+        },
+        {
+          "name": "a daemon turn that fails before its session opens still stops the MCP servers it started",
+          "passed": true
+        },
+        {
+          "name": "portable chat import persists user-only conversations and never changes its source",
+          "passed": true
+        },
+        {
+          "name": "portable chat import keeps assistant attachments through a CLI export round trip",
+          "passed": true
+        },
+        {
+          "name": "desktop v4 import reads through the repository port into an independent CLI journal",
+          "passed": true
+        },
+        {
+          "name": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+          "passed": true
+        }
+      ],
+      "errorCodes": [],
+      "publicCaptures": [],
+      "timedOut": false,
+      "outputBudgetExceeded": false,
+      "cleanupError": false,
+      "selectionMatched": true,
+      "speechNativeWorkerExercised": true,
+      "allCasesPassed": true,
+      "elapsedSeconds": 120.46000241697766
+    }
+  ],
+  "stopReason": "no reproduction in 30 fresh workers",
+  "rootsRemoved": true,
+  "rawChildLogsRetained": false,
+  "source": "1e7c940d716bc9d8fb90d06347c1104ebd575743",
+  "hashes": {
+    "tests/fixtures/tls-prefix-experiment.py": "6840057ffed3e42f2a024ac4c1df6fd819888b16fe738ce10c298046684f91a8",
+    "tests/parity.test.mjs": "e0d0706dd48c5f4a72eea5261f98ec8f0f8f983369a887afd09bb0436a5fc67a",
+    "tests/fixtures/question-tls-observer.mjs": "c584fc3fb0c8cf6202e1382774a7895c0d78ca2fe7e54e67df7e5acab0617585",
+    "dist/parity-test-api.js": "7fd72dcd8a99b44138d3a09070deabe0863b3139d804969cafce92a45e0aea85",
+    "dist/app/cli.js": "24cd29c0e48f0fdd1c3af6fc07b177dc17f2a1d4e7e9b018d7f971f62fcf8b3e"
+  },
+  "elapsedSeconds": 120.46043091698084
+}

@@ -1,0 +1,34 @@
+{
+  "verifiedEqualInputs": [
+    {
+      "file": "package-lock.json",
+      "hostSha256": "8c88d976164baf7934b19b7cf6bc4c3962425a2affc9c5a393b4207799dff1fc",
+      "rootSha256": "8c88d976164baf7934b19b7cf6bc4c3962425a2affc9c5a393b4207799dff1fc"
+    },
+    {
+      "file": "packages/cli/package-lock.json",
+      "hostSha256": "e80c80c23593989edf37cd684b4d418adf02da756089592fc8bb9db73dd251b1",
+      "rootSha256": "e80c80c23593989edf37cd684b4d418adf02da756089592fc8bb9db73dd251b1"
+    },
+    {
+      "file": "packages/cli/node_modules/esbuild/package.json",
+      "hostSha256": "d55d1d19fcc5b6079e4a71dd4111340c79c682bc36835ac7058a0c364c7db58a",
+      "rootSha256": "d55d1d19fcc5b6079e4a71dd4111340c79c682bc36835ac7058a0c364c7db58a"
+    },
+    {
+      "file": "node_modules/@aiden/pi-legacy-harness/dist/harness/session/memory.js",
+      "hostSha256": "85cc6a45470dafe5c00f49ba4129e2db7dfd6a5d33fff6c39751bee3b8d6de71",
+      "rootSha256": "85cc6a45470dafe5c00f49ba4129e2db7dfd6a5d33fff6c39751bee3b8d6de71"
+    },
+    {
+      "file": "node_modules/@aiden/pi-legacy-harness/node_modules/@earendil-works/pi-ai/dist/utils/uuid.js",
+      "hostSha256": "4e444c68e031550dfd534bf2cf2f123ba5a1053dd0953005ee720ef4e0487bf5",
+      "rootSha256": "4e444c68e031550dfd534bf2cf2f123ba5a1053dd0953005ee720ef4e0487bf5"
+    }
+  ],
+  "bundleDifference": "Exactly one init_uuid5() call omitted by root at legacy-harness memory initializer.",
+  "exactOnlyDifferenceVerified": true,
+  "uuidInitializer": "MAX_SEQUENCE2=(1n<<41n)-1n; lastOrdinaryTimestamp2=-1",
+  "hostFreshBundleMatchesFailedB80": "7fd72dcd8a99b44138d3a09070deabe0863b3139d804969cafce92a45e0aea85",
+  "rootCurrentParityBundle": "15777cbcf7fa6199da778a38fe20091917102468680c3ee35c32cf8f201d872e"
+}

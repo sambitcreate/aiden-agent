@@ -1,0 +1,72 @@
+TAP version 13
+# (node:4886) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: racing LAN and private hosts keep each published endpoint under its own CA
+ok 1 - racing LAN and private hosts keep each published endpoint under its own CA
+  ---
+  duration_ms: 58.868125
+  type: 'test'
+  ...
+# Subtest: a private host preserves an already running legacy dual-stack endpoint
+ok 2 - a private host preserves an already running legacy dual-stack endpoint
+  ---
+  duration_ms: 31.522959
+  type: 'test'
+  ...
+# Subtest: LAN host startup keeps both profiles' endpoint trust and releases their listeners
+ok 3 - LAN host startup keeps both profiles' endpoint trust and releases their listeners
+  ---
+  duration_ms: 32.545917
+  type: 'test'
+  ...
+# Subtest: private host startup keeps both profiles' endpoint trust and releases their listeners
+ok 4 - private host startup keeps both profiles' endpoint trust and releases their listeners
+  ---
+  duration_ms: 35.595917
+  type: 'test'
+  ...
+# Subtest: a host without IPv6 serves LAN on the IPv4 wildcard
+ok 5 - a host without IPv6 serves LAN on the IPv4 wildcard
+  ---
+  duration_ms: 33.177542
+  type: 'test'
+  ...
+# Subtest: a failed loopback companion bind rolls back the partial LAN listener before retrying
+ok 6 - a failed loopback companion bind rolls back the partial LAN listener before retrying
+  ---
+  duration_ms: 15.053666
+  type: 'test'
+  ...
+# Subtest: a failed endpoint commit releases every listener and never advertises
+ok 7 - a failed endpoint commit releases every listener and never advertises
+  ---
+  duration_ms: 14.943833
+  type: 'test'
+  ...
+# Subtest: a running LAN listener serves a renewed certificate without a restart or a new key
+ok 8 - a running LAN listener serves a renewed certificate without a restart or a new key
+  ---
+  duration_ms: 77.752834
+  type: 'test'
+  ...
+# Subtest: failed guided setup preserves an already enabled local connection
+ok 9 - failed guided setup preserves an already enabled local connection
+  ---
+  duration_ms: 18.332917
+  type: 'test'
+  ...
+# Subtest: private embedded Remote uses only loopback HTTPS without discovery, pairing, or Tailscale probes
+ok 10 - private embedded Remote uses only loopback HTTPS without discovery, pairing, or Tailscale probes
+  ---
+  duration_ms: 15.106583
+  type: 'test'
+  ...
+1..10
+# tests 10
+# suites 0
+# pass 10
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 832.234542

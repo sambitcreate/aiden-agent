@@ -27,7 +27,7 @@ async function serveStatus(remote: CliRemote | undefined, args: string[]) {
     ...(status.error ? { error: status.error } : {}) } };
 }
 
-export interface ServeOptions { remote?: boolean; loopbackOnly?: boolean; privateChannel?: boolean; onReady?: (remote: CliRemote | undefined) => void | Promise<void>; }
+export interface ServeOptions { remote?: boolean; loopbackOnly?: boolean; privateChannel?: boolean; recoverPrivatePortCollision?: boolean; onReady?: (remote: CliRemote | undefined) => void | Promise<void>; }
 
 /** Local control socket is private to the agent directory's owner. */
 export async function serve(agentDir: string, signal: AbortSignal, options: ServeOptions = {}) {
@@ -96,7 +96,22 @@ async function serveOwned(agentDir: string, signal: AbortSignal, options: ServeO
   try {
     if (signal.aborted) return;
     if (options.remote) {
-      try { remote = await createCliRemote(agentDir, chats, runtime, { bots, loopbackOnly: options.loopbackOnly }); await remote.start(); }
+      try {
+        remote = await createCliRemote(agentDir, chats, runtime, { bots, loopbackOnly: options.loopbackOnly });
+        try { await remote.start(); }
+        catch (error) {
+          // Only the managed private bootstrap may move a saved launch-local
+          // endpoint. Its stale credentials were revoked under this profile's
+          // lease; onReady has not issued the next launch credential yet.
+          if (!options.recoverPrivatePortCollision || !options.privateChannel || !options.loopbackOnly || signal.aborted) throw error;
+          const status = await remote.service.status();
+          const snapshot = await remote.state.snapshot();
+          if (status.errorCode !== "remote_port_in_use" || !snapshot.lanPortCommitted || signal.aborted || snapshot.connectionMode !== "lan"
+            || snapshot.tailscaleOwnership || snapshot.tailscalePendingOutcome
+            || snapshot.devices.some((device) => typeof device.revokedAt !== "number")) throw error;
+          await remote.service.moveToAvailablePort();
+        }
+      }
       catch (error) { throw new Error(`Remote could not start: ${(error instanceof Error ? error.message : String(error)).replace(/\.*$/u, ".")} Run \`aiden serve --no-remote\` to serve without Remote.`, { cause: error }); }
     }
     if (signal.aborted) return;

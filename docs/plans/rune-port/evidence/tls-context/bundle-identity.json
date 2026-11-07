@@ -1,0 +1,12 @@
+[
+  {
+    "file": "dist/parity-test-api.js",
+    "hostSha256": "7fd72dcd8a99b44138d3a09070deabe0863b3139d804969cafce92a45e0aea85",
+    "rootSha256": "15777cbcf7fa6199da778a38fe20091917102468680c3ee35c32cf8f201d872e"
+  },
+  {
+    "file": "dist/app/cli.js",
+    "hostSha256": "24cd29c0e48f0fdd1c3af6fc07b177dc17f2a1d4e7e9b018d7f971f62fcf8b3e",
+    "rootSha256": "24cd29c0e48f0fdd1c3af6fc07b177dc17f2a1d4e7e9b018d7f971f62fcf8b3e"
+  }
+]

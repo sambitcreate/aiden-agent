@@ -1,0 +1,19 @@
+TAP version 13
+# (node:67640) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Synthetic question TLS evidence: /Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/build/question-tls-failures/request-VlQd5f
+# Subtest: Remote HTTPS diagnostics preserve the original strict rejection and exact public handshake
+ok 1 - Remote HTTPS diagnostics preserve the original strict rejection and exact public handshake
+  ---
+  duration_ms: 71.271875
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 340.561542

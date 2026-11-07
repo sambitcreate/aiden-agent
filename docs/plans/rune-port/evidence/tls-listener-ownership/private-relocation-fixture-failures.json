@@ -1,0 +1,14 @@
+{
+  "missingEntryFailure": {
+    "error": "ERR_INVALID_ARG_TYPE in createCliGitService/dirname before owned launch",
+    "cause": "Direct fixture seed lacked AIDEN_CLI_ENTRY",
+    "originalLogOverwrittenDuringCwdCorrection": true,
+    "evidence": "Tool outputs15168/95661 retained in chat; not a behavioral RED."
+  },
+  "seedPersistenceFailure": {
+    "error": "49320 !== 56000",
+    "cause": "JsonStore fallback initialization does not persist until mutation",
+    "log": "private-relocation-seed-persistence-failure.log",
+    "behavioralRed": false
+  }
+}

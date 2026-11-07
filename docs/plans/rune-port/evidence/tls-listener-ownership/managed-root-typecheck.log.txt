@@ -1,0 +1,4 @@
+
+> aiden-agent@0.64.0 type-check
+> tsc --noEmit
+
