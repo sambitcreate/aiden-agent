@@ -11,3 +11,5 @@
 
 - One focused rerun passed both CLI failures; they remain intermittent failures. Retained synthetic Bot SQLite state shows reply preparation exceeded the existing budget. TLS fixture cleanup discarded certificates needed for diagnosis.
 - Broad merge-status/source output truncated during review; bounded reads resolved it. A review rg glob needed shell quoting and one guessed path did not exist; narrowed file discovery corrected both.
+
+- Combining accepted UI audit documentation with the platform candidate produced two documentation conflicts. Preserved both status histories and the complete upstream plan inventory; no production files conflicted.

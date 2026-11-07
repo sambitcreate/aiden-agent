@@ -25,3 +25,10 @@ All three independently reviewed deliverables are integrated; see [checkpoint](r
 Root has committed the frozen-main merge candidate `78520e0db` in the platform worktree. [Reconciliation evidence](main-reconciliation.md) records passed checks and the two failing CLI cases still under investigation. Fresh source and CI reviews found no actionable issues, but the CLI gate remains unresolved; the common accepted checkpoint remains `068121efa`, and the installed app remains source `e91708da`. Host and UI must wait for the explicit accepted baseline before dependent implementation.
 
 Host has a bounded repair assignment and may merge working candidate `19d92d581` into its own worktree for that purpose. UI stays at accepted `068121efa` for reference/state-contract audit. This exception does not authorize dependent runtime implementation or an accepted baseline advance.
+## UI response audit accepted
+
+Documentation-only candidate `a21ebbb493416498047251ac12da60a90aab7acb` is integrated after fresh lane and root GPT-6.1 Sol high reviews. See [audit](ui-frozen-main-response-audit.md), [boundary proposal](ui-response-boundary-proposal.md) and [review](ui-response-audit-review.md). Production source remains equivalent to `068121efa`; the installed app remains `e91708da`. UI waits for root-assigned daemon/controller/transport interfaces. Host is repairing the two intermittent CLI failures on a separate frozen-main working candidate; that candidate has not advanced the accepted production baseline.
+
+## Resumed validation and questionnaire work
+
+The user resumed testing on November 6 after load fell from over 900 to about 16 on 18 logical CPUs. Corrected TLS capture and isolated Bot fixtures pass; the canonical CLI suite is running on the reviewed host candidate. Both prior failures remain recorded pending final validation. UI is implementing questionnaire presentation behind synthetic fixtures using root-assigned bindings and typed answer intents; production routing remains root-owned and unexposed.
