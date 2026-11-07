@@ -9,3 +9,7 @@
 - Reserving heavy-test windows before a diagnostic is runtime-ready delayed independent UI work. Reserve only after source review and matching artifacts are ready; distinguish CPU builds from a short network-isolation window.
 
 - Shared shortcut extraction needed the ui module alias as well as its glob import; the first production compile caught it. A transport command was launched before that failure was inspected and used retained debug SHA7d81169d, so debug-transport.log is explicitly stale and excluded from acceptance. The corrected build gates the next launch on successful compilation and records the binary digest; use debug-build-corrected.log/debug-transport-current.log instead.
+
+- Simulator runtime27.1 lists only iPhone Duo support, so creating iPhone17Pro failed before any tests/device existed. Select a device/runtime pair from supportedDeviceTypes rather than assuming every available iOS runtime supports the chosen phone.
+
+- Android tests need explicit task environment in this isolated worktree: system java_home has no registered JDK, so use Android Studio's bundled JBR; sdk.dir is intentionally not copied, so set ANDROID_HOME to the existing device-local SDK. The first attempts stopped before test execution; no test timeout/assertion changed.

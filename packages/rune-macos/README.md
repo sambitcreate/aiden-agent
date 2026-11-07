@@ -50,13 +50,13 @@ python3 packages/rune-macos/scripts/generate-notices.py
 
 ## Run Aiden on this Mac
 
-1. Open Aiden Rune and choose **Run on this Mac**.
-2. Press **Start Aiden**. The app launches its bundled server and authenticates over private loopback HTTPS. It does not advertise on the LAN or open a phone-pairing window.
-3. Use **Browse** to choose a project folder, then **Add workspace**. Tools default to **Ask**; choosing a folder alone does not add it.
-4. Select a provider and choose its API-key or browser sign-in method. Complete the native prompts; browser sign-in opens only when you press **Open sign-in page**. Provider validation and catalog refresh happen only for that explicit action.
-5. Choose **Open conversations**, select a configured model and send a message. **Host settings** returns to workspace/provider controls.
+1. Open Aiden Rune. The native app starts its bundled engine internally and authenticates over private loopback HTTPS. No separate CLI, LAN advertisement or phone-pairing window is involved.
+2. On first run, complete the original Profile, Provider and Tour flow. Provider validation starts only when you explicitly connect or sign in; browser sign-in opens only when you press **Open sign-in page**. Skipping provider setup records Deferred, not Completed.
+3. In the normal chat shell, choose an existing workspace or **Open folder…** in the workspace picker. Cancelling the native dialog leaves the draft and selection intact. A chosen folder becomes active only after the host acknowledges its exact identity and the authoritative catalog contains it. Tools default to **Ask**.
+4. Choose a configured model in the bottom composer, type a message and send. Questions and approvals remain in the conversation. **Stop** in the composer stops the current reply.
+5. **Settings** opens provider and advanced connection controls. Those controls are separate from the normal project/chat journey. Desktop's hidden per-chat **No workspace** behavior is not yet ported; this prototype requires an acknowledged folder workspace for sending and does not substitute scratch semantics.
 
-**Stop Aiden** stops this app's server; quitting Rune also stops it, including while it is still starting. The app does not install a background service. On the next launch choose This Mac and Start again; chats and configuration persist. A lost connection never silently resends a message.
+**Stop Aiden** in connection settings stops this app's internal engine. Quitting Rune also stops it, including while it is still starting. The app does not install a background service. The next normal launch starts automatically, validates the remembered local workspace against the current inventory and loads its most recent saved chat. A missing selection falls back to an available workspace; history restoration never silently resends a message.
 
 Local server state lives under `~/Library/Application Support/Aiden Rune/host/agent`, with separate portable config/memory under `host/config`. It does not copy Electron's userData or `~/.aiden/agent`, and it does not inherit provider API-key environment variables. Provider credentials use the server's encrypted credential file and owner-private wrapping key, not macOS Keychain. The per-launch native/server credential stays in private pipes and memory and is revoked when the server closes; stale launch credentials are revoked before restart.
 
