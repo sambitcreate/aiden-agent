@@ -1,0 +1,752 @@
+TAP version 13
+# Subtest: remote stream journals typed events and is isolated to its paired device
+ok 1 - remote stream journals typed events and is isolated to its paired device
+  ---
+  duration_ms: 2.746208
+  type: 'test'
+  ...
+# Subtest: remote stream forwards the renderer-safe chronological timeline without raw tool data
+ok 2 - remote stream forwards the renderer-safe chronological timeline without raw tool data
+  ---
+  duration_ms: 1.009625
+  type: 'test'
+  ...
+# Subtest: Mac-side cancellation is projected as cancelled instead of a successful completion
+ok 3 - Mac-side cancellation is projected as cancelled instead of a successful completion
+  ---
+  duration_ms: 0.399667
+  type: 'test'
+  ...
+# Subtest: Mac-side initialization cancellation without a timeline remains a terminal cancellation
+ok 4 - Mac-side initialization cancellation without a timeline remains a terminal cancellation
+  ---
+  duration_ms: 0.277833
+  type: 'test'
+  ...
+# Subtest: provider failure remains a replayable terminal error with its safe message
+ok 5 - provider failure remains a replayable terminal error with its safe message
+  ---
+  duration_ms: 0.615084
+  type: 'test'
+  ...
+# Subtest: explicit cancellation dominates a racing provider error and private diagnostics stay local
+ok 6 - explicit cancellation dominates a racing provider error and private diagnostics stay local
+  ---
+  duration_ms: 11.804875
+  type: 'test'
+  ...
+# Subtest: provider errors expose only fixed product-owned copy
+ok 7 - provider errors expose only fixed product-owned copy
+  ---
+  duration_ms: 0.198292
+  type: 'test'
+  ...
+# Subtest: subscriber disconnect does not cancel work and reconnect replays completion
+ok 8 - subscriber disconnect does not cancel work and reconnect replays completion
+  ---
+  duration_ms: 0.358709
+  type: 'test'
+  ...
+# Subtest: SSE replay emits frozen envelopes and closes after a terminal event
+ok 9 - SSE replay emits frozen envelopes and closes after a terminal event
+  ---
+  duration_ms: 0.517042
+  type: 'test'
+  ...
+# Subtest: approval scopes reach the host only when offered, allowed and chosen
+ok 10 - approval scopes reach the host only when offered, allowed and chosen
+  ---
+  duration_ms: 2.038791
+  type: 'test'
+  ...
+# Subtest: the desktop card's change preview never reaches a paired phone
+ok 11 - the desktop card's change preview never reaches a paired phone
+  ---
+  duration_ms: 0.251208
+  type: 'test'
+  ...
+# Subtest: cancel and approval decisions are bound to the owning device and owner identity
+ok 12 - cancel and approval decisions are bound to the owning device and owner identity
+  ---
+  duration_ms: 0.981375
+  type: 'test'
+  ...
+# Subtest: a stop sent before the turn is admitted reaches the generation once it starts
+ok 13 - a stop sent before the turn is admitted reaches the generation once it starts
+  ---
+  duration_ms: 0.254708
+  type: 'test'
+  ...
+# Subtest: schedule-tool approvals declare the schedule-write capability boundary
+ok 14 - schedule-tool approvals declare the schedule-write capability boundary
+  ---
+  duration_ms: 0.1695
+  type: 'test'
+  ...
+# Subtest: approval status is authoritative across reconnect and can be resolved from the host
+ok 15 - approval status is authoritative across reconnect and can be resolved from the host
+  ---
+  duration_ms: 0.138667
+  type: 'test'
+  ...
+# Subtest: privileged approval details remain host-only and mobile can deny but cannot allow
+ok 16 - privileged approval details remain host-only and mobile can deny but cannot allow
+  ---
+  duration_ms: 0.580375
+  type: 'test'
+  ...
+# Subtest: implementer run grants remain Mac-only approvals
+ok 17 - implementer run grants remain Mac-only approvals
+  ---
+  duration_ms: 0.252833
+  type: 'test'
+  ...
+# Subtest: bounded standard schedule approvals remain mobile-allowable without exposing details
+ok 18 - bounded standard schedule approvals remain mobile-allowable without exposing details
+  ---
+  duration_ms: 0.270167
+  type: 'test'
+  ...
+# Subtest: a schedule card reaches only a device that asks for one and never changes whether it may allow
+ok 19 - a schedule card reaches only a device that asks for one and never changes whether it may allow
+  ---
+  duration_ms: 24.308167
+  type: 'test'
+  ...
+# Subtest: approval detail fields outside the declared shape never reach the host, a device or the journal
+ok 20 - approval detail fields outside the declared shape never reach the host, a device or the journal
+  ---
+  duration_ms: 1.488791
+  type: 'test'
+  ...
+# Subtest: multiple approvals remain queued and cancellation synchronously clears them
+ok 21 - multiple approvals remain queued and cancellation synchronously clears them
+  ---
+  duration_ms: 0.508959
+  type: 'test'
+  ...
+# Subtest: Bot inbox activity is batched and approval response authority stays device-owned
+ok 22 - Bot inbox activity is batched and approval response authority stays device-owned
+  ---
+  duration_ms: 0.2025
+  type: 'test'
+  ...
+# Subtest: empty assistant IDs never poison the durable stream journal
+ok 23 - empty assistant IDs never poison the durable stream journal
+  ---
+  duration_ms: 0.305167
+  type: 'test'
+  ...
+# Subtest: unpaired UTF-16 from provider notifications is sanitized before persistence
+ok 24 - unpaired UTF-16 from provider notifications is sanitized before persistence
+  ---
+  duration_ms: 0.587834
+  type: 'test'
+  ...
+# Subtest: legacy label-only timeline journals load into the current safe timeline shape
+ok 25 - legacy label-only timeline journals load into the current safe timeline shape
+  ---
+  duration_ms: 0.630584
+  type: 'test'
+  ...
+# Subtest: legacy timeline migration strips only label and still rejects unknown payload fields
+ok 26 - legacy timeline migration strips only label and still rejects unknown payload fields
+  ---
+  duration_ms: 0.257708
+  type: 'test'
+  ...
+# Subtest: aggregate stream journals stay within the durable snapshot budget
+ok 27 - aggregate stream journals stay within the durable snapshot budget
+  ---
+  duration_ms: 3009.419709
+  type: 'test'
+  ...
+# Subtest: restart restores terminal journals and marks active work interrupted
+ok 28 - restart restores terminal journals and marks active work interrupted
+  ---
+  duration_ms: 0.297958
+  type: 'test'
+  ...
+# Subtest: a journal this build cannot read is kept aside so persistence and revocation keep working
+ok 29 - a journal this build cannot read is kept aside so persistence and revocation keep working
+  ---
+  duration_ms: 71.39975
+  type: 'test'
+  ...
+# (node:68813) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: a single-file journal from an earlier build restores and is split on the next write
+ok 30 - a single-file journal from an earlier build restores and is split on the next write
+  ---
+  duration_ms: 26.592333
+  type: 'test'
+  ...
+# Subtest: revocation closes only the selected device streams and approval expiry denies safely
+ok 31 - revocation closes only the selected device streams and approval expiry denies safely
+  ---
+  duration_ms: 0.367458
+  type: 'test'
+  ...
+# Subtest: revoking one device releases every retained journal without consuming another device's capacity
+ok 32 - revoking one device releases every retained journal without consuming another device's capacity
+  ---
+  duration_ms: 5.867708
+  type: 'test'
+  ...
+# Subtest: restart filtering durably excludes journals owned by authoritative revoked devices
+ok 33 - restart filtering durably excludes journals owned by authoritative revoked devices
+  ---
+  duration_ms: 0.136875
+  type: 'test'
+  ...
+# Subtest: turnIdFor resolves issued turn identities and survives pruning and restart
+ok 34 - turnIdFor resolves issued turn identities and survives pruning and restart
+  ---
+  duration_ms: 0.208833
+  type: 'test'
+  ...
+# Subtest: SSE replay waits for drain and delivers terminal completion in order
+ok 35 - SSE replay waits for drain and delivers terminal completion in order
+  ---
+  duration_ms: 0.33925
+  type: 'test'
+  ...
+# Subtest: a blocked subscriber does not buffer live events or stall healthy subscribers
+ok 36 - a blocked subscriber does not buffer live events or stall healthy subscribers
+  ---
+  duration_ms: 0.200417
+  type: 'test'
+  ...
+# Subtest: a reconnecting client replays folded deltas in order with contiguous ids
+ok 37 - a reconnecting client replays folded deltas in order with contiguous ids
+  ---
+  duration_ms: 0.237208
+  type: 'test'
+  ...
+# Subtest: stalled SSE output skips heartbeats and times out without cancelling generation
+ok 38 - stalled SSE output skips heartbeats and times out without cancelling generation
+  ---
+  duration_ms: 0.403542
+  type: 'test'
+  ...
+# Subtest: heartbeat backpressure pauses live delivery until drain
+ok 39 - heartbeat backpressure pauses live delivery until drain
+  ---
+  duration_ms: 0.082875
+  type: 'test'
+  ...
+# Subtest: disconnect and response errors release blocked SSE delivery
+ok 40 - disconnect and response errors release blocked SSE delivery
+  ---
+  duration_ms: 0.203209
+  type: 'test'
+  ...
+# Subtest: a subscriber overtaken by journal retention disconnects for snapshot recovery
+ok 41 - a subscriber overtaken by journal retention disconnects for snapshot recovery
+  ---
+  duration_ms: 91.373083
+  type: 'test'
+  ...
+# Subtest: terminal replay drains each accepted frame exactly once before ending
+ok 42 - terminal replay drains each accepted frame exactly once before ending
+  ---
+  duration_ms: 0.129125
+  type: 'test'
+  ...
+# Subtest: revocation destroys blocked delivery and removes drain ownership
+ok 43 - revocation destroys blocked delivery and removes drain ownership
+  ---
+  duration_ms: 0.080208
+  type: 'test'
+  ...
+# Subtest: a synchronous socket write failure cannot interrupt generation publication
+ok 44 - a synchronous socket write failure cannot interrupt generation publication
+  ---
+  duration_ms: 0.091666
+  type: 'test'
+  ...
+# Subtest: aggregate pressure preserves blocked terminal delivery until drain
+ok 45 - aggregate pressure preserves blocked terminal delivery until drain
+  ---
+  duration_ms: 282.897584
+  type: 'test'
+  ...
+# Subtest: aggregate pressure preserves blocked terminal delivery until timeout
+ok 46 - aggregate pressure preserves blocked terminal delivery until timeout
+  ---
+  duration_ms: 326.567708
+  type: 'test'
+  ...
+# Subtest: aggregate pressure preserves blocked terminal delivery until abort
+ok 47 - aggregate pressure preserves blocked terminal delivery until abort
+  ---
+  duration_ms: 302.42125
+  type: 'test'
+  ...
+# Subtest: aggregate pressure preserves blocked terminal delivery until finish-abort
+ok 48 - aggregate pressure preserves blocked terminal delivery until finish-abort
+  ---
+  duration_ms: 292.846416
+  type: 'test'
+  ...
+# Subtest: aggregate pressure preserves blocked terminal delivery until finish-timeout
+ok 49 - aggregate pressure preserves blocked terminal delivery until finish-timeout
+  ---
+  duration_ms: 305.910958
+  type: 'test'
+  ...
+# Subtest: aggregate pressure preserves blocked terminal delivery until retention
+ok 50 - aggregate pressure preserves blocked terminal delivery until retention
+  ---
+  duration_ms: 299.483
+  type: 'test'
+  ...
+# Subtest: stream capacity does not reclaim genuinely active generations
+ok 51 - stream capacity does not reclaim genuinely active generations
+  ---
+  duration_ms: 6.511334
+  type: 'test'
+  ...
+# Subtest: run input admission binds to the stream owner and returns an accepted receipt
+ok 52 - run input admission binds to the stream owner and returns an accepted receipt
+  ---
+  duration_ms: 0.759
+  type: 'test'
+  ...
+# Subtest: run input admission rejects terminal and cancelled streams without calling the host
+ok 53 - run input admission rejects terminal and cancelled streams without calling the host
+  ---
+  duration_ms: 0.619833
+  type: 'test'
+  ...
+# Subtest: run input admission replays the original outcome and rejects conflicting reuse
+ok 54 - run input admission replays the original outcome and rejects conflicting reuse
+  ---
+  duration_ms: 0.395459
+  type: 'test'
+  ...
+# Subtest: run input admission reports committed rejections and stays hidden when unwired
+ok 55 - run input admission reports committed rejections and stays hidden when unwired
+  ---
+  duration_ms: 0.252041
+  type: 'test'
+  ...
+# Subtest: run input admission validates the body and binds to the owning device
+ok 56 - run input admission validates the body and binds to the owning device
+  ---
+  duration_ms: 0.200917
+  type: 'test'
+  ...
+# Subtest: run input admission replays settled outcomes across a durable ledger restore
+ok 57 - run input admission replays settled outcomes across a durable ledger restore
+  ---
+  duration_ms: 0.821083
+  type: 'test'
+  ...
+# Subtest: run input admission reports an unknown outcome when outcome persistence fails
+ok 58 - run input admission reports an unknown outcome when outcome persistence fails
+  ---
+  duration_ms: 0.191167
+  type: 'test'
+  ...
+# Subtest: queued run input while a question is pending keeps the waiting state
+ok 59 - queued run input while a question is pending keeps the waiting state
+  ---
+  duration_ms: 0.426375
+  type: 'test'
+  ...
+# Subtest: remote question prompts bind to their stream and resolve once
+ok 60 - remote question prompts bind to their stream and resolve once
+  ---
+  duration_ms: 0.435541
+  type: 'test'
+  ...
+# Subtest: desktop can recover and answer a phone question without crossing chats or settling twice
+ok 61 - desktop can recover and answer a phone question without crossing chats or settling twice
+  ---
+  duration_ms: 0.352333
+  type: 'test'
+  ...
+# Subtest: remote question responses are semantically validated against the stored prompt
+ok 62 - remote question responses are semantically validated against the stored prompt
+  ---
+  duration_ms: 0.520625
+  type: 'test'
+  ...
+# Subtest: remote questions expire and are dropped on terminal state
+ok 63 - remote questions expire and are dropped on terminal state
+  ---
+  duration_ms: 0.280291
+  type: 'test'
+  ...
+# Subtest: remote questions expire at the agent deadline, never later than the Remote lifetime
+ok 64 - remote questions expire at the agent deadline, never later than the Remote lifetime
+  ---
+  duration_ms: 0.30925
+  type: 'test'
+  ...
+# Subtest: questionnaire publishes reject unbound prompts and duplicate stream prompts
+ok 65 - questionnaire publishes reject unbound prompts and duplicate stream prompts
+  ---
+  duration_ms: 0.108417
+  type: 'test'
+  ...
+# Subtest: question prompts stay unadvertised without a host responder
+ok 66 - question prompts stay unadvertised without a host responder
+  ---
+  duration_ms: 0.023584
+  type: 'test'
+  ...
+# Subtest: resolving one pending surface keeps the other's waiting prompt
+ok 67 - resolving one pending surface keeps the other's waiting prompt
+  ---
+  duration_ms: 0.6815
+  type: 'test'
+  ...
+# Subtest: revocation settles a revoked device's pending question without waiting for expiry
+ok 68 - revocation settles a revoked device's pending question without waiting for expiry
+  ---
+  duration_ms: 0.134917
+  type: 'test'
+  ...
+# Subtest: cancellation settles a pending question with a cancelled response
+ok 69 - cancellation settles a pending question with a cancelled response
+  ---
+  duration_ms: 0.195583
+  type: 'test'
+  ...
+# Subtest: snapshot accounting follows Unicode payloads, state changes, pruning, restore and revocation
+ok 70 - snapshot accounting follows Unicode payloads, state changes, pruning, restore and revocation
+  ---
+  duration_ms: 1.819959
+  type: 'test'
+  ...
+# Subtest: snapshot accounting covers escaped identities and bounded turn index eviction
+ok 71 - snapshot accounting covers escaped identities and bounded turn index eviction
+  ---
+  duration_ms: 9.90175
+  type: 'test'
+  ...
+# Subtest: event count and byte trimming keep exact accounting and contiguous newest replay
+ok 72 - event count and byte trimming keep exact accounting and contiguous newest replay
+  ---
+  duration_ms: 154.689459
+  type: 'test'
+  ...
+# Subtest: classifier approvals remain deny-only remotely even when details are missing or forged
+ok 73 - classifier approvals remain deny-only remotely even when details are missing or forged
+  ---
+  duration_ms: 133.226459
+  type: 'test'
+  ...
+# Subtest: streaming deltas are coalesced into a bounded number of journal writes
+ok 74 - streaming deltas are coalesced into a bounded number of journal writes
+  ---
+  duration_ms: 13.646917
+  type: 'test'
+  ...
+# Subtest: a terminal event is journaled without waiting for the coalescing window
+ok 75 - a terminal event is journaled without waiting for the coalescing window
+  ---
+  duration_ms: 0.680625
+  type: 'test'
+  ...
+# Subtest: an approval prompt is journaled without waiting for the coalescing window
+ok 76 - an approval prompt is journaled without waiting for the coalescing window
+  ---
+  duration_ms: 0.353209
+  type: 'test'
+  ...
+# Subtest: tool progress is journaled without waiting for the coalescing window
+ok 77 - tool progress is journaled without waiting for the coalescing window
+  ---
+  duration_ms: 0.461167
+  type: 'test'
+  ...
+# Subtest: a streaming turn does not rewrite finished streams
+ok 78 - a streaming turn does not rewrite finished streams
+  ---
+  duration_ms: 3.100209
+  type: 'test'
+  ...
+# Subtest: a crash between the two journal writes restores the finished copy
+ok 79 - a crash between the two journal writes restores the finished copy
+  ---
+  duration_ms: 0.309
+  type: 'test'
+  ...
+# Subtest: settling persistence flushes a pending coalesced write exactly once
+ok 80 - settling persistence flushes a pending coalesced write exactly once
+  ---
+  duration_ms: 0.359459
+  type: 'test'
+  ...
+# Subtest: image prompts cannot be authorized through a truncated Remote summary
+ok 81 - image prompts cannot be authorized through a truncated Remote summary
+  ---
+  duration_ms: 30.020084
+  type: 'test'
+  ...
+# Subtest: an older client's stream cancel stops a running Bot chat turn without the Bot stop route
+ok 82 - an older client's stream cancel stops a running Bot chat turn without the Bot stop route
+  ---
+  duration_ms: 0.212708
+  type: 'test'
+  ...
+# Subtest: Rune response contract: questionResponseScenario
+ok 83 - Rune response contract: questionResponseScenario
+  ---
+  duration_ms: 129.144416
+  type: 'test'
+  ...
+# Subtest: Rune response contract: staleQuestionScenario
+ok 84 - Rune response contract: staleQuestionScenario
+  ---
+  duration_ms: 78.654167
+  type: 'test'
+  ...
+# Subtest: Rune response contract: scopedApprovalScenario
+ok 85 - Rune response contract: scopedApprovalScenario
+  ---
+  duration_ms: 84.95275
+  type: 'test'
+  ...
+# Subtest: Rune response contract: staleApprovalScenario
+ok 86 - Rune response contract: staleApprovalScenario
+  ---
+  duration_ms: 114.863208
+  type: 'test'
+  ...
+# Subtest: Rune response contract: hostOnlyApprovalScenario
+ok 87 - Rune response contract: hostOnlyApprovalScenario
+  ---
+  duration_ms: 76.409209
+  type: 'test'
+  ...
+# Subtest: Rune response contract: uncertain approval never repeats after durable receipt loss
+ok 88 - Rune response contract: uncertain approval never repeats after durable receipt loss
+  ---
+  duration_ms: 66.047125
+  type: 'test'
+  ...
+# (node:68814) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: questionnaire responses are one-shot and renderer-document bound
+ok 89 - questionnaire responses are one-shot and renderer-document bound
+  ---
+  duration_ms: 1.111666
+  type: 'test'
+  ...
+# Subtest: abort and renderer detach settle pending prompts as cancelled
+ok 90 - abort and renderer detach settle pending prompts as cancelled
+  ---
+  duration_ms: 0.17775
+  type: 'test'
+  ...
+# Subtest: a question asked after a detach reports itself unpublished; aborted or released ones do not
+ok 91 - a question asked after a detach reports itself unpublished; aborted or released ones do not
+  ---
+  duration_ms: 0.097375
+  type: 'test'
+  ...
+# Subtest: published prompts are withdrawn exactly once however they settle
+ok 92 - published prompts are withdrawn exactly once however they settle
+  ---
+  duration_ms: 0.072333
+  type: 'test'
+  ...
+# Subtest: a prompt whose publication failed is never withdrawn
+ok 93 - a prompt whose publication failed is never withdrawn
+  ---
+  duration_ms: 0.171959
+  type: 'test'
+  ...
+# Subtest: an unanswered timed prompt tells the agent no answer arrived and reports late replies as expired
+ok 94 - an unanswered timed prompt tells the agent no answer arrived and reports late replies as expired
+  ---
+  duration_ms: 4.514
+  type: 'test'
+  ...
+# Subtest: an answer that races past the deadline is settled as a timeout, never delivered
+ok 95 - an answer that races past the deadline is settled as a timeout, never delivered
+  ---
+  duration_ms: 0.260375
+  type: 'test'
+  ...
+# Subtest: prompts without a timeout wait for their owner and carry no deadline
+ok 96 - prompts without a timeout wait for their owner and carry no deadline
+  ---
+  duration_ms: 0.165625
+  type: 'test'
+  ...
+# Subtest: a withdrawn prompt says whether its owner settled it or the host ended it
+ok 97 - a withdrawn prompt says whether its owner settled it or the host ended it
+  ---
+  duration_ms: 0.219459
+  type: 'test'
+  ...
+# Subtest: Ask User Question runs in attended desktop and paired-device chats, including Bots
+ok 98 - Ask User Question runs in attended desktop and paired-device chats, including Bots
+  ---
+  duration_ms: 0.318709
+  type: 'test'
+  ...
+# Subtest: a Bot turn can offer five quick replies, but not six
+ok 99 - a Bot turn can offer five quick replies, but not six
+  ---
+  duration_ms: 1.007208
+  type: 'test'
+  ...
+# Subtest: tool returns selected and skipped answers without replaying an interruption
+ok 100 - tool returns selected and skipped answers without replaying an interruption
+  ---
+  duration_ms: 0.238791
+  type: 'test'
+  ...
+# Subtest: a stopped run leaves no recap, while a dismissed questionnaire records it
+ok 101 - a stopped run leaves no recap, while a dismissed questionnaire records it
+  ---
+  duration_ms: 0.241291
+  type: 'test'
+  ...
+# Subtest: a timed-out questionnaire tells the agent to proceed on its own judgement
+ok 102 - a timed-out questionnaire tells the agent to proceed on its own judgement
+  ---
+  duration_ms: 0.183208
+  type: 'test'
+  ...
+# Subtest: attended owners wait unless asked; unattended owners always get a capped deadline
+ok 103 - attended owners wait unless asked; unattended owners always get a capped deadline
+  ---
+  duration_ms: 0.05275
+  type: 'test'
+  ...
+# Subtest: approval decisions are one-shot and remove abort listeners
+ok 104 - approval decisions are one-shot and remove abort listeners
+  ---
+  duration_ms: 0.886125
+  type: 'test'
+  ...
+# Subtest: deny, abort, stream cancellation, and shutdown leave no pending state
+ok 105 - deny, abort, stream cancellation, and shutdown leave no pending state
+  ---
+  duration_ms: 0.241333
+  type: 'test'
+  ...
+# Subtest: an already-aborted request publishes nothing
+ok 106 - an already-aborted request publishes nothing
+  ---
+  duration_ms: 0.113417
+  type: 'test'
+  ...
+# Subtest: only the renderer document that received a prompt can decide it
+ok 107 - only the renderer document that received a prompt can decide it
+  ---
+  duration_ms: 0.070125
+  type: 'test'
+  ...
+# Subtest: an allow scope is honored only when the prompt offered it
+ok 108 - an allow scope is honored only when the prompt offered it
+  ---
+  duration_ms: 0.351375
+  type: 'test'
+  ...
+# Subtest: detaching a renderer denies pending and future approvals without aborting the stream
+ok 109 - detaching a renderer denies pending and future approvals without aborting the stream
+  ---
+  duration_ms: 0.08325
+  type: 'test'
+  ...
+# Subtest: an approval asked after a detach reports itself unpublished; cancelled or released streams do not
+ok 110 - an approval asked after a detach reports itself unpublished; cancelled or released streams do not
+  ---
+  duration_ms: 0.524958
+  type: 'test'
+  ...
+# Subtest: a throwing short-circuit observer still settles the approval
+ok 111 - a throwing short-circuit observer still settles the approval
+  ---
+  duration_ms: 0.168583
+  type: 'test'
+  ...
+# Subtest: publication failures are distinct from user denial
+ok 112 - publication failures are distinct from user denial
+  ---
+  duration_ms: 0.205292
+  type: 'test'
+  ...
+# Subtest: abort withdraws a published Live approval immediately
+ok 113 - abort withdraws a published Live approval immediately
+  ---
+  duration_ms: 0.3755
+  type: 'test'
+  ...
+# Subtest: owner loss still settles when the withdrawal channel is gone
+ok 114 - owner loss still settles when the withdrawal channel is gone
+  ---
+  duration_ms: 0.090834
+  type: 'test'
+  ...
+# Subtest: stream cancellation rejects delayed child approvals with a fresh signal
+ok 115 - stream cancellation rejects delayed child approvals with a fresh signal
+  ---
+  duration_ms: 0.060125
+  type: 'test'
+  ...
+# Subtest: cancelling before the first approval still closes that stream only
+ok 116 - cancelling before the first approval still closes that stream only
+  ---
+  duration_ms: 0.043542
+  type: 'test'
+  ...
+# Subtest: renderer detachment cannot downgrade a cancelled stream
+ok 117 - renderer detachment cannot downgrade a cancelled stream
+  ---
+  duration_ms: 0.028292
+  type: 'test'
+  ...
+# Subtest: release removes a cancelled stream fence after generation settlement
+ok 118 - release removes a cancelled stream fence after generation settlement
+  ---
+  duration_ms: 0.03325
+  type: 'test'
+  ...
+# Subtest: shutdown rejects future requests even after stream release
+ok 119 - shutdown rejects future requests even after stream release
+  ---
+  duration_ms: 0.032458
+  type: 'test'
+  ...
+# Subtest: cancelStream closes admission before withdrawal callbacks can reenter
+ok 120 - cancelStream closes admission before withdrawal callbacks can reenter
+  ---
+  duration_ms: 0.083458
+  type: 'test'
+  ...
+# Subtest: shutdown closes admission before withdrawal callbacks can reenter
+ok 121 - shutdown closes admission before withdrawal callbacks can reenter
+  ---
+  duration_ms: 0.029625
+  type: 'test'
+  ...
+# Subtest: aborting one tool request does not close its generation
+ok 122 - aborting one tool request does not close its generation
+  ---
+  duration_ms: 0.092167
+  type: 'test'
+  ...
+# Subtest: a caller-supplied approval id is published and answered under that id; re-asking it withdraws the older ask
+ok 123 - a caller-supplied approval id is published and answered under that id; re-asking it withdraws the older ask
+  ---
+  duration_ms: 0.085333
+  type: 'test'
+  ...
+1..123
+# tests 123
+# suites 0
+# pass 123
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 6295.817875

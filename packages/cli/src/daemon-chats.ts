@@ -29,8 +29,11 @@ import { parseAttachments, withReadableImages } from "../../../main/services/att
 import { createCliModelRuntime } from "./providers.ts";
 import { acquireLease, JsonStore, readJson } from "./state.ts";
 import { deleteCliBotSubagentHistory } from "./bot-subagents.ts";
-import { DaemonGenerationRun, DaemonTurnOwner } from "./daemon-turn-lifecycle.ts";
+import { createDaemonGenerationBudget, DaemonGenerationRun, DaemonTurnOwner } from "./daemon-turn-lifecycle.ts";
 import { createDaemonApprovals } from "./daemon-approvals.ts";
+import { createDaemonQuestions } from "./daemon-questions.ts";
+import { shouldEnableAskUserQuestionExtension } from "../../../main/services/ask-user-question-extension.js";
+import { ASK_USER_QUESTION_TOOL_NAME } from "../../../renderer/shared/ask-user-question.js";
 import { workspaceStore, accessFor } from "./workspaces.ts";
 import { recordUsage } from "./usage-ledger.ts";
 import { messageText } from "./sessions.ts";
@@ -88,6 +91,10 @@ export function createDaemonChats(agentDir: string) {
     raised: (prompt) => activity.requestAttention(prompt.approvalId, prompt.streamId, "approval"),
     resolved: (id, decision) => { recorders.recordRunAttentionResolved(runs, id, { kind: "approval", decision }); activity.resolveAttention(id); },
   });
+  const questions = createDaemonQuestions({
+    raised: (prompt) => activity.requestAttention(prompt.promptId, prompt.streamId, "input"),
+    resolved: (id, outcome) => { activity.resolveAttention(id); recorders.recordRunAttentionResolved(runs, id, { kind: "question", outcome }); },
+  });
   const sessionPath = (id: string) => join(root, "journals", `${createHash("sha256").update(id).digest("hex")}.jsonl`);
   const llmClient = {
     beginChatTurn: (chatId: string, streamId: string, ownerId: string) => turns.begin(chatId, streamId, ownerId),
@@ -95,12 +102,16 @@ export function createDaemonChats(agentDir: string) {
     async waitForChatIdle(id: string) { await turns.waitForIdle(id); return true; },
     /** Stops the chat's turn; the first stop's origin is what its timeline records, as on the desktop. */
     async cancelChat(id: string, origin: GenerationCancellationOrigin = "chat_deletion") {
-      admission.releaseChat(id); await turns.run(id)?.requestStop(origin);
+      admission.releaseChat(id);
+      const run = turns.run(id);
+      if (run) { const stopping = run.requestStop(origin); questions.detachStream(run.streamId); await stopping; }
     },
     /** A Bot the person paused: its reply ends as their Stop, and the chat is kept. */
     async stopChatWork(id: string) { await llmClient.cancelChat(id, "user_stop"); return llmClient.waitForChatIdle(id); },
     approve: approvals.approve,
     approveAsHost: approvals.approveAsHost,
+    answerQuestionnaire: questions.answer,
+    answerQuestionnaireAsHost: questions.answerAsHost,
     cancel(streamId: string, ownerId: string) {
       const found = turns.findRun((run) => run.streamId === streamId && run.ownerId === ownerId);
       if (!found) return false;
@@ -112,7 +123,7 @@ export function createDaemonChats(agentDir: string) {
       if (!found) return false;
       void llmClient.cancelChat(found.chatId, "user_stop").catch(() => {}); return true;
     },
-    async start(streamId: string, params: ChatStartParams, owner: ChatGenerationOwner, options: { usageSource: UsageRequestSource; turnId?: string; botAudienceId?: string; onTurnAccepted?(): void }) {
+    async start(streamId: string, params: ChatStartParams, owner: ChatGenerationOwner, options: DaemonGenerationOptions) {
       if (!turns.accepting || owner.isDestroyed() || !admission.owns(params.chatId, options.turnId ?? streamId, owner.documentId)) return false;
       let releaseFile: () => void;
       try { releaseFile = acquireLease(sessionPath(params.chatId)); }
@@ -145,12 +156,13 @@ export function createDaemonChats(agentDir: string) {
       return true;
     },
   };
-  async function perform(streamId: string, params: ChatStartParams, owner: ChatGenerationOwner, options: { usageSource: UsageRequestSource; turnId?: string; botAudienceId?: string; onTurnAccepted?(): void }, entry: DaemonGenerationRun<AgentSession>) {
+  async function perform(streamId: string, params: ChatStartParams, owner: ChatGenerationOwner, options: DaemonGenerationOptions, entry: DaemonGenerationRun<AgentSession>) {
       let unsubscribe = () => {};
       let botAdmission: BotRuntimeAuthorityAdmission | undefined;
       let removeBotAbort = () => {};
+      let releaseQuestions = () => {};
       const disposeOwner = owner.onInvalidated(() => entry.requestStopQuietly());
-      const timer = setTimeout(() => entry.requestStopQuietly(), 300_000);
+      const budget = createDaemonGenerationBudget(() => entry.requestStopQuietly(), entry.abort.signal);
       // Every event also feeds the run journal, so a paired desktop sees the run even after its owner leaves.
       const send: typeof owner.send = (channel, payload) => { recorders.recordRunNotification(runs, streamId, channel, payload); if (!owner.isDestroyed()) owner.send(channel, payload); };
       const produced: AssistantMessage[] = [];
@@ -177,6 +189,9 @@ export function createDaemonChats(agentDir: string) {
         const workspace = botAdmission ? { id: botAdmission.authority.managedHome.workspaceId, folderPath: botAdmission.authority.workingDirectory } : (await workspaceStore(agentDir).load()).find((workspace) => workspace.id === params.workspaceId);
         if (!workspace) throw new Error("The workspace is unavailable.");
         const unattended = !botAdmission && (options.usageSource === "telegram" || options.usageSource === "scheduled");
+        const questionEnabled = !botAdmission && shouldEnableAskUserQuestionExtension({ usageSource: options.usageSource,
+          assistantMode: params.mode === "assistant" || params.mode === "assistant-unattended" || params.mode === "assistant-automation",
+          botBound: false, rendererOwner: false, remoteOwner: owner.kind === "remote", excluded: options.excludeToolNames?.has(ASK_USER_QUESTION_TOOL_NAME) ?? false });
         if (unattended && (!workspace.folderPath || accessFor(agentDir, workspace.folderPath) !== "full")) throw new Error("Unattended generation requires explicitly granted full workspace access.");
         const cwd = workspace.folderPath || root;
         const assertAuthority = async () => {
@@ -211,6 +226,12 @@ export function createDaemonChats(agentDir: string) {
           createAdvisorInlineExtension({ agentDir, latestContext: () => undefined }),
           createArtifactsExtension(agentDir),
         ];
+        if (questionEnabled) {
+          const binding = questions.bind({ streamId, owner, signal: entry.abort.signal, waiting: () => budget.wait(),
+            publish: (prompt) => { if (entry.stopRequested || owner.isDestroyed()) throw new Error("Generation authority was revoked."); send("chat:questionnaire", prompt); } });
+          releaseQuestions = binding.release;
+          extensions.push(binding.extension);
+        }
         if (!botAdmission && workspace.folderPath) {
           const web = await createWebSearchInlineExtension({ agentDir });
           if (web) extensions.push(web);
@@ -241,6 +262,8 @@ export function createDaemonChats(agentDir: string) {
             try {
               await assertAuthority();
               if (botAdmission) return botTools.some((tool) => tool.name === event.toolName) ? undefined : { block: true, reason: "This tool is outside the Bot capability grant." };
+              // A structured question asks for input; it grants no file access.
+              if (questionEnabled && event.toolName === ASK_USER_QUESTION_TOOL_NAME) return;
               const tier = workspace.folderPath ? accessFor(agentDir, cwd) : "none";
               if (tier === "none") return { block: true, reason: "Workspace tools are disabled." };
               if (tier === "full") return;
@@ -259,7 +282,7 @@ export function createDaemonChats(agentDir: string) {
         const manager = SessionManager.open(sessionPath(params.chatId), join(root, "journals"), cwd);
         const { session } = await createAgentSession({ cwd, agentDir, modelRuntime: runtime, model,
           thinkingLevel: params.thinkingLevel, resourceLoader: loader, sessionManager: manager,
-          tools: botAdmission ? botTools.map((tool) => tool.name) : workspace.folderPath ? ["read", "bash", "edit", "write", "grep", "find", "ls", ...additionalNames] : [],
+          tools: botAdmission ? botTools.map((tool) => tool.name) : workspace.folderPath ? ["read", "bash", "edit", "write", "grep", "find", "ls", ...additionalNames] : questionEnabled ? [ASK_USER_QUESTION_TOOL_NAME] : [],
         });
         entry.session = session;
         await session.bindExtensions({ mode: "rpc" });
@@ -280,7 +303,7 @@ export function createDaemonChats(agentDir: string) {
             send("chat:tool", { streamId, toolName: event.toolName, phase: "call" });
           }
           if (event.type === "tool_execution_end") {
-            timeline.toolFinished(event.toolCallId, event.isError ? "failed" : "completed");
+            timeline.toolFinished(event.toolCallId, event.isError ? "failed" : "completed", event.toolName === ASK_USER_QUESTION_TOOL_NAME ? event.result?.details : undefined);
             send("chat:tool", { streamId, toolName: event.toolName, phase: event.isError ? "error" : "result" });
           }
         });
@@ -312,7 +335,7 @@ export function createDaemonChats(agentDir: string) {
         }
         send("chat:error", { streamId, message: error instanceof Error ? error.message : String(error), cancelled, timeline: finalTimeline }); return true;
       } finally {
-        clearTimeout(timer); unsubscribe(); disposeOwner(); removeBotAbort(); botAdmission?.release();
+        budget.dispose(); unsubscribe(); releaseQuestions(); disposeOwner(); removeBotAbort(); botAdmission?.release();
         if (entry.session) {
           try { await entry.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); }
           finally { entry.session.dispose(); }
@@ -341,6 +364,14 @@ export function createDaemonChats(agentDir: string) {
     onActivityChange(listener: (snapshot: ChatActivitySnapshot) => void) { activityListeners.add(listener); return () => { activityListeners.delete(listener); }; },
     setBots(runtime: CliBotGenerationRuntime) { bots = runtime; },
     /** Closes intake before its first await, so no ingress stopping alongside it can begin a turn. */
-    async stop() { const ids = turns.closeIntake(); admission.releaseAll(); await Promise.allSettled(ids.map((id) => llmClient.cancelChat(id, "application_shutdown"))); await Promise.all(ids.map((id) => llmClient.waitForChatIdle(id))); },
+    async stop() { const ids = turns.closeIntake(); admission.releaseAll(); const stopping = ids.map((id) => llmClient.cancelChat(id, "application_shutdown")); questions.shutdown(); await Promise.allSettled(stopping); await Promise.all(ids.map((id) => llmClient.waitForChatIdle(id))); },
   };
+}
+
+interface DaemonGenerationOptions {
+  usageSource: UsageRequestSource;
+  turnId?: string;
+  botAudienceId?: string;
+  excludeToolNames?: ReadonlySet<string>;
+  onTurnAccepted?(): void;
 }

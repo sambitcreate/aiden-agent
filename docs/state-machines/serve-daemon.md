@@ -191,3 +191,32 @@ No producer of consent remains in `src` since the model-facing tool was retired;
 | C28 Bot inventory invalidation | Yes | Deferred to P6 with the shared Bot authority owners. |
 | C29 MCP config migration | Store construction | Retained: an explicit publish-then-retire transaction. |
 | C32 usage accounting | Yes | Deferred to P6: receipt and aggregate already publish together. |
+
+## Q01: attended ordinary-chat questionnaires
+
+Owner: the original `AskUserQuestionCoordinator` and `createAskUserQuestionExtension`, adapted by `packages/cli/src/daemon-questions.ts`. The adapter adds generation ownership and daemon attention/run bookkeeping. It does not copy the schema, response parser, tool result or recap builder. `daemon-chats.ts` registers the original tool through an InlineExtension and forwards its recap details to the existing timeline projector.
+
+Eligibility requires ordinary chat usage, a current attended Remote owner, no Bot/Assistant/unattended surface, and no negotiated tool exclusion. Remote chat admission checks the device is active, opted into progress capabilities and holds `questions:respond`. Folder and owned scratch chats share this path; the question interaction grants no filesystem access and does not change C11 approval scopes or workspace grants.
+
+| Event | Guard | Outcome | Observable state |
+| --- | --- | --- | --- |
+| Tool requests questions | Registered live generation/owner and un-aborted signal | Shared coordinator allocates one prompt | Existing `chat:questionnaire`, Remote `question_required`, Needs input attention |
+| Owner answers | Exact owner document, live prompt and shared grammar | One answered/cancelled result | Attention resolves; one provider continuation and shared transcript recap |
+| Host-run answer | Existing authenticated `runs:control`, question and chat policy | Shared host response settles once | Owner-stream prompt retires without a second settlement |
+| Deadline passes | Original shared timeout resolver | Timed-out tool result | Agent can continue; expired recap; no late owner answer accepted as a new decision |
+| Authorized Stop, owner/device revocation, shutdown | Actual generation owner or existing run-control authority | Pending prompt cancels once | Aborted run has no dismissal recap or synthetic provider continuation |
+| SSE disconnect/reconnect | Transport only | No ownership transition | Same prompt/owner replays or is read from its pending snapshot |
+| Old binding/response after replacement | Binding/generation no longer current | Rejected | New prompt remains intact |
+| Same-key response retry | Existing Remote durable operation | Joined/replayed receipt, or unknown after outcome-write loss | No repeated coordinator decision or model continuation |
+
+Remote waits use the desktop resolver with `unattended: owner.kind === "remote"`: an agent-requested deadline is normalized to the existing minimum, and Remote waits never exceed five minutes. No production timeout override exists. Question cancellation and expiry are not permission decisions. A callback that fails or settles re-entrantly cannot strand daemon attention. Cleanup removes only its own generation binding.
+
+Oracles: the registered `packages/cli/tests/daemon-questions.test.mjs` component cases and owned-HOME real Pi/HTTPS fixture, plus the built embedded-process question case in `tests/embedded-host.test.mjs`. They assert literal answer/result/recap values, raw Unicode/recommendation-label identity, owner/host grants, scratch/folder admission, disconnect distinction, Stop/revocation/shutdown, expiry and D011 unknown with one effect after same-process and disk-restored retries. Existing inbox/daemon-turn tests preserve foreign observed runs and ordinary approval behavior. Rune native controller/UI completion and release acceptance are separate root gates.
+
+### Active generation budget while a question waits
+
+`createDaemonGenerationBudget` keeps the 300,000 ms generation budget. No-question runs, excluded surfaces and ordinary tool/approval waits keep their existing budget behavior. Only an actually registered, live eligible question receives an owned wait token. Its unchanged shared Remote deadline continues to run while the generation budget is suspended. Settlement returns that token once and resumes only the remaining active budget; failed or re-entrant publication cannot strand the suspension. Multiple tokens cannot underflow or resume each other, and an old generation's release cannot affect a replacement. Abort disposes the budget immediately and permanently, before cancellation cleanup can release a token. An overdue budget cannot be revived by publishing a question.
+
+For example, a run that spends 10 seconds before publishing a default five-minute question lets that question expire at 310 seconds of wall time, then has 290 seconds of active budget remaining. A 30-second question published after 280 seconds gets its full shared deadline and leaves 20 seconds active. Total wall time can exceed five minutes by bounded question waits; the active-processing limit and each question's deadline are unchanged. There is no CLI/provider timeout override. Production elapsed accounting is monotonic; deterministic test clocks verify exact remaining budgets.
+
+The real-daemon virtual-clock case reproduced the old watchdog conflict with one provider request instead of the expected expiry continuation, without a real five-minute sleep or source-text oracle. Component cases cover default/requested deadlines, no-question/post-boundary behavior, token ownership, terminal abort and failed/re-entrant publication.

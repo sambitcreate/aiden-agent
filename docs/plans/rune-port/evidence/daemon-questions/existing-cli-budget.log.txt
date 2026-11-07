@@ -1,0 +1,271 @@
+TAP version 13
+# (node:86404) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: a completed turn saves one answer, tells the client, and frees the chat
+ok 1 - a completed turn saves one answer, tells the client, and frees the chat
+  ---
+  duration_ms: 1476.254375
+  type: 'test'
+  ...
+# aiden: Could not deliver the terminal generation event.
+# Subtest: a failing activity listener cannot leave the session lease held after idle
+ok 2 - a failing activity listener cannot leave the session lease held after idle
+  ---
+  duration_ms: 1363.802459
+  type: 'test'
+  ...
+# Subtest: a run that cannot register gives the chat back and does not hold shutdown
+ok 3 - a run that cannot register gives the chat back and does not hold shutdown
+  ---
+  duration_ms: 1141.151209
+  type: 'test'
+  ...
+# Subtest: a chat holds one turn at a time and the daemon holds three chats
+ok 4 - a chat holds one turn at a time and the daemon holds three chats
+  ---
+  duration_ms: 114.706083
+  type: 'test'
+  ...
+# Subtest: a turn cannot begin on a chat that is being deleted
+ok 5 - a turn cannot begin on a chat that is being deleted
+  ---
+  duration_ms: 148.104125
+  type: 'test'
+  ...
+# Subtest: only the reservation's own settled turn may start a generation
+ok 6 - only the reservation's own settled turn may start a generation
+  ---
+  duration_ms: 221.089208
+  type: 'test'
+  ...
+# Subtest: a stop before the provider is reached ends the turn with no answer and no request
+ok 7 - a stop before the provider is reached ends the turn with no answer and no request
+  ---
+  duration_ms: 1342.362584
+  type: 'test'
+  ...
+# Subtest: a stop after the first delta keeps the partial answer exactly once
+ok 8 - a stop after the first delta keeps the partial answer exactly once
+  ---
+  duration_ms: 1159.412417
+  type: 'test'
+  ...
+# Subtest: stops are bound to the owner and stream they name
+ok 9 - stops are bound to the owner and stream they name
+  ---
+  duration_ms: 1100.556375
+  type: 'test'
+  ...
+# Subtest: an owner that goes away ends its run and the journal keeps the terminal
+ok 10 - an owner that goes away ends its run and the journal keeps the terminal
+  ---
+  duration_ms: 864.801
+  type: 'test'
+  ...
+# Subtest: a provider failure is an uncancelled error and a replacement turn is unaffected
+ok 11 - a provider failure is an uncancelled error and a replacement turn is unaffected
+  ---
+  duration_ms: 1076.49025
+  type: 'test'
+  ...
+# Subtest: a failed final save reports the error and is retried once as the partial answer
+ok 12 - a failed final save reports the error and is retried once as the partial answer
+  ---
+  duration_ms: 755.704125
+  type: 'test'
+  ...
+# aiden: Could not persist the partial response.
+# Subtest: a partial answer that cannot be saved still ends the run and frees the chat
+ok 13 - a partial answer that cannot be saved still ends the run and frees the chat
+  ---
+  duration_ms: 680.807583
+  type: 'test'
+  ...
+# Subtest: shutdown stops running work, keeps its partial answer, and admits nothing more
+ok 14 - shutdown stops running work, keeps its partial answer, and admits nothing more
+  ---
+  duration_ms: 667.146083
+  type: 'test'
+  ...
+# Subtest: a reservation that shutdown revoked cannot start afterwards
+ok 15 - a reservation that shutdown revoked cannot start afterwards
+  ---
+  duration_ms: 90.257041
+  type: 'test'
+  ...
+# Subtest: idle waiters see work through a reservation handing off to its generation
+ok 16 - idle waiters see work through a reservation handing off to its generation
+  ---
+  duration_ms: 707.662916
+  type: 'test'
+  ...
+# Subtest: every raised approval reports one decision, and it matches the outcome
+ok 17 - every raised approval reports one decision, and it matches the outcome
+  ---
+  duration_ms: 0.653458
+  type: 'test'
+  ...
+# Subtest: an allowed tool call runs once, and only the owner or a host may answer
+ok 18 - an allowed tool call runs once, and only the owner or a host may answer
+  ---
+  duration_ms: 694.911459
+  type: 'test'
+  ...
+# Subtest: a denied tool call never runs and the model hears the refusal
+ok 19 - a denied tool call never runs and the model hears the refusal
+  ---
+  duration_ms: 726.546458
+  type: 'test'
+  ...
+# Subtest: a stop during an approval wait cancels the prompt and the tool never runs
+ok 20 - a stop during an approval wait cancels the prompt and the tool never runs
+  ---
+  duration_ms: 747.2465
+  type: 'test'
+  ...
+# Subtest: access revoked during an approval wait wins over a later allow
+ok 21 - access revoked during an approval wait wins over a later allow
+  ---
+  duration_ms: 790.98475
+  type: 'test'
+  ...
+# Subtest: a tool request too large for the phone is refused without a prompt
+ok 22 - a tool request too large for the phone is refused without a prompt
+  ---
+  duration_ms: 1012.817125
+  type: 'test'
+  ...
+# Subtest: a tool in a full-access workspace needs no prompt and one in a disabled workspace never runs
+ok 23 - a tool in a full-access workspace needs no prompt and one in a disabled workspace never runs
+  ---
+  duration_ms: 995.758583
+  type: 'test'
+  ...
+# Subtest: shutdown waits for a cancelled reservation whose append is still in flight
+ok 24 - shutdown waits for a cancelled reservation whose append is still in flight
+  ---
+  duration_ms: 64.784167
+  type: 'test'
+  ...
+# Subtest: a stop during any Bot authority check before the prompt keeps the provider request from going out
+ok 25 - a stop during any Bot authority check before the prompt keeps the provider request from going out
+  ---
+  duration_ms: 1888.844292
+  type: 'test'
+  ...
+# Subtest: a stop during a Bot tool's authority check keeps the tool from running
+ok 26 - a stop during a Bot tool's authority check keeps the tool from running
+  ---
+  duration_ms: 1148.029792
+  type: 'test'
+  ...
+# aiden: Could not deliver the terminal generation event.
+# Subtest: a run whose session lease cannot be removed still reports idle
+ok 27 - a run whose session lease cannot be removed still reports idle
+  ---
+  duration_ms: 770.357417
+  type: 'test'
+  ...
+# Aiden scheduler listening at /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-daemon-turns-D7mpWM/serve.sock
+# Aiden Remote is off.
+# Subtest: an interrupted chat deletion blocks new turns and finishes when the server starts without Remote
+ok 28 - an interrupted chat deletion blocks new turns and finishes when the server starts without Remote
+  ---
+  duration_ms: 1879.314
+  type: 'test'
+  ...
+# Subtest: a deletion record that is malformed closes every chat and refuses to start
+ok 29 - a deletion record that is malformed closes every chat and refuses to start
+  ---
+  duration_ms: 43.966125
+  type: 'test'
+  ...
+# Subtest: a deletion record that is a non-list closes every chat and refuses to start
+ok 30 - a deletion record that is a non-list closes every chat and refuses to start
+  ---
+  duration_ms: 45.036333
+  type: 'test'
+  ...
+# Subtest: a deletion record that is a list of non-ids closes every chat and refuses to start
+ok 31 - a deletion record that is a list of non-ids closes every chat and refuses to start
+  ---
+  duration_ms: 59.180959
+  type: 'test'
+  ...
+# Subtest: a deletion that cannot finish keeps its chat closed without stopping the rest of the daemon
+ok 32 - a deletion that cannot finish keeps its chat closed without stopping the rest of the daemon
+  ---
+  duration_ms: 235.408708
+  type: 'test'
+  ...
+# Subtest: an unanswered approval expires, is journaled as expired, and cannot be answered late
+ok 33 - an unanswered approval expires, is journaled as expired, and cannot be answered late
+  ---
+  duration_ms: 10.457666
+  type: 'test'
+  ...
+# Subtest: an approval is never published to a run that is already stopping, and a failed publish fails closed
+ok 34 - an approval is never published to a run that is already stopping, and a failed publish fails closed
+  ---
+  duration_ms: 0.40975
+  type: 'test'
+  ...
+# Subtest: the journal records how a published approval really ended
+ok 35 - the journal records how a published approval really ended
+  ---
+  duration_ms: 0.263458
+  type: 'test'
+  ...
+# Subtest: custody follows the reservation to its one holder and ignores events that do not apply
+ok 36 - custody follows the reservation to its one holder and ignores events that do not apply
+  ---
+  duration_ms: 0.124416
+  type: 'test'
+  ...
+# Subtest: a lease that lost its chat cannot move the turn that replaced it
+ok 37 - a lease that lost its chat cannot move the turn that replaced it
+  ---
+  duration_ms: 1.380583
+  type: 'test'
+  ...
+# Subtest: a handoff that fails leaves the turn to its reservation
+ok 38 - a handoff that fails leaves the turn to its reservation
+  ---
+  duration_ms: 0.903542
+  type: 'test'
+  ...
+# Subtest: generated event orders keep one holder per chat, capacity, and honest idle answers
+ok 39 - generated event orders keep one holder per chat, capacity, and honest idle answers
+  ---
+  duration_ms: 384.441917
+  type: 'test'
+  ...
+# (node:86405) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: a Bot-negotiating phone cannot obtain desktop-only connector-watch routes from the CLI
+ok 40 - a Bot-negotiating phone cannot obtain desktop-only connector-watch routes from the CLI
+  ---
+  duration_ms: 1993.543917
+  type: 'test'
+  ...
+# Subtest: a desktop paired to aiden serve reads its chats' Inbox state and answers its runs
+ok 41 - a desktop paired to aiden serve reads its chats' Inbox state and answers its runs
+  ---
+  duration_ms: 5024.011125
+  type: 'test'
+  ...
+# Subtest: a desktop paired before host grants existed picks them up without pairing again; a phone controls foreign runs; revoke closes streams
+ok 42 - a desktop paired before host grants existed picks them up without pairing again; a phone controls foreign runs; revoke closes streams
+  ---
+  duration_ms: 3461.946166
+  type: 'test'
+  ...
+1..42
+# tests 42
+# suites 0
+# pass 42
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 27022.69225

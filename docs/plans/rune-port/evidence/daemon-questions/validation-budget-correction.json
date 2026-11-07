@@ -1,0 +1,45 @@
+{
+  "baseline": "473dcc19b135c3d08de79f2c8dff7cb06d6e7492",
+  "policy": "300000 ms active generation budget; only registered eligible question waits suspend it; resume remaining budget; shared question deadlines unchanged; abort permanently disarms.",
+  "sourceSha256": {
+    "packages/cli/src/daemon-turn-lifecycle.ts": "dd26b3b9c6db67c568e61983f64bd653527ae7c1ab6b714fda505a886f78caf0",
+    "packages/cli/src/daemon-chats.ts": "f7a0db4d499e5b96b138486e537a1d8f95a3312371aabe216165e06e435ea98f",
+    "packages/cli/src/daemon-questions.ts": "b1ec7a776ec350719e73f3d2fbd5afcbba5fb048d276697d176022a6adc8d96a"
+  },
+  "checks": {
+    "oldBundleDefaultClock": {
+      "failed": 1,
+      "oracle": "one provider request rather than two expiry-continuation requests"
+    },
+    "fixedDefaultClock": {
+      "passed": 1,
+      "failed": 0,
+      "durationMs": 1067.751167
+    },
+    "registeredQuestionFile": {
+      "passed": 13,
+      "failed": 0,
+      "durationMs": 47806.9,
+      "includes": "virtual-clock and actual valid 30-second HTTPS expiry"
+    },
+    "existingInboxLifecycle": {
+      "passed": 42,
+      "failed": 0,
+      "durationMs": 27022.69225
+    },
+    "builtEmbeddedQuestion": {
+      "passed": 1,
+      "failed": 0,
+      "durationMs": 3695.63875
+    },
+    "cliBuild": "pass",
+    "cliTypecheck": "pass",
+    "rootTypecheck": "pass"
+  },
+  "limits": [
+    "Exact-head re-review, full canonical CLI and native consumer checks pending.",
+    "Synthetic provider/profile; no live Rune controller/UI, physical device or release acceptance.",
+    "Original intermittent TLS startup failure cause remains unknown.",
+    "No deadline, retry, concurrency, dependency or protocol changes."
+  ]
+}

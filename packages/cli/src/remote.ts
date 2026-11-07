@@ -227,8 +227,12 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
           if (scope !== undefined && scope !== "once") throw new AidenRemoteServiceError("invalid_request", "This host only applies one-time approval decisions.", 400);
           return api.streams.respondApprovalFromHost(chatId, approvalId, decision) || chats.llmClient.approveAsHost(approvalId, decision);
         },
-        // CLI runs ask no questions and take no input while running.
-        answer: () => "rejected",
+        answer: ({ promptId, response }) => {
+          const outcome = chats.llmClient.answerQuestionnaireAsHost(promptId, response);
+          if (outcome !== "rejected") api.streams.retireQuestionSettledByHost(promptId);
+          return outcome;
+        },
+        // This slice adds question answers, not additional input to a live run.
         admitInput: async () => ({ admitted: false, reason: "run_not_active", committed: false }),
       } });
       closeHostFeed();

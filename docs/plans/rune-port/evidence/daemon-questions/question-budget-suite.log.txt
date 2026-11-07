@@ -1,0 +1,91 @@
+TAP version 13
+# (node:84307) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# (node:84307) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# Subtest: daemon questions preserve the shared single, multi, custom, skipped and cancelled results
+ok 1 - daemon questions preserve the shared single, multi, custom, skipped and cancelled results
+  ---
+  duration_ms: 5.544458
+  type: 'test'
+  ...
+# Subtest: daemon question deadlines use the shared Remote minimum and default cap
+ok 2 - daemon question deadlines use the shared Remote minimum and default cap
+  ---
+  duration_ms: 1.128542
+  type: 'test'
+  ...
+# Subtest: question owner invalidation, Stop, replacement and shutdown cannot retain stale authority
+ok 3 - question owner invalidation, Stop, replacement and shutdown cannot retain stale authority
+  ---
+  duration_ms: 2.078083
+  type: 'test'
+  ...
+# Subtest: failed and re-entrant question publication withdraw attention once
+ok 4 - failed and re-entrant question publication withdraw attention once
+  ---
+  duration_ms: 1.447041
+  type: 'test'
+  ...
+# Subtest: the daemon retains its five-minute active budget when no question waits
+ok 5 - the daemon retains its five-minute active budget when no question waits
+  ---
+  duration_ms: 0.289792
+  type: 'test'
+  ...
+# Subtest: default question expires with only the remaining active budget resumed
+ok 6 - default question expires with only the remaining active budget resumed
+  ---
+  duration_ms: 0.4755
+  type: 'test'
+  ...
+# Subtest: late requested question expires with only the remaining active budget resumed
+ok 7 - late requested question expires with only the remaining active budget resumed
+  ---
+  duration_ms: 0.257459
+  type: 'test'
+  ...
+# Subtest: owned wait tokens cannot underflow, resume a replacement, or rearm after terminal abort
+ok 8 - owned wait tokens cannot underflow, resume a replacement, or rearm after terminal abort
+  ---
+  duration_ms: 0.19825
+  type: 'test'
+  ...
+# Subtest: an overdue active budget cannot be rescued by publishing a questionnaire
+ok 9 - an overdue active budget cannot be rescued by publishing a questionnaire
+  ---
+  duration_ms: 0.23925
+  type: 'test'
+  ...
+# Subtest: failed publication returns its own wait token without resetting the active budget
+ok 10 - failed publication returns its own wait token without resetting the active budget
+  ---
+  duration_ms: 0.337792
+  type: 'test'
+  ...
+# Subtest: reentrant publication returns its own wait token without resetting the active budget
+ok 11 - reentrant publication returns its own wait token without resetting the active budget
+  ---
+  duration_ms: 0.167334
+  type: 'test'
+  ...
+# Subtest: re-entrant shutdown cannot publish or resume a cancelled question wait
+ok 12 - re-entrant shutdown cannot publish or resume a cancelled question wait
+  ---
+  duration_ms: 0.268667
+  type: 'test'
+  ...
+# Subtest: attended daemon questions compose real Pi, Remote responses and transcript recap
+ok 13 - attended daemon questions compose real Pi, Remote responses and transcript recap
+  ---
+  duration_ms: 47420.293083
+  type: 'test'
+  ...
+1..13
+# tests 13
+# suites 0
+# pass 13
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 47806.921875

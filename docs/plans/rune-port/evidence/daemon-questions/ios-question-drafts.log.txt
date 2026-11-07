@@ -1,0 +1,58 @@
+Command line invocation:
+    /Applications/Xcode-beta.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project ios/AidenOnTheGo.xcodeproj -scheme AidenOnTheGo -destination "platform=iOS Simulator,id=2CAB2F0E-4F65-477E-8320-4A0629327B4A" -derivedDataPath build/rune-daemon-questions/mobile/DerivedData -resultBundlePath build/rune-daemon-questions/mobile/ios-question-drafts.xcresult -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile -collect-test-diagnostics never -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 -jobs 2 CODE_SIGNING_ALLOWED=NO "-only-testing:AidenOnTheGoTests/AidenChatTests/testQuestionTabsRetainCustomAndMultiSelectAnswersWhenRevisited" "-only-testing:AidenOnTheGoTests/AidenChatTests/testRecommendedOptionsStartSelectedAndShowWithoutTheMarker" "-only-testing:AidenOnTheGoTests/AidenChatTests/testQuestionAnswerDraftBuildsWireAnswersInOrder" "-only-testing:AidenOnTheGoTests/AidenChatTests/testQuestionAnswerDraftCustomTextWinsAndTrims" "-only-testing:AidenOnTheGoTests/AidenChatTests/testQuestionAnswerDraftSkipsUnaddressedQuestions" "-only-testing:AidenOnTheGoTests/AidenChatTests/testQuestionToggleReplacesSingleSelectAndAccumulatesMulti" "-only-testing:AidenOnTheGoTests/AidenChatTests/testPendingQuestionResolutionBindsIdentityAndExpiry" "-only-testing:AidenOnTheGoTests/AidenChatTests/testPendingQuestionDecodeFailsClosedOnGrammarViolations"
+
+Build settings from command line:
+    CODE_SIGNING_ALLOWED = NO
+
+Resolve Package Graph
+
+
+Resolved source packages:
+  KeychainAccess: https://github.com/kishikawakatsumi/KeychainAccess.git @ 4.2.2
+  cmark-gfm: https://github.com/swiftlang/swift-cmark @ 0.8.0
+  NetworkImage: https://github.com/gonzalezreal/NetworkImage @ 6.0.1
+  swift-markdown-ui: https://github.com/gonzalezreal/swift-markdown-ui.git @ 2.4.1
+
+Writing result bundle at path:
+	/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/build/rune-daemon-questions/mobile/ios-question-drafts.xcresult
+
+2026-11-06 21:50:27.644307-0500 AidenOnTheGo[4895:17969367] [app] event=launch outcome=started code=unknown
+OSStatus error:[-34018] Internal error when a required entitlement isn't present, client has neither application-identifier nor keychain-access-groups entitlements.
+2026-11-06 21:50:27.680562-0500 AidenOnTheGo[4895:17969655] [AudioConverter]     AudioConverterOOP.cpp:1084  Failed to prepare AudioConverterService: -302
+2026-11-06 21:50:28.201163-0500 AidenOnTheGo[4895:17969667] [General] Failed to send CA Event for app launch measurements for ca_event_type: 0 event_name: com.apple.app_launch_measurement.FirstFramePresentationMetric
+2026-11-06 21:50:28.310276-0500 AidenOnTheGo[4895:17969667] [General] Failed to send CA Event for app launch measurements for ca_event_type: 1 event_name: com.apple.app_launch_measurement.ExtendedLaunchMetrics
+Test Suite 'Selected tests' started at 2026-11-06 21:50:28.563.
+Test Suite 'AidenOnTheGoTests.xctest' started at 2026-11-06 21:50:28.564.
+Test Suite 'AidenChatTests' started at 2026-11-06 21:50:28.565.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testPendingQuestionDecodeFailsClosedOnGrammarViolations]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testPendingQuestionDecodeFailsClosedOnGrammarViolations]' passed (0.021 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testPendingQuestionResolutionBindsIdentityAndExpiry]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testPendingQuestionResolutionBindsIdentityAndExpiry]' passed (0.009 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionAnswerDraftBuildsWireAnswersInOrder]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionAnswerDraftBuildsWireAnswersInOrder]' passed (0.005 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionAnswerDraftCustomTextWinsAndTrims]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionAnswerDraftCustomTextWinsAndTrims]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionAnswerDraftSkipsUnaddressedQuestions]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionAnswerDraftSkipsUnaddressedQuestions]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionTabsRetainCustomAndMultiSelectAnswersWhenRevisited]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionTabsRetainCustomAndMultiSelectAnswersWhenRevisited]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionToggleReplacesSingleSelectAndAccumulatesMulti]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionToggleReplacesSingleSelectAndAccumulatesMulti]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testRecommendedOptionsStartSelectedAndShowWithoutTheMarker]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testRecommendedOptionsStartSelectedAndShowWithoutTheMarker]' passed (0.003 seconds).
+Test Suite 'AidenChatTests' passed at 2026-11-06 21:50:28.619.
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.050 (0.055) seconds
+Test Suite 'AidenOnTheGoTests.xctest' passed at 2026-11-06 21:50:28.620.
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.050 (0.055) seconds
+Test Suite 'Selected tests' passed at 2026-11-06 21:50:28.620.
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.050 (0.057) seconds
+2026-11-06 21:50:28.937 xcodebuild[4487:17965540] [MT] IDETestOperationsObserverDebug: 17.252 elapsed -- Testing started completed.
+2026-11-06 21:50:28.937 xcodebuild[4487:17965540] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-11-06 21:50:28.937 xcodebuild[4487:17965540] [MT] IDETestOperationsObserverDebug: 17.252 sec, +17.252 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/build/rune-daemon-questions/mobile/ios-question-drafts.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started

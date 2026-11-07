@@ -89,6 +89,47 @@ export class DaemonGenerationRun<Session extends { abort(): Promise<void> } = { 
   markReleased(): void { this.markSettled(); }
 }
 
+/** The existing five-minute active budget, excluding only owned questionnaire waits. */
+export function createDaemonGenerationBudget(stop: () => void, signal: AbortSignal, now: () => number = () => performance.now()) {
+  let remaining = 300_000, startedAt = now(), closed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waits = new Set<symbol>();
+  const dispose = () => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer); timer = undefined;
+    waits.clear();
+    signal.removeEventListener("abort", dispose);
+  };
+  const expire = () => {
+    if (closed) return;
+    dispose();
+    stop();
+  };
+  const arm = () => { startedAt = now(); timer = setTimeout(expire, remaining); };
+  signal.addEventListener("abort", dispose, { once: true });
+  if (signal.aborted) dispose(); else arm();
+  return {
+    wait(): () => void {
+      if (closed || signal.aborted) return () => {};
+      if (!waits.size) {
+        remaining = Math.max(0, remaining - Math.max(0, now() - startedAt));
+        clearTimeout(timer); timer = undefined;
+        // An overdue timer cannot be rescued by a late questionnaire.
+        if (remaining === 0) { expire(); return () => {}; }
+      }
+      const token = Symbol("question wait");
+      waits.add(token);
+      return () => {
+        if (!waits.delete(token) || waits.size || closed) return;
+        if (signal.aborted) { dispose(); return; }
+        arm();
+      };
+    },
+    dispose,
+  };
+}
+
 interface ChatEntry<Run> {
   custody: DaemonChatCustody;
   run?: Run;

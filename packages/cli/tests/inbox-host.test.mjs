@@ -229,9 +229,9 @@ test("a desktop paired before host grants existed picks them up without pairing 
     assert.ok(macServer.serverCapabilities.includes(grant), `${grant} offered in ${macServer.serverCapabilities}`);
     assert.equal(macServer.capabilities.includes(grant), false, `${grant} not yet held`);
   }
-  // Steering and question answers are not advertised: this host's runs take neither.
+  // Questions have a complete daemon path; additional run input remains unavailable.
   assert.equal(macServer.features.includes("chat-run-input-v1"), false);
-  assert.equal(macServer.features.includes("chat-question-prompts-v1"), false);
+  assert.equal(macServer.features.includes("chat-question-prompts-v1"), true);
   const deniedFeed = await mac.request("/host/events");
   assert.equal(deniedFeed.status, 403, JSON.stringify(deniedFeed));
   assert.equal(deniedFeed.data.error.code, "capability_denied");
@@ -251,7 +251,8 @@ test("a desktop paired before host grants existed picks them up without pairing 
   const phone = client(dir, status.lanPort, phoneIssued.credential);
   const phoneServer = (await phone.request("/server")).data;
   for (const token of ["phone-run-control-v1", "chat-read-state-v1", "chat-triage-v1"]) assert.ok(phoneServer.features.includes(token), `${token} in ${phoneServer.features}`);
-  for (const token of ["host-events-v1", "run-control-v1", "chat-run-input-v1", "chat-question-prompts-v1"]) assert.equal(phoneServer.features.includes(token), false, token);
+  for (const token of ["host-events-v1", "run-control-v1", "chat-run-input-v1"]) assert.equal(phoneServer.features.includes(token), false, token);
+  assert.equal(phoneServer.features.includes("chat-question-prompts-v1"), true);
   assert.deepEqual(["runs:observe", "runs:control"].filter((grant) => phoneServer.serverCapabilities.includes(grant)), ["runs:observe", "runs:control"]);
   const phoneUpgrade = await phone.request("/device/capabilities", "POST", { accepts: ["runs:observe", "runs:control"] });
   assert.equal(phoneUpgrade.status, 200, JSON.stringify(phoneUpgrade));
