@@ -2,6 +2,7 @@ mod controller;
 mod credentials;
 mod host;
 mod idempotency;
+mod local_setup;
 mod remote;
 mod theme;
 mod ui;
