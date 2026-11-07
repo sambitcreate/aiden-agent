@@ -48,8 +48,6 @@ const AUTH_RESPONSE_TOO_LONG: &str = "This sign-in response is too long. Shorten
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiAction {
-    /// Explicit temporary-workspace creation, never the Desktop No workspace lifecycle.
-    CreateScratchWorkspace,
     Onboarding {
         binding: String,
         intent: OnboardingIntent,
