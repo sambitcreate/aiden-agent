@@ -236,6 +236,7 @@ struct Controller {
     run_ended: bool,
     live_reasoning: String,
     live_timeline: Option<Value>,
+    terminal_message_id: Option<String>,
 }
 fn key() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -287,6 +288,7 @@ impl Controller {
             run_ended: false,
             live_reasoning: String::new(),
             live_timeline: None,
+            terminal_message_id: None,
         }
     }
     fn spawn(&self, navigation: Option<u64>, f: impl FnOnce() -> Update + Send + 'static) {
@@ -823,6 +825,7 @@ impl Controller {
         self.run_ended = false;
         self.live_reasoning.clear();
         self.live_timeline = None;
+        self.terminal_message_id = None;
     }
     fn navigate(&mut self, s: &mut UiState) {
         self.navigation += 1;

@@ -10,7 +10,9 @@ impl Controller {
     }
 
     pub(super) fn retain_checkpoint(&mut self, kind: &str, payload: &Value) {
-        if kind == "snapshot" {
+        if kind == "done" {
+            self.terminal_message_id = payload["messageId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+        } else if kind == "snapshot" {
             self.live_reasoning = payload["replyReasoning"].as_str().unwrap_or("").into();
             // Retained for handoff identity, never interpreted as permission or rendered activity.
             self.live_timeline = payload.get("timeline").filter(|v| v.is_object()).cloned();
@@ -91,12 +93,8 @@ impl Controller {
                     && m.timeline.as_ref().and_then(|t| t["generationId"].as_str()) == Some(id)
             })
         });
-        let current_saved = already_saved
-            || chat.messages.iter().any(|m| {
-                m.role == "assistant"
-                    && !m.text.is_empty()
-                    && !self.history_baseline.contains(&m.id)
-            });
+        let current_saved = already_saved || self.terminal_message_id.as_ref().is_some_and(|id|
+            chat.messages.iter().any(|m| m.role == "assistant" && &m.id == id));
         let mut visible = chat.clone();
         if !terminal {
             // A saved reply can race ahead of queued SSE tokens. Until terminal,
@@ -277,6 +275,7 @@ mod tests {
         let (mut c, mut s) = ready();
         apply_wire(&mut s, "text_delta", &json!({"text":"Readable reply"}));
         apply_wire(&mut s, "done", &json!({"messageId":"saved"}));
+        c.retain_checkpoint("done", &json!({"messageId":"saved"}));
         c.run_ended = true;
         c.adopt_history(
             &mut s,
@@ -416,6 +415,7 @@ mod tests {
                 ["Earlier saved reply", "Current prefix plus suffix"]
             );
             c.run_ended = true;
+            c.retain_checkpoint("done", &json!({"messageId":"current-reply"}));
             c.adopt_history(&mut s, 7, Target::Run("run".into()), true, Ok(saved));
             assert_eq!(s.messages.len(), 2);
             assert_eq!(s.messages[1].id, "current-reply");
@@ -454,5 +454,34 @@ mod tests {
         assert_eq!(s.messages[0].text, "Unsaved reply");
         assert!(s.loading);
         assert_eq!(c.target, Some(Target::Run("run".into())));
+    }
+
+    #[test]
+    fn retained_completed_run_matches_done_message_already_in_initial_history() {
+        let (mut c, mut s) = ready();
+        c.update(&mut s, Update::History(chat("Saved plain reply")));
+        c.update(&mut s, Update::Wire(Target::Run("run".into()), "text_delta".into(), json!({"text":"Saved plain reply"})));
+        c.update(&mut s, Update::Wire(Target::Run("run".into()), "done".into(), json!({"messageId":"saved"})));
+        let generation = c.history_generation;
+        c.adopt_history(&mut s, generation, Target::Run("run".into()), true, Ok(chat("Saved plain reply")));
+        assert_eq!(s.messages.len(),1);
+        assert_eq!(s.messages[0].id,"saved");
+        assert!(!s.run_state_pending);
+        assert!(s.can_send());
+    }
+
+    #[test]
+    fn a_later_generations_saved_reply_cannot_settle_an_earlier_unsaved_reply() {
+        let (mut c, mut s) = ready();
+        c.update(&mut s, Update::History(chat("Earlier saved reply")));
+        c.retain_checkpoint("timeline", &json!({"timeline":{"version":3,"generationId":"A","steps":[]}}));
+        apply_wire(&mut s,"text_delta",&json!({"text":"Unsaved A"}));
+        apply_wire(&mut s,"error",&json!({"message":"Persistence failed"}));
+        c.run_ended = true;
+        let mut saved=chat("Earlier saved reply");
+        saved.messages.push(remote::Message {id:"later-B".into(),role:"assistant".into(),text:"Saved B".into(),timeline:Some(json!({"version":3,"generationId":"B","steps":[]}))});
+        c.adopt_history(&mut s,7,Target::Run("run".into()),true,Ok(saved));
+        assert_eq!(s.messages.iter().map(|m|m.text.as_str()).collect::<Vec<_>>(),["Earlier saved reply","Saved B","Unsaved A"]);
+        assert!(!s.can_send());
     }
 }
