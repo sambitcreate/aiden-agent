@@ -1,0 +1,96 @@
+TAP version 13
+# (node:59497) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# (node:59497) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# Subtest: daemon questions preserve the shared single, multi, custom, skipped and cancelled results
+ok 1 - daemon questions preserve the shared single, multi, custom, skipped and cancelled results
+  ---
+  duration_ms: 4.891083
+  type: 'test'
+  ...
+# Subtest: daemon question deadlines use the shared Remote minimum and default cap
+ok 2 - daemon question deadlines use the shared Remote minimum and default cap
+  ---
+  duration_ms: 1.087292
+  type: 'test'
+  ...
+# Subtest: question owner invalidation, Stop, replacement and shutdown cannot retain stale authority
+ok 3 - question owner invalidation, Stop, replacement and shutdown cannot retain stale authority
+  ---
+  duration_ms: 1.02725
+  type: 'test'
+  ...
+# Subtest: failed and re-entrant question publication withdraw attention once
+ok 4 - failed and re-entrant question publication withdraw attention once
+  ---
+  duration_ms: 0.671166
+  type: 'test'
+  ...
+# Subtest: attended daemon questions compose real Pi, Remote responses and transcript recap
+not ok 5 - attended daemon questions compose real Pi, Remote responses and transcript recap
+  ---
+  duration_ms: 57.521666
+  type: 'test'
+  location: '/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/daemon-questions.test.mjs:118:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    TAP version 13
+    # file:///Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/fixtures/daemon-questions-child.mjs:201
+    #   const stoppedBefore = requests.length, stopped = await start("stop"), stoppedPrompt = await pending(stopped);
+    #                                          ^
+    # SyntaxError: Identifier 'stopped' has already been declared
+    #     at compileSourceTextModule (node:internal/modules/esm/utils:346:16)
+    #     at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:110:18)
+    #     at \#translate (node:internal/modules/esm/loader:559:20)
+    #     at afterLoad (node:internal/modules/esm/loader:612:29)
+    #     at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:617:12)
+    #     at \#createModuleJob (node:internal/modules/esm/loader:640:36)
+    #     at \#getJobFromResolveResult (node:internal/modules/esm/loader:353:34)
+    #     at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:321:41)
+    #     at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)
+    # Node.js v22.23.4
+    # Subtest: /Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/fixtures/daemon-questions-child.mjs
+    not ok 1 - /Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/fixtures/daemon-questions-child.mjs
+      ---
+      duration_ms: 25.240541
+      type: 'test'
+      location: '/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/fixtures/daemon-questions-child.mjs:1:1'
+      failureType: 'testCodeFailure'
+      exitCode: 1
+      signal: ~
+      error: 'test failed'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    1..1
+    # tests 1
+    # suites 0
+    # pass 0
+    # fail 1
+    # cancelled 0
+    # skipped 0
+    # todo 0
+    # duration_ms 29.086125
+    
+    
+    1 !== 0
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 0
+  actual: 1
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/daemon-questions.test.mjs:128:10)
+    process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+1..5
+# tests 5
+# suites 0
+# pass 4
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 337.416208

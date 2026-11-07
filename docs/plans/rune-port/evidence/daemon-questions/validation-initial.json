@@ -1,0 +1,48 @@
+{
+  "base": "45534bc4fcf4afcc75a9b1e034b251ac5bbe2eab",
+  "node": "22.23.4",
+  "sourceSha256": {
+    "packages/cli/src/daemon-questions.ts": "b5319f5824fa3e25107c50530331cd2ffd8d4b039b0d010fb40809627bf5d0e5",
+    "packages/cli/src/daemon-chats.ts": "29cfb925fae49b31494657af04964d2d07398cc7c38f7387c8439ad8c0c0b1a1",
+    "packages/cli/src/remote-chats.ts": "97b31f4d0a494781283e7fca350f156595866a78d9dd0caa9d61d62fc591dc9f",
+    "packages/cli/src/remote.ts": "f547f919d82c4d45c286ad3b395a04d46607d38e2650272c52d350ca81431561",
+    "packages/cli/src/parity-test-api.ts": "8fe19af8f99a861ac14a572f4e39731eb020b42584b65ca1341f18405cece7d6"
+  },
+  "checks": {
+    "cliBuild": {
+      "passed": true,
+      "files": 345,
+      "MiB": 63.7
+    },
+    "cliTypecheck": {
+      "passed": true
+    },
+    "newQuestionFile": {
+      "passed": 5,
+      "failed": 0,
+      "durationMs": 44567.424958
+    },
+    "existingInboxAndDaemon": {
+      "passed": 42,
+      "failed": 0,
+      "durationMs": 24540.460416
+    },
+    "sharedQuestionRemoteApproval": {
+      "passed": 123,
+      "failed": 0,
+      "durationMs": 6295.817875
+    },
+    "builtEmbeddedProcess": {
+      "passed": 1,
+      "failed": 0,
+      "caseDurationMs": 1912.519
+    }
+  },
+  "limits": [
+    "Own rebuilt CLI/Pi/HTTPS composition and separate actual built embedded entry use only synthetic profiles/provider data.",
+    "Final canonical CLI/native consumer checks/fresh independent review/root integration are pending.",
+    "No live Rune controller/UI, real account, physical-device, full parity or release acceptance.",
+    "Initial fixture parse/owner-id failures are retained; fixes changed no production deadline/retry/concurrency.",
+    "The earlier intermittent fresh-profile TLS failure cause remains unproven."
+  ]
+}

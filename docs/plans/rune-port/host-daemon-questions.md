@@ -1,0 +1,30 @@
+# Attended daemon question adapter
+
+Base: accepted common prototype checkpoint `45534bc4fcf4afcc75a9b1e034b251ac5bbe2eab`, frozen main reference `f7dc35c01`. This is the root-assigned ordinary-chat backend slice, not full question/UI parity or a release. Root owns controller routing, durable native attempts, UI population, integration and installation.
+
+## Reused behavior and boundaries
+
+The daemon uses the original shared question coordinator, schema, timeout resolver, AgentTool execution, response formatting and recap builder. A thin InlineExtension adapter binds them to a real generation owner and its abort signal. Remote admission forwards its existing tool-exclusion decision after active-device progress opt-in plus `questions:respond`; unsupported, Telegram, scheduled, Assistant and Bot turns do not receive this ordinary-chat tool. Questions work in folder and owned scratch chats without changing file grants or one-time approval policy.
+
+The stream's owner answers through `/questions/{id}/respond`. Responses to another run use `/runs/{run}/questions/{id}/respond` only with the existing authenticated run/question/chat policy. Host answers retire the owner-stream prompt once. No authority comes from local colocation. Transient transport disconnect preserves the prompt; explicit owner revocation, authorized Stop and shutdown cancel it. Remote expiry uses the same normalized requested minimum and five-minute cap as desktop. Only question tool result details are forwarded to the existing timeline recap parser; unrelated tool details/scopes are unchanged.
+
+## Independently specified contracts
+
+| Contract | Action and independent expected outcome | Behavioral oracle |
+| --- | --- | --- |
+| HOST-QUESTION-DAEMON-001 | Publish real questions and submit literal option/multi/custom/skip/cancel answers. Raw Unicode/recommendation labels remain wire identity, while recap display may remove the recommendation marker. Invented/display-only labels are rejected. | Original-tool component cases and actual Pi/HTTPS provider messages plus persisted recap values. |
+| HOST-QUESTION-DAEMON-002 | Only a progress-opted-in active device with the question grant receives the tool. Excluded surfaces and legacy negotiation cannot strand a prompt. Questions do not grant filesystem permission. | Actual request tool inventories, existing approval/inbox cases and durable-Bot negative assertion. |
+| HOST-QUESTION-DAEMON-003 | Foreign owner/Stop is rejected. A real run controller settles only a current prompt; the owner's stale response cannot revive it. Disconnect/reconnect preserves the same prompt; Stop/revocation/shutdown settles once with no synthetic continuation. | Real Remote routes and original owner/coordinator component tests. |
+| HOST-QUESTION-DAEMON-004 | Same-key joins/replays do not repeat an effect. Lost acknowledgement can be retried with the same immutable key. Outcome-write loss stays unknown in memory and after disk restart, without another model continuation. | Real Remote durable operations with one injected target outcome-write failure, literal409/idempotency_in_flight and provider-request budget. |
+| HOST-QUESTION-DAEMON-005 | Shared requested minimum/default cap and actual valid expiry align with the agent and Remote prompt. Expiry records an expired recap; aborted runs do not record a user dismissal. | Deterministic original-tool timers plus actual30-second valid deadline in the real session fixture. |
+| HOST-QUESTION-DAEMON-006 | The built embedded entry advertises and publishes the live path, accepts an owner response, continues inference once, serializes recap and exits gracefully. | Actual `dist/app/embedded-host.js` private HTTPS process with synthetic provider/profile. |
+
+The owned-HOME child fixture uses real production daemon/Remote composition and Pi sessions from the lane's rebuilt bundle. The separate embedded case reaches the actual built entry point. No provider/session/coordinator response is stubbed; the inference server is synthetic and its messages/request count are independently asserted. Shared D011 implementation, protocol/revision, endpoints, dependency pins and native DTO grammar are unchanged. Native clients already implement the existing pending/respond/stable-key shape; focused consumer checks remain part of final validation.
+
+## Validation status
+
+Own CLI build and type-check pass. The registered new file passes5/5, including the expanded raw-label case and a44.3-second complete Pi/HTTPS journey. The built embedded-process case passes, and existing inbox/daemon lifecycle42/42 plus shared coordinator/extension/Remote/approval123/123 pass. Initial fixture parse and device-id setup failures are retained in `build/rune-daemon-questions`; neither was a product failure or erased by an unmodified rerun. Tests were corrected without changing deadlines, retries or concurrency.
+
+Final canonical CLI, applicable native-consumer checks and fresh independent Sol/high review are pending. No native Rune live question capability is claimed from this backend candidate. The existing intermittent fresh-profile TLS failure's cause remains unknown; new fixture TLS failures retain the exact public request CA and peer chain before classification, with no private-key retention or verification bypass.
+
+The current focused evidence is retained in [the validation summary](evidence/daemon-questions/validation-initial.json), [new question suite](evidence/daemon-questions/question-suite.log.txt), [actual embedded process](evidence/daemon-questions/embedded-question-process.log.txt), [existing CLI cases](evidence/daemon-questions/existing-cli-focused.log.txt) and [shared services](evidence/daemon-questions/shared-question-remote.log.txt). The public embedded-process transcript is checked against the literal structured recap, not just a marker string. Test-only TLS observation is shared between the production-composition child and embedded client, preserves original strict errors, and uses one-shot listeners on fresh sockets or immediate capture on reused sockets. Fixture teardown reaps owned children before removing their HOME/profile.

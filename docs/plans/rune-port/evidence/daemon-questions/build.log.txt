@@ -1,0 +1,7 @@
+
+> aiden-cli@0.1.0 build
+> node scripts/patch-branding.mjs && node scripts/build.mjs
+
+patch-branding: applied 9 Aiden branding replacements
+patch-branding: applied 9 Aiden branding replacements
+Built dist/app (345 files, 63.7 MiB)

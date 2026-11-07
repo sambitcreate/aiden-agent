@@ -110,6 +110,7 @@ test("durable CLI Bots can message each other", async (t) => {
   assert.ok(requests[0].tools.some((tool) => tool.function.name === "message_bot"));
   assert.ok(requests.find((request) => JSON.stringify(request.messages.at(-1).content).includes("<bot_reply")).tools.every((tool) => tool.function.name !== "message_bot"));
   const offeredNames = new Set(requests.flatMap((request) => request.tools.map((tool) => tool.function.name)));
+  assert.equal(offeredNames.has("ask_user_question"), false, "durable CLI Bots have no ordinary-chat questionnaire authority");
   assert.equal(offeredNames.has("request_access"), false, "CLI has no temporary-access cards");
   assert.equal(offeredNames.has("propose_plan"), false, "CLI does not host plan approvals");
   assert.equal(offeredNames.has("plan_step"), false, "CLI does not install plan tools");

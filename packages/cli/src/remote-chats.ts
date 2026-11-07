@@ -73,6 +73,7 @@ export async function createCliRemoteChats(agentDir: string, daemon: ReturnType<
   const snapshot = removeRevokedDeviceStreams(await journal.load(), revoked);
   await journal.replace(snapshot);
   const streams = new AidenRemoteStreamService({ now: Date.now, cancel: daemon.llmClient.cancel, approve: daemon.llmClient.approve,
+    respondQuestion: daemon.llmClient.answerQuestionnaire,
     snapshot, persist: (write) => journal.save(write), idempotency, persistIdempotency,
     onPersistenceError: () => process.stderr.write("aiden: Remote stream persistence failed.\n"),
   });
@@ -82,6 +83,10 @@ export async function createCliRemoteChats(agentDir: string, daemon: ReturnType<
     deviceIsPeer: async (deviceId) => {
       const device = (await state.snapshot()).devices.find((candidate) => candidate.id === deviceId);
       return device?.type === "mac" || device?.type === "linux";
+    },
+    deviceSupportsQuestionPrompts: async (deviceId) => {
+      const device = (await state.snapshot()).devices.find(candidate => candidate.id === deviceId && candidate.revokedAt === undefined);
+      return device?.acceptsProgressCapabilities === true && device.capabilities.includes("questions:respond");
     },
     retainedBotChatAuthorizer: (input) => bots.application.authorizeRetainedChat({ ...input, audienceId: input.deviceId }),
     botTurnAuthorityPreflight: (input) => bots.preflight(input),

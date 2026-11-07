@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request } from "node:https";
 import { createServer } from "node:http";
+import { observeQuestionTls } from "./fixtures/question-tls-observer.mjs";
 import { createEmbeddedChannel, createCliAuthCoordinator } from "../dist/parity-test-api.js";
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
@@ -32,7 +33,7 @@ test("parent EOF invalidates an active command and suppresses later replies", as
 function fetchJson(ready, suffix, credential = ready.credential, options = {}) {
   const ca = Buffer.from(ready.connection.trust.caCertificateDerBase64, "base64");
   const pem = `-----BEGIN CERTIFICATE-----\n${ca.toString("base64").match(/.{1,64}/g).join("\n")}\n-----END CERTIFICATE-----\n`;
-  return new Promise((resolve, reject) => { const req = request(ready.connection.endpoint + suffix, { ca: pem, signal: AbortSignal.timeout(20_000), method: options.body ? "POST" : "GET", headers: { ...(options.body ? { "content-type": "application/json", "idempotency-key": options.key ?? crypto.randomUUID() } : {}), Authorization: `Bearer ${credential}`, "aiden-protocol-version": "1" } }, (res) => { let data = ""; res.setEncoding("utf8"); res.on("data", (chunk) => { data += chunk; if (options.until && data.includes(options.until)) { resolve({ status: res.statusCode, data }); req.destroy(); } }); res.on("end", () => resolve({ status: res.statusCode, data })); }); req.on("error", reject); req.end(options.body ? JSON.stringify(options.body) : undefined); });
+  return new Promise((resolve, reject) => { const req = request(ready.connection.endpoint + suffix, { ca: pem, signal: AbortSignal.timeout(20_000), method: options.body ? "POST" : "GET", headers: { ...(options.body ? { "content-type": "application/json", "idempotency-key": options.key ?? crypto.randomUUID() } : {}), Authorization: `Bearer ${credential}`, "aiden-protocol-version": "1" } }, (res) => { let data = ""; res.setEncoding("utf8"); res.on("data", (chunk) => { data += chunk; if (options.until && data.includes(options.until)) { resolve({ status: res.statusCode, data }); req.destroy(); } }); res.on("end", () => resolve({ status: res.statusCode, data })); }); observeQuestionTls(req, pem); req.on("error", reject); req.end(options.body ? JSON.stringify(options.body) : undefined); });
 }
 async function launchHost(t, agent, config) {
     const child = spawn(process.execPath, [new URL("../dist/app/embedded-host.js", import.meta.url).pathname], { env: { HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, AIDEN_CODING_AGENT_DIR: agent, AIDEN_CONFIG_DIR: config }, stdio: ["pipe", "pipe", "pipe"] });
@@ -137,6 +138,54 @@ test("embedded host runs a selected model through the real agent and retains its
   const restored = await fetchJson(second.ready, `/chats/${chat.id}`); assert.equal(restored.status, 200);
   assert.ok(restored.data.includes(answer)); assert.ok(restored.data.includes(prompt)); assert.equal(requests.length, 1);
   const end = once(second.child, "exit"); second.child.stdin.end(); assert.equal((await end)[0], 0);
+});
+
+test("built embedded process publishes and answers an ordinary scratch-chat question over private HTTPS", { timeout: 60_000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "rune-question-process-")), agent = join(dir, "agent"), config = join(dir, "config");
+  mkdirSync(agent, { mode: 0o700 }); mkdirSync(config, { mode: 0o700 });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const requests = [], questions = [{ question: "Choose a route.", header: "Route", multiSelect: false, options: [{ label: "Safe (Recommended)", description: "Use the safe route" }, { label: "Fast", description: "Use the fast route" }] }];
+  const provider = createServer(async (req, res) => {
+    let text = ""; for await (const chunk of req) text += chunk;
+    const body = JSON.parse(text); requests.push(body);
+    const asking = body.messages.at(-1).role === "user";
+    const delta = asking ? { role: "assistant", tool_calls: [{ index: 0, id: "embedded-question", type: "function", function: { name: "ask_user_question", arguments: JSON.stringify({ questions }) } }] } : { role: "assistant", content: "Question complete" };
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(`data: ${JSON.stringify({ id: "embedded-question", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ id: "embedded-question", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: asking ? "tool_calls" : "stop" }] })}\n\n`);
+    res.end("data: [DONE]\n\n");
+  });
+  await new Promise(resolveListen => provider.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => { provider.closeAllConnections(); provider.close(); });
+  writeFileSync(join(agent, "models.json"), JSON.stringify({ providers: { "question-process": { api: "openai-completions", baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, apiKey: "synthetic-only", models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } }), { mode: 0o600 });
+  const host = await launchHost(t, agent, config);
+  assert.equal(requests.length, 0, "startup must not contact the inference provider");
+  const server = await fetchJson(host.ready, "/server");
+  assert.ok(JSON.parse(server.data).features.includes("chat-question-prompts-v1"));
+  host.child.stdin.write('{"id":"question-scratch","method":"workspace.scratch","params":{}}\n');
+  const workspace = (await host.next()).result;
+  const created = await fetchJson(host.ready, "/chats", host.ready.credential, { body: { workspaceId: workspace.id, providerId: "question-process", modelId: "fixture" } });
+  assert.equal(created.status, 201, created.data); const chat = JSON.parse(created.data);
+  const turn = await fetchJson(host.ready, `/chats/${chat.id}/turns`, host.ready.credential, { body: { text: "Ask for a route" } });
+  assert.equal(turn.status, 202, turn.data); const streamId = JSON.parse(turn.data).streamId;
+  const published = await fetchJson(host.ready, `/streams/${streamId}/events?after=0`, host.ready.credential, { until: "event: question_required" });
+  assert.match(published.data, /event: question_required/u);
+  const snapshot = await fetchJson(host.ready, `/streams/${streamId}/question`), prompt = JSON.parse(snapshot.data).question;
+  assert.equal(prompt.questions[0].options[0].label, "Safe (Recommended)");
+  const responseKey = crypto.randomUUID(), body = { cancelled: false, answers: [{ questionIndex: 0, kind: "option", answer: "Safe (Recommended)" }] };
+  const answered = await fetchJson(host.ready, `/questions/${prompt.promptId}/respond`, host.ready.credential, { body, key: responseKey });
+  assert.equal(answered.status, 200, answered.data);
+  const events = await fetchJson(host.ready, `/streams/${streamId}/events?after=0`);
+  assert.match(events.data, /event: done/u);
+  assert.equal(requests.length, 2);
+  assert.ok(requests[0].tools.some(tool => tool.function.name === "ask_user_question"));
+  assert.equal(requests[1].messages.at(-1).content, "1. Choose a route.\nAnswer: Safe (Recommended)");
+  assert.deepEqual(await fetchJson(host.ready, `/questions/${prompt.promptId}/respond`, host.ready.credential, { body, key: responseKey }), answered);
+  const history = await fetchJson(host.ready, `/chats/${chat.id}`);
+  assert.match(history.data, /Question complete/u);
+  const recap = JSON.parse(history.data).messages.flatMap(message => message.timeline?.steps ?? []).find(step => step.toolName === "ask_user_question")?.questionnaire;
+  assert.deepEqual(recap, { version: 1, outcome: "answered", items: [{ question: "Choose a route.", header: "Route", kind: "option", answers: ["Safe"] }] });
+  const exit = once(host.child, "exit"); host.child.stdin.end(); assert.equal((await exit)[0], 0);
 });
 
 test("emergency cleanup kills only verified embedded-host MCP groups while its owner remains alive", { timeout: 20_000 }, async (t) => {

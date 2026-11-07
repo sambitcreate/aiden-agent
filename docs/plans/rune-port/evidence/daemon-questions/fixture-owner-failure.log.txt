@@ -1,0 +1,66 @@
+TAP version 13
+# (node:59678) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: attended daemon questions compose real Pi, Remote responses and transcript recap
+not ok 1 - attended daemon questions compose real Pi, Remote responses and transcript recap
+  ---
+  duration_ms: 40664.380083
+  type: 'test'
+  location: '/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/daemon-questions.test.mjs:118:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    TAP version 13
+    # (node:59680) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+    # (Use `node --trace-warnings ...` to show where the warning was created)
+    # (node:59680) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 secure listeners added to [TLSSocket]. MaxListeners is 10. Use emitter.setMaxListeners() to increase limit
+    # (node:59680) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 secure listeners added to [TLSSocket]. MaxListeners is 10. Use emitter.setMaxListeners() to increase limit
+    # (node:59680) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 secure listeners added to [TLSSocket]. MaxListeners is 10. Use emitter.setMaxListeners() to increase limit
+    # Subtest: real CLI Pi questions preserve owner authority, grammar, recap and response receipts
+    not ok 1 - real CLI Pi questions preserve owner authority, grammar, recap and response receipts
+      ---
+      duration_ms: 40383.133417
+      type: 'test'
+      location: '/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/fixtures/daemon-questions-child.mjs:99:1'
+      failureType: 'testCodeFailure'
+      error: 'Invalid remote device identity.'
+      code: 'ERR_TEST_FAILURE'
+      stack: |-
+        boundedRemoteIdentity (file:///Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/dist/parity-test-api.js:3832:6702)
+        Module.createRemoteChatGenerationOwner (file:///Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/dist/parity-test-api.js:3832:6914)
+        TestContext.<anonymous> (file:///Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/fixtures/daemon-questions-child.mjs:238:65)
+        async Test.run (node:internal/test_runner/test:1054:7)
+        async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)
+      ...
+    1..1
+    # tests 1
+    # suites 0
+    # pass 0
+    # fail 1
+    # cancelled 0
+    # skipped 0
+    # todo 0
+    # duration_ms 40637.039625
+    
+    
+    1 !== 0
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 0
+  actual: 1
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/daemon-questions.test.mjs:128:10)
+    process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 40901.967042
