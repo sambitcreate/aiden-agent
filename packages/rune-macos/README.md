@@ -181,6 +181,8 @@ This uses a synthetic provider and isolated profile. It verifies the native keyb
 
 ## Locally accepted build 4
 
+The next source candidate adds a modular first-run Profile, Provider and Tour presentation in `src/ui_onboarding.rs`. Its state is supplied by the controller, with an opaque owner/revision binding, secure existing auth controls and explicit reload after uncertain writes. Workspace selection remains the existing local-host settings workflow. Only authoritative model availability enables using a provider; cancellation and transient skipping do not create completion. Backend/controller composition and installation are separate gates. See the [onboarding state matrix and reference evidence](../../docs/plans/rune-port/ui-onboarding.md). The opt-in reference and native capture tools under `tests/ui-parity/` use synthetic data and are separate from ordinary CI.
+
 Version 0.2.0 build 4 is installed from clean source `9f33dd1d`, with native question responses, durable Unknown recovery and saved host answer recaps. Exact packaged transport, composed question, offline host and 16-render checks pass. Native Start/Running/Stop/Stopped was observed, and the app is left at Host Choice with the server stopped. The old app is backed up. See the [build 4 delivery record](../../docs/plans/rune-port/question-build4.md) for the archive, hashes, independent artifact review and remaining acceptance limits.
 
 ## Next source round

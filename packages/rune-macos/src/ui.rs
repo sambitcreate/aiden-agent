@@ -11,6 +11,13 @@ use rune_kit::{
     MarkdownStyle, RadioGroup, RadioItem, Select, TextInput,
 };
 
+#[path = "ui_onboarding.rs"]
+pub mod onboarding;
+#[allow(unused_imports)] // Public adapter seam; root supplies authoritative setup snapshots.
+pub use onboarding::{
+    OnboardingBusy, OnboardingIntent, OnboardingPresentation, OnboardingSnapshot, OnboardingStep,
+};
+
 #[path = "ui_question.rs"]
 pub mod question;
 #[path = "ui_question_recap.rs"]
@@ -41,6 +48,10 @@ const AUTH_RESPONSE_TOO_LONG: &str = "This sign-in response is too long. Shorten
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiAction {
+    Onboarding {
+        binding: String,
+        intent: OnboardingIntent,
+    },
     ChooseHostMode(HostMode),
     StartLocalHost,
     StopLocalHost,
@@ -170,6 +181,7 @@ struct ConversationPresentation {
 }
 
 pub struct UiState {
+    pub onboarding: Option<OnboardingPresentation>,
     pub host_mode: Option<HostMode>,
     pub local_host: LocalHostState,
     pub workspace_path: TextEdit,
@@ -190,6 +202,7 @@ pub struct UiState {
     pub loading: bool,
     pub run_state_pending: bool,
     pub busy: bool,
+    pub run_state_pending: bool,
     pub host_name: String,
     pub status: String,
     pub error: Option<String>,
@@ -210,6 +223,7 @@ pub struct UiState {
     // The view is the only owner of the layout breakpoint. Poll has no tree/layout API.
     conversation_presentation: std::cell::Cell<Option<ConversationPresentation>>,
     question_rejected_edit: TextEdit,
+    onboarding_rejected_edit: TextEdit,
     search: TextEdit,
     model_picker_open: bool,
     workspace_picker_open: bool,
@@ -227,6 +241,7 @@ impl Default for UiState {
         let mut pairing_payload = TextEdit::new("");
         pairing_payload.set_secure(true);
         Self {
+            onboarding: None,
             host_mode: None,
             local_host: LocalHostState::default(),
             workspace_path: TextEdit::new(""),
@@ -247,6 +262,7 @@ impl Default for UiState {
             loading: false,
             run_state_pending: false,
             busy: false,
+            run_state_pending: false,
             host_name: String::new(),
             status: "Ready to connect".into(),
             error: None,
@@ -266,6 +282,7 @@ impl Default for UiState {
             action_waker: None,
             conversation_presentation: std::cell::Cell::new(None),
             question_rejected_edit: TextEdit::new(""),
+            onboarding_rejected_edit: TextEdit::new("").secure(),
             search: TextEdit::new(""),
             model_picker_open: false,
             workspace_picker_open: false,
@@ -323,6 +340,68 @@ impl UiState {
     }
 
     pub fn dispatch(&mut self, action: UiAction) {
+        if self.onboarding.is_some()
+            && matches!(
+                action,
+                UiAction::RespondLocalAuth
+                    | UiAction::CancelLocalAuth
+                    | UiAction::OpenAuthUrl
+                    | UiAction::ConnectLocalProvider { .. }
+            )
+        {
+            return;
+        }
+        if let UiAction::Onboarding { binding, intent } = &action {
+            let valid_auth = match intent {
+                OnboardingIntent::RespondAuth { flow_id, prompt_id } => {
+                    !self.auth_submitting
+                        && self
+                            .auth_flow
+                            .as_ref()
+                            .is_some_and(|flow| flow.flow_id == *flow_id)
+                        && self
+                            .auth_prompt
+                            .as_ref()
+                            .is_some_and(|prompt| prompt.prompt_id == *prompt_id)
+                        && !self.auth_response.text.is_empty()
+                }
+                OnboardingIntent::CancelAuth { flow_id }
+                | OnboardingIntent::OpenAuthUrl { flow_id } => self
+                    .auth_flow
+                    .as_ref()
+                    .is_some_and(|flow| flow.flow_id == *flow_id),
+                OnboardingIntent::BeginProvider {
+                    provider_id,
+                    auth_type,
+                } => {
+                    self.auth_flow.is_none()
+                        && self.local_host.providers.iter().any(|provider| {
+                            provider.id == *provider_id
+                                && match auth_type.as_str() {
+                                    "oauth" => provider.supports_oauth,
+                                    "api_key" => provider.supports_api_key,
+                                    _ => false,
+                                }
+                        })
+                }
+                _ => self.auth_flow.is_none(),
+            };
+            if !valid_auth
+                || !self
+                    .onboarding
+                    .as_mut()
+                    .is_some_and(|p| p.admits(binding, intent))
+            {
+                return;
+            }
+            if matches!(intent, OnboardingIntent::RespondAuth { .. }) {
+                if self.auth_response.text.len() > AUTH_RESPONSE_LIMIT {
+                    self.local_host.error = Some(AUTH_RESPONSE_TOO_LONG.into());
+                    return;
+                }
+                self.auth_submitting = true;
+            }
+        }
         if let UiAction::SubmitQuestion {
             binding,
             prompt_id,
@@ -368,11 +447,13 @@ impl UiState {
     }
     pub fn can_send(&self) -> bool {
         self.chat_visible()
+            && self.onboarding.is_none()
             && self.pending_question.is_none()
             && self.auth_flow.is_none()
             && !self.loading
             && !self.run_state_pending
             && !self.busy
+            && !self.run_state_pending
             && self.selected_workspace.is_some()
             && self.selected_model.is_some()
             && !self.draft.text.trim().is_empty()
@@ -395,6 +476,7 @@ impl UiState {
 
     fn conversation_uncovered(&self) -> bool {
         self.auth_flow.is_none()
+            && self.onboarding.is_none()
             && self.auth_prompt.is_none()
             && !self.model_picker_open
             && !self.workspace_picker_open
@@ -435,7 +517,8 @@ impl UiState {
     }
 
     fn local_conversations_ready(&self) -> bool {
-        let ready = self.host_mode == Some(HostMode::Local)
+        let ready = self.onboarding.is_none()
+            && self.host_mode == Some(HostMode::Local)
             && self.local_host.phase == LocalHostPhase::Ready
             && self.connected
             && self
@@ -460,7 +543,9 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
         .layout_size("aiden-window")
         .is_some_and(|size| size[0] < 850.0);
     s.record_conversation_presentation(compact);
-    let content = if s.host_mode.is_none() {
+    let content = if s.onboarding.is_some() {
+        onboarding::view(s, cx, k)
+    } else if s.host_mode.is_none() {
         host_choice(k)
     } else if s.host_mode == Some(HostMode::Local)
         && (!s.local_chat_open || !s.connected || s.local_host.phase != LocalHostPhase::Ready)
@@ -834,6 +919,40 @@ fn local_settings(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
 }
 
 fn auth_controls(s: &UiState, k: &Kit) -> El {
+    auth_controls_for(s, k, None)
+}
+
+fn auth_controls_for(s: &UiState, k: &Kit, binding: Option<&str>) -> El {
+    let auth_enabled = !s.auth_submitting
+        && binding.is_none_or(|binding| {
+            s.onboarding.as_ref().is_some_and(|p| {
+                p.snapshot.binding == binding
+                    && !p.snapshot.requires_reload
+                    && !p.snapshot.revision.is_empty()
+            })
+        });
+    let bound_action = |fallback: UiAction, intent: OnboardingIntent| {
+        binding.map_or(fallback, |binding| UiAction::Onboarding {
+            binding: binding.into(),
+            intent,
+        })
+    };
+    let flow_id = s
+        .auth_flow
+        .as_ref()
+        .map(|flow| flow.flow_id.clone())
+        .unwrap_or_default();
+    let respond = bound_action(
+        UiAction::RespondLocalAuth,
+        OnboardingIntent::RespondAuth {
+            flow_id: flow_id.clone(),
+            prompt_id: s
+                .auth_prompt
+                .as_ref()
+                .map(|prompt| prompt.prompt_id.clone())
+                .unwrap_or_default(),
+        },
+    );
     let mut flow = col()
         .key("local-auth-flow")
         .w_full()
@@ -847,7 +966,12 @@ fn auth_controls(s: &UiState, k: &Kit) -> El {
         flow = flow.child(button(
             "Open sign-in page",
             "open-auth-url",
-            UiAction::OpenAuthUrl,
+            bound_action(
+                UiAction::OpenAuthUrl,
+                OnboardingIntent::OpenAuthUrl {
+                    flow_id: flow_id.clone(),
+                },
+            ),
             true,
             false,
             k,
@@ -858,19 +982,39 @@ fn auth_controls(s: &UiState, k: &Kit) -> El {
             let mut edit = s.auth_response.clone();
             edit.set_secure(prompt.secret);
             let input = theme::input_kit(k);
+            let edit_binding = binding.map(str::to_owned);
+            let edit_flow = flow_id.clone();
+            let edit_prompt = prompt.prompt_id.clone();
+            let submit = respond.clone();
             let field_input = TextInput::new(&edit)
                 .plain()
                 .width(None)
-                .disabled(s.auth_submitting)
+                .disabled(!auth_enabled)
                 .placeholder(if prompt.secret {
                     "Enter secret"
                 } else {
                     "Enter response"
                 })
-                .on_edit(|s: &mut UiState| &mut s.auth_response)
-                .on_submit(|s: &mut UiState, _| {
+                .on_edit(move |s: &mut UiState| {
+                    if edit_binding.as_ref().is_none_or(|binding| {
+                        s.onboarding
+                            .as_ref()
+                            .is_some_and(|p| &p.snapshot.binding == binding)
+                            && s.auth_flow
+                                .as_ref()
+                                .is_some_and(|flow| flow.flow_id == edit_flow)
+                            && s.auth_prompt
+                                .as_ref()
+                                .is_some_and(|prompt| prompt.prompt_id == edit_prompt)
+                    }) {
+                        &mut s.auth_response
+                    } else {
+                        &mut s.onboarding_rejected_edit
+                    }
+                })
+                .on_submit(move |s: &mut UiState, _| {
                     if !s.auth_submitting && !s.auth_response.text.is_empty() {
-                        s.dispatch(UiAction::RespondLocalAuth);
+                        s.dispatch(submit.clone());
                     }
                 })
                 .build(&input);
@@ -883,14 +1027,30 @@ fn auth_controls(s: &UiState, k: &Kit) -> El {
         } else {
             let mut options = RadioGroup::new()
                 .label(&prompt.message)
-                .disabled(s.auth_submitting);
+                .disabled(!auth_enabled);
             for (id, label) in &prompt.options {
                 let selected = s.auth_response.text == *id;
                 let id = id.clone();
-                options = options.item(
-                    RadioItem::new(label, selected)
-                        .on_select(move |s: &mut UiState| s.auth_response.replace_text(id.clone())),
-                );
+                let option_binding = binding.map(str::to_owned);
+                let option_flow = flow_id.clone();
+                let option_prompt = prompt.prompt_id.clone();
+                options = options.item(RadioItem::new(label, selected).on_select(
+                    move |s: &mut UiState| {
+                        if option_binding.as_ref().is_none_or(|binding| {
+                            s.onboarding
+                                .as_ref()
+                                .is_some_and(|p| &p.snapshot.binding == binding)
+                                && s.auth_flow
+                                    .as_ref()
+                                    .is_some_and(|flow| flow.flow_id == option_flow)
+                                && s.auth_prompt
+                                    .as_ref()
+                                    .is_some_and(|prompt| prompt.prompt_id == option_prompt)
+                        }) {
+                            s.auth_response.replace_text(id.clone());
+                        }
+                    },
+                ));
             }
             flow = flow.child(options.build(k).key("local-auth-options"));
         }
@@ -904,8 +1064,8 @@ fn auth_controls(s: &UiState, k: &Kit) -> El {
                 "Continue"
             },
             "respond-local-auth",
-            UiAction::RespondLocalAuth,
-            !s.auth_submitting && !s.auth_response.text.is_empty(),
+            respond,
+            auth_enabled && !s.auth_response.text.is_empty(),
             true,
             k,
         ));
@@ -915,7 +1075,10 @@ fn auth_controls(s: &UiState, k: &Kit) -> El {
     flow.child(button(
         "Cancel sign-in",
         "cancel-local-auth",
-        UiAction::CancelLocalAuth,
+        bound_action(
+            UiAction::CancelLocalAuth,
+            OnboardingIntent::CancelAuth { flow_id },
+        ),
         true,
         false,
         k,

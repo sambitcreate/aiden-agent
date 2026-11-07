@@ -1,0 +1,7 @@
+# Rune onboarding UI round
+
+- Accepted base ea8f65dc44284077c527e6731c0ad1a0243b3684; SDK projection verified before native compilation. Installed build 4 unchanged.
+- Root approved public ui_onboarding.rs with opaque String revision, fresh owner/revision binding and bound intents. Root owns private persistence/controller. Same-revision updates retain drafts, replacement revisions reset to authoritative resume. Loading/empty revision/requires_reload block writes; explicit idle reload recovers uncertain writes.
+- Exact-f7 Cua references completed before rendered native implementation. Clean immutable run 770f8e4e42404cc18bdb9eaf7bf4044c contains 22 states per light/dark theme, TypeScript and two journeys green. First run b28b8fad632f43898495c321d5d9b0ed retained with documented toast contamination. No real keys or host-display windows.
+- Provider usability comes from private authoritative availableProviders modelCount > 0, never configured alone. Auth uses existing secure field and exact current flow/prompt identity. Workspace stays separate HostSettings. Native name copy makes no prompt personalization claim; native tour omits unshipped capabilities.
+- See docs/plans/rune-port/ui-onboarding.md for state matrix, reproduction and provisional acceptance limits. Root approved provisional rubric application, not a 95 percent claim. Fresh independent Sol high review required at immutable candidate.
