@@ -1,6 +1,6 @@
 # Aiden Rune prototype
 
-Aiden Rune 0.2.0 is an experimental native macOS app with its own bundled Aiden server. It runs chats and tools through the existing Node/Pi engine without Electron. Rune draws the UI with Rust and a GPU renderer. You can also connect to an existing Aiden host. The standalone app uses a separate profile and does not migrate your Electron installation.
+Aiden Rune 0.2.0 is an experimental native UI port of Aiden Desktop for macOS, with its own internally managed Aiden server. It runs chats and tools through the existing Node/Pi engine without Electron. Rune draws the UI with Rust and a GPU renderer. You can also connect to an existing Aiden host. The standalone app uses a separate profile and does not migrate your Electron installation.
 
 Rune and Rune Kit share upstream base [`781e2b6d87cd5f32d6f4365956fad4baaf24ee50`](https://github.com/anomalyco/rune/tree/781e2b6d87cd5f32d6f4365956fad4baaf24ee50). Rune uses a tracked source projection with a reviewed focus-request patch; Rune Kit and the four sibling dependencies retain that exact Git pin. The [delivery record](../../docs/plans/rune-port/rune-focus-delivery.md) describes deterministic reconstruction, verification and the unchanged dependency graph. Keep `Cargo.lock` with this package. This is a prototype, not a production signed or notarized release.
 
@@ -14,7 +14,7 @@ Build from the repository root:
 packages/rune-macos/scripts/build-app.sh
 ```
 
-The script verifies/downloads pinned Node at build time, bundles the complete Aiden server and runtime dependency closure, runs `cargo build --locked --release`, and creates `packages/rune-macos/dist/Aiden Rune.app`, reuses `resources/app-icon.icns`, and signs the bundle ad hoc for local use. It verifies the plist and code signature before publishing the bundle. The app has the bundle identifier `com.aiden.rune.prototype` and version `0.2.0`, build `4`. This command does not install or launch it.
+The script verifies/downloads pinned Node at build time, bundles the complete Aiden server and runtime dependency closure, runs `cargo build --locked --release`, and creates `packages/rune-macos/dist/Aiden Rune.app`, reuses `resources/app-icon.icns`, and signs the bundle ad hoc for local use. It verifies the plist and code signature before publishing the bundle. The app has the bundle identifier `com.aiden.rune.prototype` and version `0.2.0`, build `6`. This command does not install or launch it.
 
 `target/` and `dist/` are ignored package output. Release builds disable debug symbols and incremental compilation to limit disk use. The script sets those profile overrides explicitly, including for dependency builds. The result is a single architecture build, not a universal app. Cargo may need network access to retrieve the locked dependencies on the first build.
 
@@ -194,3 +194,5 @@ Source builds now guide profile, provider and a bounded native feature tour. A h
 With Node 22.23.4, `npm run rune:verify:setup -- --binary /absolute/path/to/aiden-rune` runs a disposable native-owned-server journey: profile, cancelled unsubmitted sign-in, existing usable provider, completion, exact folder chat and two Stop/relaunch cycles. It uses a synthetic loopback provider and isolated HOME; see [the fixture guide](../../docs/plans/rune-port/host-native-setup-fixture.md). It is a manual composition gate, separate from hosted CI and real-account acceptance.
 
 Local delivery: [0.2.0 build 5](../../docs/plans/rune-port/setup-build5.md) includes native profile/provider onboarding and active-run checkpoint recovery. Exact bundled fixture and installed GUI checks pass; the intermittent TLS failure remains unresolved. Numerical UI/full backend parity and signed distribution remain separate gates.
+
+The [desktop critical journey round](../../docs/plans/rune-port/desktop-journey-round.md) changes the source launch path to automatic managed startup, original onboarding, then the normal workspace/chat shell. Folder selection belongs in that shell; the server package remains internal and no CLI setup is required. Build 6 packaged/installed acceptance is pending; build 5 above remains the installed checkpoint until that delivery is verified.
