@@ -1,0 +1,47 @@
+{
+  "assembly": "8b931ed57bf05487ca79f5ad779cae49dfcb3073",
+  "basePrototype": "45534bc4fcf4afcc75a9b1e034b251ac5bbe2eab",
+  "components": {
+    "ui": "aad4b5672c529f09ef45a7cebc33726363dfef2e",
+    "ledger": "2ec921ce677dee7865f8d8e720106d993fe1106e",
+    "transport": "d47880f479ba9159aa773dfe0d8fa7c6bbe0cc72"
+  },
+  "checks": {
+    "rust": 104,
+    "platformPolicy": 4,
+    "python": 13,
+    "httpsScenarios": 6,
+    "nativeBuild": "pass"
+  },
+  "review": {
+    "agent": "question_components_integration_review",
+    "model": "GPT-6.1 Sol high",
+    "findings": [],
+    "sourceAndArtifactChecks": [
+      "80 current native artifacts",
+      "6 current source hashes",
+      "38 reference artifacts",
+      "UI equality to accepted lane source"
+    ]
+  },
+  "limits": [
+    "Component assembly only, no production controller question population or response orchestration.",
+    "Cold mount, broad rebinding and native VoiceOver focus acceptance remain open.",
+    "The focus patch was untracked and unapplied during validation; original pinned Rune used.",
+    "Installed build 3 remains source455; no new artifact or full parity claim."
+  ],
+  "logs": [
+    {
+      "path": "native.log.txt",
+      "sha256": "ff4d136961dd2b010aa31be2c51c3f67581db1ad8d873013fa7c4bfd32b80806"
+    },
+    {
+      "path": "build.log.txt",
+      "sha256": "708350b06be25e19e41c50391a1443c0f60ea383bc83e64c73f3bc0a080126fb"
+    },
+    {
+      "path": "https.log.txt",
+      "sha256": "e6f5959f23586e144891ad316d5831dee354566255e2594eb474ee2ad629086f"
+    }
+  ]
+}

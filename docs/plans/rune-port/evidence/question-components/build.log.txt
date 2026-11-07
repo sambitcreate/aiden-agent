@@ -1,0 +1,444 @@
+   Compiling aiden-rune v0.2.0 (/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-platform/aiden-macos/packages/rune-macos)
+warning: field `0` is never read
+  --> src/host.rs:31:13
+   |
+31 |     OpenUrl(String),
+   |     ------- ^^^^^^
+   |     |
+   |     field in this variant
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+   |
+31 -     OpenUrl(String),
+31 +     OpenUrl(()),
+   |
+
+warning: function `retain` is never used
+   --> src/idempotency.rs:270:8
+    |
+270 | pub fn retain(c: &Connection, kind: &str, body: &serde_json::Value) -> Result<String, RemoteError> {
+    |        ^^^^^^
+
+warning: function `complete` is never used
+   --> src/idempotency.rs:292:8
+    |
+292 | pub fn complete(
+    |        ^^^^^^^^
+
+warning: enum `ResponseTargetId` is never used
+   --> src/idempotency.rs:333:17
+    |
+333 | pub(crate) enum ResponseTargetId<'a> {
+    |                 ^^^^^^^^^^^^^^^^
+
+warning: enum `ResponseInteraction` is never used
+   --> src/idempotency.rs:338:17
+    |
+338 | pub(crate) enum ResponseInteraction<'a> {
+    |                 ^^^^^^^^^^^^^^^^^^^
+
+warning: struct `ResponseTarget` is never constructed
+   --> src/idempotency.rs:343:19
+    |
+343 | pub(crate) struct ResponseTarget<'a> {
+    |                   ^^^^^^^^^^^^^^
+
+warning: struct `ResponseReceipt` is never constructed
+   --> src/idempotency.rs:350:8
+    |
+350 | struct ResponseReceipt {
+    |        ^^^^^^^^^^^^^^^
+
+warning: constant `RESPONSE_RECORD_LIMIT` is never used
+   --> src/idempotency.rs:357:7
+    |
+357 | const RESPONSE_RECORD_LIMIT: usize = 100;
+    |       ^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `RESPONSE_INTENT_BYTES` is never used
+   --> src/idempotency.rs:358:7
+    |
+358 | const RESPONSE_INTENT_BYTES: usize = 128 * 1024;
+    |       ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `response_identifier` is never used
+   --> src/idempotency.rs:359:4
+    |
+359 | fn response_identifier(id: &str) -> bool {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `response_identity` is never used
+   --> src/idempotency.rs:367:4
+    |
+367 | fn response_identity(c: &Connection, target: &ResponseTarget<'_>) -> Result<String, RemoteError> {
+    |    ^^^^^^^^^^^^^^^^^
+
+warning: function `response_intent_digest` is never used
+   --> src/idempotency.rs:395:4
+    |
+395 | fn response_intent_digest(intent: &serde_json::Value) -> Result<String, RemoteError> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `valid_digest` is never used
+   --> src/idempotency.rs:446:4
+    |
+446 | fn valid_digest(value: &str) -> bool {
+    |    ^^^^^^^^^^^^
+
+warning: function `response_record` is never used
+   --> src/idempotency.rs:452:4
+    |
+452 | fn response_record(path: &Path) -> Result<(ResponseReceipt, fs::File), RemoteError> {
+    |    ^^^^^^^^^^^^^^^
+
+warning: function `response_records` is never used
+   --> src/idempotency.rs:504:4
+    |
+504 | fn response_records(
+    |    ^^^^^^^^^^^^^^^^
+
+warning: struct `ResponseLocation` is never constructed
+   --> src/idempotency.rs:551:8
+    |
+551 | struct ResponseLocation {
+    |        ^^^^^^^^^^^^^^^^
+
+warning: function `response_location` is never used
+   --> src/idempotency.rs:555:4
+    |
+555 | fn response_location(override_dir: Option<&Path>) -> Result<ResponseLocation, RemoteError> {
+    |    ^^^^^^^^^^^^^^^^^
+
+warning: function `check_response_directory` is never used
+   --> src/idempotency.rs:568:4
+    |
+568 | fn check_response_directory(path: &Path) -> Result<(), RemoteError> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `response_directory` is never used
+   --> src/idempotency.rs:585:4
+    |
+585 | fn response_directory(location: &ResponseLocation) -> Result<PathBuf, RemoteError> {
+    |    ^^^^^^^^^^^^^^^^^^
+
+warning: function `sync_response_directory` is never used
+   --> src/idempotency.rs:643:4
+    |
+643 | fn sync_response_directory(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `sync_response_admission` is never used
+   --> src/idempotency.rs:656:4
+    |
+656 | fn sync_response_admission(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `response_sync` is never used
+   --> src/idempotency.rs:677:4
+    |
+677 | fn response_sync(file: &fs::File, _: &Path) -> std::io::Result<()> {
+    |    ^^^^^^^^^^^^^
+
+warning: function `retain_response_in` is never used
+   --> src/idempotency.rs:685:15
+    |
+685 | pub(crate) fn retain_response_in(
+    |               ^^^^^^^^^^^^^^^^^^
+
+warning: function `retain_response_at` is never used
+   --> src/idempotency.rs:699:4
+    |
+699 | fn retain_response_at(
+    |    ^^^^^^^^^^^^^^^^^^
+
+warning: function `complete_response_in` is never used
+   --> src/idempotency.rs:764:15
+    |
+764 | pub(crate) fn complete_response_in(
+    |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: field `no_workspace` is never read
+   --> src/remote.rs:121:9
+    |
+116 | pub struct Workspace {
+    |            --------- field in this struct
+...
+121 |     pub no_workspace: bool,
+    |         ^^^^^^^^^^^^
+    |
+    = note: `Workspace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `workspace_id` and `revision` are never read
+   --> src/remote.rs:127:9
+    |
+125 | pub struct Chat {
+    |            ---- fields in this struct
+126 |     pub id: String,
+127 |     pub workspace_id: String,
+    |         ^^^^^^^^^^^^
+...
+133 |     pub revision: String,
+    |         ^^^^^^^^
+    |
+    = note: `Chat` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: field `features` is never read
+   --> src/remote.rs:160:9
+    |
+156 | pub struct Server {
+    |            ------ field in this struct
+...
+160 |     pub features: Vec<String>,
+    |         ^^^^^^^^
+    |
+    = note: `Server` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `turn_id` and `status` are never read
+   --> src/remote.rs:166:9
+    |
+165 | pub struct TurnReceipt {
+    |            ----------- fields in this struct
+166 |     pub turn_id: String,
+    |         ^^^^^^^
+167 |     pub stream_id: String,
+168 |     pub status: String,
+    |         ^^^^^^
+    |
+    = note: `TurnReceipt` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: struct `QuestionOption` is never constructed
+   --> src/remote.rs:199:12
+    |
+199 | pub struct QuestionOption {
+    |            ^^^^^^^^^^^^^^
+
+warning: methods `display_label` and `recommended` are never used
+   --> src/remote.rs:205:12
+    |
+203 | impl QuestionOption {
+    | ------------------- methods in this implementation
+204 |     /// The recommended suffix affects presentation only. Never send this display text as an answer.
+205 |     pub fn display_label(&self) -> &str {
+    |            ^^^^^^^^^^^^^
+...
+220 |     pub fn recommended(&self) -> bool {
+    |            ^^^^^^^^^^^
+
+warning: struct `Question` is never constructed
+   --> src/remote.rs:226:12
+    |
+226 | pub struct Question {
+    |            ^^^^^^^^
+
+warning: struct `StreamQuestion` is never constructed
+   --> src/remote.rs:234:12
+    |
+234 | pub struct StreamQuestion {
+    |            ^^^^^^^^^^^^^^
+
+warning: struct `RunQuestion` is never constructed
+   --> src/remote.rs:244:12
+    |
+244 | pub struct RunQuestion {
+    |            ^^^^^^^^^^^
+
+warning: struct `RunQuestionSnapshot` is never constructed
+   --> src/remote.rs:254:12
+    |
+254 | pub struct RunQuestionSnapshot {
+    |            ^^^^^^^^^^^^^^^^^^^
+
+warning: enum `QuestionAnswer` is never used
+   --> src/remote.rs:260:10
+    |
+260 | pub enum QuestionAnswer {
+    |          ^^^^^^^^^^^^^^
+
+warning: method `question_index` is never used
+   --> src/remote.rs:281:12
+    |
+280 | impl QuestionAnswer {
+    | ------------------- method in this implementation
+281 |     pub fn question_index(&self) -> usize {
+    |            ^^^^^^^^^^^^^^
+
+warning: struct `QuestionResponse` is never constructed
+   --> src/remote.rs:291:12
+    |
+291 | pub struct QuestionResponse {
+    |            ^^^^^^^^^^^^^^^^
+
+warning: struct `QuestionReceipt` is never constructed
+   --> src/remote.rs:297:12
+    |
+297 | pub struct QuestionReceipt {
+    |            ^^^^^^^^^^^^^^^
+
+warning: struct `RunQuestionReceipt` is never constructed
+   --> src/remote.rs:303:12
+    |
+303 | pub struct RunQuestionReceipt {
+    |            ^^^^^^^^^^^^^^^^^^
+
+warning: function `question_whitespace` is never used
+   --> src/remote.rs:311:4
+    |
+311 | fn question_whitespace(c: char) -> bool {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `question_text` is never used
+   --> src/remote.rs:316:4
+    |
+316 | fn question_text(value: &str, max: usize) -> Result<String> {
+    |    ^^^^^^^^^^^^^
+
+warning: function `question_date` is never used
+   --> src/remote.rs:325:4
+    |
+325 | fn question_date(value: &str) -> Result<()> {
+    |    ^^^^^^^^^^^^^
+
+warning: function `validate_questions` is never used
+   --> src/remote.rs:377:4
+    |
+377 | fn validate_questions(questions: &mut [Question]) -> Result<()> {
+    |    ^^^^^^^^^^^^^^^^^^
+
+warning: function `parse_question_value` is never used
+   --> src/remote.rs:408:4
+    |
+408 | fn parse_question_value<T: DeserializeOwned>(value: Value) -> Result<T> {
+    |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_stream_question` is never used
+   --> src/remote.rs:411:4
+    |
+411 | fn validate_stream_question(question: &mut StreamQuestion, stream: &str, chat: &str) -> Result<()> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `parse_stream_question` is never used
+   --> src/remote.rs:431:8
+    |
+431 | pub fn parse_stream_question(
+    |        ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `parse_run_question` is never used
+   --> src/remote.rs:453:8
+    |
+453 | pub fn parse_run_question(value: Value, expected_run_id: &str) -> Result<RunQuestionSnapshot> {
+    |        ^^^^^^^^^^^^^^^^^^
+
+warning: function `parse_question_response` is never used
+   --> src/remote.rs:475:8
+    |
+475 | pub fn parse_question_response(value: Value, questions: &[Question]) -> Result<QuestionResponse> {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `question_body` is never used
+   --> src/remote.rs:517:4
+    |
+517 | fn question_body(response: &QuestionResponse, questions: &[Question]) -> Result<Value> {
+    |    ^^^^^^^^^^^^^
+
+warning: function `validate_question_receipt` is never used
+   --> src/remote.rs:523:4
+    |
+523 | fn validate_question_receipt(receipt: &QuestionReceipt, prompt: &str) -> Result<()> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_run_question_receipt` is never used
+   --> src/remote.rs:530:4
+    |
+530 | fn validate_run_question_receipt(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: multiple methods are never used
+    --> src/remote.rs:1023:12
+     |
+ 835 | impl Client {
+     | ----------- methods in this implementation
+...
+1023 |     pub fn stream_status(&self, id: &str) -> Result<Value> {
+     |            ^^^^^^^^^^^^^
+...
+1028 |     pub fn stream_question(&self, stream: &str, chat: &str) -> Result<Option<StreamQuestion>> {
+     |            ^^^^^^^^^^^^^^^
+...
+1039 |     pub fn respond_question(
+     |            ^^^^^^^^^^^^^^^^
+...
+1066 |     pub fn respond_run_question(
+     |            ^^^^^^^^^^^^^^^^^^^^
+...
+1163 |     pub fn current_run_events(
+     |            ^^^^^^^^^^^^^^^^^^
+...
+1185 |     pub fn run_events(
+     |            ^^^^^^^^^^
+...
+1193 |     pub fn run_events_cancellable(
+     |            ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `path` is never read
+   --> src/ui.rs:128:9
+    |
+125 | pub struct WorkspaceRow {
+    |            ------------ field in this struct
+...
+128 |     pub path: String,
+    |         ^^^^
+    |
+    = note: `WorkspaceRow` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: method `set_pending_question` is never used
+   --> src/ui.rs:264:12
+    |
+262 | impl UiState {
+    | ------------ method in this implementation
+263 |     /// Only synthetic fixtures populate this until root assigns the production responder.
+264 |     pub fn set_pending_question(
+    |            ^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `Disabled` and `Unknown` are never constructed
+  --> src/ui_question.rs:53:5
+   |
+49 | pub enum QuestionDisplayState {
+   |          -------------------- variants in this enum
+...
+53 |     Disabled,
+   |     ^^^^^^^^
+54 |     Expired,
+55 |     Unknown,
+   |     ^^^^^^^
+   |
+   = note: `QuestionDisplayState` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: method `validate` is never used
+  --> src/ui_question.rs:91:12
+   |
+89 | impl QuestionPrompt {
+   | ------------------- method in this implementation
+90 |     /// Defensive presentation bounds. Root must still validate authoritative Remote grammar.
+91 |     pub fn validate(&self) -> Result<(), String> {
+   |            ^^^^^^^^
+
+warning: associated items `new` and `prompt` are never used
+   --> src/ui_question.rs:124:12
+    |
+123 | impl QuestionnaireState {
+    | ----------------------- associated items in this implementation
+124 |     pub fn new(prompt: QuestionPrompt, display: QuestionDisplayState) -> Result<Self, String> {
+    |            ^^^
+...
+174 |     pub fn prompt(&self) -> &QuestionPrompt {
+    |            ^^^^^^
+
+warning: function `unfocused_key` is never used
+   --> src/ui_question.rs:425:8
+    |
+425 | pub fn unfocused_key(s: &mut UiState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    |        ^^^^^^^^^^^^^
+
+warning: `aiden-rune` (bin "aiden-rune") generated 59 warnings
+    Finished `dev` profile [unoptimized] target(s) in 3.44s
