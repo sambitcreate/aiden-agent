@@ -1,0 +1,35 @@
+{
+  "reviewedHead": "2c6780cef7e83bbf45e08fe8330fc9ba1d297a04",
+  "reviewBase": "19d92d581b83b6c31f18d2aa777834b2765d7c52",
+  "reviewer": "Fresh GPT-6.1 Sol, high, fork_turns:none",
+  "findings": [],
+  "independentChecks": {
+    "node": "22.23.4",
+    "strictTlsCaptureProbe": {
+      "passed": 1,
+      "failed": 0,
+      "durationMs": 638
+    },
+    "globalHomeSkillRevocation": {
+      "passed": 1,
+      "failed": 0,
+      "durationMs": 4610
+    },
+    "inventoryCorrectness": {
+      "passed": 4,
+      "failed": 0,
+      "durationMs": 10154
+    }
+  },
+  "confirmed": [
+    "Source/tests equal reviewed source head2ae50eeefa458db58d85f1ac1b0c32b55f8efafe.",
+    "Moved messaging statement is byte-identical, including every original assertion and deadline.",
+    "Canonical retained log has263total260passed0failed3platformskips."
+  ],
+  "limits": [
+    "Reviewer used the existing rebuilt bundle; no build/fullcanonical/messaging/mobile/app rerun.",
+    "Supports bounded prototype integration, subject to root acceptance.",
+    "Original intermittent fresh-profile TLS failure cause remains unknown.",
+    "Not full parity or release acceptance."
+  ]
+}
