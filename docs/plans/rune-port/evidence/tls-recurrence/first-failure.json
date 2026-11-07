@@ -1,0 +1,12 @@
+{
+  "rootSource": "b80e3b27ae3b54aab81f769d4718edc2dabd7b85",
+  "hostSource": "c627b75c5e892b1d1ad0e91d0a798773ac5c5362",
+  "sourceLog": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-platform/aiden-macos/build/rune-setup-history/final-cli-canonical.log",
+  "sha256": "100d728fcbffb211d264d78447d939de51b205ec5728489a362dd70290b19180",
+  "case": "Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices",
+  "location": "packages/cli/tests/parity.test.mjs:755",
+  "code": "CERT_SIGNATURE_FAILURE",
+  "duration_ms": 2625.430666,
+  "originalHandshakeCaptured": false,
+  "rerun": false
+}
