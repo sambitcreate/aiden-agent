@@ -13,3 +13,7 @@
 
 - The first virtual-clock oracle measured remaining time after a network pump advanced the clock by 1 ms. Record publication time and assert the exact shared deadline from that point; retain the failed fixture log separately from the genuine old-bundle failure.
 - A negative Node test-name pattern also matched the file ancestor and selected the full child journey. Use positive case-name filters; the actual corrected run passed all 13 cases, including the real 30-second expiry.
+
+- iOS 27.1 rejected a dedicated iPhone 17 simulator as an incompatible device/runtime pair. Created the owned simulator using the installed compatible iOS 26.5 runtime instead. No test had started and no existing simulator was changed.
+
+- The iOS selector generator tracked classes but missed `extension AidenChatTests`, assigning eight question draft/grammar methods to Appearance. Xcode silently ran zero for those selectors. Audited executed test names, corrected the eight selectors, and ran only the missing cases against the existing build. Initial Remote/phase0 plus six question cases remain valid.

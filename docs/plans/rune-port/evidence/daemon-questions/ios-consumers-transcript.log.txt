@@ -1,0 +1,494 @@
+Test Suite 'Selected tests' started at 2026-11-06 21:49:25.691.
+Test Suite 'AidenOnTheGoTests.xctest' started at 2026-11-06 21:49:25.692.
+Test Suite 'AidenAppearanceTests' started at 2026-11-06 21:49:25.692.
+Test Suite 'AidenAppearanceTests' passed at 2026-11-06 21:49:25.693.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'AidenChatTests' started at 2026-11-06 21:49:25.693.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testApprovalResolvedOnMacHandsTheWaitToTheSurvivingQuestion]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testApprovalResolvedOnMacHandsTheWaitToTheSurvivingQuestion]' passed (1.355 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testChronologicalProjectionGivesQuestionnaireItsOwnRowOutsideActivity]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testChronologicalProjectionGivesQuestionnaireItsOwnRowOutsideActivity]' passed (0.021 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testDictationLaunchCannotReplayAfterQuestionComposerReturns]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testDictationLaunchCannotReplayAfterQuestionComposerReturns]' passed (0.031 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testMalformedOrMisplacedQuestionnaireRecapIsDroppedButTheStepStillDecodes]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testMalformedOrMisplacedQuestionnaireRecapIsDroppedButTheStepStillDecodes]' passed (0.005 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionComposerStopCancelsRunWithoutSubmittingAnAnswer]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionComposerStopCancelsRunWithoutSubmittingAnAnswer]' passed (0.118 seconds).
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionnaireRecapDecodesOnCompletedAskStepAndReadsAsAnswers]' started.
+Test Case '-[AidenOnTheGoTests.AidenChatTests testQuestionnaireRecapDecodesOnCompletedAskStepAndReadsAsAnswers]' passed (0.004 seconds).
+Test Suite 'AidenChatTests' passed at 2026-11-06 21:49:27.232.
+	 Executed 6 tests, with 0 failures (0 unexpected) in 1.535 (1.539) seconds
+Test Suite 'AidenRemoteClientTests' started at 2026-11-06 21:49:27.232.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAChatStartedUnderChatsAsksTheMacForAFolderOfItsOwn]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAChatStartedUnderChatsAsksTheMacForAFolderOfItsOwn]' passed (0.007 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testActiveClientIsReusedWithoutKeychainReadsUntilTheActiveInstallationChanges]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testActiveClientIsReusedWithoutKeychainReadsUntilTheActiveInstallationChanges]' passed (0.004 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAdvertisedChatSummaryFailureSurfacesWithoutLegacyDowngrade]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAdvertisedChatSummaryFailureSurfacesWithoutLegacyDowngrade]' passed (0.005 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAgentInterruptPostsToTheAgentRouteAndReturnsTheStoppedRoster]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAgentInterruptPostsToTheAgentRouteAndReturnsTheStoppedRoster]' passed (0.026 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAllowedClientRoutesCursorRemoveAndRejectsForeignBot]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAllowedClientRoutesCursorRemoveAndRejectsForeignBot]' passed (0.010 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAPairingSavedBeforeRevision30ReadsAsNoBotActivity]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAPairingSavedBeforeRevision30ReadsAsNoBotActivity]' passed (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testApprovalScopeIsSentOnlyForBroaderAllowsAndEchoedBack]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testApprovalScopeIsSentOnlyForBroaderAllowsAndEchoedBack]' passed (0.012 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testApprovedFolderBrowserUsesOpaqueLocationsAndSelection]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testApprovedFolderBrowserUsesOpaqueLocationsAndSelection]' passed (0.011 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testATriageAnswerBelowRevisionOneIsRefused]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testATriageAnswerBelowRevisionOneIsRefused]' passed (0.004 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAttachmentContentRejectsNonImageResponses]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAttachmentContentRejectsNonImageResponses]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAttachmentContentUsesAuthenticatedBoundedRawImageRoute]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAttachmentContentUsesAuthenticatedBoundedRawImageRoute]' passed (0.007 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAttachmentUploadTurnProjectionAndRemovalUseBoundedCanonicalRoutes]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAttachmentUploadTurnProjectionAndRemovalUseBoundedCanonicalRoutes]' passed (0.024 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAuthenticatedDeviceIdentityRefreshUsesBoundedRoute]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAuthenticatedDeviceIdentityRefreshUsesBoundedRoute]' passed (0.027 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAuthoritativeEmptyWorkspaceSnapshotPrunesStaleDeviceArchives]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testAuthoritativeEmptyWorkspaceSnapshotPrunesStaleDeviceArchives]' passed (0.024 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBackgroundJobRoutesReadTheChatsJobsAndStopOneWithAnEmptyBody]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBackgroundJobRoutesReadTheChatsJobsAndStopOneWithAnEmptyBody]' passed (0.016 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBackgroundJobsRefuseWhatAPhoneCannotShow]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBackgroundJobsRefuseWhatAPhoneCannotShow]' passed (0.007 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotAccessAnswerUsesOfferedChoiceRouteAndKey]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotAccessAnswerUsesOfferedChoiceRouteAndKey]' passed (0.020 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotAvatarRequiresCompleteSingleFrameDecodableCanonicalPNG]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotAvatarRequiresCompleteSingleFrameDecodableCanonicalPNG]' passed (0.051 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotAvatarUploadCarriesRevisionIdempotencyAndCanonicalStatus]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotAvatarUploadCarriesRevisionIdempotencyAndCanonicalStatus]' passed (0.013 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotCatalogRejectsInvalidTargetsBeforeIssuingAnyRequest]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotCatalogRejectsInvalidTargetsBeforeIssuingAnyRequest]' passed (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotCatalogRequestsUseExactTargetAndKeepLegacyCreateGeneric]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotCatalogRequestsUseExactTargetAndKeepLegacyCreateGeneric]' passed (0.025 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotChatFilesFollowBotAccessAndRevokeWithinExactGrant]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotChatFilesFollowBotAccessAndRevokeWithinExactGrant]' passed (0.182 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotDeleteSendsTheBotRevisionAndOnlyWhenTheHostAdvertisesIt]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotDeleteSendsTheBotRevisionAndOnlyWhenTheHostAdvertisesIt]' passed (0.024 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotDetailRoutesCarryMutationHeadersAndAcceptOnlyCanonicalStatuses]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotDetailRoutesCarryMutationHeadersAndAcceptOnlyCanonicalStatuses]' passed (0.044 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotDetailRoutesRejectCrossBotResponseIdentity]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotDetailRoutesRejectCrossBotResponseIdentity]' passed (0.024 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotFileRoutesUseBoundedFilePayloadsAndValidateCanonicalResponses]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotFileRoutesUseBoundedFilePayloadsAndValidateCanonicalResponses]' passed (0.767 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotHandoffAndPauseRoutesUseTheirOwnPathsAndKeys]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotHandoffAndPauseRoutesUseTheirOwnPathsAndKeys]' passed (0.033 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBothRunFeedsRequestCheckpointWithoutChangingTheirCursorOrIdentity]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBothRunFeedsRequestCheckpointWithoutChangingTheirCursorOrIdentity]' passed (0.019 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotPlanResponseRouteBodyHeaderAndStrictReceiptIdentity]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotPlanResponseRouteBodyHeaderAndStrictReceiptIdentity]' passed (0.018 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotQuestionAnswerPostsToItsWaitIdUnderTheRequestKey]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotQuestionAnswerPostsToItsWaitIdUnderTheRequestKey]' passed (0.012 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotRequestCredentialRevocationImmediatelyRemovesThePairing]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotRequestCredentialRevocationImmediatelyRemovesThePairing]' passed (0.022 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotSessionImageReadsItsRouteAndAcceptsOnlyPNGOrJPEG]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBotSessionImageReadsItsRouteAndAcceptsOnlyPNGOrJPEG]' passed (0.036 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBrowserRecordingReadsItsChatRouteAndAcceptsOnlyMP4OrWebM]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBrowserRecordingReadsItsChatRouteAndAcceptsOnlyMP4OrWebM]' passed (0.012 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBrowserRecordingsAreAnnouncedOnlyWithTheirFeatureToken]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testBrowserRecordingsAreAnnouncedOnlyWithTheirFeatureToken]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCanonicalChatSummaryFixtureAndServerFeatureAdvertisementDecode]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCanonicalChatSummaryFixtureAndServerFeatureAdvertisementDecode]' passed (0.337 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatControlsUseScopedPathsAndVerifyReceiptIdentity]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatControlsUseScopedPathsAndVerifyReceiptIdentity]' passed (0.021 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatCRUDModelsTurnCancelAndApprovalUseCanonicalRoutes]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatCRUDModelsTurnCancelAndApprovalUseCanonicalRoutes]' passed (0.042 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatDetailRejectsMismatchedResponseIdentity]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatDetailRejectsMismatchedResponseIdentity]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryDecoderRecursivelyRejectsPrivateProjectionFields]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryDecoderRecursivelyRejectsPrivateProjectionFields]' passed (0.241 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryDecoderRejectsInvalidActivityOrderingDuplicatesAndBounds]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryDecoderRejectsInvalidActivityOrderingDuplicatesAndBounds]' passed (0.015 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryDecoderToleratesAdditiveFieldsButRejectsMissingRequiredFields]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryDecoderToleratesAdditiveFieldsButRejectsMissingRequiredFields]' passed (0.015 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryFailedRunIsAdditiveAndSaysFailedOnlyWhileUnread]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryFailedRunIsAdditiveAndSaysFailedOnlyWhileUnread]' passed (0.189 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryInboxSignalsDecodeAndAMalformedOrUnknownBucketFallsBackToLocalPlacement]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryInboxSignalsDecodeAndAMalformedOrUnknownBucketFallsBackToLocalPlacement]' passed (0.012 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryInboxSignalsSurviveTheSummaryCacheAndADetailReconcile]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryInboxSignalsSurviveTheSummaryCacheAndADetailReconcile]' passed (0.019 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryRowsCarryLineageWithoutTheSummary]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryRowsCarryLineageWithoutTheSummary]' passed (0.013 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryRowStateIsAdditiveAndLocalActivityOutranksAStaleServerState]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testChatSummaryRowStateIsAdditiveAndLocalActivityOutranksAStaleServerState]' passed (0.007 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testClientDeviceIdentityPrefersSpecificUserAssignedName]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testClientDeviceIdentityPrefersSpecificUserAssignedName]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testClientDeviceIdentityRejectsInvisibleNamesAndBoundsVisibleNames]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testClientDeviceIdentityRejectsInvisibleNamesAndBoundsVisibleNames]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testClientDeviceIdentityUsesHostnameWhenUIKitNameIsGeneric]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testClientDeviceIdentityUsesHostnameWhenUIKitNameIsGeneric]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testClientDeviceIdentityUsesStableTypedFallbackWhenNamesAreGeneric]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testClientDeviceIdentityUsesStableTypedFallbackWhenNamesAreGeneric]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testConditionalReadReusesValidatedBytesAndRejectsUnsolicited304]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testConditionalReadReusesValidatedBytesAndRejectsUnsolicited304]' passed (0.009 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForBotAccessRequestsInACallOfItsOwnAfterTheProgressBatch]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForBotAccessRequestsInACallOfItsOwnAfterTheProgressBatch]' passed (0.061 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForBotHandoffsInACallOfItsOwnAfterTheProgressBatch]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForBotHandoffsInACallOfItsOwnAfterTheProgressBatch]' passed (0.021 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForBotImagesAloneFromAMacThatOffersThem]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForBotImagesAloneFromAMacThatOffersThem]' passed (0.024 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForChatJobsAloneFromAMacThatOffersThem]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForChatJobsAloneFromAMacThatOffersThem]' passed (0.023 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForHandoffNotesOnlyFromAMacThatOffersThem]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForHandoffNotesOnlyFromAMacThatOffersThem]' passed (0.062 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForRawUploadsAloneFromAMacThatOffersThem]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForRawUploadsAloneFromAMacThatOffersThem]' passed (0.035 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForScheduleCardsAloneAfterTheOtherOptIns]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorAsksForScheduleCardsAloneAfterTheOtherOptIns]' passed (0.076 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorConnectsAndAppliesWorkspaceCRUDWithoutLosingAuthoritativeState]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorConnectsAndAppliesWorkspaceCRUDWithoutLosingAuthoritativeState]' passed (0.030 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorNegotiatesMessagingAccessPlansAllowedAndContinuityAloneWithoutLosingEarlierGrants]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorNegotiatesMessagingAccessPlansAllowedAndContinuityAloneWithoutLosingEarlierGrants]' passed (0.226 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorNegotiatesPlansAloneAndPreservesOtherGrantsOnOldHosts]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorNegotiatesPlansAloneAndPreservesOtherGrantsOnOldHosts]' passed (0.049 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorNegotiatesProgressOnlyAfterServerFeatureDiscovery]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorNegotiatesProgressOnlyAfterServerFeatureDiscovery]' passed (0.048 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorReusesOneRemoteClientWithinAnActivation]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorReusesOneRemoteClientWithinAnActivation]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorRevocationRemovesOnlyAffectedInstallationAndConnectsNextMac]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCoordinatorRevocationRemovesOnlyAffectedInstallationAndConnectsNextMac]' passed (0.051 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCredentialRevocationIsTypedAndNeverEchoesCredential]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCredentialRevocationIsTypedAndNeverEchoesCredential]' passed (0.013 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCurrentRunStreamAttachesToOneExternallyStartedRun]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testCurrentRunStreamAttachesToOneExternallyStartedRun]' passed (0.008 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testDeletingABotAlreadyDeletedElsewhereSucceedsWithoutADeleteRequest]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testDeletingABotAlreadyDeletedElsewhereSucceedsWithoutADeleteRequest]' passed (0.013 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testDiscoveryAndInstallationPresentationUsePublicIdentityWithoutEndpointConfusion]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testDiscoveryAndInstallationPresentationUsePublicIdentityWithoutEndpointConfusion]' passed (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testDurableBotRoutesUseCanonicalRoutesPreconditionsAndKeys]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testDurableBotRoutesUseCanonicalRoutesPreconditionsAndKeys]' passed (0.207 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testEditInForkOmitsSummaryAndReturnsPrefill]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testEditInForkOmitsSummaryAndReturnsPrefill]' passed (0.013 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testFailedStagedPairingCannotReplaceTheWorkingInstallation]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testFailedStagedPairingCannotReplaceTheWorkingInstallation]' passed (0.016 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForeignRunControlUsesRunScopedRoutesBodiesAndIdempotencyKeys]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForeignRunControlUsesRunScopedRoutesBodiesAndIdempotencyKeys]' passed (0.026 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkLineageDecodingKeepsChatsReadableWhenLineageIsDamaged]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkLineageDecodingKeepsChatsReadableWhenLineageIsDamaged]' passed (0.010 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkRejectsResultsThatDoNotRecordTheRequestedCut]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkRejectsResultsThatDoNotRecordTheRequestedCut]' passed (0.010 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkSummaryActionsPostToTheirRoutes]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkSummaryActionsPostToTheirRoutes]' passed (0.012 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkSummaryRequestShapesMatchTheContract]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkSummaryRequestShapesMatchTheContract]' passed (0.016 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkSummaryStatesDecodeInChatReadsAndChatLists]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkSummaryStatesDecodeInChatReadsAndChatLists]' passed (0.018 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkWithSummarySendsContractRequestAndDecodesFixtureLineage]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testForkWithSummarySendsContractRequestAndDecodesFixtureLineage]' passed (0.008 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxChatViewedWhileItsWriteWasOutStaysReadWhenTheMacRefuses]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxChatViewedWhileItsWriteWasOutStaysReadWhenTheMacRefuses]' passed (0.043 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxDetailViewedBeforeTriageSurvivesAnInflightStaleRefresh]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxDetailViewedBeforeTriageSurvivesAnInflightStaleRefresh]' passed (0.147 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxDistinctEqualTimeReplySurvivesDetailAdmissionAndTriage]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxDistinctEqualTimeReplySurvivesDetailAdmissionAndTriage]' passed (0.128 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxDoneLandsWithTheHostsTriageAndItsUndoSendsTheBumpedRevision]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxDoneLandsWithTheHostsTriageAndItsUndoSendsTheBumpedRevision]' passed (0.024 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxDoneOnUnseenFailedOutputNeedsTheMacsReadMarkers]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxDoneOnUnseenFailedOutputNeedsTheMacsReadMarkers]' passed (0.014 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxMarkReadKeepsAReplyNewerThanTheReadFromARefreshInEitherOrder]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxMarkReadKeepsAReplyNewerThanTheReadFromARefreshInEitherOrder]' passed (0.136 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxMarkReadStaysReadWhenARefreshRequestedWhileItWasOutLandsAfterIt]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxMarkReadStaysReadWhenARefreshRequestedWhileItWasOutLandsAfterIt]' passed (0.018 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxNewerPageReplySurvivesDetailAdmissionAndTriage]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxNewerPageReplySurvivesDetailAdmissionAndTriage]' passed (0.083 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxPlainTriagePreservesNewReplyFromAnInflightRefresh]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxPlainTriagePreservesNewReplyFromAnInflightRefresh]' passed (0.091 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxTriageConflictIsSentOnceMoreFromTheHostsRevisionWithANewKey]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxTriageConflictIsSentOnceMoreFromTheHostsRevisionWithANewKey]' passed (0.019 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxTriageRefusalPutsBackOnlyWhatTheWriteChanged]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxTriageRefusalPutsBackOnlyWhatTheWriteChanged]' passed (0.015 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxUndoIsSentAgainstTheSwipesRevisionNotOneAReloadBroughtIn]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxUndoIsSentAgainstTheSwipesRevisionNotOneAReloadBroughtIn]' passed (0.025 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxUndoThatConflictsIsNeverRetriedAndLeavesTheChatAsItIs]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxUndoThatConflictsIsNeverRetriedAndLeavesTheChatAsItIs]' passed (0.021 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxWriteOutDuringASwitchToAnotherMacSettlesOnTheMacItWasSentTo]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInboxWriteOutDuringASwitchToAnotherMacSettlesOnTheMacItWasSentTo]' passed (0.080 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInstallationKeepsTheLastServerFeaturesForGatesWhileConnecting]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInstallationKeepsTheLastServerFeaturesForGatesWhileConnecting]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInstallationPersistsExplicitDeviceGrantsAndServerSupportSeparately]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInstallationPersistsExplicitDeviceGrantsAndServerSupportSeparately]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInstallationStoreKeepsCredentialsScopedAndSwitchesWithoutLeakage]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInstallationStoreKeepsCredentialsScopedAndSwitchesWithoutLeakage]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInstallationTrustPersistsAndLegacyMetadataFailsClosed]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testInstallationTrustPersistsAndLegacyMetadataFailsClosed]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testLegacyChatFallbackPreservesRevisionForMutationIfMatch]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testLegacyChatFallbackPreservesRevisionForMutationIfMatch]' passed (0.005 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testLegacyChatListFallbackRejectsNestedPrivateChildAliases]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testLegacyChatListFallbackRejectsNestedPrivateChildAliases]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testLegacyInboxReadUsesBoundedWindowAndRejectsChangedSummary]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testLegacyInboxReadUsesBoundedWindowAndRejectsChangedSummary]' passed (0.028 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testLostBotChatCreateResponseRetainsTheExactAttemptKey]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testLostBotChatCreateResponseRetainsTheExactAttemptKey]' passed (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testManualPairingBootstrapRequiresCanonicalUnpaddedBase64URL]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testManualPairingBootstrapRequiresCanonicalUnpaddedBase64URL]' passed (0.006 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testManualPairingBootstrapStopsAtTheTransportByteLimit]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testManualPairingBootstrapStopsAtTheTransportByteLimit]' passed (0.004 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testManualPairingCodeRejectsAmbiguousUnicodeAndInvalidLength]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testManualPairingCodeRejectsAmbiguousUnicodeAndInvalidLength]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testManualPairingDecryptsSharedNodeVectorAndBindsSelectedEndpoint]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testManualPairingDecryptsSharedNodeVectorAndBindsSelectedEndpoint]' passed (0.029 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testMarkChatReadPostsAnEmptyOrTargetedJSONBody]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testMarkChatReadPostsAnEmptyOrTargetedJSONBody]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testMemorySettingsUseRevisionCheckedForegroundMutation]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testMemorySettingsUseRevisionCheckedForegroundMutation]' passed (0.006 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testNegotiatedBotActivityGrantPersistsAndDropsWhenTheMacStopsGrantingIt]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testNegotiatedBotActivityGrantPersistsAndDropsWhenTheMacStopsGrantingIt]' passed (0.005 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testNegotiatedProgressPersistenceRejectsUnconfirmedSupportAndRollsBackFailedWrites]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testNegotiatedProgressPersistenceRejectsUnconfirmedSupportAndRollsBackFailedWrites]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testNegotiatedSimulatorViewerGrantPersistsAndGatesAccess]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testNegotiatedSimulatorViewerGrantPersistsAndGatesAccess]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testNewWorktreeMovesTheEmptyChatAndRefusesAnythingElse]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testNewWorktreeMovesTheEmptyChatAndRefusesAnythingElse]' passed (0.022 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testOpenWorkCapabilityIsNegotiatedAlone]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testOpenWorkCapabilityIsNegotiatedAlone]' passed (0.005 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testOpenWorkClientRejectsCrossBotReceiptsAndCrossItemEvidence]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testOpenWorkClientRejectsCrossBotReceiptsAndCrossItemEvidence]' passed (0.184 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testOpenWorkRoutesUseBareBodiesAndPreserveTypedBusinessRefusals]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testOpenWorkRoutesUseBareBodiesAndPreserveTypedBusinessRefusals]' passed (0.022 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPairingOmitsBotCapabilityOptInWhenMobileRolloutIsDisabled]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPairingOmitsBotCapabilityOptInWhenMobileRolloutIsDisabled]' passed (0.008 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPairingRetriesFrozenFourFieldShapeForStrictEarlyV1Server]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPairingRetriesFrozenFourFieldShapeForStrictEarlyV1Server]' passed (0.009 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPairingUsesBootstrapSecretWithoutBearerAndValidatesExchange]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPairingUsesBootstrapSecretWithoutBearerAndValidatesExchange]' passed (0.005 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPeerCapabilityNegotiatedAloneAndPeerNotificationUsesExistingFeed]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPeerCapabilityNegotiatedAloneAndPeerNotificationUsesExistingFeed]' passed (0.006 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPeerMalformedPathAndMutationFailBeforeNetworkAndBusinessConflictStaysTyped]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPeerMalformedPathAndMutationFailBeforeNetworkAndBusinessConflictStaysTyped]' passed (0.009 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPeerRoutesUseBoundedBareDTOsExactFlatBodiesAndStableMutationIDs]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPeerRoutesUseBoundedBareDTOsExactFlatBodiesAndStableMutationIDs]' passed (0.047 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPeerWireRejectsCrossBotExchangeNonceAndResponseBudgets]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPeerWireRejectsCrossBotExchangeNonceAndResponseBudgets]' passed (0.540 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPhysicalDeviceChatStreamingWhenConfigured]' started.
+/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/ios/AidenOnTheGoTests/AidenRemoteClientTests.swift:3910: -[AidenOnTheGoTests.AidenRemoteClientTests testPhysicalDeviceChatStreamingWhenConfigured] : Test skipped - Set the Phase 7 pairing payload in the physical-device xctestrun file.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPhysicalDeviceChatStreamingWhenConfigured]' skipped (0.009 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPhysicalDevicePairingAndWorkspaceCRUDWhenConfigured]' started.
+/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/ios/AidenOnTheGoTests/AidenRemoteClientTests.swift:3834: -[AidenOnTheGoTests.AidenRemoteClientTests testPhysicalDevicePairingAndWorkspaceCRUDWhenConfigured] : Test skipped - Set the Phase 6 pairing payload in the physical-device xctestrun file.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPhysicalDevicePairingAndWorkspaceCRUDWhenConfigured]' skipped (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPhysicalDeviceServerRestartWhenConfigured]' started.
+/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/ios/AidenOnTheGoTests/AidenRemoteClientTests.swift:4051: -[AidenOnTheGoTests.AidenRemoteClientTests testPhysicalDeviceServerRestartWhenConfigured] : Test skipped - Set both Phase 12 pairing payloads in the physical-device xctestrun file.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPhysicalDeviceServerRestartWhenConfigured]' skipped (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPreferredChatSummariesUsesAdvertisedEndpointAndFallsBackForOldMacs]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testPreferredChatSummariesUsesAdvertisedEndpointAndFallsBackForOldMacs]' passed (0.010 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProgressClientUsesNegotiatedRoutesAndChatScopedDirectSnapshotEvents]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProgressClientUsesNegotiatedRoutesAndChatScopedDirectSnapshotEvents]' passed (0.035 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProgressEventsRejectPayloadsBoundToAnotherChat]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProgressEventsRejectPayloadsBoundToAnotherChat]' passed (0.009 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProgressNegotiationRejectsEmptyAndInvalidRequests]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProgressNegotiationRejectsEmptyAndInvalidRequests]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProviderCreationSharedFixtureOmitsCredentialsForKeylessConnections]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProviderCreationSharedFixtureOmitsCredentialsForKeylessConnections]' passed (0.007 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProviderCreationUsesForegroundWriteOnlyCredentialAndStableKey]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProviderCreationUsesForegroundWriteOnlyCredentialAndStableKey]' passed (0.009 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProviderCreationValidationRejectsControlCharactersAndOversizedFields]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testProviderCreationValidationRejectsControlCharactersAndOversizedFields]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testQuietProgressResumeCarriesEpochAndReportsOpenWithoutASnapshot]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testQuietProgressResumeCarriesEpochAndReportsOpenWithoutASnapshot]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRateLimitedProgressStreamCarriesTheServerDelayFromBodyOrHeader]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRateLimitedProgressStreamCarriesTheServerDelayFromBodyOrHeader]' passed (0.039 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRawPictureUploadLeavesOutWhatTheRouteRefuses]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRawPictureUploadLeavesOutWhatTheRouteRefuses]' passed (0.004 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRawPictureUploadMatchesTheSharedFixture]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRawPictureUploadMatchesTheSharedFixture]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRawPictureUploadsSendTheBytesAndOtherUploadsKeepJSON]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRawPictureUploadsSendTheBytesAndOtherUploadsKeepJSON]' passed (0.015 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testReadBoundaryBelongsToOpenedSnapshotEvenWhenLaterOutputSharesItsTimestamp]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testReadBoundaryBelongsToOpenedSnapshotEvenWhenLaterOutputSharesItsTimestamp]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRegularChatDecoderRejectsNestedPrivateChildAliases]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRegularChatDecoderRejectsNestedPrivateChildAliases]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRejectedWorkspaceRemovalReconcilesWithoutLosingDeviceArchiveState]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRejectedWorkspaceRemovalReconcilesWithoutLosingDeviceArchiveState]' passed (0.025 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRemovalSerializesAgainstAcceptedTurnWritesAndPurgesTheLateCommit]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRemovalSerializesAgainstAcceptedTurnWritesAndPurgesTheLateCommit]' passed (0.024 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRePairingAtomicallyReplacesInstallationScopedCredential]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRePairingAtomicallyReplacesInstallationScopedCredential]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRePairingSnapshotFailureKeepsPreviousVersionedCredentialCoherentAfterRestart]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRePairingSnapshotFailureKeepsPreviousVersionedCredentialCoherentAfterRestart]' passed (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRepeatedLANAndTailscaleMacSwitchingKeepsEndpointAndCredentialIdentityScoped]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRepeatedLANAndTailscaleMacSwitchingKeepsEndpointAndCredentialIdentityScoped]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testResumeStatusAndExplicitAcknowledgementUseExactBodyAndStableKey]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testResumeStatusAndExplicitAcknowledgementUseExactBodyAndStableKey]' passed (0.011 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRoutineModelCapabilityIsNegotiatedAlone]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRoutineModelCapabilityIsNegotiatedAlone]' passed (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRoutineModelDirectoryIsPassiveAndRejectsCrossBotOwnership]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRoutineModelDirectoryIsPassiveAndRejectsCrossBotOwnership]' passed (0.008 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRoutineModelRejectsCrossRoutineReceiptAndAggregateOverflow]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRoutineModelRejectsCrossRoutineReceiptAndAggregateOverflow]' passed (0.129 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRoutineModelRoutesCarryFullCASBodyAndTypedHTTP200Conflict]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testRoutineModelRoutesCarryFullCASBodyAndTypedHTTP200Conflict]' passed (0.026 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSameInstallationDeviceReplacementInvalidatesRetainedRequestContext]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSameInstallationDeviceReplacementInvalidatesRetainedRequestContext]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSameNamedInstallationsRemainDistinctAndServerRenamePreservesIdentity]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSameNamedInstallationsRemainDistinctAndServerRenamePreservesIdentity]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testServerFeaturesTolerateUnknownBoundedTokensAndRejectInvalidSets]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testServerFeaturesTolerateUnknownBoundedTokensAndRejectInvalidSets]' passed (0.013 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testServerRefreshCanNarrowButNeverWidenDeviceGrants]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testServerRefreshCanNarrowButNeverWidenDeviceGrants]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testServerRenamePersistenceFailureRestoresEntireSortedRegistry]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testServerRenamePersistenceFailureRestoresEntireSortedRegistry]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testServerRequiresValidIdentityAndDeviceGrantFields]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testServerRequiresValidIdentityAndDeviceGrantFields]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testServerSeparatesDeviceGrantsFromSupportAndIgnoresAdditiveFields]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testServerSeparatesDeviceGrantsFromSupportAndIgnoresAdditiveFields]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSessionPoliciesBoundInteractiveCallsAndKeepStreamsAliveOnHeartbeats]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSessionPoliciesBoundInteractiveCallsAndKeepStreamsAliveOnHeartbeats]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSetChatTriageSendsOnlyTheChangedFieldsWithAnIdempotencyKeyAndReadsAConflict]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSetChatTriageSendsOnlyTheChangedFieldsWithAnIdempotencyKeyAndReadsAConflict]' passed (0.039 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSkillCatalogDecodingRejectsUnsafeEntries]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSkillCatalogDecodingRejectsUnsafeEntries]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSkillCatalogEndpointAndProgressVocabularyNegotiation]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSkillCatalogEndpointAndProgressVocabularyNegotiation]' passed (0.027 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSlowerPreviousInstallationLoadCannotOverwriteNewActiveMac]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSlowerPreviousInstallationLoadCannotOverwriteNewActiveMac]' passed (0.435 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSpeechSetupAndTranscriptionUseCanonicalBoundedRoutes]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSpeechSetupAndTranscriptionUseCanonicalBoundedRoutes]' passed (0.016 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSpeechStatusDecodesSixModelsWithAdditiveFieldsAndVerifyPhase]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSpeechStatusDecodesSixModelsWithAdditiveFieldsAndVerifyPhase]' passed (0.009 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSpeechTranscriptionGzipsOnlyAfterServerAdvertisesSupport]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSpeechTranscriptionGzipsOnlyAfterServerAdvertisesSupport]' passed (0.006 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSpendingReadsAndAllowMoreCarryTheRevisionAndAnEmptyBody]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSpendingReadsAndAllowMoreCarryTheRevisionAndAnEmptyBody]' passed (0.018 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSpendingStatusDecodesNoLimitAndRefusesBadAmounts]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSpendingStatusDecodesNoLimitAndRefusesBadAmounts]' passed (0.005 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testStaleFolderBrowserLeaseNeverSendsOpaqueLocationToAnotherMacOrABAActivation]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testStaleFolderBrowserLeaseNeverSendsOpaqueLocationToAnotherMacOrABAActivation]' passed (0.025 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testStreamCompleteTerminalFrameStillDispatchesAtEOF]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testStreamCompleteTerminalFrameStillDispatchesAtEOF]' passed (0.009 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testStreamEOFDiscardsUnterminatedFramesAndReplaysFromLastCompleteEvent]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testStreamEOFDiscardsUnterminatedFramesAndReplaysFromLastCompleteEvent]' passed (0.084 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSuccessfulStagedPairingPersistsNegotiatedBotSupportBeforeConnecting]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testSuccessfulStagedPairingPersistsNegotiatedBotSupportBeforeConnecting]' passed (0.006 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testTheLastKnownBotActivityStandsInUntilTheMacAnswers]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testTheLastKnownBotActivityStandsInUntilTheMacAnswers]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testTranscriptAndProgressStreamsRejectCrossChannelEventTypes]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testTranscriptAndProgressStreamsRejectCrossChannelEventTypes]' passed (0.013 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testUnavailableComputerCanSwitchToAnotherPairingWithoutRetryingIt]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testUnavailableComputerCanSwitchToAnotherPairingWithoutRetryingIt]' passed (0.016 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testUploadProgressCoversTheBatch]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testUploadProgressCoversTheBatch]' passed (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testUploadProgressDelegateReportsTheShareOfTheBodySent]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testUploadProgressDelegateReportsTheShareOfTheBodySent]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testUsageReadsPrivacySafeMacAggregate]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testUsageReadsPrivacySafeMacAggregate]' passed (0.016 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testVisualDocumentMapsErrorsAndRejectsWhatIsNotADocument]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testVisualDocumentMapsErrorsAndRejectsWhatIsNotADocument]' passed (0.015 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testVisualDocumentRefusesUnsafeInputsWithoutCallingTheMac]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testVisualDocumentRefusesUnsafeInputsWithoutCallingTheMac]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testVisualDocumentRequestsThePhonesAppearanceAndReturnsTheHTML]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testVisualDocumentRequestsThePhonesAppearanceAndReturnsTheHTML]' passed (0.007 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testWatchReadRejectsCrossBotOwnershipAndNegotiatesOnlyAdvertisedCapability]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testWatchReadRejectsCrossBotOwnershipAndNegotiatesOnlyAdvertisedCapability]' passed (0.020 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testWatchRoutesCarryOpaqueChoicesRevisionAndStableMutationBody]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testWatchRoutesCarryOpaqueChoicesRevisionAndStableMutationBody]' passed (0.050 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testWorkspaceCreateUpdateAndDeleteCarryMutationPreconditions]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testWorkspaceCreateUpdateAndDeleteCarryMutationPreconditions]' passed (0.008 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testWorkspaceListUsesBearerAndStrictAidenProtocolHeader]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemoteClientTests testWorkspaceListUsesBearerAndStrictAidenProtocolHeader]' passed (0.006 seconds).
+Test Suite 'AidenRemoteClientTests' passed at 2026-11-06 21:49:33.855.
+	 Executed 181 tests, with 3 tests skipped and 0 failures (0 unexpected) in 6.543 (6.623) seconds
+Test Suite 'AidenRemotePhase0Tests' started at 2026-11-06 21:49:33.855.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testAdditiveChildFieldsDecodeButDoNotEnterTheParentProjection]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testAdditiveChildFieldsDecodeButDoNotEnterTheParentProjection]' passed (0.006 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testAgentRosterPreviousTurnsEnforceNewestFirstButAcceptTies]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testAgentRosterPreviousTurnsEnforceNewestFirstButAcceptTies]' passed (0.007 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testAidenKeychainServiceResolvesToApprovedIdentity]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testAidenKeychainServiceResolvesToApprovedIdentity]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testBotSearchQueryReachesTheMacAsTypedAndPlainWordsStayLiteral]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testBotSearchQueryReachesTheMacAsTypedAndPlainWordsStayLiteral]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testBuiltAppHasNoInsecureHTTPOrArbitraryLoadATSException]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testBuiltAppHasNoInsecureHTTPOrArbitraryLoadATSException]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testBuiltAppUsesOnlyApprovedAidenProductIdentity]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testBuiltAppUsesOnlyApprovedAidenProductIdentity]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testCanonicalPairingPayloadRequiresExactKindAndTrustShape]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testCanonicalPairingPayloadRequiresExactKindAndTrustShape]' passed (0.006 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testCertificateRenewalRotationWrongHostAndExpiryFailClosed]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testCertificateRenewalRotationWrongHostAndExpiryFailClosed]' passed (0.078 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testConnectionRecoveryDistinguishesOfflineTrustAndVersionFailures]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testConnectionRecoveryDistinguishesOfflineTrustAndVersionFailures]' passed (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testEncodedMessageAndModelCatalogExposeOnlyPublicProjectionKeys]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testEncodedMessageAndModelCatalogExposeOnlyPublicProjectionKeys]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testEndpointAuthorityGrammarMatchesDesktopVectors]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testEndpointAuthorityGrammarMatchesDesktopVectors]' passed (0.015 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testErrorEnvelopeRejectsUnknownFieldsCodesAndBounds]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testErrorEnvelopeRejectsUnknownFieldsCodesAndBounds]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testFirstResponderLoserEnvelopeNamesTheWinningAnswer]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testFirstResponderLoserEnvelopeNamesTheWinningAnswer]' passed (0.158 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testForeignTimelineReplayCannotRollbackAndGapClearsIt]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testForeignTimelineReplayCannotRollbackAndGapClearsIt]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testGenericAidenJSONDecodeHasOneMiBBodyCeiling]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testGenericAidenJSONDecodeHasOneMiBBodyCeiling]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testHealthResponseRequiresExactSuccessfulV1Contract]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testHealthResponseRequiresExactSuccessfulV1Contract]' passed (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testImplementerRoleDecodesFromMacRoster]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testImplementerRoleDecodesFromMacRoster]' passed (0.006 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testLocalNetworkPrivacyAndBonjourContractIsDeclared]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testLocalNetworkPrivacyAndBonjourContractIsDeclared]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testNullMembersAreNotTreatedAsAbsent]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testNullMembersAreNotTreatedAsAbsent]' passed (0.004 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testP256SPKIFingerprintMatchesIndependentFixture]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testP256SPKIFingerprintMatchesIndependentFixture]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testP256SPKIFingerprintRejectsMalformedOrWrongCurveRepresentations]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testP256SPKIFingerprintRejectsMalformedOrWrongCurveRepresentations]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testPairingBootstrapValidationFailsClosed]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testPairingBootstrapValidationFailsClosed]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testParentVisibleMessageTextPreservesExactSemanticContent]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testParentVisibleMessageTextPreservesExactSemanticContent]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testPhoneRunFixtureDrivesForeignRunProjectionThroughFirstResponderOutcomes]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testPhoneRunFixtureDrivesForeignRunProjectionThroughFirstResponderOutcomes]' passed (0.157 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testPhysicalDevicePinnedURLSessionWhenConfigured]' started.
+/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/ios/AidenOnTheGoTests/AidenRemotePhase0Tests.swift:1952: -[AidenOnTheGoTests.AidenRemotePhase0Tests testPhysicalDevicePinnedURLSessionWhenConfigured] : Test skipped - Set the Phase 0 pairing bootstrap JSON in the physical-device xctestrun file.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testPhysicalDevicePinnedURLSessionWhenConfigured]' skipped (0.072 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testPinnedSessionRedirectPolicyRejectsDowngradeAndAuthorityChanges]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testPinnedSessionRedirectPolicyRejectsDowngradeAndAuthorityChanges]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testProgressSnapshotsRejectPrivateOrMalformedProjectionFields]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testProgressSnapshotsRejectPrivateOrMalformedProjectionFields]' passed (0.009 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRevision39CardValidationMirrorsTheHostValidator]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRevision39CardValidationMirrorsTheHostValidator]' passed (0.021 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRevision39FixtureCardsDecodeAndRoundTripExactly]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRevision39FixtureCardsDecodeAndRoundTripExactly]' passed (0.218 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRevision39PhoneRunGivesACardToScheduledTaskApprovalsOnly]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRevision39PhoneRunGivesACardToScheduledTaskApprovalsOnly]' passed (0.164 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRevision39RejectedCardsDropTheCardButNeverTheApproval]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRevision39RejectedCardsDropTheCardButNeverTheApproval]' passed (0.052 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRevision39StreamApprovalCardReachesThePendingApprovalOnly]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRevision39StreamApprovalCardReachesThePendingApprovalOnly]' passed (0.198 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRunApprovalProjectionRejectsToolDetailsAndUnearnedScopes]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRunApprovalProjectionRejectsToolDetailsAndUnearnedScopes]' passed (0.004 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRunCheckpointRestoresVisibleWorkBeforeTheNextDelta]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRunCheckpointRestoresVisibleWorkBeforeTheNextDelta]' passed (0.006 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRunCheckpointTextBoundsAndPrivatePayloadFieldsFailClosed]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRunCheckpointTextBoundsAndPrivatePayloadFieldsFailClosed]' passed (0.075 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRunStreamGapSnapshotAtSequenceZeroRestatesPendingPrompts]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testRunStreamGapSnapshotAtSequenceZeroRestatesPendingPrompts]' passed (0.004 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testSafeAidenDecoderRejectsDuplicateTerminalAndNestedEscapedKeys]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testSafeAidenDecoderRejectsDuplicateTerminalAndNestedEscapedKeys]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testSharedContractFixtureDecodesAndSequencesAreTerminalSafe]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testSharedContractFixtureDecodesAndSequencesAreTerminalSafe]' passed (0.150 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testSharedFixtureContainsNoForbiddenWireFieldsOrMachinePaths]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testSharedFixtureContainsNoForbiddenWireFieldsOrMachinePaths]' passed (0.019 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testSignedDeviceAidenKeychainIsolationWhenConfigured]' started.
+/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/ios/AidenOnTheGoTests/AidenRemotePhase0Tests.swift:146: -[AidenOnTheGoTests.AidenRemotePhase0Tests testSignedDeviceAidenKeychainIsolationWhenConfigured] : Test skipped - Set AIDEN_PHASE0_KEYCHAIN_PROOF=1 only for a normally signed device run.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testSignedDeviceAidenKeychainIsolationWhenConfigured]' skipped (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testStreamEnvelopeRejectsInvalidIdentityAndSequence]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testStreamEnvelopeRejectsInvalidIdentityAndSequence]' passed (0.087 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testStreamSequencesUsePositiveSafeIntegers]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testStreamSequencesUsePositiveSafeIntegers]' passed (0.002 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testStrictRFC3339DatePreservesFractionAndUTCOffsetInstant]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testStrictRFC3339DatePreservesFractionAndUTCOffsetInstant]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testStrictRFC3339DatesRejectPermissivePairingAndEventForms]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testStrictRFC3339DatesRejectPermissivePairingAndEventForms]' passed (0.003 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testTrustCallbacksCompleteThroughThePinCheck]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testTrustCallbacksCompleteThroughThePinCheck]' passed (0.030 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testTrustDelegatesAnswerSessionAndTaskChallenges]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testTrustDelegatesAnswerSessionAndTaskChallenges]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testTrustDelegatesMatchHostsCaseInsensitively]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testTrustDelegatesMatchHostsCaseInsensitively]' passed (0.001 seconds).
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testUnknownCapabilitiesAndEventsRemainForwardCompatibleButErrorsAreStrict]' started.
+Test Case '-[AidenOnTheGoTests.AidenRemotePhase0Tests testUnknownCapabilitiesAndEventsRemainForwardCompatibleButErrorsAreStrict]' passed (0.006 seconds).
+Test Suite 'AidenRemotePhase0Tests' passed at 2026-11-06 21:49:35.464.
+	 Executed 48 tests, with 2 tests skipped and 0 failures (0 unexpected) in 1.588 (1.609) seconds
+Test Suite 'AidenOnTheGoTests.xctest' passed at 2026-11-06 21:49:35.464.
+	 Executed 235 tests, with 5 tests skipped and 0 failures (0 unexpected) in 9.665 (9.772) seconds
+Test Suite 'Selected tests' passed at 2026-11-06 21:49:35.465.
+	 Executed 235 tests, with 5 tests skipped and 0 failures (0 unexpected) in 9.665 (9.774) seconds
+** TEST SUCCEEDED **

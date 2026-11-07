@@ -1,0 +1,108 @@
+{
+  "sourceHead": "34965c70dd55d0dd3345cbc936ca245847bb708b",
+  "node": "22.23.4",
+  "sourceSha256": {
+    "packages/cli/src/daemon-turn-lifecycle.ts": "dd26b3b9c6db67c568e61983f64bd653527ae7c1ab6b714fda505a886f78caf0",
+    "packages/cli/src/daemon-chats.ts": "f7a0db4d499e5b96b138486e537a1d8f95a3312371aabe216165e06e435ea98f",
+    "packages/cli/src/daemon-questions.ts": "b1ec7a776ec350719e73f3d2fbd5afcbba5fb048d276697d176022a6adc8d96a",
+    "packages/cli/src/remote.ts": "f547f919d82c4d45c286ad3b395a04d46607d38e2650272c52d350ca81431561",
+    "packages/cli/src/remote-chats.ts": "97b31f4d0a494781283e7fca350f156595866a78d9dd0caa9d61d62fc591dc9f"
+  },
+  "review": {
+    "agent": "daemon_questions_review",
+    "head": "34965c70dd55d0dd3345cbc936ca245847bb708b",
+    "findings": 0,
+    "independentPureCases": 12,
+    "independentActualDaemonDefaultClock": 1
+  },
+  "canonicalCli": {
+    "total": 277,
+    "passed": 274,
+    "failed": 0,
+    "skipped": 3,
+    "durationMs": 129700.013167,
+    "skipReason": "macOS lacks util-linux script required by three PTY scenarios",
+    "loadBefore": "21:43  up 4 days, 21:30, 4 users, load averages: 9.46 11.39 12.13",
+    "loadAfter": "21:45  up 4 days, 21:32, 4 users, load averages: 9.81 11.24 12.00"
+  },
+  "android": {
+    "passed": 75,
+    "failed": 0,
+    "skipped": 0,
+    "classes": [
+      {
+        "name": "sbtbiswas.AidenOnTheGo.AidenQuestionTest",
+        "tests": "9",
+        "failures": "0",
+        "errors": "0",
+        "skipped": "0",
+        "time": "0.078"
+      },
+      {
+        "name": "sbtbiswas.AidenOnTheGo.AidenRemoteClientTest",
+        "tests": "52",
+        "failures": "0",
+        "errors": "0",
+        "skipped": "0",
+        "time": "6.98"
+      },
+      {
+        "name": "sbtbiswas.AidenOnTheGo.AidenRemoteCoordinatorClientTest",
+        "tests": "5",
+        "failures": "0",
+        "errors": "0",
+        "skipped": "0",
+        "time": "0.048"
+      },
+      {
+        "name": "sbtbiswas.AidenOnTheGo.AidenRemotePhase0Test",
+        "tests": "9",
+        "failures": "0",
+        "errors": "0",
+        "skipped": "0",
+        "time": "0.042"
+      }
+    ]
+  },
+  "ios": {
+    "total": 243,
+    "passed": 238,
+    "failed": 0,
+    "skipped": 5,
+    "initialRun": {
+      "total": 235,
+      "passed": 230,
+      "skipped": 5,
+      "failed": 0
+    },
+    "missingSelectorsOnly": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0
+    },
+    "all14QuestionSelectorsIndependentlyObservedPassed": true,
+    "skipReasons": [
+      "Set the Phase 7 pairing payload in the physical-device xctestrun file.",
+      "Set the Phase 6 pairing payload in the physical-device xctestrun file.",
+      "Set both Phase 12 pairing payloads in the physical-device xctestrun file.",
+      "Set the Phase 0 pairing bootstrap JSON in the physical-device xctestrun file.",
+      "Set AIDEN_PHASE0_KEYCHAIN_PROOF=1 only for a normally signed device run."
+    ],
+    "simulator": {
+      "id": "2CAB2F0E-4F65-477E-8320-4A0629327B4A",
+      "name": "Aiden Rune Host Questions 34965c70d",
+      "runtime": "iOS 26.5",
+      "ownership": "created for this gate; Xcode shut it down; exact simulator deleted and absence verified"
+    },
+    "rawLogsSha256": {
+      "ios.log": "5354458d988a7ab8443c9e773343194a33bd6e1fe4b8ab0fe743dadd2884f2fc",
+      "ios-question-drafts.log": "f34e995984362800e5fc8bc1a1fba312e0023ccbc8f1df626959a3555f880050"
+    }
+  },
+  "limits": [
+    "Synthetic provider/profile and simulator/unit consumer validation; no real-account, physical-device, installed Rune UI or release acceptance.",
+    "Initial iOS selector mistake and incompatible simulator creation are retained as validation papercuts; only eight missing cases were run afterward.",
+    "Original intermittent TLS startup failure cause remains unknown.",
+    "No production source, tests, dependency pins or protocol changes after reviewed source head."
+  ]
+}

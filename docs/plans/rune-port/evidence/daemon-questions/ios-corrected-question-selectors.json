@@ -1,0 +1,10 @@
+[
+  "AidenOnTheGoTests/AidenChatTests/testQuestionTabsRetainCustomAndMultiSelectAnswersWhenRevisited",
+  "AidenOnTheGoTests/AidenChatTests/testRecommendedOptionsStartSelectedAndShowWithoutTheMarker",
+  "AidenOnTheGoTests/AidenChatTests/testQuestionAnswerDraftBuildsWireAnswersInOrder",
+  "AidenOnTheGoTests/AidenChatTests/testQuestionAnswerDraftCustomTextWinsAndTrims",
+  "AidenOnTheGoTests/AidenChatTests/testQuestionAnswerDraftSkipsUnaddressedQuestions",
+  "AidenOnTheGoTests/AidenChatTests/testQuestionToggleReplacesSingleSelectAndAccumulatesMulti",
+  "AidenOnTheGoTests/AidenChatTests/testPendingQuestionResolutionBindsIdentityAndExpiry",
+  "AidenOnTheGoTests/AidenChatTests/testPendingQuestionDecodeFailsClosedOnGrammarViolations"
+]
