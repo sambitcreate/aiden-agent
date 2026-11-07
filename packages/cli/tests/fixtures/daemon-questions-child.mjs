@@ -73,6 +73,45 @@ function client(dir, port, credential) {
   };
 }
 
+test("actual daemon default question expires before its active generation budget is exhausted", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-question-clock-")), requests = [];
+  const provider = createServer(async (request, response) => {
+    let text = ""; for await (const chunk of request) text += chunk;
+    const body = JSON.parse(text); requests.push(body);
+    const asking = body.messages.at(-1).role === "user";
+    const delta = asking ? { role: "assistant", tool_calls: [{ index: 0, id: "clock-question", type: "function", function: { name: "ask_user_question", arguments: JSON.stringify({ questions: [question] }) } }] } : { role: "assistant", content: "Continued after expiry" };
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(`data: ${JSON.stringify({ id: "clock", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+    response.write(`data: ${JSON.stringify({ id: "clock", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: asking ? "tool_calls" : "stop" }] })}\n\n`);
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise(resolveListen => provider.listen(0, "127.0.0.1", resolveListen));
+  api.atomicJson(join(dir, "models.json"), { providers: { clock: { api: "openai-completions", baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, apiKey: "synthetic-only", models: [{ id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } });
+  api.atomicJson(join(dir, "workspaces.json"), [{ id: "clock-space", name: "Clock", folderPath: "", access: "none" }]);
+  const daemon = api.createDaemonChats(dir), chat = await daemon.chatStore.create({ workspaceId: "clock-space", providerId: "clock", model: "test" });
+  t.after(async () => { await daemon.stop(); provider.closeAllConnections(); await new Promise(resolveClose => provider.close(resolveClose)); rmSync(dir, { recursive: true, force: true }); });
+  const notifications = [], streamId = "clock-stream";
+  const controller = api.createRemoteChatGenerationOwner({ deviceId: "clock-device", streamId, publish(channel, payload) { notifications.push({ channel, payload, observedAt: Date.now() }); } });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  async function pump(predicate) {
+    const end = performance.now() + 5_000;
+    while (!predicate() && performance.now() < end) { await new Promise(setImmediate); t.mock.timers.tick(1); }
+    assert.ok(predicate(), "the real daemon reached the expected phase");
+  }
+  const turn = daemon.llmClient.beginChatTurn(chat.id, streamId, controller.owner.documentId); turn.settleAsyncWork();
+  await daemon.llmClient.start(streamId, { chatId: chat.id, workspaceId: "clock-space", providerId: "clock", model: "test", messages: [{ role: "user", content: "Ask a question, then continue if it expires" }] }, controller.owner, { usageSource: "chat" });
+  await pump(() => notifications.some(event => event.channel === "chat:questionnaire"));
+  const published = notifications.find(event => event.channel === "chat:questionnaire"), prompt = published.payload;
+  assert.equal(Date.parse(prompt.expiresAt) - published.observedAt, 300_000);
+  t.mock.timers.tick(Date.parse(prompt.expiresAt) - Date.now());
+  await pump(() => !daemon.llmClient.isChatBusy(chat.id));
+  assert.equal(requests.length, 2, "expiry must continue the actual Pi session instead of aborting at the earlier run timer");
+  assert.match(requests[1].messages.at(-1).content, /No answer was received before the question expired/u);
+  const final = (await daemon.chatStore.get(chat.id)).messages.at(-1);
+  assert.equal(final.content, "Continued after expiry");
+  assert.equal(final.timeline.steps.find(step => step.toolName === "ask_user_question").questionnaire.outcome, "expired");
+});
+
 test("real CLI Pi questions preserve owner authority, grammar, recap and response receipts", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "aiden-daemon-questions-")), requests = [];
   const provider = createServer(async (request, response) => {

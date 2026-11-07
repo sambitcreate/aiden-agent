@@ -1,0 +1,37 @@
+TAP version 13
+# (node:80578) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# (node:80578) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# Subtest: actual daemon default question expires before its active generation budget is exhausted
+not ok 1 - actual daemon default question expires before its active generation budget is exhausted
+  ---
+  duration_ms: 669.226792
+  type: 'test'
+  location: '/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/fixtures/daemon-questions-child.mjs:76:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    
+    299999 !== 300000
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 300000
+  actual: 299999
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/tests/fixtures/daemon-questions-child.mjs:105:10)
+    runNextTicks (node:internal/process/task_queues:64:5)
+    process.processImmediate (node:internal/timers:452:9)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 961.923708

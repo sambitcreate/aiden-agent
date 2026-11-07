@@ -29,7 +29,7 @@ import { parseAttachments, withReadableImages } from "../../../main/services/att
 import { createCliModelRuntime } from "./providers.ts";
 import { acquireLease, JsonStore, readJson } from "./state.ts";
 import { deleteCliBotSubagentHistory } from "./bot-subagents.ts";
-import { DaemonGenerationRun, DaemonTurnOwner } from "./daemon-turn-lifecycle.ts";
+import { createDaemonGenerationBudget, DaemonGenerationRun, DaemonTurnOwner } from "./daemon-turn-lifecycle.ts";
 import { createDaemonApprovals } from "./daemon-approvals.ts";
 import { createDaemonQuestions } from "./daemon-questions.ts";
 import { shouldEnableAskUserQuestionExtension } from "../../../main/services/ask-user-question-extension.js";
@@ -104,7 +104,7 @@ export function createDaemonChats(agentDir: string) {
     async cancelChat(id: string, origin: GenerationCancellationOrigin = "chat_deletion") {
       admission.releaseChat(id);
       const run = turns.run(id);
-      if (run) { questions.detachStream(run.streamId); await run.requestStop(origin); }
+      if (run) { const stopping = run.requestStop(origin); questions.detachStream(run.streamId); await stopping; }
     },
     /** A Bot the person paused: its reply ends as their Stop, and the chat is kept. */
     async stopChatWork(id: string) { await llmClient.cancelChat(id, "user_stop"); return llmClient.waitForChatIdle(id); },
@@ -162,7 +162,7 @@ export function createDaemonChats(agentDir: string) {
       let removeBotAbort = () => {};
       let releaseQuestions = () => {};
       const disposeOwner = owner.onInvalidated(() => entry.requestStopQuietly());
-      const timer = setTimeout(() => entry.requestStopQuietly(), 300_000);
+      const budget = createDaemonGenerationBudget(() => entry.requestStopQuietly(), entry.abort.signal);
       // Every event also feeds the run journal, so a paired desktop sees the run even after its owner leaves.
       const send: typeof owner.send = (channel, payload) => { recorders.recordRunNotification(runs, streamId, channel, payload); if (!owner.isDestroyed()) owner.send(channel, payload); };
       const produced: AssistantMessage[] = [];
@@ -227,7 +227,7 @@ export function createDaemonChats(agentDir: string) {
           createArtifactsExtension(agentDir),
         ];
         if (questionEnabled) {
-          const binding = questions.bind({ streamId, owner, signal: entry.abort.signal,
+          const binding = questions.bind({ streamId, owner, signal: entry.abort.signal, waiting: () => budget.wait(),
             publish: (prompt) => { if (entry.stopRequested || owner.isDestroyed()) throw new Error("Generation authority was revoked."); send("chat:questionnaire", prompt); } });
           releaseQuestions = binding.release;
           extensions.push(binding.extension);
@@ -335,7 +335,7 @@ export function createDaemonChats(agentDir: string) {
         }
         send("chat:error", { streamId, message: error instanceof Error ? error.message : String(error), cancelled, timeline: finalTimeline }); return true;
       } finally {
-        clearTimeout(timer); unsubscribe(); releaseQuestions(); disposeOwner(); removeBotAbort(); botAdmission?.release();
+        budget.dispose(); unsubscribe(); releaseQuestions(); disposeOwner(); removeBotAbort(); botAdmission?.release();
         if (entry.session) {
           try { await entry.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); }
           finally { entry.session.dispose(); }
@@ -364,7 +364,7 @@ export function createDaemonChats(agentDir: string) {
     onActivityChange(listener: (snapshot: ChatActivitySnapshot) => void) { activityListeners.add(listener); return () => { activityListeners.delete(listener); }; },
     setBots(runtime: CliBotGenerationRuntime) { bots = runtime; },
     /** Closes intake before its first await, so no ingress stopping alongside it can begin a turn. */
-    async stop() { const ids = turns.closeIntake(); admission.releaseAll(); questions.shutdown(); await Promise.allSettled(ids.map((id) => llmClient.cancelChat(id, "application_shutdown"))); await Promise.all(ids.map((id) => llmClient.waitForChatIdle(id))); },
+    async stop() { const ids = turns.closeIntake(); admission.releaseAll(); const stopping = ids.map((id) => llmClient.cancelChat(id, "application_shutdown")); questions.shutdown(); await Promise.allSettled(stopping); await Promise.all(ids.map((id) => llmClient.waitForChatIdle(id))); },
   };
 }
 

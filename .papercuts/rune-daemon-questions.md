@@ -7,3 +7,9 @@
 - The first E2E attempt stopped at parse time because a cleanup flag and Stop case both used `stopped`; renamed the flag and checked fixture syntax before running it.
 - A later E2E pass reached expiry but failed its excluded-owner setup: issueDevice returns `{credential, device}`, not a top-level id. Fixed the fixture's owner/revocation references.
 - TLS evidence listeners accumulated on reused keep-alive sockets. Capture already-secure peers immediately and use a one-shot secure listener for fresh handshakes; do not raise listener limits.
+
+- Fresh review found the old five-minute generation watchdog starts before the new question deadline, so a default question could be aborted before expiry. Root policy decision is needed to preserve the active-processing budget while honoring bounded input waits; no timeout increase or test override is being used to hide it.
+- A long CLI guide paragraph still listed questions as unavailable above the new support section. Corrected that sentence; use bounded per-line search context so long paragraphs do not disappear from truncated search output.
+
+- The first virtual-clock oracle measured remaining time after a network pump advanced the clock by 1 ms. Record publication time and assert the exact shared deadline from that point; retain the failed fixture log separately from the genuine old-bundle failure.
+- A negative Node test-name pattern also matched the file ancestor and selected the full child journey. Use positive case-name filters; the actual corrected run passed all 13 cases, including the real 30-second expiry.

@@ -5,11 +5,12 @@ import type { ChatGenerationOwner } from "../../../main/services/chat-generation
 import type { AskUserQuestionPromptV1, AskUserQuestionResponseV1 } from "../../../renderer/shared/ask-user-question.js";
 
 type Outcome = "answered" | "cancelled" | "expired";
-interface PublishedQuestion { raised: boolean; reported: boolean; }
+interface PublishedQuestion { raised: boolean; reported: boolean; releaseWait(): void; }
 interface OwnerBinding {
   owner: ChatGenerationOwner;
   signal: AbortSignal;
   publish(prompt: AskUserQuestionPromptV1): void;
+  waiting?(): () => void;
   invalidate(): void;
   removeOwnerListener(): void;
 }
@@ -26,24 +27,28 @@ export function createDaemonQuestions(options: {
     const question = published.get(id);
     if (!question?.raised || question.reported) return;
     question.reported = true;
-    options.resolved(id, response.timedOut ? "expired" : response.cancelled ? "cancelled" : "answered");
+    try { question.releaseWait(); }
+    finally { options.resolved(id, response.timedOut ? "expired" : response.cancelled ? "cancelled" : "answered"); }
   };
   const coordinator = new AskUserQuestionCoordinator((prompt) => {
     const binding = owners.get(prompt.streamId);
     if (!binding || binding.signal.aborted || binding.owner.isDestroyed()) throw new Error("The question's generation owner is no longer active.");
-    const question = { raised: true, reported: false };
+    const releaseWait = binding.waiting?.() ?? (() => {});
+    if (binding.signal.aborted || binding.owner.isDestroyed()) { releaseWait(); throw new Error("The question's generation owner is no longer active."); }
+    const question = { raised: true, reported: false, releaseWait };
     published.set(prompt.promptId, question);
     // Mark before callbacks: a callback may change attention and then throw,
     // or answer synchronously before the coordinator records publication.
     options.raised(prompt);
+    if (owners.get(prompt.streamId) !== binding || binding.signal.aborted || binding.owner.isDestroyed()) throw new Error("The question's generation owner is no longer active.");
     binding.publish(prompt);
   }, report);
 
   return {
-    bind(input: { streamId: string; owner: ChatGenerationOwner; signal: AbortSignal; publish(prompt: AskUserQuestionPromptV1): void }) {
+    bind(input: { streamId: string; owner: ChatGenerationOwner; signal: AbortSignal; publish(prompt: AskUserQuestionPromptV1): void; waiting?(): () => void }) {
       if (closed || owners.has(input.streamId) || input.signal.aborted || input.owner.isDestroyed()) throw new Error("The question's generation owner is unavailable.");
       const invalidated = new AbortController();
-      const binding: OwnerBinding = { owner: input.owner, signal: AbortSignal.any([input.signal, invalidated.signal]), publish: input.publish,
+      const binding: OwnerBinding = { owner: input.owner, signal: AbortSignal.any([input.signal, invalidated.signal]), publish: input.publish, waiting: input.waiting,
         invalidate: () => invalidated.abort(), removeOwnerListener: () => {} };
       owners.set(input.streamId, binding);
       binding.removeOwnerListener = input.owner.onInvalidated(() => {

@@ -9,14 +9,14 @@ import * as api from "../dist/parity-test-api.js";
 
 const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const question = { question: "Which report should I prepare?", header: "Report", options: [{ label: "Summary", description: "A short report" }, { label: "Details", description: "The full report" }], multiSelect: false };
-function fixture(t, { publish, raised } = {}) {
+function fixture(t, { publish, raised, waiting } = {}) {
   const prompts = [], resolutions = [], attention = new Set();
   const questions = api.createDaemonQuestions({ raised(prompt) { attention.add(prompt.promptId); raised?.(prompt); },
     resolved(id, outcome) { attention.delete(id); resolutions.push({ id, outcome }); } });
   t.after(() => questions.shutdown());
-  const bind = (streamId = "stream-fixture", deviceId = "device-fixture") => {
-    const controller = api.createRemoteChatGenerationOwner({ deviceId, streamId, publish() {} }), abort = new AbortController();
-    const binding = questions.bind({ streamId, owner: controller.owner, signal: abort.signal, publish(prompt) { prompts.push(prompt); publish?.(prompt, controller.owner); } });
+  const bind = (streamId = "stream-fixture", deviceId = "device-fixture", abort = new AbortController()) => {
+    const controller = api.createRemoteChatGenerationOwner({ deviceId, streamId, publish() {} });
+    const binding = questions.bind({ streamId, owner: controller.owner, signal: abort.signal, waiting, publish(prompt) { prompts.push(prompt); publish?.(prompt, controller.owner); } });
     const tools = []; binding.extension.factory({ registerTool: tool => tools.push(tool) });
     return { ...controller, abort, binding, tool: tools.find(tool => tool.name === "ask_user_question") };
   };
@@ -115,6 +115,99 @@ test("failed and re-entrant question publication withdraw attention once", async
   assert.equal((await current.tool.execute("reentrant", { questions: [question] })).details.items[0].answers[0], "Summary");
   assert.equal(reentrant.attention.size, 0);
   assert.deepEqual(reentrant.resolutions.map(result => result.outcome), ["answered"]);
+});
+
+test("the daemon retains its five-minute active budget when no question waits", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const abort = new AbortController(); let stops = 0;
+  const budget = api.createDaemonGenerationBudget(() => { stops++; abort.abort(); }, abort.signal, () => Date.now());
+  t.after(() => budget.dispose());
+  t.mock.timers.tick(299_999); assert.equal(stops, 0);
+  t.mock.timers.tick(1); assert.equal(stops, 1); assert.equal(abort.signal.aborted, true);
+  budget.wait()(); t.mock.timers.tick(600_000); assert.equal(stops, 1, "a late wait cannot revive an expired budget");
+});
+
+for (const scenario of [
+  { name: "default", spent: 10_000, wait: 300_000, remaining: 290_000 },
+  { name: "late requested", spent: 280_000, wait: 30_000, remaining: 20_000, timeoutSeconds: 30 },
+]) test(`${scenario.name} question expires with only the remaining active budget resumed`, async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const abort = new AbortController(); let stops = 0;
+  const budget = api.createDaemonGenerationBudget(() => { stops++; abort.abort(); }, abort.signal, () => Date.now());
+  t.after(() => budget.dispose());
+  t.mock.timers.tick(scenario.spent);
+  const f = fixture(t, { waiting: () => budget.wait() }), owner = f.bind("budget-stream", "budget-device", abort);
+  const pending = owner.tool.execute("budget-call", { questions: [question], ...(scenario.timeoutSeconds ? { timeoutSeconds: scenario.timeoutSeconds } : {}) });
+  assert.equal(Date.parse(f.prompts[0].expiresAt), scenario.spent + scenario.wait);
+  t.mock.timers.tick(scenario.wait);
+  assert.equal((await pending).details.outcome, "expired");
+  assert.equal(abort.signal.aborted, false, "question expiry leaves authority to continue the session");
+  t.mock.timers.tick(scenario.remaining - 1); assert.equal(stops, 0);
+  t.mock.timers.tick(1); assert.equal(stops, 1, "waiting must not reset the active budget");
+});
+
+test("owned wait tokens cannot underflow, resume a replacement, or rearm after terminal abort", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const oldAbort = new AbortController(); let oldStops = 0, nextStops = 0;
+  const old = api.createDaemonGenerationBudget(() => oldStops++, oldAbort.signal, () => Date.now());
+  t.after(() => old.dispose());
+  t.mock.timers.tick(10_000);
+  const releaseOld = old.wait(), releaseSecond = old.wait();
+  t.mock.timers.tick(100_000); releaseOld(); releaseOld();
+  t.mock.timers.tick(100_000); assert.equal(oldStops, 0, "the second wait still owns the suspension");
+  oldAbort.abort();
+  const nextAbort = new AbortController(), next = api.createDaemonGenerationBudget(() => nextStops++, nextAbort.signal, () => Date.now());
+  t.after(() => next.dispose());
+  const releaseNext = next.wait();
+  releaseSecond(); releaseOld();
+  t.mock.timers.tick(100_000); assert.equal(nextStops, 0, "old releases cannot resume another generation's wait");
+  releaseNext(); releaseNext();
+  t.mock.timers.tick(299_999); assert.equal(nextStops, 0);
+  t.mock.timers.tick(1); assert.equal(nextStops, 1);
+  assert.equal(oldStops, 0, "explicit abort permanently disarmed the old budget");
+});
+
+test("an overdue active budget cannot be rescued by publishing a questionnaire", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const abort = new AbortController(); let clock = 0, stops = 0;
+  const budget = api.createDaemonGenerationBudget(() => { stops++; abort.abort(); }, abort.signal, () => clock);
+  t.after(() => budget.dispose());
+  // Simulate a busy event loop whose timeout callback has not run yet.
+  clock = 300_001;
+  const f = fixture(t, { waiting: () => budget.wait() }), owner = f.bind("overdue", "device", abort);
+  const result = await owner.tool.execute("too-late", { questions: [question] });
+  assert.equal(stops, 1); assert.equal(result.details, null);
+  assert.equal(f.prompts.length, 0); assert.equal(f.attention.size, 0);
+  t.mock.timers.tick(600_000); assert.equal(stops, 1);
+});
+
+for (const mode of ["failed", "reentrant"]) test(`${mode} publication returns its own wait token without resetting the active budget`, async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const abort = new AbortController(); let stops = 0;
+  const budget = api.createDaemonGenerationBudget(() => { stops++; abort.abort(); }, abort.signal, () => Date.now());
+  t.after(() => budget.dispose());
+  t.mock.timers.tick(10_000);
+  const f = fixture(t, { waiting: () => budget.wait(), publish(prompt, owner) {
+    if (mode === "failed") throw new Error("failed after the wait began");
+    f.questions.answer(prompt.promptId, { version: 1, promptId: prompt.promptId, cancelled: false, answers: [] }, owner.documentId);
+  } });
+  const owner = f.bind("publication", "device", abort);
+  assert.equal((await owner.tool.execute("publication", { questions: [question] })).details.outcome, mode === "failed" ? "dismissed" : "answered");
+  assert.equal(f.attention.size, 0);
+  t.mock.timers.tick(289_999); assert.equal(stops, 0);
+  t.mock.timers.tick(1); assert.equal(stops, 1);
+});
+
+test("re-entrant shutdown cannot publish or resume a cancelled question wait", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const abort = new AbortController(); let stops = 0;
+  const budget = api.createDaemonGenerationBudget(() => stops++, abort.signal, () => Date.now());
+  t.after(() => budget.dispose());
+  const f = fixture(t, { waiting: () => budget.wait(), raised() { abort.abort(); f.questions.shutdown(); } });
+  const owner = f.bind("shutdown-wait", "device", abort);
+  assert.equal((await owner.tool.execute("shutdown", { questions: [question] })).details, null);
+  assert.equal(f.prompts.length, 0); assert.equal(f.attention.size, 0);
+  t.mock.timers.tick(900_000); assert.equal(stops, 0);
 });
 
 test("attended daemon questions compose real Pi, Remote responses and transcript recap", async (t) => {
