@@ -1,0 +1,139 @@
+{
+  "reference": "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc",
+  "theme": "light",
+  "state": "multi",
+  "viewport": [
+    680,
+    560
+  ],
+  "platform": "linux",
+  "limitations": "Linux Electron font/chrome; synthetic card state only",
+  "controls": [
+    {
+      "label": "1. Approach",
+      "role": "tab",
+      "selected": "false",
+      "checked": null,
+      "disabled": false
+    },
+    {
+      "label": "2. Checks",
+      "role": "tab",
+      "selected": "true",
+      "checked": null,
+      "disabled": false
+    },
+    {
+      "label": "Close questionnaire",
+      "role": null,
+      "selected": null,
+      "checked": null,
+      "disabled": false
+    },
+    {
+      "label": "KeyboardRecommendedExercise focus and shortcuts.",
+      "role": "checkbox",
+      "selected": null,
+      "checked": "true",
+      "disabled": false
+    },
+    {
+      "label": "LayoutRecommendedCheck the minimum window.",
+      "role": "checkbox",
+      "selected": null,
+      "checked": "true",
+      "disabled": false
+    },
+    {
+      "label": "Type your own answer",
+      "role": null,
+      "selected": null,
+      "checked": null,
+      "disabled": false
+    },
+    {
+      "label": "Submit",
+      "role": null,
+      "selected": null,
+      "checked": null,
+      "disabled": false
+    },
+    {
+      "label": "Skip",
+      "role": null,
+      "selected": null,
+      "checked": null,
+      "disabled": false
+    },
+    {
+      "label": "New terminal tab",
+      "role": null,
+      "selected": null,
+      "checked": null,
+      "disabled": true
+    },
+    {
+      "label": "Split terminal horizontally",
+      "role": null,
+      "selected": null,
+      "checked": null,
+      "disabled": true
+    },
+    {
+      "label": "Split terminal vertically",
+      "role": null,
+      "selected": null,
+      "checked": null,
+      "disabled": true
+    },
+    {
+      "label": "Clear terminal view",
+      "role": null,
+      "selected": null,
+      "checked": null,
+      "disabled": true
+    },
+    {
+      "label": "Move terminal to side panel",
+      "role": null,
+      "selected": null,
+      "checked": null,
+      "disabled": false
+    },
+    {
+      "label": "Hide terminal",
+      "role": null,
+      "selected": null,
+      "checked": null,
+      "disabled": false
+    },
+    {
+      "label": " New terminal",
+      "role": null,
+      "selected": null,
+      "checked": null,
+      "disabled": true
+    },
+    {
+      "label": "New tab",
+      "role": "tab",
+      "selected": "true",
+      "checked": null,
+      "disabled": false
+    },
+    {
+      "label": "Changes",
+      "role": "tab",
+      "selected": "true",
+      "checked": null,
+      "disabled": false
+    },
+    {
+      "label": "Compare",
+      "role": "tab",
+      "selected": "false",
+      "checked": null,
+      "disabled": false
+    }
+  ]
+}

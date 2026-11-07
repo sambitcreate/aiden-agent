@@ -1,0 +1,19 @@
+[
+  {
+    "t": 0.1,
+    "type": "tap",
+    "key": "question-custom"
+  },
+  {
+    "t": 0.2,
+    "type": "type",
+    "every": 0.01,
+    "text": "A small, reversible step."
+  },
+  {
+    "t": 0.5,
+    "type": "move",
+    "x": 672,
+    "y": 280.0
+  }
+]

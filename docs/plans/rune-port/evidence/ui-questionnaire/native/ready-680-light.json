@@ -1,0 +1,1846 @@
+{
+  "accessibility": {
+    "bounds": [
+      0.0,
+      0.0,
+      680.0,
+      560.0
+    ],
+    "children": [
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          680.0,
+          560.0
+        ],
+        "children": [
+          {
+            "bounds": [
+              0.0,
+              0.0,
+              680.0,
+              560.0
+            ],
+            "children": [
+              {
+                "bounds": [
+                  0.0,
+                  0.0,
+                  680.0,
+                  560.0
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      0.0,
+                      0.0,
+                      680.0,
+                      52.0
+                    ],
+                    "children": [
+                      {
+                        "actions": [
+                          "click",
+                          "focus"
+                        ],
+                        "bounds": [
+                          28.0,
+                          14.0,
+                          121.0,
+                          24.0
+                        ],
+                        "key": "show-conversations",
+                        "name": "Conversations",
+                        "role": "button"
+                      },
+                      {
+                        "bounds": [
+                          161.0,
+                          16.0,
+                          243.0,
+                          20.0
+                        ],
+                        "name": "Deterministic E2E response received",
+                        "role": "label"
+                      },
+                      {
+                        "bounds": [
+                          416.0,
+                          18.0,
+                          34.0,
+                          16.0
+                        ],
+                        "name": "Notes",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus"
+                        ],
+                        "bounds": [
+                          552.0,
+                          8.0,
+                          100.0,
+                          36.0
+                        ],
+                        "key": "header-new-chat",
+                        "name": "New chat",
+                        "role": "button"
+                      }
+                    ],
+                    "key": "chat-header",
+                    "role": "group"
+                  },
+                  {
+                    "actions": [
+                      "scroll-up",
+                      "scroll-down",
+                      "set-scroll-offset"
+                    ],
+                    "bounds": [
+                      0.0,
+                      52.0,
+                      680.0,
+                      88.0
+                    ],
+                    "children": [
+                      {
+                        "actions": [
+                          "scroll-into-view"
+                        ],
+                        "bounds": [
+                          0.0,
+                          -83.0,
+                          680.0,
+                          223.0
+                        ],
+                        "children": [
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              96.0,
+                              -59.0,
+                              488.0,
+                              40.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  319.0,
+                                  -59.0,
+                                  265.0,
+                                  40.0
+                                ],
+                                "name": "Explain the fixture in one sentence.",
+                                "role": "label"
+                              }
+                            ],
+                            "key": "message-fixture-user",
+                            "name": "Message from You",
+                            "role": "group"
+                          },
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              96.0,
+                              5.0,
+                              488.0,
+                              47.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  96.0,
+                                  5.0,
+                                  488.0,
+                                  47.0
+                                ],
+                                "key": "b0",
+                                "name": "This synthetic conversation checks the same text in both Aiden interfaces.",
+                                "role": "label"
+                              }
+                            ],
+                            "key": "message-fixture-assistant",
+                            "name": "Message from Aiden",
+                            "role": "group"
+                          },
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              96.0,
+                              76.0,
+                              488.0,
+                              40.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  289.0,
+                                  76.0,
+                                  295.0,
+                                  40.0
+                                ],
+                                "name": "Choose the prototype review approach.",
+                                "role": "label"
+                              }
+                            ],
+                            "key": "message-fixture-question-user",
+                            "name": "Message from You",
+                            "role": "group"
+                          }
+                        ],
+                        "key": "transcript-content",
+                        "role": "group"
+                      }
+                    ],
+                    "key": "transcript",
+                    "name": "Conversation",
+                    "role": "log",
+                    "scroll": [
+                      0.0,
+                      135.0,
+                      135.0
+                    ],
+                    "states": [
+                      "live-polite",
+                      "clips"
+                    ]
+                  },
+                  {
+                    "bounds": [
+                      96.0,
+                      140.0,
+                      488.0,
+                      400.0
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          112.0,
+                          156.0,
+                          0.0,
+                          0.0
+                        ],
+                        "key": "question-focus-0",
+                        "role": "group"
+                      },
+                      {
+                        "bounds": [
+                          112.0,
+                          168.0,
+                          381.0,
+                          20.0
+                        ],
+                        "name": "Question 1 of 2",
+                        "role": "label"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus"
+                        ],
+                        "bounds": [
+                          501.0,
+                          164.0,
+                          67.0,
+                          28.0
+                        ],
+                        "key": "question-close",
+                        "name": "Close",
+                        "role": "button"
+                      },
+                      {
+                        "bounds": [
+                          112.0,
+                          200.0,
+                          456.0,
+                          28.0
+                        ],
+                        "children": [
+                          {
+                            "actions": [
+                              "click",
+                              "focus"
+                            ],
+                            "bounds": [
+                              112.0,
+                              200.0,
+                              226.0,
+                              28.0
+                            ],
+                            "key": "question-tab-0",
+                            "name": "Approach",
+                            "position": 1,
+                            "role": "tab",
+                            "states": [
+                              "selected"
+                            ],
+                            "value": "Selected"
+                          },
+                          {
+                            "actions": [
+                              "click",
+                              "focus"
+                            ],
+                            "bounds": [
+                              342.0,
+                              200.0,
+                              226.0,
+                              28.0
+                            ],
+                            "key": "question-tab-1",
+                            "name": "Checks",
+                            "position": 2,
+                            "role": "tab",
+                            "states": [
+                              "unselected"
+                            ],
+                            "value": "Not selected"
+                          }
+                        ],
+                        "key": "question-tabs",
+                        "name": "Questions",
+                        "role": "tab-list",
+                        "setSize": 2
+                      },
+                      {
+                        "actions": [
+                          "scroll-up",
+                          "scroll-down",
+                          "set-scroll-offset"
+                        ],
+                        "bounds": [
+                          112.0,
+                          236.0,
+                          456.0,
+                          228.0
+                        ],
+                        "children": [
+                          {
+                            "actions": [
+                              "scroll-into-view"
+                            ],
+                            "bounds": [
+                              112.0,
+                              236.0,
+                              456.0,
+                              228.0
+                            ],
+                            "children": [
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  112.0,
+                                  236.0,
+                                  456.0,
+                                  20.0
+                                ],
+                                "name": "Which approach should we use?",
+                                "role": "label"
+                              },
+                              {
+                                "actions": [
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  112.0,
+                                  268.0,
+                                  456.0,
+                                  156.0
+                                ],
+                                "children": [
+                                  {
+                                    "actions": [
+                                      "click",
+                                      "focus",
+                                      "scroll-into-view"
+                                    ],
+                                    "bounds": [
+                                      112.0,
+                                      268.0,
+                                      456.0,
+                                      84.0
+                                    ],
+                                    "description": "Keep the existing flow and improve one step. Recommended.",
+                                    "key": "question-option-0",
+                                    "name": "Small change",
+                                    "position": 1,
+                                    "role": "button",
+                                    "states": [
+                                      "checked"
+                                    ]
+                                  },
+                                  {
+                                    "actions": [
+                                      "click",
+                                      "focus",
+                                      "scroll-into-view"
+                                    ],
+                                    "bounds": [
+                                      112.0,
+                                      360.0,
+                                      456.0,
+                                      64.0
+                                    ],
+                                    "description": "Compare alternatives before making a change.",
+                                    "key": "question-option-1",
+                                    "name": "Explore first",
+                                    "position": 2,
+                                    "role": "button",
+                                    "states": [
+                                      "unchecked"
+                                    ]
+                                  }
+                                ],
+                                "key": "question-options",
+                                "name": "Which approach should we use?",
+                                "role": "group",
+                                "setSize": 2
+                              },
+                              {
+                                "actions": [
+                                  "click",
+                                  "focus",
+                                  "scroll-into-view"
+                                ],
+                                "bounds": [
+                                  112.0,
+                                  436.0,
+                                  148.0,
+                                  28.0
+                                ],
+                                "key": "question-custom",
+                                "name": "Type your answer",
+                                "role": "button"
+                              }
+                            ],
+                            "description": "Which approach should we use?",
+                            "key": "question-panel-0",
+                            "name": "Approach",
+                            "role": "tab-panel"
+                          }
+                        ],
+                        "key": "question-scroll",
+                        "role": "scroll-view",
+                        "scroll": [
+                          0.0,
+                          0.0,
+                          0.0
+                        ],
+                        "states": [
+                          "clips"
+                        ]
+                      },
+                      {
+                        "bounds": [
+                          112.0,
+                          472.0,
+                          456.0,
+                          16.0
+                        ],
+                        "key": "question-status",
+                        "name": "Aiden is waiting for your answers.",
+                        "role": "status",
+                        "states": [
+                          "live-polite"
+                        ]
+                      },
+                      {
+                        "bounds": [
+                          112.0,
+                          496.0,
+                          87.0,
+                          28.0
+                        ],
+                        "key": "question-previous",
+                        "name": "Previous",
+                        "role": "button",
+                        "states": [
+                          "disabled"
+                        ]
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus"
+                        ],
+                        "bounds": [
+                          207.0,
+                          496.0,
+                          58.0,
+                          28.0
+                        ],
+                        "key": "question-skip",
+                        "name": "Skip",
+                        "role": "button",
+                        "shortcut": "Escape"
+                      },
+                      {
+                        "actions": [
+                          "click",
+                          "focus"
+                        ],
+                        "bounds": [
+                          508.0,
+                          496.0,
+                          60.0,
+                          28.0
+                        ],
+                        "key": "question-next",
+                        "name": "Next",
+                        "role": "button",
+                        "shortcut": "⌘Enter"
+                      }
+                    ],
+                    "description": "Escape skips the current question. Close dismisses the questionnaire.",
+                    "key": "questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire",
+                    "name": "Answer Aiden's questions",
+                    "role": "group"
+                  }
+                ],
+                "key": "connected-split",
+                "role": "group"
+              }
+            ],
+            "key": "aiden-window",
+            "name": "Aiden",
+            "role": "window"
+          }
+        ],
+        "key": "kit-root",
+        "role": "group"
+      }
+    ],
+    "name": "Aiden UI comparison fixture",
+    "role": "window"
+  },
+  "anim_t": 1.0000000000000013,
+  "animating": false,
+  "dark_system": false,
+  "elements": [
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "kit-root",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root",
+      "rect": [
+        0.0,
+        0.0,
+        680.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#f6f7f9ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "aiden-window",
+      "label": "Aiden",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window",
+      "rect": [
+        0.0,
+        0.0,
+        680.0,
+        560.0
+      ],
+      "role": "window",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "connected-split",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split",
+      "rect": [
+        0.0,
+        0.0,
+        680.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#f6f7f9ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0",
+      "rect": [
+        0.0,
+        0.0,
+        680.0,
+        560.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "chat-header",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/chat-header",
+      "rect": [
+        0.0,
+        0.0,
+        680.0,
+        52.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "show-conversations",
+      "label": "Conversations",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/chat-header/show-conversations",
+      "rect": [
+        28.0,
+        14.0,
+        121.0,
+        24.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/chat-header/show-conversations/label",
+      "rect": [
+        40.0,
+        16.0,
+        97.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Conversations"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/chat-header/#1",
+      "rect": [
+        161.0,
+        16.0,
+        379.0,
+        20.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/chat-header/#1/#0",
+      "rect": [
+        161.0,
+        16.0,
+        243.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Deterministic E2E response received"
+    },
+    {
+      "blur": 0.0,
+      "color": "#535862ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/chat-header/#1/#1",
+      "rect": [
+        416.0,
+        18.0,
+        34.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Notes"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "header-new-chat",
+      "label": "New chat",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/chat-header/header-new-chat",
+      "rect": [
+        552.0,
+        8.0,
+        100.0,
+        36.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/chat-header/header-new-chat/label",
+      "rect": [
+        570.0,
+        16.0,
+        64.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "New chat"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "transcript",
+      "label": "Conversation",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/transcript",
+      "rect": [
+        0.0,
+        52.0,
+        680.0,
+        88.0
+      ],
+      "role": "log",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "transcript-content",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/transcript/transcript-content",
+      "rect": [
+        0.0,
+        -83.0,
+        680.0,
+        223.0
+      ],
+      "role": "group",
+      "scale": 1.0,
+      "target": [
+        0.0,
+        52.0,
+        680.0,
+        223.0
+      ]
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "message-fixture-user",
+      "label": "Message from You",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/transcript/transcript-content/message-fixture-user",
+      "rect": [
+        96.0,
+        -59.0,
+        488.0,
+        40.0
+      ],
+      "role": "group",
+      "scale": 1.0,
+      "target": [
+        96.0,
+        76.0,
+        488.0,
+        40.0
+      ]
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#3d3f4115",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/transcript/transcript-content/message-fixture-user/#0",
+      "rect": [
+        319.0,
+        -59.0,
+        265.0,
+        40.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "target": [
+        319.0,
+        76.0,
+        265.0,
+        40.0
+      ],
+      "text": "Explain the fixture in one sentence."
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "message-fixture-assistant",
+      "label": "Message from Aiden",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/transcript/transcript-content/message-fixture-assistant",
+      "rect": [
+        96.0,
+        5.0,
+        488.0,
+        47.0
+      ],
+      "role": "group",
+      "scale": 1.0,
+      "target": [
+        96.0,
+        140.0,
+        488.0,
+        47.0
+      ]
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/transcript/transcript-content/message-fixture-assistant/#0",
+      "rect": [
+        96.0,
+        5.0,
+        488.0,
+        47.0
+      ],
+      "role": "group",
+      "scale": 1.0,
+      "target": [
+        96.0,
+        140.0,
+        488.0,
+        47.0
+      ]
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "b0",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/transcript/transcript-content/message-fixture-assistant/#0/b0",
+      "rect": [
+        96.0,
+        5.0,
+        488.0,
+        47.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "target": [
+        96.0,
+        140.0,
+        488.0,
+        47.0
+      ],
+      "text": "This synthetic conversation checks the same text in both Aiden interfaces."
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "message-fixture-question-user",
+      "label": "Message from You",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/transcript/transcript-content/message-fixture-question-user",
+      "rect": [
+        96.0,
+        76.0,
+        488.0,
+        40.0
+      ],
+      "role": "group",
+      "scale": 1.0,
+      "target": [
+        96.0,
+        211.0,
+        488.0,
+        40.0
+      ]
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#3d3f4115",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/transcript/transcript-content/message-fixture-question-user/#0",
+      "rect": [
+        289.0,
+        76.0,
+        295.0,
+        40.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "target": [
+        289.0,
+        211.0,
+        295.0,
+        40.0
+      ],
+      "text": "Choose the prototype review approach."
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2",
+      "rect": [
+        0.0,
+        140.0,
+        680.0,
+        420.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0",
+      "rect": [
+        0.0,
+        140.0,
+        680.0,
+        400.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#ffffffff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire",
+      "label": "Answer Aiden's questions",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire",
+      "rect": [
+        96.0,
+        140.0,
+        488.0,
+        400.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-focus-0",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-focus-0",
+      "rect": [
+        112.0,
+        156.0,
+        0.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#1",
+      "rect": [
+        112.0,
+        164.0,
+        456.0,
+        28.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#1/#0",
+      "rect": [
+        112.0,
+        168.0,
+        381.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Question 1 of 2"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#3d3f4115",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "question-close",
+      "label": "Close",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#1/question-close",
+      "rect": [
+        501.0,
+        164.0,
+        67.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#1/question-close/label",
+      "rect": [
+        515.0,
+        168.0,
+        39.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Close"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-tabs",
+      "label": "Questions",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-tabs",
+      "rect": [
+        112.0,
+        200.0,
+        456.0,
+        28.0
+      ],
+      "role": "tablist",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#3d3f4115",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "itemSelected": true,
+      "key": "question-tab-0",
+      "label": "Approach",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-tabs/question-tab-0",
+      "rect": [
+        112.0,
+        200.0,
+        226.0,
+        28.0
+      ],
+      "role": "tab",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-tabs/question-tab-0/label",
+      "rect": [
+        192.0,
+        204.0,
+        66.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Approach"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#ffffffff",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "question-tab-1",
+      "label": "Checks",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-tabs/question-tab-1",
+      "rect": [
+        342.0,
+        200.0,
+        226.0,
+        28.0
+      ],
+      "role": "tab",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-tabs/question-tab-1/label",
+      "rect": [
+        429.5,
+        204.0,
+        51.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Checks"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-scroll",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll",
+      "rect": [
+        112.0,
+        236.0,
+        456.0,
+        228.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-panel-0",
+      "label": "Approach",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0",
+      "rect": [
+        112.0,
+        236.0,
+        456.0,
+        228.0
+      ],
+      "role": "tabpanel",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/#0",
+      "rect": [
+        112.0,
+        236.0,
+        456.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Which approach should we use?"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-options",
+      "label": "Which approach should we use?",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options",
+      "rect": [
+        112.0,
+        268.0,
+        456.0,
+        156.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#006ad61f",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "itemSelected": true,
+      "key": "question-option-0",
+      "label": "Small change",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options/question-option-0",
+      "rect": [
+        112.0,
+        268.0,
+        456.0,
+        84.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options/question-option-0/#0",
+      "rect": [
+        124.0,
+        280.0,
+        20.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "✓"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options/question-option-0/#1",
+      "rect": [
+        156.0,
+        280.0,
+        400.0,
+        60.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options/question-option-0/#1/#0",
+      "rect": [
+        156.0,
+        280.0,
+        400.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Small change"
+    },
+    {
+      "blur": 0.0,
+      "color": "#0060c3ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options/question-option-0/#1/#1",
+      "rect": [
+        156.0,
+        304.0,
+        400.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Recommended"
+    },
+    {
+      "blur": 0.0,
+      "color": "#535862ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options/question-option-0/#1/#2",
+      "rect": [
+        156.0,
+        324.0,
+        400.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Keep the existing flow and improve one step."
+    },
+    {
+      "blur": 0.0,
+      "fill": "#3d3f410d",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "question-option-1",
+      "label": "Explore first",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options/question-option-1",
+      "rect": [
+        112.0,
+        360.0,
+        456.0,
+        64.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options/question-option-1/#0",
+      "rect": [
+        124.0,
+        372.0,
+        20.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "2"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options/question-option-1/#1",
+      "rect": [
+        156.0,
+        372.0,
+        400.0,
+        40.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options/question-option-1/#1/#0",
+      "rect": [
+        156.0,
+        372.0,
+        400.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Explore first"
+    },
+    {
+      "blur": 0.0,
+      "color": "#535862ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-options/question-option-1/#1/#1",
+      "rect": [
+        156.0,
+        396.0,
+        400.0,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Compare alternatives before making a change."
+    },
+    {
+      "blur": 0.0,
+      "fill": "#3d3f4115",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "question-custom",
+      "label": "Type your answer",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-custom",
+      "rect": [
+        112.0,
+        436.0,
+        148.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-scroll/question-panel-0/question-custom/label",
+      "rect": [
+        126.0,
+        440.0,
+        120.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Type your answer"
+    },
+    {
+      "blur": 0.0,
+      "color": "#535862ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-status",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/question-status",
+      "rect": [
+        112.0,
+        472.0,
+        456.0,
+        16.0
+      ],
+      "role": "status",
+      "scale": 1.0,
+      "text": "Aiden is waiting for your answers."
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#5",
+      "rect": [
+        112.0,
+        496.0,
+        456.0,
+        28.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#3d3f4115",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "question-previous",
+      "label": "Previous",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#5/question-previous",
+      "rect": [
+        112.0,
+        496.0,
+        87.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#5/question-previous/label",
+      "rect": [
+        126.0,
+        500.0,
+        59.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Previous"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#3d3f4115",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "question-skip",
+      "label": "Skip",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#5/question-skip",
+      "rect": [
+        207.0,
+        496.0,
+        58.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#3d3f41ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#5/question-skip/label",
+      "rect": [
+        221.0,
+        500.0,
+        30.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Skip"
+    },
+    {
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#5/#2",
+      "rect": [
+        273.0,
+        496.0,
+        227.0,
+        28.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "fill": "#006ad6ff",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "question-next",
+      "label": "Next",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#5/question-next",
+      "rect": [
+        508.0,
+        496.0,
+        60.0,
+        28.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/aiden-window/connected-split/#0/#2/#0/questionnaire-synthetic-host-activation-1-q-synthetic-questionnaire/#5/question-next/label",
+      "rect": [
+        522.0,
+        500.0,
+        32.0,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Next"
+    }
+  ],
+  "reduced_motion": true,
+  "scale": 1.0,
+  "t": 1.0,
+  "time_scale": 1.0,
+  "title": "Aiden UI comparison fixture",
+  "viewport": [
+    680.0,
+    560.0
+  ],
+  "warnings": []
+}

@@ -1,0 +1,23 @@
+{
+  "source_candidate": "3c7d69ebcc07156fb2f7e7c395f2a6a49611d888",
+  "accepted_baseline": "45534bc4fcf4afcc75a9b1e034b251ac5bbe2eab",
+  "focused_tests": "17passed0.49s; nofullcurrent77claim",
+  "reference": "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc",
+  "reference_tests": "2passed55.3s,no retries,--fail-on-flaky-tests",
+  "native_run": "0614b6429ddc4989aa92a91a6d4c6383",
+  "native_states": 20,
+  "reference_states": 12,
+  "source_sha256": {
+    "packages/rune-macos/src/ui.rs": "caa5f388646c88099532b13af9b3fa3709a59c2b3dae8963338c646293ff6f77",
+    "packages/rune-macos/src/ui_question.rs": "15e5b790d5d372ef11aa552f6f332ce4ba10584be8eab16d0e75dc4d8eac3bdf",
+    "packages/rune-macos/src/theme.rs": "ac68157317fa8af0ecaabcd160ed127a4f515b107b25ec69b17c81ea31bd3fc6",
+    "packages/rune-macos/examples/ui-parity.rs": "2396c96be8b48555662004f29d06bf940cfbca5f566c3656d96f860d65642e29"
+  },
+  "remaining_gates": [
+    "Cold initial focus without outgoing composer",
+    "Broader rebinding and VoiceOver/physical IME",
+    "Production daemon/controller/transport and durable immutable receipt wiring",
+    "Full current integration suite and live exposure acceptance",
+    "No95%score, installation or release claim"
+  ]
+}

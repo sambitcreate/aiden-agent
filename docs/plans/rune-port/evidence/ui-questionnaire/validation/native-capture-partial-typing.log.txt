@@ -1,0 +1,10 @@
+ready-1200-light
+multi-1200-light
+Traceback (most recent call last):
+  File "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/tests/ui-parity/capture-questions-native.py", line 76, in <module>
+    main()
+    ~~~~^^
+  File "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-ui/aiden-macos/packages/rune-macos/tests/ui-parity/capture-questions-native.py", line 55, in main
+    assert any(e.get("text") == "A small, reversible step." for e in tree["elements"])
+           ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError
