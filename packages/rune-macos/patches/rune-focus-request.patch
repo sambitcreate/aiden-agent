@@ -1,0 +1,670 @@
+From: Aiden Rune prototype focus investigation
+Subject: [PATCH ARTIFACT, NOT APPLIED] Add one-shot Tx focus requests
+Upstream: https://github.com/anomalyco/rune
+Base-commit: 781e2b6d87cd5f32d6f4365956fad4baaf24ee50
+License: MIT; upstream Copyright (c) 2026 Anomaly. Retain upstream LICENSE.
+Validation: source/diff checks only; compilation and behavioral execution deferred.
+Scope: framework API and tests only; no Aiden dependency integration.
+Format: blank context lines omit the prefix space; hunk counts are unchanged.
+
+diff --git a/crates/rune/README.md b/crates/rune/README.md
+index 6a7e72e4b0e3c86cbf518f47f7f2eff61932ec48..f50ca8ccc9052b50e5c71f01eb0c866a823778b1 100644
+--- a/crates/rune/README.md
++++ b/crates/rune/README.md
+@@ -1149,6 +1149,29 @@ starts a new countdown.
+ let the runtime clear it when another field takes focus; do not force it on every view rebuild.
+ A handler drops focus with `Tx::blur()` (Enter in an inspector field handing keys back to
+ the window, say); the field's `focused` turns false through its `on_edit` accessor.
++A handler can request a keyed control with `Tx::focus("question/options")`, including a
++control mounted by the same update. A focusable target wins directly; otherwise its selected
++or first eligible descendant takes focus. Keys and accessibility then name that same control,
++without pressing it. Targets must be mounted, shown, enabled, outside inert subtrees and
++inside any active modal. The request is consumed once; a missing/ineligible target leaves
++normal input focus and removal restoration unchanged. It does not scroll or build a virtual
++row. Use stable key paths to distinguish repeated row-local keys and binding replacements.
++
++The last explicit `focus` or `blur` wins when requests are combined. A valid `focus` applies
++after normal `TextEdit::focused`/return-focus handling; an invalid one is a no-op. `blur`
++keeps its immediate behavior and does not block a newly mounted field's declarative focus
++request. Request focus only on a deliberate transition, not every refresh. This adds no
++autofocus behavior to `El`.
++
++Use `Tx::focus_if_unfocused(key)` for a conditional handoff from a poll or background update.
++After the new view commits and normal focus/restoration runs, it focuses the target only if
++no eligible control owns focus. An offscreen live virtual editor retains its keyboard too.
++An ignored request is consumed, so a later blur never replays it. This uses actual runtime
++focus; `Tx::focused()` remains a snapshot available only in key handlers and always returns
++`None` in a poll, even when a control has focus. All three explicit APIs share last-request
++ordering. The conditional API does not decide which binding is current; the application
++must request the current binding's stable key path when installing the new view.
++
+ A field the view builds only once it can read a rect (`Cx::layout`, on the commit's re-run)
+ still takes the focus it asks for in that commit.
+
+diff --git a/crates/rune/src/el.rs b/crates/rune/src/el.rs
+index 90a7cfc7fba84085e7911b13d946486967888315..248c5df2b17520cc7ef4914111bb7ae834decab6 100644
+--- a/crates/rune/src/el.rs
++++ b/crates/rune/src/el.rs
+@@ -132,6 +132,7 @@ pub(crate) use crate::el::a11y::{A11y, Checked};
+ pub use crate::el::a11y::LiveRegion;
+
+ pub(crate) use crate::el::focus::FocusSpec;
++pub(crate) use crate::el::tx::FocusRequest;
+ pub(crate) use crate::el::handler_set::Handlers;
+ pub use crate::el::visual::{Visual, VisualCold};
+
+diff --git a/crates/rune/src/el/tx.rs b/crates/rune/src/el/tx.rs
+index cce15f372f41b8d88f0ac32e04e1f485bb81434e..403f6e7ba4d11541e5d30940d97ea7e7e38ccd59 100644
+--- a/crates/rune/src/el/tx.rs
++++ b/crates/rune/src/el/tx.rs
+@@ -74,6 +74,8 @@ pub struct Tx {
+     pub(crate) font_smoothing: Option<crate::text::FontSmoothing>,
+     pub(crate) font_families: Option<(String, String)>,
+     pub(crate) blur: bool,
++    /// Explicit focus ordering; Blur cancels an earlier target after blur was latched.
++    pub(crate) focus_request: Option<FocusRequest>,
+     /// The text selection as the event arrived (`Tx::text_selection`).
+     pub(crate) selection: Option<Rc<crate::TextSelection>>,
+     /// `Tx::select_text`, `Tx::select_all_text` and `Tx::clear_text_selection`; the last wins.
+@@ -87,6 +89,13 @@ pub struct Tx {
+     pub(crate) playground: Vec<crate::playground::Request>,
+ }
+
++#[derive(Clone, Debug)]
++pub(crate) enum FocusRequest {
++    Target(String),
++    IfUnfocused(String),
++    Blur,
++}
++
+ /// A change to the text selection a handler asked for, carried out after its commit.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub(crate) enum SelectRequest {
+@@ -152,6 +161,7 @@ impl Tx {
+     pub(crate) fn frame_work(&self) -> bool {
+         !self.pick_reads.is_empty() || !self.scroll_to.is_empty() || !self.scroll_bottom.is_empty() || !self.scroll_pages.is_empty() || !self.scroll_offsets.is_empty()
+             || !self.keep_on_screen.is_empty() || !self.text_flights.is_empty() || !self.launches.is_empty() || self.select.is_some()
++            || matches!(self.focus_request, Some(FocusRequest::Target(_) | FocusRequest::IfUnfocused(_)))
+     }
+
+     /// An app marker on the next frame, e.g. `tx.trace_event(format_args!("lab:{step:?}"))`.
+@@ -252,6 +262,28 @@ impl Tx {
+         self.frame_request(crate::window::frame::FrameRequest { center: true, ..Default::default() });
+     }
+
++    /// Focus the element named by `key`, or its selected/first focusable descendant, after
++    /// this handler's view commits. Accepts a key or key path as `Cx::layout` does. Only
++    /// mounted, shown, enabled controls outside inert subtrees and inside the active modal
++    /// qualify. An invalid target is a one-shot no-op; normal input and return-focus requests
++    /// still run. A valid request wins over them, shows keyboard focus and never presses.
++    /// The last explicit `focus` or `blur` wins, including between handlers in one frame.
++    /// Resolved requests never replay in later frames or automatically scroll a control.
++    pub fn focus(&mut self, key: impl Into<String>) {
++        self.blur = false;
++        self.focus_request = Some(FocusRequest::Target(key.into()));
++    }
++
++    /// Like [`Tx::focus`], but only when no eligible control owns focus after the new view's
++    /// normal input requests and removal restoration. Uses actual runtime focus, not the
++    /// key-handler-only [`Tx::focused`] snapshot, so it is safe to request from `AppSpec::poll`
++    /// without taking focus from another control. An ignored request is still consumed once.
++    /// This participates in the same last-explicit-request-wins ordering as `focus` and `blur`.
++    pub fn focus_if_unfocused(&mut self, key: impl Into<String>) {
++        self.blur = false;
++        self.focus_request = Some(FocusRequest::IfUnfocused(key.into()));
++    }
++
+     /// Drop keyboard focus, as a click on empty space does: after this handler, nothing is
+     /// focused, the focused field's `TextEdit::focused` turns false (through its `on_edit`
+     /// accessor) and keys go to the window's `on_key` again. A field focused only by setting
+@@ -259,6 +291,7 @@ impl Tx {
+     /// model clears it too. Does nothing when nothing has focus.
+     pub fn blur(&mut self) {
+         self.blur = true;
++        self.focus_request = Some(FocusRequest::Blur);
+     }
+
+     /// The [`El::selectable`] text selection as this event arrived: the texts it covers with
+diff --git a/crates/rune/src/runtime/frame.rs b/crates/rune/src/runtime/frame.rs
+index 79ad3e28c711e336cd2716354352f26966458fec..834c432a6d976e09f4bcc69e39c29690b9ea5592 100644
+--- a/crates/rune/src/runtime/frame.rs
++++ b/crates/rune/src/runtime/frame.rs
+@@ -196,14 +196,7 @@ impl<S: 'static> Runtime<S> {
+         if let Some((sans, mono)) = tx.font_families.take() { self.set_font_families(&sans, &mono); }
+         if let Some(srgb) = tx.srgb_blend.take() { self.set_srgb_blend(srgb); }
+         if let Some(rewind) = tx.rewind.take() { self.rewind = rewind; }
+-        if std::mem::take(&mut tx.blur) {
+-            if self.focused.is_some() {
+-                self.set_focus(None, self.keyboard_focus);
+-                self.dirty = true;
+-            }
+-            // An explicit blur is not the temporary pointer-down blur of a scrim.
+-            self.last_focused = None;
+-        }
++        self.latch_blur(tx);
+         if let Some(title) = tx.title.take() { self.window_title.set(title); }
+         if let Some(mut request) = tx.window_frame.take() {
+             request.spring = (request.animate && !tx.instant && !self.reduced_motion).then(|| tx.motion.unwrap_or(motion::DEFAULT));
+@@ -483,6 +476,9 @@ impl<S: 'static> Runtime<S> {
+                     }
+                 }
+             }
++            // A prior handler may have mounted the control this input belongs to. Resolve
++            // explicit focus after its commit and before routing any keyboard/IME input.
++            if routed { self.apply_focus_request(&mut tx); }
+             // A selection an earlier handler asked for is what this key copies.
+             if matches!(action, Action::Key { .. } | Action::Physical(..)) && let Some(request) = tx.select.take() {
+                 let from_change = std::mem::take(&mut tx.select_from_change);
+@@ -577,6 +573,7 @@ impl<S: 'static> Runtime<S> {
+             for (_, animated) in &mut scroll_bottom { *animated = false; }
+             for r in &mut scroll_offsets { r.glide = None; }
+         }
++        self.apply_focus_request(&mut tx);
+         #[cfg(debug_assertions)]
+         self.watch_frame(commits0, scroll_offsets.iter().find(|r| r.glide.is_none()).map(|r| r.key.as_str()));
+         let follow = std::mem::take(&mut self.caret_follow);
+diff --git a/crates/rune/src/runtime/input/action.rs b/crates/rune/src/runtime/input/action.rs
+index 655abf6fab5a5e500a7cf8fa94e439b3c7135179..777292ba479e9015976009c6d082ebaaf4a831d9 100644
+--- a/crates/rune/src/runtime/input/action.rs
++++ b/crates/rune/src/runtime/input/action.rs
+@@ -201,7 +201,12 @@ pub(super) fn merge(tx: &mut Tx, one: Tx) {
+     tx.font_smoothing = one.font_smoothing.or(tx.font_smoothing);
+     if one.font_families.is_some() { tx.font_families = one.font_families; }
+     if one.rewind.is_some() { tx.rewind = one.rewind; }
+-    tx.blur |= one.blur;
++    if one.focus_request.is_some() {
++        tx.focus_request = one.focus_request;
++        tx.blur = one.blur;
++    } else {
++        tx.blur |= one.blur;
++    }
+     if one.select.is_some() {
+         tx.select = one.select;
+         tx.select_from_change = one.select_from_change;
+diff --git a/crates/rune/src/runtime/input/focus.rs b/crates/rune/src/runtime/input/focus.rs
+index fdd278eaff0e89d1c7ff43cca50aa5f9e6980eec..b8b516fbc5f2e15ee77ac3c0e8669badc92c41c2 100644
+--- a/crates/rune/src/runtime/input/focus.rs
++++ b/crates/rune/src/runtime/input/focus.rs
+@@ -193,6 +193,64 @@ impl<S: 'static> Runtime<S> {
+         self.sync_side_focus();
+         changed
+     }
++    fn explicit_focus_eligible(&self, i: usize) -> bool {
++        self.can_focus(i) && !self.subtree_unmounted(i)
++            && std::iter::successors(Some(i), |&j| self.nodes[j].parent)
++                .all(|j| !self.nodes[j].a11y.disabled && !self.nodes[j].a11y.hidden)
++    }
++
++    /// Resolve only against the committed tree. In particular, an outgoing binding's
++    /// retained exit visuals cannot receive focus or hide a newer node with the same key.
++    fn requested_focus_target(&self, key: &str) -> Option<String> {
++        let root = (0..self.nodes.len()).find(|&i| {
++            let n = &self.nodes[i];
++            crate::flight::selects(key, &n.path, n.key.as_deref())
++                && !self.subtree_exiting(i) && !self.subtree_unmounted(i)
++        })?;
++        if self.explicit_focus_eligible(root) { return Some(self.nodes[root].path.clone()); }
++        let path = self.nodes[root].path.as_str();
++        let candidates = (0..self.nodes.len()).filter(|&i| {
++            self.nodes[i].path.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')) && self.explicit_focus_eligible(i)
++        });
++        candidates.clone().find(|&i| self.nodes[i].focus.selected)
++            .or_else(|| candidates.into_iter().next())
++            .map(|i| self.nodes[i].path.clone())
++    }
++
++    pub(super) fn latch_blur(&mut self, tx: &mut Tx) {
++        if std::mem::take(&mut tx.blur) {
++            if self.focused.is_some() {
++                self.set_focus(None, self.keyboard_focus);
++                self.dirty = true;
++            }
++            // An explicit blur is not the temporary pointer-down blur of a scrim.
++            self.last_focused = None;
++        }
++    }
++
++    pub(super) fn apply_focus_request(&mut self, tx: &mut Tx) {
++        self.latch_blur(tx);
++        // Blur's marker only cancels an older target after immediate blur was latched.
++        let (key, only_unfocused) = match tx.focus_request.take() {
++            Some(crate::el::FocusRequest::Target(key)) => (key, false),
++            Some(crate::el::FocusRequest::IfUnfocused(key)) => (key, true),
++            _ => return,
++        };
++        if only_unfocused && (self.focused_index().is_some_and(|i| self.explicit_focus_eligible(i))
++            // A live virtual editor can keep its keyboard while its row is offscreen.
++            || self.focused.as_ref().is_some_and(|p| self.virtual_inputs.get(p).is_some_and(|i| i.edit.focused)))
++        { return; }
++        let Some(path) = self.requested_focus_target(&key) else { return };
++        if self.set_focus(Some(path), true) {
++            // Editor focus/preedit changed through its accessor. Measure its caret and any
++            // focus-dependent view before the host publishes this frame's accessibility tree.
++            self.commit(&Tx { instant: true, ..Tx::default() });
++            // Selection-following groups may have roved during that measure. The explicit
++            // target wins, but resolve again in case the new view removed it.
++            if let Some(path) = self.requested_focus_target(&key) { self.set_focus(Some(path), true); }
++        }
++    }
++
+     pub(super) fn sync_requested_focus(&mut self, nodes: &mut Vec<Node>) -> bool {
+         for old in &self.nodes {
+             if let Some(input) = &old.input
+diff --git a/crates/rune/tests/tx_focus.rs b/crates/rune/tests/tx_focus.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e9eec5efb1b9f02605e72da8cb5baf24139a7214
+--- /dev/null
++++ b/crates/rune/tests/tx_focus.rs
+@@ -0,0 +1,412 @@
++//! Explicit focus requests run against the new view and share keyboard/AX focus.
++use rune::tok::TextStyle;
++use rune::{Cx, El, Env, Ime, Key, KeyEvent, Mods, Runtime, TextEdit, col, el, text_input};
++
++#[derive(Default)]
++struct Form {
++    question: bool,
++    binding: u32,
++    composer: TextEdit,
++    custom: TextEdit,
++    editor: bool,
++    late: bool,
++    modal: bool,
++    picks: Vec<u32>,
++    submits: u32,
++    poll_mount: bool,
++    poll_focus: Vec<Option<String>>,
++}
++
++fn control(key: &str) -> El {
++    el().key(key).role("button").focusable(true).size(120.0, 24.0)
++}
++
++fn view(s: &Form, _: &mut Cx<Form>) -> El {
++    let mut root = col().key("form").size(400.0, 600.0)
++        .child(control("outside"))
++        .child(control("disabled").disabled(true).focusable(true))
++        .child(col().key("inert").inert(true).child(control("inert-child")))
++        .child(col().key("hidden").opacity(0.0).child(control("hidden-child")))
++        .child(col().key("ax-hidden").a11y_hidden().child(control("ax-hidden-child")))
++        .child(control("zero").size(0.0, 0.0))
++        .child(control("submit").default_button().on_press(|s: &mut Form| s.submits += 1));
++    if s.question {
++        let mut question = col().key(format!("question-{}", s.binding)).focus_return("outside")
++            .child(col().key("options").role("listbox").focus_group()
++                .child(control("first").role("option").focus_selected(false)
++                    .on_press(|s: &mut Form| s.picks.push(1)))
++                .child(control("second").role("option").focus_selected(true)
++                    .on_press(|s: &mut Form| s.picks.push(2))));
++        if s.editor {
++            question = question.child(text_input(&s.custom, TextStyle::new(14.0, 400.0))
++                .key("custom").w(200.0).on_edit(|s: &mut Form| &mut s.custom)
++                .on_submit(|s: &mut Form, _| s.submits += 1));
++        }
++        root = root.child(question);
++    } else {
++        root = root.child(text_input(&s.composer, TextStyle::new(14.0, 400.0))
++            .key("composer").w(200.0).focus_return("options")
++            .on_edit(|s: &mut Form| &mut s.composer));
++    }
++    if s.late { root = root.child(control("late")); }
++    if s.modal {
++        root = root.child(col().key("modal").modal(false, |s: &mut Form| s.modal = false)
++            .child(control("modal-child")));
++    }
++    root
++}
++
++fn runtime(state: Form) -> Runtime<Form> {
++    let mut rt = Runtime::new(state, view, (400.0, 600.0), Env::default());
++    rt.frame(0.0);
++    rt
++}
++
++fn focus(rt: &Runtime<Form>) -> Option<String> {
++    let focused: Vec<_> = rt.elements().into_iter().filter(|e| e.focused).collect();
++    assert!(focused.len() <= 1, "only one committed control owns keyboard focus");
++    focused.into_iter().next().and_then(|e| e.key)
++}
++
++fn ax_focus(rt: &Runtime<Form>) -> Option<String> {
++    let tree = rt.accessibility_tree();
++    tree.nodes.iter().find(|(id, _)| *id == tree.focus)
++        .and_then(|(_, node)| node.author_id().map(str::to_owned))
++}
++
++fn key(rt: &mut Runtime<Form>, key: Key) {
++    rt.key(KeyEvent { key, mods: Mods::default() });
++    rt.frame(1.0 / 60.0);
++}
++
++#[test]
++fn no_focus_mount_picks_selected_descendant_without_activation_then_routes_enter() {
++    let mut rt = runtime(Form::default());
++    assert_eq!(focus(&rt), None);
++    rt.update(|s, tx| { s.question = true; tx.focus("question-0/options"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("second"));
++    assert_eq!(ax_focus(&rt), focus(&rt));
++    assert!(rt.state.picks.is_empty());
++    assert_eq!(rt.state.submits, 0, "mount must not activate the default button");
++    key(&mut rt, Key::Enter);
++    assert_eq!(rt.state.picks, [2]);
++    assert_eq!(rt.state.submits, 0, "Enter belongs to the focused option");
++}
++
++#[test]
++fn focused_composer_handoff_and_queued_key_reach_the_new_question() {
++    let mut state = Form::default();
++    state.composer.focused = true;
++    let mut rt = runtime(state);
++    assert_eq!(focus(&rt).as_deref(), Some("composer"));
++    rt.update(|s, tx| { s.question = true; tx.focus("options"); });
++    // A key already queued for the next frame must see the new binding, without a click.
++    key(&mut rt, Key::Enter);
++    assert_eq!(rt.state.picks, [2]);
++    assert_eq!(rt.state.submits, 0);
++    assert_eq!(focus(&rt).as_deref(), Some("second"));
++    assert_eq!(ax_focus(&rt), focus(&rt));
++}
++
++#[test]
++fn focus_only_update_requests_a_frame_and_does_not_steal_focus_on_refresh() {
++    let mut rt = runtime(Form { question: true, ..Form::default() });
++    assert!(rt.update_if(|_, tx| { tx.focus("options"); false }));
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("second"));
++    key(&mut rt, Key::Up);
++    assert_eq!(focus(&rt).as_deref(), Some("first"));
++    rt.update(|_, _| {});
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("first"), "the consumed request must not replay");
++}
++
++#[test]
++fn binding_replacement_resolves_the_new_key_and_never_revives_the_removed_path() {
++    let mut rt = runtime(Form { question: true, ..Form::default() });
++    rt.update(|_, tx| tx.focus("question-0/first"));
++    rt.frame(0.0);
++    rt.update(|s, tx| { s.binding = 1; tx.focus("question-0/first"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("outside"), "normal return-focus survives an invalid explicit target");
++    assert!(!rt.elements().iter().any(|e| e.focused && e.path.contains("/question-0/")));
++    rt.update(|s, tx| { s.binding = 2; tx.focus("question-2/options"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("second"));
++    assert_eq!(ax_focus(&rt), focus(&rt));
++    assert!(rt.state.picks.is_empty());
++}
++
++#[test]
++fn missing_target_is_consumed_before_a_later_mount() {
++    let mut rt = runtime(Form::default());
++    rt.update(|_, tx| tx.focus("outside"));
++    rt.frame(0.0);
++    rt.update(|_, tx| tx.focus("late"));
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("outside"));
++    rt.update(|s, _| s.late = true);
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("outside"));
++}
++
++#[test]
++fn ineligible_targets_do_not_move_keyboard_or_accessibility_focus() {
++    let mut rt = runtime(Form::default());
++    rt.update(|_, tx| tx.focus("outside"));
++    rt.frame(0.0);
++    for target in ["disabled", "inert", "inert-child", "hidden", "hidden-child", "ax-hidden", "ax-hidden-child", "zero"] {
++        rt.update(|_, tx| tx.focus(target));
++        rt.frame(0.0);
++        assert_eq!(focus(&rt).as_deref(), Some("outside"), "rejected {target}");
++        assert_eq!(ax_focus(&rt), focus(&rt));
++    }
++}
++
++#[test]
++fn a_new_modal_rejects_an_outside_request_but_accepts_its_own_control() {
++    let mut rt = runtime(Form::default());
++    rt.update(|s, tx| { s.modal = true; tx.focus("outside"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("modal-child"));
++    assert_eq!(ax_focus(&rt), focus(&rt));
++    rt.update(|_, tx| tx.focus("modal"));
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("modal-child"));
++    rt.update(|s, tx| { s.modal = false; tx.focus("outside"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("outside"));
++}
++
++#[test]
++fn invalid_target_allows_a_new_declarative_editor_and_valid_target_overrides_it() {
++    let mut rt = runtime(Form { question: true, ..Form::default() });
++    rt.update(|s, tx| { s.editor = true; s.custom.focused = true; tx.focus("missing"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("custom"));
++    rt.update(|s, tx| { s.composer.focused = true; s.question = false; tx.focus("outside"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("outside"));
++    assert!(!rt.state.composer.focused);
++    assert_eq!(ax_focus(&rt), focus(&rt));
++}
++
++#[test]
++fn last_explicit_request_wins_within_and_between_updates() {
++    let mut rt = runtime(Form::default());
++    rt.update(|_, tx| { tx.focus("outside"); tx.blur(); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt), None);
++    rt.update(|_, tx| { tx.blur(); tx.focus("outside"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("outside"));
++    rt.update(|_, tx| tx.focus("submit"));
++    rt.update(|_, tx| tx.blur());
++    rt.frame(0.0);
++    assert_eq!(focus(&rt), None, "a latched blur still cancels an older pending focus");
++    rt.update(|_, tx| tx.blur());
++    rt.update(|_, tx| tx.focus("outside"));
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("outside"));
++    rt.update(|_, tx| tx.focus("outside"));
++    rt.update(|_, tx| tx.focus("submit"));
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("submit"));
++    assert_eq!(rt.state.submits, 0, "focus alone is never activation");
++}
++
++#[test]
++fn separate_handlers_in_one_frame_merge_focus_then_blur_in_order() {
++    let mut rt = runtime(Form::default());
++    rt.on_key = Some(|_, event, tx| match &event.key {
++        Key::Text(text) if text == "f" => { tx.focus("outside"); true }
++        Key::Text(text) if text == "b" => { tx.blur(); true }
++        _ => false,
++    });
++    for text in ["f", "b"] {
++        rt.key(KeyEvent { key: Key::Text(text.into()), mods: Mods::default() });
++    }
++    rt.frame(0.0);
++    assert_eq!(focus(&rt), None);
++    for text in ["b", "f"] {
++        rt.key(KeyEvent { key: Key::Text(text.into()), mods: Mods::default() });
++    }
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("outside"));
++}
++
++#[test]
++fn blur_keeps_its_existing_immediate_behavior_and_new_editor_requests_still_run() {
++    let mut state = Form::default();
++    state.composer.focused = true;
++    let mut rt = runtime(state);
++    assert!(rt.update_if(|_, tx| { tx.blur(); false }));
++    assert!(!rt.state.composer.focused, "blur still latches before a frame");
++    rt.frame(0.0);
++    assert_eq!(focus(&rt), None);
++    assert!(!rt.update_if(|_, tx| { tx.blur(); false }));
++    rt.update(|s, tx| { s.question = true; s.editor = true; s.custom.focused = true; tx.blur(); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("custom"), "blur does not suppress a new declarative editor");
++}
++
++#[test]
++fn custom_editor_composition_is_preserved_by_refresh_and_cleared_by_explicit_handoff() {
++    let mut rt = runtime(Form { question: true, editor: true, ..Form::default() });
++    rt.update(|_, tx| tx.focus("custom"));
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("custom"));
++    rt.ime(Ime::Preedit("ni".into(), Some((2, 2))));
++    rt.frame(0.0);
++    assert!(rt.state.custom.preedit.is_some());
++    rt.update(|_, _| {});
++    rt.frame(0.0);
++    assert!(rt.state.custom.preedit.is_some());
++    assert_eq!(focus(&rt).as_deref(), Some("custom"));
++    rt.update(|_, tx| tx.focus_if_unfocused("options"));
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("custom"));
++    assert!(rt.state.custom.preedit.is_some(), "conditional focus must not interrupt a live composition");
++    key(&mut rt, Key::Enter);
++    assert_eq!(rt.state.submits, 0, "composition Return cannot activate a submit handler");
++    rt.update(|_, tx| tx.focus("options"));
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("second"));
++    assert!(!rt.state.custom.focused);
++    assert!(rt.state.custom.preedit.is_none(), "the normal input blur path clears preedit");
++    assert_eq!(rt.state.custom.text, "", "uncommitted preedit is never an answer");
++    assert_eq!(ax_focus(&rt), focus(&rt));
++    assert!(rt.state.picks.is_empty());
++    assert_eq!(rt.state.submits, 0);
++}
++
++#[test]
++fn poll_can_focus_a_control_mounted_by_its_update_but_cannot_query_current_focus() {
++    let mut rt = runtime(Form::default());
++    rt.poll = Some(|s, _, tx| {
++        s.poll_focus.push(tx.focused().map(str::to_owned));
++        if !s.poll_mount { return false; }
++        s.poll_mount = false;
++        s.question = true;
++        tx.focus("question-0/options");
++        true
++    });
++    rt.state.poll_mount = true;
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("second"));
++    assert_eq!(ax_focus(&rt), focus(&rt));
++    assert_eq!(rt.state.poll_focus, [None]);
++    assert!(rt.state.picks.is_empty());
++    rt.update(|_, tx| tx.focus("outside"));
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("outside"));
++    assert!(rt.state.poll_focus.iter().all(Option::is_none),
++        "Tx::focused is a key-handler snapshot, not a poll focus query");
++}
++
++#[test]
++fn conditional_poll_mount_focuses_only_without_an_existing_control_and_never_replays() {
++    for existing in [false, true] {
++        let mut rt = runtime(Form::default());
++        if existing {
++            rt.update(|_, tx| tx.focus("outside"));
++            rt.frame(0.0);
++        }
++        rt.poll = Some(|s, _, tx| {
++            s.poll_focus.push(tx.focused().map(str::to_owned));
++            if !s.poll_mount { return false; }
++            s.poll_mount = false;
++            s.question = true;
++            tx.focus_if_unfocused("question-0/options");
++            true
++        });
++        rt.state.poll_mount = true;
++        rt.frame(0.0);
++        assert_eq!(focus(&rt).as_deref(), Some(if existing { "outside" } else { "second" }));
++        assert_eq!(ax_focus(&rt), focus(&rt));
++        assert_eq!(rt.state.poll_focus, [None], "poll cannot infer actual focus from Tx::focused");
++        assert!(rt.state.picks.is_empty());
++        assert_eq!(rt.state.submits, 0);
++        rt.update(|_, tx| tx.blur());
++        rt.frame(0.0);
++        assert_eq!(focus(&rt), None, "ignored and accepted conditional requests are both spent");
++    }
++}
++
++#[test]
++fn conditional_handoff_respects_composer_return_focus_and_last_explicit_request() {
++    let mut state = Form::default();
++    state.composer.focused = true;
++    let mut rt = runtime(state);
++    rt.update(|s, tx| { s.question = true; tx.focus_if_unfocused("outside"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("second"), "normal composer return-focus wins before the conditional check");
++    rt.update(|_, tx| { tx.focus("outside"); tx.focus_if_unfocused("missing"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("second"), "the later ignored conditional still cancels the earlier target");
++    rt.update(|_, tx| tx.focus("outside"));
++    rt.update(|_, tx| tx.focus_if_unfocused("missing"));
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("second"), "conditional ordering also spans update transactions");
++    rt.update(|_, tx| { tx.focus_if_unfocused("outside"); tx.focus("first"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("first"));
++    rt.update(|_, tx| { tx.focus_if_unfocused("outside"); tx.blur(); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt), None);
++    rt.update(|_, tx| { tx.blur(); tx.focus_if_unfocused("options"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("second"));
++    assert!(rt.state.picks.is_empty());
++}
++
++#[test]
++fn conditional_requests_reject_ineligible_targets_without_suppressing_normal_modal_focus() {
++    let mut rt = runtime(Form::default());
++    for target in ["missing", "disabled", "inert-child", "hidden-child", "ax-hidden-child", "zero"] {
++        rt.update(|_, tx| tx.focus_if_unfocused(target));
++        rt.frame(0.0);
++        assert_eq!(focus(&rt), None, "rejected {target}");
++    }
++    rt.update(|s, tx| { s.modal = true; tx.focus_if_unfocused("outside"); });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("modal-child"));
++    assert_eq!(ax_focus(&rt), focus(&rt));
++}
++
++#[test]
++fn conditional_focus_runs_after_a_new_declarative_editor_request() {
++    let mut rt = runtime(Form { question: true, ..Form::default() });
++    rt.update(|s, tx| {
++        s.editor = true;
++        s.custom.focused = true;
++        tx.focus_if_unfocused("outside");
++    });
++    rt.frame(0.0);
++    assert_eq!(focus(&rt).as_deref(), Some("custom"));
++    assert_eq!(ax_focus(&rt), focus(&rt));
++    assert!(rt.state.picks.is_empty());
++    assert_eq!(rt.state.submits, 0);
++}
++
++#[test]
++fn conditional_binding_replacement_ignores_removed_focus_and_uses_only_the_new_tree() {
++    fn bindings(s: &Form, _: &mut Cx<Form>) -> El {
++        col().key(format!("binding-{}", s.binding)).size(200.0, 100.0)
++            .child(control("choice").on_press(|s: &mut Form| s.picks.push(7)))
++    }
++    let mut rt = Runtime::new(Form::default(), bindings, (200.0, 100.0), Env::default());
++    rt.frame(0.0);
++    rt.update(|_, tx| tx.focus("binding-0/choice"));
++    rt.frame(0.0);
++    rt.update(|s, tx| { s.binding = 1; tx.focus_if_unfocused("binding-1/choice"); });
++    rt.frame(0.0);
++    let focused = rt.elements().into_iter().find(|e| e.focused).expect("new binding focus");
++    assert!(focused.path.contains("/binding-1/") || focused.path.starts_with("binding-1/"));
++    assert!(!focused.path.contains("binding-0"));
++    assert_eq!(ax_focus(&rt).as_deref(), Some("choice"));
++    assert!(rt.state.picks.is_empty());
++    key(&mut rt, Key::Text(" ".into()));
++    assert_eq!(rt.state.picks, [7]);
++}
