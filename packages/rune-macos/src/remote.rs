@@ -193,6 +193,358 @@ pub struct RunEvent {
     pub payload: Value,
 }
 
+/// Existing Remote v1 question grammar. Raw option labels remain wire identities.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
+}
+impl QuestionOption {
+    /// The recommended suffix affects presentation only. Never send this display text as an answer.
+    pub fn display_label(&self) -> &str {
+        let suffix = "(recommended)";
+        if self.label.len() >= suffix.len() {
+            let split = self.label.len() - suffix.len();
+            if self.label.is_char_boundary(split)
+                && self.label[split..].eq_ignore_ascii_case(suffix)
+            {
+                let shown = self.label[..split].trim_end_matches(question_whitespace);
+                if !shown.is_empty() {
+                    return shown;
+                }
+            }
+        }
+        &self.label
+    }
+    pub fn recommended(&self) -> bool {
+        self.display_label() != self.label
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Question {
+    pub question: String,
+    pub header: String,
+    pub multi_select: bool,
+    pub options: Vec<QuestionOption>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StreamQuestion {
+    pub prompt_id: String,
+    pub stream_id: String,
+    pub chat_id: String,
+    pub tool_call_id: String,
+    pub questions: Vec<Question>,
+    pub expires_at: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunQuestion {
+    pub prompt_id: String,
+    pub questions: Vec<Question>,
+    pub tool_call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+/// Local binding supplied by the owner of an already validated run event. The prompt
+/// payload does not itself prove its run identity. This wrapper is never a wire DTO.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunQuestionSnapshot {
+    pub run_id: String,
+    pub question: RunQuestion,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum QuestionAnswer {
+    #[serde(rename = "option")]
+    Option {
+        #[serde(rename = "questionIndex")]
+        question_index: usize,
+        answer: String,
+    },
+    #[serde(rename = "custom")]
+    Custom {
+        #[serde(rename = "questionIndex")]
+        question_index: usize,
+        answer: String,
+    },
+    #[serde(rename = "multi")]
+    Multi {
+        #[serde(rename = "questionIndex")]
+        question_index: usize,
+        selected: Vec<String>,
+    },
+}
+impl QuestionAnswer {
+    pub fn question_index(&self) -> usize {
+        match self {
+            Self::Option { question_index, .. }
+            | Self::Custom { question_index, .. }
+            | Self::Multi { question_index, .. } => *question_index,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuestionResponse {
+    pub cancelled: bool,
+    pub answers: Vec<QuestionAnswer>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuestionReceipt {
+    pub prompt_id: String,
+    pub resolved_at: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunQuestionReceipt {
+    pub run_id: String,
+    pub prompt_id: String,
+    pub outcome: String,
+    pub resolved_at: String,
+}
+
+// ECMAScript trim/\s, matching the shared question grammar, including BOM but not NEL.
+fn question_whitespace(c: char) -> bool {
+    matches!(c, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}'
+        | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}'
+        | '\u{205f}' | '\u{3000}' | '\u{feff}')
+}
+fn question_text(value: &str, max: usize) -> Result<String> {
+    let value = value.trim_matches(question_whitespace);
+    if value.is_empty() || value.chars().count() > max {
+        return Err(invalid(
+            "Question text is empty or exceeds its character limit.",
+        ));
+    }
+    Ok(value.into())
+}
+fn question_date(value: &str) -> Result<()> {
+    let bytes = value.as_bytes();
+    let digits = |range: std::ops::Range<usize>| {
+        bytes
+            .get(range)
+            .is_some_and(|s| s.iter().all(u8::is_ascii_digit))
+    };
+    let structure = bytes.len() >= 20
+        && bytes.len() <= 64
+        && digits(0..4)
+        && digits(5..7)
+        && digits(8..10)
+        && digits(11..13)
+        && digits(14..16)
+        && digits(17..19)
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && &bytes[17..19] <= b"59".as_slice();
+    if !structure {
+        return Err(invalid(
+            "Question date must be a bounded strict RFC 3339 instant.",
+        ));
+    }
+    let mut end = 19;
+    if bytes.get(end) == Some(&b'.') {
+        end += 1;
+        let start = end;
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        if start == end {
+            return Err(invalid("Invalid question date fraction."));
+        }
+    }
+    let zone = &bytes[end..];
+    if !(zone == b"Z"
+        || (zone.len() == 6
+            && matches!(zone[0], b'+' | b'-')
+            && zone[1..3].iter().all(u8::is_ascii_digit)
+            && zone[3] == b':'
+            && zone[4..6].iter().all(u8::is_ascii_digit)
+            && &zone[1..3] <= b"23".as_slice()
+            && &zone[4..6] <= b"59".as_slice()))
+        || DateTime::parse_from_rfc3339(value).is_err()
+    {
+        return Err(invalid("Invalid question date."));
+    }
+    Ok(())
+}
+fn validate_questions(questions: &mut [Question]) -> Result<()> {
+    if !(1..=4).contains(&questions.len()) {
+        return Err(invalid("A questionnaire needs 1 to 4 questions."));
+    }
+    let mut seen_questions = std::collections::HashSet::new();
+    for question in questions {
+        question.question = question_text(&question.question, 1000)?;
+        question.header = question_text(&question.header, 16)?;
+        if !seen_questions.insert(question.question.clone())
+            || !(2..=5).contains(&question.options.len())
+        {
+            return Err(invalid(
+                "Questions must be unique and offer 2 to 5 options.",
+            ));
+        }
+        let mut labels = std::collections::HashSet::new();
+        for option in &mut question.options {
+            option.label = question_text(&option.label, 60)?;
+            option.description = question_text(&option.description, 2000)?;
+            let display = option.display_label();
+            if matches!(display, "Other" | "Type something." | "Next")
+                || !labels.insert(display.to_owned())
+            {
+                return Err(invalid(
+                    "Question option display labels must be unique and non-reserved.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+fn parse_question_value<T: DeserializeOwned>(value: Value) -> Result<T> {
+    serde_json::from_value(value).map_err(|_| invalid("Invalid question fields or types."))
+}
+fn validate_stream_question(question: &mut StreamQuestion, stream: &str, chat: &str) -> Result<()> {
+    for id in [
+        &question.prompt_id,
+        &question.stream_id,
+        &question.chat_id,
+        &question.tool_call_id,
+        stream,
+        chat,
+    ] {
+        identifier(id)?;
+    }
+    if question.stream_id != stream || question.chat_id != chat {
+        return Err(invalid(
+            "The question belongs to a different stream or chat.",
+        ));
+    }
+    validate_questions(&mut question.questions)?;
+    question_date(&question.expires_at)
+}
+/// Parse an existing GET /streams/{id}/question response and bind both identities.
+pub fn parse_stream_question(
+    value: Value,
+    stream: &str,
+    chat: &str,
+) -> Result<Option<StreamQuestion>> {
+    identifier(stream)?;
+    identifier(chat)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("Invalid question snapshot."))?;
+    if object.len() != 1 || !object.contains_key("question") {
+        return Err(invalid("Invalid question snapshot fields."));
+    }
+    if object["question"].is_null() {
+        return Ok(None);
+    }
+    let mut question: StreamQuestion = parse_question_value(object["question"].clone())?;
+    validate_stream_question(&mut question, stream, chat)?;
+    Ok(Some(question))
+}
+/// Run question_required/snapshot entries have no run/chat ID. The caller must
+/// validate the surrounding event before binding this local run ID. No GET route exists.
+pub fn parse_run_question(value: Value, expected_run_id: &str) -> Result<RunQuestionSnapshot> {
+    identifier(expected_run_id)?;
+    // Explicit null is not an omitted optional expiry in Remote v1.
+    if value.get("expiresAt").is_some_and(Value::is_null) {
+        return Err(invalid(
+            "Run question expiry must be omitted or a valid instant.",
+        ));
+    }
+    let mut question: RunQuestion = parse_question_value(value)?;
+    identifier(&question.prompt_id)?;
+    identifier(&question.tool_call_id)?;
+    validate_questions(&mut question.questions)?;
+    if let Some(date) = &question.expires_at {
+        question_date(date)?;
+    }
+    Ok(RunQuestionSnapshot {
+        run_id: expected_run_id.into(),
+        question,
+    })
+}
+/// Omitted question indices are skipped. Cancellation is a distinct valid outcome;
+/// any supplied answers must still match the prompt even when cancelled is true.
+pub fn parse_question_response(value: Value, questions: &[Question]) -> Result<QuestionResponse> {
+    let mut prompt = questions.to_vec();
+    validate_questions(&mut prompt)?;
+    let mut response: QuestionResponse = parse_question_value(value)?;
+    if response.answers.len() > prompt.len() {
+        return Err(invalid("Too many question answers."));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for answer in &mut response.answers {
+        let index = answer.question_index();
+        let question = prompt
+            .get(index)
+            .ok_or_else(|| invalid("Question answer index is outside this prompt."))?;
+        if !seen.insert(index) {
+            return Err(invalid("A question may be answered only once."));
+        }
+        let has = |label: &str| question.options.iter().any(|o| o.label == label);
+        match answer {
+            QuestionAnswer::Option { answer, .. } if !question.multi_select => {
+                *answer = question_text(answer, 60)?;
+                if !has(answer) {
+                    return Err(invalid("The selected option is not in this question."));
+                }
+            }
+            QuestionAnswer::Custom { answer, .. } => *answer = question_text(answer, 4000)?,
+            QuestionAnswer::Multi { selected, .. } if question.multi_select => {
+                let unique: std::collections::HashSet<_> = selected.iter().collect();
+                if selected.is_empty()
+                    || selected.len() > 5
+                    || unique.len() != selected.len()
+                    || selected.iter().any(|s| !has(s))
+                {
+                    return Err(invalid(
+                        "Select unique raw option labels from this question.",
+                    ));
+                }
+            }
+            _ => return Err(invalid("The answer kind does not match this question.")),
+        }
+    }
+    Ok(response)
+}
+fn question_body(response: &QuestionResponse, questions: &[Question]) -> Result<Value> {
+    let value =
+        serde_json::to_value(response).map_err(|_| invalid("Invalid question response."))?;
+    serde_json::to_value(parse_question_response(value, questions)?)
+        .map_err(|_| invalid("Invalid question response."))
+}
+fn validate_question_receipt(receipt: &QuestionReceipt, prompt: &str) -> Result<()> {
+    identifier(&receipt.prompt_id)?;
+    if receipt.prompt_id != prompt {
+        return Err(invalid("The host acknowledged a different question."));
+    }
+    question_date(&receipt.resolved_at)
+}
+fn validate_run_question_receipt(
+    receipt: &RunQuestionReceipt,
+    run: &str,
+    prompt: &str,
+) -> Result<()> {
+    identifier(&receipt.run_id)?;
+    identifier(&receipt.prompt_id)?;
+    if receipt.run_id != run
+        || receipt.prompt_id != prompt
+        || !matches!(receipt.outcome.as_str(), "answered" | "expired")
+    {
+        return Err(invalid(
+            "The host acknowledged a different run/question or unsupported outcome.",
+        ));
+    }
+    question_date(&receipt.resolved_at)
+}
+
 #[derive(Debug)]
 struct PinnedVerifier {
     inner: Arc<WebPkiServerVerifier>,
@@ -324,6 +676,7 @@ fn http(trust: Option<&Trust>, pin: Option<&str>, sealed_bootstrap: bool) -> Res
     Http::builder()
         .use_preconfigured_tls(config)
         .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .no_proxy()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
@@ -670,6 +1023,71 @@ impl Client {
     pub fn stream_status(&self, id: &str) -> Result<Value> {
         identifier(id)?;
         self.get(&format!("/streams/{id}"))
+    }
+    /// Read the authoritative pending stream question once. A null question is settled/absent.
+    pub fn stream_question(&self, stream: &str, chat: &str) -> Result<Option<StreamQuestion>> {
+        identifier(stream)?;
+        identifier(chat)?;
+        parse_stream_question(
+            self.get(&format!("/streams/{stream}/question"))?,
+            stream,
+            chat,
+        )
+    }
+    /// Validate against the caller's bound prompt before any write. The caller retains
+    /// the same key and immutable intent after an uncertain result; this method never retries.
+    pub fn respond_question(
+        &self,
+        stream: &str,
+        chat: &str,
+        prompt_id: &str,
+        pending: &StreamQuestion,
+        response: &QuestionResponse,
+        key: &str,
+    ) -> Result<QuestionReceipt> {
+        identifier(prompt_id)?;
+        let mut pending = pending.clone();
+        validate_stream_question(&mut pending, stream, chat)?;
+        if pending.prompt_id != prompt_id {
+            return Err(invalid("The pending question identity changed."));
+        }
+        let body = question_body(response, &pending.questions)?;
+        let receipt: QuestionReceipt = self.post(
+            &format!("/questions/{prompt_id}/respond"),
+            body,
+            key,
+            &[200],
+        )?;
+        validate_question_receipt(&receipt, prompt_id)?;
+        Ok(receipt)
+    }
+    /// The run binding comes from the caller's validated event, never from colocation
+    /// or fields invented inside the prompt payload. Expiry remains host-owned.
+    pub fn respond_run_question(
+        &self,
+        run: &str,
+        prompt_id: &str,
+        pending: &RunQuestionSnapshot,
+        response: &QuestionResponse,
+        key: &str,
+    ) -> Result<RunQuestionReceipt> {
+        identifier(run)?;
+        identifier(prompt_id)?;
+        if pending.run_id != run || pending.question.prompt_id != prompt_id {
+            return Err(invalid("The pending run/question identity changed."));
+        }
+        let value = serde_json::to_value(&pending.question)
+            .map_err(|_| invalid("Invalid run question."))?;
+        let pending = parse_run_question(value, run)?;
+        let body = question_body(response, &pending.question.questions)?;
+        let receipt: RunQuestionReceipt = self.post(
+            &format!("/runs/{run}/questions/{prompt_id}/respond"),
+            body,
+            key,
+            &[200],
+        )?;
+        validate_run_question_receipt(&receipt, run, prompt_id)?;
+        Ok(receipt)
     }
     pub fn stream_approval(&self, id: &str) -> Result<Value> {
         identifier(id)?;
@@ -1222,6 +1640,655 @@ mod pairing_tests {
             .err()
             .unwrap();
         assert!(wrong.message.contains("did not authenticate"));
+        server.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::{tests::*, *};
+    use std::{io::ErrorKind, thread};
+
+    fn questions() -> Value {
+        json!([
+            {"question":"Which report?","header":"Report","multiSelect":false,"options":[
+                {"label":"Brief (Recommended)","description":"A short report."},
+                {"label":"Full","description":"The whole report."}]},
+            {"question":"What should it include?","header":"Include","multiSelect":true,"options":[
+                {"label":"Costs","description":"The cost estimate."},
+                {"label":"Risks","description":"The risk estimate."}]}
+        ])
+    }
+    fn stream_value() -> Value {
+        json!({"question":{"promptId":"q-report","streamId":"s-report","chatId":"chat-report",
+            "toolCallId":"call-report","questions":questions(),"expiresAt":"2026-11-06T12:00:00.000Z"}})
+    }
+    fn run_value() -> Value {
+        json!({"promptId":"q-report","toolCallId":"call-report","questions":questions()})
+    }
+    fn stream() -> StreamQuestion {
+        parse_stream_question(stream_value(), "s-report", "chat-report")
+            .unwrap()
+            .unwrap()
+    }
+    fn response(value: Value) -> QuestionResponse {
+        parse_question_response(value, &stream().questions).unwrap()
+    }
+    #[test]
+    fn question_raw_recommended_identity_and_unicode_display() {
+        let pending = stream();
+        let option = &pending.questions[0].options[0];
+        assert_eq!(option.label, "Brief (Recommended)");
+        assert_eq!(option.display_label(), "Brief");
+        assert!(option.recommended());
+        let answer = response(
+            json!({"cancelled":false,"answers":[{"questionIndex":0,"kind":"option","answer":"Brief (Recommended)"}]}),
+        );
+        assert_eq!(
+            serde_json::to_value(answer).unwrap(),
+            json!({"cancelled":false,"answers":[{"questionIndex":0,"kind":"option","answer":"Brief (Recommended)"}]})
+        );
+        assert!(parse_question_response(json!({"cancelled":false,"answers":[{"questionIndex":0,"kind":"option","answer":"Brief"}]}), &pending.questions).is_err());
+        let marked = QuestionOption {
+            label: "報告\u{feff}(rEcOmMeNdEd)".into(),
+            description: "Report".into(),
+        };
+        assert_eq!(marked.display_label(), "報告");
+        assert_eq!(
+            QuestionOption {
+                label: "(Recommended)".into(),
+                description: "Literal".into()
+            }
+            .display_label(),
+            "(Recommended)"
+        );
+    }
+    #[test]
+    fn question_single_multi_custom_skips_and_cancel_are_distinct() {
+        let answer = response(json!({"cancelled":false,"answers":[
+            {"questionIndex":0,"kind":"option","answer":"  Full  "},
+            {"questionIndex":1,"kind":"multi","selected":["Risks","Costs"]}]}));
+        assert_eq!(
+            answer.answers,
+            vec![
+                QuestionAnswer::Option {
+                    question_index: 0,
+                    answer: "Full".into()
+                },
+                QuestionAnswer::Multi {
+                    question_index: 1,
+                    selected: vec!["Risks".into(), "Costs".into()]
+                }
+            ]
+        );
+        let answer = response(
+            json!({"cancelled":false,"answers":[{"questionIndex":1,"kind":"custom","answer":"\u{feff}  My own answer\n"}]}),
+        );
+        assert_eq!(
+            answer.answers,
+            vec![QuestionAnswer::Custom {
+                question_index: 1,
+                answer: "My own answer".into()
+            }]
+        );
+        assert!(!response(json!({"cancelled":false,"answers":[]})).cancelled);
+        assert!(response(json!({"cancelled":true,"answers":[]})).cancelled);
+        // The shared grammar accepts cancellation with otherwise valid answers.
+        assert_eq!(response(json!({"cancelled":true,"answers":[{"questionIndex":0,"kind":"custom","answer":"Later"}]})).answers.len(),1);
+    }
+    #[test]
+    fn question_foreign_indices_duplicate_indices_and_wrong_answer_modes_fail() {
+        let pending = stream();
+        let invalid_answers = [
+            json!([{"questionIndex":2,"kind":"custom","answer":"foreign"}]),
+            json!([{"questionIndex":-1,"kind":"custom","answer":"foreign"}]),
+            json!([{"questionIndex":0.5,"kind":"custom","answer":"foreign"}]),
+            json!([{"questionIndex":0,"kind":"custom","answer":"a"},{"questionIndex":0,"kind":"custom","answer":"b"}]),
+            json!([{"questionIndex":0,"kind":"option","answer":"Invented"}]),
+            json!([{"questionIndex":0,"kind":"multi","selected":["Full"]}]),
+            json!([{"questionIndex":1,"kind":"option","answer":"Costs"}]),
+            json!([{"questionIndex":1,"kind":"multi","selected":[]}]),
+            json!([{"questionIndex":1,"kind":"multi","selected":["Costs","Costs"]}]),
+            json!([{"questionIndex":1,"kind":"multi","selected":["Costs","Foreign"]}]),
+            json!([{"questionIndex":1,"kind":"multi","selected":[" Costs"]}]),
+            json!([{"questionIndex":0,"kind":"custom","answer":" \n "}]),
+            json!([{"questionIndex":0,"kind":"custom","answer":"ok","selected":[]}]),
+            json!([{"questionIndex":0,"kind":"other","answer":"ok"}]),
+        ];
+        for answers in invalid_answers {
+            assert!(
+                parse_question_response(
+                    json!({"cancelled":false,"answers":answers}),
+                    &pending.questions
+                )
+                .is_err(),
+                "{answers}"
+            );
+        }
+        for value in [
+            json!({"answers":[]}),
+            json!({"cancelled":"false","answers":[]}),
+            json!({"cancelled":false,"answers":[],"timedOut":true}),
+            json!({"cancelled":false,"answers":[],"promptId":"q-other"}),
+        ] {
+            assert!(parse_question_response(value, &pending.questions).is_err());
+        }
+    }
+    #[test]
+    fn question_unicode_codepoint_limits_and_ecmascript_whitespace() {
+        // Astral characters count as one code point, not bytes or UTF-16 units.
+        for (field, maximum) in [
+            ("question", 1000),
+            ("header", 16),
+            ("label", 60),
+            ("description", 2000),
+        ] {
+            let mut value = stream_value();
+            let target = if matches!(field, "label" | "description") {
+                &mut value["question"]["questions"][0]["options"][0][field]
+            } else {
+                &mut value["question"]["questions"][0][field]
+            };
+            *target = json!("🦀".repeat(maximum));
+            assert!(
+                parse_stream_question(value.clone(), "s-report", "chat-report").is_ok(),
+                "{field} at limit"
+            );
+            let target = if matches!(field, "label" | "description") {
+                &mut value["question"]["questions"][0]["options"][0][field]
+            } else {
+                &mut value["question"]["questions"][0][field]
+            };
+            *target = json!("🦀".repeat(maximum + 1));
+            assert!(
+                parse_stream_question(value, "s-report", "chat-report").is_err(),
+                "{field} over limit"
+            );
+        }
+        let pending = stream();
+        assert!(parse_question_response(json!({"cancelled":false,"answers":[{"questionIndex":0,"kind":"custom","answer":"🦀".repeat(4000)}]}), &pending.questions).is_ok());
+        assert!(parse_question_response(json!({"cancelled":false,"answers":[{"questionIndex":0,"kind":"custom","answer":"🦀".repeat(4001)}]}), &pending.questions).is_err());
+        let result = response(
+            json!({"cancelled":false,"answers":[{"questionIndex":0,"kind":"custom","answer":"\u{0085}ok\u{0085}"}]}),
+        );
+        assert_eq!(
+            result.answers[0],
+            QuestionAnswer::Custom {
+                question_index: 0,
+                answer: "\u{0085}ok\u{0085}".into()
+            }
+        );
+    }
+    #[test]
+    fn question_cardinality_duplicates_reserved_and_strict_fields() {
+        for count in [0, 5] {
+            let mut value = stream_value();
+            value["question"]["questions"] = json!(vec![questions()[0].clone(); count]);
+            assert!(parse_stream_question(value, "s-report", "chat-report").is_err());
+        }
+        let mut four = stream_value();
+        four["question"]["questions"] = json!(
+            (0..4)
+                .map(|i| {
+                    let mut q = questions()[0].clone();
+                    q["question"] = json!(format!("Question {i}"));
+                    q
+                })
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            parse_stream_question(four, "s-report", "chat-report")
+                .unwrap()
+                .unwrap()
+                .questions
+                .len(),
+            4
+        );
+        for count in [1, 6] {
+            let mut value = stream_value();
+            value["question"]["questions"][0]["options"] = json!(
+                (0..count)
+                    .map(|i| json!({"label":format!("Option {i}"),"description":"Description"}))
+                    .collect::<Vec<_>>()
+            );
+            assert!(parse_stream_question(value, "s-report", "chat-report").is_err());
+        }
+        let mut five = stream_value();
+        five["question"]["questions"][0]["options"] = json!(
+            (0..5)
+                .map(|i| json!({"label":format!("Option {i}"),"description":"Description"}))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            parse_stream_question(five, "s-report", "chat-report")
+                .unwrap()
+                .unwrap()
+                .questions[0]
+                .options
+                .len(),
+            5
+        );
+        for label in [
+            "Brief",
+            "Brief (recommended)",
+            "Other (Recommended)",
+            "Type something.",
+            "Next",
+        ] {
+            let mut value = stream_value();
+            value["question"]["questions"][0]["options"][1]["label"] = json!(label);
+            assert!(
+                parse_stream_question(value, "s-report", "chat-report").is_err(),
+                "{label}"
+            );
+        }
+        let mut duplicate = stream_value();
+        duplicate["question"]["questions"][1]["question"] = json!(" Which report? ");
+        assert!(parse_stream_question(duplicate, "s-report", "chat-report").is_err());
+        for path in [
+            vec!["question"],
+            vec!["question", "questions"],
+            vec!["question", "questions", "options"],
+        ] {
+            let mut value = stream_value();
+            let obj = match path.len() {
+                1 => &mut value["question"],
+                2 => &mut value["question"]["questions"][0],
+                _ => &mut value["question"]["questions"][0]["options"][0],
+            };
+            obj["unexpected"] = json!(true);
+            assert!(parse_stream_question(value, "s-report", "chat-report").is_err());
+        }
+        let mut value = stream_value();
+        value["question"]["questions"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("multiSelect");
+        assert!(parse_stream_question(value, "s-report", "chat-report").is_err());
+    }
+    #[test]
+    fn question_stream_and_run_shapes_do_not_invent_run_fields() {
+        assert!(
+            parse_stream_question(json!({"question":null}), "s-report", "chat-report")
+                .unwrap()
+                .is_none()
+        );
+        for value in [
+            json!({}),
+            json!({"question":null,"extra":true}),
+            json!({"question":run_value()}),
+        ] {
+            assert!(parse_stream_question(value, "s-report", "chat-report").is_err());
+        }
+        assert!(parse_stream_question(stream_value(), "s-other", "chat-report").is_err());
+        assert!(parse_stream_question(stream_value(), "s-report", "chat-other").is_err());
+        let pending = parse_run_question(run_value(), "run-report").unwrap();
+        assert_eq!(pending.run_id, "run-report");
+        assert_eq!(pending.question.expires_at, None);
+        assert_eq!(
+            serde_json::to_value(&pending.question).unwrap(),
+            run_value()
+        );
+        let mut value = run_value();
+        value["expiresAt"] = json!("2026-11-06T12:00:00+05:30");
+        assert_eq!(
+            parse_run_question(value, "run-report")
+                .unwrap()
+                .question
+                .expires_at
+                .as_deref(),
+            Some("2026-11-06T12:00:00+05:30")
+        );
+        for field in ["streamId", "chatId", "runId"] {
+            let mut value = run_value();
+            value[field] = json!("foreign");
+            assert!(parse_run_question(value, "run-report").is_err());
+        }
+        let mut value = run_value();
+        value["expiresAt"] = Value::Null;
+        assert!(parse_run_question(value, "run-report").is_err());
+        assert!(parse_run_question(stream_value()["question"].clone(), "run-report").is_err());
+        for field in ["promptId", "streamId", "chatId", "toolCallId", "expiresAt"] {
+            let mut value = stream_value();
+            value["question"].as_object_mut().unwrap().remove(field);
+            assert!(
+                parse_stream_question(value, "s-report", "chat-report").is_err(),
+                "missing {field}"
+            );
+        }
+    }
+    #[test]
+    fn question_identity_and_date_validation_rejects_unsafe_routes_and_impossible_instants() {
+        for id in ["", "..", "q/foreign", "q?foreign", "q%2fforeign"] {
+            let mut value = stream_value();
+            value["question"]["promptId"] = json!(id);
+            assert!(parse_stream_question(value, "s-report", "chat-report").is_err());
+        }
+        let mut value = stream_value();
+        value["question"]["toolCallId"] = json!("a".repeat(129));
+        assert!(parse_stream_question(value, "s-report", "chat-report").is_err());
+        for date in [
+            "2026-02-29T12:00:00Z",
+            "2026-11-06t12:00:00Z",
+            "2026-11-06T12:00:00z",
+            "2026-11-06T12:00:60Z",
+            "2026-11-06T24:00:00Z",
+            "2026-11-06T12:00:00+24:00",
+            "2026-11-06T12:00:00.Z",
+            "2026-11-06",
+            "2026-11-06T12:00:00Z ",
+        ] {
+            let mut value = stream_value();
+            value["question"]["expiresAt"] = json!(date);
+            assert!(
+                parse_stream_question(value, "s-report", "chat-report").is_err(),
+                "{date}"
+            );
+        }
+        let mut value = stream_value();
+        value["question"]["expiresAt"] = json!(format!("2026-11-06T12:00:00.{}Z", "1".repeat(50)));
+        assert!(parse_stream_question(value, "s-report", "chat-report").is_err());
+        // The transport does not manufacture an expiry outcome from the local clock.
+        let mut value = stream_value();
+        value["question"]["expiresAt"] = json!("2000-02-29T12:00:00.123456789Z");
+        assert!(parse_stream_question(value, "s-report", "chat-report").is_ok());
+    }
+    #[test]
+    fn question_malformed_foreign_prompt_and_foreign_answers_never_reach_http() {
+        let f = fixture();
+        f.listener.set_nonblocking(true).unwrap();
+        let client = Client::new(f.connection, "fixture-bearer-not-real".into()).unwrap();
+        let pending = stream();
+        let good = response(json!({"cancelled":false,"answers":[]}));
+        assert!(
+            client
+                .respond_question(
+                    "s-report",
+                    "chat-report",
+                    "q-other",
+                    &pending,
+                    &good,
+                    "stable-key"
+                )
+                .is_err()
+        );
+        assert!(
+            client
+                .respond_question(
+                    "s-other",
+                    "chat-report",
+                    "q-report",
+                    &pending,
+                    &good,
+                    "stable-key"
+                )
+                .is_err()
+        );
+        assert!(
+            client
+                .respond_question(
+                    "s-report",
+                    "chat-other",
+                    "q-report",
+                    &pending,
+                    &good,
+                    "stable-key"
+                )
+                .is_err()
+        );
+        let invalid = QuestionResponse {
+            cancelled: false,
+            answers: vec![QuestionAnswer::Option {
+                question_index: 0,
+                answer: "Foreign".into(),
+            }],
+        };
+        assert!(
+            client
+                .respond_question(
+                    "s-report",
+                    "chat-report",
+                    "q-report",
+                    &pending,
+                    &invalid,
+                    "stable-key"
+                )
+                .is_err()
+        );
+        let mut malformed = pending.clone();
+        malformed.questions[0].options.clear();
+        assert!(
+            client
+                .respond_question(
+                    "s-report",
+                    "chat-report",
+                    "q-report",
+                    &malformed,
+                    &good,
+                    "stable-key"
+                )
+                .is_err()
+        );
+        assert!(
+            client
+                .respond_question(
+                    "s-report",
+                    "chat-report",
+                    "q-report",
+                    &pending,
+                    &good,
+                    "bad/key"
+                )
+                .is_err()
+        );
+        let run = parse_run_question(run_value(), "run-report").unwrap();
+        assert!(
+            client
+                .respond_run_question("run-other", "q-report", &run, &good, "stable-key")
+                .is_err()
+        );
+        assert!(
+            client
+                .respond_run_question("run-report", "q-other", &run, &good, "stable-key")
+                .is_err()
+        );
+        assert!(
+            client
+                .respond_run_question("run-report", "q-report", &run, &invalid, "stable-key")
+                .is_err()
+        );
+        assert_eq!(
+            f.listener.accept().unwrap_err().kind(),
+            ErrorKind::WouldBlock,
+            "invalid requests must not open even a TCP connection"
+        );
+    }
+    #[test]
+    fn question_receipts_require_exact_prompt_run_and_strict_dates() {
+        let valid: QuestionReceipt = parse_question_value(
+            json!({"promptId":"q-report","resolvedAt":"2026-11-06T12:00:00Z"}),
+        )
+        .unwrap();
+        validate_question_receipt(&valid, "q-report").unwrap();
+        assert!(validate_question_receipt(&valid, "q-other").is_err());
+        let mut bad = valid.clone();
+        bad.resolved_at = "2026-02-30T00:00:00Z".into();
+        assert!(validate_question_receipt(&bad, "q-report").is_err());
+        assert!(
+            parse_question_value::<QuestionReceipt>(
+                json!({"promptId":"q-report","resolvedAt":"2026-11-06T12:00:00Z","extra":true})
+            )
+            .is_err()
+        );
+        let valid:RunQuestionReceipt=parse_question_value(json!({"runId":"run-report","promptId":"q-report","outcome":"answered","resolvedAt":"2026-11-06T12:00:00Z"})).unwrap();
+        validate_run_question_receipt(&valid, "run-report", "q-report").unwrap();
+        assert!(validate_run_question_receipt(&valid, "run-other", "q-report").is_err());
+        assert!(validate_run_question_receipt(&valid, "run-report", "q-other").is_err());
+        let mut expired = valid.clone();
+        expired.outcome = "expired".into();
+        validate_run_question_receipt(&expired, "run-report", "q-report").unwrap();
+        for outcome in ["cancelled", "dismissed", "unknown"] {
+            let mut bad = valid.clone();
+            bad.outcome = outcome.into();
+            assert!(validate_run_question_receipt(&bad, "run-report", "q-report").is_err());
+        }
+    }
+    #[test]
+    fn question_pinned_https_uses_existing_routes_body_and_stable_keys_once() {
+        let f = fixture();
+        let client = Client::new(f.connection, "fixture-bearer-not-real".into()).unwrap();
+        let (finished, response_received) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            for step in 0..5 {
+                let (socket, _) = f.listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut tls = rustls::StreamOwned::new(
+                    rustls::ServerConnection::new(f.config.clone()).unwrap(),
+                    socket,
+                );
+                let request = read_request(&mut tls);
+                let lower = request.to_ascii_lowercase();
+                assert!(lower.contains("authorization: bearer fixture-bearer-not-real"));
+                match step {
+                    0 => {
+                        assert!(
+                            request.starts_with("GET /api/aiden/v1/streams/s-report/question ")
+                        );
+                        respond(
+                            &mut tls,
+                            "200 OK",
+                            "application/json",
+                            &stream_value().to_string(),
+                        );
+                    }
+                    1 => {
+                        assert!(
+                            request.starts_with("POST /api/aiden/v1/questions/q-report/respond ")
+                        );
+                        assert!(lower.contains("idempotency-key: stable-stream-key"));
+                        let body: Value =
+                            serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap())
+                                .unwrap();
+                        assert_eq!(
+                            body,
+                            json!({"cancelled":false,"answers":[{"questionIndex":0,"kind":"option","answer":"Brief (Recommended)"},{"questionIndex":1,"kind":"multi","selected":["Costs","Risks"]}]})
+                        );
+                        respond(
+                            &mut tls,
+                            "200 OK",
+                            "application/json",
+                            r#"{"promptId":"q-report","resolvedAt":"2026-11-06T12:00:00Z"}"#,
+                        );
+                    }
+                    2 => {
+                        assert!(request.starts_with(
+                            "POST /api/aiden/v1/runs/run-report/questions/q-report/respond "
+                        ));
+                        assert!(lower.contains("idempotency-key: stable-run-key"));
+                        let body: Value =
+                            serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap())
+                                .unwrap();
+                        assert_eq!(body, json!({"cancelled":true,"answers":[]}));
+                        respond(
+                            &mut tls,
+                            "200 OK",
+                            "application/json",
+                            r#"{"runId":"run-report","promptId":"q-report","outcome":"answered","resolvedAt":"2026-11-06T12:00:00Z"}"#,
+                        );
+                    }
+                    3 => {
+                        assert!(
+                            request.starts_with("POST /api/aiden/v1/questions/q-report/respond ")
+                        );
+                        assert!(lower.contains("idempotency-key: mismatched-receipt-key"));
+                        respond(
+                            &mut tls,
+                            "200 OK",
+                            "application/json",
+                            r#"{"promptId":"q-other","resolvedAt":"2026-11-06T12:00:00Z"}"#,
+                        );
+                    }
+                    _ => {
+                        assert!(
+                            request.starts_with("POST /api/aiden/v1/questions/q-report/respond ")
+                        );
+                        assert!(lower.contains("idempotency-key: uncertain-original-key"));
+                        let body: Value =
+                            serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap())
+                                .unwrap();
+                        assert_eq!(body, json!({"cancelled":true,"answers":[]}));
+                        // The host consumed the write, but no acknowledgement reaches the caller.
+                        drop(tls);
+                        response_received
+                            .recv_timeout(Duration::from_secs(5))
+                            .unwrap();
+                    }
+                }
+            }
+            f.listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                f.listener.accept().unwrap_err().kind(),
+                ErrorKind::WouldBlock,
+                "no automatic write retry"
+            );
+        });
+        let pending = client
+            .stream_question("s-report", "chat-report")
+            .unwrap()
+            .unwrap();
+        let answer = response(
+            json!({"cancelled":false,"answers":[{"questionIndex":0,"kind":"option","answer":"Brief (Recommended)"},{"questionIndex":1,"kind":"multi","selected":["Costs","Risks"]}]}),
+        );
+        assert_eq!(
+            client
+                .respond_question(
+                    "s-report",
+                    "chat-report",
+                    "q-report",
+                    &pending,
+                    &answer,
+                    "stable-stream-key"
+                )
+                .unwrap()
+                .prompt_id,
+            "q-report"
+        );
+        let run = parse_run_question(run_value(), "run-report").unwrap();
+        let cancel = response(json!({"cancelled":true,"answers":[]}));
+        assert_eq!(
+            client
+                .respond_run_question("run-report", "q-report", &run, &cancel, "stable-run-key")
+                .unwrap()
+                .outcome,
+            "answered"
+        );
+        assert!(
+            client
+                .respond_question(
+                    "s-report",
+                    "chat-report",
+                    "q-report",
+                    &pending,
+                    &answer,
+                    "mismatched-receipt-key"
+                )
+                .is_err()
+        );
+        let uncertain = client
+            .respond_question(
+                "s-report",
+                "chat-report",
+                "q-report",
+                &pending,
+                &cancel,
+                "uncertain-original-key",
+            )
+            .unwrap_err();
+        assert_eq!(uncertain.status, None);
+        assert_eq!(uncertain.code, "invalid_response");
+        finished.send(()).unwrap();
         server.join().unwrap();
     }
 }
