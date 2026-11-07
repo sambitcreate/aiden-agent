@@ -664,8 +664,9 @@ pub fn view(q: &QuestionnaireState, loading: bool, busy: bool, k: &Kit) -> El {
                 .on_input_change({
                     let b = binding.clone();
                     let p = prompt.clone();
-                    move |s: &mut UiState, _| {
+                    move |s: &mut UiState, tx| {
                         if let Some(q) = current(s, &b, &p) {
+                            tx.scroll_into_view_in("question-scroll", "question-custom-editor");
                             q.custom_touched[q.active] = true;
                             // Match the reference: edits replace the option immediately, so
                             // Escape/tab navigation cannot silently restore an old choice.
@@ -722,20 +723,21 @@ pub fn view(q: &QuestionnaireState, loading: bool, busy: bool, k: &Kit) -> El {
         );
     } else {
         panel = panel.child(
-            action(
-                "Type your answer",
-                "question-custom",
-                enabled,
-                false,
-                move |s| {
+            Button::new("Type your answer")
+                .control_size(ControlSize::Large)
+                .variant(ButtonVariant::Neutral)
+                .disabled(!enabled)
+                .on_press_tx(move |s: &mut UiState, tx| {
                     if let Some(q) = current(s, &b, &p) {
                         q.custom_open[q.active] = true;
                         q.custom[q.active].focused = true;
+                        // Reveal the whole input well, including the lines below the caret.
+                        tx.scroll_into_view_in("question-scroll", "question-custom-editor");
                     }
-                },
-                k,
-            )
-            .self_start(),
+                })
+                .build(k)
+                .key("question-custom")
+                .self_start(),
         );
     }
     if let Some(error) = &q.error {
@@ -1252,6 +1254,20 @@ mod tests {
                     "{key}: {x},{y},{w},{h}"
                 );
             }
+            click(&mut rt, "question-custom");
+            rt.settle_all();
+            rt.frame(0.0);
+            let editor = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("question-custom-input"))
+                .unwrap();
+            assert!(
+                editor.visible[2] >= editor.rect[2] && editor.visible[3] >= 64.0,
+                "focused custom editor must be fully visible: {:?} clipped to {:?}",
+                editor.rect,
+                editor.visible
+            );
             for display in [
                 QuestionDisplayState::Loading,
                 QuestionDisplayState::Disabled,
