@@ -169,14 +169,14 @@ try {
   const workspaces = await get(ready, "/workspaces");
   assert.equal(workspaces.status, 200); assert.equal(workspaces.body.workspaces.length, 1);
   assert.equal(workspaces.body.workspaces[0].id, scratch.result.id);
-  assert.equal(workspaces.body.workspaces[0].noWorkspace, true);
+  assert.equal(workspaces.body.workspaces[0].hasFolder, true);
   const empty = await get(ready, `/chats?workspaceId=${encodeURIComponent(scratch.result.id)}`);
   assert.equal(empty.status, 200); assert.deepEqual(empty.body.chats, []);
   assert.equal(requests.length, 0, "Profile, catalog and scratch setup must not call the provider.");
 
   stage = "native Runtime and Controller question journey";
   const channel = join(root, "private-connection.json");
-  writeFileSync(channel, JSON.stringify({ connection: ready.connection, credential: ready.credential }), { mode: 0o600, flag: "wx" });
+  writeFileSync(channel, JSON.stringify({ connection: ready.connection, credential: ready.credential, workspaceId: scratch.result.id }), { mode: 0o600, flag: "wx" });
   assert.equal(statSync(channel).mode & 0o777, 0o600);
   native = childProcess(binary, ["--verify-managed-question", channel], "native");
   native.child.stdin.end(); native.child.stdout.on("data", chunk => capture("native-stdout.log", chunk));
