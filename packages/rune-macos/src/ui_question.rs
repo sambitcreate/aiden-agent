@@ -234,7 +234,8 @@ impl QuestionnaireState {
                 _ => 0,
             };
             self.custom_open[index] = self.custom_touched[index];
-            self.custom[index].focused = self.custom_open[index];
+            // Roving tabs retain their own focus, even when a draft editor remounts.
+            self.custom[index].focused = false;
             self.error = None;
         }
     }
@@ -417,6 +418,30 @@ fn card_key(s: &mut UiState, event: &KeyEvent, tx: &mut Tx, binding: &str, promp
         }
     }
     false
+}
+
+/// Fixture AppSpec hook. Root must assign the production window hook separately.
+/// This admits explicit keys when no control has focus; it does not move native focus.
+pub fn unfocused_key(s: &mut UiState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if tx.focused().is_some() || s.loading {
+        return false;
+    }
+    let Some(q) = s.pending_question.as_ref() else {
+        return false;
+    };
+    if !q.ready()
+        || q.custom_open[q.active]
+        || q.custom.iter().any(|e| e.focused || e.preedit.is_some())
+    {
+        return false;
+    }
+    let binding = q.prompt.binding.clone();
+    let prompt = q.prompt.prompt_id.clone();
+    let index = q.focus_option;
+    if event.key == Key::Enter && !event.mods.cmd && !event.mods.ctrl {
+        return option_key(s, event, tx, &binding, &prompt, index);
+    }
+    card_key(s, event, tx, &binding, &prompt)
 }
 
 fn action(
@@ -642,6 +667,22 @@ pub fn view(q: &QuestionnaireState, loading: bool, busy: bool, k: &Kit) -> El {
                     move |s: &mut UiState, _| {
                         if let Some(q) = current(s, &b, &p) {
                             q.custom_touched[q.active] = true;
+                            // Match the reference: edits replace the option immediately, so
+                            // Escape/tab navigation cannot silently restore an old choice.
+                            if q.custom[q.active].text.chars().count() > 4000 {
+                                let capped: String =
+                                    q.custom[q.active].text.chars().take(4000).collect();
+                                q.custom[q.active].replace_text(capped);
+                            }
+                            let answer = q.custom[q.active].text.trim();
+                            q.answers[q.active] = if answer.is_empty() {
+                                None
+                            } else {
+                                Some(QuestionAnswer::Custom {
+                                    question_index: q.active,
+                                    answer: answer.into(),
+                                })
+                            };
                             q.error = None;
                         }
                     }
@@ -931,6 +972,7 @@ mod tests {
     }
     fn runtime(size: (f32, f32)) -> Runtime<UiState> {
         let mut rt = Runtime::new(state(), super::super::view, size, Env::new(false, 1.0));
+        rt.on_key = Some(unfocused_key);
         rt.frame(0.0);
         rt
     }
@@ -1174,6 +1216,14 @@ mod tests {
         key(&mut rt, Key::Enter, Mods::default());
         assert_eq!(question(&rt).active, 0);
         assert!(rt.state.pending_actions.is_empty());
+        assert_eq!(
+            question(&rt).answers[0],
+            Some(QuestionAnswer::Custom {
+                question_index: 0,
+                answer: "draft 2".into()
+            }),
+            "preedit text is not a committed answer"
+        );
         rt.ime(Ime::Commit("日本".into()));
         rt.frame(0.0);
         key(&mut rt, Key::Escape, Mods::default());
@@ -1352,6 +1402,105 @@ mod tests {
             cancelled: true,
             answers: vec![],
         });
+        assert!(rt.state.pending_actions.is_empty());
+    }
+    #[test]
+    fn custom_edits_replace_recommendation_after_escape_and_blank_clears_it() {
+        for value in ["  Exact custom answer  ", "   "] {
+            let mut rt = runtime((1200.0, 800.0));
+            click(&mut rt, "question-custom");
+            key(&mut rt, Key::Text(value.into()), Mods::default());
+            key(&mut rt, Key::Escape, Mods::default());
+            click(&mut rt, "question-tab-1");
+            click(&mut rt, "question-next");
+            let [UiAction::SubmitQuestion { answers, .. }] = &rt.state.pending_actions[..] else {
+                panic!("one response intent expected")
+            };
+            if value.trim().is_empty() {
+                assert!(answers.iter().all(|a| !matches!(
+                    a,
+                    QuestionAnswer::Option {
+                        question_index: 0,
+                        ..
+                    } | QuestionAnswer::Custom {
+                        question_index: 0,
+                        ..
+                    }
+                )));
+            } else {
+                assert_eq!(
+                    answers[0],
+                    QuestionAnswer::Custom {
+                        question_index: 0,
+                        answer: "Exact custom answer".into()
+                    }
+                );
+            }
+        }
+    }
+    #[test]
+    fn tab_navigation_keeps_focus_when_a_custom_draft_editor_remounts() {
+        let mut rt = runtime((1200.0, 800.0));
+        click(&mut rt, "question-custom");
+        key(
+            &mut rt,
+            Key::Text("Keep this custom draft".into()),
+            Mods::default(),
+        );
+        click(&mut rt, "question-tab-1");
+        key(&mut rt, Key::Home, Mods::default());
+        assert_eq!(question(&rt).active, 0);
+        assert!(question(&rt).custom_open[0]);
+        assert!(!question(&rt).custom[0].focused);
+        key(&mut rt, Key::Right, Mods::default());
+        assert_eq!(question(&rt).active, 1);
+        assert_eq!(question(&rt).custom[0].text, "Keep this custom draft");
+    }
+    #[test]
+    fn fixture_mount_from_focused_composer_admits_keys_without_claiming_focus_handoff() {
+        let mut s = state();
+        s.pending_question = None;
+        s.selected_workspace = Some("fixture-workspace".into());
+        let mut rt = Runtime::new(s, super::super::view, (1200.0, 800.0), Env::new(false, 1.0));
+        rt.on_key = Some(unfocused_key);
+        rt.frame(0.0);
+        let editor = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("input") && e.path.contains("/composer-input/"))
+            .expect("chat composer editor");
+        click(&mut rt, &editor.path);
+        assert!(rt.state.draft.focused);
+        rt.state
+            .set_pending_question(Some(prompt()), QuestionDisplayState::Ready)
+            .unwrap();
+        rt.invalidate();
+        rt.frame(0.0);
+        // Actual pinned Rune behavior: the removed composer leaves no control focused.
+        assert!(!rt.elements().into_iter().any(|e| e.focused));
+        assert!(
+            rt.state.pending_actions.is_empty(),
+            "mount/preselection never submits"
+        );
+        key(&mut rt, Key::Text("2".into()), Mods::default());
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(question(&rt).active, 1);
+        key(
+            &mut rt,
+            Key::Enter,
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        );
+        assert!(
+            matches!(&rt.state.pending_actions[..],[UiAction::SubmitQuestion{answers,..}] if matches!(&answers[0],QuestionAnswer::Option{answer,..} if answer=="Explore first"))
+        );
+        // No-focus fallback cannot steal a live control's key.
+        let mut rt = runtime((1200.0, 800.0));
+        click(&mut rt, "question-tab-0");
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(question(&rt).active, 0);
         assert!(rt.state.pending_actions.is_empty());
     }
 }

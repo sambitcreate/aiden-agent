@@ -176,6 +176,7 @@ fn main() {
         .collect();
     rune::App::new(AppSpec {
         min_size: Some((680.0, 560.0)),
+        on_key: Some(ui::question::unfocused_key),
         scenes: &[
             ("onboarding", |_| {}),
             ("providers", providers),

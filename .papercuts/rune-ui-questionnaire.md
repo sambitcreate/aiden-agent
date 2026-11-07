@@ -5,3 +5,6 @@
 - Initial compile caught unsupported shorthand padding and ScrollSpec::default. The adapter now uses existing px/py methods and explicit scroll policy.
 - A digit-selection interaction test reproduced lost non-text focus after row replacement. A zero-size return-focus marker scoped to the stable questionnaire restores the selected option; keep this interaction covered.
 - Shared host load rose above 319 on 18 CPUs during validation. Full Rust still passed 72/72 in 49.98s with no retries or deadline changes. Root requested a new heavy-work hold; retain existing runs and continue source review only until released.
+- Fresh review reproduced stale Option submission after custom typing and Escape. Synchronize trimmed Custom answers on every edit and clear blank answers; retain the gesture-to-intent RED/GREEN.
+- TextEdit focus requests outrank tab focus. Roving into a drafted question must not request editor focus; only explicit custom entry does.
+- Rune El.on_key is not called with no focused control. Fixture fallback requires AppSpec/Runtime.on_key; production hook and real initial focus remain root integration gates.
