@@ -1,0 +1,1 @@
+Native setup composition passed: one foreground completion, durable profile/setup/chat, two stopped host starts and isolated markers verified.

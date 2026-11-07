@@ -11,3 +11,5 @@
 - The first released native-owned-host run reached native exit zero and one provider request, then failed an independent durable-outcome check. Private diagnostics retained; lease released, profile removed, no timeout. Stopped without rerun or executable edit pending root attribution.
 
 - Targeted first-failure diagnosis found valid OpenAI content represented as one text part rather than a string. Grounded a strict decoder in the pinned serializer and added five pure cases, retaining full one-user/one-POST semantics. Audited every later raw-storage assertion before another run; numeric revocation timestamps and distinct IDs are now explicit. No production change or rerun.
+
+- The corrected controlled attempt passed every strict network/durable/lifecycle oracle in2.848s with stable before/after artifact hashes. No third run after success; the initial representation failure remains immutable and attributed separately.
