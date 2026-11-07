@@ -1,0 +1,1 @@
+Native question composition passed: startup calls 0, provider requests 2, raw answer and authoritative recap verified, owned host shutdown clean.

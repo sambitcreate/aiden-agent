@@ -199,7 +199,7 @@ try {
   assert.equal(listed.status, 200); assert.equal(listed.body.chats.length, 1);
   const history = await get(ready, `/chats/${encodeURIComponent(listed.body.chats[0].id)}`);
   assert.equal(history.status, 200);
-  const reply = history.body.messages.at(-1); assert.equal(reply.role, "assistant"); assert.equal(reply.content, "Question complete");
+  const reply = history.body.messages.at(-1); assert.equal(reply.role, "assistant"); assert.equal(reply.text, "Question complete");
   const recaps = history.body.messages.flatMap(message => message.timeline?.steps ?? []).filter(step => step.toolName === "ask_user_question").map(step => step.questionnaire);
   assert.deepEqual(recaps, [{ version: 1, outcome: "answered", items: [{ question: "Choose a route.", header: "Route", kind: "option", answers: ["Safe"] }] }]);
 
