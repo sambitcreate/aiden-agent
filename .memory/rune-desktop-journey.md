@@ -1,3 +1,5 @@
 # Native desktop journey round
 
 2026-11-07 userclarification: Rune is a UIport of AidenDesktop, not a CLIproduct/servermanagementclient. Baseline205eb981c/build5. Root implements normalmanagedstartup, exactfolderworkspaceack/catalog ownership, validatedlocalworkspacepreference + latestsavedchatrestore withoutsend. UIcontract6a6426b merged; UI nativewelcome/projectpicker/settingsvisibility next. Root219nativecasespass, composed/newUIreviewpending. HostTLS originalcontextdiagnostic separate; earlier32CA64reads didnotfixoriginalfailure. UpstreamOpenCodecurrentc33e usesElectron/backgroundservice, indexedoldsidecarpaths stale. Copydesktop/backendseparation only, retainRuneappownedlifetime/manualnetworkpolicy. NoWorkspacehiddenperchatnotScratch; omitteduntiloriginaloutcomesported.
+
+Rootf07reviewP2oldcatalogafternewworkspaceadoptionREDreproduced old!=created. Fixedmonotoniclocalcataloggenerations,invalidateatcreation,fencelateerrorsandsuccess. FocusedGREEN/full220nativepass15.52s/alltargetscompilepass. Droppedunnecessaryauto-closesettingsonworkspaceadoption. Correctedimmutableconfirmationpending; UIactualsourcepending.

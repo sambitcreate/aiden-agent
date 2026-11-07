@@ -64,6 +64,8 @@ impl Controller {
             return;
         }
         self.desktop.resume_navigation = None;
+        // A pre-mutation read cannot describe the result of this creation.
+        self.local_catalog_generation += 1;
         self.desktop.creation = Some(Creation {
             navigation: self.navigation,
             id: None,
@@ -108,7 +110,6 @@ impl Controller {
                 self.desktop.creation = None;
                 s.local_host.error = None;
                 self.load_chats(s, id);
-                s.show_desktop_conversations();
             } else {
                 s.loading = false;
                 s.local_host.error = Some("The saved workspace is not in the current list yet. Refresh to check it; the creation request was not repeated.".into());
@@ -224,6 +225,39 @@ mod tests {
         c.action(&mut s, UiAction::SelectWorkspace("foreign".into()));
         assert_eq!(c.navigation, nav);
         assert_eq!(s.selected_workspace.as_deref(), Some("owned"));
+    }
+
+    #[test]
+    fn pre_creation_catalog_arriving_after_adoption_cannot_restore_the_old_project() {
+        let (mut c, mut s) = setup();
+        c.adopt_catalog(&mut s, vec![workspace("old")], vec![]);
+        let delayed = Update::LocalCatalog(
+            c.local_catalog_generation,
+            Ok((vec![workspace("old")], vec![])),
+        );
+        c.desktop.creation = Some(Creation {
+            navigation: c.navigation,
+            id: None,
+        });
+        c.workspace_created(&mut s, serde_json::json!({"id":"created"}));
+        c.update(
+            &mut s,
+            Update::LocalCatalog(
+                c.local_catalog_generation,
+                Ok((vec![workspace("old"), workspace("created")], vec![])),
+            ),
+        );
+        assert_eq!(s.selected_workspace.as_deref(), Some("created"));
+        let navigation = c.navigation;
+        c.update(&mut s, delayed);
+        assert_eq!(s.selected_workspace.as_deref(), Some("created"));
+        assert_eq!(c.navigation, navigation);
+        assert!(s.workspaces.iter().any(|w| w.id == "created"));
+        c.update(
+            &mut s,
+            Update::LocalCatalog(c.local_catalog_generation - 1, Err("old failure".into())),
+        );
+        assert!(s.local_host.error.is_none());
     }
 
     fn chat(id: &str, workspace_id: &str) -> Chat {

@@ -183,7 +183,7 @@ enum Update {
     LocalEvent(host::Event),
     LocalStatus(Value),
     LocalAction(String, Result<Value, String>),
-    LocalCatalog(Vec<Workspace>, Vec<Provider>),
+    LocalCatalog(u64, Result<(Vec<Workspace>, Vec<Provider>), String>),
     SetupResult(u64, Result<Value, String>),
     Connected(Client, Vec<Workspace>, Vec<Provider>),
     Empty,
@@ -227,6 +227,7 @@ struct Controller {
     client: Option<Client>,
     local_host: Option<host::Host>,
     local_launch: Arc<host::Launch>,
+    local_catalog_generation: u64,
     cancel: Arc<AtomicBool>,
     target: Option<Target>,
     models: Vec<(String, String, String)>,
@@ -283,6 +284,7 @@ impl Controller {
             client: None,
             local_host: None,
             local_launch: Arc::new(host::Launch::default()),
+            local_catalog_generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             target: None,
             models: vec![],
@@ -405,15 +407,19 @@ impl Controller {
             Update::LocalAction(tag, result)
         });
     }
-    fn refresh_local(&self) {
+    fn refresh_local(&mut self) {
         self.local_request("status", serde_json::json!({}));
+        self.local_catalog_generation += 1;
+        let generation = self.local_catalog_generation;
         if let Some(client) = self.client.clone() {
-            self.spawn(None, move || match (client.workspaces(), client.models()) {
-                (Ok(workspaces), Ok(models)) => Update::LocalCatalog(workspaces, models),
-                _ => Update::LocalAction(
-                    "refresh".into(),
-                    Err("Could not refresh the local server. Try again or restart it.".into()),
-                ),
+            self.spawn(None, move || {
+                Update::LocalCatalog(
+                    generation,
+                    match (client.workspaces(), client.models()) {
+                        (Ok(workspaces), Ok(models)) => Ok((workspaces, models)),
+                        _ => Err("Could not refresh Aiden. Try Refresh again.".into()),
+                    },
+                )
             });
         }
     }
@@ -1477,8 +1483,14 @@ impl Controller {
                         s.local_host.providers.first().map(|p| p.id.clone());
                 }
             }
-            Update::LocalCatalog(workspaces, providers) => {
-                self.adopt_catalog(s, workspaces, providers)
+            Update::LocalCatalog(generation, result) => {
+                if generation != self.local_catalog_generation {
+                    return;
+                }
+                match result {
+                    Ok((workspaces, providers)) => self.adopt_catalog(s, workspaces, providers),
+                    Err(error) => s.local_host.error = Some(error),
+                }
             }
             Update::SetupResult(generation, result) => self.adopt_setup(s, generation, result),
             Update::LocalAction(method, result) => {
