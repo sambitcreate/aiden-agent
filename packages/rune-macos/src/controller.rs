@@ -17,6 +17,8 @@ use std::{
 };
 
 thread_local! { static ACTIVE: RefCell<Option<Controller>> = const { RefCell::new(None) }; }
+#[path = "controller_desktop.rs"]
+mod desktop;
 #[path = "controller_history.rs"]
 mod history;
 #[path = "managed_question_fixture.rs"]
@@ -181,7 +183,7 @@ enum Update {
     LocalEvent(host::Event),
     LocalStatus(Value),
     LocalAction(String, Result<Value, String>),
-    LocalCatalog(Vec<Workspace>, Vec<Provider>),
+    LocalCatalog(u64, Result<(Vec<Workspace>, Vec<Provider>), String>),
     SetupResult(u64, Result<Value, String>),
     Connected(Client, Vec<Workspace>, Vec<Provider>),
     Empty,
@@ -225,6 +227,7 @@ struct Controller {
     client: Option<Client>,
     local_host: Option<host::Host>,
     local_launch: Arc<host::Launch>,
+    local_catalog_generation: u64,
     cancel: Arc<AtomicBool>,
     target: Option<Target>,
     models: Vec<(String, String, String)>,
@@ -246,6 +249,7 @@ struct Controller {
     live_timeline: Option<Value>,
     terminal_message_id: Option<String>,
     setup: onboarding::SetupState,
+    desktop: desktop::DesktopState,
 }
 fn key() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -280,6 +284,7 @@ impl Controller {
             client: None,
             local_host: None,
             local_launch: Arc::new(host::Launch::default()),
+            local_catalog_generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             target: None,
             models: vec![],
@@ -299,6 +304,7 @@ impl Controller {
             live_timeline: None,
             terminal_message_id: None,
             setup: onboarding::SetupState::default(),
+            desktop: desktop::DesktopState::default(),
         }
     }
     fn spawn(&self, navigation: Option<u64>, f: impl FnOnce() -> Update + Send + 'static) {
@@ -316,6 +322,8 @@ impl Controller {
             return;
         }
         self.epoch += 1;
+        self.desktop.creation = None;
+        self.desktop.resume_navigation = None;
         self.reset_setup(s);
         self.navigate(s);
         self.client = None;
@@ -364,6 +372,8 @@ impl Controller {
             return;
         };
         self.reset_setup(s);
+        self.desktop.creation = None;
+        self.desktop.resume_navigation = None;
         self.epoch += 1;
         self.navigate(s);
         self.client = None;
@@ -397,15 +407,19 @@ impl Controller {
             Update::LocalAction(tag, result)
         });
     }
-    fn refresh_local(&self) {
+    fn refresh_local(&mut self) {
         self.local_request("status", serde_json::json!({}));
+        self.local_catalog_generation += 1;
+        let generation = self.local_catalog_generation;
         if let Some(client) = self.client.clone() {
-            self.spawn(None, move || match (client.workspaces(), client.models()) {
-                (Ok(workspaces), Ok(models)) => Update::LocalCatalog(workspaces, models),
-                _ => Update::LocalAction(
-                    "refresh".into(),
-                    Err("Could not refresh the local server. Try again or restart it.".into()),
-                ),
+            self.spawn(None, move || {
+                Update::LocalCatalog(
+                    generation,
+                    match (client.workspaces(), client.models()) {
+                        (Ok(workspaces), Ok(models)) => Ok((workspaces, models)),
+                        _ => Err("Could not refresh Aiden. Try Refresh again.".into()),
+                    },
+                )
             });
         }
     }
@@ -446,6 +460,9 @@ impl Controller {
         {
             s.selected_model = s.models.first().map(|m| m.id.clone());
         }
+        if self.adopt_created_workspace(s) {
+            return;
+        }
         if !s
             .workspaces
             .iter()
@@ -466,6 +483,8 @@ impl Controller {
     fn local_event(&mut self, s: &mut UiState, event: host::Event) {
         match event {
             host::Event::Exited => {
+                self.desktop.creation = None;
+                self.desktop.resume_navigation = None;
                 self.reset_setup(s);
                 if let Some(host) = self.local_host.take() {
                     std::thread::spawn(move || host.stop());
@@ -916,11 +935,15 @@ impl Controller {
         });
     }
     fn load_chats(&mut self, s: &mut UiState, workspace: String) {
+        if !s.workspaces.iter().any(|w| w.id == workspace) {
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };
         self.navigate(s);
         s.selected_workspace = Some(workspace.clone());
+        self.remember_workspace(s, &workspace);
         s.selected_chat = None;
         s.chats.clear();
         s.messages.clear();
@@ -1222,6 +1245,8 @@ impl Controller {
                     return;
                 }
                 self.epoch += 1;
+                self.desktop.creation = None;
+                self.desktop.resume_navigation = None;
                 self.navigate(s);
                 self.client = None;
                 clear_host_context(s);
@@ -1237,21 +1262,7 @@ impl Controller {
             UiAction::StartLocalHost => self.start_local(s),
             UiAction::StopLocalHost => self.stop_local(s),
             UiAction::RefreshLocalHost => self.refresh_local(),
-            UiAction::AddLocalWorkspace => {
-                if s.local_host.phase != LocalHostPhase::Ready
-                    || s.local_host.operation != LocalOperation::Idle
-                {
-                    return;
-                }
-                let path = s.workspace_path.text.trim();
-                if !std::path::Path::new(path).is_absolute() {
-                    s.local_host.error = Some("Choose a folder using its full path.".into());
-                    return;
-                }
-                s.local_host.operation = LocalOperation::AddingWorkspace;
-                s.local_host.error = None;
-                self.local_request("workspace.add", serde_json::json!({"path":path}));
-            }
+            UiAction::AddLocalWorkspace => self.create_workspace(s),
             UiAction::ConnectLocalProvider {
                 provider_id,
                 auth_type,
@@ -1317,9 +1328,16 @@ impl Controller {
                     }
                 }
             }
-            UiAction::SelectWorkspace(id) => self.load_chats(s, id),
-            UiAction::SelectChat(id) => self.load_chat(s, id),
+            UiAction::SelectWorkspace(id) => {
+                self.desktop.resume_navigation = None;
+                self.load_chats(s, id);
+            }
+            UiAction::SelectChat(id) => {
+                self.desktop.resume_navigation = None;
+                self.load_chat(s, id);
+            }
             UiAction::NewChat => {
+                self.desktop.resume_navigation = None;
                 // A deliberate New chat starts a separate create intent, including after an expired uncertainty.
                 self.create_intent = key();
                 self.navigate(s);
@@ -1409,6 +1427,7 @@ impl Controller {
                     return;
                 }
                 self.local_host = Some(host);
+                self.desktop.restoring = s.desktop_mode;
                 s.local_host.phase = LocalHostPhase::Ready;
                 s.local_host.owned = true;
                 s.local_host.status = "Aiden is running on this Mac".into();
@@ -1418,6 +1437,8 @@ impl Controller {
                 self.read_setup(s);
             }
             Update::LocalFailed(message) => {
+                self.desktop.creation = None;
+                self.desktop.resume_navigation = None;
                 self.reset_setup(s);
                 s.local_host.phase = LocalHostPhase::Failed;
                 s.local_host.owned = false;
@@ -1462,8 +1483,14 @@ impl Controller {
                         s.local_host.providers.first().map(|p| p.id.clone());
                 }
             }
-            Update::LocalCatalog(workspaces, providers) => {
-                self.adopt_catalog(s, workspaces, providers)
+            Update::LocalCatalog(generation, result) => {
+                if generation != self.local_catalog_generation {
+                    return;
+                }
+                match result {
+                    Ok((workspaces, providers)) => self.adopt_catalog(s, workspaces, providers),
+                    Err(error) => s.local_host.error = Some(error),
+                }
             }
             Update::SetupResult(generation, result) => self.adopt_setup(s, generation, result),
             Update::LocalAction(method, result) => {
@@ -1486,6 +1513,9 @@ impl Controller {
                 }
                 match result {
                     Err(error) => {
+                        if action == "workspace.add" {
+                            self.desktop.creation = None;
+                        }
                         if method.starts_with("auth.") {
                             clear_auth(s);
                         }
@@ -1494,10 +1524,7 @@ impl Controller {
                     }
                     Ok(value) => match action {
                         "status" => self.update(s, Update::LocalStatus(value)),
-                        "workspace.add" => {
-                            s.local_host.operation = LocalOperation::Idle;
-                            self.refresh_local();
-                        }
+                        "workspace.add" => self.workspace_created(s, value),
                         _ => {
                             if action == "auth.respond" {
                                 if let Some(prompt_id) = prompt_id {
@@ -1551,9 +1578,7 @@ impl Controller {
                 self.client = Some(client);
                 s.status = "Connected".into();
                 s.error = None;
-                if let Some(w) = s.workspaces.first() {
-                    self.load_chats(s, w.id.clone());
-                }
+                self.open_initial_workspace(s);
             }
             Update::Empty => {
                 s.saved_connection = false;
@@ -1562,13 +1587,27 @@ impl Controller {
             }
             Update::Forgot => {
                 self.client = None;
+                let desktop_mode = s.desktop_mode;
                 *s = UiState::default();
                 s.set_action_waker(self.wake.clone());
+                if desktop_mode {
+                    s.desktop_mode = true;
+                    s.host_mode = Some(HostMode::Local);
+                    s.dispatch(UiAction::StartLocalHost);
+                }
             }
             Update::Chats(chats) => {
                 s.loading = false;
                 s.chats = chats.iter().map(chat_row).collect();
                 s.status = "Ready".into();
+                if self.desktop.resume_navigation.take() == Some(self.navigation) {
+                    if let Some(chat) = chats
+                        .iter()
+                        .find(|chat| Some(&chat.workspace_id) == s.selected_workspace.as_ref())
+                    {
+                        self.load_chat(s, chat.id.clone());
+                    }
+                }
             }
             Update::History(chat) => {
                 s.loading = false;
@@ -2083,8 +2122,12 @@ pub fn question_ui_enabled() -> bool {
 }
 pub fn setup(s: &mut UiState, wake: Waker) {
     s.set_action_waker(wake.clone());
-    let controller = Controller::new(wake);
+    let mut controller = Controller::new(wake);
+    controller.desktop.session_path = host::profile().ok().map(|p| p.join("desktop-session.json"));
+    s.desktop_mode = true;
+    s.host_mode = Some(HostMode::Local);
     ACTIVE.with(|slot| *slot.borrow_mut() = Some(controller));
+    s.dispatch(UiAction::StartLocalHost);
 }
 pub fn poll(s: &mut UiState, _time: f64, tx: &mut Tx) -> bool {
     ACTIVE.with(|slot| {
@@ -2542,7 +2585,7 @@ mod local_auth_tests {
         assert!(s.auth_response.text.is_empty());
     }
     #[test]
-    fn startup_waits_for_an_explicit_host_choice() {
+    fn desktop_launch_queues_local_start_without_reading_remote_credentials_or_starting_a_turn() {
         let mut state = UiState::default();
         setup(&mut state, Arc::new(|| {}));
         ACTIVE.with(|slot| {
@@ -2551,7 +2594,10 @@ mod local_auth_tests {
             assert!(c.local_host.is_none());
             assert!(c.client.is_none());
         });
-        assert_eq!(state.host_mode, None);
+        assert_eq!(state.host_mode, Some(HostMode::Local));
+        assert!(state.desktop_mode);
+        assert_eq!(state.pending_actions, vec![UiAction::StartLocalHost]);
+        assert!(state.messages.is_empty() && state.draft.text.is_empty());
         assert_eq!(state.local_host.phase, LocalHostPhase::Stopped);
         assert!(!state.loading);
         shutdown();

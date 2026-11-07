@@ -114,9 +114,8 @@ pub(super) fn run(path: &str) -> Result<(), String> {
         let _ = sender.send(());
     });
     let mut state = UiState::default();
-    state.host_mode = Some(HostMode::Local);
-    state.set_action_waker(wake.clone());
-    ACTIVE.with(|slot| *slot.borrow_mut() = Some(Controller::new(wake)));
+    // Use the real app's setup hook, including its single automatic managed launch.
+    setup(&mut state, wake);
     let mut rt = Runtime::new(
         state,
         crate::ui::view,
@@ -124,7 +123,6 @@ pub(super) fn run(path: &str) -> Result<(), String> {
         Env::new(false, 1.0),
     );
     rt.poll = Some(poll);
-    rt.state.dispatch(UiAction::StartLocalHost);
     pump(&mut rt, &wakes, deadline, |s| {
         s.onboarding.as_ref().is_some_and(|p| {
             p.snapshot.busy == OnboardingBusy::Idle && !p.snapshot.revision.is_empty()
@@ -187,10 +185,21 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     })?;
     click(&mut rt, "onboarding-next")?;
     pump(&mut rt, &wakes, deadline, |s| s.onboarding.is_none())?;
-    rt.state
-        .workspace_path
-        .replace_text(&fixture.workspace_path);
-    rt.state.dispatch(UiAction::AddLocalWorkspace);
+    // Open and cancel the actual native folder dialog, then choose the owned
+    // project through the same mounted controls used in the desktop app.
+    click(&mut rt, "desktop-workspaces")?;
+    click(&mut rt, "desktop-picker-open-folder")?;
+    rt.resolve_file_dialog(None)
+        .map_err(|_| "Desktop folder cancellation did not reach its native dialog.")?;
+    rt.frame(0.0);
+    if rt.state.local_host.operation != LocalOperation::Idle {
+        return Err("Cancelling the folder picker started a workspace mutation.".into());
+    }
+    click(&mut rt, "desktop-workspaces")?;
+    click(&mut rt, "desktop-picker-open-folder")?;
+    rt.resolve_file_dialog(Some(workspace.clone()))
+        .map_err(|_| "Desktop folder selection did not reach its native dialog.")?;
+    rt.frame(0.0);
     pump(&mut rt, &wakes, deadline, |s| {
         !s.loading
             && s.local_host.operation == LocalOperation::Idle
@@ -216,8 +225,6 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     pump(&mut rt, &wakes, deadline, |s| {
         s.workspaces.iter().any(|w| w.id == workspace_id)
     })?;
-    rt.state
-        .dispatch(UiAction::SelectWorkspace(workspace_id.clone()));
     pump(&mut rt, &wakes, deadline, |s| {
         !s.loading && s.selected_workspace.as_deref() == Some(&workspace_id)
     })?;
@@ -227,14 +234,21 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     }
     rt.state.dispatch(UiAction::SelectModel(model));
     rt.frame(0.0);
-    if !rt.state.show_local_conversations() {
-        return Err("Completed setup did not admit workspace conversations.".into());
+    if !rt.state.chat_visible() {
+        return Err("Completed setup did not open the desktop conversation shell.".into());
     }
     rt.frame(0.0);
-    rt.state.dispatch(UiAction::NewChat);
+    click(&mut rt, "new-chat")?;
+    click(&mut rt, "composer-input")?;
+    rt.key(KeyEvent {
+        key: Key::Text("Verify managed setup".into()),
+        mods: Mods::default(),
+    });
     rt.frame(0.0);
-    rt.state.draft.replace_text("Verify managed setup");
-    rt.state.dispatch(UiAction::Send);
+    if rt.state.draft.text != "Verify managed setup" {
+        return Err("The mounted desktop composer did not accept the foreground message.".into());
+    }
+    click(&mut rt, "send")?;
     pump(&mut rt, &wakes, deadline, |s| {
         !s.busy
             && !s.run_state_pending
@@ -273,6 +287,11 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     {
         return Err("Original profile/completion settings were not persisted.".into());
     }
+    let saved_chat_id = rt
+        .state
+        .selected_chat
+        .clone()
+        .ok_or("No saved desktop chat.")?;
     let first = client()?;
     rt.state.dispatch(UiAction::StopLocalHost);
     pump(&mut rt, &wakes, deadline, |s| {
@@ -283,7 +302,15 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     }
     rt.state.dispatch(UiAction::StartLocalHost);
     pump(&mut rt, &wakes, deadline, |s| {
-        s.local_host.phase == LocalHostPhase::Ready && s.onboarding.is_none()
+        s.local_host.phase == LocalHostPhase::Ready
+            && s.onboarding.is_none()
+            && s.selected_workspace.as_deref() == Some(&workspace_id)
+            && s.selected_chat.as_deref() == Some(&saved_chat_id)
+            && !s.loading
+            && !s.run_state_pending
+            && s.messages
+                .iter()
+                .any(|m| m.role == "assistant" && m.text == "Setup complete")
     })?;
     let second = client()?;
     rt.state.dispatch(UiAction::StopLocalHost);

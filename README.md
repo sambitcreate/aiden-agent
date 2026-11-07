@@ -25,9 +25,9 @@ Each release publishes the arm64 Mac DMG plus Linux x64 and arm64 AppImage,
 
 ![Aiden Agent showing a workspace chat and Personal Model Pad](docs/assets/aiden-agent-app.png)
 
-## Experimental native Mac client
+## Experimental native Mac app
 
-[Aiden Rune 0.2.0](packages/rune-macos/README.md) is a separate native Rust/Rune prototype with a bundled Node/Pi Aiden server. Run it independently of Electron for text chats, model selection, streaming, approvals, structured questions and Stop, or pair with an existing host. It uses its own profile and does not ship in the installer above. Build with `npm run rune:build`; see the [local host plan](docs/plans/rune-local-host-v02-plan.md). Source builds include native profile/provider onboarding, explicit setup deferral and active-run checkpoint recovery. [Build 5](docs/plans/rune-port/setup-build5.md) is installed and locally validated, with the intermittent TLS failure still open.
+[Aiden Rune 0.2.0](packages/rune-macos/README.md) is a separate native Rust/Rune UI port of Aiden Desktop with an internally managed Node/Pi Aiden engine. Run it independently of Electron for text chats, model selection, streaming, approvals, structured questions and Stop, or pair with an existing host. It uses its own profile and does not ship in the installer above. Build with `npm run rune:build`; see the [local host plan](docs/plans/rune-local-host-v02-plan.md). Source builds include native profile/provider onboarding, explicit setup deferral and active-run checkpoint recovery. [Build 5](docs/plans/rune-port/setup-build5.md) is installed and locally validated, with the intermittent TLS failure still open.
 
 ## Why Aiden
 

@@ -3,7 +3,7 @@ name = "aiden-rune"
 version = "0.2.0"
 edition = "2024"
 publish = false
-description = "Experimental native macOS client for Aiden Remote"
+description = "Native Rune desktop prototype for Aiden"
 license = "MIT"
 
 [dependencies]
