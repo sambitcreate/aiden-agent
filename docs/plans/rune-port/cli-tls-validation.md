@@ -1,6 +1,6 @@
 # TLS identity validation repair and unresolved startup failure
 
-Current result, 2026-11-06: corrected capture/probe checks and the resumed canonical CLI run pass at source head `2ae50eeefa458db58d85f1ac1b0c32b55f8efafe`. The original fresh-profile TLS cause remains unproven; root acceptance and final review are pending.
+Current result, 2026-11-06: corrected capture/probe checks and the resumed canonical CLI run pass at source head `2ae50eeefa458db58d85f1ac1b0c32b55f8efafe`. The original fresh-profile TLS cause remains unproven; fresh final independent review is clear; root acceptance remains separate.
 
 Working base `19d92d581b83b6c31f18d2aa777834b2765d7c52`, 2026-11-06. This is separate from the [Bot inventory performance repair](cli-inventory-performance.md). Root assigned the small LAN guide update in `docs/aiden-on-the-go-remote-access.md`; plan/index and baseline acceptance remain root-owned.
 
@@ -60,3 +60,7 @@ Fresh source-only review of the diagnostic/fixture candidates found no P0–P2 i
 After root lifted the resource hold, the corrected asynchronous strict wrong-CA capture/probe test passed in343ms, including its independent requirement for a completed nonzero supplemental probe rather than a timeout. Both owned-HOME Bot fixtures then passed. The lane rebuilt its own bundle and ran the canonical CLI suite once from `packages/cli`:263total,260passed,0failed,3macOS platform skips in166.9seconds ([log](evidence/cli-gates/canonical-cli-resumed.log.txt), [summary](evidence/cli-gates/resumed-validation.json)). The original default Remote startup case passed in4.597seconds; the capture/probe test passed in539ms in that full run. No production code changed after the reviewed source head, and no deadlines, retries, verification policy or test concurrency changed.
 
 This completes runtime validation of the corrected diagnostic and fixture candidates, subject to final fresh independent review and root integration acceptance. It does not identify the cause of either retained fresh-profile TLS failure. If it recurs, the fixture now preserves the failed request's exact CA and peer bytes before cleanup. The separate deterministic stored-leaf repair and earlier native/TLS consumer results remain scoped as described above; no app installation, native contract change or release acceptance occurred.
+
+## Final independent review
+
+A fresh GPT-6.1 Sol high reviewer found no actionable findings in `19d92d581..2c6780cef`. It independently passed the corrected strict TLS capture/probe case, synthetic global-home skill revocation case, and all four inventory correctness cases, and confirmed the byte-identical messaging statement and retained canonical totals ([receipt](evidence/cli-gates/final-review.json)). It used the existing rebuilt bundle and did not repeat the full suite, messaging, mobile tests or app launch. Root owns bounded prototype integration. The intermittent fresh-profile TLS cause remains unknown; this review does not establish full parity or release acceptance.

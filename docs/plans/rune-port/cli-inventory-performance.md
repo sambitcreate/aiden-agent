@@ -1,6 +1,6 @@
 # CLI Bot inventory preparation repair
 
-Current result, 2026-11-06: resumed canonical validation passes at source head `2ae50eeefa458db58d85f1ac1b0c32b55f8efafe`; final independent review and root integration acceptance are pending. Earlier failed runs below remain evidence.
+Current result, 2026-11-06: resumed canonical validation passes at source head `2ae50eeefa458db58d85f1ac1b0c32b55f8efafe`; fresh final independent review is clear; root integration acceptance remains separate. Earlier failed runs below remain evidence.
 
 Working base: `19d92d581b83b6c31f18d2aa777834b2765d7c52`, authorized by root for gate repairs only. This is not a new accepted baseline. Native question/scoped-response wiring remains deferred.
 
@@ -64,3 +64,7 @@ Root lifted the runtime hold after the host load fell from roughly941 to15.4. Va
 The original messaging case passed in20.512seconds overall; its10-second reply deadline remains unchanged. The default Remote startup case passed in4.597seconds, and the corrected strict TLS capture/probe passed in539ms inside the full run. The separate corrected narrow checks passed too ([TLS](evidence/cli-gates/tls-capture-resumed.log.txt), [messaging and global skills](evidence/cli-gates/hermetic-bot-resumed.log.txt)). The three skips are unchanged macOS omissions of util-linux `script` pseudo-terminal cases. The owned bundle contains345files/63.7MiB ([build log](evidence/cli-gates/cli-build-resumed.log.txt)).
 
 These results close the corrected-fixture runtime-validation hold. The prior failures and high-load timing limitations remain recorded; the fresh-profile TLS failure's cause is still unproven. The runtime/fixture source is unchanged from `2ae50eeef`. Final fresh independent review and root acceptance remain separate from this validation result. No installation, push or baseline advancement occurred.
+
+## Final independent review
+
+A fresh GPT-6.1 Sol high reviewer found no actionable findings in `19d92d581..2c6780cef`. It independently passed the corrected strict TLS capture/probe case, synthetic global-home skill revocation case, and all four inventory correctness cases, and confirmed the byte-identical messaging statement and retained canonical totals ([receipt](evidence/cli-gates/final-review.json)). It used the existing rebuilt bundle and did not repeat the full suite, messaging, mobile tests or app launch. Root owns bounded prototype integration. The intermittent fresh-profile TLS cause remains unknown; this review does not establish full parity or release acceptance.
