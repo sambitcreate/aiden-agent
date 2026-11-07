@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 pub const MAX_FRAME_BYTES: usize = 65_536;
 pub const MAX_PROFILE_NAME_LENGTH: usize = 80;
 const MAX_IDENTITY_UTF16: usize = 128;
+const MAX_SAFE_MODEL_COUNT: u64 = 9_007_199_254_740_991;
 const INVALID: &str = "Invalid local setup response.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +60,16 @@ pub struct Onboarding {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AvailableProvider {
     pub id: String,
-    pub model_ids: Vec<String>,
+    #[serde(deserialize_with = "positive_model_count")]
+    pub model_count: u64,
+}
+
+fn positive_model_count<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let count = u64::deserialize(d)?;
+    if count == 0 || count > MAX_SAFE_MODEL_COUNT {
+        return Err(serde::de::Error::custom("Invalid setup model count."));
+    }
+    Ok(count)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,7 +276,7 @@ mod tests {
         json!({
             "revision": "launch-owned:1", "profile": null,
             "onboarding": {"version": 2, "outcome": "incomplete", "lastSatisfiedStep": "none", "profileReady": false, "providerReady": false},
-            "availableProviders": [{"id": "local", "modelIds": ["offline-model"]}],
+            "availableProviders": [{"id": "local", "modelCount": 1}],
         })
     }
 
@@ -274,7 +284,7 @@ mod tests {
     fn fresh_snapshot_does_not_seed_profile_or_infer_readiness_from_inventory() {
         let snapshot = Snapshot::from_slice(&serde_json::to_vec(&fresh()).unwrap()).unwrap();
         assert_eq!(snapshot.profile, None);
-        assert_eq!(snapshot.available_providers[0].model_ids, ["offline-model"]);
+        assert_eq!(snapshot.available_providers[0].model_count, 1);
         assert!(snapshot.needs_onboarding());
         assert_eq!(snapshot.step_index(), 0);
     }
@@ -340,8 +350,49 @@ mod tests {
             assert!(Snapshot::parse(value).is_err(), "malformed {key}");
         }
         let mut value = fresh();
-        value["availableProviders"][0]["modelIds"] = json!([1]);
+        value["availableProviders"][0]["modelCount"] = json!([1]);
         assert!(Snapshot::parse(value).is_err());
+    }
+
+    #[test]
+    fn model_count_is_a_positive_safe_integer_without_an_inventory_size_cap() {
+        let mut value = fresh();
+        value["availableProviders"][0]["modelCount"] = json!(9_007_199_254_740_991_u64);
+        let snapshot = Snapshot::parse(value).unwrap();
+        assert_eq!(
+            snapshot.available_providers[0].model_count,
+            9_007_199_254_740_991
+        );
+        assert!(!snapshot.onboarding.provider_ready);
+        for invalid in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!(9_007_199_254_740_992_u64),
+            json!(u64::MAX),
+            json!("1"),
+            Value::Null,
+            json!([]),
+            json!(["model"]),
+        ] {
+            let mut value = fresh();
+            value["availableProviders"][0]["modelCount"] = invalid;
+            assert!(Snapshot::parse(value).is_err());
+        }
+        let mut missing = fresh();
+        missing["availableProviders"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("modelCount");
+        assert!(Snapshot::parse(missing).is_err());
+        let mut old_inventory = fresh();
+        old_inventory["availableProviders"][0] = json!({"id": "local", "modelIds": ["model"]});
+        assert!(Snapshot::parse(old_inventory).is_err());
+        for invalid_list in [Value::Null, json!({}), json!([null])] {
+            let mut value = fresh();
+            value["availableProviders"] = invalid_list;
+            assert!(Snapshot::parse(value).is_err());
+        }
     }
 
     #[test]
@@ -365,8 +416,11 @@ mod tests {
     #[test]
     fn snapshot_and_raw_frame_budgets_bound_large_inventory_and_names() {
         let mut value = fresh();
-        value["availableProviders"][0]["modelIds"] = json!(["x".repeat(MAX_FRAME_BYTES)]);
+        value["availableProviders"] = json!(vec![json!({"id": "local", "modelCount": 1}); 3000]);
         assert!(Snapshot::parse(value).is_err());
+        let mut oversized_name = fresh();
+        oversized_name["profile"] = json!({"name": "x".repeat(MAX_FRAME_BYTES)});
+        assert!(Snapshot::parse(oversized_name).is_err());
         let mut bytes = serde_json::to_vec(&fresh()).unwrap();
         bytes.resize(MAX_FRAME_BYTES + 1, b' ');
         assert!(Snapshot::from_slice(&bytes).is_err());
