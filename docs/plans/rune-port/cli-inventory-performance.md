@@ -1,5 +1,7 @@
 # CLI Bot inventory preparation repair
 
+Current result, 2026-11-06: resumed canonical validation passes at source head `2ae50eeefa458db58d85f1ac1b0c32b55f8efafe`; final independent review and root integration acceptance are pending. Earlier failed runs below remain evidence.
+
 Working base: `19d92d581b83b6c31f18d2aa777834b2765d7c52`, authorized by root for gate repairs only. This is not a new accepted baseline. Native question/scoped-response wiring remains deferred.
 
 ## Original failure and measurement
@@ -54,3 +56,11 @@ The first owned-HOME journey still missed the deadline ([log](evidence/cli-gates
 Both original gate failures remain open. No authority check, timeout, retry count, provider network policy, native contract or installed app changed in this fixture work. Further timed/full validation waits for root's resource check and authorization.
 
 Fresh source-only review independently confirmed the extracted journey, imports, owned child HOME/agent directory, unchanged parent environment and synthetic skill revocation coverage. Corrected-fixture runtime validation remains pending. Three trailing-whitespace lines in the retained verbatim hermetic failure log are preserved as raw evidence; they are not source formatting changes.
+
+## Resumed validation, 2026-11-06
+
+Root lifted the runtime hold after the host load fell from roughly941 to15.4. Validation ran sequentially with Node22.23.4 and no concurrent heavy work from this lane: the corrected strict TLS capture/probe case passed, both owned-HOME cases passed, then the lane rebuilt its own CLI and ran canonical `npm test` once from `packages/cli`. The canonical result was263total,260passed,0failed,3platform skips in166.9seconds ([log](evidence/cli-gates/canonical-cli-resumed.log.txt), [summary](evidence/cli-gates/resumed-validation.json)). Load observations for that run were15.97/12.70/11.67 at the start and24.12/16.89/13.52 later ([load log](evidence/cli-gates/canonical-resumed-load.log.txt)). No timeout, assertion deadline, retry count or test concurrency changed.
+
+The original messaging case passed in20.512seconds overall; its10-second reply deadline remains unchanged. The default Remote startup case passed in4.597seconds, and the corrected strict TLS capture/probe passed in539ms inside the full run. The separate corrected narrow checks passed too ([TLS](evidence/cli-gates/tls-capture-resumed.log.txt), [messaging and global skills](evidence/cli-gates/hermetic-bot-resumed.log.txt)). The three skips are unchanged macOS omissions of util-linux `script` pseudo-terminal cases. The owned bundle contains345files/63.7MiB ([build log](evidence/cli-gates/cli-build-resumed.log.txt)).
+
+These results close the corrected-fixture runtime-validation hold. The prior failures and high-load timing limitations remain recorded; the fresh-profile TLS failure's cause is still unproven. The runtime/fixture source is unchanged from `2ae50eeef`. Final fresh independent review and root acceptance remain separate from this validation result. No installation, push or baseline advancement occurred.

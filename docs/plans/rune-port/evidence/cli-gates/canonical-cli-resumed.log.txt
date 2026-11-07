@@ -1,0 +1,1643 @@
+
+> aiden-cli@0.1.0 test
+> node --test tests/bundle.test.mjs tests/runtime.test.mjs tests/extensions.test.mjs tests/parity.test.mjs tests/serve-startup.test.mjs tests/service.test.mjs tests/reachability.test.mjs tests/inbox-host.test.mjs tests/daemon-turns.test.mjs tests/serve-lifetime.test.mjs tests/schedule-consent.test.mjs tests/embedded-host.test.mjs
+
+TAP version 13
+# Subtest: bundled app package.json carries the Aiden rebrand
+ok 1 - bundled app package.json carries the Aiden rebrand
+  ---
+  duration_ms: 2.248208
+  type: 'test'
+  ...
+# Subtest: bundle entry is executable and lazy loaders are emitted beside the shared chunks
+ok 2 - bundle entry is executable and lazy loaders are emitted beside the shared chunks
+  ---
+  duration_ms: 0.674584
+  type: 'test'
+  ...
+# Subtest: pi's built-in dark and light themes ship where its session export looks for them
+ok 3 - pi's built-in dark and light themes ship where its session export looks for them
+  ---
+  duration_ms: 0.795292
+  type: 'test'
+  ...
+# Subtest: the speech worker ships beside the Silero VAD model it trims silence with
+ok 4 - the speech worker ships beside the Silero VAD model it trims silence with
+  ---
+  duration_ms: 0.446334
+  type: 'test'
+  ...
+# Subtest: pi's docs directory is vendored for auth/model guidance pointers
+ok 5 - pi's docs directory is vendored for auth/model guidance pointers
+  ---
+  duration_ms: 0.094709
+  type: 'test'
+  ...
+# Subtest: the system prompt presents as Aiden, not Pi
+ok 6 - the system prompt presents as Aiden, not Pi
+  ---
+  duration_ms: 46.99525
+  type: 'test'
+  ...
+# Subtest: pi telemetry is removed, not just disabled
+ok 7 - pi telemetry is removed, not just disabled
+  ---
+  duration_ms: 58.416833
+  type: 'test'
+  ...
+# Subtest: the bundled MCP docs the model reads describe Aiden's MCP configuration, not Pi's native one
+ok 8 - the bundled MCP docs the model reads describe Aiden's MCP configuration, not Pi's native one
+  ---
+  duration_ms: 0.432791
+  type: 'test'
+  ...
+# (node:23606) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: a completed turn saves one answer, tells the client, and frees the chat
+ok 9 - a completed turn saves one answer, tells the client, and frees the chat
+  ---
+  duration_ms: 3252.506
+  type: 'test'
+  ...
+# aiden: Could not deliver the terminal generation event.
+# Subtest: a failing activity listener cannot leave the session lease held after idle
+ok 10 - a failing activity listener cannot leave the session lease held after idle
+  ---
+  duration_ms: 2940.866625
+  type: 'test'
+  ...
+# Subtest: a run that cannot register gives the chat back and does not hold shutdown
+ok 11 - a run that cannot register gives the chat back and does not hold shutdown
+  ---
+  duration_ms: 3089.028416
+  type: 'test'
+  ...
+# Subtest: a chat holds one turn at a time and the daemon holds three chats
+ok 12 - a chat holds one turn at a time and the daemon holds three chats
+  ---
+  duration_ms: 206.048167
+  type: 'test'
+  ...
+# Subtest: a turn cannot begin on a chat that is being deleted
+ok 13 - a turn cannot begin on a chat that is being deleted
+  ---
+  duration_ms: 236.131834
+  type: 'test'
+  ...
+# Subtest: only the reservation's own settled turn may start a generation
+ok 14 - only the reservation's own settled turn may start a generation
+  ---
+  duration_ms: 337.426333
+  type: 'test'
+  ...
+# Subtest: a stop before the provider is reached ends the turn with no answer and no request
+ok 15 - a stop before the provider is reached ends the turn with no answer and no request
+  ---
+  duration_ms: 2539.844291
+  type: 'test'
+  ...
+# Subtest: a stop after the first delta keeps the partial answer exactly once
+ok 16 - a stop after the first delta keeps the partial answer exactly once
+  ---
+  duration_ms: 2043.948167
+  type: 'test'
+  ...
+# Subtest: stops are bound to the owner and stream they name
+ok 17 - stops are bound to the owner and stream they name
+  ---
+  duration_ms: 1896.794292
+  type: 'test'
+  ...
+# Subtest: an owner that goes away ends its run and the journal keeps the terminal
+ok 18 - an owner that goes away ends its run and the journal keeps the terminal
+  ---
+  duration_ms: 1479.469333
+  type: 'test'
+  ...
+# Subtest: a provider failure is an uncancelled error and a replacement turn is unaffected
+ok 19 - a provider failure is an uncancelled error and a replacement turn is unaffected
+  ---
+  duration_ms: 2312.205584
+  type: 'test'
+  ...
+# Subtest: a failed final save reports the error and is retried once as the partial answer
+ok 20 - a failed final save reports the error and is retried once as the partial answer
+  ---
+  duration_ms: 1769.166417
+  type: 'test'
+  ...
+# aiden: Could not persist the partial response.
+# Subtest: a partial answer that cannot be saved still ends the run and frees the chat
+ok 21 - a partial answer that cannot be saved still ends the run and frees the chat
+  ---
+  duration_ms: 1470.666916
+  type: 'test'
+  ...
+# Subtest: shutdown stops running work, keeps its partial answer, and admits nothing more
+ok 22 - shutdown stops running work, keeps its partial answer, and admits nothing more
+  ---
+  duration_ms: 1342.833
+  type: 'test'
+  ...
+# Subtest: a reservation that shutdown revoked cannot start afterwards
+ok 23 - a reservation that shutdown revoked cannot start afterwards
+  ---
+  duration_ms: 195.875834
+  type: 'test'
+  ...
+# Subtest: idle waiters see work through a reservation handing off to its generation
+ok 24 - idle waiters see work through a reservation handing off to its generation
+  ---
+  duration_ms: 2002.57325
+  type: 'test'
+  ...
+# Subtest: every raised approval reports one decision, and it matches the outcome
+ok 25 - every raised approval reports one decision, and it matches the outcome
+  ---
+  duration_ms: 1.760667
+  type: 'test'
+  ...
+# Subtest: an allowed tool call runs once, and only the owner or a host may answer
+ok 26 - an allowed tool call runs once, and only the owner or a host may answer
+  ---
+  duration_ms: 1644.419833
+  type: 'test'
+  ...
+# Subtest: a denied tool call never runs and the model hears the refusal
+ok 27 - a denied tool call never runs and the model hears the refusal
+  ---
+  duration_ms: 1217.764125
+  type: 'test'
+  ...
+# Subtest: a stop during an approval wait cancels the prompt and the tool never runs
+ok 28 - a stop during an approval wait cancels the prompt and the tool never runs
+  ---
+  duration_ms: 1151.991958
+  type: 'test'
+  ...
+# Subtest: access revoked during an approval wait wins over a later allow
+ok 29 - access revoked during an approval wait wins over a later allow
+  ---
+  duration_ms: 1353.125083
+  type: 'test'
+  ...
+# Subtest: a tool request too large for the phone is refused without a prompt
+ok 30 - a tool request too large for the phone is refused without a prompt
+  ---
+  duration_ms: 1350.87075
+  type: 'test'
+  ...
+# Subtest: a tool in a full-access workspace needs no prompt and one in a disabled workspace never runs
+ok 31 - a tool in a full-access workspace needs no prompt and one in a disabled workspace never runs
+  ---
+  duration_ms: 1490.063
+  type: 'test'
+  ...
+# Subtest: shutdown waits for a cancelled reservation whose append is still in flight
+ok 32 - shutdown waits for a cancelled reservation whose append is still in flight
+  ---
+  duration_ms: 98.959125
+  type: 'test'
+  ...
+# Subtest: a stop during any Bot authority check before the prompt keeps the provider request from going out
+ok 33 - a stop during any Bot authority check before the prompt keeps the provider request from going out
+  ---
+  duration_ms: 2699.005959
+  type: 'test'
+  ...
+# Subtest: a stop during a Bot tool's authority check keeps the tool from running
+ok 34 - a stop during a Bot tool's authority check keeps the tool from running
+  ---
+  duration_ms: 1708.662708
+  type: 'test'
+  ...
+# aiden: Could not deliver the terminal generation event.
+# Subtest: a run whose session lease cannot be removed still reports idle
+ok 35 - a run whose session lease cannot be removed still reports idle
+  ---
+  duration_ms: 1159.361125
+  type: 'test'
+  ...
+# Aiden scheduler listening at /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-daemon-turns-8tMeIB/serve.sock
+# Aiden Remote is off.
+# Subtest: an interrupted chat deletion blocks new turns and finishes when the server starts without Remote
+ok 36 - an interrupted chat deletion blocks new turns and finishes when the server starts without Remote
+  ---
+  duration_ms: 1627.564916
+  type: 'test'
+  ...
+# Subtest: a deletion record that is malformed closes every chat and refuses to start
+ok 37 - a deletion record that is malformed closes every chat and refuses to start
+  ---
+  duration_ms: 36.876417
+  type: 'test'
+  ...
+# Subtest: a deletion record that is a non-list closes every chat and refuses to start
+ok 38 - a deletion record that is a non-list closes every chat and refuses to start
+  ---
+  duration_ms: 41.332542
+  type: 'test'
+  ...
+# Subtest: a deletion record that is a list of non-ids closes every chat and refuses to start
+ok 39 - a deletion record that is a list of non-ids closes every chat and refuses to start
+  ---
+  duration_ms: 29.035541
+  type: 'test'
+  ...
+# Subtest: a deletion that cannot finish keeps its chat closed without stopping the rest of the daemon
+ok 40 - a deletion that cannot finish keeps its chat closed without stopping the rest of the daemon
+  ---
+  duration_ms: 210.715917
+  type: 'test'
+  ...
+# Subtest: an unanswered approval expires, is journaled as expired, and cannot be answered late
+ok 41 - an unanswered approval expires, is journaled as expired, and cannot be answered late
+  ---
+  duration_ms: 11.998334
+  type: 'test'
+  ...
+# Subtest: an approval is never published to a run that is already stopping, and a failed publish fails closed
+ok 42 - an approval is never published to a run that is already stopping, and a failed publish fails closed
+  ---
+  duration_ms: 1.179167
+  type: 'test'
+  ...
+# Subtest: the journal records how a published approval really ended
+ok 43 - the journal records how a published approval really ended
+  ---
+  duration_ms: 0.691125
+  type: 'test'
+  ...
+# Subtest: custody follows the reservation to its one holder and ignores events that do not apply
+ok 44 - custody follows the reservation to its one holder and ignores events that do not apply
+  ---
+  duration_ms: 0.156209
+  type: 'test'
+  ...
+# Subtest: a lease that lost its chat cannot move the turn that replaced it
+ok 45 - a lease that lost its chat cannot move the turn that replaced it
+  ---
+  duration_ms: 1.361084
+  type: 'test'
+  ...
+# Subtest: a handoff that fails leaves the turn to its reservation
+ok 46 - a handoff that fails leaves the turn to its reservation
+  ---
+  duration_ms: 0.970583
+  type: 'test'
+  ...
+# Subtest: generated event orders keep one holder per chat, capacity, and honest idle answers
+ok 47 - generated event orders keep one holder per chat, capacity, and honest idle answers
+  ---
+  duration_ms: 675.358875
+  type: 'test'
+  ...
+# (node:23607) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: private parent channel bounds frames and redacts command errors
+ok 48 - private parent channel bounds frames and redacts command errors
+  ---
+  duration_ms: 9.18125
+  type: 'test'
+  ...
+# Subtest: parent EOF invalidates an active command and suppresses later replies
+ok 49 - parent EOF invalidates an active command and suppresses later replies
+  ---
+  duration_ms: 1.811542
+  type: 'test'
+  ...
+# Subtest: embedded host serves trusted private HTTPS, fresh profile, and revokes on EOF/relaunch
+ok 50 - embedded host serves trusted private HTTPS, fresh profile, and revokes on EOF/relaunch
+  ---
+  duration_ms: 7373.004
+  type: 'test'
+  ...
+# Subtest: parent EOF cancels provider authentication before any credential commit
+ok 51 - parent EOF cancels provider authentication before any credential commit
+  ---
+  duration_ms: 2.415333
+  type: 'test'
+  ...
+# Subtest: embedded host runs a selected model through the real agent and retains its streamed reply after restart
+ok 52 - embedded host runs a selected model through the real agent and retains its streamed reply after restart
+  ---
+  duration_ms: 6919.516333
+  type: 'test'
+  ...
+# Subtest: emergency cleanup kills only verified embedded-host MCP groups while its owner remains alive
+ok 53 - emergency cleanup kills only verified embedded-host MCP groups while its owner remains alive
+  ---
+  duration_ms: 732.583708
+  type: 'test'
+  ...
+# Subtest: Rune Round 0 portable host comparison obeys consent, Stop and restart oracle
+ok 54 - Rune Round 0 portable host comparison obeys consent, Stop and restart oracle
+  ---
+  duration_ms: 9229.836
+  type: 'test'
+  ...
+# {"schema":"aiden.rune.round0-portable-comparison.v1","auth":{"committedCredentials":1,"cancelledLateCredential":true},"results":[{"mode":"daemon","messages":[{"role":"user","content":"Approve fixture"},{"role":"assistant","content":"Accepted fixture reply"},{"role":"user","content":"Stop fixture"},{"role":"assistant","content":"Partial fixture reply"}],"marker":"approved once","inferenceRequests":3},{"mode":"embedded-https","messages":[{"role":"user","content":"Approve fixture"},{"role":"assistant","content":"Accepted fixture reply"},{"role":"user","content":"Stop fixture"},{"role":"assistant","content":"Partial fixture reply"}],"marker":"approved once","inferenceRequests":3}]}
+# Subtest: bridge registers tools and chains system prompts onto before_agent_start
+ok 55 - bridge registers tools and chains system prompts onto before_agent_start
+  ---
+  duration_ms: 123.743
+  type: 'test'
+  ...
+# Subtest: aiden.json settings reject wrong-typed values (desktop normalization parity)
+ok 56 - aiden.json settings reject wrong-typed values (desktop normalization parity)
+  ---
+  duration_ms: 93.982875
+  type: 'test'
+  ...
+# Subtest: memory scope id matches the desktop SAFE_ID charset and is stable per folder
+ok 57 - memory scope id matches the desktop SAFE_ID charset and is stable per folder
+  ---
+  duration_ms: 103.509834
+  type: 'test'
+  ...
+# Subtest: aiden.json settings preserve other features and reject corrupt authority state
+ok 58 - aiden.json settings preserve other features and reject corrupt authority state
+  ---
+  duration_ms: 409.805875
+  type: 'test'
+  ...
+# (node:23609) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: a Bot-negotiating phone cannot obtain desktop-only connector-watch routes from the CLI
+ok 59 - a Bot-negotiating phone cannot obtain desktop-only connector-watch routes from the CLI
+  ---
+  duration_ms: 3817.285459
+  type: 'test'
+  ...
+# Subtest: a desktop paired to aiden serve reads its chats' Inbox state and answers its runs
+ok 60 - a desktop paired to aiden serve reads its chats' Inbox state and answers its runs
+  ---
+  duration_ms: 7886.430208
+  type: 'test'
+  ...
+# Subtest: a desktop paired before host grants existed picks them up without pairing again; a phone controls foreign runs; revoke closes streams
+ok 61 - a desktop paired before host grants existed picks them up without pairing again; a phone controls foreign runs; revoke closes streams
+  ---
+  duration_ms: 6298.384667
+  type: 'test'
+  ...
+# (node:23610) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: atomic stores serialize mutations, protect credentials, and reject cross-process contention/corruption
+ok 62 - atomic stores serialize mutations, protect credentials, and reject cross-process contention/corruption
+  ---
+  duration_ms: 814.524458
+  type: 'test'
+  ...
+# Subtest: a stale CLI lease cannot be reclaimed by two processes
+ok 63 - a stale CLI lease cannot be reclaimed by two processes
+  ---
+  duration_ms: 1716.855542
+  type: 'test'
+  ...
+# Subtest: a failed same-process reacquire keeps the cross-process guard held
+ok 64 - a failed same-process reacquire keeps the cross-process guard held
+  ---
+  duration_ms: 571.857417
+  type: 'test'
+  ...
+# Subtest: CLI new-protocol metadata with a recycled live pid is reclaimable
+ok 65 - CLI new-protocol metadata with a recycled live pid is reclaimable
+  ---
+  duration_ms: 116.922542
+  type: 'test'
+  ...
+# Subtest: CLI lease reclaims null owner metadata under a free guard
+ok 66 - CLI lease reclaims null owner metadata under a free guard
+  ---
+  duration_ms: 53.158708
+  type: 'test'
+  ...
+# Subtest: daemon approval summaries read like the desktop's without hiding any argument
+ok 67 - daemon approval summaries read like the desktop's without hiding any argument
+  ---
+  duration_ms: 0.41675
+  type: 'test'
+  ...
+# Subtest: portable export and context projection include only the active branch
+ok 68 - portable export and context projection include only the active branch
+  ---
+  duration_ms: 51.880208
+  type: 'test'
+  ...
+# Subtest: headless command output survives a pipe when it exceeds the kernel pipe buffer
+ok 69 - headless command output survives a pipe when it exceeds the kernel pipe buffer
+  ---
+  duration_ms: 392.244958
+  type: 'test'
+  ...
+# Subtest: insight keys use authenticated file encryption and separate provider names
+ok 70 - insight keys use authenticated file encryption and separate provider names
+  ---
+  duration_ms: 185.081125
+  type: 'test'
+  ...
+# Subtest: catalog status and insight reads never fetch, and model metadata fetch is fixed and credential-free
+ok 71 - catalog status and insight reads never fetch, and model metadata fetch is fixed and credential-free
+  ---
+  duration_ms: 39.74275
+  type: 'test'
+  ...
+# Subtest: schedule CRUD uses shared validation, preview and persisted state
+ok 72 - schedule CRUD uses shared validation, preview and persisted state
+  ---
+  duration_ms: 481.12975
+  type: 'test'
+  ...
+# Subtest: daemon lifecycle and control refuse unsafe existing directories before touching their contents
+ok 73 - daemon lifecycle and control refuse unsafe existing directories before touching their contents
+  ---
+  duration_ms: 33.625375
+  type: 'test'
+  ...
+# Aiden scheduler listening at /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-parity-jrZRZN/serve.sock
+# Aiden Remote is off.
+# Subtest: serve routes concurrent CLI commands and releases its lease on shutdown
+ok 74 - serve routes concurrent CLI commands and releases its lease on shutdown
+  ---
+  duration_ms: 3008.234042
+  type: 'test'
+  ...
+# Aiden scheduler listening at /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-parity-LW9bnR/serve.sock
+# Aiden Remote is off.
+# Subtest: daemon control socket decodes multi-byte UTF-8 split across chunks on both sides
+ok 75 - daemon control socket decodes multi-byte UTF-8 split across chunks on both sides
+  ---
+  duration_ms: 2800.394125
+  type: 'test'
+  ...
+# Aiden scheduler listening at /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-parity-CgcV0P/serve.sock
+# Aiden Remote is off.
+# Subtest: foreground serve recovers a legacy stale lease naming a recycled foreign pid
+ok 76 - foreground serve recovers a legacy stale lease naming a recycled foreign pid
+  ---
+  duration_ms: 2724.445459
+  type: 'test'
+  ...
+# Subtest: serve lifecycle recovers stale leases and never signals a recycled PID
+ok 77 - serve lifecycle recovers stale leases and never signals a recycled PID
+  ---
+  duration_ms: 264.901084
+  type: 'test'
+  ...
+# Subtest: serve cleanup cannot remove a replacement owner or socket
+ok 78 - serve cleanup cannot remove a replacement owner or socket
+  ---
+  duration_ms: 160.742375
+  type: 'test'
+  ...
+# Subtest: serve status clears retired new-protocol metadata despite a recycled live pid
+ok 79 - serve status clears retired new-protocol metadata despite a recycled live pid
+  ---
+  duration_ms: 62.085625
+  type: 'test'
+  ...
+# Subtest: serve lifecycle identifies a live daemon by its recorded argv
+ok 80 - serve lifecycle identifies a live daemon by its recorded argv
+  ---
+  duration_ms: 232.153291
+  type: 'test'
+  ...
+# Subtest: serve stop force-stops a background daemon stuck in shutdown along with its process group and MCP servers
+ok 81 - serve stop force-stops a background daemon stuck in shutdown along with its process group and MCP servers
+  ---
+  duration_ms: 1848.660583
+  type: 'test'
+  ...
+# Subtest: serve stop force-stops only the serve process and its MCP servers of a stuck foreground serve, sparing its shell job
+ok 82 - serve stop force-stops only the serve process and its MCP servers of a stuck foreground serve, sparing its shell job
+  ---
+  duration_ms: 1835.757708
+  type: 'test'
+  ...
+# Subtest: MCP validates transports and redacts configured secrets from listing
+ok 83 - MCP validates transports and redacts configured secrets from listing
+  ---
+  duration_ms: 116.512584
+  type: 'test'
+  ...
+# Subtest: CLI Composio offers one service and follows vendor operations while revoked keys fence old tools
+ok 84 - CLI Composio offers one service and follows vendor operations while revoked keys fence old tools
+  ---
+  duration_ms: 50.888875
+  type: 'test'
+  ...
+# Subtest: MCP presets leave out Mac app connectors, which the desktop app sets up
+ok 85 - MCP presets leave out Mac app connectors, which the desktop app sets up
+  ---
+  duration_ms: 106.672625
+  type: 'test'
+  ...
+# Subtest: provider import rejects invalid configuration without replacing the previous file
+ok 86 - provider import rejects invalid configuration without replacing the previous file
+  ---
+  duration_ms: 73.657
+  type: 'test'
+  ...
+# Subtest: Telegram is disabled without an explicit owner even when a token exists
+ok 87 - Telegram is disabled without an explicit owner even when a token exists
+  ---
+  duration_ms: 16.337042
+  type: 'test'
+  ...
+# Subtest: CLI speech uses an isolated worker and rejects uninstalled models without downloading
+ok 88 - CLI speech uses an isolated worker and rejects uninstalled models without downloading
+  ---
+  duration_ms: 625.744042
+  type: 'test'
+  ...
+# Subtest: daemon chat generation persists context and denies revoked workspace authority
+ok 89 - daemon chat generation persists context and denies revoked workspace authority
+  ---
+  duration_ms: 2587.076583
+  type: 'test'
+  ...
+# Subtest: a daemon turn that fails before its session opens still stops the MCP servers it started
+ok 90 - a daemon turn that fails before its session opens still stops the MCP servers it started
+  ---
+  duration_ms: 1849.517375
+  type: 'test'
+  ...
+# Subtest: built CLI creates and safely removes its own managed worktree
+ok 91 - built CLI creates and safely removes its own managed worktree
+  ---
+  duration_ms: 2046.147041
+  type: 'test'
+  ...
+# Subtest: source-attributed usage is stored in the desktop ledger format
+ok 92 - source-attributed usage is stored in the desktop ledger format
+  ---
+  duration_ms: 66.015458
+  type: 'test'
+  ...
+# Subtest: portable chat import persists user-only conversations and never changes its source
+ok 93 - portable chat import persists user-only conversations and never changes its source
+  ---
+  duration_ms: 32.352166
+  type: 'test'
+  ...
+# Subtest: portable chat import keeps assistant attachments through a CLI export round trip
+ok 94 - portable chat import keeps assistant attachments through a CLI export round trip
+  ---
+  duration_ms: 144.154625
+  type: 'test'
+  ...
+# Subtest: desktop v4 import reads through the repository port into an independent CLI journal
+ok 95 - desktop v4 import reads through the repository port into an independent CLI journal
+  ---
+  duration_ms: 52.451333
+  type: 'test'
+  ...
+# Subtest: Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices
+ok 96 - Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices
+  ---
+  duration_ms: 5551.507583
+  type: 'test'
+  ...
+# Subtest: Remote starts and keeps persisting after loading a stream journal this build cannot read
+ok 97 - Remote starts and keeps persisting after loading a stream journal this build cannot read
+  ---
+  duration_ms: 1894.923916
+  type: 'test'
+  ...
+# Subtest: Bots retain one-shot notice, exact Custom tools, revocation and independent rollback anchors
+ok 98 - Bots retain one-shot notice, exact Custom tools, revocation and independent rollback anchors
+  ---
+  duration_ms: 6989.988792
+  type: 'test'
+  ...
+# Subtest: a paused Bot stops its running turn, refuses new ones and runs again once unpaused
+ok 99 - a paused Bot stops its running turn, refuses new ones and runs again once unpaused
+  ---
+  duration_ms: 6312.871833
+  type: 'test'
+  ...
+# Subtest: isolated subagent inference executes only parent-owned tools with immutable fork context
+ok 100 - isolated subagent inference executes only parent-owned tools with immutable fork context
+  ---
+  duration_ms: 4434.136458
+  type: 'test'
+  ...
+# Subtest: a subagent that hits its deadline during an unanswered approval settles and dismisses the gate
+ok 101 - a subagent that hits its deadline during an unanswered approval settles and dismisses the gate
+  ---
+  duration_ms: 4977.341458
+  type: 'test'
+  ...
+# Subtest: shared auth coordinator commits a returned credential once and suppresses a cancelled login
+ok 102 - shared auth coordinator commits a returned credential once and suppresses a cancelled login
+  ---
+  duration_ms: 3.247542
+  type: 'test'
+  ...
+# Subtest: Bot avatar worker produces canonical PNG assets with revision fencing
+ok 103 - Bot avatar worker produces canonical PNG assets with revision fencing
+  ---
+  duration_ms: 127.625375
+  type: 'test'
+  ...
+# Subtest: provider credentials migrate atomically, encrypt secrets, and allow concurrent readers
+ok 104 - provider credentials migrate atomically, encrypt secrets, and allow concurrent readers
+  ---
+  duration_ms: 206.665792
+  type: 'test'
+  ...
+# Subtest: scheduled inference enforces saved read-only tools and rejects revoked authority before networking
+ok 105 - scheduled inference enforces saved read-only tools and rejects revoked authority before networking
+  ---
+  duration_ms: 820.954917
+  type: 'test'
+  ...
+# Subtest: scheduled inference budgets the streamed reply size, not every cumulative partial
+ok 106 - scheduled inference budgets the streamed reply size, not every cumulative partial
+  ---
+  duration_ms: 1553.326875
+  type: 'test'
+  ...
+# Subtest: scheduled inference counts OpenAI encrypted reasoning against the reply budget
+ok 107 - scheduled inference counts OpenAI encrypted reasoning against the reply budget
+  ---
+  duration_ms: 1562.820875
+  type: 'test'
+  ...
+# Subtest: MCP paginates tools, fences schema drift, and terminates its stdio transport
+ok 108 - MCP paginates tools, fences schema drift, and terminates its stdio transport
+  ---
+  duration_ms: 245.437459
+  type: 'test'
+  ...
+# Subtest: MCP reuses a live inventory until tools/list_changed, fails closed on drift or config change, and admits large servers
+ok 109 - MCP reuses a live inventory until tools/list_changed, fails closed on drift or config change, and admits large servers
+  ---
+  duration_ms: 237.435209
+  type: 'test'
+  ...
+# Subtest: MCP withholds servers switched off for the model and hidden tools, without renaming the rest
+ok 110 - MCP withholds servers switched off for the model and hidden tools, without renaming the rest
+  ---
+  duration_ms: 196.188292
+  type: 'test'
+  ...
+# Subtest: MCP connections survive token refreshes, rebuild on sign-out, and connect once under concurrency
+ok 111 - MCP connections survive token refreshes, rebuild on sign-out, and connect once under concurrency
+  ---
+  duration_ms: 608.276833
+  type: 'test'
+  ...
+# Subtest: MCP Bot credential signatures ignore token refreshes and display fields but follow sign-in
+ok 112 - MCP Bot credential signatures ignore token refreshes and display fields but follow sign-in
+  ---
+  duration_ms: 310.342208
+  type: 'test'
+  ...
+# Subtest: MCP shutdown during credential resolution starts no connection and sends nothing
+ok 113 - MCP shutdown during credential resolution starts no connection and sends nothing
+  ---
+  duration_ms: 312.053916
+  type: 'test'
+  ...
+# Subtest: MCP rejects an inventory whose pages are each in budget but whose total retained schemas are not
+ok 114 - MCP rejects an inventory whose pages are each in budget but whose total retained schemas are not
+  ---
+  duration_ms: 79.009292
+  type: 'test'
+  ...
+# Subtest: MCP startup connects servers concurrently within one budget and reports each failure's cause
+ok 115 - MCP startup connects servers concurrently within one budget and reports each failure's cause
+  ---
+  duration_ms: 1517.693125
+  type: 'test'
+  ...
+# Subtest: MCP remove and endpoint edits delete the server's stored credential
+ok 116 - MCP remove and endpoint edits delete the server's stored credential
+  ---
+  duration_ms: 176.51925
+  type: 'test'
+  ...
+# Subtest: retired SSE entries in aiden-mcp.json are dropped with their credentials, and the remaining servers load
+ok 117 - retired SSE entries in aiden-mcp.json are dropped with their credentials, and the remaining servers load
+  ---
+  duration_ms: 196.922
+  type: 'test'
+  ...
+# Subtest: retired SSE entries in a legacy mcp.json migrate away with their credentials
+ok 118 - retired SSE entries in a legacy mcp.json migrate away with their credentials
+  ---
+  duration_ms: 217.090208
+  type: 'test'
+  ...
+# Subtest: a retired SSE entry whose credentials could not be deleted stays until a later read deletes them
+ok 119 - a retired SSE entry whose credentials could not be deleted stays until a later read deletes them
+  ---
+  duration_ms: 231.457959
+  type: 'test'
+  ...
+# Subtest: a remaining server that shares a retired entry's sign-in and client secret keeps them
+ok 120 - a remaining server that shares a retired entry's sign-in and client secret keeps them
+  ---
+  duration_ms: 93.913875
+  type: 'test'
+  ...
+# Subtest: MCP migration skips a malformed native mcp.json with a warning and leaves it untouched
+ok 121 - MCP migration skips a malformed native mcp.json with a warning and leaves it untouched
+  ---
+  duration_ms: 0.863458
+  type: 'test'
+  ...
+# Subtest: advisor attempt accounting keeps recording usage past any number of attempts
+ok 122 - advisor attempt accounting keeps recording usage past any number of attempts
+  ---
+  duration_ms: 152.722958
+  type: 'test'
+  ...
+# Subtest: daemon idle waits include cancelled append work before releasing workspace authority
+ok 123 - daemon idle waits include cancelled append work before releasing workspace authority
+  ---
+  duration_ms: 2.096375
+  type: 'test'
+  ...
+# Subtest: a draining daemon admits no new chat turn while earlier work settles
+ok 124 - a draining daemon admits no new chat turn while earlier work settles
+  ---
+  duration_ms: 0.772959
+  type: 'test'
+  ...
+# Subtest: app controls persist verified values once and leave desktop-only settings unchanged
+ok 125 - app controls persist verified values once and leave desktop-only settings unchanged
+  ---
+  duration_ms: 101.905333
+  type: 'test'
+  ...
+# Subtest: MCP migration preserves exact legacy bytes privately and keeps native configurations separate
+ok 126 - MCP migration preserves exact legacy bytes privately and keeps native configurations separate
+  ---
+  duration_ms: 43.146917
+  type: 'test'
+  ...
+# Subtest: MCP migration recovers a completed copy and refuses conflicting or invalid records without deleting data
+ok 127 - MCP migration recovers a completed copy and refuses conflicting or invalid records without deleting data
+  ---
+  duration_ms: 85.063541
+  type: 'test'
+  ...
+# Subtest: MCP reads stay available while another process owns the Aiden MCP lease
+ok 128 - MCP reads stay available while another process owns the Aiden MCP lease
+  ---
+  duration_ms: 61.733958
+  type: 'test'
+  ...
+# Subtest: native settings keep install telemetry off and persist one installation identity on demand
+ok 129 - native settings keep install telemetry off and persist one installation identity on demand
+  ---
+  duration_ms: 3.236
+  type: 'test'
+  ...
+# Subtest: CLI custom MCP OAuth uses configured metadata and enforces callback issuers
+ok 130 - CLI custom MCP OAuth uses configured metadata and enforces callback issuers
+  ---
+  duration_ms: 69.505625
+  type: 'test'
+  ...
+# Subtest: CLI custom MCP OAuth uses OIDC discovery and enforces callback issuers
+ok 131 - CLI custom MCP OAuth uses OIDC discovery and enforces callback issuers
+  ---
+  duration_ms: 58.618583
+  type: 'test'
+  ...
+# Subtest: aiden mcp login registers a fresh client on a random loopback port, and stored tokens connect and refresh without registering
+ok 132 - aiden mcp login registers a fresh client on a random loopback port, and stored tokens connect and refresh without registering
+  ---
+  duration_ms: 93.137625
+  type: 'test'
+  ...
+# Subtest: a pre-registered OAuth client keeps its secret encrypted and signs in without registering
+ok 133 - a pre-registered OAuth client keeps its secret encrypted and signs in without registering
+  ---
+  duration_ms: 151.481542
+  type: 'test'
+  ...
+# Subtest: a plaintext OAuth client secret in aiden-mcp.json is never listed or used
+ok 134 - a plaintext OAuth client secret in aiden-mcp.json is never listed or used
+  ---
+  duration_ms: 10.67325
+  type: 'test'
+  ...
+# Subtest: credential writes queue within a process and wait for another holder of the writer lease
+ok 135 - credential writes queue within a process and wait for another holder of the writer lease
+  ---
+  duration_ms: 538.847667
+  type: 'test'
+  ...
+# Subtest: MCP migration validates one snapshot and restores a native replacement without deleting it
+ok 136 - MCP migration validates one snapshot and restores a native replacement without deleting it
+  ---
+  duration_ms: 47.728583
+  type: 'test'
+  ...
+# Subtest: MCP source claiming never removes a replacement published before or after the claim
+ok 137 - MCP source claiming never removes a replacement published before or after the claim
+  ---
+  duration_ms: 99.8535
+  type: 'test'
+  ...
+# Subtest: MCP migration retains writes through a source descriptor opened before retirement
+ok 138 - MCP migration retains writes through a source descriptor opened before retirement
+  ---
+  duration_ms: 43.688833
+  type: 'test'
+  ...
+# Subtest: Azure config migration preserves deployments, API ids, preferences and current collisions
+ok 139 - Azure config migration preserves deployments, API ids, preferences and current collisions
+  ---
+  duration_ms: 76.461542
+  type: 'test'
+  ...
+# Subtest: CLI Azure credentials migrate from plaintext without losing a colliding credential
+ok 140 - CLI Azure credentials migrate from plaintext without losing a colliding credential
+  ---
+  duration_ms: 80.837375
+  type: 'test'
+  ...
+# Subtest: Azure endpoint migration cannot pair a legacy deployment with a different current credential
+ok 141 - Azure endpoint migration cannot pair a legacy deployment with a different current credential
+  ---
+  duration_ms: 88.363625
+  type: 'test'
+  ...
+# Subtest: CLI todo restores branch-local checkpoints after restart, compaction, switching and clearing
+ok 142 - CLI todo restores branch-local checkpoints after restart, compaction, switching and clearing
+  ---
+  duration_ms: 4.647458
+  type: 'test'
+  ...
+# Subtest: CLI todo corrupt newest checkpoint fails closed and a later valid session recovers
+ok 143 - CLI todo corrupt newest checkpoint fails closed and a later valid session recovers
+  ---
+  duration_ms: 1.877459
+  type: 'test'
+  ...
+# Subtest: CLI todo ignores stale asynchronous restoration after a newer session starts
+ok 144 - CLI todo ignores stale asynchronous restoration after a newer session starts
+  ---
+  duration_ms: 1.78825
+  type: 'test'
+  ...
+# Subtest: real SDK binding initializes todo before tool use and restores it on a resumed session
+ok 145 - real SDK binding initializes todo before tool use and restores it on a resumed session
+  ---
+  duration_ms: 644.50225
+  type: 'test'
+  ...
+# Subtest: daemon initializes todo lifecycle before inference and recovers checkpoints on the next turn
+ok 146 - daemon initializes todo lifecycle before inference and recovers checkpoints on the next turn
+  ---
+  duration_ms: 1115.799625
+  type: 'test'
+  ...
+# Subtest: daemon releases sessions and authority when extension binding fails or is revoked
+ok 147 - daemon releases sessions and authority when extension binding fails or is revoked
+  ---
+  duration_ms: 3177.095083
+  type: 'test'
+  ...
+# Subtest: CLI Bot spending stays with the runner, persists limits and refuses unreadable state
+ok 148 - CLI Bot spending stays with the runner, persists limits and refuses unreadable state
+  ---
+  duration_ms: 67.399833
+  type: 'test'
+  ...
+# Subtest: Bot inventory reuses construction while every read observes model and credential changes
+ok 149 - Bot inventory reuses construction while every read observes model and credential changes
+  ---
+  duration_ms: 5607.087208
+  type: 'test'
+  ...
+# Subtest: Bot inventory refuses an unreadable cached native catalog and recovers without stale authority
+ok 150 - Bot inventory refuses an unreadable cached native catalog and recovers without stale authority
+  ---
+  duration_ms: 2840.840625
+  type: 'test'
+  ...
+# Subtest: CLI native inventory drops removed Concentrate cache entries and reloads configuration offline
+ok 151 - CLI native inventory drops removed Concentrate cache entries and reloads configuration offline
+  ---
+  duration_ms: 1350.370167
+  type: 'test'
+  ...
+# Subtest: CLI inventory rejects a catalog changed during refresh and recovers on queued reads
+ok 152 - CLI inventory rejects a catalog changed during refresh and recovers on queued reads
+  ---
+  duration_ms: 1023.962167
+  type: 'test'
+  ...
+# Subtest: durable CLI Bots can message each other
+ok 153 - durable CLI Bots can message each other
+  ---
+  duration_ms: 20512.121542
+  type: 'test'
+  ...
+# Subtest: CLI home skills remain live and revoke edited or deleted instructions
+ok 154 - CLI home skills remain live and revoke edited or deleted instructions
+  ---
+  duration_ms: 4932.659375
+  type: 'test'
+  ...
+# Subtest: durable CLI Bot migration preserves history, dedupes across restart, and fences revoked access
+ok 155 - durable CLI Bot migration preserves history, dedupes across restart, and fences revoked access
+  ---
+  duration_ms: 39290.603375
+  type: 'test'
+  ...
+# Subtest: a durable Bot paused from the CLI stops its running turn, refuses sends and waits for Resume once unpaused
+    # Subtest: remote revoke closes only the revoked phone's open Bot stream
+    ok 1 - remote revoke closes only the revoked phone's open Bot stream
+      ---
+      duration_ms: 4864.132542
+      type: 'test'
+      ...
+    1..1
+ok 156 - a durable Bot paused from the CLI stops its running turn, refuses sends and waits for Resume once unpaused
+  ---
+  duration_ms: 19466.682
+  type: 'test'
+  ...
+# Subtest: failed advisor attempts retain unknown usage and persist idempotently
+ok 157 - failed advisor attempts retain unknown usage and persist idempotently
+  ---
+  duration_ms: 102.527459
+  type: 'test'
+  ...
+# Subtest: durable migration fails closed on backup errors and can be completed explicitly
+ok 158 - durable migration fails closed on backup errors and can be completed explicitly
+  ---
+  duration_ms: 87.107125
+  type: 'test'
+  ...
+# Subtest: CLI advisor failures and cancellation persist unknown attempts before marking usage
+ok 159 - CLI advisor failures and cancellation persist unknown attempts before marking usage
+  ---
+  duration_ms: 219.333375
+  type: 'test'
+  ...
+# (node:23611) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: a signed-in tailnet with HTTPS certificates is ready, and the install question suggests both networks
+ok 160 - a signed-in tailnet with HTTPS certificates is ready, and the install question suggests both networks
+  ---
+  duration_ms: 2.956541
+  type: 'test'
+  ...
+# Subtest: each missing Tailscale step is named with its own fix, and the install question falls back to the local network
+ok 161 - each missing Tailscale step is named with its own fix, and the install question falls back to the local network
+  ---
+  duration_ms: 1.552583
+  type: 'test'
+  ...
+# Subtest: the operator step is a Linux non-root concern, and unreadable settings leave it unverified rather than ready
+ok 162 - the operator step is a Linux non-root concern, and unreadable settings leave it unverified rather than ready
+  ---
+  duration_ms: 1.028334
+  type: 'test'
+  ...
+# Subtest: a Tailscale that does not answer is reported as such instead of holding up the check
+ok 163 - a Tailscale that does not answer is reported as such instead of holding up the check
+  ---
+  duration_ms: 52.629125
+  type: 'test'
+  ...
+# Subtest: a Tailscale command still running at the deadline is killed, so the CLI leaves nothing behind
+ok 164 - a Tailscale command still running at the deadline is killed, so the CLI leaves nothing behind
+  ---
+  duration_ms: 363.343709
+  type: 'test'
+  ...
+# Subtest: an exit node without local network access is a warning, not a failure
+ok 165 - an exit node without local network access is a warning, not a failure
+  ---
+  duration_ms: 0.643291
+  type: 'test'
+  ...
+# Subtest: a cloud server is pointed at Tailscale, even before Tailscale is set up
+ok 166 - a cloud server is pointed at Tailscale, even before Tailscale is set up
+  ---
+  duration_ms: 1.023083
+  type: 'test'
+  ...
+# Subtest: the cloud check answers yes only when the metadata address accepts a connection
+ok 167 - the cloud check answers yes only when the metadata address accepts a connection
+  ---
+  duration_ms: 10.780125
+  type: 'test'
+  ...
+# Subtest: the server checklist reports the Tailscale route and whether its address answered
+ok 168 - the server checklist reports the Tailscale route and whether its address answered
+  ---
+  duration_ms: 0.922709
+  type: 'test'
+  ...
+# Subtest: a Serve path Aiden cannot simply connect gets its own fix, not the reconnect hint
+ok 169 - a Serve path Aiden cannot simply connect gets its own fix, not the reconnect hint
+  ---
+  duration_ms: 0.720375
+  type: 'test'
+  ...
+# Subtest: remote check prints both sections and fails when the Tailscale address does not answer
+ok 170 - remote check prints both sections and fails when the Tailscale address does not answer
+  ---
+  duration_ms: 291.243291
+  type: 'test'
+  ...
+# Subtest: Tailscale pairing warms the address before the window opens, and says so when it does not answer
+ok 171 - Tailscale pairing warms the address before the window opens, and says so when it does not answer
+  ---
+  duration_ms: 4049.832292
+  type: 'test'
+  ...
+# Subtest: a Tailscale setup problem found while preparing opens no pairing window and names the fix
+ok 172 - a Tailscale setup problem found while preparing opens no pairing window and names the fix
+  ---
+  duration_ms: 26.025667
+  type: 'test'
+  ...
+# Subtest: pairing through a server from an older build skips the prepare step and still opens the window
+ok 173 - pairing through a server from an older build skips the prepare step and still opens the window
+  ---
+  duration_ms: 2031.050042
+  type: 'test'
+  ...
+# Subtest: waiting for the Tailscale address retries until it answers or the time runs out
+ok 174 - waiting for the Tailscale address retries until it answers or the time runs out
+  ---
+  duration_ms: 3501.9895
+  type: 'test'
+  ...
+# Subtest: stopping the server ends a Tailscale check that is still waiting on the address
+ok 175 - stopping the server ends a Tailscale check that is still waiting on the address
+  ---
+  duration_ms: 204.416292
+  type: 'test'
+  ...
+# Subtest: the health probe accepts only Aiden's own answer over HTTPS
+ok 176 - the health probe accepts only Aiden's own answer over HTTPS
+  ---
+  duration_ms: 70.408709
+  type: 'test'
+  ...
+# Subtest: uninstall stops the service before it touches the route, and leaves the route when the stop fails
+ok 177 - uninstall stops the service before it touches the route, and leaves the route when the stop fails
+  ---
+  duration_ms: 149.317584
+  type: 'test'
+  ...
+# Subtest: uninstall removes the route a stopped server saved as its own, through Tailscale directly
+ok 178 - uninstall removes the route a stopped server saved as its own, through Tailscale directly
+  ---
+  duration_ms: 125.858
+  type: 'test'
+  ...
+# Subtest: aiden remote check exits non-zero when a step fails
+ok 179 - aiden remote check exits non-zero when a step fails
+  ---
+  duration_ms: 518.230916
+  type: 'test'
+  ...
+# Subtest: --version reports the Aiden CLI version
+ok 180 - --version reports the Aiden CLI version
+  ---
+  duration_ms: 88.103083
+  type: 'test'
+  ...
+# Subtest: --version answers before the runtime loads
+ok 181 - --version answers before the runtime loads
+  ---
+  duration_ms: 57.015541
+  type: 'test'
+  ...
+# Subtest: an Aiden command whose reader has already closed exits quietly
+ok 182 - an Aiden command whose reader has already closed exits quietly
+  ---
+  duration_ms: 52.883875
+  type: 'test'
+  ...
+# Subtest: a deleted current folder gets one plain line instead of a crash
+ok 183 - a deleted current folder gets one plain line instead of a crash
+  ---
+  duration_ms: 361.346125
+  type: 'test'
+  ...
+# Subtest: aiden help lists the Aiden commands
+ok 184 - aiden help lists the Aiden commands
+  ---
+  duration_ms: 46.816417
+  type: 'test'
+  ...
+# Subtest: the SQLite experimental warning is filtered and other warnings are not
+ok 185 - the SQLite experimental warning is filtered and other warnings are not
+  ---
+  duration_ms: 82.454917
+  type: 'test'
+  ...
+# Subtest: bare aiden and --help print the command list, serve first
+ok 186 - bare aiden and --help print the command list, serve first
+  ---
+  duration_ms: 147.416041
+  type: 'test'
+  ...
+# Subtest: modes and flags of the removed interactive CLI exit non-zero with one line
+ok 187 - modes and flags of the removed interactive CLI exit non-zero with one line
+  ---
+  duration_ms: 2800.3545
+  type: 'test'
+  ...
+# Subtest: aiden app shows and accepts no appearance topic
+ok 188 - aiden app shows and accepts no appearance topic
+  ---
+  duration_ms: 617.717375
+  type: 'test'
+  ...
+# Subtest: AIDEN_CODING_AGENT_DIR isolates state (rebranded env override)
+ok 189 - AIDEN_CODING_AGENT_DIR isolates state (rebranded env override)
+  ---
+  duration_ms: 2298.448042
+  type: 'test'
+  ...
+# Subtest: aiden help names Aiden's MCP commands and no native pi-mcp routing
+ok 190 - aiden help names Aiden's MCP commands and no native pi-mcp routing
+  ---
+  duration_ms: 51.594958
+  type: 'test'
+  ...
+# Subtest: foreground serve drains and removes its socket when its terminal hangs up
+ok 191 - foreground serve drains and removes its socket when its terminal hangs up
+  ---
+  duration_ms: 3983.4495
+  type: 'test'
+  ...
+# Subtest: a background daemon records that it leads its own process group and stops on request
+ok 192 - a background daemon records that it leads its own process group and stops on request
+  ---
+  duration_ms: 4850.922208
+  type: 'test'
+  ...
+# Subtest: a malformed or unreadable native mcp.json never blocks the CLI
+ok 193 - a malformed or unreadable native mcp.json never blocks the CLI
+  ---
+  duration_ms: 628.033375
+  type: 'test'
+  ...
+# Subtest: bundled ChatGPT OAuth module loads and rejects missing installation identity before networking
+ok 194 - bundled ChatGPT OAuth module loads and rejects missing installation identity before networking
+  ---
+  duration_ms: 6.553666
+  type: 'test'
+  ...
+# Subtest: built CLI transport rejects excessive encodings and remains usable
+ok 195 - built CLI transport rejects excessive encodings and remains usable
+  ---
+  duration_ms: 407.204959
+  type: 'test'
+  ...
+# (node:23613) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: consent for a new schedule covers the reviewed input, once
+ok 196 - consent for a new schedule covers the reviewed input, once
+  ---
+  duration_ms: 496.108667
+  type: 'test'
+  ...
+# Subtest: consent for the task as reviewed lets the mutation through
+ok 197 - consent for the task as reviewed lets the mutation through
+  ---
+  duration_ms: 457.031167
+  type: 'test'
+  ...
+# Subtest: expired, cancelled or mismatched consent changes nothing
+ok 198 - expired, cancelled or mismatched consent changes nothing
+  ---
+  duration_ms: 380.149542
+  type: 'test'
+  ...
+# Subtest: consent lapses when the workspace, provider or task changes after review
+ok 199 - consent lapses when the workspace, provider or task changes after review
+  ---
+  duration_ms: 865.144208
+  type: 'test'
+  ...
+# Subtest: consent revoked at the durable write stops the mutation and is not reused
+ok 200 - consent revoked at the durable write stops the mutation and is not reused
+  ---
+  duration_ms: 375.475625
+  type: 'test'
+  ...
+# Subtest: a revocation between the last check and consuming the receipt still stops the write
+ok 201 - a revocation between the last check and consuming the receipt still stops the write
+  ---
+  duration_ms: 342.104416
+  type: 'test'
+  ...
+# Subtest: a crash after the first write cannot leave consent to replay
+ok 202 - a crash after the first write cannot leave consent to replay
+  ---
+  duration_ms: 417.677833
+  type: 'test'
+  ...
+# Subtest: follow-on writes skip the task check but still lapse with the environment
+ok 203 - follow-on writes skip the task check but still lapse with the environment
+  ---
+  duration_ms: 730.469125
+  type: 'test'
+  ...
+# (node:23614) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: a stop that arrives during startup ends it there
+ok 204 - a stop that arrives during startup ends it there
+  ---
+  duration_ms: 2891.921583
+  type: 'test'
+  ...
+# Aiden scheduler listening at /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-serve-life-Ieq7li/agent/serve.sock
+# Aiden Remote is off.
+# Subtest: a stop in the last step of startup still never reports ready
+ok 205 - a stop in the last step of startup still never reports ready
+  ---
+  duration_ms: 2723.493959
+  type: 'test'
+  ...
+# Subtest: a stopped server leaves nothing behind and a new one takes over at once
+ok 206 - a stopped server leaves nothing behind and a new one takes over at once
+  ---
+  duration_ms: 6049.263792
+  type: 'test'
+  ...
+# Subtest: a second server is refused while the first holds the lease, and the first is unharmed
+ok 207 - a second server is refused while the first holds the lease, and the first is unharmed
+  ---
+  duration_ms: 3132.97575
+  type: 'test'
+  ...
+# Subtest: a failed startup releases its lease and the next start succeeds
+ok 208 - a failed startup releases its lease and the next start succeeds
+  ---
+  duration_ms: 3188.65675
+  type: 'test'
+  ...
+# Subtest: an idle or half-sent control client does not hold up shutdown
+ok 209 - an idle or half-sent control client does not hold up shutdown
+  ---
+  duration_ms: 2613.615208
+  type: 'test'
+  ...
+# Subtest: the control socket answers one framed request per connection and refuses malformed ones
+ok 210 - the control socket answers one framed request per connection and refuses malformed ones
+  ---
+  duration_ms: 2396.671542
+  type: 'test'
+  ...
+# Aiden scheduler listening at /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-serve-life-E3tV06/agent/serve.sock
+# Aiden Remote is off.
+# Subtest: shutdown keeps the lease until a running control command has answered
+ok 211 - shutdown keeps the lease until a running control command has answered
+  ---
+  duration_ms: 1985.059833
+  type: 'test'
+  ...
+# Aiden scheduler listening at /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-serve-life-7bNwon/agent/serve.sock
+# Aiden Remote is off.
+# Subtest: shutdown delivers the whole reply to a client that reads it slowly
+ok 212 - shutdown delivers the whole reply to a client that reads it slowly
+  ---
+  duration_ms: 3162.835042
+  type: 'test'
+  ...
+# Subtest: serve phases only move forward and draining waits for every accepted command
+ok 213 - serve phases only move forward and draining waits for every accepted command
+  ---
+  duration_ms: 1.0405
+  type: 'test'
+  ...
+# Subtest: a daemon PID that stops being ours before the stop deadline is never killed or blamed
+ok 214 - a daemon PID that stops being ours before the stop deadline is never killed or blamed
+  ---
+  duration_ms: 1262.302042
+  type: 'test'
+  ...
+# Subtest: a stop that cannot confirm its owner at the deadline signals nothing and advises no kill
+ok 215 - a stop that cannot confirm its owner at the deadline signals nothing and advises no kill
+  ---
+  duration_ms: 1238.717875
+  type: 'test'
+  ...
+# Subtest: stop signals only a verified daemon, at the start and at the deadline
+ok 216 - stop signals only a verified daemon, at the start and at the deadline
+  ---
+  duration_ms: 0.148541
+  type: 'test'
+  ...
+# Subtest: two daemon starts cannot both spawn
+ok 217 - two daemon starts cannot both spawn
+  ---
+  duration_ms: 3474.415292
+  type: 'test'
+  ...
+# Subtest: the command client settles once for every way a daemon can answer
+ok 218 - the command client settles once for every way a daemon can answer
+  ---
+  duration_ms: 4095.548875
+  type: 'test'
+  ...
+# (node:23615) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: startup TLS diagnostics retain the failed request's exact CA and public peer chain under strict verification
+ok 219 - startup TLS diagnostics retain the failed request's exact CA and public peer chain under strict verification
+  ---
+  duration_ms: 539.03525
+  type: 'test'
+  ...
+# Subtest: aiden serve starts Remote by default, reports it, and opens no pairing window without a terminal
+ok 220 - aiden serve starts Remote by default, reports it, and opens no pairing window without a terminal
+  ---
+  duration_ms: 4597.202416
+  type: 'test'
+  ...
+# Subtest: aiden serve --no-remote serves without Remote
+ok 221 - aiden serve --no-remote serves without Remote
+  ---
+  duration_ms: 3920.191333
+  type: 'test'
+  ...
+# Subtest: aiden serve --daemon passes the Remote choice to the background server
+ok 222 - aiden serve --daemon passes the Remote choice to the background server
+  ---
+  duration_ms: 9672.921458
+  type: 'test'
+  ...
+# Subtest: aiden serve rejects contradictory pairing and Remote flags before starting
+ok 223 - aiden serve rejects contradictory pairing and Remote flags before starting
+  ---
+  duration_ms: 2039.493084
+  type: 'test'
+  ...
+# Subtest: aiden serve in a terminal shows a LAN pairing code that the server is waiting on
+ok 224 - aiden serve in a terminal shows a LAN pairing code that the server is waiting on # SKIP needs util-linux script for a pseudo-terminal
+  ---
+  duration_ms: 0.102417
+  type: 'test'
+  ...
+# Subtest: aiden serve --no-pair in a terminal serves Remote without minting a pairing code
+ok 225 - aiden serve --no-pair in a terminal serves Remote without minting a pairing code # SKIP needs util-linux script for a pseudo-terminal
+  ---
+  duration_ms: 0.059666
+  type: 'test'
+  ...
+# Subtest: Tailscale pairing on a fresh LAN profile adds Tailscale and connects Serve before opening the window
+ok 226 - Tailscale pairing on a fresh LAN profile adds Tailscale and connects Serve before opening the window
+  ---
+  duration_ms: 0.962875
+  type: 'test'
+  ...
+# Subtest: Tailscale pairing leaves foreign routes alone and names the setup step instead of a bare retry
+ok 227 - Tailscale pairing leaves foreign routes alone and names the setup step instead of a bare retry
+  ---
+  duration_ms: 2.44175
+  type: 'test'
+  ...
+# Subtest: aiden serve --pair tailscale without Tailscale says how to set it up and keeps LAN mode
+ok 228 - aiden serve --pair tailscale without Tailscale says how to set it up and keeps LAN mode # SKIP needs util-linux script for a pseudo-terminal
+  ---
+  duration_ms: 0.311125
+  type: 'test'
+  ...
+# Subtest: serve status reports Remote as unknown instead of waiting on a daemon that never answers
+ok 229 - serve status reports Remote as unknown instead of waiting on a daemon that never answers
+  ---
+  duration_ms: 216.418334
+  type: 'test'
+  ...
+# Subtest: startup pairing on a Tailscale-only server pairs over Tailscale and reports a failed window
+ok 230 - startup pairing on a Tailscale-only server pairs over Tailscale and reports a failed window
+  ---
+  duration_ms: 2027.615833
+  type: 'test'
+  ...
+# Subtest: startup pairing names both pair commands when the server's network is unknown and LAN fails
+ok 231 - startup pairing names both pair commands when the server's network is unknown and LAN fails
+  ---
+  duration_ms: 12.933792
+  type: 'test'
+  ...
+# Subtest: Linux discovery keeps retrying when avahi-publish-service exits, warns once, and stops when Remote stops
+ok 232 - Linux discovery keeps retrying when avahi-publish-service exits, warns once, and stops when Remote stops
+  ---
+  duration_ms: 553.478208
+  type: 'test'
+  ...
+# Installed /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-service-ZgrWjU/.config/systemd/user/aiden.service.
+# (node:23616) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: the systemd unit runs serve --no-pair with every value quoted and escaped for systemd
+ok 233 - the systemd unit runs serve --no-pair with every value quoted and escaped for systemd
+  ---
+  duration_ms: 1.39425
+  type: 'test'
+  ...
+# Subtest: the launchd job escapes XML and logs to serve.log in the agent directory
+ok 234 - the launchd job escapes XML and logs to serve.log in the agent directory
+  ---
+  duration_ms: 0.651625
+  type: 'test'
+  ...
+# Subtest: Linux install writes a user unit, enables and restarts it, and turns on lingering
+ok 235 - Linux install writes a user unit, enables and restarts it, and turns on lingering
+  ---
+  duration_ms: 4.620875
+  type: 'test'
+  ...
+# Subtest: Linux install says how to keep the server running after logout when lingering cannot be turned on
+ok 236 - Linux install says how to keep the server running after logout when lingering cannot be turned on
+  ---
+  duration_ms: 2.167834
+  type: 'test'
+  ...
+# Subtest: Linux install without a systemd user session names the fix instead of half-installing
+ok 237 - Linux install without a systemd user session names the fix instead of half-installing
+  ---
+  duration_ms: 2.191333
+  type: 'test'
+  ...
+# Subtest: a failed reinstall puts back the service that was already installed
+ok 238 - a failed reinstall puts back the service that was already installed
+  ---
+  duration_ms: 16.329167
+  type: 'test'
+  ...
+# Installed /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-service-fekqZH/Library/LaunchAgents/com.sambitcreate.aiden-agent.serve.plist.
+# Installed /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-service-5tVPBR/.config/systemd/user/aiden.service.
+# Subtest: a reinstall whose new server never becomes ready puts back the service that was installed before
+ok 239 - a reinstall whose new server never becomes ready puts back the service that was installed before
+  ---
+  duration_ms: 1353.6325
+  type: 'test'
+  ...
+# Installed /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-service-EfE2yi/Library/LaunchAgents/com.sambitcreate.aiden-agent.serve.plist.
+# Removed the Aiden service. The server no longer starts on its own.
+# Removed the Aiden service. The server no longer starts on its own.
+# Removed the Aiden service. The server no longer starts on its own.
+# Removed the Aiden service. The server no longer starts on its own.
+# Removed the Aiden service. The server no longer starts on its own.
+# Removed the Aiden service. The server no longer starts on its own.
+# Removed the Aiden service. The server no longer starts on its own.
+# Removed the Aiden service. The server no longer starts on its own.
+# Removed the Aiden service. The server no longer starts on its own.
+# The Aiden service was not installed.
+# Subtest: a first install whose server never becomes ready is removed instead of left restarting
+ok 240 - a first install whose server never becomes ready is removed instead of left restarting
+  ---
+  duration_ms: 1326.209833
+  type: 'test'
+  ...
+# Subtest: an install that starts its server applies the chosen network and pairs over a network that reaches it
+ok 241 - an install that starts its server applies the chosen network and pairs over a network that reaches it
+  ---
+  duration_ms: 1462.722833
+  type: 'test'
+  ...
+# Subtest: the server is called reachable over Tailscale only while its route is connected
+ok 242 - the server is called reachable over Tailscale only while its route is connected
+  ---
+  duration_ms: 0.374583
+  type: 'test'
+  ...
+# Subtest: a reinstall keeps the Tailscale network the server already uses
+ok 243 - a reinstall keeps the Tailscale network the server already uses
+  ---
+  duration_ms: 50.944542
+  type: 'test'
+  ...
+# Subtest: Linux uninstall stops the service and removes the unit; a second uninstall reports nothing to remove
+ok 244 - Linux uninstall stops the service and removes the unit; a second uninstall reports nothing to remove
+  ---
+  duration_ms: 42.657417
+  type: 'test'
+  ...
+# Subtest: uninstall from another profile releases only the installed service profile
+ok 245 - uninstall from another profile releases only the installed service profile
+  ---
+  duration_ms: 251.485541
+  type: 'test'
+  ...
+# Subtest: uninstall releases only the installed profile and refuses an ambiguous service definition
+ok 246 - uninstall releases only the installed profile and refuses an ambiguous service definition
+  ---
+  duration_ms: 370.162
+  type: 'test'
+  ...
+# Subtest: uninstall releases the manager's effective profile when an override changes it
+ok 247 - uninstall releases the manager's effective profile when an override changes it
+  ---
+  duration_ms: 132.907959
+  type: 'test'
+  ...
+# Subtest: uninstall uses a loaded launchd profile even when the service file is missing
+ok 248 - uninstall uses a loaded launchd profile even when the service file is missing
+  ---
+  duration_ms: 63.370916
+  type: 'test'
+  ...
+# Subtest: a loaded systemd job with a missing unit file is stopped before route cleanup
+ok 249 - a loaded systemd job with a missing unit file is stopped before route cleanup
+  ---
+  duration_ms: 84.02525
+  type: 'test'
+  ...
+# Subtest: uninstall refuses ambiguous and unavailable manager identities without mutation
+ok 250 - uninstall refuses ambiguous and unavailable manager identities without mutation
+  ---
+  duration_ms: 334.619959
+  type: 'test'
+  ...
+# Subtest: uninstall refuses an unresolved systemd environment file or stale running profile
+ok 251 - uninstall refuses an unresolved systemd environment file or stale running profile
+  ---
+  duration_ms: 295.63875
+  type: 'test'
+  ...
+# Subtest: service mutations from different profiles cannot overlap route cleanup
+ok 252 - service mutations from different profiles cannot overlap route cleanup
+  ---
+  duration_ms: 745.968209
+  type: 'test'
+  ...
+# Subtest: a route cleanup failure releases the service lease after stopping
+ok 253 - a route cleanup failure releases the service lease after stopping
+  ---
+  duration_ms: 182.165541
+  type: 'test'
+  ...
+# Subtest: uninstall rechecks the manager before stopping a changed service
+ok 254 - uninstall rechecks the manager before stopping a changed service
+  ---
+  duration_ms: 110.91875
+  type: 'test'
+  ...
+# Subtest: reinstall refuses a loaded job that cannot be restored from its service file
+ok 255 - reinstall refuses a loaded job that cannot be restored from its service file
+  ---
+  duration_ms: 129.477541
+  type: 'test'
+  ...
+# Subtest: macOS install replaces any loaded job with a LaunchAgent in the person's login session
+ok 256 - macOS install replaces any loaded job with a LaunchAgent in the person's login session
+  ---
+  duration_ms: 59.448833
+  type: 'test'
+  ...
+# Subtest: macOS reinstall loads a label the person disabled earlier
+ok 257 - macOS reinstall loads a label the person disabled earlier
+  ---
+  duration_ms: 47.694666
+  type: 'test'
+  ...
+# Subtest: uninstall keeps the service file and says so when the manager cannot stop a loaded service
+ok 258 - uninstall keeps the service file and says so when the manager cannot stop a loaded service
+  ---
+  duration_ms: 152.309042
+  type: 'test'
+  ...
+# Subtest: other systems are told to use serve --daemon
+ok 259 - other systems are told to use serve --daemon
+  ---
+  duration_ms: 13.821459
+  type: 'test'
+  ...
+# Subtest: install flags take a network choice and --no-pair, and reject anything else
+ok 260 - install flags take a network choice and --no-pair, and reject anything else
+  ---
+  duration_ms: 0.227292
+  type: 'test'
+  ...
+# Subtest: the install network is asked in a terminal and, without one, follows the suggestion only when Tailscale is ready
+ok 261 - the install network is asked in a terminal and, without one, follows the suggestion only when Tailscale is ready
+  ---
+  duration_ms: 0.647459
+  type: 'test'
+  ...
+# Subtest: choosing a network sets the mode and connects Tailscale only when the choice needs it
+ok 262 - choosing a network sets the mode and connects Tailscale only when the choice needs it
+  ---
+  duration_ms: 0.751
+  type: 'test'
+  ...
+1..262
+# tests 263
+# suites 0
+# pass 260
+# fail 0
+# cancelled 0
+# skipped 3
+# todo 0
+# duration_ms 166880.306333

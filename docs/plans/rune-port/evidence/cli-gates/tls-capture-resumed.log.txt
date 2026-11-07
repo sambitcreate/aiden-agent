@@ -1,0 +1,18 @@
+TAP version 13
+# (node:22800) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: startup TLS diagnostics retain the failed request's exact CA and public peer chain under strict verification
+ok 1 - startup TLS diagnostics retain the failed request's exact CA and public peer chain under strict verification
+  ---
+  duration_ms: 343.204208
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 662.661875

@@ -15,3 +15,5 @@
 
 - Source review found the TLS self-test's synchronous supplemental OpenSSL probe blocked its in-process listener for5s. Changed that bounded probe to asynchronous execution; runtime confirmation waits for root's resource authorization.
 - Three trailing-whitespace lines in the retained verbatim hermetic failure log are intentionally preserved. Source/fixture whitespace checks were clean before evidence import; do not claim every retained raw log passes `git diff --check`.
+
+- Root resumed sequential runtime validation after host load fell to~15. Corrected probe and owned-HOME fixtures pass, followed by one canonical260pass/0fail/3macOSPTYskip run. Keep the old failures visible; this green run does not identify the fresh-profile TLS cause.

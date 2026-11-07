@@ -1,5 +1,7 @@
 # TLS identity validation repair and unresolved startup failure
 
+Current result, 2026-11-06: corrected capture/probe checks and the resumed canonical CLI run pass at source head `2ae50eeefa458db58d85f1ac1b0c32b55f8efafe`. The original fresh-profile TLS cause remains unproven; root acceptance and final review are pending.
+
 Working base `19d92d581b83b6c31f18d2aa777834b2765d7c52`, 2026-11-06. This is separate from the [Bot inventory performance repair](cli-inventory-performance.md). Root assigned the small LAN guide update in `docs/aiden-on-the-go-remote-access.md`; plan/index and baseline acceptance remain root-owned.
 
 ## Original failure remains unexplained
@@ -52,3 +54,9 @@ The corrected canonical run on the inventory correctness repair again failed def
 The startup fixture now additionally captures the exact CA buffer passed to the failing HTTPS request and its bounded public peer DER chain at Node's `secure` event, before authorization failure can destroy the socket. Only failed requests persist these public bytes. Strict verification and the original exception remain intact; there is no handshake retry or verification bypass. A deterministic wrong-CA HTTPS fixture independently proves zero admitted HTTP requests, exact CA/peer byte retention, and failed leaf verification under the supplied CA ([capture test](evidence/cli-gates/tls-capture-green.log.txt)). This closes an evidence gap; it does not establish the recurrent TLS failure's cause.
 
 Fresh source-only review of the diagnostic/fixture candidates found no P0–P2 issue. Its P3 noted that a synchronous supplemental `s_client` probe blocks the self-test's in-process HTTPS listener. That probe now runs asynchronously with the same5-second/1MiB bounds; callers await capture and still rethrow the original request error. The self-test additionally requires a completed nonzero strict-probe result, rather than a timeout. Runtime validation of this small review correction is pending the resource hold; the earlier capture log proves the original Node CA/peer assertions, not the corrected supplemental probe.
+
+## Resumed validation, 2026-11-06
+
+After root lifted the resource hold, the corrected asynchronous strict wrong-CA capture/probe test passed in343ms, including its independent requirement for a completed nonzero supplemental probe rather than a timeout. Both owned-HOME Bot fixtures then passed. The lane rebuilt its own bundle and ran the canonical CLI suite once from `packages/cli`:263total,260passed,0failed,3macOS platform skips in166.9seconds ([log](evidence/cli-gates/canonical-cli-resumed.log.txt), [summary](evidence/cli-gates/resumed-validation.json)). The original default Remote startup case passed in4.597seconds; the capture/probe test passed in539ms in that full run. No production code changed after the reviewed source head, and no deadlines, retries, verification policy or test concurrency changed.
+
+This completes runtime validation of the corrected diagnostic and fixture candidates, subject to final fresh independent review and root integration acceptance. It does not identify the cause of either retained fresh-profile TLS failure. If it recurs, the fixture now preserves the failed request's exact CA and peer bytes before cleanup. The separate deterministic stored-leaf repair and earlier native/TLS consumer results remain scoped as described above; no app installation, native contract change or release acceptance occurred.
