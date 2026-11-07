@@ -1,0 +1,22 @@
+{
+  "candidate": "c55bbc7539d8773c92f4f9c5de856c92b9aad2ab",
+  "sourceHashesVerified": {
+    "main/services/aiden-remote-service.ts": "8f330901ae4fb343680414335c1a84e942cd8dadb6f4b5ec4df668b9b41d7909",
+    "main/services/aiden-remote-service.test.ts": "b5c57d8de91c98760cff8f34bdc1e4e5b51b2b253447e9246a6027f6156ba744",
+    "packages/cli/src/serve.ts": "077c9b20c9d5efaaf73c61fe89b5e2934088f72f2bf63c5038c648753d471401",
+    "packages/cli/src/embedded-host-runtime.ts": "bd90b18d85fd8c3f3995547d8e455181c953bb658408c28771c918954e167e04",
+    "packages/cli/tests/embedded-host.test.mjs": "92ab5e91f56154ce72a664741b378b4c171a42edb3bca6ef12489d916eb0b2a6"
+  },
+  "findings": [],
+  "verified": [
+    "Actual loopback ownership and conservative legacy admission",
+    "Both TLS listeners rollback, stop, refresh, authenticate and track upgrades together",
+    "Private relocation is lease-owned, stale-device-revoked and before ready",
+    "Causal peer matches private disk leaf; no private-key PEM blocks retained",
+    "Historical/cross-version/Linux/canonical/mobile/packaged limits accurately qualified"
+  ],
+  "edits": false,
+  "tests": false,
+  "builds": false,
+  "servers": false
+}

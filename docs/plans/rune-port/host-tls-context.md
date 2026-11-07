@@ -40,7 +40,7 @@ This result shows that the selected prior crypto/Pi/import context can complete 
 
 A remaining source-grounded lead is the omitted earlier speech-status case. `packages/cli/src/speech.ts` uses `worker_threads.Worker`; speech status calls engine.status, which calls loadSherpa and requires the native addon, then the case terminates its worker. This is same-process native-library context, not a separate process. Static `otool` inspection shows sherpa/ONNX runtime dependencies plus system frameworks, libc++ and libSystem; no direct dynamic OpenSSL dependency or exported OpenSSL/EVP/SSL/CRYPTO/RAND symbol was observed in that inspected ONNX library. This does not prove absence of all indirect native interactions and is not a causal finding. The selected experiment did not include speech status. Any targeted native-worker contrast would be a separately bounded future experiment; none was run here.
 
-Fresh immutable post-experiment source/evidence confirmation is pending. Root retains integration and acceptance authority; the original intermittent TLS failure remains unresolved.
+Fresh Sol high source/evidence confirmation at `1e7c940d7` found no actionable issues and verified the executed Git blobs and filtered receipt. Root retains integration and acceptance authority; the original intermittent TLS failure remains unresolved.
 
 ## Native-worker contrast and causal follow-up
 
