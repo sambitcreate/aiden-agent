@@ -763,13 +763,16 @@ test("Remote HTTPS diagnostics preserve the original strict rejection and exact 
     assert.equal(generated.status, 0, generated.stderr);
   }
   const actual = readFileSync(join(dir, "actual.pem")), suppliedCa = readFileSync(join(dir, "untrusted.pem")), originalCa = Buffer.from(suppliedCa);
+  const identityDirectory = join(dir, "remote-tls"); mkdirSync(identityDirectory);
+  writeFileSync(join(identityDirectory, "ca-certificate.pem"), originalCa);
+  writeFileSync(join(identityDirectory, "server-certificate.pem"), actual);
   let admitted = 0, observation, originalError;
   const server = createHttpsServer({ key: readFileSync(join(dir, "actual.key")), cert: actual }, (_request, response) => { admitted++; response.end("must not be admitted"); });
   await new Promise(resolveListen => server.listen(0, "127.0.0.1", resolveListen));
   t.after(async () => { server.closeAllConnections(); await new Promise(resolveClose => server.close(resolveClose)); });
   const operation = new Promise((resolveRequest, reject) => {
     const request = httpsRequest({ hostname: "127.0.0.1", port: server.address().port, ca: suppliedCa, path: "/", method: "GET" }, resolveRequest);
-    observation = observeQuestionTls(request, suppliedCa, { ordinal: 1, method: "GET", routeClass: "workspaces", secret: "must not be retained" });
+    observation = observeQuestionTls(request, suppliedCa, { ordinal: 1, method: "GET", routeClass: "workspaces", identityDirectory, secret: "must not be retained" });
     request.once("error", error => { originalError = error; reject(error); });
     request.setTimeout(15000, () => request.destroy(new Error("Remote request timed out")));
     request.end();
@@ -782,14 +785,19 @@ test("Remote HTTPS diagnostics preserve the original strict rejection and exact 
   t.after(() => rmSync(observation.directory, { recursive: true, force: true }));
   assert.deepEqual(readFileSync(join(observation.directory, "request-ca.pem")), originalCa);
   assert.deepEqual(new X509Certificate(readFileSync(join(observation.directory, "request-peer-chain.pem"))).raw, new X509Certificate(actual).raw);
+  assert.deepEqual(readFileSync(join(observation.directory, "disk-ca.pem")), originalCa);
+  assert.deepEqual(readFileSync(join(observation.directory, "disk-leaf.pem")), actual);
   const receipt = JSON.parse(readFileSync(join(observation.directory, "failure.json")));
   assert.equal(receipt.code, originalError.code);
   assert.equal(receipt.leafSignatureWithRequestCa, false);
+  assert.equal(receipt.disk.captured, true);
+  assert.equal(receipt.disk.leafSignature, false);
+  assert.equal(receipt.disk.caSelfSignature, true);
   assert.deepEqual(receipt.request, { ordinal: 1, method: "GET", routeClass: "workspaces" });
   assert.ok(!JSON.stringify(receipt).includes("must not be retained"));
   assert.equal(statSync(observation.directory).mode & 0o777, 0o700);
   for (const name of readdirSync(observation.directory)) assert.equal(statSync(join(observation.directory, name)).mode & 0o777, 0o600);
-  assert.deepEqual(readdirSync(observation.directory).sort(), ["failure.json", "request-ca.pem", "request-peer-chain.pem"]);
+  assert.deepEqual(readdirSync(observation.directory).sort(), ["disk-ca.pem", "disk-leaf.pem", "failure.json", "request-ca.pem", "request-peer-chain.pem"]);
 });
 
 test("Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices", async (t) => {
@@ -827,7 +835,7 @@ test("Remote HTTPS serves private workspaces, persists turns once, replays SSE a
       });
       const routeClass = path === "/workspaces" ? "workspaces" : path === "/server" ? "server" : path === "/chats" ? "chats"
         : path.endsWith("/attachments") ? "attachments" : path.endsWith("/turns") ? "turns" : path.endsWith("/events") ? "events" : path.endsWith("/fork") ? "fork" : "chat";
-      observeQuestionTls(request, ca, { ordinal, method, routeClass });
+      observeQuestionTls(request, ca, { ordinal, method, routeClass, identityDirectory: join(dir, "remote-tls") });
       request.setTimeout(15000, () => request.destroy(new Error(`Remote request timed out: ${method} ${path}`)));
       request.on("error", reject); request.end(body ? JSON.stringify(body) : undefined);
     });
