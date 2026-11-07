@@ -9,7 +9,9 @@ import { createServer } from "node:http";
 import { createServer as createNetServer, createConnection } from "node:net";
 import { once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { request as httpsRequest } from "node:https";
+import { request as httpsRequest, createServer as createHttpsServer } from "node:https";
+import { X509Certificate } from "node:crypto";
+import { observeQuestionTls } from "./fixtures/question-tls-observer.mjs";
 import * as api from "../dist/parity-test-api.js";
 
 const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -752,6 +754,44 @@ test("desktop v4 import reads through the repository port into an independent CL
 });
 
 
+test("Remote HTTPS diagnostics preserve the original strict rejection and exact public handshake", async (t) => {
+  const dir = temporary(t);
+  for (const name of ["actual", "untrusted"]) {
+    const generated = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
+      "-subj", "/CN=Parity TLS evidence fixture", "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:TRUE",
+      "-keyout", join(dir, `${name}.key`), "-out", join(dir, `${name}.pem`)], { encoding: "utf8", timeout: 5000 });
+    assert.equal(generated.status, 0, generated.stderr);
+  }
+  const actual = readFileSync(join(dir, "actual.pem")), suppliedCa = readFileSync(join(dir, "untrusted.pem")), originalCa = Buffer.from(suppliedCa);
+  let admitted = 0, observation, originalError;
+  const server = createHttpsServer({ key: readFileSync(join(dir, "actual.key")), cert: actual }, (_request, response) => { admitted++; response.end("must not be admitted"); });
+  await new Promise(resolveListen => server.listen(0, "127.0.0.1", resolveListen));
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolveClose => server.close(resolveClose)); });
+  const operation = new Promise((resolveRequest, reject) => {
+    const request = httpsRequest({ hostname: "127.0.0.1", port: server.address().port, ca: suppliedCa, path: "/", method: "GET" }, resolveRequest);
+    observation = observeQuestionTls(request, suppliedCa, { ordinal: 1, method: "GET", routeClass: "workspaces", secret: "must not be retained" });
+    request.once("error", error => { originalError = error; reject(error); });
+    request.setTimeout(15000, () => request.destroy(new Error("Remote request timed out")));
+    request.end();
+    // The observer must own a copy of the exact CA passed at construction.
+    suppliedCa.fill(0);
+  });
+  await assert.rejects(operation, error => { assert.equal(error, originalError); assert.equal(error, observation.error); return /CERT|VERIFY|SSL|TLS/u.test(error.code); });
+  assert.equal(admitted, 0);
+  assert.ok(observation.directory);
+  t.after(() => rmSync(observation.directory, { recursive: true, force: true }));
+  assert.deepEqual(readFileSync(join(observation.directory, "request-ca.pem")), originalCa);
+  assert.deepEqual(new X509Certificate(readFileSync(join(observation.directory, "request-peer-chain.pem"))).raw, new X509Certificate(actual).raw);
+  const receipt = JSON.parse(readFileSync(join(observation.directory, "failure.json")));
+  assert.equal(receipt.code, originalError.code);
+  assert.equal(receipt.leafSignatureWithRequestCa, false);
+  assert.deepEqual(receipt.request, { ordinal: 1, method: "GET", routeClass: "workspaces" });
+  assert.ok(!JSON.stringify(receipt).includes("must not be retained"));
+  assert.equal(statSync(observation.directory).mode & 0o777, 0o700);
+  for (const name of readdirSync(observation.directory)) assert.equal(statSync(join(observation.directory, name)).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(observation.directory).sort(), ["failure.json", "request-ca.pem", "request-peer-chain.pem"]);
+});
+
 test("Remote HTTPS serves private workspaces, persists turns once, replays SSE and revokes devices", async (t) => {
   const dir = temporary(t), requests = [];
   const provider = createServer(async (request, response) => {
@@ -777,12 +817,17 @@ test("Remote HTTPS serves private workspaces, persists turns once, replays SSE a
   const status = await remote.service.status(); assert.equal(status.running, true);
   const issued = await remote.state.issueDevice({ name: "Test phone", type: "iphone", clientVersion: "test" });
   const ca = readFileSync(join(dir, "remote-tls/ca-certificate.pem"));
+  let requestOrdinal = 0;
   async function request(path, method = "GET", body, key, headers = {}) {
+    const ordinal = ++requestOrdinal;
     return new Promise((resolve, reject) => {
       const request = httpsRequest({ hostname: "127.0.0.1", port: status.lanPort, ca, path: `/api/aiden/v1${path}`, method,
         headers: { authorization: `Bearer ${issued.credential}`, "aiden-protocol-version": "1", ...(body ? { "content-type": "application/json" } : {}), ...(key ? { "idempotency-key": key } : {}), ...headers } }, (response) => {
         let data = ""; response.on("data", (chunk) => { data += chunk; }); response.on("end", () => resolve({ status: response.statusCode, data: response.headers["content-type"]?.includes("json") ? JSON.parse(data) : data }));
       });
+      const routeClass = path === "/workspaces" ? "workspaces" : path === "/server" ? "server" : path === "/chats" ? "chats"
+        : path.endsWith("/attachments") ? "attachments" : path.endsWith("/turns") ? "turns" : path.endsWith("/events") ? "events" : path.endsWith("/fork") ? "fork" : "chat";
+      observeQuestionTls(request, ca, { ordinal, method, routeClass });
       request.setTimeout(15000, () => request.destroy(new Error(`Remote request timed out: ${method} ${path}`)));
       request.on("error", reject); request.end(body ? JSON.stringify(body) : undefined);
     });
