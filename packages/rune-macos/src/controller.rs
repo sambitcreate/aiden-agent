@@ -16,10 +16,147 @@ use std::{
 };
 
 thread_local! { static ACTIVE: RefCell<Option<Controller>> = const { RefCell::new(None) }; }
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
     Stream(String),
     Run(String),
+}
+// UI bindings are ephemeral. Durable response identity excludes these generations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum QuestionSnapshot {
+    Stream(remote::StreamQuestion),
+    Run(remote::RunQuestionSnapshot),
+}
+impl QuestionSnapshot {
+    fn prompt_id(&self) -> &str {
+        match self {
+            Self::Stream(q) => &q.prompt_id,
+            Self::Run(q) => &q.question.prompt_id,
+        }
+    }
+    fn questions(&self) -> &[remote::Question] {
+        match self {
+            Self::Stream(q) => &q.questions,
+            Self::Run(q) => &q.question.questions,
+        }
+    }
+    fn target(&self) -> Target {
+        match self {
+            Self::Stream(q) => Target::Stream(q.stream_id.clone()),
+            Self::Run(q) => Target::Run(q.run_id.clone()),
+        }
+    }
+    fn expires_at(&self) -> Option<String> {
+        match self {
+            Self::Stream(q) => Some(q.expires_at.clone()),
+            Self::Run(q) => q.question.expires_at.clone(),
+        }
+    }
+}
+#[derive(Clone)]
+struct QuestionBinding {
+    token: String,
+    epoch: u64,
+    navigation: u64,
+    chat: String,
+    client: Client,
+    snapshot: QuestionSnapshot,
+}
+impl QuestionBinding {
+    fn durable_target(&self) -> idempotency::ResponseTarget<'_> {
+        idempotency::ResponseTarget {
+            chat_id: &self.chat,
+            target: match &self.snapshot {
+                QuestionSnapshot::Stream(q) => idempotency::ResponseTargetId::Stream(&q.stream_id),
+                QuestionSnapshot::Run(q) => idempotency::ResponseTargetId::Run(&q.run_id),
+            },
+            interaction: idempotency::ResponseInteraction::Question(self.snapshot.prompt_id()),
+        }
+    }
+}
+#[derive(Clone)]
+struct QuestionAttempt {
+    token: String,
+    binding: QuestionBinding,
+    response: remote::QuestionResponse,
+}
+// Convert each typed intent explicitly, then apply the transport's shared grammar.
+fn question_response(
+    answers: Vec<QuestionAnswer>,
+    cancelled: bool,
+    questions: &[remote::Question],
+) -> Result<remote::QuestionResponse, String> {
+    if cancelled && !answers.is_empty() {
+        return Err("A cancelled question cannot include answers.".into());
+    }
+    let answers = answers
+        .into_iter()
+        .map(|a| match a {
+            QuestionAnswer::Option {
+                question_index,
+                answer,
+            } => remote::QuestionAnswer::Option {
+                question_index,
+                answer,
+            },
+            QuestionAnswer::Multi {
+                question_index,
+                selected,
+            } => remote::QuestionAnswer::Multi {
+                question_index,
+                selected,
+            },
+            QuestionAnswer::Custom {
+                question_index,
+                answer,
+            } => remote::QuestionAnswer::Custom {
+                question_index,
+                answer,
+            },
+        })
+        .collect();
+    let response = remote::QuestionResponse { cancelled, answers };
+    remote::parse_question_response(
+        serde_json::to_value(response).map_err(|_| "Invalid question answer.")?,
+        questions,
+    )
+    .map_err(|e| e.to_string())
+}
+fn perform_question(
+    attempt: &QuestionAttempt,
+    directory: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let binding = &attempt.binding;
+    let owner = binding.client.connection();
+    let target = binding.durable_target();
+    let intent = serde_json::to_value(&attempt.response).map_err(|_| "Invalid question answer.")?;
+    let key = idempotency::retain_response_in(owner, &target, &intent, directory)
+        .map_err(|e| e.to_string())?;
+    // Only these typed methods validate a definite, matching host receipt. Every
+    // transport, malformed-receipt and admission error retains the original guard.
+    match &binding.snapshot {
+        QuestionSnapshot::Stream(q) => {
+            binding
+                .client
+                .respond_question(
+                    &q.stream_id,
+                    &binding.chat,
+                    &q.prompt_id,
+                    q,
+                    &attempt.response,
+                    &key,
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        QuestionSnapshot::Run(q) => {
+            binding
+                .client
+                .respond_run_question(&q.run_id, &q.question.prompt_id, q, &attempt.response, &key)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    idempotency::complete_response_in(owner, &target, &intent, &key, directory)
+        .map_err(|e| e.to_string())
 }
 enum Update {
     LocalStarted(host::Host, Client, Vec<Workspace>, Vec<Provider>),
@@ -38,6 +175,13 @@ enum Update {
     Sent(remote::TurnReceipt, String),
     Wire(Target, String, Value),
     StreamClosed,
+    QuestionRead(
+        u64,
+        Target,
+        String,
+        Result<Option<remote::StreamQuestion>, String>,
+    ),
+    QuestionResult(QuestionAttempt, Result<(), String>),
     Stopped,
     Approved(String),
     ApprovalDetails(Value),
@@ -64,6 +208,12 @@ struct Controller {
     // Verification injects an ephemeral ledger; product requests use the private profile.
     ledger_directory: Option<std::path::PathBuf>,
     create_intent: String,
+    // Root must explicitly enable this after whole-path and focus acceptance.
+    question_ui_enabled: bool,
+    question_generation: u64,
+    question: Option<QuestionBinding>,
+    question_attempt: Option<String>,
+    question_stopped: Option<Target>,
 }
 fn key() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -103,6 +253,11 @@ impl Controller {
             models: vec![],
             ledger_directory: None,
             create_intent: String::new(),
+            question_ui_enabled: false,
+            question_generation: 0,
+            question: None,
+            question_attempt: None,
+            question_stopped: None,
         }
     }
     fn spawn(&self, navigation: Option<u64>, f: impl FnOnce() -> Update + Send + 'static) {
@@ -352,6 +507,229 @@ impl Controller {
             }
         }
     }
+    fn clear_question(&mut self, s: &mut UiState) {
+        self.question_generation += 1;
+        self.question = None;
+        self.question_attempt = None;
+        s.pending_question = None;
+    }
+    fn stop_question(&mut self, s: &mut UiState, target: &Target) {
+        self.clear_question(s);
+        self.question_stopped = Some(target.clone());
+    }
+    fn question_authorized(&self, target: &Target) -> bool {
+        self.question_ui_enabled
+            && self.client.as_ref().is_some_and(|c| {
+                let grants = &c.connection().capabilities;
+                grants.iter().any(|g| g == "questions:respond")
+                    && (!matches!(target, Target::Run(_))
+                        || grants.iter().any(|g| g == "runs:control"))
+            })
+    }
+    fn owns_question(&self, s: &UiState, binding: &QuestionBinding) -> bool {
+        self.question_authorized(&binding.snapshot.target())
+            && binding.epoch == self.epoch
+            && binding.navigation == self.navigation
+            && s.selected_chat.as_deref() == Some(&binding.chat)
+            && self.target.as_ref() == Some(&binding.snapshot.target())
+            && self
+                .question
+                .as_ref()
+                .is_some_and(|q| q.token == binding.token)
+            && self.client.as_ref().is_some_and(|c| {
+                let current = c.connection();
+                let original = binding.client.connection();
+                current.instance_id == original.instance_id
+                    && current.device_id == original.device_id
+                    && current.endpoint == original.endpoint
+                    && current.server_spki_sha256 == original.server_spki_sha256
+            })
+            && s.pending_question
+                .as_ref()
+                .is_some_and(|q| q.prompt().binding == binding.token)
+    }
+    fn present_question(&mut self, s: &mut UiState, snapshot: QuestionSnapshot) {
+        let target = snapshot.target();
+        if !self.question_authorized(&target)
+            || self.target.as_ref() != Some(&target)
+            || self.question_stopped.as_ref() == Some(&target)
+        {
+            return;
+        }
+        let (Some(client), Some(chat)) = (self.client.clone(), s.selected_chat.clone()) else {
+            return;
+        };
+        if self
+            .question
+            .as_ref()
+            .is_some_and(|q| q.snapshot == snapshot && self.owns_question(s, q))
+        {
+            return; // An identical authoritative replay preserves drafts and an unknown attempt.
+        }
+        self.clear_question(s);
+        let binding = QuestionBinding {
+            token: key(),
+            epoch: self.epoch,
+            navigation: self.navigation,
+            chat,
+            client,
+            snapshot,
+        };
+        let prompt = QuestionPrompt {
+            binding: binding.token.clone(),
+            prompt_id: binding.snapshot.prompt_id().into(),
+            expires_at: binding.snapshot.expires_at(),
+            questions: binding
+                .snapshot
+                .questions()
+                .iter()
+                .map(|q| QuestionSpec {
+                    header: q.header.clone(),
+                    question: q.question.clone(),
+                    multi_select: q.multi_select,
+                    options: q
+                        .options
+                        .iter()
+                        .map(|o| QuestionOption {
+                            label: o.label.clone(),
+                            description: o.description.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        match s.set_pending_question(Some(prompt), QuestionDisplayState::Ready) {
+            Ok(()) => {
+                self.question = Some(binding);
+                s.error = None;
+            }
+            Err(e) => {
+                s.error = Some(e);
+            }
+        }
+    }
+    fn read_question(&mut self, s: &UiState, target: Target) {
+        if !self.question_authorized(&target) || self.question_stopped.as_ref() == Some(&target) {
+            return;
+        }
+        let (Some(client), Some(chat), Target::Stream(stream)) =
+            (self.client.clone(), s.selected_chat.clone(), target.clone())
+        else {
+            return;
+        };
+        self.question_generation += 1;
+        let generation = self.question_generation;
+        self.spawn(Some(self.navigation), move || {
+            Update::QuestionRead(
+                generation,
+                target,
+                chat.clone(),
+                client
+                    .stream_question(&stream, &chat)
+                    .map_err(|e| e.to_string()),
+            )
+        });
+    }
+    fn submit_question(
+        &mut self,
+        s: &mut UiState,
+        binding: String,
+        prompt: String,
+        cancelled: bool,
+        answers: Vec<QuestionAnswer>,
+    ) {
+        let Some(current) = self.question.clone() else {
+            return;
+        };
+        if current.token != binding
+            || current.snapshot.prompt_id() != prompt
+            || !self.owns_question(s, &current)
+            || self.question_attempt.is_some()
+        {
+            return;
+        }
+        let response = match question_response(answers, cancelled, current.snapshot.questions()) {
+            Ok(response) => response,
+            Err(error) => {
+                s.error = Some(error);
+                return;
+            }
+        };
+        let attempt = QuestionAttempt {
+            token: key(),
+            binding: current,
+            response,
+        };
+        self.question_attempt = Some(attempt.token.clone());
+        if let Some(q) = &mut s.pending_question {
+            q.display = QuestionDisplayState::Loading;
+        }
+        let directory = self.ledger_directory.clone();
+        self.spawn(Some(self.navigation), move || {
+            let result = perform_question(&attempt, directory.as_deref());
+            Update::QuestionResult(attempt, result)
+        });
+    }
+    fn question_wire(&mut self, s: &mut UiState, target: &Target, kind: &str, payload: &Value) {
+        if !self.question_ui_enabled {
+            return;
+        }
+        if matches!(kind, "done" | "cancelled" | "run.ended" | "error") {
+            self.clear_question(s);
+            self.question_stopped = Some(target.clone());
+        } else if kind == "question_resolved" {
+            // Invalidate in-flight reads even when no card has arrived yet.
+            self.question_generation += 1;
+            if self.question.as_ref().is_some_and(|q| {
+                q.snapshot.target() == *target
+                    && q.snapshot.prompt_id() == string(payload, "promptId")
+            }) {
+                self.clear_question(s);
+            }
+        } else if kind == "question_required" {
+            if !self.question_authorized(target) {
+                self.clear_question(s);
+                return;
+            }
+            s.error = None;
+            match target {
+                Target::Stream(_) => self.read_question(s, target.clone()),
+                Target::Run(run) => match remote::parse_run_question(payload.clone(), run) {
+                    Ok(q) => self.present_question(s, QuestionSnapshot::Run(q)),
+                    Err(e) => {
+                        self.clear_question(s);
+                        s.error = Some(e.to_string());
+                    }
+                },
+            }
+        } else if kind == "snapshot" && matches!(string(payload, "reason"), "gap" | "reset") {
+            match target {
+                Target::Stream(_) => self.read_question(s, target.clone()),
+                Target::Run(run) => {
+                    let pending = payload["questions"]
+                        .as_array()
+                        .filter(|items| items.len() <= 1);
+                    match pending {
+                        Some(items) if items.is_empty() => self.clear_question(s),
+                        Some(items) => match remote::parse_run_question(items[0].clone(), run) {
+                            Ok(q)
+                                if payload["pendingQuestionIds"].as_array().is_some_and(
+                                    |ids| {
+                                        ids.iter()
+                                            .any(|id| id.as_str() == Some(&q.question.prompt_id))
+                                    },
+                                ) =>
+                            {
+                                self.present_question(s, QuestionSnapshot::Run(q))
+                            }
+                            _ => self.clear_question(s),
+                        },
+                        None => self.clear_question(s),
+                    }
+                }
+            }
+        }
+    }
     fn reset_stream(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
@@ -360,6 +738,8 @@ impl Controller {
     fn navigate(&mut self, s: &mut UiState) {
         self.navigation += 1;
         self.reset_stream();
+        self.clear_question(s);
+        self.question_stopped = None;
         s.busy = false;
         s.approvals.clear();
         s.error = None;
@@ -525,6 +905,8 @@ impl Controller {
         let create_intent = self.create_intent.clone();
         self.navigation += 1;
         self.reset_stream();
+        self.clear_question(s);
+        self.question_stopped = None;
         s.loading = true;
         s.busy = true;
         s.error = None;
@@ -757,6 +1139,13 @@ impl Controller {
                 });
             }
             UiAction::Refresh if !s.loading => {
+                if self.question_ui_enabled
+                    && matches!(self.target, Some(Target::Stream(_)))
+                    && self.question.is_some()
+                {
+                    self.read_question(s, self.target.clone().unwrap());
+                    return;
+                }
                 if self.client.is_none() {
                     if s.host_mode == Some(HostMode::Local) {
                         s.error = Some("Start Aiden on this Mac to reconnect.".into());
@@ -792,6 +1181,12 @@ impl Controller {
                 }
             }
             UiAction::Send => self.send(s),
+            UiAction::SubmitQuestion {
+                binding,
+                prompt_id,
+                cancelled,
+                answers,
+            } => self.submit_question(s, binding, prompt_id, cancelled, answers),
             UiAction::Stop => {
                 let (Some(client), Some(target)) = (self.client.clone(), self.target.clone())
                 else {
@@ -801,6 +1196,7 @@ impl Controller {
                     );
                     return;
                 };
+                self.stop_question(s, &target);
                 let request = key();
                 s.status = "Requesting stop…".into();
                 self.spawn(Some(self.navigation), move || {
@@ -1046,6 +1442,12 @@ impl Controller {
                 self.target = Some(Target::Stream(receipt.stream_id));
             }
             Update::Wire(target, kind, mut payload) => {
+                if matches!(target, Target::Run(_))
+                    && payload.get("chatId").is_some()
+                    && payload["chatId"].as_str() != s.selected_chat.as_deref()
+                {
+                    return;
+                }
                 if kind == "approval_required"
                     && matches!(target, Target::Run(_))
                     && payload.get("canAllow").is_none()
@@ -1075,8 +1477,22 @@ impl Controller {
                         });
                     }
                 }
-                self.target = Some(target);
+                if self
+                    .question
+                    .as_ref()
+                    .is_some_and(|q| q.snapshot.target() != target)
+                {
+                    self.clear_question(s);
+                }
+                self.target = Some(target.clone());
                 apply_wire(s, &kind, &payload);
+                self.question_wire(s, &target, &kind, &payload);
+                if self.question_ui_enabled
+                    && s.pending_question.is_some()
+                    && kind == "question_required"
+                {
+                    s.error = None;
+                }
                 if matches!(kind.as_str(), "done" | "cancelled" | "run.ended" | "error") {
                     // Read durable history after host settlement. Do not start another observer here.
                     if let (Some(client), Some(id)) = (self.client.clone(), s.selected_chat.clone())
@@ -1094,6 +1510,43 @@ impl Controller {
                 s.messages = chat.messages.iter().map(message_row).collect();
                 if let Some(row) = s.chats.iter_mut().find(|c| c.id == chat.id) {
                     row.title = chat.title;
+                }
+            }
+            Update::QuestionRead(generation, target, chat, result) => {
+                if generation != self.question_generation
+                    || self.target.as_ref() != Some(&target)
+                    || s.selected_chat.as_deref() != Some(&chat)
+                    || !self.question_authorized(&target)
+                {
+                    return;
+                }
+                match result {
+                    Ok(Some(q)) => self.present_question(s, QuestionSnapshot::Stream(q)),
+                    Ok(None) => self.clear_question(s),
+                    Err(error) => {
+                        self.clear_question(s);
+                        s.error = Some(error);
+                    }
+                }
+            }
+            Update::QuestionResult(attempt, result) => {
+                if !self.owns_question(s, &attempt.binding)
+                    || self.question_attempt.as_deref() != Some(&attempt.token)
+                {
+                    return;
+                }
+                match result {
+                    Ok(()) => self.clear_question(s),
+                    Err(error) => {
+                        // Keep the attempt adopted and immutable. Refresh is read-only;
+                        // this UI offers no automatic retry or changed-intent submission.
+                        if let Some(q) = &mut s.pending_question {
+                            q.display = QuestionDisplayState::Unknown;
+                        }
+                        s.error = Some(format!(
+                            "{error} Refresh authoritative state; no answer was resent."
+                        ));
+                    }
                 }
             }
             Update::StreamClosed => {}
@@ -1342,6 +1795,13 @@ pub fn shutdown() {
         }
     });
 }
+pub fn question_ui_enabled() -> bool {
+    ACTIVE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|c| c.question_ui_enabled)
+    })
+}
 pub fn setup(s: &mut UiState, wake: Waker) {
     s.set_action_waker(wake.clone());
     let controller = Controller::new(wake);
@@ -1527,6 +1987,7 @@ pub fn verify_fixture(client: Client) -> Result<(), String> {
         }
         let mut controller = Controller::new(wake);
         controller.ledger_directory = Some(ledger.clone());
+        controller.question_ui_enabled = true;
         controller.update(&mut state, Update::Connected(client, workspaces, providers));
         ACTIVE.with(|slot| *slot.borrow_mut() = Some(controller));
 
@@ -1612,8 +2073,31 @@ pub fn verify_fixture(client: Client) -> Result<(), String> {
                 allow: true,
             },
         )?;
+        pump(&mut state, &|s| s.pending_question.is_some())?;
+        let prompt = state
+            .pending_question
+            .as_ref()
+            .ok_or("Question was not presented.")?
+            .prompt()
+            .clone();
+        if prompt.questions[0].options[0].label != "Brief (Recommended)" {
+            return Err("Question lost its raw recommended label.".into());
+        }
+        dispatch(
+            &mut state,
+            UiAction::SubmitQuestion {
+                binding: prompt.binding,
+                prompt_id: prompt.prompt_id,
+                cancelled: false,
+                answers: vec![QuestionAnswer::Option {
+                    question_index: 0,
+                    answer: "Brief (Recommended)".into(),
+                }],
+            },
+        )?;
         pump(&mut state, &|s| {
             !s.busy
+                && s.pending_question.is_none()
                 && s.approvals.is_empty()
                 && s.messages.iter().all(|m| m.id != "live-assistant")
                 && s.messages
@@ -1649,8 +2133,18 @@ pub fn verify_fixture(client: Client) -> Result<(), String> {
                 "Acknowledged fixture requests were left uncertain in recovery storage.".into(),
             );
         }
+        let response_directory = ledger.join("responses");
+        if std::fs::read_dir(response_directory)
+            .map_err(|_| "Could not inspect response recovery storage.")?
+            .any(|entry| {
+                entry.is_err()
+                    || entry.is_ok_and(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+            })
+        {
+            return Err("A definite question receipt was left unresolved.".into());
+        }
         println!(
-            "Verified coordinator dispatch wake, create/send adoption, incremental reply, approval hydration and decision, active Stop, reordered acknowledgements and durable history."
+            "Verified coordinator dispatch wake, create/send adoption, incremental reply, approval and native raw-label question intent, definite receipt, active Stop, reordered acknowledgements and durable history."
         );
         Ok(())
     })();
@@ -1817,5 +2311,550 @@ mod local_auth_tests {
             c.client.as_ref().unwrap().connection().instance_id,
             "local-fixture"
         );
+    }
+}
+
+#[cfg(test)]
+mod question_controller_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn client(instance: &str, grants: &[&str]) -> Client {
+        Client::new(
+            remote::Connection {
+                endpoint: "https://localhost:1/api/aiden/v1".into(),
+                instance_id: instance.into(),
+                device_id: "device_fixture".into(),
+                display_name: "Fixture".into(),
+                server_spki_sha256: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+                trust: remote::Trust {
+                    mode: "system".into(),
+                    ca_certificate_der_base64: None,
+                },
+                capabilities: grants.iter().map(|s| s.to_string()).collect(),
+            },
+            "fixture-only-token".into(),
+        )
+        .unwrap()
+    }
+    fn snapshot(label: &str) -> QuestionSnapshot {
+        QuestionSnapshot::Run(remote::parse_run_question(json!({
+            "promptId":"question_fixture", "toolCallId":"call_fixture", "questions":[
+                {"header":"Report","question":"Which report?","multiSelect":false,"options":[
+                    {"label":label,"description":"A brief report"},{"label":"Full","description":"Full report"}]},
+                {"header":"Include","question":"What should it include?","multiSelect":true,"options":[
+                    {"label":"Costs","description":"Cost estimate"},{"label":"Risks","description":"Risk estimate"}]},
+                {"header":"Other","question":"Any other details?","multiSelect":false,"options":[
+                    {"label":"Yes","description":"Add details"},{"label":"No","description":"No details"}]}
+            ]}), "run_fixture").unwrap())
+    }
+    fn ready() -> (Controller, UiState) {
+        let mut c = Controller::new(Arc::new(|| {}));
+        c.question_ui_enabled = true;
+        c.client = Some(client(
+            "instance_fixture",
+            &["questions:respond", "runs:control"],
+        ));
+        c.target = Some(Target::Run("run_fixture".into()));
+        let mut s = UiState::default();
+        s.selected_chat = Some("chat_fixture".into());
+        c.present_question(&mut s, snapshot("Brief (Recommended)"));
+        (c, s)
+    }
+    fn attempt(c: &mut Controller) -> QuestionAttempt {
+        let a = QuestionAttempt {
+            token: key(),
+            binding: c.question.clone().unwrap(),
+            response: remote::QuestionResponse {
+                cancelled: false,
+                answers: vec![],
+            },
+        };
+        c.question_attempt = Some(a.token.clone());
+        a
+    }
+    fn directory() -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("rune-question-test-{}", key()));
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+    #[test]
+    fn maps_raw_options_multi_unicode_custom_skips_and_cancellation() {
+        let q = snapshot("Brief (Recommended)");
+        let response = question_response(
+            vec![
+                QuestionAnswer::Option {
+                    question_index: 0,
+                    answer: "Brief (Recommended)".into(),
+                },
+                QuestionAnswer::Multi {
+                    question_index: 1,
+                    selected: vec!["Risks".into(), "Costs".into()],
+                },
+                QuestionAnswer::Custom {
+                    question_index: 2,
+                    answer: "  日本語 🦀\nline two  ".into(),
+                },
+            ],
+            false,
+            q.questions(),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(response).unwrap(),
+            json!({"cancelled":false,"answers":[
+            {"questionIndex":0,"kind":"option","answer":"Brief (Recommended)"},
+            {"questionIndex":1,"kind":"multi","selected":["Risks","Costs"]},
+            {"questionIndex":2,"kind":"custom","answer":"日本語 🦀\nline two"}]})
+        );
+        let skipped = question_response(
+            vec![QuestionAnswer::Custom {
+                question_index: 2,
+                answer: "答え".into(),
+            }],
+            false,
+            q.questions(),
+        )
+        .unwrap();
+        assert_eq!(skipped.answers.len(), 1);
+        assert_eq!(skipped.answers[0].question_index(), 2);
+        assert_eq!(
+            serde_json::to_value(question_response(vec![], true, q.questions()).unwrap()).unwrap(),
+            json!({"cancelled":true,"answers":[]})
+        );
+        assert!(
+            question_response(
+                vec![QuestionAnswer::Option {
+                    question_index: 0,
+                    answer: "Brief".into()
+                }],
+                false,
+                q.questions()
+            )
+            .is_err()
+        );
+        assert!(
+            question_response(
+                vec![QuestionAnswer::Custom {
+                    question_index: 0,
+                    answer: "text".into()
+                }],
+                true,
+                q.questions()
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn production_gate_and_actual_grants_fail_closed() {
+        let (mut c, mut s) = ready();
+        c.clear_question(&mut s);
+        c.question_ui_enabled = false;
+        c.present_question(&mut s, snapshot("Brief"));
+        assert!(s.pending_question.is_none());
+        c.question_ui_enabled = true;
+        for grants in [vec!["runs:control"], vec!["questions:respond"], vec![]] {
+            c.client = Some(client("instance_fixture", &grants));
+            c.present_question(&mut s, snapshot("Brief"));
+            assert!(s.pending_question.is_none());
+        }
+        assert!(!Controller::new(Arc::new(|| {})).question_ui_enabled);
+    }
+    #[test]
+    fn foreign_or_replaced_binding_and_late_ack_cannot_unlock_replacement() {
+        let (mut c, mut s) = ready();
+        let old = attempt(&mut c);
+        c.submit_question(
+            &mut s,
+            "foreign".into(),
+            "question_fixture".into(),
+            true,
+            vec![],
+        );
+        assert_eq!(c.question_attempt.as_deref(), Some(old.token.as_str()));
+        c.present_question(&mut s, snapshot("Brief (Recommended)"));
+        assert_eq!(
+            c.question.as_ref().unwrap().token,
+            old.binding.token,
+            "identical replay keeps draft ownership"
+        );
+        c.present_question(&mut s, snapshot("Different"));
+        let replacement = attempt(&mut c);
+        s.pending_question.as_mut().unwrap().display = QuestionDisplayState::Loading;
+        c.submit_question(
+            &mut s,
+            old.binding.token.clone(),
+            "question_fixture".into(),
+            true,
+            vec![],
+        );
+        c.update(&mut s, Update::QuestionResult(old.clone(), Ok(())));
+        c.update(
+            &mut s,
+            Update::QuestionResult(old, Err("lost acknowledgement".into())),
+        );
+        assert_eq!(
+            c.question_attempt.as_deref(),
+            Some(replacement.token.as_str())
+        );
+        assert_eq!(
+            s.pending_question.as_ref().unwrap().display,
+            QuestionDisplayState::Loading
+        );
+        assert!(s.error.is_none());
+        // The per-attempt token also fences a superseded callback under the same UI binding.
+        let newest = attempt(&mut c);
+        c.update(&mut s, Update::QuestionResult(replacement, Ok(())));
+        assert_eq!(c.question_attempt.as_deref(), Some(newest.token.as_str()));
+        assert_eq!(
+            s.pending_question.as_ref().unwrap().display,
+            QuestionDisplayState::Loading
+        );
+    }
+    #[test]
+    fn http_receipt_first_then_sse_settlement_does_not_revive_or_claim_a_later_error() {
+        let (mut c, mut s) = ready();
+        let a = attempt(&mut c);
+        c.update(&mut s, Update::QuestionResult(a.clone(), Ok(())));
+        assert!(s.pending_question.is_none());
+        c.question_wire(
+            &mut s,
+            &a.binding.snapshot.target(),
+            "question_resolved",
+            &json!({"promptId":"question_fixture"}),
+        );
+        c.update(&mut s, Update::QuestionResult(a, Err("stale error".into())));
+        assert!(s.pending_question.is_none());
+        assert!(s.error.is_none());
+    }
+    #[test]
+    fn navigation_and_host_switch_reusing_ids_drop_old_results() {
+        let (mut c, mut s) = ready();
+        let old = attempt(&mut c);
+        c.navigate(&mut s);
+        c.target = Some(Target::Run("run_fixture".into()));
+        c.present_question(&mut s, snapshot("Brief (Recommended)"));
+        let nav_binding = c.question.as_ref().unwrap().token.clone();
+        assert!(!c.receive(
+            &mut s,
+            Envelope {
+                epoch: old.binding.epoch,
+                navigation: Some(old.binding.navigation),
+                update: Update::QuestionResult(old, Ok(()))
+            }
+        ));
+        assert_eq!(c.question.as_ref().unwrap().token, nav_binding);
+        let old = attempt(&mut c);
+        c.action(&mut s, UiAction::ChooseHostMode(HostMode::Local));
+        c.client = Some(client("other_host", &["runs:control", "questions:respond"]));
+        s.selected_chat = Some("chat_fixture".into());
+        c.target = Some(Target::Run("run_fixture".into()));
+        c.present_question(&mut s, snapshot("Brief (Recommended)"));
+        let fresh = c.question.as_ref().unwrap().token.clone();
+        c.update(&mut s, Update::QuestionResult(old, Ok(())));
+        assert_eq!(c.question.as_ref().unwrap().token, fresh);
+    }
+    #[test]
+    fn authoritative_settlement_removes_presentation_but_unknown_receipt_survives_reopen() {
+        let (mut c, mut s) = ready();
+        let a = attempt(&mut c);
+        let dir = directory();
+        let intent = serde_json::to_value(&a.response).unwrap();
+        let request = idempotency::retain_response_in(
+            a.binding.client.connection(),
+            &a.binding.durable_target(),
+            &intent,
+            Some(&dir),
+        )
+        .unwrap();
+        c.question_wire(
+            &mut s,
+            &a.binding.snapshot.target(),
+            "question_resolved",
+            &json!({"promptId":"question_fixture","outcome":"answered"}),
+        );
+        c.update(
+            &mut s,
+            Update::QuestionResult(a.clone(), Err("connection lost".into())),
+        );
+        assert!(s.pending_question.is_none());
+        assert!(s.error.is_none());
+        drop(c);
+        assert_eq!(
+            idempotency::retain_response_in(
+                a.binding.client.connection(),
+                &a.binding.durable_target(),
+                &intent,
+                Some(&dir)
+            )
+            .unwrap(),
+            request
+        );
+        assert!(
+            idempotency::retain_response_in(
+                a.binding.client.connection(),
+                &a.binding.durable_target(),
+                &json!({"cancelled":true,"answers":[]}),
+                Some(&dir)
+            )
+            .is_err()
+        );
+        // A definite late receipt may retire the original guard after its UI is gone.
+        idempotency::complete_response_in(
+            a.binding.client.connection(),
+            &a.binding.durable_target(),
+            &intent,
+            &request,
+            Some(&dir),
+        )
+        .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn stop_and_terminal_invalidate_reads_without_old_question_revival() {
+        let (mut c, mut s) = ready();
+        let a = attempt(&mut c);
+        let generation = c.question_generation;
+        c.stop_question(&mut s, &a.binding.snapshot.target());
+        assert!(s.pending_question.is_none());
+        c.update(
+            &mut s,
+            Update::QuestionResult(a.clone(), Err("lost receipt".into())),
+        );
+        c.question_wire(
+            &mut s,
+            &a.binding.snapshot.target(),
+            "question_required",
+            &serde_json::to_value(match &a.binding.snapshot {
+                QuestionSnapshot::Run(q) => &q.question,
+                _ => unreachable!(),
+            })
+            .unwrap(),
+        );
+        c.update(
+            &mut s,
+            Update::QuestionRead(
+                generation,
+                Target::Stream("old".into()),
+                "chat_fixture".into(),
+                Ok(None),
+            ),
+        );
+        assert!(s.pending_question.is_none());
+        assert!(s.error.is_none());
+        c.question_wire(
+            &mut s,
+            &a.binding.snapshot.target(),
+            "run.ended",
+            &json!({"state":"cancelled"}),
+        );
+        c.update(&mut s, Update::QuestionResult(a, Ok(())));
+        assert!(s.pending_question.is_none());
+    }
+    #[test]
+    fn stale_get_cannot_restore_after_authoritative_settlement() {
+        let (mut c, mut s) = ready();
+        let stream = remote::parse_stream_question(json!({"question":{
+            "promptId":"question_fixture","streamId":"stream_fixture","chatId":"chat_fixture","toolCallId":"call_fixture",
+            "expiresAt":"2026-11-06T12:00:00Z","questions":snapshot("Brief").questions()
+        }}), "stream_fixture", "chat_fixture").unwrap().unwrap();
+        c.target = Some(Target::Stream("stream_fixture".into()));
+        c.clear_question(&mut s);
+        let generation = c.question_generation;
+        c.question_wire(
+            &mut s,
+            &Target::Stream("stream_fixture".into()),
+            "question_resolved",
+            &json!({"promptId":"question_fixture"}),
+        );
+        c.update(
+            &mut s,
+            Update::QuestionRead(
+                generation,
+                Target::Stream("stream_fixture".into()),
+                "chat_fixture".into(),
+                Ok(Some(stream)),
+            ),
+        );
+        assert!(s.pending_question.is_none());
+    }
+    #[test]
+    fn malformed_and_lost_https_receipts_keep_original_guard_and_unknown_ui() {
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+        for receipt in [
+            Some(
+                r#"{"runId":"run_fixture","promptId":"foreign","outcome":"answered","resolvedAt":"2026-11-06T12:00:00Z"}"#,
+            ),
+            None,
+        ] {
+            let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+            let der = certified.cert.der().to_vec();
+            let (_, certificate) = x509_parser::parse_x509_certificate(&der).unwrap();
+            let pin = format!(
+                "sha256/{}",
+                base64::engine::general_purpose::STANDARD
+                    .encode(Sha256::digest(certificate.tbs_certificate.subject_pki.raw))
+            );
+            let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![rustls::pki_types::CertificateDer::from(der.clone())],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der())
+                    .into(),
+            )
+            .unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let (mut c, mut s) = ready();
+            let mut connection = c.client.as_ref().unwrap().connection().clone();
+            connection.endpoint = format!(
+                "https://localhost:{}/api/aiden/v1",
+                listener.local_addr().unwrap().port()
+            );
+            connection.server_spki_sha256 = pin;
+            connection.trust = remote::Trust {
+                mode: "private-ca".into(),
+                ca_certificate_der_base64: Some(
+                    base64::engine::general_purpose::STANDARD.encode(der),
+                ),
+            };
+            c.client = Some(Client::new(connection, "fixture-only-token".into()).unwrap());
+            c.clear_question(&mut s);
+            c.present_question(&mut s, snapshot("Brief (Recommended)"));
+            let binding = c.question.as_ref().unwrap().clone();
+            let dir = directory();
+            c.ledger_directory = Some(dir.clone());
+            let (consumed, consumed_rx) = mpsc::channel();
+            let (finished, finished_rx) = mpsc::channel();
+            let server = std::thread::spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && std::time::Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(std::time::Duration::from_millis(5))
+                        }
+                        Err(e) => panic!("HTTPS fixture did not receive its request: {e}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut tls = rustls::StreamOwned::new(
+                    rustls::ServerConnection::new(Arc::new(config)).unwrap(),
+                    socket,
+                );
+                let mut bytes = vec![];
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    tls.read_exact(&mut byte).unwrap();
+                    bytes.push(byte[0]);
+                    assert!(bytes.len() < 32768);
+                }
+                let headers = String::from_utf8(bytes).unwrap();
+                assert!(headers.starts_with(
+                    "POST /api/aiden/v1/runs/run_fixture/questions/question_fixture/respond "
+                ));
+                let lower = headers.to_ascii_lowercase();
+                let key = lower
+                    .lines()
+                    .find_map(|line| line.strip_prefix("idempotency-key: "))
+                    .unwrap()
+                    .trim()
+                    .to_string();
+                let length: usize = lower
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                let mut body = vec![0; length];
+                tls.read_exact(&mut body).unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"cancelled":false,"answers":[]})
+                );
+                consumed.send(key).unwrap();
+                if let Some(receipt) = receipt {
+                    write!(tls, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", receipt.len(), receipt).unwrap();
+                    tls.flush().unwrap();
+                }
+                drop(tls);
+                finished_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock,
+                    "unknown response must not automatically retry"
+                );
+            });
+            s.dispatch(UiAction::SubmitQuestion {
+                binding: binding.token,
+                prompt_id: binding.snapshot.prompt_id().into(),
+                cancelled: false,
+                answers: vec![],
+            });
+            assert_eq!(
+                s.pending_question.as_ref().unwrap().display,
+                QuestionDisplayState::Loading
+            );
+            let action = s
+                .pending_actions
+                .pop()
+                .expect("UI admitted its native response intent");
+            c.action(&mut s, action);
+            let envelope = c
+                .receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            let (a, result) = match envelope.update {
+                Update::QuestionResult(a, result) => (a, result),
+                _ => panic!("Expected this response attempt's result"),
+            };
+            assert!(result.is_err());
+            let intent = serde_json::to_value(&a.response).unwrap();
+            let original = consumed_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            c.update(&mut s, Update::QuestionResult(a.clone(), result));
+            assert_eq!(
+                s.pending_question.as_ref().unwrap().display,
+                QuestionDisplayState::Unknown
+            );
+            assert_eq!(
+                idempotency::retain_response_in(
+                    a.binding.client.connection(),
+                    &a.binding.durable_target(),
+                    &intent,
+                    Some(&dir)
+                )
+                .unwrap(),
+                original
+            );
+            assert!(
+                idempotency::retain_response_in(
+                    a.binding.client.connection(),
+                    &a.binding.durable_target(),
+                    &json!({"cancelled":true,"answers":[]}),
+                    Some(&dir)
+                )
+                .is_err()
+            );
+            finished.send(()).unwrap();
+            server.join().unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }

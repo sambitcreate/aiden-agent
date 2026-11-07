@@ -110,7 +110,10 @@ fn init() -> UiState {
     s.reduced_motion = std::env::args().any(|a| a == "--reduced-motion");
     s
 }
-fn on_key(s: &mut UiState, event: &rune::KeyEvent, _tx: &mut rune::Tx) -> bool {
+fn on_key(s: &mut UiState, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    if controller::question_ui_enabled() && ui::question::unfocused_key(s, event, tx) {
+        return true;
+    }
     if event.mods.cmd && event.key == rune::Key::Enter && s.can_send() {
         s.dispatch(UiAction::Send);
         true

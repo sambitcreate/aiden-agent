@@ -88,7 +88,7 @@ function event(type, payload, sequence, terminal = false, streamId = contract.tu
 function frame(value) { return `id: ${value.sequence}\nevent: ${value.type}\ndata: ${JSON.stringify(value)}\n\n`; }
 
 async function runCase(mode, pairing) {
-  activeCase = { mode, requests: [], exchanges: 0, trap: 0, approved: false, cancelled: false, deltas: 0, sentBeforeApproval: 0, postKeys: new Set(), turns: 0, firstCompleted: false, stopStreamOpen: false, stopTerminalSent: false };
+  activeCase = { mode, requests: [], exchanges: 0, trap: 0, approved: false, questionAnswered: false, cancelled: false, deltas: 0, sentBeforeApproval: 0, postKeys: new Set(), turns: 0, firstCompleted: false, stopStreamOpen: false, stopTerminalSent: false };
   const file = path.join(tempDir, `${mode}.json`);
   await writeFile(file, JSON.stringify(pairing), { mode: 0o600 });
   const state = activeCase;
@@ -113,6 +113,7 @@ async function runCase(mode, pairing) {
       throw new Error(`${mode} HTTPS fixture failed with exit ${result.code}: ${result.output.slice(-4000)}`);
     }
     assert.ok(state.approved, 'No approval was answered through HTTPS.');
+    if (mode === 'controller') assert.ok(state.questionAnswered, 'No native question intent was answered through HTTPS.');
     assert.ok(state.cancelled, 'No stream cancellation reached HTTPS.');
     assert.ok(state.turns === 2 && state.stopTerminalSent, 'The second active stream did not terminate through cancellation.');
     assert.ok(state.deltas >= 2 && state.sentBeforeApproval >= 2, 'Incremental text was not sent before approval.');
@@ -142,6 +143,11 @@ try {
   delete chat.botId;
   chat.messages = [];
   protocol.parseAidenRemoteChatProjection(chat);
+  const question = { promptId: 'question_fixture_native', streamId: contract.turnStart.streamId, chatId: chat.id,
+    toolCallId: 'call_fixture_question', expiresAt: new Date(Date.now() + 120_000).toISOString(), questions: [
+      { header: 'Report', question: 'Which report?', multiSelect: false, options: [
+        { label: 'Brief (Recommended)', description: 'A brief report.' },
+        { label: 'Full', description: 'A full report.' } ] } ] };
 
   server = https.createServer({ key: await readFile(path.join(tempDir, 'server.key')), cert: await readFile(path.join(tempDir, 'server.pem')) }, async (request, response) => {
     const state = activeCase;
@@ -192,6 +198,20 @@ try {
           ...(state.turns === 2 ? { turnId: 'turn_fixture_stop', streamId: 'stream_fixture_cancelled' } : {}),
           message: { ...contract.turnStart.message, text: input.text } });
       }
+      if (route === `/streams/${contract.turnStart.streamId}/question`) {
+        assert.equal(state.mode, 'controller');
+        assert.ok(state.approved && !state.questionAnswered, 'Question GET must read the active pending prompt.');
+        return json(response, 200, { question });
+      }
+      if (route === `/questions/${question.promptId}/respond`) {
+        assert.equal(state.mode, 'controller');
+        assert.deepEqual(input, { cancelled: false, answers: [{ questionIndex: 0, kind: 'option', answer: 'Brief (Recommended)' }] });
+        assert.match(request.headers['idempotency-key'], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        state.questionAnswered = true;
+        // SSE continuation settles presentation before this definite receipt arrives.
+        await delay(200);
+        return json(response, 200, { promptId: question.promptId, resolvedAt: now() });
+      }
       if (route === `/streams/${contract.turnStart.streamId}/approval`) return json(response, 200, contract.streamApproval);
       if (route === `/approvals/${contract.streamApproval.approval.approvalId}/respond`) {
         assert.equal(input.decision, 'allow');
@@ -219,9 +239,16 @@ try {
         const deadline = Date.now() + 5000;
         while (!state.approved && Date.now() < deadline && !response.destroyed) await delay(20);
         assert.ok(state.approved, 'Approval callback did not respond while the SSE connection was open.');
-        response.write(frame(event('status', { state: 'running' }, 4)));
+        let sequence = 4;
+        if (state.mode === 'controller') {
+          response.write(frame(event('question_required', { promptId: question.promptId, questions: question.questions, expiresAt: question.expiresAt }, sequence++)));
+          const questionDeadline = Date.now() + 5000;
+          while (!state.questionAnswered && Date.now() < questionDeadline && !response.destroyed) await delay(20);
+          assert.ok(state.questionAnswered, 'Question callback did not respond while SSE remained open.');
+        }
+        response.write(frame(event('status', { state: 'running' }, sequence++)));
         state.firstCompleted = true;
-        response.end(frame(event('done', { messageId: 'message_fixture_assistant_02' }, 5, true)));
+        response.end(frame(event('done', { messageId: 'message_fixture_assistant_02' }, sequence, true)));
         return;
       }
       if (route === '/streams/stream_fixture_cancelled/events') {
@@ -274,7 +301,7 @@ try {
   }
   await runCase('controller', pairing);
   console.log(controllerOnly
-    ? 'Real HTTPS coordinator dispatch, incremental SSE, approval, active cancellation, reordered acknowledgements, and history checks passed.'
+    ? 'Real HTTPS coordinator dispatch, incremental SSE, approval, native question, active cancellation, reordered acknowledgements, and history checks passed.'
     : 'Real HTTPS pairing, pin/hostname rejection, redirect rejection, incremental SSE, approval, cancellation, coordinator adoption, and history checks passed.');
 } finally {
   for (const socket of sockets) socket.destroy();
