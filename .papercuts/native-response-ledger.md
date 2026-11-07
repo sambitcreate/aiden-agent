@@ -1,0 +1,4 @@
+# Native response ledger, 2026-11-06
+
+- Existing chat receipts hash the entire request body. Reusing that helper for responses would admit a changed decision or answer under a fresh key while the first outcome is unknown. Keep response guards separate from immutable intent digests and isolate their files under `pending/responses`.
+- Root reported high system load while UI acceptance was active. Root later cleared one narrow run at `CARGO_BUILD_JOBS=1`, with load 39.78/115.18/77.61 before and 35.79/110.60/76.64 after. The 12 pure-ledger tests passed; no lifecycle or timing assertions were run under load.

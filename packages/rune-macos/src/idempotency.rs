@@ -327,6 +327,329 @@ pub(crate) fn complete_in(
     Ok(())
 }
 
+// Response guards deliberately exclude the body. An unresolved decision must
+// block a changed decision, rather than letting it allocate a second key.
+#[derive(Clone, Copy, Serialize)]
+pub(crate) enum ResponseTargetId<'a> {
+    Stream(&'a str),
+    Run(&'a str),
+}
+#[derive(Clone, Copy, Serialize)]
+pub(crate) enum ResponseInteraction<'a> {
+    Question(&'a str),
+    Approval(&'a str),
+}
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct ResponseTarget<'a> {
+    pub chat_id: &'a str,
+    pub target: ResponseTargetId<'a>,
+    pub interaction: ResponseInteraction<'a>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResponseReceipt {
+    version: u8,
+    key: String,
+    created: u64,
+    device_id: String,
+    intent_digest: String,
+}
+const RESPONSE_RECORD_LIMIT: usize = 100;
+const RESPONSE_INTENT_BYTES: usize = 128 * 1024;
+fn response_identifier(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !matches!(id, "." | "..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
+}
+fn response_identity(c: &Connection, target: &ResponseTarget<'_>) -> Result<String, RemoteError> {
+    let (ResponseTargetId::Stream(target_id) | ResponseTargetId::Run(target_id)) = target.target;
+    let (ResponseInteraction::Question(interaction_id)
+    | ResponseInteraction::Approval(interaction_id)) = target.interaction;
+    if ![
+        c.instance_id.as_str(),
+        c.device_id.as_str(),
+        target.chat_id,
+        target_id,
+        interaction_id,
+    ]
+    .into_iter()
+    .all(response_identifier)
+        || c.server_spki_sha256.is_empty()
+        || c.server_spki_sha256.len() > 256
+        || !c.server_spki_sha256.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(error(
+            "Invalid response recovery identity. Nothing was sent.",
+        ));
+    }
+    Ok(digest((
+        "response-v1",
+        &c.instance_id,
+        &c.server_spki_sha256,
+        target,
+    )))
+}
+fn response_intent_digest(intent: &serde_json::Value) -> Result<String, RemoteError> {
+    // Bound both traversal and serialization before hashing. Object ordering is
+    // canonical, even if a dependency enables serde_json's preserve_order feature.
+    fn canonical(
+        value: &serde_json::Value,
+        depth: usize,
+        nodes: &mut usize,
+        text: &mut usize,
+    ) -> Result<serde_json::Value, RemoteError> {
+        *nodes += 1;
+        if depth > 32 || *nodes > 4096 || *text > RESPONSE_INTENT_BYTES {
+            return Err(error("The response intent is too large. Nothing was sent."));
+        }
+        let result = match value {
+            serde_json::Value::Object(values) => {
+                let sorted = values.iter().collect::<std::collections::BTreeMap<_, _>>();
+                let mut result = serde_json::Map::new();
+                for (key, value) in sorted {
+                    *text = text.saturating_add(key.len());
+                    result.insert(key.clone(), canonical(value, depth + 1, nodes, text)?);
+                }
+                serde_json::Value::Object(result)
+            }
+            serde_json::Value::Array(values) => serde_json::Value::Array(
+                values
+                    .iter()
+                    .map(|value| canonical(value, depth + 1, nodes, text))
+                    .collect::<Result<_, _>>()?,
+            ),
+            serde_json::Value::String(value) => {
+                *text = text.saturating_add(value.len());
+                if *text > RESPONSE_INTENT_BYTES {
+                    return Err(error("The response intent is too large. Nothing was sent."));
+                }
+                value.clone().into()
+            }
+            value => value.clone(),
+        };
+        Ok(result)
+    }
+    let value = canonical(intent, 0, &mut 0, &mut 0)?;
+    let bytes = serde_json::to_vec(&value)
+        .map_err(|_| error("Invalid response intent. Nothing was sent."))?;
+    if bytes.len() > RESPONSE_INTENT_BYTES {
+        return Err(error("The response intent is too large. Nothing was sent."));
+    }
+    Ok(Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn response_record(path: &Path, time: u64) -> Result<ResponseReceipt, RemoteError> {
+    // Unlike legacy chat files, new response files require the private writer's
+    // ownership and mode, and the opened descriptor must never follow a symlink.
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(path)
+        .map_err(|_| error("Could not read response recovery. Nothing was sent."))?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| error("Could not inspect response recovery."))?;
+    if !metadata.is_file() || metadata.len() > 1024 {
+        return Err(error(
+            "Response recovery is damaged or unsafe. Nothing was sent.",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1
+            || metadata.mode() & 0o077 != 0
+            || metadata.uid() != unsafe { libc::geteuid() }
+        {
+            return Err(error(
+                "Response recovery is damaged or unsafe. Nothing was sent.",
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(1025)
+        .read_to_end(&mut bytes)
+        .map_err(|_| error("Could not read response recovery."))?;
+    if bytes.len() > 1024 {
+        return Err(error("Response recovery is damaged. Nothing was sent."));
+    }
+    let record: ResponseReceipt = serde_json::from_slice(&bytes)
+        .map_err(|_| error("Response recovery is damaged. Nothing was sent."))?;
+    if record.version != 1
+        || !valid_key(&record.key)
+        || !response_identifier(&record.device_id)
+        || !valid_digest(&record.intent_digest)
+    {
+        return Err(error("Invalid saved response ownership. Nothing was sent."));
+    }
+    if time.saturating_sub(record.created) > 23 * 60 * 60
+        || record.created > time.saturating_add(60)
+    {
+        return Err(error(
+            "An uncertain response is too old to retry safely. Refresh authoritative state and resolve response recovery before continuing.",
+        ));
+    }
+    Ok(record)
+}
+fn response_records(
+    dir: &Path,
+    stable: &str,
+    time: u64,
+) -> Result<(usize, Option<ResponseReceipt>), RemoteError> {
+    let entries = fs::read_dir(dir).map_err(|_| error("Could not inspect response recovery."))?;
+    let wanted = format!("response-v1-{stable}.json");
+    let mut count = 0;
+    let mut matching = None;
+    for entry in entries {
+        let entry = entry.map_err(|_| error("Could not inspect response recovery."))?;
+        let name = entry.file_name();
+        if name == ".recovery-lock" {
+            continue;
+        }
+        count += 1;
+        if count > RESPONSE_RECORD_LIMIT {
+            return Err(error(
+                "Too many unresolved responses. Resolve response recovery before continuing.",
+            ));
+        }
+        let name = name
+            .to_str()
+            .ok_or_else(|| error("Response recovery has an invalid filename."))?;
+        if !name
+            .strip_prefix("response-v1-")
+            .and_then(|name| name.strip_suffix(".json"))
+            .is_some_and(valid_digest)
+        {
+            return Err(error(
+                "Response recovery contains an unknown record. Nothing was sent.",
+            ));
+        }
+        let metadata = fs::symlink_metadata(entry.path())
+            .map_err(|_| error("Could not inspect response recovery."))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(error("Response recovery is unsafe. Nothing was sent."));
+        }
+        let record = response_record(&entry.path(), time)?;
+        if name == wanted {
+            matching = Some(record);
+        }
+    }
+    Ok((count, matching))
+}
+fn response_directory(override_dir: Option<&Path>) -> Result<PathBuf, RemoteError> {
+    let pending = override_dir
+        .map(Path::to_path_buf)
+        .map(Ok)
+        .unwrap_or_else(directory)?;
+    private_directory(&pending)?;
+    let responses = pending.join("responses");
+    private_directory(&responses)?;
+    Ok(responses)
+}
+/// Retain the original attempt key for this host/pin/target and immutable intent.
+/// This grants no authority and validates no host payload. Callers must capture
+/// their original Connection and validated target before dispatch. UI epochs and
+/// navigation bindings are ephemeral and must not be included in this target.
+/// Errors and unknown outcomes retain the receipt. This function never sends.
+pub(crate) fn retain_response_in(
+    c: &Connection,
+    target: &ResponseTarget<'_>,
+    intent: &serde_json::Value,
+    override_dir: Option<&Path>,
+) -> Result<String, RemoteError> {
+    let stable = response_identity(c, target)?;
+    let intent_digest = response_intent_digest(intent)?;
+    let dir = response_directory(override_dir)?;
+    let _lock = lock_directory(&dir, false)?;
+    let time = now();
+    let (count, saved) = response_records(&dir, &stable, time)?;
+    if let Some(saved) = saved {
+        if saved.device_id != c.device_id || saved.intent_digest != intent_digest {
+            return Err(error(
+                "An unresolved response owns this interaction. Restore its original connection and intent, or refresh authoritative state before continuing.",
+            ));
+        }
+        return Ok(saved.key);
+    }
+    if count >= RESPONSE_RECORD_LIMIT {
+        return Err(error(
+            "Too many unresolved responses. Resolve response recovery before continuing.",
+        ));
+    }
+    let record = ResponseReceipt {
+        version: 1,
+        key: uuid::Uuid::new_v4().to_string(),
+        created: time,
+        device_id: c.device_id.clone(),
+        intent_digest,
+    };
+    let bytes = serde_json::to_vec(&record).expect("response receipt serializes");
+    let path = dir.join(format!("response-v1-{stable}.json"));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|_| error("Could not persist the response identity. Nothing was sent."))?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::File::open(&dir)?.sync_all())
+        .and_then(|_| {
+            fs::File::open(dir.parent().expect("response directory has pending parent"))?.sync_all()
+        })
+        .map_err(|_| error("Could not persist the response identity. Nothing was sent."))?;
+    Ok(record.key)
+}
+/// Retire only a definite acknowledgement of this exact original attempt.
+/// The controller owns the acknowledgement policy. A stale key, changed intent,
+/// different device or different host/pin/target cannot retire another receipt.
+pub(crate) fn complete_response_in(
+    c: &Connection,
+    target: &ResponseTarget<'_>,
+    intent: &serde_json::Value,
+    key: &str,
+    override_dir: Option<&Path>,
+) -> Result<(), RemoteError> {
+    let stable = response_identity(c, target)?;
+    let intent_digest = response_intent_digest(intent)?;
+    if !valid_key(key) {
+        return Err(error("Invalid response attempt key."));
+    }
+    let dir = response_directory(override_dir)?;
+    let _lock = lock_directory(&dir, true)?;
+    let (_, saved) = response_records(&dir, &stable, now())?;
+    let saved =
+        saved.ok_or_else(|| error("No matching original response attempt was retained."))?;
+    if saved.device_id != c.device_id || saved.key != key || saved.intent_digest != intent_digest {
+        return Err(error(
+            "A different response attempt owns this recovery record.",
+        ));
+    }
+    fs::remove_file(dir.join(format!("response-v1-{stable}.json")))
+        .and_then(|_| fs::File::open(&dir)?.sync_all())
+        .map_err(|_| error("The response acknowledgement could not be finalized. Refresh authoritative state before continuing."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +669,402 @@ mod tests {
     }
     fn temp() -> PathBuf {
         std::env::temp_dir().join(format!("aiden-rune-ledger-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn response_target() -> ResponseTarget<'static> {
+        ResponseTarget {
+            chat_id: "chat_fixture",
+            target: ResponseTargetId::Stream("stream_fixture"),
+            interaction: ResponseInteraction::Approval("approval_fixture"),
+        }
+    }
+    fn response_path(dir: &Path, c: &Connection, target: &ResponseTarget<'_>) -> PathBuf {
+        dir.join("responses").join(format!(
+            "response-v1-{}.json",
+            response_identity(c, target).unwrap()
+        ))
+    }
+    #[test]
+    fn response_same_intent_recovers_original_key_after_reopen() {
+        let dir = temp();
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"allow", "scope":"once"});
+        let first =
+            retain_response_in(&connection("device_a"), &target, &intent, Some(&dir)).unwrap();
+        // Reconstruct every caller value as a relaunch would. No in-memory cache
+        // or cloned attempt state is available to the second admission.
+        let reopened = retain_response_in(
+            &connection("device_a"),
+            &response_target(),
+            &serde_json::from_str(r#"{"scope":"once","decision":"allow"}"#).unwrap(),
+            Some(&dir),
+        )
+        .unwrap();
+        assert_eq!(reopened, first);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn response_changed_decision_scope_answers_or_cancellation_cannot_replace_uncertainty() {
+        let dir = temp();
+        let c = connection("device_a");
+        let approval = response_target();
+        let original = serde_json::json!({"decision":"allow", "scope":"once"});
+        let first = retain_response_in(&c, &approval, &original, Some(&dir)).unwrap();
+        for changed in [
+            serde_json::json!({"decision":"deny", "scope":"once"}),
+            serde_json::json!({"decision":"allow", "scope":"workspace"}),
+        ] {
+            assert!(retain_response_in(&c, &approval, &changed, Some(&dir)).is_err());
+            assert!(complete_response_in(&c, &approval, &changed, &first, Some(&dir)).is_err());
+            assert_eq!(
+                retain_response_in(&c, &approval, &original, Some(&dir)).unwrap(),
+                first
+            );
+        }
+        let question = ResponseTarget {
+            interaction: ResponseInteraction::Question("question_fixture"),
+            ..approval
+        };
+        let answers = serde_json::json!({"cancelled":false,"answers":[{"index":0,"answer":"Private original answer"}]});
+        let key = retain_response_in(&c, &question, &answers, Some(&dir)).unwrap();
+        for changed in [
+            serde_json::json!({"cancelled":false,"answers":[{"index":0,"answer":"Changed answer"}]}),
+            serde_json::json!({"cancelled":true,"answers":[]}),
+        ] {
+            assert!(retain_response_in(&c, &question, &changed, Some(&dir)).is_err());
+            assert_eq!(
+                retain_response_in(&c, &question, &answers, Some(&dir)).unwrap(),
+                key
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn response_foreign_device_cannot_admit_or_retire_original() {
+        let dir = temp();
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"deny"});
+        let c = connection("device_a");
+        let key = retain_response_in(&c, &target, &intent, Some(&dir)).unwrap();
+        let b = connection("device_b");
+        assert!(retain_response_in(&b, &target, &intent, Some(&dir)).is_err());
+        assert!(complete_response_in(&b, &target, &intent, &key, Some(&dir)).is_err());
+        assert_eq!(
+            retain_response_in(&c, &target, &intent, Some(&dir)).unwrap(),
+            key
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn response_host_pin_target_kind_chat_and_interaction_have_separate_guards() {
+        let dir = temp();
+        let c = connection("device_a");
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"deny"});
+        let original = retain_response_in(&c, &target, &intent, Some(&dir)).unwrap();
+        let mut other_host = c.clone();
+        other_host.instance_id = "other_host".into();
+        let mut other_pin = c.clone();
+        other_pin.server_spki_sha256 = "sha256/other_pin".into();
+        let mut keys = std::collections::HashSet::from([original.clone()]);
+        for (owner, target) in [
+            (&other_host, target),
+            (&other_pin, target),
+            (
+                &c,
+                ResponseTarget {
+                    target: ResponseTargetId::Run("stream_fixture"),
+                    ..target
+                },
+            ),
+            (
+                &c,
+                ResponseTarget {
+                    target: ResponseTargetId::Stream("other_stream"),
+                    ..target
+                },
+            ),
+            (
+                &c,
+                ResponseTarget {
+                    chat_id: "other_chat",
+                    ..target
+                },
+            ),
+            (
+                &c,
+                ResponseTarget {
+                    interaction: ResponseInteraction::Question("approval_fixture"),
+                    ..target
+                },
+            ),
+            (
+                &c,
+                ResponseTarget {
+                    interaction: ResponseInteraction::Approval("other_approval"),
+                    ..target
+                },
+            ),
+        ] {
+            assert!(complete_response_in(owner, &target, &intent, &original, Some(&dir)).is_err());
+            assert!(keys.insert(retain_response_in(owner, &target, &intent, Some(&dir)).unwrap()));
+        }
+        assert_eq!(
+            retain_response_in(&c, &target, &intent, Some(&dir)).unwrap(),
+            original
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn response_stale_acknowledgement_cannot_retire_replacement_attempt() {
+        let dir = temp();
+        let c = connection("device_a");
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"deny"});
+        let first = retain_response_in(&c, &target, &intent, Some(&dir)).unwrap();
+        complete_response_in(&c, &target, &intent, &first, Some(&dir)).unwrap();
+        let second = retain_response_in(&c, &target, &intent, Some(&dir)).unwrap();
+        assert_ne!(first, second);
+        assert!(complete_response_in(&c, &target, &intent, &first, Some(&dir)).is_err());
+        assert_eq!(
+            retain_response_in(&c, &target, &intent, Some(&dir)).unwrap(),
+            second
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn response_corrupt_or_expired_storage_blocks_admission_and_completion_without_mutation() {
+        let dir = temp();
+        let c = connection("device_a");
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"deny"});
+        let key = retain_response_in(&c, &target, &intent, Some(&dir)).unwrap();
+        let path = response_path(&dir, &c, &target);
+        let original = fs::read(&path).unwrap();
+        let mut old: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        old["created"] = (now() - 24 * 3600).into();
+        let mut future = old.clone();
+        future["created"] = (now() + 120).into();
+        let mut wrong_version = old.clone();
+        wrong_version["version"] = 99.into();
+        for invalid in [
+            b"{broken".to_vec(),
+            vec![b'x'; 1025],
+            serde_json::to_vec(&old).unwrap(),
+            serde_json::to_vec(&future).unwrap(),
+            serde_json::to_vec(&wrong_version).unwrap(),
+        ] {
+            fs::write(&path, &invalid).unwrap();
+            let other = ResponseTarget {
+                chat_id: "new_chat",
+                ..target
+            };
+            assert!(retain_response_in(&c, &other, &intent, Some(&dir)).is_err());
+            assert!(complete_response_in(&c, &target, &intent, &key, Some(&dir)).is_err());
+            assert_eq!(fs::read(&path).unwrap(), invalid);
+            assert!(!response_path(&dir, &c, &other).exists());
+        }
+        fs::write(&path, original).unwrap();
+        assert_eq!(
+            retain_response_in(&c, &target, &intent, Some(&dir)).unwrap(),
+            key
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn response_receipt_is_content_free_and_isolated_from_legacy_chat_scan() {
+        let dir = temp();
+        let c = connection("device_a");
+        let target = response_target();
+        let intent = serde_json::json!({"answers":["Never persist this answer"],"prompt":"Never persist prompt","credential":"Never persist credential"});
+        retain_response_in(&c, &target, &intent, Some(&dir)).unwrap();
+        let bytes = fs::read(response_path(&dir, &c, &target)).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let keys = stored
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            vec!["created", "deviceId", "intentDigest", "key", "version"]
+        );
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(!text.contains("Never persist"));
+        assert!(!text.contains(target.chat_id));
+        assert!(!text.contains("host_fixture"));
+        // The legacy scanner must not mistake the responses directory for an
+        // unmatched legacy JSON receipt and block an unrelated ordinary send.
+        assert!(
+            retain_in(
+                &c,
+                "send",
+                &serde_json::json!({"text":"ordinary send"}),
+                Some(&dir)
+            )
+            .is_ok()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn response_invalid_ids_and_oversized_intent_fail_before_creating_storage() {
+        let dir = temp();
+        let c = connection("device_a");
+        let target = response_target();
+        for bad in ["", ".", "..", "bad/id", "nonascii_é", &"x".repeat(129)] {
+            let invalid = ResponseTarget {
+                chat_id: bad,
+                ..target
+            };
+            assert!(retain_response_in(&c, &invalid, &serde_json::json!({}), Some(&dir)).is_err());
+            assert!(!dir.exists());
+        }
+        let large = serde_json::json!({"answers":"x".repeat(RESPONSE_INTENT_BYTES + 1)});
+        assert!(retain_response_in(&c, &target, &large, Some(&dir)).is_err());
+        assert!(!dir.exists());
+        fs::remove_dir_all(dir).ok();
+    }
+    #[test]
+    fn response_record_limit_blocks_new_guards_without_replacing_original() {
+        let dir = temp();
+        let c = connection("device_a");
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"deny"});
+        let key = retain_response_in(&c, &target, &intent, Some(&dir)).unwrap();
+        // Populate genuine distinct interactions through the public helper.
+        for index in 1..RESPONSE_RECORD_LIMIT {
+            let chat = format!("chat_{index}");
+            retain_response_in(
+                &c,
+                &ResponseTarget {
+                    chat_id: &chat,
+                    ..target
+                },
+                &intent,
+                Some(&dir),
+            )
+            .unwrap();
+        }
+        let other = ResponseTarget {
+            chat_id: "overflow_chat",
+            ..target
+        };
+        assert!(retain_response_in(&c, &other, &intent, Some(&dir)).is_err());
+        assert!(!response_path(&dir, &c, &other).exists());
+        assert_eq!(
+            retain_response_in(&c, &target, &intent, Some(&dir)).unwrap(),
+            key
+        );
+        complete_response_in(&c, &target, &intent, &key, Some(&dir)).unwrap();
+        assert!(retain_response_in(&c, &other, &intent, Some(&dir)).is_ok());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    #[cfg(unix)]
+    fn response_symlinked_directory_record_and_hardlink_fail_closed() {
+        use std::os::unix::fs::symlink;
+        let dir = temp();
+        let external = temp();
+        private_directory(&dir).unwrap();
+        private_directory(&external).unwrap();
+        let c = connection("device_a");
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"deny"});
+        symlink(&external, dir.join("responses")).unwrap();
+        assert!(retain_response_in(&c, &target, &intent, Some(&dir)).is_err());
+        assert_eq!(fs::read_dir(&external).unwrap().count(), 0);
+        fs::remove_file(dir.join("responses")).unwrap();
+        let key = retain_response_in(&c, &target, &intent, Some(&dir)).unwrap();
+        let path = response_path(&dir, &c, &target);
+        let saved = external.join("saved.json");
+        fs::rename(&path, &saved).unwrap();
+        symlink(&saved, &path).unwrap();
+        assert!(retain_response_in(&c, &target, &intent, Some(&dir)).is_err());
+        assert!(complete_response_in(&c, &target, &intent, &key, Some(&dir)).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&saved, &path).unwrap();
+        assert!(retain_response_in(&c, &target, &intent, Some(&dir)).is_err());
+        assert!(saved.exists());
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(external).unwrap();
+    }
+    #[test]
+    #[cfg(unix)]
+    fn response_storage_write_failure_prevents_admission() {
+        const CHILD_DIR: &str = "AIDEN_RUNE_RESPONSE_WRITE_FAILURE_DIR";
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            let dir = PathBuf::from(dir);
+            let c = connection("device_a");
+            let target = response_target();
+            let intent = serde_json::json!({"decision":"deny"});
+            let mut admitted = 0;
+            let result = (|| -> Result<(), RemoteError> {
+                retain_response_in(&c, &target, &intent, Some(&dir))?;
+                admitted += 1;
+                Ok(())
+            })();
+            assert!(result.is_err());
+            assert_eq!(admitted, 0);
+            let path = response_path(&dir, &c, &target);
+            assert_eq!(
+                fs::metadata(&path).unwrap().len(),
+                0,
+                "actual receipt write failed after create_new"
+            );
+            assert!(retain_response_in(&c, &target, &intent, Some(&dir)).is_err());
+            return;
+        }
+        use std::os::unix::process::CommandExt;
+        let dir = temp();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "idempotency::tests::response_storage_write_failure_prevents_admission",
+                "--nocapture",
+            ])
+            .env(CHILD_DIR, &dir);
+        // The child has an independent file-size limit. No process-global fault
+        // injection or permission assumptions can affect parallel test workers.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                let limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "write-failure child failed: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn response_overlapping_transaction_blocks_mutation_and_preserves_key() {
+        let dir = temp();
+        let c = connection("device_a");
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"deny"});
+        let key = retain_response_in(&c, &target, &intent, Some(&dir)).unwrap();
+        let held = lock_directory(&dir.join("responses"), false).unwrap();
+        assert!(retain_response_in(&c, &target, &intent, Some(&dir)).is_err());
+        assert!(complete_response_in(&c, &target, &intent, &key, Some(&dir)).is_err());
+        drop(held);
+        assert_eq!(
+            retain_response_in(&c, &target, &intent, Some(&dir)).unwrap(),
+            key
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn same_authority_retries_survive_recreation_and_completion_requires_exact_attempt() {
