@@ -597,6 +597,18 @@ mod flow_tests {
         click(&mut rt, "desktop-return");
         assert!(rt.find("desktop-welcome").is_some());
         assert!(rt.state.selected_workspace.is_none() && rt.state.selected_model.is_none());
+        admit_project(&mut rt);
+        click(&mut rt, "host-settings");
+        assert!(
+            rt.find("open-local-conversations").is_none(),
+            "Desktop Settings uses its working Back to Aiden control"
+        );
+        click(&mut rt, "desktop-return");
+        assert!(rt.find("composer-input").is_some());
+        assert_eq!(
+            rt.state.selected_workspace.as_deref(),
+            Some("acknowledged-project")
+        );
     }
 
     #[test]

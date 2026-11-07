@@ -981,7 +981,7 @@ fn local_settings(s: &UiState, k: &Kit, overlays: &mut Vec<El>) -> El {
     if let Some(error) = &s.error {
         page = page.child(notice(error, true, k));
     }
-    if chat_ready {
+    if chat_ready && !s.desktop_mode {
         page = page.child(
             Button::new("Open conversations")
                 .variant(ButtonVariant::Submit)
