@@ -1,0 +1,7 @@
+# Bounded TLS baseline
+
+2026-11-07 root approved one standalone experiment after instrumented canonical 295/0/3 produced no failure. Original b80 remains unresolved. Manual tls-fresh-profile-baseline.mjs uses original production composition with unique fresh CAs, same committed endpoint, default globalAgent/session settings, at most32profiles/64reads sequential,15srequest/180sdiagnostic+5scleanup. Stop first error, capture original public handshake and separate diskcerts beforecleanup, no inference/warmup. Static checks pass; one authorized batch and fresh source review pending. No production changes or acceptance waiver.
+
+One authorized batch completed at8fa:32uniqueCAs/64reads,endpoint60312,32secureevents/32socketreuses/0TLSsessionresumptions,exit0/no timeout/rootremoved/no cleanuperrors. No secondbatch. Fresh source review found diagnostic P2 retention/persistence replacing originalerror; corrected by recording original attribution first, guarding fallible evidence and sending filtered childIPC. Corrected static checks only; source-only confirmation pending. Executed source8fa and later unexercised failure correction remain separately attributed.
+
+Fresh Sol/high source-only confirmation clears3a14b65487dbe3384c6d2f16541a00fbfc645323: originalP2resolved, no newP0-P2, originalartifactsbyteidentical, executed/correctedhashesaccurate. No runtime repeated. Host delivery stopped after final review; originalTLSunknown.

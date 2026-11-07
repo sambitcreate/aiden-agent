@@ -1,0 +1,15 @@
+{
+  "limits": {
+    "profiles": 32,
+    "readsPerProfile": 2,
+    "requestMs": 15000,
+    "diagnosticMs": 180000,
+    "cleanupMs": 5000
+  },
+  "exitCode": 0,
+  "signal": null,
+  "spawnCode": null,
+  "timedOut": false,
+  "profileRootRemoved": true,
+  "cleanupError": false
+}
