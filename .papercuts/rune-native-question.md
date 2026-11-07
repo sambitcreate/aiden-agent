@@ -16,3 +16,5 @@
 - The second authorized attempt reached native success and two provider requests, then failed the independent Node provider/host-outcome stage. Host EOF cleanup again exited zero, revoked the device and removed all profile material. Private bounded diagnostics retained; stopped without a rerun or source change pending root attribution.
 
 - Root attributed the second failure to another fixture DTO mismatch: public saved Remote messages use text, while provider messages use content. The earlier source lookup hit internal chatRevision normalization instead of the public projectMessage return type. Use the typed projection as the oracle source. Corrected the exact text assertion without weakening raw-tool, recap or request-count checks.
+
+- Third authorized attempt passed after both attributed fixture corrections. Every strict provider/Remote/recap/EOF oracle passed; no retry, deadline increase or native/source change was used to erase the failed attempts. No further run after the pass.

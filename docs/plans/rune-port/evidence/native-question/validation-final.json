@@ -1,0 +1,68 @@
+{
+  "fixtureHead": "cefba3bd2a236f6ed1122f4746738e7269ac9a64",
+  "node": "22.23.4",
+  "attempt": 3,
+  "exitCode": 0,
+  "durationSeconds": 2.5508137500146404,
+  "nativeCandidate": {
+    "baseHead": "7c26981b60b346f56ffa8e9853d9a9d6a4ebe245",
+    "files": {
+      "packages/rune-macos/src/controller.rs": "63bd158ab7449db7c60a0d30eb323d99c208a8759c037c7019524220c9325326",
+      "packages/rune-macos/src/credentials.rs": "8dfee91d002914fd2d6537f03a998597c9d7b0c82f5a9f579eea291e7ac297dc",
+      "packages/rune-macos/src/host.rs": "9fa1d887991ab0055510386303b9f4466c7bdd628fc0fff2eb315ea170fc18c1",
+      "packages/rune-macos/src/idempotency.rs": "ac18769d80e642f3c7876e06187bc3ecf6a66d5cba996a1b5beaac59237bfaae",
+      "packages/rune-macos/src/main.rs": "98aa18d6eaf4b9ee1286aaea419e5694022125834275af5fd7526c26b4bed484",
+      "packages/rune-macos/src/managed_question_fixture.rs": "d24ed98f0f85697bcb392225b292b63826d827bae58d18cf2bac028fabb70f4d",
+      "packages/rune-macos/src/remote.rs": "988880556e4feb74b6fc9a07e70684a5dc3f9a404738a42d66b39ec02a747c2b",
+      "packages/rune-macos/src/remote_question_recaps.rs": "e28706343a0af9d279ec987bbddc47506433b03e35af20480195e696dd0d756b",
+      "packages/rune-macos/src/theme.rs": "ac68157317fa8af0ecaabcd160ed127a4f515b107b25ec69b17c81ea31bd3fc6",
+      "packages/rune-macos/src/ui.rs": "975a9a07c63822e762576896747bb89ee366d65236221abf68041d96805a2a79",
+      "packages/rune-macos/src/ui_question.rs": "15e5b790d5d372ef11aa552f6f332ce4ba10584be8eab16d0e75dc4d8eac3bdf",
+      "packages/rune-macos/src/ui_question_recap.rs": "5cbfc1591d33bd0c7a0fc807400e8cc432c7efe6e54027aee6d5e227e11725d7",
+      "packages/rune-macos/Cargo.toml": "5edcce15570bb5c74f0f1930ada22c657c31fde89985debaaaea30fff5891531",
+      "packages/rune-macos/Cargo.lock": "7f1bfc44eaddbed3655175a0a0787a35aeaf6d3fb8a74bc753cb138838fe1eab",
+      "packages/rune-macos/vendor/rune/rune-focus-provenance.json": "4e991a5d81dfe4c8a3c6a414d3daef5bd51441a0d64c723e49745171a5da80ac"
+    },
+    "binary": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-platform/aiden-macos/packages/rune-macos/target/debug/aiden-rune",
+    "sourceManifestSha256": "c2d22bccb9824f7d5f294341b854f7a9751ab4e5012a4016f234825e855349d1",
+    "binarySha256": "361b4bdd243269f0712e1093f66a8f2e04cba72436e32180385f23ef38f6b095"
+  },
+  "preflight": "Binary and all 15 source manifest hashes verified",
+  "deadlines": {
+    "outerMs": 60000,
+    "nativeMs": 15000
+  },
+  "fixtureSha256": "8e2f9199ef65eafc06aef2c332213ecdacbca965751d6cc91b1f7a22458cf65f",
+  "cliEmbeddedEntrySha256": "b175485a77a784b3894e0d62afe418eb9d21aa3d681d40470424c47df7250c73",
+  "result": "PASS",
+  "oracles": [
+    "zero provider calls through startup/catalog/scratch setup",
+    "two total arrivals, each POST /v1/chat/completions with model fixture",
+    "ask_user_question declared in initial provider tool inventory",
+    "literal tool answer 1. Choose a route.\\nAnswer: Safe (Recommended)",
+    "exact assistant saved Remote text Question complete",
+    "exact single answered host questionnaire recap with option answer Safe",
+    "native driver exit zero for actual Runtime/Controller selection, keyboard focus, final response, saved recap and durable guard clearance",
+    "owned host EOF exit zero and private-device revocation",
+    "success removed the disposable profile and temporary root"
+  ],
+  "priorAttempts": [
+    {
+      "attempt": 1,
+      "receipt": "first-failure.json",
+      "attribution": "incorrect scratch/noWorkspace fixture assumption; no native or inference call"
+    },
+    {
+      "attempt": 2,
+      "receipt": "second-failure.json",
+      "attribution": "saved Remote text versus provider content fixture DTO mismatch; native exit zero and two provider requests"
+    }
+  ],
+  "limits": [
+    "Actual Runtime/Controller plus built private host and synthetic provider/profile; no OS-window, installed-app or signed artifact acceptance.",
+    "No real provider, current user profile, physical device, release or full parity acceptance.",
+    "Native source was root-owned candidate with exact supplied file/binary hashes, not a host-owned production change.",
+    "No retries, timeout raises, dependency/protocol changes or canonical CLI registration/count changes.",
+    "Earlier unrelated intermittent TLS startup cause remains unknown."
+  ]
+}
