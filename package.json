@@ -254,6 +254,7 @@
     "rune:build": "packages/rune-macos/scripts/build-app.sh",
     "rune:verify": "node packages/rune-macos/scripts/verify-transport.mjs && packages/rune-macos/scripts/smoke-headless.sh",
     "rune:verify:questions": "node packages/cli/tests/fixtures/rune-native-question.mjs",
+    "rune:verify:setup": "node packages/cli/tests/fixtures/rune-native-setup.mjs",
     "rune:verify:sdk": "python3 packages/rune-macos/scripts/verify-rune-sdk.py",
     "test:rune:platform": "node --test packages/rune-macos/tests/platform/policy-spike.test.mjs",
     "test:rune:ui": "python3 -m unittest discover -s packages/rune-macos/tests/ui-parity -p 'test_*.py'",
