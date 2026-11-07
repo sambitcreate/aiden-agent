@@ -32,6 +32,15 @@ pub const HEADING: TextStyle = TextStyle::new(24.0, 500.0).lh(32.0);
 pub const SUBHEADING: TextStyle = TextStyle::new(18.0, 500.0).lh(24.0);
 // Frozen onboarding headings resolve text-heading2 to 18px semibold with a24px line box.
 pub const ONBOARDING_HEADING: TextStyle = TextStyle::new(18.0, 600.0).lh(24.0);
+pub const ONBOARDING_PROGRESS: TextStyle = TextStyle::new(12.0, 600.0).lh(16.0);
+pub const ONBOARDING_STEP_NUMBER: TextStyle = TextStyle::new(10.0, 600.0).lh(14.0);
+pub const ONBOARDING_SIDE_COPY: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0);
+pub const ONBOARDING_ACTION: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
+pub const ONBOARDING_ACTION_HEIGHT: f32 = 32.0;
+pub const ONBOARDING_LABEL_HEIGHT: f32 = 21.0;
+pub const ONBOARDING_INPUT_HEIGHT: f32 = 40.0;
+pub const ONBOARDING_SIDE_INSET: f32 = 20.0;
+pub const ONBOARDING_SIDE_TOP: f32 = 28.0;
 
 fn hex(value: &str) -> Color {
     rune::color::hex(value).expect("valid Aiden theme token")
@@ -186,6 +195,20 @@ pub fn composer_surface(e: rune::El, k: &Kit) -> rune::El {
             8.0,
             Color::BLACK.alpha(if k.dark { 0.45 } else { 0.12 }),
         )
+}
+
+pub fn action_surface(e: rune::El) -> rune::El {
+    e.radius(RADIUS_BUTTON).continuous_corners()
+}
+
+pub fn onboarding_surface(e: rune::El, k: &Kit) -> rune::El {
+    e.box_shadow(rune::Shadow {
+        y: if k.dark { 22.0 } else { 20.0 },
+        blur: if k.dark { 48.0 } else { 44.0 },
+        spread: -10.0,
+        color: Color::BLACK.alpha(if k.dark { 0.78 } else { 0.38 }),
+        ..Default::default()
+    })
 }
 
 /// Preserve the TextArea wrapper's theme mapping when composing the native editor.

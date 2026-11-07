@@ -1,11 +1,110 @@
 //! First-run presentation only. The controller owns progress, readiness and persistence.
 use super::{UiAction, UiState, body, caption};
 use crate::theme::{
-    self, BODY, CAPTION, ONBOARDING_HEADING, RADIUS_BUTTON, RADIUS_CARD, SPACE_LG, SPACE_MD,
-    SPACE_SM, SPACE_XL, SUBHEADING,
+    self, BODY, CAPTION, ONBOARDING_ACTION, ONBOARDING_ACTION_HEIGHT, ONBOARDING_HEADING,
+    ONBOARDING_INPUT_HEIGHT, ONBOARDING_LABEL_HEIGHT, ONBOARDING_PROGRESS, ONBOARDING_SIDE_COPY,
+    ONBOARDING_SIDE_INSET, ONBOARDING_SIDE_TOP, ONBOARDING_STEP_NUMBER, RADIUS_BUTTON, RADIUS_CARD,
+    SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL, SUBHEADING,
 };
 use rune::{Cx, El, ScrollSpec, TextEdit, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use std::sync::{Arc, Mutex, OnceLock};
+
+struct BrandAsset {
+    image: rune::Image,
+    wake: Arc<Mutex<Option<rune::Waker>>>,
+}
+
+fn brand_asset() -> &'static BrandAsset {
+    static BRAND: OnceLock<BrandAsset> = OnceLock::new();
+    BRAND.get_or_init(|| {
+        let wake = Arc::new(Mutex::new(None::<rune::Waker>));
+        let notify = wake.clone();
+        let cache = rune::ImageCache::new(Arc::new(move || {
+            let wake = notify.lock().unwrap_or_else(|p| p.into_inner()).take();
+            if let Some(wake) = wake {
+                wake();
+            }
+        }));
+        let image = cache.load(&include_bytes!("../../../resources/app-icon.png")[..]);
+        BrandAsset { image, wake }
+    })
+}
+
+/// Offline fixtures explicitly wait for their embedded asset. Interactive views decode
+/// asynchronously and wake the current app instead of blocking a render.
+pub fn prepare_assets() -> Result<(), String> {
+    brand_asset()
+        .image
+        .wait()
+        .map(|_| ())
+        .map_err(ToString::to_string)
+}
+
+fn brand(s: &UiState, size: f32) -> El {
+    let asset = brand_asset();
+    *asset.wake.lock().unwrap_or_else(|p| p.into_inner()) = if asset.image.is_ready() {
+        None
+    } else {
+        s.action_waker.clone()
+    };
+    el().w(size)
+        .h(size)
+        .pixels(asset.image.pixels())
+        .key(format!("onboarding-brand-{size}"))
+        .a11y_hidden()
+}
+
+static BACK_ICON: rune::Icon = rune::Icon {
+    name: "onboarding-back",
+    view: 24.0,
+    body: r#"<path d="m15 18-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static NEXT_ICON: rune::Icon = rune::Icon {
+    name: "onboarding-next",
+    view: 24.0,
+    body: r#"<path d="m9 18 6-6-6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+fn separator(k: &Kit) -> El {
+    el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden()
+}
+
+fn action_label(label: String, back: bool, forward: bool, ink: rune::Color) -> El {
+    let mut content = row().gap(6.0).center();
+    if back {
+        content = content.child(
+            icon(&BACK_ICON, 18.0)
+                .color(ink)
+                .key("onboarding-back-chevron"),
+        );
+    }
+    content = content.child(text(label).font(ONBOARDING_ACTION).color(ink));
+    if forward {
+        content = content.child(
+            icon(&NEXT_ICON, 18.0)
+                .color(ink)
+                .key("onboarding-next-chevron"),
+        );
+    }
+    content
+}
+
+fn forward_button(label: &str, action: UiAction, enabled: bool, k: &Kit) -> El {
+    let value = label.to_owned();
+    theme::action_surface(
+        Button::new(label)
+            .variant(ButtonVariant::Submit)
+            .control_size(ControlSize::ExtraLarge)
+            .label_with(move |_, ink| action_label(value, false, true, ink))
+            .disabled(!enabled)
+            .on_press(move |s: &mut UiState| s.dispatch(action.clone()))
+            .build(k)
+            .h(ONBOARDING_ACTION_HEIGHT)
+            .px(SPACE_LG),
+    )
+    .key("onboarding-next")
+}
 
 static PROFILE_ICON: rune::Icon = rune::Icon {
     name: "onboarding-profile",
@@ -236,24 +335,30 @@ fn local_button(
     k: &Kit,
 ) -> El {
     let binding = p.snapshot.binding.clone();
-    Button::new(label)
-        .control_size(ControlSize::ExtraLarge)
-        .variant(ButtonVariant::Ghost)
-        .disabled(!p.idle())
-        .on_press(move |s: &mut UiState| {
-            if s.auth_flow.is_some() {
-                return;
-            }
-            if let Some(p) = &mut s.onboarding {
-                if p.snapshot.binding == binding && p.idle() {
-                    p.step = step;
-                    p.provider_skipped = skip;
-                    p.name.focused = false;
+    let value = label.to_owned();
+    theme::action_surface(
+        Button::new(label)
+            .control_size(ControlSize::ExtraLarge)
+            .variant(ButtonVariant::Ghost)
+            .label_with(move |_, ink| action_label(value, !skip, false, ink))
+            .disabled(!p.idle() || (!skip && p.step == OnboardingStep::Profile))
+            .on_press(move |s: &mut UiState| {
+                if s.auth_flow.is_some() {
+                    return;
                 }
-            }
-        })
-        .build(k)
-        .key(key)
+                if let Some(p) = &mut s.onboarding {
+                    if p.snapshot.binding == binding && p.idle() {
+                        p.step = step;
+                        p.provider_skipped = skip;
+                        p.name.focused = false;
+                    }
+                }
+            })
+            .build(k)
+            .h(if skip { 28.0 } else { ONBOARDING_ACTION_HEIGHT })
+            .px(if skip { SPACE_SM } else { SPACE_LG }),
+    )
+    .key(key)
 }
 
 pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
@@ -270,16 +375,22 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         OnboardingStep::Provider => 2,
         OnboardingStep::Tour => 3,
     };
+    let mut step_label = row().gap(SPACE_MD).items_center();
+    if compact {
+        step_label = step_label.child(brand(s, 32.0));
+    }
+    step_label = step_label.child(
+        text(format!("Step {step} of 3"))
+            .font(ONBOARDING_PROGRESS)
+            .color(k.c.text_muted),
+    );
     let mut header = row()
+        .key("onboarding-header-row")
         .w_full()
-        .h(56.0)
+        .h(55.0)
         .items_center()
         .px(SPACE_XL)
-        .child(
-            text(format!("Step {step} of 3"))
-                .font(CAPTION)
-                .color(k.c.text_muted),
-        )
+        .child(step_label)
         .child(el().grow(1.0));
     if p.step == OnboardingStep::Provider && s.auth_flow.is_none() {
         header = header.child(local_button(
@@ -305,6 +416,7 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
             let input = theme::input_kit(k);
             let name = TextInput::new(&p.name)
                 .plain()
+                .height(ONBOARDING_INPUT_HEIGHT)
                 .width(None)
                 .placeholder("Your name")
                 .disabled(!p.idle())
@@ -335,7 +447,30 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
                 col()
                     .w_full()
                     .gap(SPACE_LG)
-                    .child(super::field("Name", "onboarding-name", name, k).max_w(448.0))
+                    .child(
+                        col()
+                            .key("onboarding-name")
+                            .w_full()
+                            .max_w(448.0)
+                            .gap(SPACE_SM)
+                            .child(
+                                row()
+                                    .w_full()
+                                    .h(ONBOARDING_LABEL_HEIGHT)
+                                    .items_center()
+                                    .child(
+                                        text("Name")
+                                            .font(ONBOARDING_PROGRESS)
+                                            .color(k.c.text_muted),
+                                    ),
+                            )
+                            .child(
+                                name.label("Name")
+                                    .pl(4.0)
+                                    .radius(RADIUS_CARD)
+                                    .fill(k.c.layer_02),
+                            ),
+                    )
                     .child(
                         row()
                             .w_full()
@@ -589,7 +724,7 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         .py(SPACE_LG)
         .gap(SPACE_SM)
         .items_center();
-    if p.step != OnboardingStep::Profile && s.auth_flow.is_none() {
+    if s.auth_flow.is_none() {
         footer = footer.child(local_button(
             "Back",
             "onboarding-back",
@@ -630,12 +765,10 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
                 "Start using Aiden",
             ),
         };
-        footer = footer.child(button(
+        footer = footer.child(forward_button(
             label,
-            "onboarding-next",
             action(p, intent),
             p.idle() && enabled,
-            true,
             k,
         ));
     }
@@ -645,7 +778,14 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
         .min_h(0.0)
         .h_full()
         .fill(k.c.bg_base)
-        .child(header)
+        .child(
+            col()
+                .key("onboarding-header")
+                .w_full()
+                .h(56.0)
+                .child(header)
+                .child(separator(k)),
+        )
         .child(
             col()
                 .key("onboarding-scroll")
@@ -658,47 +798,109 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
                 })
                 .child(content.px(SPACE_XL).py(20.0)),
         )
-        .child(footer);
-    let mut frame = row()
-        .w(width)
-        .h(height)
-        .items_stretch()
-        .radius(RADIUS_BUTTON)
-        .clip_rounded(RADIUS_BUTTON)
-        .fill(k.c.bg_base)
-        .key("onboarding-window")
-        .role("dialog")
-        .label("Set up Aiden");
+        .child(
+            col()
+                .key("onboarding-footer")
+                .role("group")
+                .label("Setup actions")
+                .w_full()
+                .child(separator(k))
+                .child(footer),
+        );
+    let mut frame = theme::onboarding_surface(
+        row()
+            .w(width)
+            .h(height)
+            .items_stretch()
+            .radius(RADIUS_BUTTON)
+            .clip_rounded(RADIUS_BUTTON)
+            .fill(k.c.bg_base)
+            .key("onboarding-window")
+            .role("dialog")
+            .label("Set up Aiden"),
+        k,
+    );
     if !compact {
-        let mut sidebar = col().w(220.0).h_full().padding(SPACE_XL).gap(SPACE_LG).fill(k.c.bg_deep)
-            .child(el().w(56.0).h(56.0).radius(RADIUS_CARD).fill(k.c.bg_accent).center().child(text("A").font(ONBOARDING_HEADING).color(k.c.submit_fg)))
-            .child(text("Set up Aiden").font(ONBOARDING_HEADING).color(k.c.text_base).wrap())
-            .child(caption("Set your name and connect a model provider. You can connect another provider later in local host settings.", k))
-            .child(el().grow(1.0));
+        let top = col().w_full().child(brand(s, 56.0))
+            .child(text("Set up Aiden").font(ONBOARDING_HEADING).color(k.c.text_base).wrap().pt(20.0))
+            .child(text("Set your name and connect a model provider. You can connect another provider later in local host settings.")
+                .font(ONBOARDING_SIDE_COPY).color(k.c.text_muted).wrap().pt(SPACE_SM));
+        let mut progress = col()
+            .key("onboarding-progress")
+            .role("list")
+            .label("Setup progress")
+            .w_full()
+            .gap(SPACE_SM);
         for (index, label) in ["Your profile", "Model provider", "Ready to go"]
             .iter()
             .enumerate()
         {
-            sidebar = sidebar.child(
+            let reached = index + 1 <= step;
+            let ink = if reached {
+                k.c.submit_fg
+            } else {
+                k.c.text_muted
+            };
+            let mut mark = el().w(20.0).h(20.0).radius(10.0).center().fill(if reached {
+                k.c.bg_accent
+            } else {
+                k.c.layer_03
+            });
+            mark = if index + 1 < step {
+                mark.child(icon(&READY_ICON, 12.0).color(ink))
+            } else {
+                mark.child(
+                    text((index + 1).to_string())
+                        .font(ONBOARDING_STEP_NUMBER)
+                        .color(ink),
+                )
+            };
+            progress = progress.child(
                 row()
-                    .w_full()
-                    .gap(SPACE_SM)
-                    .padding(SPACE_SM)
-                    .radius(RADIUS_CARD)
-                    .fill(if index + 1 == step {
-                        k.c.pressed
+                    .key(format!("onboarding-progress-{index}"))
+                    .role("listitem")
+                    .position_in_set(index + 1, 3)
+                    .description(if index + 1 == step {
+                        "Current step"
+                    } else if reached {
+                        "Previous step"
                     } else {
-                        k.c.bg_deep
+                        "Upcoming step"
                     })
+                    .w_full()
+                    .h(20.0)
+                    .gap(SPACE_SM)
+                    .items_center()
+                    .child(mark.a11y_hidden())
                     .child(
-                        text((index + 1).to_string())
-                            .font(CAPTION)
-                            .color(k.c.text_muted),
-                    )
-                    .child(text(*label).font(BODY).color(k.c.text_base).wrap()),
+                        text(*label)
+                            .font(ONBOARDING_PROGRESS)
+                            .color(if reached {
+                                k.c.text_base
+                            } else {
+                                k.c.text_faint
+                            })
+                            .wrap(),
+                    ),
             );
         }
-        frame = frame.child(sidebar);
+        let sidebar = col()
+            .w(219.0)
+            .h_full()
+            .px(ONBOARDING_SIDE_INSET)
+            .pt(ONBOARDING_SIDE_TOP)
+            .pb(ONBOARDING_SIDE_INSET)
+            .fill(k.c.bg_deep)
+            .child(top)
+            .child(el().grow(1.0))
+            .child(progress);
+        frame = frame.child(
+            row()
+                .w(220.0)
+                .h_full()
+                .child(sidebar)
+                .child(el().w(1.0).h_full().fill(k.c.border_muted).a11y_hidden()),
+        );
     }
     col().w_full().h_full().center().child(frame.child(main))
 }
@@ -781,6 +983,7 @@ mod tests {
         s
     }
     fn runtime(s: UiState, size: (f32, f32)) -> Runtime<UiState> {
+        prepare_assets().expect("bundled Aiden brand decodes for deterministic fixtures");
         let mut rt = Runtime::new(s, super::super::view, size, Env::new(false, 1.0));
         rt.frame(0.0);
         rt.frame(0.0);
@@ -1341,6 +1544,31 @@ mod tests {
                 assert!(rt.accessibility_json().to_string().contains("Set up Aiden"));
             }
         }
+    }
+
+    #[test]
+    fn progress_is_a_compact_read_only_list_and_compact_header_keeps_the_brand() {
+        let mut rt = runtime(state(OnboardingStep::Provider), (1200.0, 800.0));
+        let progress = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("onboarding-progress"))
+            .unwrap();
+        assert!(progress.rect[3] <= 76.0, "three20px rows and two8px gaps");
+        assert!(rt.accessibility_json().to_string().contains("Current step"));
+        click(&mut rt, "onboarding-progress-2");
+        assert_eq!(
+            rt.state.onboarding.as_ref().unwrap().step,
+            OnboardingStep::Provider
+        );
+        assert!(rt.state.pending_actions.is_empty());
+        rt.set_viewport((720.0, 560.0), 1.0);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("onboarding-brand-32").is_some());
+        assert!(rt.find("onboarding-progress").is_none());
     }
 
     #[test]

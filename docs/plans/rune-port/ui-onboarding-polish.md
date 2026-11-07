@@ -1,0 +1,13 @@
+# Bounded onboarding polish
+
+This follow-up preserves the reviewed `5393ec896` functional contract and the immutable `f1003d1dbeea4205b3ae518353c29a39` before captures. Root requested the next visual pass before build 5. It does not change persistence, controller actions, provider discovery or workspace behavior.
+
+The frozen renderer supplies the exact app icon, a compact 20 px numbered/check progress list with 8 px gaps, sidebar insets of 20 px horizontally/bottom and 28 px at the top, 56 px header, neutral structural separators and a 65 px footer containing 32 px actions. Native actions retain RuneKit semantics and use the shared 16 px continuous-corner treatment. Forward/back chevrons and 14 px regular labels restore their existing affordances. The active onboarding shadow values are adapted from `renderer/styles.css`. The heading remains the measured 18 px semibold / 24 px role, not a guessed 20 px size.
+
+Reuse `resources/app-icon.png`, whose Git blob `5fda07a14be318999fc218aafc963272ee5d51a6` matches the frozen reference. Embed the existing bytes and decode locally. No asset generation, network, SDK pin or manifest changes. The compact header gets the same mark at 32 px. Gallery illustrations remain code-only and theme-aware.
+
+The profile field uses its existing secure-independent editor and callbacks, with the reference label line box, 8 px label gap, 40 px input height and 12 px text inset. Draft and authority guards remain unchanged. Client-area normalization accounts for the Linux reference's 28 px custom chrome; native layout receives no arbitrary 14 px vertical padding.
+
+Run the existing affected UI suite and focused new layout/accessibility checks, capture a unique after run from the immutable candidate, and obtain a fresh GPT-6.1 Sol high review before delivery. No unchanged reference E2E repeat is needed. Full parity, IME, VoiceOver, normal motion, live provider and installed-app acceptance remain open. Before-state calibration is independently confirmed at `0294c2d1e`; every full-product hard gate remains unknown.
+
+Implementation uses the existing local PNG through Rune's asynchronous image cache, with a wake callback for the active app. Offline fixtures explicitly wait for asset decoding; interactive renders do not wait. The compact progress list remains read-only. Its descriptions say current, previous and upcoming step rather than treating a skipped provider as configured. Profile field, header and footer dimensions follow the reference; no readiness or completion logic changed. The affected UI suite passed 73 tests, zero failures, in 10.27 seconds on the final source candidate. Independent review and unique after captures follow.
