@@ -1,0 +1,50 @@
+{
+  "base": "ea8f65dc44284077c527e6731c0ad1a0243b3684",
+  "reference": "f7dc35c01",
+  "node": "22.23.4",
+  "sourceSha256": {
+    "main/services/profile-core.ts": "76f1e6d2231e4cecb8dc891f9f09b391d399ea10a3219af4c68db27deefa12a9",
+    "main/services/profile.ts": "a01c3b679884c595ebce806df42ea6f3e1a6704f27ce02fd8f3421c94a7c9e9e",
+    "main/services/onboarding-state.ts": "6e6acdb9a5ca79886377d62b8ede98c0f3572b4bb7efbfdf838fa40fee918b63",
+    "main/services/onboarding-state-service.ts": "c50f4546fb6c1859a8dc331c9ca44cb335d2206c64b6c9c43ef9f2d54b5abc5d",
+    "packages/cli/src/embedded-setup.ts": "392f12794e028e7026c2c80b3dfefddb781c8632b4b47df589e2c7f46e93513e",
+    "packages/cli/src/embedded-host-protocol.ts": "dff72975358548a8f39fdf338c03e25673f14ee53660ff4eddecb5777b7c818e",
+    "packages/cli/src/embedded-host-runtime.ts": "8ab91243abd133e6e7d860d5d060d4edf975bf688e0824981b0a390b559e5257",
+    "packages/cli/src/parity-test-api.ts": "09824f6877d1af61ab2c181547ad28968c0b8405e7f66c2433129b0942686ff2"
+  },
+  "checks": {
+    "cliBuild": "pass",
+    "cliTypecheck": "pass",
+    "rootTypecheck": "pass",
+    "cliSetup": {
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0,
+      "durationMs": 3494.343875
+    },
+    "sharedOriginalServices": {
+      "passed": 19,
+      "failed": 0,
+      "skipped": 0,
+      "durationMs": 286.316375
+    },
+    "initialPrivateProcess": {
+      "passed": 1,
+      "failed": 0,
+      "caseDurationMs": 2235.400792
+    }
+  },
+  "promptInventory": {
+    "profileNameInjected": false,
+    "agentGuidance": true,
+    "workspaceGuidance": true,
+    "portableConfigGuidance": false,
+    "scope": "one actual Pi synthetic provider request in a folder outside portable config root"
+  },
+  "limits": [
+    "Fresh immutable review and root registration/integration pending.",
+    "Broad canonical/mobile gates not run during UI captures; no shared Remote wire change.",
+    "Synthetic providers/credentials and isolated HOME only; no native UI/account/installed-app/release acceptance.",
+    "Portable global instruction root and structured approval completeness are separate ranked gaps."
+  ]
+}

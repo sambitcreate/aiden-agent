@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createOnboardingStateService } from "./onboarding-state-service.js";
 import {
   assertOnboardingCanComplete,
   legacyOnboardingOutcome,
@@ -11,6 +12,21 @@ import {
 } from "./onboarding-state-core.js";
 import type { Provider } from "./types.js";
 import { shouldOpenOnboarding } from "../../renderer/shared/onboarding.js";
+
+test("onboarding forwards current-owner authority through the final settings commit", async () => {
+  let active = true, writes = 0;
+  const service = createOnboardingStateService({ listProviders: async () => [], settings: {
+    getSettings: async () => ({}),
+    async setSettings(patch, isCurrent = () => true) {
+      active = false;
+      if (!isCurrent()) throw new Error("Commit owner was revoked");
+      writes++;
+      return patch;
+    },
+  } });
+  await assert.rejects(service.getOnboardingSnapshot(false, () => active), /Commit owner was revoked/u);
+  assert.equal(writes, 0);
+});
 
 function provider(overrides: Partial<Provider> = {}): Provider {
   return {

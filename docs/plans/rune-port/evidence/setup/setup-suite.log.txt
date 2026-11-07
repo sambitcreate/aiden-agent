@@ -1,0 +1,91 @@
+TAP version 13
+# (node:32593) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: managed setup reuses desktop durable profile/progress/completion policies
+ok 1 - managed setup reuses desktop durable profile/progress/completion policies
+  ---
+  duration_ms: 295.685417
+  type: 'test'
+  ...
+# Subtest: explicit provider skip survives restart without becoming completed or ready
+ok 2 - explicit provider skip survives restart without becoming completed or ready
+  ---
+  duration_ms: 71.381791
+  type: 'test'
+  ...
+# Subtest: live provider loss reopens completed setup and rejects unavailable selection
+ok 3 - live provider loss reopens completed setup and rejects unavailable selection
+  ---
+  duration_ms: 107.892792
+  type: 'test'
+  ...
+# Subtest: setup revisions serialize concurrent changes and reject invented readiness
+ok 4 - setup revisions serialize concurrent changes and reject invented readiness
+  ---
+  duration_ms: 55.102083
+  type: 'test'
+  ...
+# Subtest: owner invalidation at the real store commit fence prevents a durable setup effect
+ok 5 - owner invalidation at the real store commit fence prevents a durable setup effect
+  ---
+  duration_ms: 32.811125
+  type: 'test'
+  ...
+# Subtest: partial profile persistence keeps original state and invalidates the old revision
+ok 6 - partial profile persistence keeps original state and invalidates the old revision
+  ---
+  duration_ms: 101.497042
+  type: 'test'
+  ...
+# Subtest: corrupt durable setup fails closed without replacing the original file
+ok 7 - corrupt durable setup fails closed without replacing the original file
+  ---
+  duration_ms: 2.999042
+  type: 'test'
+  ...
+# Subtest: twenty thousand usable models remain a small complete provider count on the private pipe
+ok 8 - twenty thousand usable models remain a small complete provider count on the private pipe
+  ---
+  duration_ms: 24.612666
+  type: 'test'
+  ...
+# Subtest: oversized provider inventories reject every setup response without closing the host channel
+ok 9 - oversized provider inventories reject every setup response without closing the host channel
+  ---
+  duration_ms: 57.785083
+  type: 'test'
+  ...
+# Subtest: explicit auth cancel cannot commit late credentials or provider setup
+ok 10 - explicit auth cancel cannot commit late credentials or provider setup
+  ---
+  duration_ms: 56.24725
+  type: 'test'
+  ...
+# Subtest: explicit auth owner loss cannot commit late credentials or provider setup
+ok 11 - explicit auth owner loss cannot commit late credentials or provider setup
+  ---
+  duration_ms: 54.012167
+  type: 'test'
+  ...
+# Subtest: foreground auth success enables explicit provider selection without auto-completing setup
+ok 12 - foreground auth success enables explicit provider selection without auto-completing setup
+  ---
+  duration_ms: 69.285708
+  type: 'test'
+  ...
+# Subtest: built private setup channel survives auth cancellation, EOF and restart with persisted prompt evidence
+ok 13 - built private setup channel survives auth cancellation, EOF and restart with persisted prompt evidence
+  ---
+  duration_ms: 2303.166042
+  type: 'test'
+  ...
+# \# Setup prompt inventory: {"profileNameInjected":false,"agentGuidance":true,"workspaceGuidance":true,"portableConfigGuidance":false}
+1..13
+# tests 13
+# suites 0
+# pass 13
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 3494.343875

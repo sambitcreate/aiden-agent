@@ -37,6 +37,9 @@ export * from "./bots.ts";
 
 export { runCliSubagent } from "./subagent-process.ts";
 export { createCliAuthCoordinator } from "./auth.ts";
+export { createEmbeddedSetup } from "./embedded-setup.ts";
+export { createProfileService } from "../../../main/services/profile-core.js";
+export { createOnboardingStateService } from "../../../main/services/onboarding-state-service.js";
 
 export { createCliBotAvatars } from "./bot-avatars.ts";
 export { createCliMcpPool } from "./mcp.ts";

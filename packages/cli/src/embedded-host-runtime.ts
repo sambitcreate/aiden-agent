@@ -11,6 +11,7 @@ import { createCliModelRuntime } from "./providers.ts";
 import { serve, type CliRemote } from "./serve.ts";
 import { workspaceCommand } from "./workspaces.ts";
 import { createEmbeddedChannel, EMBEDDED_PROTOCOL_VERSION, type EmbeddedRequest } from "./embedded-host-protocol.ts";
+import { createEmbeddedSetup } from "./embedded-setup.ts";
 
 /** Embedded Rune host lifecycle; no CLI dispatcher or public pairing surface. */
 export async function runEmbeddedHost() {
@@ -30,6 +31,7 @@ export async function runEmbeddedHost() {
     onInvalidated(listener) { invalidationListeners.add(listener); return () => { invalidationListeners.delete(listener); }; },
     send(channelName, value) { channel.send({ type: "auth", channel: channelName, value }); },
   };
+  const setup = createEmbeddedSetup({ agentDir, isCurrent: () => !invalidated });
   const text = (value: unknown, max = 8_192): string => { if (typeof value !== "string" || !value || value.length > max) throw new Error(); return value; };
   const authRequest = (params: Record<string, unknown>) => {
     const authType = text(params.authType);
@@ -39,6 +41,10 @@ export async function runEmbeddedHost() {
   const dispatch = async ({ method, params }: EmbeddedRequest) => {
     if (invalidated || !remote) throw new Error();
     switch (method) {
+      case "onboarding.get": return setup.get(params);
+      case "onboarding.saveProfile": return setup.saveProfile(params);
+      case "onboarding.setStep": return setup.setStep(params);
+      case "onboarding.finish": return setup.finish(params);
       case "status": {
         const credentials = await runtime.listCredentials();
         return { providers: runtime.getProviders().map((provider) => ({ id: provider.id, name: provider.name,

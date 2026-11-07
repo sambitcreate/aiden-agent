@@ -249,6 +249,8 @@ History: the CLI started as a rebranded Pi terminal app ([`docs/plans/aiden-cli-
 ### Rune's embedded host
 
 The build also produces a private `dist/app/embedded-host.js` child-process entry for Rune's managed local server. It uses a separate profile, loopback-only HTTPS and a bounded parent pipe, with no LAN discovery or public pairing. This is not an additional CLI command. See [EMBEDDED_HOST.md](EMBEDDED_HOST.md) for its lifecycle and versioned parent protocol.
+
+That private protocol exposes durable first-run profile and onboarding state for native setup. It reuses the original profile/provider completion rules, keeps explicit provider skip distinct from completion, and reads usable provider counts offline. Provider sign-in stays on the existing explicit auth flow, while workspace selection remains separate. The saved display name is not injected into prompts.
 The optional Open work management API is currently wired by the Electron desktop host, not `aiden serve`. The CLI does not advertise `bot:open-work`; paired clients keep that management surface unavailable for this host. The shared runtime’s request-scoped Stop and evidence helpers remain portable. See [Open work](../../docs/bot-open-work.md).
 
 Routine-model management (`bot:routine-models`) and Bot peers (`bot:peers`) also require the Electron host. The CLI retains its current routine model defaults and does not install pair authority, the peer delivery actor or `message_peer`. See [CLI durable Bots](../../docs/cli-durable-bots.md).

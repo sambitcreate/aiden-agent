@@ -1,7 +1,8 @@
 import type { Readable, Writable } from "node:stream";
 
 export const EMBEDDED_PROTOCOL_VERSION = 1;
-const MAX_FRAME_BYTES = 65_536;
+export const EMBEDDED_MAX_FRAME_BYTES = 65_536;
+const MAX_FRAME_BYTES = EMBEDDED_MAX_FRAME_BYTES;
 const MAX_PENDING_COMMANDS = 32;
 const MAX_OUTPUT_BYTES = 1_048_576;
 export interface EmbeddedRequest { id: string; method: string; params: Record<string, unknown>; }
