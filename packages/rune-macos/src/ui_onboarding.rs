@@ -335,6 +335,7 @@ fn local_button(
     k: &Kit,
 ) -> El {
     let binding = p.snapshot.binding.clone();
+    let source_step = p.step;
     let value = label.to_owned();
     theme::action_surface(
         Button::new(label)
@@ -347,7 +348,7 @@ fn local_button(
                     return;
                 }
                 if let Some(p) = &mut s.onboarding {
-                    if p.snapshot.binding == binding && p.idle() {
+                    if p.snapshot.binding == binding && p.idle() && p.step == source_step {
                         p.step = step;
                         p.provider_skipped = skip;
                         p.name.focused = false;
@@ -531,8 +532,14 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
                             .fill(if selected { k.c.pressed } else { k.c.page })
                             .hover(k.c.hover)
                             .on_press(move |s: &mut UiState| {
+                                if s.auth_flow.is_some() {
+                                    return;
+                                }
                                 if let Some(p) = &mut s.onboarding {
-                                    if p.snapshot.binding == binding && p.idle() {
+                                    if p.snapshot.binding == binding
+                                        && p.idle()
+                                        && p.step == OnboardingStep::Provider
+                                    {
                                         p.selected_provider_id = Some(id.clone());
                                         p.provider_skipped = false;
                                     }
@@ -807,19 +814,16 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
                 .child(separator(k))
                 .child(footer),
         );
-    let mut frame = theme::onboarding_surface(
-        row()
-            .w(width)
-            .h(height)
-            .items_stretch()
-            .radius(RADIUS_BUTTON)
-            .clip_rounded(RADIUS_BUTTON)
-            .fill(k.c.bg_base)
-            .key("onboarding-window")
-            .role("dialog")
-            .label("Set up Aiden"),
-        k,
-    );
+    let mut frame = row()
+        .w(width)
+        .h(height)
+        .items_stretch()
+        .radius(RADIUS_BUTTON)
+        .clip_rounded(RADIUS_BUTTON)
+        .fill(k.c.bg_base)
+        .key("onboarding-window")
+        .role("dialog")
+        .label("Set up Aiden");
     if !compact {
         let top = col().w_full().child(brand(s, 56.0))
             .child(text("Set up Aiden").font(ONBOARDING_HEADING).color(k.c.text_base).wrap().pt(20.0))
@@ -841,11 +845,17 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
             } else {
                 k.c.text_muted
             };
-            let mut mark = el().w(20.0).h(20.0).radius(10.0).center().fill(if reached {
-                k.c.bg_accent
-            } else {
-                k.c.layer_03
-            });
+            let mut mark = el()
+                .key(format!("onboarding-progress-mark-{index}"))
+                .w(20.0)
+                .h(20.0)
+                .radius(10.0)
+                .center()
+                .fill(if reached {
+                    k.c.bg_icon_button_contrast
+                } else {
+                    k.c.layer_03
+                });
             mark = if index + 1 < step {
                 mark.child(icon(&READY_ICON, 12.0).color(ink))
             } else {
@@ -902,7 +912,19 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>, k: &Kit) -> El {
                 .child(el().w(1.0).h_full().fill(k.c.border_muted).a11y_hidden()),
         );
     }
-    col().w_full().h_full().center().child(frame.child(main))
+    col()
+        .w_full()
+        .h_full()
+        .center()
+        .child(theme::onboarding_surface(
+            el().key("onboarding-surface")
+                .w(width)
+                .h(height)
+                .radius(RADIUS_BUTTON)
+                .fill(k.c.bg_base)
+                .child(frame.child(main)),
+            k,
+        ))
 }
 
 fn tour_art(index: usize, k: &Kit) -> El {
@@ -1517,31 +1539,33 @@ mod tests {
 
     #[test]
     fn minimum_layout_keeps_footer_inside_the_dialog_for_each_step_and_theme() {
-        for dark in [false, true] {
-            for step in [
-                OnboardingStep::Profile,
-                OnboardingStep::Provider,
-                OnboardingStep::Tour,
-            ] {
-                let mut s = state(step);
-                s.dark = Some(dark);
-                let rt = runtime(s, (720.0, 560.0));
-                let footer = rt
-                    .elements()
-                    .into_iter()
-                    .find(|e| e.key.as_deref() == Some("onboarding-next"))
-                    .unwrap();
-                assert!(
-                    footer.rect[0] >= 16.0 && footer.rect[0] + footer.rect[2] <= 704.0,
-                    "footer x bounds {:?}",
-                    footer.rect
-                );
-                assert!(
-                    footer.rect[1] >= 0.0 && footer.rect[1] + footer.rect[3] <= 560.0,
-                    "footer y bounds {:?}",
-                    footer.rect
-                );
-                assert!(rt.accessibility_json().to_string().contains("Set up Aiden"));
+        for width in [680.0, 720.0] {
+            for dark in [false, true] {
+                for step in [
+                    OnboardingStep::Profile,
+                    OnboardingStep::Provider,
+                    OnboardingStep::Tour,
+                ] {
+                    let mut s = state(step);
+                    s.dark = Some(dark);
+                    let rt = runtime(s, (width, 560.0));
+                    let footer = rt
+                        .elements()
+                        .into_iter()
+                        .find(|e| e.key.as_deref() == Some("onboarding-next"))
+                        .unwrap();
+                    assert!(
+                        footer.rect[0] >= 16.0 && footer.rect[0] + footer.rect[2] <= width - 16.0,
+                        "footer x bounds at{width}: {:?}",
+                        footer.rect
+                    );
+                    assert!(
+                        footer.rect[1] >= 0.0 && footer.rect[1] + footer.rect[3] <= 560.0,
+                        "footer y bounds {:?}",
+                        footer.rect
+                    );
+                    assert!(rt.accessibility_json().to_string().contains("Set up Aiden"));
+                }
             }
         }
     }
@@ -1569,6 +1593,106 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("onboarding-brand-32").is_some());
         assert!(rt.find("onboarding-progress").is_none());
+    }
+
+    #[test]
+    fn tiny_progress_numerals_have_solid_label_contrast_in_both_themes() {
+        for dark in [false, true] {
+            let mut s = state(OnboardingStep::Profile);
+            s.dark = Some(dark);
+            let rt = runtime(s, (1200.0, 800.0));
+            let nodes = rt.elements();
+            let fill = nodes
+                .iter()
+                .find(|e| e.key.as_deref() == Some("onboarding-progress-mark-0"))
+                .unwrap()
+                .fill;
+            let ink = nodes
+                .iter()
+                .find(|e| e.text.as_deref() == Some("1"))
+                .unwrap()
+                .text_color
+                .unwrap();
+            assert!(
+                fill.a >= 0.99 && ink.a >= 0.99,
+                "small progress labels must have solid fills"
+            );
+            let ratio = (fill.luminance().max(ink.luminance()) + 0.05)
+                / (fill.luminance().min(ink.luminance()) + 0.05);
+            assert!(
+                ratio >= 4.5,
+                "progress numeral contrast is{ratio}:1, dark={dark}"
+            );
+        }
+    }
+
+    #[test]
+    fn retained_back_cannot_move_a_different_local_step() {
+        let mut rt = runtime(state(OnboardingStep::Tour), (1200.0, 800.0));
+        click(&mut rt, "onboarding-back");
+        assert_eq!(
+            rt.state.onboarding.as_ref().unwrap().step,
+            OnboardingStep::Provider
+        );
+        assert!(rt.state.pending_actions.is_empty());
+        rt.state.onboarding.as_mut().unwrap().step = OnboardingStep::Tour;
+        rt.invalidate();
+        rt.frame(0.3);
+        rt.settle_all();
+        rt.frame(0.0);
+        let (x, y) = rt.find("onboarding-back").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.state.onboarding.as_mut().unwrap().step = OnboardingStep::Profile;
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.onboarding.as_ref().unwrap().step,
+            OnboardingStep::Profile
+        );
+        assert!(rt.state.pending_actions.is_empty());
+    }
+
+    #[test]
+    fn retained_provider_choice_cannot_erase_skip_or_change_an_active_signin() {
+        for during_auth in [false, true] {
+            let mut s = state(OnboardingStep::Provider);
+            s.local_host.providers.push(super::super::LocalProviderRow {
+                id: "other-provider".into(),
+                label: "Other provider".into(),
+                supports_api_key: true,
+                ..Default::default()
+            });
+            let mut rt = runtime(s, (1200.0, 800.0));
+            click(&mut rt, "onboarding-provider-other-provider");
+            assert_eq!(
+                rt.state
+                    .onboarding
+                    .as_ref()
+                    .unwrap()
+                    .selected_provider_id
+                    .as_deref(),
+                Some("other-provider")
+            );
+            let (x, y) = rt.find("onboarding-provider-fixture-provider").unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            if during_auth {
+                rt.state.auth_flow = Some(super::super::LocalAuthFlow {
+                    flow_id: "new-flow".into(),
+                    provider_id: "other-provider".into(),
+                    auth_type: "api_key".into(),
+                });
+            } else {
+                let p = rt.state.onboarding.as_mut().unwrap();
+                p.step = OnboardingStep::Tour;
+                p.provider_skipped = true;
+            }
+            rt.frame(0.0);
+            let p = rt.state.onboarding.as_ref().unwrap();
+            assert_eq!(p.selected_provider_id.as_deref(), Some("other-provider"));
+            assert_eq!(p.provider_skipped, !during_auth);
+            assert!(rt.state.pending_actions.is_empty());
+        }
     }
 
     #[test]

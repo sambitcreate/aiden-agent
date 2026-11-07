@@ -9,3 +9,5 @@
 
 - 2026-11-07: Independent rubric review rejected whole-family credit from a single control and outer dialog alone, and caught a duplicated footer-size deduction. The confirmed baseline now samples all major shell regions, uses zero for missing glyphs or incomplete role coverage, and charges the 3 px footer size difference once.
 - 2026-11-07: Linux reference custom chrome shifts a centered dialog by 14 px in the full raster. Normalize client-area centers in measurements instead of adding native padding.
+- 2026-11-07: Fresh polish review caught white tiny numerals on an insufficient-contrast raw dark accent. Switched to the existing solid-label accent token and checked rendered contrast. Also guarded old local Back/choice callbacks against step/auth transitions.
+- 2026-11-07: Initial polish shadow was inside the same rounded content clip and invisible in the capture. Moved the existing shadow role to an outer wrapper and retained that first after run for diagnosis.
