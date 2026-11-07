@@ -14,7 +14,7 @@ Build from the repository root:
 packages/rune-macos/scripts/build-app.sh
 ```
 
-The script verifies/downloads pinned Node at build time, bundles the complete Aiden server and runtime dependency closure, runs `cargo build --locked --release`, and creates `packages/rune-macos/dist/Aiden Rune.app`, reuses `resources/app-icon.icns`, and signs the bundle ad hoc for local use. It verifies the plist and code signature before publishing the bundle. The app has the bundle identifier `com.aiden.rune.prototype` and version `0.2.0`. This command does not install or launch it.
+The script verifies/downloads pinned Node at build time, bundles the complete Aiden server and runtime dependency closure, runs `cargo build --locked --release`, and creates `packages/rune-macos/dist/Aiden Rune.app`, reuses `resources/app-icon.icns`, and signs the bundle ad hoc for local use. It verifies the plist and code signature before publishing the bundle. The app has the bundle identifier `com.aiden.rune.prototype` and version `0.2.0`, build `3`. This command does not install or launch it.
 
 `target/` and `dist/` are ignored package output. Release builds disable debug symbols and incremental compilation to limit disk use. The script sets those profile overrides explicitly, including for dependency builds. The result is a single architecture build, not a universal app. Cargo may need network access to retrieve the locked dependencies on the first build.
 
@@ -153,8 +153,12 @@ Older prototype receipts had device-specific filenames without recoverable owner
 
 ## Platform migration checks
 
-The [platform Round 0 catalog](../../docs/plans/rune-port/platform-contracts.md) records Electron dependencies, policy seams, the fork-inheritance recovery-lock correction and remaining browser/terminal/native gates. `npm run test:rune` runs Rust, current-checkout platform policy checks and the UI evidence/scoring harness. Run `npm run test:rune:ui` for the 11 Python harness tests (Python 3 required). Run `npm run test:rune:platform` for just those four policy cases. `npm run rune:compare:platform` explicitly compares the three local frozen Git snapshots; fetch their documented objects before running it in a shallow checkout. Ordinary tests do not fetch anything.
+The [platform Round 0 catalog](../../docs/plans/rune-port/platform-contracts.md) records Electron dependencies, policy seams, the fork-inheritance recovery-lock correction and remaining browser/terminal/native gates. `npm run test:rune` runs Rust, current-checkout platform policy checks and the UI evidence/scoring harness. Run `npm run test:rune:ui` for the 13 Python harness tests (Python 3 required). Run `npm run test:rune:platform` for just those four policy cases. `npm run rune:compare:platform` explicitly compares the three local frozen Git snapshots; fetch their documented objects before running it in a shallow checkout. Ordinary tests do not fetch anything.
 
 For static import discovery, install the independent CLI lockfile (`npm --prefix packages/cli ci --ignore-scripts`) then run `node packages/rune-macos/scripts/platform-inventory.mjs`. This inventory is not behavioral coverage. Neither command establishes browser-engine, PTY-renderer or full desktop parity.
 
 The reviewed [daily-chat layout checkpoint](../../docs/plans/rune-port/ui-chat-integration.md) aligns chat column/sidebar geometry, composer/Send sizing and text roles with the frozen Aiden references. Long drafts retain a seven-line scrolling editor with a reachable Send control. The checkpoint records source tests, artifact validation and remaining visual/native acceptance gaps separately.
+
+The required **Native Rune Mac tests** CI job runs `npm run test:rune` for desktop or CLI changes on macOS 26 with Rust 1.99.1 and Node 22.23.4. This checks source behavior and the evidence harness; packaging, installed-app acceptance and visual parity remain separate gates. The initial wiring has passed local policy checks; hosted execution is pending.
+
+Build 3 uses frozen Aiden source `f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc` plus the reviewed Rune host adapters and inventory/TLS corrections. [Reconciliation evidence](../../docs/plans/rune-port/main-reconciliation.md) records the passing local suites and earlier intermittent startup TLS failures whose cause remains unproven. This preview retains the existing text-chat scope; questionnaire controls under development are not exposed in build 3.

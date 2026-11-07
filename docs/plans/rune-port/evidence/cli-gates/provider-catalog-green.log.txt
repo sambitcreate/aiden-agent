@@ -1,0 +1,36 @@
+TAP version 13
+# (node:7793) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: Bot inventory reuses construction while every read observes model and credential changes
+ok 1 - Bot inventory reuses construction while every read observes model and credential changes
+  ---
+  duration_ms: 3364.959833
+  type: 'test'
+  ...
+# Subtest: Bot inventory refuses an unreadable cached native catalog and recovers without stale authority
+ok 2 - Bot inventory refuses an unreadable cached native catalog and recovers without stale authority
+  ---
+  duration_ms: 1648.10025
+  type: 'test'
+  ...
+# Subtest: CLI native inventory drops removed Concentrate cache entries and reloads configuration offline
+ok 3 - CLI native inventory drops removed Concentrate cache entries and reloads configuration offline
+  ---
+  duration_ms: 863.408917
+  type: 'test'
+  ...
+# Subtest: CLI inventory rejects a catalog changed during refresh and recovers on queued reads
+ok 4 - CLI inventory rejects a catalog changed during refresh and recovers on queued reads
+  ---
+  duration_ms: 607.741958
+  type: 'test'
+  ...
+1..4
+# tests 4
+# suites 0
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 7233.755375

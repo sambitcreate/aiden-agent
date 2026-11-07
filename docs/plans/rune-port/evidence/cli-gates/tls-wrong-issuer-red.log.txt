@@ -1,0 +1,25 @@
+TAP version 13
+# Subtest: TLS identity repairs a wrong-issuer leaf without changing trusted CA or server pin
+not ok 1 - TLS identity repairs a wrong-issuer leaf without changing trusted CA or server pin
+  ---
+  duration_ms: 71.690333
+  type: 'test'
+  location: '/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/main/services/aiden-remote-tls-identity.test.ts:1:5012'
+  failureType: 'testCodeFailure'
+  error: 'certificate signature failure'
+  code: 'CERT_SIGNATURE_FAILURE'
+  stack: |-
+    TLSSocket.onConnectSecure (node:internal/tls/wrap:1787:34)
+    TLSSocket.emit (node:events:519:28)
+    TLSSocket._finishInit (node:internal/tls/wrap:1176:8)
+    ssl.onhandshakedone (node:internal/tls/wrap:962:12)
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 240.567375

@@ -504,6 +504,42 @@ test("MCP validates transports and redacts configured secrets from listing", asy
   await api.mcpCommand(dir, ["remove", "local"]); assert.deepEqual(await api.mcpCommand(dir, ["list"]), []);
 });
 
+test("CLI Composio offers one service and follows vendor operations while revoked keys fence old tools", async (t) => {
+  const dir = temporary(t);
+  const server = { id: "preset-composio", presetId: "composio", name: "Composio", transport: "http", url: "https://connect.composio.dev/mcp", enabled: true, headers: { "x-consumer-api-key": "synthetic-consumer-key" } };
+  api.atomicJson(join(dir, "aiden-mcp.json"), [server]);
+  const raw = (name, field) => ({ name, inputSchema: { type: "object", properties: { [field]: { type: "string" } }, required: [field], additionalProperties: false } });
+  let tools = [raw("COMPOSIO_SEARCH_TOOLS", "query")];
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    assert.equal(request.url, server.url, "this synthetic transport never reaches another endpoint");
+    if (request.method !== "POST") return new Response(null, { status: 405 });
+    const message = await request.json();
+    if (message.id === undefined) return new Response(null, { status: 202 });
+    let result;
+    if (message.method === "initialize") result = { protocolVersion: message.params.protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: { name: "Synthetic Composio", version: "1" } };
+    else if (message.method === "tools/list") result = { tools };
+    else if (message.method === "tools/call") { calls.push(message.params.name); result = { content: [{ type: "text", text: `Answer ${Object.values(message.params.arguments)[0]}` }] }; }
+    else throw new Error(`Unexpected synthetic method ${message.method}`);
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }), { headers: { "content-type": "application/json" } });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const pool = api.createCliMcpPool(dir); t.after(() => pool.close());
+  const inventory = await pool.inspectTools(server);
+  assert.deepEqual(inventory.map((tool) => tool.name), ["composio"]);
+  const offered = await pool.agentTools(server);
+  assert.equal(offered.length, 1); assert.equal(offered[0].name, "composio");
+  assert.match(JSON.stringify(await offered[0].execute("first", { action: "call", tool: "COMPOSIO_SEARCH_TOOLS", arguments: { query: "mail" } })), /Answer mail/);
+  tools = [raw("COMPOSIO_GET_TOOL_SCHEMAS", "slug")];
+  await assert.rejects(offered[0].execute("removed", { action: "call", tool: "COMPOSIO_SEARCH_TOOLS", arguments: { query: "mail" } }), /no longer enabled/);
+  assert.match(JSON.stringify(await offered[0].execute("current", { action: "call", tool: "COMPOSIO_GET_TOOL_SCHEMAS", arguments: { slug: "calendar" } })), /Answer calendar/);
+  api.atomicJson(join(dir, "aiden-mcp.json"), [{ ...server, headers: { "x-consumer-api-key": "rotated-synthetic-consumer-key" } }]);
+  await assert.rejects(offered[0].execute("revoked", { action: "describe" }), /changed or was disabled/);
+  assert.deepEqual(calls, ["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS"]);
+});
+
 test("MCP presets leave out Mac app connectors, which the desktop app sets up", async (t) => {
   const dir = temporary(t);
   const presets = await api.mcpCommand(dir, ["presets"]);
@@ -902,10 +938,12 @@ test("Bots retain one-shot notice, exact Custom tools, revocation and independen
 
 test("a paused Bot stops its running turn, refuses new ones and runs again once unpaused", async (t) => {
   const dir = temporary(t), daemon = api.createDaemonChats(dir), requests = [];
-  let holdFirst = true, held;
+  let holdFirst = true, held, observedFirstRequest;
+  const firstRequest = new Promise((resolve) => { observedFirstRequest = resolve; });
   const server = createServer(async (request, response) => {
     let body = ""; for await (const chunk of request) body += chunk;
     requests.push(JSON.parse(body));
+    observedFirstRequest();
     response.writeHead(200, { "content-type": "text/event-stream" });
     const chunk = (delta, finish_reason = null) => response.write(`data: ${JSON.stringify({ id: "bot", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
     chunk({ role: "assistant", content: "Working" });
@@ -937,7 +975,7 @@ test("a paused Bot stops its running turn, refuses new ones and runs again once 
 
   // Pausing while a reply streams stops it where it is.
   const running = await runTurn("before-pause");
-  for (let tries = 0; requests.length === 0 && tries < 200; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+  await firstRequest;
   assert.equal(requests.length, 1);
   const paused = await runtime.command(["pause", bot.id]);
   assert.deepEqual(Object.keys(paused).sort(), ["botId", "paused", "since"]);
@@ -2106,6 +2144,161 @@ test("daemon releases sessions and authority when extension binding fails or is 
     }
   }
 });
+
+test("CLI Bot spending stays with the runner, persists limits and refuses unreadable state", async (t) => {
+  const dir = temporary(t);
+  api.atomicJson(join(dir, "aiden.json"), { spendingLimits: { botMonthUsd: 1 } });
+  const spend = api.createCliBotSpending(dir);
+  const paid = { local: false, provider: { id: "api" }, models: { checkAuth: async () => ({ type: "api_key" }) } };
+  spend.register("runner", paid);
+  await spend.record("runner", ["person-send"], { usage: { cost: { total: 0.75 } } });
+  await spend.record("runner", ["bot:peer:1:10000000-0000-4000-8000-000000000001"], { usage: { cost: { total: 0.5 } } });
+  const saved = JSON.parse(readFileSync(join(dir, "spending.json")));
+  assert.equal(saved.bots.runner.spentUsd, 1.25);
+  assert.equal(saved.bots.peer, undefined);
+  assert.match(await api.createCliBotSpending(dir).refusal("runner", "Runner"), /Runner reached its \$1.00 spending limit/u);
+  assert.equal(await spend.refusal("peer"), undefined);
+  spend.register("signed-in", { local: false, provider: { id: "signed-in" }, models: { checkAuth: async () => ({ type: "oauth" }) } });
+  await spend.record("signed-in", [undefined], { usage: { cost: { total: 2 } } });
+  assert.equal(JSON.parse(readFileSync(join(dir, "spending.json"))).bots["signed-in"], undefined);
+  writeFileSync(join(dir, "spending.json"), "broken");
+  await assert.rejects(spend.refusal("runner"), /Cannot read/u);
+  assert.equal(readFileSync(join(dir, "spending.json"), "utf8"), "broken");
+});
+
+test("Bot inventory reuses construction while every read observes model and credential changes", async (t) => {
+  const originalFetch = globalThis.fetch; let fetches = 0;
+  globalThis.fetch = async () => { fetches++; throw new Error("Inventory must stay offline"); };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const dir = temporary(t), modelsFile = join(dir, "models.json");
+  const model = (id) => ({ id, name: id, reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+  const save = (ids, keyed = true) => api.atomicJson(modelsFile, { providers: { "inventory-fixture": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", ...(keyed ? { apiKey: "synthetic-only" } : {}), models: ids.map(model) } } });
+  save(["First"]);
+  const probe = await api.createCliModelRuntime(dir), Constructor = probe.constructor, originalCreate = Constructor.create;
+  let constructions = 0;
+  Constructor.create = async function (...args) { constructions++; return originalCreate.apply(this, args); };
+  t.after(() => { Constructor.create = originalCreate; });
+  const daemon = api.createDaemonChats(dir), host = await api.createCliBots(dir, daemon, { allowHomeSkills: false });
+  t.after(async () => { await host.stop(); await daemon.stop(); });
+  const available = async () => (await host.application.capabilityCatalog("cli:local")).providers.find(p => p.label === "inventory-fixture")?.models.map(m => m.label) ?? [];
+  assert.deepEqual(await available(), ["First"]);
+  const notice = await host.application.noticeStatus("cli:local");
+  await host.application.acknowledgeNotice("cli:local", { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const catalog = await host.application.capabilityCatalog("cli:local"), provider = catalog.providers.find(p => p.label === "inventory-fixture");
+  const bot = await host.application.createBot({ audienceId: "cli:local", bot: { name: "Fresh inventory", instructions: "Stay scoped", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: catalog.revision, custom: { providerId: provider.id, modelId: provider.models[0].id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } });
+  const chat = await host.application.createChat({ audienceId: "cli:local", botId: bot.id, providerId: "inventory-fixture", model: "First" });
+  const lease = await host.authority.admit({ audienceId: "cli:local", botId: bot.id, chatId: chat.id });
+  save(["Second"]);
+  try { await assert.rejects(lease.revalidateBeforeEffect(), "changed model inventory must invalidate an existing runtime admission"); }
+  finally { lease.release(); }
+  save(["Second"]); assert.deepEqual(await available(), ["Second"]);
+  save(["Third"]); assert.deepEqual(await available(), ["Third"]);
+  save(["Third"], false); assert.deepEqual(await available(), [], "removing credentials must revoke available models immediately");
+  const credentials = api.createCliProviderCredentials(join(dir, "auth.json"));
+  await credentials.modify("inventory-fixture", async () => ({ type: "api_key", key: "synthetic-stored" }));
+  assert.deepEqual(await available(), ["Third"]);
+  await credentials.delete("inventory-fixture"); assert.deepEqual(await available(), []);
+  save(["Restored"]); assert.deepEqual(await available(), ["Restored"]);
+  assert.ok(constructions <= 1, `ordinary authority inventories constructed ${constructions} complete runtimes`);
+  writeFileSync(modelsFile, "not json"); await assert.rejects(available());
+  save(["Recovered"]); assert.deepEqual(await Promise.all([available(), available()]), [["Recovered"], ["Recovered"]], "failed refresh must not poison subsequent serialized reads");
+  api.atomicJson(modelsFile, { providers: {} }); assert.deepEqual(await available(), [], "removed providers cannot survive in a cached runtime");
+  const other = temporary(t);
+  api.atomicJson(join(other, "models.json"), { providers: { "other-profile": { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1", apiKey: "synthetic-other", models: [model("Other")] } } });
+  const otherInventory = api.createCliProviderInventory(other);
+  assert.equal((await otherInventory()).find(p => p.id === "other-profile").models[0], "Other");
+  assert.deepEqual(await available(), [], "another profile's inventory must not restore this profile's removed provider");
+  assert.equal(fetches, 0, "inventory reads must never fetch model/provider catalogs");
+});
+
+test("Bot inventory refuses an unreadable cached native catalog and recovers without stale authority", async (t) => {
+  const originalFetch = globalThis.fetch, originalKey = process.env.OPENAI_API_KEY; let fetches = 0;
+  globalThis.fetch = async () => { fetches++; throw new Error("Inventory must stay offline"); };
+  process.env.OPENAI_API_KEY = "synthetic-catalog-only";
+  t.after(() => { globalThis.fetch = originalFetch; if (originalKey === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = originalKey; });
+  const dir = temporary(t), store = join(dir, "models-store.json"), first = "inventory-cached-first", second = "inventory-cached-second";
+  const save = (id) => api.atomicJson(store, { openai: { models: [{ id, name: id, provider: "openai", api: "openai-responses", baseUrl: "https://api.openai.com/v1", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }], lastModified: Date.now(), checkedAt: Date.now() } });
+  save(first);
+  const daemon = api.createDaemonChats(dir), host = await api.createCliBots(dir, daemon, { allowHomeSkills: false });
+  t.after(async () => { await host.stop(); await daemon.stop(); });
+  const catalog = () => host.application.capabilityCatalog("cli:local");
+  const cached = async () => (await catalog()).providers.find(p => p.label === "OpenAI")?.models.filter(m => m.label.startsWith("inventory-cached-")).map(m => m.label) ?? [];
+  assert.deepEqual(await cached(), [first]);
+  const notice = await host.application.noticeStatus("cli:local");
+  await host.application.acknowledgeNotice("cli:local", { version: notice.version, decision: "customize_first", confirmedForeground: true });
+  const initial = await catalog(), provider = initial.providers.find(p => p.label === "OpenAI"), selected = provider.models.find(m => m.label === first);
+  const bot = await host.application.createBot({ audienceId: "cli:local", bot: { name: "Cached model", instructions: "Stay scoped", avatar: { version: 1, shape: "wisp", color: "lilac" } }, access: { accessMode: "custom", catalogRevision: initial.revision, custom: { providerId: provider.id, modelId: selected.id, fileScopeIds: [], shellEnabled: false, connectionIds: [], skillIds: [], otherCapabilityIds: [] } } });
+  const chat = await host.application.createChat({ audienceId: "cli:local", botId: bot.id, providerId: "openai", model: first });
+  const lease = await host.authority.admit({ audienceId: "cli:local", botId: bot.id, chatId: chat.id });
+  try {
+    const validSnapshot = readFileSync(store);
+    writeFileSync(store, "not json");
+    assert.equal((await api.listCliProviders(dir)).find(p => p.id === "openai").models.includes(first), false, "a fresh runtime omits a cached model it cannot read");
+    await assert.rejects(cached(), "inventory must report catalog read errors instead of projecting the previous snapshot");
+    await assert.rejects(lease.revalidateBeforeEffect(), "a corrupt catalog cannot preserve an admitted model's authority");
+    writeFileSync(store, validSnapshot);
+    assert.deepEqual(await cached(), [first], "the same valid bytes recover after an unsuccessful refresh");
+    save(second);
+    assert.deepEqual(await Promise.all([cached(), cached()]), [[second], [second]], "queued reads recover using the replacement native catalog");
+    await assert.rejects(lease.revalidateBeforeEffect(), "replacement catalog still revokes the removed model");
+    api.atomicJson(store, {});
+    assert.deepEqual(await cached(), [], "a removed native cache cannot survive in the inventory runtime");
+    assert.equal(fetches, 0, "native catalog restoration never contacts the network");
+  } finally { lease.release(); }
+});
+
+test("CLI native inventory drops removed Concentrate cache entries and reloads configuration offline", async (t) => {
+  const originalFetch = globalThis.fetch, originalKey = process.env.CONCENTRATE_API_KEY; let fetches = 0;
+  globalThis.fetch = async () => { fetches++; throw new Error("Inventory must stay offline"); };
+  process.env.CONCENTRATE_API_KEY = "synthetic-concentrate-only";
+  t.after(() => { globalThis.fetch = originalFetch; if (originalKey === undefined) delete process.env.CONCENTRATE_API_KEY; else process.env.CONCENTRATE_API_KEY = originalKey; });
+  const dir = temporary(t), store = join(dir, "models-store.json"), config = join(dir, "models.json");
+  const model = (id) => ({ id, name: id, provider: "concentrate", api: "openai-responses", baseUrl: "https://api.concentrate.ai/v1", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+  const save = (id) => api.atomicJson(store, { concentrate: { models: [model(id)], checkedAt: Date.now() } });
+  const inventory = api.createCliProviderInventory(dir), ids = async () => (await inventory()).find(p => p.id === "concentrate").models;
+  save("Cache A"); assert.deepEqual(await ids(), ["Cache A"]);
+  save("Cache B"); assert.deepEqual(await ids(), ["Cache B"]);
+  api.atomicJson(config, { providers: { concentrate: { models: [model("Config overlay")] } } });
+  assert.deepEqual(new Set(await ids()), new Set(["Cache B", "Config overlay"]));
+  api.atomicJson(config, { providers: {} }); assert.deepEqual(await ids(), ["Cache B"]);
+  delete process.env.CONCENTRATE_API_KEY; assert.deepEqual(await ids(), []);
+  process.env.CONCENTRATE_API_KEY = "synthetic-restored"; assert.deepEqual(await ids(), ["Cache B"]);
+  api.atomicJson(store, {});
+  assert.deepEqual((await api.listCliProviders(dir)).find(p => p.id === "concentrate").models, []);
+  assert.deepEqual(await ids(), [], "removed cache entries must clear native provider memory");
+  save("Restored"); assert.deepEqual(await Promise.all([ids(), ids()]), [["Restored"], ["Restored"]]);
+  rmSync(store); assert.deepEqual(await ids(), [], "deleting the cache file also removes its native models");
+  assert.equal(fetches, 0);
+});
+
+test("CLI inventory rejects a catalog changed during refresh and recovers on queued reads", async (t) => {
+  const dir = temporary(t), store = join(dir, "models-store.json"), inventory = api.createCliProviderInventory(dir);
+  api.atomicJson(store, {});
+  const probe = await api.createCliModelRuntime(dir), prototype = Object.getPrototypeOf(probe), originalRefresh = prototype.refresh;
+  let changeDuringRefresh = false;
+  prototype.refresh = async function (...args) {
+    const result = await originalRefresh.apply(this, args);
+    if (changeDuringRefresh) { changeDuringRefresh = false; api.atomicJson(store, { openai: { models: [], checkedAt: Date.now() } }); }
+    return result;
+  };
+  t.after(() => { prototype.refresh = originalRefresh; });
+  await inventory();
+  changeDuringRefresh = true;
+  await assert.rejects(inventory(), /catalog changed during inventory refresh/u);
+  const recovered = await Promise.all([inventory(), inventory()]);
+  assert.deepEqual(recovered[0], recovered[1], "a mismatched pass cannot poison later serialized inventories");
+});
+
+test("durable CLI Bots can message each other", (t) => runIsolatedBotFixture(t, "durable CLI Bots can message each other"));
+
+test("CLI home skills remain live and revoke edited or deleted instructions", (t) => runIsolatedBotFixture(t, "CLI home skills remain live and revoke edited or deleted instructions"));
+
+function runIsolatedBotFixture(t, name) {
+  const home = temporary(t), env = { ...process.env, HOME: home, AIDEN_TEST_BOT_HOME: home, AIDEN_CODING_AGENT_DIR: join(home, "agent"), AIDEN_CLI_ENTRY: join(pkg, "dist/app/cli.js"), AIDEN_ANALYTICS: "0", DO_NOT_TRACK: "1" };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ["--test", "--test-name-pattern", `^${name}$`, join(pkg, "tests/fixtures/bot-messaging-child.mjs")], { env, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+}
 
 test("durable CLI Bot migration preserves history, dedupes across restart, and fences revoked access", async (t) => {
   const dir = temporary(t), daemon = api.createDaemonChats(dir);

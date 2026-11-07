@@ -1,0 +1,12 @@
+{
+  "selected": [
+    "AidenRemoteClientTests",
+    "AidenRemotePhase0Tests"
+  ],
+  "executed": 229,
+  "passed": 224,
+  "skipped": 5,
+  "failed": 0,
+  "result": "TEST SUCCEEDED",
+  "limitations": "Simulator consumer tests. Five physical/signed-device tests intentionally skipped. No real paired-device, release signing or physical trust acceptance."
+}

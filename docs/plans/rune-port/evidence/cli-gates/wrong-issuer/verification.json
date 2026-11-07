@@ -1,0 +1,17 @@
+{
+  "fixture": "Deterministic synthetic wrong-issuer leaf; not the missing original startup certificate",
+  "caSelfSignature": true,
+  "leafSignatureWithTrustedCa": false,
+  "verifiers": {
+    "/usr/bin/openssl": {
+      "status": 2,
+      "stdout": "CN = Wrong issuer fixture\nerror 7 at 0 depth lookup:certificate signature failure\ndocs/plans/rune-port/evidence/cli-gates/wrong-issuer/server-certificate.pem: verification failed: 7 (certificate signature failure)\n",
+      "stderr": "8453145344:error:0DFFF006:asn1 encoding routines:CRYPTO_internal:EVP lib:/AppleInternal/Library/BuildRoots/4~CYXIugCnAUi2WHaGj3aVlACtaVKNyKjcOcwmArs/Library/Caches/com.apple.xbs/TemporaryDirectory.xNkPen/Sources/libressl/libressl-3.3/crypto/asn1/a_verify.c:155:\n"
+    },
+    "/opt/homebrew/bin/openssl": {
+      "status": 2,
+      "stdout": "",
+      "stderr": "CN=Wrong issuer fixture\nerror 7 at 0 depth lookup: certificate signature failure\nerror docs/plans/rune-port/evidence/cli-gates/wrong-issuer/server-certificate.pem: verification failed\n00C3D8F701000000:error:030000EA:digital envelope routines:EVP_DigestVerifyFinal:provider signature failure:crypto/evp/m_sigver.c:533:ECDSA digest_verify_final:\n00C3D8F701000000:error:06880006:asn1 encoding routines:item_verify:EVP lib:crypto/asn1/a_verify.c:204:\n"
+    }
+  }
+}

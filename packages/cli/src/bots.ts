@@ -1,4 +1,8 @@
+import { botMessagingEnabled } from "../../../renderer/shared/bot-messages.js";
+import { publicBotApprovalPrompt } from "../../../main/services/bot-runtime/bot-approvals.js";
+import type { AppSettings } from "../../../main/services/types.js";
 import { parseBotSend } from "../../../main/handlers/bot-params.js";
+import { createBotOpenWorkRoutineOrigin, createBotRoutineOriginSender } from "../../../main/services/bot-open-work-host-origin.js";
 import { createBotRoutineService } from "../../../main/services/scheduled-bot-routines.js";
 import type { createCliScheduler } from "./schedules.ts";
 import { cliDurableBotMarker, enableCliDurableBots } from "./bot-durable-migration.ts";
@@ -8,7 +12,7 @@ import { createBotSubagentTool, deleteCliBotSubagentHistory } from "./bot-subage
 import { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { createVisionAnalysisTool } from "../../../main/services/vision-analysis-tool-core.js";
 import { resolveRuntimeFromContext } from "./pi-bridge/model-runtime.ts";
-import { createCliModelRuntime } from "./providers.ts";
+import { createCliModelRuntime, createCliProviderInventory } from "./providers.ts";
 import { recordUsageRecord } from "./usage-ledger.ts";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "@earendil-works/pi-ai";
@@ -49,7 +53,6 @@ import { verifyApprovedRootIdentity } from "../../../main/services/aiden-remote-
 import type { BotAccessUpdate, BotChatAccessUpdate, BotNoticeAcknowledgement } from "../../../renderer/shared/bot-capabilities.js";
 import type { BotCreateInput, BotUpdateInput } from "../../../renderer/shared/bots.js";
 import { JsonStore, readJson } from "./state.ts";
-import { listCliProviders } from "./providers.ts";
 import type { createDaemonChats } from "./daemon-chats.ts";
 
 export interface CliBotGenerationRuntime {
@@ -81,6 +84,7 @@ function checkpointFile<T>(agentDir: string, name: string) {
 export const CLI_BOT_OWNER_AUDIENCE_ID = "cli:local";
 
 export async function createCliBots(agentDir: string, daemon: ReturnType<typeof createDaemonChats>, options: { allowHomeSkills?: boolean } = {}) {
+  const settings = new JsonStore<AppSettings>(join(agentDir, "aiden.json"), {});
   const cliEntry = process.env.AIDEN_CLI_ENTRY;
   const fileMutatorBinary = cliEntry
     ? join(dirname(cliEntry), "native", "aiden-subagent-file-mutator")
@@ -148,9 +152,10 @@ export async function createCliBots(agentDir: string, daemon: ReturnType<typeof 
     });
   }
   const mcpScopeCache = createBotMcpScopeCache({ generation: () => inventoryLeases.revision() });
+  const providerInventory = createCliProviderInventory(agentDir);
   const catalog = createBotCapabilityCatalogMainService(createBotCapabilityInventoryPorts({
     loadOpaqueSelectionKey: () => keyStore.load(), loadNoticeStatus: (id) => capabilities.noticeStatus(id),
-    listProviders: () => listCliProviders(agentDir),
+    listProviders: providerInventory,
     providerCredentialSignature: async (provider) => createHmac("sha256", await keyStore.load()).update(JSON.stringify({
       provider: provider.id, auth: readJson<{ entries?: Record<string, unknown> }>(join(agentDir, "auth.json"), {}).entries?.[provider.id],
       models: readJson(join(agentDir, "models.json"), {}),
@@ -254,6 +259,7 @@ export async function createCliBots(agentDir: string, daemon: ReturnType<typeof 
   const marker = cliDurableBotMarker(agentDir);
   const durable = marker?.state === "enabled" ? await createCliDurableBots(agentDir, {
     application, botStore, capabilities, authority, tools, pauses,
+    messagingEnabled: async () => botMessagingEnabled(await settings.load()),
     instructions: async (admission) => {
       await admission.revalidateBeforeEffect();
       const bot = await botStore.get(admission.authority.botId);
@@ -272,7 +278,13 @@ export async function createCliBots(agentDir: string, daemon: ReturnType<typeof 
     setScheduler(scheduler: ReturnType<typeof createCliScheduler>) {
       if (!durable) return;
       routineScheduler = scheduler;
-      scheduler.setBotPorts(durable.runtime);
+      const runtime = durable.runtime;
+      const resolveOrigin = createBotOpenWorkRoutineOrigin({
+        task: (id) => scheduler.store.get(id).then((task) => task ?? undefined),
+        run: (id, requestId) => scheduler.store.runById(id, requestId),
+        events: async () => [],
+      });
+      scheduler.setBotPorts({ ...runtime, send: createBotRoutineOriginSender({ resolveOrigin, send: (botId, input) => runtime.send(botId, input) }) });
       routines = createBotRoutineService({ store: scheduler.store, service: scheduler.service,
         botExists: async (botId) => Boolean(await botStore.get(botId)), isPaused,
         defaultTimezone: () => Intl.DateTimeFormat().resolvedOptions().timeZone, notifyChanged: () => {},
@@ -292,7 +304,7 @@ export async function createCliBots(agentDir: string, daemon: ReturnType<typeof 
       try { assertBotRuntimeProviderSelection(lease.authority.provider, input); await lease.revalidateBeforeEffect(); return { supportsCompanionImages: Boolean(lease.authority.visionProvider) }; }
       finally { lease.release(); }
     },
-    async stop() { await durable?.runtime.shutdown(); watcher.close(); inventoryLeases.invalidate("inventory_changed"); await mcp.close(); },
+    async stop() { await durable?.messages.dispose(); await durable?.runtime.shutdown(); watcher.close(); inventoryLeases.invalidate("inventory_changed"); await mcp.close(); },
     async command(args: string[]) {
       const [action = "list", id, input] = args, audienceId = CLI_BOT_OWNER_AUDIENCE_ID;
       switch (action) {
@@ -308,7 +320,7 @@ export async function createCliBots(agentDir: string, daemon: ReturnType<typeof 
         case "dismiss": if (!durable || !input) throw new Error("Provide a Bot id and request UUID."); return durable.runtime.dismiss(id, input);
         case "stop": if (!durable) throw new Error("Durable sessions are not enabled."); return durable.runtime.stop(id);
         case "delete": if (!durable) throw new Error("Durable sessions are not enabled."); return durable.runtime.deleteBot(id);
-        case "approvals": return durable?.approvals.pending(id) ?? [];
+        case "approvals": return durable?.approvals.pending(id).map(publicBotApprovalPrompt) ?? [];
         case "approve": if (!durable || !["allow", "deny"].includes(input)) throw new Error("Usage: bots approve <wait-id> allow|deny"); return durable.approvals.decide(id, input as "allow" | "deny");
         case "list": return application.list();
         case "get": return application.get(id);

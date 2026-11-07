@@ -1,0 +1,374 @@
+[
+  {
+    "fixture": "detailed",
+    "sourceHead": "e3d9155fd97243c876b3b0f0e993896d1b6a78bb",
+    "node": "v22.23.4",
+    "epoch": 1793992683883,
+    "loadStart": [
+      122.8505859375,
+      101.5517578125,
+      66.6376953125
+    ],
+    "loadEnd": [
+      134.1630859375,
+      106.78466796875,
+      70.31787109375
+    ],
+    "marks": [
+      {
+        "kind": "initial-send",
+        "at": 6476.076958
+      },
+      {
+        "kind": "provider-request",
+        "at": 11601.871333,
+        "role": "user",
+        "botMessage": false,
+        "botReply": false
+      },
+      {
+        "kind": "provider-request",
+        "at": 15906.251499999998,
+        "role": "tool",
+        "botMessage": false,
+        "botReply": false
+      },
+      {
+        "kind": "initial-completed",
+        "at": 15941.203291999998
+      },
+      {
+        "kind": "provider-request",
+        "at": 20530.344875,
+        "role": "user",
+        "botMessage": true,
+        "botReply": false
+      },
+      {
+        "kind": "provider-request",
+        "at": 25008.491542,
+        "role": "user",
+        "botMessage": false,
+        "botReply": true
+      }
+    ],
+    "replyProviderRequestAfterInitialCompletionMs": 9067.288250000001,
+    "windowInventoryReads": 32,
+    "windowSkillFileOpens": 4352,
+    "windowManagedHomeSkillResolutions": 34,
+    "longestOverlappingAwaitSpans": [
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:735",
+        "at": 20574.821125,
+        "ms": 4477.452417
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:700",
+        "at": 15746.278957999999,
+        "ms": 3574.9423339999994
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:498",
+        "at": 21061.853542,
+        "ms": 3177.163249999998
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:880",
+        "at": 16542.868958,
+        "ms": 2774.8595840000016
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:880",
+        "at": 21630.028707999998,
+        "ms": 2604.9318340000027
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:622",
+        "at": 17237.231458,
+        "ms": 2079.776584000003
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:622",
+        "at": 22226.89975,
+        "ms": 2007.7867499999993
+      },
+      {
+        "kind": "await",
+        "label": "packages/cli/src/bot-durable.ts:187",
+        "at": 17237.553125,
+        "ms": 1308.2352080000019
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:777",
+        "at": 19341.563583,
+        "ms": 1219.4198340000003
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:387",
+        "at": 19341.862542,
+        "ms": 1219.0883749999994
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:1214",
+        "at": 19342.194292,
+        "ms": 1218.405458000001
+      },
+      {
+        "kind": "await",
+        "label": "packages/cli/src/bot-durable.ts:187",
+        "at": 22227.33125,
+        "ms": 1146.169750000001
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:870",
+        "at": 15747.831083000001,
+        "ms": 795.0257499999971
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:592",
+        "at": 15748.184667000001,
+        "ms": 794.6677079999972
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:602",
+        "at": 15748.187624999999,
+        "ms": 794.6603749999995
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:533",
+        "at": 24258.168332999998,
+        "ms": 778.7272500000036
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:387",
+        "at": 24258.296292,
+        "ms": 778.5289159999993
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:1214",
+        "at": 24258.71375,
+        "ms": 777.8055420000019
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:618",
+        "at": 16542.871875,
+        "ms": 694.3528329999972
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:602",
+        "at": 16542.875,
+        "ms": 694.3454999999994
+      }
+    ],
+    "limitations": [
+      "Await spans overlap and include child spans; do not add them as elapsed time.",
+      "Instrumentation adds microtasks and samples; these are synthetic diagnostics, not production benchmarks.",
+      "Host-wide contention prevents a controlled wall-clock comparison.",
+      "Ambient journey passed; controlled journey reached reply then failed late on a missing readdirSync import, corrected afterward without another run."
+    ]
+  },
+  {
+    "fixture": "controlled",
+    "sourceHead": "e3d9155fd97243c876b3b0f0e993896d1b6a78bb",
+    "node": "v22.23.4",
+    "epoch": 1793993103539,
+    "loadStart": [
+      941.396484375,
+      807.25634765625,
+      409.32666015625
+    ],
+    "loadEnd": [
+      869.2724609375,
+      812.0341796875,
+      436.16259765625
+    ],
+    "marks": [
+      {
+        "kind": "initial-send",
+        "at": 6265.112792
+      },
+      {
+        "kind": "provider-request",
+        "at": 11781.006625,
+        "role": "user",
+        "botMessage": false,
+        "botReply": false
+      },
+      {
+        "kind": "provider-request",
+        "at": 15451.598042,
+        "role": "tool",
+        "botMessage": false,
+        "botReply": false
+      },
+      {
+        "kind": "initial-completed",
+        "at": 15601.119459
+      },
+      {
+        "kind": "provider-request",
+        "at": 20725.532625,
+        "role": "user",
+        "botMessage": true,
+        "botReply": false
+      },
+      {
+        "kind": "provider-request",
+        "at": 25582.267875,
+        "role": "user",
+        "botMessage": false,
+        "botReply": true
+      }
+    ],
+    "replyProviderRequestAfterInitialCompletionMs": 9981.148416000002,
+    "windowInventoryReads": 32,
+    "windowSkillFileOpens": 0,
+    "windowManagedHomeSkillResolutions": 34,
+    "longestOverlappingAwaitSpans": [
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:735",
+        "at": 20817.963917,
+        "ms": 4813.657500000001
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:700",
+        "at": 15322.402750000001,
+        "ms": 3118.512749999998
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:498",
+        "at": 21715.044875,
+        "ms": 2911.302334
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:777",
+        "at": 18479.547875,
+        "ms": 2286.3069590000014
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:387",
+        "at": 18480.077542,
+        "ms": 2285.728500000001
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:1214",
+        "at": 18480.674167,
+        "ms": 2284.6287919999995
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:880",
+        "at": 22439.021375,
+        "ms": 2180.425500000001
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:880",
+        "at": 16306.913917000002,
+        "ms": 2117.372707999999
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:622",
+        "at": 16775.494667,
+        "ms": 1647.4216670000023
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:622",
+        "at": 23141.95675,
+        "ms": 1477.3878750000003
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:870",
+        "at": 15323.47875,
+        "ms": 983.3760420000017
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:592",
+        "at": 15324.642834,
+        "ms": 982.2030829999985
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:602",
+        "at": 15324.647209,
+        "ms": 982.1574999999993
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:533",
+        "at": 24650.714542,
+        "ms": 965.8770829999994
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:387",
+        "at": 24650.860875000002,
+        "ms": 965.6632919999975
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:1214",
+        "at": 24651.229875,
+        "ms": 964.5814169999976
+      },
+      {
+        "kind": "await",
+        "label": "packages/cli/src/bot-durable.ts:187",
+        "at": 16776.15025,
+        "ms": 901.2882920000011
+      },
+      {
+        "kind": "await",
+        "label": "packages/cli/src/bot-durable.ts:187",
+        "at": 23142.260084,
+        "ms": 886.1679579999982
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-messages/courier.ts:489",
+        "at": 20823.993,
+        "ms": 877.0752920000014
+      },
+      {
+        "kind": "await",
+        "label": "main/services/bot-runtime/bot-session-service.ts:592",
+        "at": 20824.403834,
+        "ms": 876.6615410000013
+      }
+    ],
+    "limitations": [
+      "Await spans overlap and include child spans; do not add them as elapsed time.",
+      "Instrumentation adds microtasks and samples; these are synthetic diagnostics, not production benchmarks.",
+      "Host-wide contention prevents a controlled wall-clock comparison.",
+      "Ambient journey passed; controlled journey reached reply then failed late on a missing readdirSync import, corrected afterward without another run."
+    ]
+  }
+]

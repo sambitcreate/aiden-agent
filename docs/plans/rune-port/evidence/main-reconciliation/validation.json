@@ -1,0 +1,60 @@
+{
+  "date": "2026-11-06",
+  "assembly": "7401c1ccb6c070d3fd554b9c588591474d9c36bf",
+  "testedSource": "8d52534ed60e9e416ff57e058cc26247cf9b2399",
+  "hostCandidate": "75603503031273194e7a9bfb2060643915ad542c",
+  "reference": "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc",
+  "node": "22.23.4",
+  "checks": {
+    "rust": 60,
+    "platformPolicy": 4,
+    "pythonUiHarness": 13,
+    "httpsScenarios": 6,
+    "rootTypecheck": "pass",
+    "cliTypecheck": "pass",
+    "cliBuild": "345 files, 63.7 MiB",
+    "isolatedHostSmoke": "pass",
+    "hostCanonical": {
+      "passed": 260,
+      "failed": 0,
+      "skipped": 3
+    }
+  },
+  "review": {
+    "model": "GPT-6.1 Sol high",
+    "agent": "reconciled_prototype_integration_review",
+    "findings": [],
+    "scope": "Integration deltas and shared seams, excluding independent review of all 360 upstream commits"
+  },
+  "limits": [
+    "Original intermittent fresh-profile TLS failure cause remains unproven.",
+    "Earlier canonical failures are retained.",
+    "Hosted CI, installed build 3 artifact, real providers/devices and full parity remain separate."
+  ],
+  "logs": [
+    {
+      "file": "native.log.txt",
+      "sha256": "5c168688834e1d52cc911e735c8469943fc229615fa0e1824259b269c14630ca"
+    },
+    {
+      "file": "https.log.txt",
+      "sha256": "0894679e594c213efaaf9a279085c239e8fd3bb2b86f6226e17a46bb56c01842"
+    },
+    {
+      "file": "cli-build.log.txt",
+      "sha256": "428b85d0f2db326c10c1500ba6bae980e6fdb975c899204ce6d37314bc1beced"
+    },
+    {
+      "file": "typecheck.log.txt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "cli-typecheck.log.txt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "host-smoke.log.txt",
+      "sha256": "a146d90cd1fd0ae4d432fefcbb74e0ee8156d4252a94de1c421c77ac21ef91ad"
+    }
+  ]
+}

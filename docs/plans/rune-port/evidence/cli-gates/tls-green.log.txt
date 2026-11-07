@@ -1,0 +1,58 @@
+TAP version 13
+# Subtest: TLS identity persists one P-256 server key and renews without changing its pin
+ok 1 - TLS identity persists one P-256 server key and renews without changing its pin
+  ---
+  duration_ms: 79.547459
+  type: 'test'
+  ...
+# Subtest: TLS identity reissues its certificate for a new LAN name and keeps the pin
+ok 2 - TLS identity reissues its certificate for a new LAN name and keeps the pin
+  ---
+  duration_ms: 56.130709
+  type: 'test'
+  ...
+# Subtest: TLS identity directory and every persisted identity file are owner-only
+ok 3 - TLS identity directory and every persisted identity file are owner-only
+  ---
+  duration_ms: 39.454583
+  type: 'test'
+  ...
+# Subtest: TLS identity fails closed instead of silently rotating an incomplete identity
+ok 4 - TLS identity fails closed instead of silently rotating an incomplete identity
+  ---
+  duration_ms: 14.003542
+  type: 'test'
+  ...
+# Subtest: TLS endpoint probe failures classify into stable pairing codes
+ok 5 - TLS endpoint probe failures classify into stable pairing codes
+  ---
+  duration_ms: 1.008209
+  type: 'test'
+  ...
+# Subtest: invalid TLS endpoints fail closed without opening a socket
+ok 6 - invalid TLS endpoints fail closed without opening a socket
+  ---
+  duration_ms: 0.434833
+  type: 'test'
+  ...
+# Subtest: TLS identity repairs a wrong-issuer leaf without changing trusted CA or server pin
+ok 7 - TLS identity repairs a wrong-issuer leaf without changing trusted CA or server pin
+  ---
+  duration_ms: 138.088375
+  type: 'test'
+  ...
+# Subtest: TLS identity refuses a tampered CA signature without replacing its trust or keys
+ok 8 - TLS identity refuses a tampered CA signature without replacing its trust or keys
+  ---
+  duration_ms: 66.834208
+  type: 'test'
+  ...
+1..8
+# tests 8
+# suites 0
+# pass 8
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 673.40075

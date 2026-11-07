@@ -1,0 +1,21 @@
+TAP version 13
+# (node:20168) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Bot bot:0a895cb0-f879-492e-9d02-a64c6ba88006 messaging availability: Error: Cannot read /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-cli-messaging-0yLZwI/spending.json: Unexpected token 'b', "broken" is not valid JSON
+# Bot bot:912d1abd-86e2-4063-934f-d460bbd7f954 messaging availability: Error: Cannot read /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-cli-messaging-0yLZwI/spending.json: Unexpected token 'b', "broken" is not valid JSON
+# Bot bot:2a50887b-9b82-4fc3-8785-9e53d087e1dc messaging availability: Error: Cannot read /var/folders/g1/zzchcsk55fvfjq8bpg8w3qj00000gn/T/aiden-cli-messaging-0yLZwI/spending.json: Unexpected token 'b', "broken" is not valid JSON
+# Subtest: durable CLI Bots can message each other
+ok 1 - durable CLI Bots can message each other
+  ---
+  duration_ms: 44064.627042
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 45735.931584

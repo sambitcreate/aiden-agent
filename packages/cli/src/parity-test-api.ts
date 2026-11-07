@@ -5,10 +5,15 @@ export * from "./sessions.ts";
 export * from "./providers.ts";
 export * from "./credentials.ts";
 export * from "./schedules.ts";
+export * from "./schedule-tool-approval.ts";
 export * from "./serve.ts";
 export * from "./serve-lifecycle.ts";
+export * from "./serve-lifetime.ts";
+export * from "./serve-ownership.ts";
 export * from "./telegram.ts";
 export * from "./daemon-chats.ts";
+export * from "./daemon-turn-lifecycle.ts";
+export * from "./daemon-approvals.ts";
 export * from "./speech.ts";
 export * from "./remote.ts";
 export { daemonRemoteSummary, showStartupPairing } from "./serve-command.ts";
@@ -63,3 +68,5 @@ export { formatChecklist, looksLikeCloudServer, networkQuestion, probeAidenHealt
 export { AIDEN_REMOTE_LEGACY_CAPABILITIES, AIDEN_REMOTE_HOST_CAPABILITIES } from "../../../main/services/aiden-remote-protocol.js";
 
 export * from "./embedded-host-protocol.ts";
+export { projectBotTranscript } from "../../../main/services/bot-runtime/live-projection.js";
+export { createCliBotSpending } from "./bot-spending.ts";

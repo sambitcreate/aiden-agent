@@ -1,0 +1,43 @@
+{
+  "date": "2026-11-06",
+  "sourceHead": "2ae50eeefa458db58d85f1ac1b0c32b55f8efafe",
+  "node": "22.23.4",
+  "workdir": "packages/cli",
+  "command": "AIDEN_ANALYTICS=0 DO_NOT_TRACK=1 npm test",
+  "bundle": {
+    "files": 345,
+    "MiB": 63.7
+  },
+  "canonical": {
+    "total": 263,
+    "passed": 260,
+    "failed": 0,
+    "skipped": 3,
+    "durationMs": 166880.306333
+  },
+  "cases": {
+    "messagingMs": 20512.121542,
+    "defaultRemoteStartupMs": 4597.202416,
+    "strictTlsCaptureProbeMs": 539.03525
+  },
+  "narrow": {
+    "strictTlsCaptureProbe": {
+      "passed": 1,
+      "failed": 0,
+      "caseDurationMs": 343.204208
+    },
+    "ownedHomeFixtures": {
+      "passed": 2,
+      "failed": 0,
+      "durationMs": 25072.872125
+    }
+  },
+  "skipReason": "Three util-linux script pseudo-terminal cases are unavailable on macOS.",
+  "limits": [
+    "One authorized full canonical run after necessary sequential corrected-fixture checks; no retry, assertion deadline or test concurrency changes.",
+    "No production source changes after the reviewed source head.",
+    "Prior canonical and fixture failures remain retained.",
+    "Original fresh-profile TLS failure root cause is unproven; a green run is not cause attribution.",
+    "Final independent review and root integration acceptance remain pending."
+  ]
+}

@@ -2543,5 +2543,5 @@ for (const name of ["questionResponseScenario", "staleQuestionScenario", "scoped
 }
 test("Rune response contract: uncertain approval never repeats after durable receipt loss", { timeout: 10000 }, async () => {
   const { uncertainApprovalScenario } = await import("./test-support/rune-response-scenarios.js");
-  await uncertainApprovalScenario("resolved");
+  await uncertainApprovalScenario("unknown");
 });

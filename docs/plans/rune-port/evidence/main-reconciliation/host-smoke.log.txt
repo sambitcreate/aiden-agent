@@ -1,0 +1,1 @@
+Packaged host smoke passed: isolated runtime/dependencies, offline readiness, trusted TLS, credential gates, loopback-only listeners, status, and parent-EOF shutdown.
