@@ -390,6 +390,7 @@ fn recap_long(s: &mut UiState) {
 }
 
 fn init() -> UiState {
+    ui::onboarding::prepare_assets().expect("bundled Aiden brand decodes for offline fixtures");
     let mut s = UiState::default();
     s.reduced_motion = std::env::args().any(|a| a == "--reduced-motion");
     s
