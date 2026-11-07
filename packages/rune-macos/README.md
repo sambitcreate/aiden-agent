@@ -198,3 +198,8 @@ At the build 5 checkpoint, the intermittent TLS failure remained unresolved. The
 ## Current local delivery: build 6
 
 [Build 6](../../docs/plans/rune-port/desktop-build6.md) delivers the [desktop critical journey round](../../docs/plans/rune-port/desktop-journey-round.md): automatic managed startup, original onboarding, then the normal workspace/chat shell. Folder selection belongs in that shell; the server package remains internal and no CLI setup is required. Exact folder paths, path search and non-first project/saved-chat restoration pass the real native journey. Exact packaged transport/question/host/render checks and installed-file equality pass. The installed startup and workspace/model picker were observed; no live-account completion or installed Quit/reopen is claimed. The reproduced TLS listener-ownership defect is fixed, with legacy-process and historical-attribution limits recorded in the delivery guide. Numerical UI/full backend parity and signed distribution remain separate gates.
+
+
+### Source follow-up: local desktop identity
+
+Reviewed UI commit `935efcdf12979f63a5aac5ab78315729647aeb1d` changes only the managed-local Desktop sidebar to **Aiden on this Mac**. Paired host names and the unnamed fallback remain unchanged. A production Runtime case reproduced the visible label mismatch before the fix; fourteen focused Desktop tests pass, including an independent fresh GPT-6.1 Sol high run. The correction is integrated in source, not in the immutable installed build 6. No running session was stopped or replaced.

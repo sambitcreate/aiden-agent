@@ -1,0 +1,23 @@
+{
+  "kind": "source-only follow-up; not installed build6",
+  "integratedSource": "f8602060cc380cfab76bfb0ad2b40cc15dc52b7a",
+  "uiCommit": "935efcdf12979f63a5aac5ab78315729647aeb1d",
+  "independentReviewer": "GPT-6.1 Sol high desktop_branding_review",
+  "review": "clear, no P0-P2",
+  "independentFocusedDesktop": {
+    "pass": 14,
+    "fail": 0
+  },
+  "combinedNative": {
+    "pass": 236,
+    "fail": 0,
+    "ignored": 0,
+    "seconds": 15.84,
+    "log": "build/rune-desktop-journey/branding-integrated-native-corrected.log",
+    "sha256": "b3eb49e7140652b9f27afb273f5d55c0e78df044f5d52b3ec382712c1ca44955",
+    "bytes": 27305
+  },
+  "setupFailure": "Initial --lib invocation stopped before tests because package has no library target. Retained branding-integrated-native.log; corrected command is logged separately.",
+  "installedSourceUnchanged": "9603557d943e06582d526ae7ba127e49c85c58ac",
+  "build6DeliveryReview": "Independent GPT-6.1 Sol high desktop_delivery_review clear at c3a1c62185cde67fc175a93571b8a219a935f591; 16 log hashes/bytes and five TLS review hashes checked; no unsupported GUI or full parity claims"
+}

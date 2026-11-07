@@ -61,3 +61,10 @@ Fresh composed GPT-6.1 Sol high review cleared corrected source `9603557d` with 
 The host lane's [listener-ownership repair](host-tls-listener-ownership.md) now has captured causal wrong-peer proof, behavioral RED/GREEN, narrowly scoped embedded collision recovery and fresh independent review. The original uncaptured intermittent handshake's attribution remains an inference; an unmodified legacy process can still race if its obsolete preflight precedes the new listener claim.
 
 The visible managed-local host name still says Aiden CLI in installed build 6. A bounded UI correction is being reviewed separately; remote host names must remain truthful. This does not turn the product into a CLI and no public CLI surface is added. Numerical UI/full backend outcome parity and the remaining catalog gaps listed above stay open.
+
+
+### Source follow-up: local desktop identity
+
+Reviewed UI commit `935efcdf12979f63a5aac5ab78315729647aeb1d` changes only the managed-local Desktop sidebar to **Aiden on this Mac**. Paired host names and the unnamed fallback remain unchanged. A production Runtime case reproduced the visible label mismatch before the fix; fourteen focused Desktop tests pass, including an independent fresh GPT-6.1 Sol high run. The correction is integrated in source, not in the immutable installed build 6. No running session was stopped or replaced.
+
+The combined follow-up source passes all 236 native tests with zero failures in15.84 seconds. An initial invalid --lib invocation stopped before tests because the crate is binary-only; its setup failure remains recorded separately. Fresh final delivery review at c3a1c6218 independently verified sixteen build6 log hashes/byte counts and five TLS source-review hashes, with no actionable findings. The source follow-up and immutable build6 acceptance remain distinct in the [follow-up receipt](evidence/desktop-build6/source-followup.json).

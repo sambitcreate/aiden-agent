@@ -23,3 +23,8 @@ Local gates pass: 235 Rust, four platform, thirteen Python UI, 32 tooling, 89 fo
 Archive: `packages/rune-macos/dist/Aiden-Rune-0.2.0-build6-9603557d-macos-arm64.zip`, 62,183,237 bytes, SHA-256 `b98cc9acfbbd2f845bf3607dcd8ed6635cb3ced14140c9b10a381535bac0b3eb`. Signed native SHA-256: `d1d59dc2fba53b1f34ae959277cb5c78dadba1dcef5bf56d6512e66312cb3784`. The installed app matches stage across 1,742 regular files and 749 directory modes. The app is ad hoc signed; pinned Node 22.23.4 retains its Foundation signature and entitlements. This is not an independently reproducible or notarized release. [Machine-readable gate receipt](evidence/desktop-build6/validation-summary.json).
 
 Full backend inventory, calibrated 95% UI acceptance, folderless No workspace, keyless-provider discovery, global instructions, complete activity/queue/steer, rich approval scopes, live accounts, physical-device, IME and VoiceOver acceptance remain open. No hosted CI, remote push, main merge or release publishing is claimed.
+
+
+### Source follow-up: local desktop identity
+
+Reviewed UI commit `935efcdf12979f63a5aac5ab78315729647aeb1d` changes only the managed-local Desktop sidebar to **Aiden on this Mac**. Paired host names and the unnamed fallback remain unchanged. A production Runtime case reproduced the visible label mismatch before the fix; fourteen focused Desktop tests pass, including an independent fresh GPT-6.1 Sol high run. The correction is integrated in source, not in the immutable installed build 6. No running session was stopped or replaced.
