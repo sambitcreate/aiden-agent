@@ -1,0 +1,41 @@
+{
+  "reference": "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc",
+  "theme": "dark",
+  "state": "answered",
+  "viewport": [
+    1200,
+    800
+  ],
+  "platform": "linux",
+  "cards": [
+    {
+      "text": "Which format should we use?Plain text",
+      "x": 846.625,
+      "y": 166,
+      "width": 204.875,
+      "height": 61
+    },
+    {
+      "text": "Which checks should run?Keyboard, Layout",
+      "x": 867.390625,
+      "y": 235,
+      "width": 184.109375,
+      "height": 61
+    },
+    {
+      "text": "Any extra guidance?“Keep it small.\nPreserve the existing flow.”",
+      "x": 832.109375,
+      "y": 304,
+      "width": 219.390625,
+      "height": 82
+    },
+    {
+      "text": "Anything else?Skipped",
+      "x": 935.171875,
+      "y": 394,
+      "width": 116.328125,
+      "height": 61
+    }
+  ],
+  "limitations": "Linux Electron; settled authoritative mock-backed recap only"
+}

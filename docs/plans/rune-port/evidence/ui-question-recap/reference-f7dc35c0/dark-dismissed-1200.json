@@ -1,0 +1,41 @@
+{
+  "reference": "f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc",
+  "theme": "dark",
+  "state": "dismissed",
+  "viewport": [
+    1200,
+    800
+  ],
+  "platform": "linux",
+  "cards": [
+    {
+      "text": "Which format should we use?Dismissed",
+      "x": 710.625,
+      "y": 282.390625,
+      "width": 204.875,
+      "height": 61
+    },
+    {
+      "text": "Which checks should run?Dismissed",
+      "x": 731.390625,
+      "y": 351.390625,
+      "width": 184.109375,
+      "height": 61
+    },
+    {
+      "text": "Any extra guidance?Dismissed",
+      "x": 764.203125,
+      "y": 420.390625,
+      "width": 151.296875,
+      "height": 61
+    },
+    {
+      "text": "Anything else?Dismissed",
+      "x": 799.171875,
+      "y": 489.390625,
+      "width": 116.328125,
+      "height": 61
+    }
+  ],
+  "limitations": "Linux Electron; settled authoritative mock-backed recap only"
+}
