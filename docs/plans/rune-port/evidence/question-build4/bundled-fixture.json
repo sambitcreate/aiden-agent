@@ -1,0 +1,7 @@
+{
+  "sourceFixtureSha256": "8e2f9199ef65eafc06aef2c332213ecdacbca965751d6cc91b1f7a22458cf65f",
+  "bundledFixtureSha256": "3b3cf08dfbf7fc90ac9f84d3701730fa0009c52654f758a7175dc43e421e2271",
+  "onlyChange": "Host entry path points to exact staged bundle instead of checkout dist",
+  "hostEntry": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-platform/aiden-macos/packages/rune-macos/dist/Aiden Rune.app/Contents/Resources/host/app/embedded-host.js",
+  "hostEntrySha256": "b175485a77a784b3894e0d62afe418eb9d21aa3d681d40470424c47df7250c73"
+}

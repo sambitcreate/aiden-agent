@@ -24,7 +24,8 @@
     "focusedRustPassed": 15,
     "sourceClear": true,
     "finalTestOnlyIdleFixtureClear": true,
-    "finalGitIdentity": "pending source commit"
+    "finalGitIdentity": "9f33dd1d540f8c1c7d9fe866fa60363e370f45ac",
+    "laterRustDelta": "Three comments only; independently confirmed, no code or line-count change."
   },
   "sdk": {
     "payloadFiles": 834,
@@ -60,7 +61,7 @@
     "independent-mapping.log.txt": "050b98e101deb3e0552539670a78d5c77d14962c9d558c048be90eb727a029ab"
   },
   "limits": [
-    "packaged build4 acceptance pending",
+    "Packaged build4 accepted separately; see ../question-build4/verification-summary.json",
     "live provider and physical device acceptance pending",
     "physical VoiceOver and IME pending",
     "full UI/backend catalog parity not established",

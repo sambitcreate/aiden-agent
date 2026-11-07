@@ -1,0 +1,29 @@
+{
+  "observedAtUtc": "2026-11-07T04:16:13.182160+00:00",
+  "tool": "CUA native app",
+  "installedPath": "/Users/sambitbiswas/Applications/Aiden Rune.app",
+  "sequence": [
+    "Old build at Host Choice, quit observed",
+    "New build launched at Host Choice",
+    "Run on this Mac -> Host settings, Stopped",
+    "Start Aiden -> Starting Aiden",
+    "Running on this Mac, provider and workspace controls enabled",
+    "Stop Aiden -> Stopped. Your work is saved on this Mac.",
+    "Choose another host -> Host Choice"
+  ],
+  "finalState": "App open at Host Choice; owned server stopped",
+  "nativeProcess": {
+    "pid": 61121,
+    "ppid": 1,
+    "executable": "/Users/sambitbiswas/Applications/Aiden Rune.app/Contents/MacOS/aiden-rune"
+  },
+  "ownedChildProcessesAfterStop": [],
+  "providerSignIn": false,
+  "credentialEntry": false,
+  "workspaceSelection": false,
+  "guiInference": false,
+  "limits": [
+    "No physical VoiceOver or IME acceptance",
+    "No real provider or account was configured"
+  ]
+}

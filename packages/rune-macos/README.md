@@ -178,3 +178,7 @@ npm run rune:verify:questions -- --binary "$PWD/packages/rune-macos/target/debug
 ```
 
 This uses a synthetic provider and isolated profile. It verifies the native keyboard answer, private daemon response, one model continuation, saved recap and owned shutdown. It is a manual composition gate and is separate from hosted CI. See the [fixture guide](../../docs/plans/rune-port/host-native-question-fixture.md).
+
+## Locally accepted build 4
+
+Version 0.2.0 build 4 is installed from clean source `9f33dd1d`, with native question responses, durable Unknown recovery and saved host answer recaps. Exact packaged transport, composed question, offline host and 16-render checks pass. Native Start/Running/Stop/Stopped was observed, and the app is left at Host Choice with the server stopped. The old app is backed up. See the [build 4 delivery record](../../docs/plans/rune-port/question-build4.md) for the archive, hashes, independent artifact review and remaining acceptance limits.

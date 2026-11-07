@@ -1,0 +1,11 @@
+--- reviewed-fixture
++++ exact-bundle-fixture
+@@ -152,7 +152,7 @@
+   } } }), { mode: 0o600 });
+ 
+   stage = "embedded host startup";
+-  const entry = fileURLToPath(new URL("../../dist/app/embedded-host.js", import.meta.url));
++  const entry = "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-platform/aiden-macos/packages/rune-macos/dist/Aiden Rune.app/Contents/Resources/host/app/embedded-host.js";
+   host = childProcess(process.execPath, [entry], "host");
+   const next = hostChannel(host); ready = await next();
+   assert.equal(ready.type, "ready"); assert.equal(ready.protocolVersion, 1);

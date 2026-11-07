@@ -1,0 +1,106 @@
+{
+  "sourceCommit": "9f33dd1d540f8c1c7d9fe866fa60363e370f45ac",
+  "version": "0.2.0",
+  "build": "4",
+  "archive": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-platform/aiden-macos/packages/rune-macos/dist/Aiden-Rune-0.2.0-build4-9f33dd1d-macos-arm64.zip",
+  "archiveSha256": "36eb34a3316bcbb74c464081f11291c5f50b6ac1fd9f839b0c739e98896777eb",
+  "archiveBytes": 61408572,
+  "fileCount": 1742,
+  "directoryCount": 749,
+  "zipAppFilesCompared": 1742,
+  "macMetadataEntriesExcludedFromContentModeComparison": 3240,
+  "allZipEntryPathsSafeAndUnique": true,
+  "extractedEqualsStaged": true,
+  "installedEqualsStaged": true,
+  "nativeSha256": "147f286cc42e219bb0fd5816850e2f8b3c6fabfbdcfc8ad3cc30a6aa3358a26c",
+  "nativeSectionsMatchRetainedRelease": true,
+  "bundledHostFileCount": 319,
+  "bundledHostMatchesCliExceptVoice": true,
+  "rustPackages": 336,
+  "npmPackages": 191,
+  "noticeEvidenceEntriesVerified": 826,
+  "modifiedRuneSource": {
+    "modified": true,
+    "origin": {
+      "repository": "https://github.com/anomalyco/rune",
+      "commit": "781e2b6d87cd5f32d6f4365956fad4baaf24ee50"
+    },
+    "baseSource": "https://github.com/anomalyco/rune/tree/781e2b6d87cd5f32d6f4365956fad4baaf24ee50",
+    "vendoredCrate": "packages/rune-macos/vendor/rune/crates/rune",
+    "patchSha256": "a32fa514fd9ae3fb2a297efe1a8d6cef6a368ca6d3e233776c92496c359cf890",
+    "provenanceSha256": "4e991a5d81dfe4c8a3c6a414d3daef5bd51441a0d64c723e49745171a5da80ac",
+    "inventorySha256": "3fde6cddadfe4a377be9adf9ec282a1f4680878fcd261a015b4e9ebb998d8266",
+    "description": "Modified Rune source: reviewed focus-request patch and standalone manifest transformation. The tracked projection and bundled provenance describe the exact source; the upstream commit alone is not the distributed source.",
+    "evidence": [
+      {
+        "file": "crates/rune-0.0.1/rune-focus-request.patch",
+        "sha256": "a32fa514fd9ae3fb2a297efe1a8d6cef6a368ca6d3e233776c92496c359cf890"
+      },
+      {
+        "file": "crates/rune-0.0.1/rune-focus-provenance.json",
+        "sha256": "4e991a5d81dfe4c8a3c6a414d3daef5bd51441a0d64c723e49745171a5da80ac"
+      }
+    ]
+  },
+  "packagedChecks": {
+    "https": 6,
+    "questionComposition": "passed exact staged native/Node/host",
+    "hostSmoke": "passed relocated offline/TLS/grants/loopback/EOF",
+    "headlessRenders": 16
+  },
+  "gui": {
+    "observedAtUtc": "2026-11-07T04:16:13.182160+00:00",
+    "tool": "CUA native app",
+    "installedPath": "/Users/sambitbiswas/Applications/Aiden Rune.app",
+    "sequence": [
+      "Old build at Host Choice, quit observed",
+      "New build launched at Host Choice",
+      "Run on this Mac -> Host settings, Stopped",
+      "Start Aiden -> Starting Aiden",
+      "Running on this Mac, provider and workspace controls enabled",
+      "Stop Aiden -> Stopped. Your work is saved on this Mac.",
+      "Choose another host -> Host Choice"
+    ],
+    "finalState": "App open at Host Choice; owned server stopped",
+    "nativeProcess": {
+      "pid": 61121,
+      "ppid": 1,
+      "executable": "/Users/sambitbiswas/Applications/Aiden Rune.app/Contents/MacOS/aiden-rune"
+    },
+    "ownedChildProcessesAfterStop": [],
+    "providerSignIn": false,
+    "credentialEntry": false,
+    "workspaceSelection": false,
+    "guiInference": false,
+    "limits": [
+      "No physical VoiceOver or IME acceptance",
+      "No real provider or account was configured"
+    ]
+  },
+  "guiEvidence": "gui-acceptance.txt",
+  "backup": "/Users/sambitbiswas/Applications/Aiden Rune.app.backup-20261107T041245Z-60741",
+  "artifactReview": {
+    "model": "GPT-6.1 Sol high",
+    "findings": [],
+    "regularFilesVerified": 1742,
+    "directoryModesVerified": 749,
+    "nativeFileBackedSectionsVerified": 14,
+    "nativeZeroFillLayoutsVerified": 3,
+    "nodeLicenseMatchesPinnedArchive": true,
+    "postGuiInstalledManifestMatches": true,
+    "zipEntriesVerified": 5731,
+    "reproducibleCompilationClaim": false,
+    "guiObservedBy": "root CUA; reviewer checked retained receipt"
+  },
+  "fullLocalReceipt": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-platform/aiden-macos/packages/rune-macos/dist/question-build4-9f33dd1d/verification.json",
+  "retainedEvidenceSha256": {
+    "bundled-fixture.patch.txt": "976dd5fead3250cc32febf1bb8e72065a1f3861a04ee944d21590b8c9df14993",
+    "host.log.txt": "a146d90cd1fd0ae4d432fefcbb74e0ee8156d4252a94de1c421c77ac21ef91ad",
+    "gui-acceptance.txt": "535be96b5267bae63bf6314171577c9d6657e74ffe4ac0e9b681d80c6d45c225",
+    "headless.log.txt": "9e632cad9cc9eafcba5218d906c410819a820efb1d3fd3af04acaeeb3dbddde4",
+    "https.log.txt": "3ac371eeb3c5f7a772f1f385f654b69a44dc5c9bc61c4fa88abaa0d08421f39d",
+    "question.log.txt": "130820fd4899dad62b09cfd5be4cd85c3cdff017f2eb5060827a5a9ddf989572",
+    "bundled-fixture.json": "f53fa3558686feb53fa6e2c31ef483b09003ea3b582795b42bae98f14a5f635f",
+    "install.json": "7ea1dc7184976c6d274876985442b9da0407d288c07e970b191147b06ae6a5c2"
+  }
+}

@@ -1,0 +1,17 @@
+# Aiden Rune 0.2.0 build 4 delivery
+
+Build 4 is installed at `~/Applications/Aiden Rune.app` from clean source `9f33dd1d540f8c1c7d9fe866fa60363e370f45ac`. It includes the bundled Aiden server, native structured questions, durable Unknown recovery, mounted-view keyboard/focus guards and saved authoritative answer recaps. The existing text-chat, model, approval and Stop scope remains. Browser/terminal surfaces, attachments, voice and broader settings remain outside this prototype.
+
+The app was launched and checked through CUA: Host Choice → local settings/Stopped → Start/Starting → Running on this Mac → Stop/Stopped → Host Choice. It remains open there, with no owned child process after Stop. No provider was signed in, no key or workspace was entered and no GUI inference was performed. The previous build is preserved at `/Users/sambitbiswas/Applications/Aiden Rune.app.backup-20261107T041245Z-60741`.
+
+The local archive is `packages/rune-macos/dist/Aiden-Rune-0.2.0-build4-9f33dd1d-macos-arm64.zip` in the `rune-port-platform` checkout: 61,408,572 bytes, SHA-256 `36eb34a3316bcbb74c464081f11291c5f50b6ac1fd9f839b0c739e98896777eb`. Native ARM64 SHA-256: `147f286cc42e219bb0fd5816850e2f8b3c6fabfbdcfc8ad3cc30a6aa3358a26c`. The outer app is ad hoc signed for local use; Node retains its original Foundation signature and entitlements.
+
+Exact packaged checks passed: six real HTTPS scenarios; the actual release native/Node/host question flow with zero startup inference, two completion requests, raw answer, saved recap and owned EOF shutdown; relocated offline host/TLS/credential/loopback checks; and 16 headless PNG/accessibility renders. The question fixture differs from the reviewed fixture only by pointing at the exact bundled host entry. No live service or account was used.
+
+A fresh GPT-6.1 Sol high artifact reviewer independently matched all 1,742 regular files and 749 directory modes across staged, ZIP, extracted and installed apps, including a post-GUI rehash. All 5,731 ZIP paths are safe and unique with Unicode/casefold checks. The 3,240 `__MACOSX` entries are explicitly excluded from app content/mode comparison. No symlinks or special entries were present. All 14 file-backed native sections and three zero-fill layouts match the retained release executable. Strict signatures pass.
+
+The reviewer verified 319 bundled host files against CLI output, excluding 26 voice files; 336 Rust and 191 npm inventory entries; 826 notice/evidence hashes and three lock hashes; actual Node executable and license pins; and the 835-file Rune projection, reviewed focus patch, provenance, MIT and Inter/Plex notices. No actionable findings remain. This is integrity and retained-input verification, not independent reproducible compilation.
+
+See the [delivery receipt](evidence/question-build4/verification-summary.json), adjacent logs, and [native integration record](native-question-integration.md). The complete local manifest and signatures remain in `packages/rune-macos/dist/question-build4-9f33dd1d/verification.json`.
+
+Full 95 percent UI and complete backend-catalog acceptance are not established. Recaps follow the saved assistant message rather than an exact live prose offset. Physical VoiceOver/IME, live-provider/device acceptance, hosted CI and signed/notarized distribution remain open. Earlier intermittent fresh-profile TLS failures are retained and their cause remains unproven. No main merge or remote push was performed.
