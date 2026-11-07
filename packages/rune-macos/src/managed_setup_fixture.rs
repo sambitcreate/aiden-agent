@@ -1,6 +1,6 @@
 //! Disposable acceptance with the native controller owning both private host launches.
 use super::*;
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde::Deserialize;
 use std::{
     path::Path,
@@ -56,16 +56,18 @@ fn pump(
     }
 }
 
-fn intent(rt: &mut Runtime<UiState>, intent: OnboardingIntent) -> Result<(), String> {
-    let binding = rt
-        .state
-        .onboarding
-        .as_ref()
-        .ok_or("No native onboarding presentation.")?
-        .snapshot
-        .binding
-        .clone();
-    rt.state.dispatch(UiAction::Onboarding { binding, intent });
+fn click(rt: &mut Runtime<UiState>, key: &str) -> Result<(), String> {
+    rt.frame(0.3);
+    rt.update(|_, tx| tx.scroll_into_view(key));
+    rt.frame(0.3);
+    rt.settle_all();
+    rt.frame(0.0);
+    let (x, y) = rt
+        .find(key)
+        .ok_or_else(|| format!("Missing native setup control: {key}"))?;
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
     Ok(())
 }
 
@@ -136,12 +138,13 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     {
         return Err("Fresh setup manufactured profile/provider readiness.".into());
     }
-    intent(
-        &mut rt,
-        OnboardingIntent::SaveProfile {
-            name: fixture.profile_name.clone(),
-        },
-    )?;
+    click(&mut rt, "onboarding-name")?;
+    rt.key(KeyEvent {
+        key: Key::Text(fixture.profile_name.clone()),
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    click(&mut rt, "onboarding-next")?;
     pump(&mut rt, &wakes, deadline, |s| {
         s.onboarding.as_ref().is_some_and(|p| {
             p.snapshot.step == OnboardingStep::Provider
@@ -152,13 +155,8 @@ pub(super) fn run(path: &str) -> Result<(), String> {
                     .any(|provider| provider.id == "openai" && provider.supports_api_key)
         })
     })?;
-    intent(
-        &mut rt,
-        OnboardingIntent::BeginProvider {
-            provider_id: "openai".into(),
-            auth_type: "api_key".into(),
-        },
-    )?;
+    click(&mut rt, "onboarding-provider-openai")?;
+    click(&mut rt, "onboarding-auth-api_key")?;
     pump(&mut rt, &wakes, deadline, |s| {
         s.auth_prompt.is_some()
             && s.auth_flow
@@ -168,20 +166,18 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     if !rt.state.auth_response.text.is_empty() {
         return Err("Unsubmitted sign-in unexpectedly has an answer.".into());
     }
-    let flow_id = rt.state.auth_flow.as_ref().unwrap().flow_id.clone();
-    intent(&mut rt, OnboardingIntent::CancelAuth { flow_id })?;
+    click(&mut rt, "cancel-local-auth")?;
     pump(&mut rt, &wakes, deadline, |s| {
         s.auth_flow.is_none()
             && s.onboarding.as_ref().is_some_and(|p| {
                 p.snapshot.busy == OnboardingBusy::Idle && !p.snapshot.provider_ready
             })
     })?;
-    intent(
+    click(
         &mut rt,
-        OnboardingIntent::UseProvider {
-            provider_id: fixture.provider_id.clone(),
-        },
+        &format!("onboarding-provider-{}", fixture.provider_id),
     )?;
+    click(&mut rt, "onboarding-next")?;
     pump(&mut rt, &wakes, deadline, |s| {
         s.onboarding.as_ref().is_some_and(|p| {
             p.snapshot.step == OnboardingStep::Tour
@@ -189,12 +185,7 @@ pub(super) fn run(path: &str) -> Result<(), String> {
                 && p.snapshot.busy == OnboardingBusy::Idle
         })
     })?;
-    intent(
-        &mut rt,
-        OnboardingIntent::Finish {
-            provider_skipped: false,
-        },
-    )?;
+    click(&mut rt, "onboarding-next")?;
     pump(&mut rt, &wakes, deadline, |s| s.onboarding.is_none())?;
     rt.state
         .workspace_path
@@ -204,6 +195,31 @@ pub(super) fn run(path: &str) -> Result<(), String> {
         !s.loading
             && s.local_host.operation == LocalOperation::Idle
             && s.selected_workspace.is_some()
+    })?;
+    let owned = ACTIVE
+        .with(|slot| slot.borrow().as_ref().and_then(|c| c.local_host.clone()))
+        .ok_or("No owned setup host.")?;
+    let status = owned.request("status", serde_json::json!({}))?;
+    let matching: Vec<_> = status["workspaces"]
+        .as_array()
+        .ok_or("Invalid private workspace catalog.")?
+        .iter()
+        .filter(|w| w["folderPath"].as_str() == workspace.to_str())
+        .collect();
+    if matching.len() != 1 {
+        return Err("Added workspace does not match its exact owned folder.".into());
+    }
+    let workspace_id = matching[0]["id"]
+        .as_str()
+        .ok_or("Added workspace has no identity.")?
+        .to_owned();
+    pump(&mut rt, &wakes, deadline, |s| {
+        s.workspaces.iter().any(|w| w.id == workspace_id)
+    })?;
+    rt.state
+        .dispatch(UiAction::SelectWorkspace(workspace_id.clone()));
+    pump(&mut rt, &wakes, deadline, |s| {
+        !s.loading && s.selected_workspace.as_deref() == Some(&workspace_id)
     })?;
     let model = format!("{}\0fixture", fixture.provider_id);
     if !rt.state.models.iter().any(|m| m.id == model) {
@@ -226,6 +242,27 @@ pub(super) fn run(path: &str) -> Result<(), String> {
                 m.role == "assistant" && m.id != "live-assistant" && m.text == "Setup complete"
             })
     })?;
+    let saved = client()?
+        .chat(
+            rt.state
+                .selected_chat
+                .as_deref()
+                .ok_or("No saved setup conversation.")?,
+        )
+        .map_err(|e| e.to_string())?;
+    if saved.workspace_id != workspace_id
+        || saved
+            .messages
+            .iter()
+            .filter(|m| m.role == "user")
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>()
+            != ["Verify managed setup"]
+    {
+        return Err(
+            "The saved setup conversation does not belong to the selected owned workspace.".into(),
+        );
+    }
     let settings_path = host::profile()?.join("agent/aiden.json");
     let settings: Value = serde_json::from_slice(
         &std::fs::read(&settings_path).map_err(|_| "Setup settings were not saved.")?,

@@ -35,3 +35,11 @@ A second review pass identified that a new saved assistant ID alone does not bin
 ## Bounded history and model acceptance
 
 Independent GPT-6.1 Sol high confirmation clears history through `b5f568a9` and private DTO through `35ecb2bd`. Independent checks: thirteen history, five checkpoint HTTPS and eleven private-model cases pass. The [validation summary](evidence/setup-history/history-model-validation.json) retains exact source and log hashes, mobile results and limits. Native onboarding UI/private host composition remains in progress. Installed build 4 is unchanged.
+
+## Setup assembly checkpoint
+
+Reviewed backend core `3a291233` / receipt `a34c49a6` and native UI `5393ec89` are assembled in the platform worktree. The combined baseline passed 202 Rust cases. The unchanged canonical CLI chain, with the new embedded-setup file registered, passed 289 cases with zero failures and three existing macOS PTY skips in 122.139 seconds under Node 22.23.4. Backend store uncertainty and complete-frame preflight findings have retained RED/GREEN evidence in the host review.
+
+Assembly review found that uncertain current auth acknowledgments must retain the original flow, just as cancellation does. The corrected controller retains the owner until a different authoritative prompt or terminal event establishes progress, and never repeats an answer. Eight private-pipe controller cases cover that policy, stale prompts, cancellation cleanup, partial saves and host replacement. The managed Runtime driver now types the real profile field and clicks actual provider controls, resolves the exact added folder workspace and selects it before chat. Native-owned Node composition and fresh corrected-source review remain pending.
+
+Root screenshot comparison confirmed remaining branding, stepper and footer differences. A separate measured UI polish round is active; prior immutable captures are retained. No 95 percent UI or full backend parity claim follows from these checks. First-time keyless discovery, the portable global instruction root, rich approvals, queue/steer and complete activity presentation remain explicit gaps.

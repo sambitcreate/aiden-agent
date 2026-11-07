@@ -396,6 +396,86 @@ mod tests {
     }
 
     #[test]
+    fn lost_current_auth_ack_keeps_owner_and_only_a_new_prompt_or_terminal_can_settle_it() {
+        let (mut c, mut s, storage) = fixture();
+        save(&mut c, &mut s, "Draft name");
+        let current = binding(&s);
+        c.onboarding_action(
+            &mut s,
+            current.clone(),
+            OnboardingIntent::BeginProvider {
+                provider_id: "openai".into(),
+                auth_type: "api_key".into(),
+            },
+        );
+        pump(&mut c, &mut s, |_, s| s.auth_prompt.is_some());
+        let flow = s.auth_flow.as_ref().unwrap().flow_id.clone();
+        s.auth_response.replace_text("synthetic response");
+        c.onboarding_action(
+            &mut s,
+            current.clone(),
+            OnboardingIntent::RespondAuth {
+                flow_id: flow.clone(),
+                prompt_id: "prompt_fixture".into(),
+            },
+        );
+        c.update(
+            &mut s,
+            Update::LocalAction(
+                format!("auth.respond|{flow}|prompt_fixture"),
+                Err("Lost response".into()),
+            ),
+        );
+        assert_eq!(s.auth_flow.as_ref().unwrap().flow_id, flow);
+        assert!(s.auth_prompt.is_none());
+        assert!(s.onboarding.as_ref().unwrap().snapshot.requires_reload);
+        assert_eq!(c.setup.busy, OnboardingBusy::ConnectingProvider);
+        let generation = c.setup.generation;
+        c.onboarding_action(&mut s, current.clone(), OnboardingIntent::Reload);
+        c.onboarding_action(
+            &mut s,
+            current.clone(),
+            OnboardingIntent::BeginProvider {
+                provider_id: "openai".into(),
+                auth_type: "api_key".into(),
+            },
+        );
+        assert_eq!(
+            c.setup.generation, generation,
+            "setup reads cannot establish auth settlement"
+        );
+        c.local_event(&mut s,host::Event::Auth("providers:auth:prompt".into(),json!({"flowId":flow,"providerId":"openai","promptId":"prompt_fixture","type":"secret","message":"Replayed old prompt"})));
+        assert!(s.auth_prompt.is_none());
+        c.local_event(&mut s,host::Event::Auth("providers:auth:prompt".into(),json!({"flowId":flow,"providerId":"openai","promptId":"next-prompt","type":"secret","message":"New prompt"})));
+        assert_eq!(s.auth_prompt.as_ref().unwrap().prompt_id, "next-prompt");
+        assert!(s.auth_response.text.is_empty());
+        assert!(!s.onboarding.as_ref().unwrap().snapshot.requires_reload);
+        assert_eq!(s.auth_flow.as_ref().unwrap().flow_id, flow);
+        // Drain the original acknowledged request. Its old prompt receipt must
+        // not clear the new prompt, and no response is automatically repeated.
+        loop {
+            let envelope = c
+                .receiver
+                .recv_timeout(Duration::from_secs(5))
+                .expect("original auth response");
+            let seen = matches!(&envelope.update,Update::LocalAction(method,_) if method.starts_with("auth.respond|"));
+            c.receive(&mut s, envelope);
+            if seen {
+                break;
+            }
+        }
+        assert_eq!(s.auth_prompt.as_ref().unwrap().prompt_id, "next-prompt");
+        assert_eq!(
+            methods(&storage)
+                .iter()
+                .filter(|m| m.as_str() == "auth.respond")
+                .count(),
+            1
+        );
+        c.local_host.take().unwrap().stop();
+    }
+
+    #[test]
     fn host_replacement_drops_delayed_setup_and_retired_actions() {
         let (mut c, mut s, _storage) = fixture();
         let retired = binding(&s);
@@ -412,6 +492,37 @@ mod tests {
             },
         );
         assert!(s.onboarding.is_none());
+        c.local_host.take().unwrap().stop();
+    }
+
+    #[test]
+    fn an_owned_prompt_proves_start_admission_despite_a_lost_start_receipt() {
+        let (mut c, mut s, _storage) = fixture();
+        save(&mut c, &mut s, "Draft name");
+        let current = binding(&s);
+        c.onboarding_action(
+            &mut s,
+            current,
+            OnboardingIntent::BeginProvider {
+                provider_id: "openai".into(),
+                auth_type: "api_key".into(),
+            },
+        );
+        pump(&mut c, &mut s, |_, s| s.auth_prompt.is_some());
+        let flow = s.auth_flow.as_ref().unwrap().flow_id.clone();
+        c.update(
+            &mut s,
+            Update::LocalAction(
+                format!("auth.start|{flow}|"),
+                Err("Lost start receipt".into()),
+            ),
+        );
+        assert_eq!(
+            s.auth_flow.as_ref().map(|f| f.flow_id.as_str()),
+            Some(flow.as_str())
+        );
+        assert_eq!(s.auth_prompt.as_ref().unwrap().prompt_id, "prompt_fixture");
+        assert!(!s.onboarding.as_ref().unwrap().snapshot.requires_reload);
         c.local_host.take().unwrap().stop();
     }
 }
@@ -616,6 +727,7 @@ impl Controller {
             }
             OnboardingIntent::RespondAuth { flow_id, prompt_id } => {
                 if self.setup.requires_reload
+                    || s.auth_response.text.is_empty()
                     || self
                         .setup
                         .auth
@@ -760,12 +872,20 @@ impl Controller {
                 .as_ref()
                 .is_some_and(|(flow, _)| flow == owner)
         {
-            self.setup.auth = None;
-            self.setup.submitted_prompt = None;
-            self.setup.busy = OnboardingBusy::Idle;
+            if action == "auth.start" && s.auth_prompt.is_some() {
+                // The owned prompt already proves start admission, even if
+                // its separate acknowledgment was lost.
+                return true;
+            }
+            // Delivery may have reached the running provider. Preserve its
+            // immutable owner until a later prompt or terminal event proves progress.
+            self.setup.busy = OnboardingBusy::ConnectingProvider;
             self.setup.requires_reload = true;
-            self.setup.error = result.as_ref().err().cloned();
+            self.setup.error = Some("The sign-in response could not be confirmed. Wait for sign-in to continue, cancel it, or stop Aiden on this Mac.".into());
+            s.set_local_auth_prompt(None);
+            s.auth_url = None;
             self.publish_setup(s);
+            return true;
         }
         false
     }
@@ -787,6 +907,24 @@ impl Controller {
             && !matches!(channel, "providers:auth:done" | "providers:auth:error")
         {
             return true;
+        }
+        if self.setup.requires_reload
+            && !matches!(channel, "providers:auth:done" | "providers:auth:error")
+        {
+            let next = string(value, "promptId");
+            if channel == "providers:auth:prompt"
+                && !next.is_empty()
+                && self.setup.submitted_prompt.as_deref() != Some(next)
+            {
+                // A different authoritative prompt proves the prior response
+                // advanced. It never authorizes resending the previous answer.
+                self.setup.requires_reload = false;
+                self.setup.error = None;
+                self.setup.submitted_prompt = None;
+                self.publish_setup(s);
+            } else {
+                return true;
+            }
         }
         if channel == "providers:auth:done" {
             if value["cancelled"].as_bool().is_none() {

@@ -8,3 +8,5 @@
 - zsh treats unmatched globs as errors; use rg file inventories before reading optional paths.
 - UI lane mirrored the pending-run guard beside busy while root placed it beside loading. Git merged both without a textual conflict, creating duplicate Rust fields/defaults and guards. First assembly compile caught this; resolve the semantic overlap to one field/default/guard before testing composition.
 - Early private-controller review caught auth cancel ACK vs terminal cleanup and stale prompt-error ownership; fixture now follows original coordinator semantics rather than treating any ACK as settlement.
+- Assembly review caught raw verifier intents rejected by the real UI draft/selection guards; drive mounted inputs and radio choices instead. Resolve and select the added canonical folder by actual workspace ID before claiming its chat acceptance.
+- Auth request errors can follow accepted input. Preserve the exact flow until authoritative progress or terminal cleanup; a setup snapshot alone cannot resolve that uncertainty.
