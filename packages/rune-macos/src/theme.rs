@@ -30,6 +30,8 @@ pub const BODY: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
 pub const CAPTION: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
 pub const HEADING: TextStyle = TextStyle::new(24.0, 500.0).lh(32.0);
 pub const SUBHEADING: TextStyle = TextStyle::new(18.0, 500.0).lh(24.0);
+// Frozen onboarding headings resolve text-heading2 to 18px semibold with a24px line box.
+pub const ONBOARDING_HEADING: TextStyle = TextStyle::new(18.0, 600.0).lh(24.0);
 
 fn hex(value: &str) -> Color {
     rune::color::hex(value).expect("valid Aiden theme token")

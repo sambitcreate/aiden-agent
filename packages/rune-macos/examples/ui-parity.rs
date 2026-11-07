@@ -99,6 +99,173 @@ fn providers(s: &mut UiState) {
     s.selected_local_provider = Some("custom:lmstudio".into());
 }
 
+fn onboarding_state(
+    s: &mut UiState,
+    step: OnboardingStep,
+    name: &str,
+    busy: OnboardingBusy,
+    error: Option<&str>,
+    skipped: bool,
+) {
+    s.host_mode = Some(HostMode::Local);
+    s.local_host.phase = LocalHostPhase::Ready;
+    s.local_host.providers = vec![
+        LocalProviderRow {
+            id: "openai-codex".into(),
+            label: "ChatGPT".into(),
+            supports_oauth: true,
+            ..Default::default()
+        },
+        LocalProviderRow {
+            id: "openai".into(),
+            label: "OpenAI".into(),
+            supports_api_key: true,
+            ..Default::default()
+        },
+        LocalProviderRow {
+            id: "anthropic".into(),
+            label: "Anthropic".into(),
+            supports_api_key: true,
+            ..Default::default()
+        },
+        LocalProviderRow {
+            id: "lmstudio".into(),
+            label: "LM Studio".into(),
+            configured: true,
+            ..Default::default()
+        },
+    ];
+    s.onboarding = Some(OnboardingPresentation::new(OnboardingSnapshot {
+        binding: "offline-fixture:1".into(),
+        revision: if busy == OnboardingBusy::Loading {
+            String::new()
+        } else {
+            "fixture:1".into()
+        },
+        step,
+        profile_name: name.into(),
+        profile_ready: step != OnboardingStep::Profile,
+        provider_ready: step == OnboardingStep::Tour && !skipped,
+        selected_provider_id: Some("openai-codex".into()),
+        usable_provider_ids: vec!["lmstudio".into()],
+        provider_skipped: skipped,
+        requires_reload: false,
+        busy,
+        error: error.map(str::to_owned),
+    }));
+}
+fn onboarding_profile(s: &mut UiState) {
+    onboarding_state(
+        s,
+        OnboardingStep::Profile,
+        "",
+        OnboardingBusy::Idle,
+        None,
+        false,
+    );
+}
+fn onboarding_profile_filled(s: &mut UiState) {
+    onboarding_state(
+        s,
+        OnboardingStep::Profile,
+        "Avery",
+        OnboardingBusy::Idle,
+        None,
+        false,
+    );
+}
+fn onboarding_profile_saving(s: &mut UiState) {
+    onboarding_state(
+        s,
+        OnboardingStep::Profile,
+        "Avery",
+        OnboardingBusy::SavingProfile,
+        None,
+        false,
+    );
+}
+fn onboarding_profile_error(s: &mut UiState) {
+    onboarding_state(
+        s,
+        OnboardingStep::Profile,
+        "Avery",
+        OnboardingBusy::Idle,
+        Some("Could not save your profile. Try again."),
+        false,
+    );
+}
+fn onboarding_loading(s: &mut UiState) {
+    onboarding_state(
+        s,
+        OnboardingStep::Profile,
+        "",
+        OnboardingBusy::Loading,
+        None,
+        false,
+    );
+}
+fn onboarding_provider(s: &mut UiState) {
+    onboarding_state(
+        s,
+        OnboardingStep::Provider,
+        "Avery",
+        OnboardingBusy::Idle,
+        None,
+        false,
+    );
+}
+fn onboarding_provider_error(s: &mut UiState) {
+    onboarding_state(
+        s,
+        OnboardingStep::Provider,
+        "Avery",
+        OnboardingBusy::Idle,
+        Some("No chat models are available. Load a model, then try again."),
+        false,
+    );
+}
+fn onboarding_auth(s: &mut UiState) {
+    onboarding_state(
+        s,
+        OnboardingStep::Provider,
+        "Avery",
+        OnboardingBusy::ConnectingProvider,
+        None,
+        false,
+    );
+    s.auth_flow = Some(LocalAuthFlow {
+        flow_id: "offline-flow".into(),
+        provider_id: "openai".into(),
+        auth_type: "api_key".into(),
+    });
+    s.auth_prompt = Some(LocalAuthPrompt {
+        prompt_id: "offline-prompt".into(),
+        message: "Enter your API key".into(),
+        secret: true,
+        options: vec![],
+    });
+}
+fn onboarding_tour(s: &mut UiState) {
+    onboarding_state(
+        s,
+        OnboardingStep::Tour,
+        "Avery",
+        OnboardingBusy::Idle,
+        None,
+        false,
+    );
+}
+fn onboarding_tour_skipped(s: &mut UiState) {
+    onboarding_state(
+        s,
+        OnboardingStep::Tour,
+        "Avery",
+        OnboardingBusy::Idle,
+        None,
+        true,
+    );
+}
+
 fn questions(s: &mut UiState) {
     chat(s);
     s.draft.replace_text("");
@@ -239,6 +406,16 @@ fn main() {
         on_key: Some(ui::question::unfocused_key),
         scenes: &[
             ("onboarding", |_| {}),
+            ("onboarding-profile", onboarding_profile),
+            ("onboarding-profile-filled", onboarding_profile_filled),
+            ("onboarding-profile-saving", onboarding_profile_saving),
+            ("onboarding-profile-error", onboarding_profile_error),
+            ("onboarding-loading", onboarding_loading),
+            ("onboarding-provider", onboarding_provider),
+            ("onboarding-provider-error", onboarding_provider_error),
+            ("onboarding-auth", onboarding_auth),
+            ("onboarding-tour", onboarding_tour),
+            ("onboarding-tour-skipped", onboarding_tour_skipped),
             ("providers", providers),
             ("chat", chat),
             ("questions", questions),
