@@ -8,3 +8,4 @@
 - Fresh review reproduced stale Option submission after custom typing and Escape. Synchronize trimmed Custom answers on every edit and clear blank answers; retain the gesture-to-intent RED/GREEN.
 - TextEdit focus requests outrank tab focus. Roving into a drafted question must not request editor focus; only explicit custom entry does.
 - Rune El.on_key is not called with no focused control. Fixture fallback requires AppSpec/Runtime.on_key; production hook and real initial focus remain root integration gates.
+- Native capture correctly rejected a partial custom string: Rune script typing defaults to 35ms per character and outlasted the 1s still. Set the fixture typing interval to 10ms so the full synthetic answer arrives before the unchanged settle time. Failed stage retained; no assertion or timeout weakened.

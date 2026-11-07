@@ -40,7 +40,7 @@ def main():
                     events.append({"t": 0.1, "type": "tap", "key": "question-tab-1"})
                 if state == "custom":
                     events.extend([{"t": 0.1, "type": "tap", "key": "question-custom"},
-                                   {"t": 0.2, "type": "type", "text": "A small, reversible step."}])
+                                   {"t": 0.2, "type": "type", "every": 0.01, "text": "A small, reversible step."}])
                 events.append({"t": 0.5, "type": "move", "x": width - 8, "y": height / 2})
                 script = stem.with_suffix(".script.json")
                 script.write_text(json.dumps(events, indent=2) + "\n")
