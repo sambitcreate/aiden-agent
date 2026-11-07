@@ -1,0 +1,25 @@
+# Native setup and active-history round
+
+Status: implementation in progress, 2026-11-07. Common baseline `ea8f65dc44284077c527e6731c0ad1a0243b3684`; frozen Aiden reference remains `f7dc35c01b4c1e3d88a878d4f099cebaa6aca4cc`. Installed build 4 is unchanged until a new artifact passes acceptance.
+
+## Parallel ownership
+
+- Host worktree: durable profile/onboarding state using the original desktop policies and device-local formats; existing validated provider auth; no new public Remote contract.
+- UI worktree: Profile, Provider and Tour, with separate workspace setup; exact-reference light/dark captures and keyboard/back/cancel/resume/error fixtures. Only shipped capabilities may be advertised.
+- Platform worktree: existing run-checkpoint opt-in, active-run admission, snapshot replacement, saved-history reconciliation and terminal handoff; then private setup/controller assembly.
+
+## Agreed private setup seam
+
+`onboarding.get`, `onboarding.saveProfile`, `onboarding.setStep` (provider) and `onboarding.finish` return the original V2 onboarding snapshot, saved profile name, offline usable provider/model inventory and opaque launch/revision owner. Mutations serialize and require the current revision. Name storage is a display preference; no prompt injection is added. Authentication retains the original validator and sole durable credential commit. Skipping is explicitly Deferred, never Completed. Workspace setup follows onboarding and is not a new completion requirement. All network work remains foreground and explicit.
+
+UI intents echo the root binding and revision; drafts cannot mark readiness. New native UI is not exposed until private setup, state ownership and interactions are integrated and reviewed.
+
+## History acceptance
+
+Request `Aiden-Run-Checkpoint: 1` on both existing run-feed routes. Restore a bounded checkpoint prefix atomically before later deltas. Snapshot cursor zero/reset, duplicate/out-of-order frames, equal terminal sequence and foreign identity follow the existing published contract. Saved history and question recaps reconcile without stopping the observer or losing newer live tokens. Terminal refresh replaces live output only on authoritative success; a failed read preserves readable output. Send stays disabled while active-run discovery or an interrupted feed leaves admission unknown. Navigation/host changes invalidate stale reads.
+
+Reasoning/timeline are retained for history identity, not yet a complete rendered activity interface. Continuous external-run discovery, rich approvals, queue/steer, permissions, attachments, browser/terminal, voice and Bots remain separately cataloged gaps. No numerical UI/backend parity claim follows from this bounded round.
+
+## Gates
+
+Each lane runs meaningful focused behavioral tests and gets an independent GPT-6.1 Sol high review of its immutable candidate. Root then integrates and reviews the composed result. CLI/mobile/window tests are scheduled rather than run concurrently under load. A packaged build needs exact-source/artifact checks and native interaction acceptance. Hosted CI, real-provider accounts, signed distribution and full parity remain separate gates.

@@ -142,7 +142,9 @@ pub struct Message {
 }
 #[path = "remote_question_recaps.rs"]
 mod question_recaps;
-pub use question_recaps::{RecapAnswerKind, RecapOutcome, SettledQuestionRecap, settled_question_recaps};
+pub use question_recaps::{
+    RecapAnswerKind, RecapOutcome, SettledQuestionRecap, settled_question_recaps,
+};
 #[derive(Clone, Debug, Deserialize)]
 pub struct Provider {
     pub id: String,
@@ -196,6 +198,86 @@ pub struct RunEvent {
     pub type_: String,
     #[serde(default)]
     pub payload: Value,
+}
+
+fn validate_run_snapshot(event: &RunEvent) -> Result<()> {
+    let payload = event
+        .payload
+        .as_object()
+        .ok_or_else(|| invalid("Invalid run snapshot."))?;
+    const KEYS: &[&str] = &[
+        "runId",
+        "chatId",
+        "reason",
+        "epoch",
+        "state",
+        "pendingApprovalIds",
+        "pendingQuestionIds",
+        "approvals",
+        "questions",
+        "nextSequence",
+        "replyText",
+        "replyReasoning",
+        "timeline",
+    ];
+    if payload.keys().any(|key| !KEYS.contains(&key.as_str())) {
+        return Err(invalid("Invalid run snapshot fields."));
+    }
+    let next = payload.get("nextSequence").and_then(Value::as_u64);
+    if next != event.sequence.checked_add(1) || next.is_none_or(|n| n > 9_007_199_254_740_991) {
+        return Err(invalid("Invalid run snapshot cursor."));
+    }
+    for key in ["runId", "chatId"] {
+        identifier(
+            payload
+                .get(key)
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("Invalid run snapshot identity."))?,
+        )?;
+    }
+    for (key, limit, required, empty) in [
+        ("reason", 32, true, false),
+        ("state", 32, false, false),
+        ("replyText", 32_768, false, true),
+        ("replyReasoning", 32_768, false, true),
+    ] {
+        match payload.get(key) {
+            None if !required => {}
+            Some(Value::String(text))
+                if text.chars().count() <= limit && (empty || !text.is_empty()) => {}
+            _ => return Err(invalid("Invalid run snapshot text.")),
+        }
+    }
+    for key in ["pendingApprovalIds", "pendingQuestionIds"] {
+        if let Some(value) = payload.get(key) {
+            if !value
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_string))
+            {
+                return Err(invalid("Invalid run snapshot prompt identities."));
+            }
+        }
+    }
+    for key in ["approvals", "questions"] {
+        if let Some(value) = payload.get(key) {
+            if !value
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_object))
+            {
+                return Err(invalid("Invalid run snapshot prompts."));
+            }
+        }
+    }
+    // Detailed timeline grammar belongs to the consumer before rendering. The
+    // transport only admits a bounded object, never null or another JSON type.
+    if let Some(timeline) = payload.get("timeline") {
+        if !timeline.is_object()
+            || serde_json::to_vec(timeline).map_or(true, |bytes| bytes.len() > 128 * 1024)
+        {
+            return Err(invalid("Invalid run snapshot timeline."));
+        }
+    }
+    Ok(())
 }
 
 /// Existing Remote v1 question grammar. Raw option labels remain wire identities.
@@ -1146,24 +1228,30 @@ impl Client {
     ) -> Result<()> {
         identifier(id)?;
         let mut sequence = after;
-        self.events_cancellable(&format!("/streams/{id}/events"), after, cancel, |value| {
-            let e: StreamEvent =
-                serde_json::from_value(value).map_err(|_| invalid("Invalid stream event."))?;
-            if e.protocol_version != 1 || e.stream_id != id || e.sequence == 0 {
-                return Err(invalid("Stream identity changed."));
-            }
-            if e.sequence <= sequence {
-                return Ok(true);
-            }
-            if e.terminal != matches!(e.type_.as_str(), "done" | "error" | "cancelled") {
-                return Err(invalid(
-                    "Unsupported stream terminal event. Refresh the chat.",
-                ));
-            }
-            sequence = e.sequence;
-            let terminal = e.terminal;
-            Ok(callback(e) && !terminal)
-        })
+        self.events_cancellable(
+            &format!("/streams/{id}/events"),
+            after,
+            cancel,
+            false,
+            |value| {
+                let e: StreamEvent =
+                    serde_json::from_value(value).map_err(|_| invalid("Invalid stream event."))?;
+                if e.protocol_version != 1 || e.stream_id != id || e.sequence == 0 {
+                    return Err(invalid("Stream identity changed."));
+                }
+                if e.sequence <= sequence {
+                    return Ok(true);
+                }
+                if e.terminal != matches!(e.type_.as_str(), "done" | "error" | "cancelled") {
+                    return Err(invalid(
+                        "Unsupported stream terminal event. Refresh the chat.",
+                    ));
+                }
+                sequence = e.sequence;
+                let terminal = e.terminal;
+                Ok(callback(e) && !terminal)
+            },
+        )
     }
     pub fn current_run_events(
         &self,
@@ -1182,6 +1270,7 @@ impl Client {
         self.read_run(
             &format!("/chats/{chat}/runs/current/events"),
             None,
+            Some(chat),
             0,
             cancel,
             callback,
@@ -1206,6 +1295,7 @@ impl Client {
         self.read_run(
             &format!("/runs/{id}/events"),
             Some(id),
+            None,
             after,
             cancel,
             callback,
@@ -1215,23 +1305,66 @@ impl Client {
         &self,
         path: &str,
         id: Option<&str>,
+        chat: Option<&str>,
         after: u64,
         cancel: &AtomicBool,
         mut callback: impl FnMut(RunEvent) -> bool,
     ) -> Result<()> {
         let mut identity = id.map(str::to_owned);
+        let mut chat_identity = chat.map(str::to_owned);
         let mut sequence = after;
-        self.events_cancellable(path, after, cancel, |value| {
+        self.events_cancellable(path, after, cancel, true, |value| {
+            let terminal = value.get("terminal").and_then(Value::as_bool);
             let e: RunEvent =
                 serde_json::from_value(value).map_err(|_| invalid("Invalid run event."))?;
+            let snapshot = e.type_ == "snapshot";
+            identifier(&e.run_id)?;
             if e.protocol_version != 1
-                || e.sequence == 0
+                || (e.sequence == 0 && !snapshot)
+                || e.sequence > 9_007_199_254_740_991
                 || identity.as_ref().is_some_and(|s| s != &e.run_id)
             {
                 return Err(invalid("Run identity changed."));
             }
+            if terminal
+                != Some(matches!(
+                    e.type_.as_str(),
+                    "done" | "error" | "cancelled" | "run.ended"
+                ))
+            {
+                return Err(invalid("Invalid run terminal event."));
+            }
+            if !e.payload.is_object() {
+                return Err(invalid("Invalid run event payload."));
+            }
+            if snapshot {
+                validate_run_snapshot(&e)?;
+            }
+            for field in ["runId", "chatId"] {
+                if let Some(value) = e.payload.get(field) {
+                    let value = value
+                        .as_str()
+                        .ok_or_else(|| invalid("Invalid run payload identity."))?;
+                    identifier(value)?;
+                    if (field == "runId" && value != e.run_id)
+                        || (field == "chatId"
+                            && chat_identity.as_ref().is_some_and(|chat| chat != value))
+                    {
+                        return Err(invalid("Run payload identity changed."));
+                    }
+                    if field == "chatId" {
+                        chat_identity.get_or_insert(value.to_owned());
+                    }
+                } else if matches!(e.type_.as_str(), "snapshot" | "run.started" | "run.ended") {
+                    return Err(invalid("Missing run payload identity."));
+                }
+            }
             identity.get_or_insert(e.run_id.clone());
-            if e.sequence < sequence || (e.sequence == sequence && e.type_ != "run.ended") {
+            // A snapshot replaces the projection and may rewind its cursor.
+            // Only ordinary deltas must advance; run.ended repeats the last one.
+            if !snapshot
+                && (e.sequence < sequence || (e.sequence == sequence && e.type_ != "run.ended"))
+            {
                 return Ok(true);
             }
             sequence = e.sequence;
@@ -1244,18 +1377,23 @@ impl Client {
         path: &str,
         after: u64,
         cancel: &AtomicBool,
+        run_checkpoint: bool,
         callback: impl FnMut(Value) -> Result<bool>,
     ) -> Result<()> {
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let response = self
+        let request = self
             .request(Method::GET, path)
             .query(&[("after", after)])
             .header("Accept", "text/event-stream")
-            .header("Last-Event-ID", after.to_string())
-            .send()
-            .map_err(network)?;
+            .header("Last-Event-ID", after.to_string());
+        let request = if run_checkpoint {
+            request.header("Aiden-Run-Checkpoint", "1")
+        } else {
+            request
+        };
+        let response = request.send().map_err(network)?;
         if response.status().as_u16() == 204 {
             return Ok(());
         }
@@ -1474,6 +1612,221 @@ mod tests {
         write!(stream,"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         stream.flush().unwrap();
     }
+
+    fn run_frame(sequence: u64, kind: &str, payload: Value) -> Value {
+        json!({"protocolVersion":1,"streamId":"run_fixture","sequence":sequence,
+            "timestamp":"2026-11-07T12:00:00Z","type":kind,
+            "terminal":matches!(kind,"done"|"error"|"cancelled"|"run.ended"),"payload":payload})
+    }
+    fn checkpoint(sequence: u64) -> Value {
+        run_frame(
+            sequence,
+            "snapshot",
+            json!({"runId":"run_fixture","chatId":"chat_fixture",
+            "reason":"gap","epoch":"epoch_fixture","state":"working","pendingApprovalIds":[],
+            "pendingQuestionIds":[],"approvals":[],"questions":[],"nextSequence":sequence+1,
+            "replyText":"Existing reply 🙂","replyReasoning":"Checking"}),
+        )
+    }
+    fn run_feed(
+        frames: Vec<Value>,
+        current: bool,
+        after: u64,
+    ) -> (Result<Vec<RunEvent>>, String, usize) {
+        let f = fixture();
+        let client = Client::new(f.connection.clone(), "fixture-bearer-not-real".into()).unwrap();
+        let body = frames
+            .iter()
+            .map(|v| format!("data: {v}\n\n"))
+            .collect::<String>();
+        let server = thread::spawn(move || {
+            let (socket, _) = f.listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut stream =
+                rustls::StreamOwned::new(rustls::ServerConnection::new(f.config).unwrap(), socket);
+            let request = read_request(&mut stream);
+            respond(&mut stream, "200 OK", "text/event-stream", &body);
+            request
+        });
+        let mut events = Vec::new();
+        let result = if current {
+            client.current_run_events("chat_fixture", |e| {
+                events.push(e);
+                true
+            })
+        } else {
+            client.run_events("run_fixture", after, |e| {
+                events.push(e);
+                true
+            })
+        };
+        let published = events.len();
+        (result.map(|_| events), server.join().unwrap(), published)
+    }
+    #[test]
+    fn run_checkpoint_both_routes_opt_in_without_changing_cursor_or_identity() {
+        for (current, after) in [(true, 0), (false, 89)] {
+            let end = run_frame(
+                91,
+                "run.ended",
+                json!({"runId":"run_fixture","chatId":"chat_fixture","state":"done"}),
+            );
+            let (result, request, _) = run_feed(vec![checkpoint(90), end], current, after);
+            let events = result.unwrap();
+            assert_eq!(
+                events.iter().map(|e| e.sequence).collect::<Vec<_>>(),
+                vec![90, 91]
+            );
+            assert_eq!(events[0].payload["replyText"], "Existing reply 🙂");
+            let path = if current {
+                "/chats/chat_fixture/runs/current/events"
+            } else {
+                "/runs/run_fixture/events"
+            };
+            assert!(request.starts_with(&format!("GET /api/aiden/v1{path}?after={after} ")));
+            let lower = request.to_ascii_lowercase();
+            assert!(
+                lower.contains("\r\naiden-run-checkpoint: 1\r\n"),
+                "{request}"
+            );
+            assert!(lower.contains(&format!("\r\nlast-event-id: {after}\r\n")));
+        }
+    }
+    #[test]
+    fn run_checkpoint_zero_snapshot_rewinds_but_deltas_stay_monotonic_and_equal_end_settles() {
+        let text = run_frame(1, "text_delta", json!({"text":"Next"}));
+        let frames = vec![
+            checkpoint(0),
+            text.clone(),
+            text.clone(),
+            checkpoint(0),
+            text.clone(),
+            run_frame(2, "text_delta", json!({"text":" later"})),
+            text,
+            run_frame(3, "done", json!({})),
+            run_frame(
+                3,
+                "run.ended",
+                json!({"runId":"run_fixture","chatId":"chat_fixture","state":"done"}),
+            ),
+        ];
+        let (result, _, _) = run_feed(frames, true, 0);
+        let events = result.unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| (e.sequence, e.type_.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, "snapshot"),
+                (1, "text_delta"),
+                (0, "snapshot"),
+                (1, "text_delta"),
+                (2, "text_delta"),
+                (3, "done"),
+                (3, "run.ended")
+            ]
+        );
+    }
+    #[test]
+    fn run_checkpoint_preserves_unicode_boundaries_and_host_prompt_details() {
+        let mut snapshot = checkpoint(90);
+        let prefix = "🙂".repeat(32768);
+        snapshot["payload"]["replyText"] = json!(prefix);
+        snapshot["payload"]["timeline"] = json!({"version":3,"generationId":"generation_fixture",
+            "status":"running","startedAt":1000,"steps":[]});
+        snapshot["payload"]["approvals"] = json!([{"approvalId":"approval_fixture",
+            "summary":"Review this host-only request","detailsOmitted":true,
+            "details":{"kind":"host-only"}}]);
+        let (result, _, _) = run_feed(
+            vec![
+                snapshot.clone(),
+                run_frame(
+                    91,
+                    "run.ended",
+                    json!({"runId":"run_fixture","chatId":"chat_fixture","state":"done"}),
+                ),
+            ],
+            false,
+            89,
+        );
+        let events = result.unwrap();
+        assert_eq!(events[0].payload, snapshot["payload"]);
+    }
+    #[test]
+    fn run_checkpoint_rejects_malformed_or_foreign_frames_before_publication() {
+        let mut invalid_frames = Vec::new();
+        for (key, value) in [
+            ("runId", json!("run_other")),
+            ("chatId", json!("chat_other")),
+            ("nextSequence", json!(0)),
+            ("nextSequence", json!(92)),
+            ("replyText", Value::Null),
+            ("replyReasoning", json!("🙂".repeat(32769))),
+            ("timeline", Value::Null),
+            ("timeline", json!([])),
+            ("credentials", json!("private")),
+            ("pendingQuestionIds", json!([4])),
+        ] {
+            let mut frame = checkpoint(90);
+            frame["payload"][key] = value;
+            invalid_frames.push(frame);
+        }
+        let mut oversized = checkpoint(90);
+        oversized["payload"]["timeline"] = json!({"text":"x".repeat(128*1024)});
+        invalid_frames.push(oversized);
+        for key in ["runId", "chatId", "reason", "nextSequence"] {
+            let mut frame = checkpoint(90);
+            frame["payload"].as_object_mut().unwrap().remove(key);
+            invalid_frames.push(frame);
+        }
+        let mut wrong_terminal = checkpoint(90);
+        wrong_terminal["terminal"] = json!(true);
+        invalid_frames.push(wrong_terminal);
+        let mut foreign = checkpoint(90);
+        foreign["streamId"] = json!("run_other");
+        invalid_frames.push(foreign);
+        invalid_frames.push(run_frame(0, "text_delta", json!({"text":"Invalid zero"})));
+        for frame in invalid_frames {
+            let (result, _, published) = run_feed(vec![frame.clone()], true, 0);
+            assert!(result.is_err(), "accepted {frame}");
+            assert_eq!(published, 0, "published malformed {frame}");
+        }
+        let (result, _, published) = run_feed(
+            vec![
+                run_frame(1, "text_delta", json!({"text":"first"})),
+                run_frame(
+                    2,
+                    "run.ended",
+                    json!({"runId":"run_other","chatId":"chat_fixture","state":"done"}),
+                ),
+            ],
+            true,
+            0,
+        );
+        assert!(result.is_err());
+        assert_eq!(published, 1, "foreign lifecycle must not publish");
+    }
+    #[test]
+    fn run_checkpoint_named_feed_binds_run_and_chat_across_frames() {
+        for field in ["streamId", "chatId"] {
+            let mut changed = run_frame(
+                91,
+                "run.ended",
+                json!({"runId":"run_fixture","chatId":"chat_fixture","state":"done"}),
+            );
+            if field == "streamId" {
+                changed[field] = json!("run_other");
+            } else {
+                changed["payload"][field] = json!("chat_other");
+            }
+            let (result, _, published) = run_feed(vec![checkpoint(90), changed], false, 89);
+            assert!(result.is_err());
+            assert_eq!(published, 1, "foreign identity must not publish");
+        }
+    }
     #[test]
     fn real_pinned_tls_reads_and_sends_once_with_exact_key_and_streams() {
         let f = fixture();
@@ -1523,6 +1876,7 @@ mod tests {
                         assert!(request.starts_with(
                             "GET /api/aiden/v1/streams/stream_fixture/events?after=0 "
                         ));
+                        assert!(!lower.contains("aiden-run-checkpoint"));
                         respond(
                             &mut stream,
                             "200 OK",

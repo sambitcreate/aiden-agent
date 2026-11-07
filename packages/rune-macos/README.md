@@ -182,3 +182,7 @@ This uses a synthetic provider and isolated profile. It verifies the native keyb
 ## Locally accepted build 4
 
 Version 0.2.0 build 4 is installed from clean source `9f33dd1d`, with native question responses, durable Unknown recovery and saved host answer recaps. Exact packaged transport, composed question, offline host and 16-render checks pass. Native Start/Running/Stop/Stopped was observed, and the app is left at Host Choice with the server stopped. The old app is backed up. See the [build 4 delivery record](../../docs/plans/rune-port/question-build4.md) for the archive, hashes, independent artifact review and remaining acceptance limits.
+
+## Next source round
+
+[Setup and active-history work](../../docs/plans/rune-port/setup-history-round.md) is under review. Run feeds opt into the existing transcript checkpoint contract; a reopened reply restores its prefix before new tokens, and gap/terminal reads keep newer live output until authoritative saved history is accepted. Send is blocked while run discovery or an interrupted feed leaves activity unknown; Refresh retries reads without resending a message. A failed terminal read retains the visible reply. Continuous discovery of externally started runs and complete activity rendering remain follow-ups. Installed build 4 is unchanged.

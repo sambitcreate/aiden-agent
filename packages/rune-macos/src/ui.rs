@@ -188,6 +188,7 @@ pub struct UiState {
     pub connected: bool,
     pub saved_connection: bool,
     pub loading: bool,
+    pub run_state_pending: bool,
     pub busy: bool,
     pub host_name: String,
     pub status: String,
@@ -244,6 +245,7 @@ impl Default for UiState {
             connected: false,
             saved_connection: false,
             loading: false,
+            run_state_pending: false,
             busy: false,
             host_name: String::new(),
             status: "Ready to connect".into(),
@@ -369,6 +371,7 @@ impl UiState {
             && self.pending_question.is_none()
             && self.auth_flow.is_none()
             && !self.loading
+            && !self.run_state_pending
             && !self.busy
             && self.selected_workspace.is_some()
             && self.selected_model.is_some()

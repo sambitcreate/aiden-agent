@@ -16,6 +16,8 @@ use std::{
 };
 
 thread_local! { static ACTIVE: RefCell<Option<Controller>> = const { RefCell::new(None) }; }
+#[path = "controller_history.rs"]
+mod history;
 #[path = "managed_question_fixture.rs"]
 mod managed_question_fixture;
 
@@ -176,7 +178,8 @@ enum Update {
     Empty,
     Chats(Vec<Chat>),
     History(Chat),
-    SettledHistory(Chat),
+    HistoryRefresh(u64, Target, bool, Result<Chat, String>),
+    ObservationClosed(Result<(), String>),
     Created(Chat),
     Sent(remote::TurnReceipt, String),
     Wire(Target, String, Value),
@@ -227,6 +230,10 @@ struct Controller {
     question_admission: bool,
     question_stopped: Option<Target>,
     question_focus_binding: Option<String>,
+    history_generation: u64,
+    run_ended: bool,
+    live_reasoning: String,
+    live_timeline: Option<Value>,
 }
 fn key() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -273,6 +280,10 @@ impl Controller {
             question_admission: false,
             question_stopped: None,
             question_focus_binding: None,
+            history_generation: 0,
+            run_ended: false,
+            live_reasoning: String::new(),
+            live_timeline: None,
         }
     }
     fn spawn(&self, navigation: Option<u64>, f: impl FnOnce() -> Update + Send + 'static) {
@@ -804,6 +815,10 @@ impl Controller {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.target = None;
+        self.history_generation += 1;
+        self.run_ended = false;
+        self.live_reasoning.clear();
+        self.live_timeline = None;
     }
     fn navigate(&mut self, s: &mut UiState) {
         self.navigation += 1;
@@ -812,6 +827,7 @@ impl Controller {
         self.question_stopped = None;
         s.question_recaps.clear();
         s.busy = false;
+        s.run_state_pending = false;
         s.approvals.clear();
         s.error = None;
     }
@@ -902,15 +918,16 @@ impl Controller {
         s.selected_chat = Some(chat.clone());
         s.messages.clear();
         s.loading = true;
+        s.run_state_pending = true;
         s.status = "Loading conversation…".into();
         self.spawn(Some(self.navigation), move || match client.chat(&chat) {
             Ok(chat) => Update::History(chat),
             Err(e) => Update::Error(e.to_string(), false),
         });
     }
-    fn observe(&mut self, chat: String) {
+    fn observe(&mut self, chat: String) -> bool {
         let Some(client) = self.client.clone() else {
-            return;
+            return false;
         };
         if !client
             .connection()
@@ -918,7 +935,7 @@ impl Controller {
             .iter()
             .any(|c| c == "runs:observe" || c == "runs:control")
         {
-            return;
+            return false;
         }
         let (sender, wake, epoch, navigation, cancel) = (
             self.sender.clone(),
@@ -943,15 +960,16 @@ impl Controller {
             });
             if !cancel.load(Ordering::Relaxed) {
                 let update = match result {
-                    Ok(()) => Update::StreamClosed,
-                    Err(e) => Update::Error(
-                        format!("{} Refresh to reconnect; no message was resent.", e),
-                        true,
-                    ),
+                    Ok(()) => Update::ObservationClosed(Ok(())),
+                    Err(e) => Update::ObservationClosed(Err(format!(
+                        "{} Refresh to reconnect; no message was resent.",
+                        e
+                    ))),
                 };
                 report(&sender, &wake, epoch, Some(navigation), update);
             }
         });
+        true
     }
     fn send(&mut self, s: &mut UiState) {
         if !s.can_send() {
@@ -1484,6 +1502,11 @@ impl Controller {
             Update::History(chat) => {
                 s.loading = false;
                 s.busy = false;
+                if !self.history_matches(s, &chat) {
+                    s.error = Some("The host returned a different conversation.".into());
+                    s.run_state_pending = true;
+                    return;
+                }
                 apply_saved_history(s, &chat);
                 s.status = "Ready".into();
                 if let (Some(p), Some(m)) = (&chat.provider_id, &chat.model_id) {
@@ -1494,7 +1517,10 @@ impl Controller {
                 }
                 let id = chat.id.clone();
                 s.selected_chat = Some(id.clone());
-                self.observe(id);
+                s.run_state_pending = self.observe(id);
+                if s.run_state_pending {
+                    s.status = "Checking active work…".into();
+                }
             }
             Update::Created(chat) => {
                 s.selected_chat = Some(chat.id.clone());
@@ -1513,6 +1539,9 @@ impl Controller {
                 self.target = Some(Target::Stream(receipt.stream_id));
             }
             Update::Wire(target, kind, mut payload) => {
+                if self.run_ended || self.target.as_ref().is_some_and(|owner| owner != &target) {
+                    return;
+                }
                 if matches!(target, Target::Run(_))
                     && payload.get("chatId").is_some()
                     && payload["chatId"].as_str() != s.selected_chat.as_deref()
@@ -1556,26 +1585,24 @@ impl Controller {
                     self.clear_question(s);
                 }
                 self.target = Some(target.clone());
+                s.run_state_pending = false;
+                self.retain_checkpoint(&kind, &payload);
                 apply_wire(s, &kind, &payload);
                 self.question_wire(s, &target, &kind, &payload);
                 if matches!(kind.as_str(), "done" | "cancelled" | "run.ended" | "error") {
-                    // Read durable history after host settlement. Do not start another observer here.
-                    if let (Some(client), Some(id)) = (self.client.clone(), s.selected_chat.clone())
-                    {
-                        self.spawn(Some(self.navigation), move || {
-                            client
-                                .chat(&id)
-                                .map(Update::SettledHistory)
-                                .unwrap_or_else(|e| Update::Error(e.to_string(), false))
-                        });
-                    }
+                    self.run_ended = true;
+                    self.refresh_history(s, target, true);
+                } else if kind == "snapshot"
+                    && matches!(string(&payload, "reason"), "gap" | "reset")
+                {
+                    self.refresh_history(s, target, false);
                 }
             }
-            Update::SettledHistory(chat) => {
-                apply_saved_history(s, &chat);
-                if let Some(row) = s.chats.iter_mut().find(|c| c.id == chat.id) {
-                    row.title = chat.title;
-                }
+            Update::HistoryRefresh(generation, target, terminal, result) => {
+                self.adopt_history(s, generation, target, terminal, result);
+            }
+            Update::ObservationClosed(result) => {
+                self.observation_closed(s, result);
             }
             Update::QuestionRead(generation, target, chat, result) => {
                 if generation != self.question_generation
@@ -1654,7 +1681,12 @@ impl Controller {
                     }
                 }
             }
-            Update::StreamClosed => {}
+            Update::StreamClosed => {
+                if !self.run_ended {
+                    s.run_state_pending = true;
+                    s.error = Some("Live updates ended before settlement. Refresh to check active work; no message was resent.".into());
+                }
+            }
             Update::Stopped => {
                 if s.busy {
                     s.status = "Stop requested; waiting for the host…".into();
@@ -1869,8 +1901,18 @@ pub(crate) fn apply_wire(s: &mut UiState, kind: &str, p: &Value) {
                     }
                 }
                 s.status = "Reconnected to the run".into();
-                if string(p, "reason") == "gap" {
-                    s.error=Some("Some earlier live updates are no longer available. Saved history is shown; open the host for full live details.".into());
+                if let Some(text) = p.get("replyText").and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        s.messages.push(MessageRow {
+                            id: "live-assistant".into(),
+                            role: "assistant".into(),
+                            text: text.into(),
+                            streaming: true,
+                        });
+                    }
+                    s.error = None;
+                } else if string(p, "reason") == "gap" {
+                    s.error = Some("Some earlier live updates are unavailable. Refreshing saved history; new updates will continue.".into());
                 }
                 if p["pendingQuestionIds"]
                     .as_array()
@@ -3682,7 +3724,7 @@ mod question_controller_tests {
                             QuestionSnapshot::Run(q) => serde_json::to_value(q.question).unwrap(),
                             _ => unreachable!(),
                         };
-                        let event = json!({"protocolVersion":1,"streamId":"run_fixture","sequence":1,"type":"question_required","payload":payload});
+                        let event = json!({"protocolVersion":1,"streamId":"run_fixture","sequence":1,"type":"question_required","terminal":false,"payload":payload});
                         write!(tls, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n").unwrap();
                         tls.flush().unwrap();
                         finished_rx
