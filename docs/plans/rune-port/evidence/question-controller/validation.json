@@ -1,0 +1,26 @@
+{
+  "source": "0c531304983bc0ac14613f9c7abc9f725e825475",
+  "reviewer": "GPT-6.1 Sol high",
+  "findings": [],
+  "native": {
+    "passed": 13,
+    "failed": 0,
+    "testThreads": "default",
+    "cargoJobs": 1,
+    "durationSeconds": 1.38
+  },
+  "https": {
+    "passed": 6,
+    "failed": 0,
+    "node": "22.23.4"
+  },
+  "logs": {
+    "native.log.txt": "02e66711aeec0d7ef5c39050ca22ea5ec50ff9006adb90a8285836f7cdcaf5db",
+    "https.log.txt": "326be56a72bc0f712e6c86b9015bc0fd7478190a79c25056a540b9f5c9429dd6"
+  },
+  "limits": [
+    "production question UI gate remains false",
+    "no SDK application or installed delivery",
+    "no live provider, physical device or VoiceOver acceptance"
+  ]
+}
