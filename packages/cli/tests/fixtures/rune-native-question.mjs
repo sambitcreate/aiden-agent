@@ -1,7 +1,8 @@
 // Manual composition gate. Requires the matching native driver and built CLI.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { constants, accessSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, X509Certificate } from "node:crypto";
+import { constants, accessSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { request } from "node:https";
 import { tmpdir } from "node:os";
@@ -29,8 +30,37 @@ const env = { PATH: process.env.PATH, HOME: home, TMPDIR: join(root, "tmp"), LAN
   XDG_CONFIG_HOME: config, XDG_CACHE_HOME: join(root, "cache"), XDG_DATA_HOME: join(root, "data"), XDG_STATE_HOME: join(root, "state"),
   AIDEN_CODING_AGENT_DIR: agent, AIDEN_CONFIG_DIR: config, AIDEN_ANALYTICS: "0", DO_NOT_TRACK: "1" };
 const abort = new AbortController(), outer = setTimeout(() => abort.abort(), 60_000);
-let stage = "provider setup", host, native, provider, passed = false;
+let stage = "provider setup", host, native, provider, ready, passed = false;
 const requests = [];
+const logs = new Map(), tlsFailures = [];
+function capture(name, chunk) {
+  const log = logs.get(name) ?? { chunks: [], kept: 0, total: 0 };
+  const bytes = Buffer.from(chunk); log.total += bytes.length;
+  const kept = bytes.subarray(0, Math.max(0, 65_536 - log.kept));
+  if (kept.length) { log.chunks.push(Buffer.from(kept)); log.kept += kept.length; }
+  logs.set(name, log);
+}
+// Same public-byte observation as question-tls-observer, with failure-only storage.
+function observeTls(req, ca) {
+  const peers = [];
+  req.once("socket", socket => {
+    const capturePeer = () => {
+      try {
+        let peer = socket.getPeerCertificate(true); const seen = new Set();
+        while (peer?.raw && peers.length < 8 && peer.raw.length <= 65_536) {
+          const hash = createHash("sha256").update(peer.raw).digest("hex"); if (seen.has(hash)) break;
+          seen.add(hash); peers.push(Buffer.from(peer.raw)); peer = peer.issuerCertificate;
+        }
+      } catch { /* Preserve the original strict handshake error. */ }
+    };
+    if (socket.secureConnecting === false) capturePeer(); else socket.prependOnceListener("secure", capturePeer);
+  });
+  req.on("error", error => {
+    if (tlsFailures.length < 4 && typeof error.code === "string" && /CERT|VERIFY|SSL|TLS/u.test(error.code)) {
+      tlsFailures.push({ code: error.code, ca, peers });
+    }
+  });
+}
 
 function wait(promise) {
   let cancel;
@@ -40,15 +70,15 @@ function wait(promise) {
   });
   return Promise.race([promise, stopped]).finally(() => abort.signal.removeEventListener("abort", cancel));
 }
-function childProcess(executable, argv) {
+function childProcess(executable, argv, name) {
   const child = spawn(executable, argv, { cwd: root, env, stdio: ["pipe", "pipe", "pipe"] });
   const state = { child, exited: false };
   state.done = new Promise(resolve => {
-    child.once("error", () => { state.exited = true; resolve({ code: null, signal: null, spawnError: true }); });
-    child.once("close", (code, signal) => { state.exited = true; resolve({ code, signal }); });
+    child.once("error", () => { state.exited = true; state.outcome = { code: null, signal: null, spawnError: true }; resolve(state.outcome); });
+    child.once("close", (code, signal) => { state.exited = true; state.outcome = { code, signal }; resolve(state.outcome); });
   });
   // Native/host diagnostics can contain the private credential. Never forward them.
-  child.stderr.on("data", () => {});
+  child.stderr.on("data", chunk => capture(`${name}-stderr.log`, chunk));
   child.stdin.on("error", () => {});
   return state;
 }
@@ -91,7 +121,7 @@ function get(ready, suffix) {
       response.on("end", () => { try { resolve({ status: response.statusCode, body: JSON.parse(body) }); } catch { reject(new Error("Invalid host response.")); } });
     });
     req.setTimeout(15_000, () => req.destroy(new Error("Host request deadline reached.")));
-    req.on("error", reject); req.end();
+    observeTls(req, pem); req.on("error", reject); req.end();
   }));
 }
 
@@ -123,8 +153,8 @@ try {
 
   stage = "embedded host startup";
   const entry = fileURLToPath(new URL("../../dist/app/embedded-host.js", import.meta.url));
-  host = childProcess(process.execPath, [entry]);
-  const next = hostChannel(host), ready = await next();
+  host = childProcess(process.execPath, [entry], "host");
+  const next = hostChannel(host); ready = await next();
   assert.equal(ready.type, "ready"); assert.equal(ready.protocolVersion, 1);
   assert.equal(new URL(ready.connection.endpoint).hostname, "127.0.0.1");
   assert.equal(ready.connection.trust.mode, "private-ca");
@@ -148,8 +178,8 @@ try {
   const channel = join(root, "private-connection.json");
   writeFileSync(channel, JSON.stringify({ connection: ready.connection, credential: ready.credential }), { mode: 0o600, flag: "wx" });
   assert.equal(statSync(channel).mode & 0o777, 0o600);
-  native = childProcess(binary, ["--verify-managed-question", channel]);
-  native.child.stdin.end(); native.child.stdout.on("data", () => {});
+  native = childProcess(binary, ["--verify-managed-question", channel], "native");
+  native.child.stdin.end(); native.child.stdout.on("data", chunk => capture("native-stdout.log", chunk));
   let nativeTimedOut = false;
   const nativeDeadline = setTimeout(() => { nativeTimedOut = true; native.child.kill("SIGKILL"); }, 15_000);
   let outcome;
@@ -180,14 +210,60 @@ try {
   assert.ok(remote.devices.find(device => device.id === ready.connection.deviceId)?.revokedAt);
   assert.equal(requests.length, 2);
   passed = true;
-} catch {
+} catch (error) {
   // Never print exceptions, private-channel frames, HTTP bodies or child output.
-  process.stderr.write(`Native question composition failed during ${stage}.\n`);
+  capture("fixture-error.log", error instanceof Error ? error.stack ?? error.message : "Unknown fixture failure.");
   process.exitCode = 1;
 } finally {
   clearTimeout(outer);
-  for (const state of [native, host]) if (state && !state.exited) { state.child.kill("SIGKILL"); await state.done; }
+  if (native && !native.exited) { native.child.kill("SIGKILL"); await native.done; }
+  if (host && !host.exited) {
+    // Cleanup grace is separate from the unchanged acceptance deadlines.
+    host.child.stdin.end();
+    let grace;
+    await Promise.race([host.done, new Promise(resolve => { grace = setTimeout(resolve, 5_000); })]);
+    clearTimeout(grace);
+    if (!host.exited) { host.child.kill("SIGKILL"); await host.done; }
+  }
   if (provider?.listening) { provider.closeAllConnections(); await new Promise(resolve => provider.close(resolve)); }
-  rmSync(root, { recursive: true, force: true });
+  if (passed) rmSync(root, { recursive: true, force: true });
+  else {
+    process.exitCode = 1;
+    const diagnostics = join(root, "diagnostics");
+    try {
+      mkdirSync(diagnostics, { mode: 0o700 });
+      const keep = (name, bytes) => writeFileSync(join(diagnostics, name), bytes, { mode: 0o600, flag: "wx" });
+      const publicCertificates = {};
+      for (const name of ["ca-certificate.pem", "server-certificate.pem"]) {
+        try {
+          const path = join(agent, "remote-tls", name);
+          if (statSync(path).size <= 65_536) {
+            const cert = new X509Certificate(readFileSync(path));
+            keep(`owned-${name}`, cert.toString());
+            publicCertificates[name] = createHash("sha256").update(cert.raw).digest("hex");
+          }
+        } catch { /* An early failure may precede TLS identity creation. */ }
+      }
+      for (const [index, failure] of tlsFailures.entries()) {
+        keep(`request-${index}-ca.pem`, failure.ca);
+        if (failure.peers.length) keep(`request-${index}-peer-chain.pem`, failure.peers.map(raw => new X509Certificate(raw).toString()).join("\n"));
+      }
+      for (const [name, log] of logs) keep(name, Buffer.concat(log.chunks));
+      let revoked = false;
+      try { revoked = Boolean(JSON.parse(readFileSync(join(agent, "remote.json"), "utf8")).devices.find(d => d.id === ready?.connection?.deviceId)?.revokedAt); } catch { /* Report unavailable state without copying the profile. */ }
+      // Retain only diagnostics. Remove keys, credentials, native state and all profile data.
+      for (const name of readdirSync(root)) if (name !== "diagnostics") rmSync(join(root, name), { recursive: true, force: true });
+      keep("metadata.json", JSON.stringify({ stage, node: process.version, outerAborted: abort.signal.aborted,
+        host: host?.outcome ?? null, native: native?.outcome ?? null, providerRequests: requests.length,
+        privateDeviceRevoked: revoked, profileRemoved: true, publicCertificates,
+        tls: tlsFailures.map(f => ({ code: f.code, peerCount: f.peers.length })),
+        logs: Object.fromEntries([...logs].map(([name, log]) => [name, { keptBytes: log.kept, totalBytes: log.total, truncated: log.total > log.kept }])) }, null, 2));
+      process.stderr.write(`Native question diagnostics retained: ${diagnostics}\n`);
+    } catch {
+      // Do not leave a complete profile behind if diagnostic persistence fails.
+      rmSync(root, { recursive: true, force: true });
+      process.stderr.write("Native question composition failed; private diagnostic retention unavailable.\n");
+    }
+  }
 }
 if (passed) process.stdout.write('Native question composition passed: startup calls 0, provider requests 2, raw answer and authoritative recap verified, owned host shutdown clean.\n');
