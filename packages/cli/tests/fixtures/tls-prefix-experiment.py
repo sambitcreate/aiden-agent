@@ -14,6 +14,7 @@ import time
 
 NAMES = [
     'insight keys use authenticated file encryption and separate provider names',
+    'CLI speech uses an isolated worker and rejects uninstalled models without downloading',
     'daemon chat generation persists context and denies revoked workspace authority',
     'a daemon turn that fails before its session opens still stops the MCP servers it started',
     'portable chat import persists user-only conversations and never changes its source',
@@ -110,7 +111,7 @@ def main():
     evidence = Path(tempfile.mkdtemp(prefix='experiment-', dir=base))
     os.chmod(evidence, 0o700)
     pattern = '^('+'|'.join(re.escape(name) for name in NAMES)+')$'
-    receipt = {'maxWorkers': 30, 'outerSeconds': 300, 'workerSeconds': 60, 'cleanupSeconds': 5,
+    receipt = {'experiment': 'prior context plus original speech native worker', 'maxWorkers': 30, 'outerSeconds': 300, 'workerSeconds': 60, 'cleanupSeconds': 5,
                'requestMillisecondsUnchanged': 15000, 'selection': NAMES, 'workers': [],
                'stopReason': 'running', 'rootsRemoved': True, 'rawChildLogsRetained': False,
                'source': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=pkg, text=True).strip(),
@@ -147,7 +148,9 @@ def main():
                     row['cases'].append({'name': name, 'passed': status == 'ok'})
             row['errorCodes'] = re.findall(r"^  code: '([A-Z0-9_]{1,80})'$", text, re.MULTILINE)[:8]
             row['selectionMatched'] = [c['name'] for c in row['cases']] == NAMES
-            row['allCasesPassed'] = row['selectionMatched'] and all(c['passed'] for c in row['cases'])
+            speech = re.findall(r'^# Synthetic TLS context speech worker: ready=(true|false); terminated=true$', text, re.MULTILINE)
+            row['speechNativeWorkerExercised'] = speech == ['true']
+            row['allCasesPassed'] = row['selectionMatched'] and all(c['passed'] for c in row['cases']) and row['speechNativeWorkerExercised']
         except Exception as error:
             row['diagnosticError'] = type(error).__name__
         finally:

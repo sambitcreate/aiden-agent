@@ -589,8 +589,10 @@ test("CLI speech uses an isolated worker and rejects uninstalled models without 
   process.env.AIDEN_CLI_ENTRY = join(pkg, "dist/app/cli.js");
   t.after(() => { if (original === undefined) delete process.env.AIDEN_CLI_ENTRY; else process.env.AIDEN_CLI_ENTRY = original; });
   const runtime = api.createCliSpeech(dir);
+  let engineReady = false;
   try {
     const status = await runtime.service.status();
+    engineReady = status.engine.ready;
     assert.equal(typeof status.engine.ready, "boolean");
     assert.equal(status.input.maximumSeconds, 60);
     assert.ok(status.models.every((model) => !model.installed));
@@ -598,6 +600,7 @@ test("CLI speech uses an isolated worker and rejects uninstalled models without 
     await assert.rejects(runtime.service.transcribe({ encoding: "pcm_s16le", sampleRate: 16000, channels: 1, modelId: "parakeet-v3", pcmBase64: "AAA=" }), /not installed/);
     assert.deepEqual(runtime.models.localModelDownloadStates(), []);
   } finally { await runtime.stop(); }
+  t.diagnostic(`Synthetic TLS context speech worker: ready=${engineReady}; terminated=true`);
 });
 
 test("daemon chat generation persists context and denies revoked workspace authority", async (t) => {
