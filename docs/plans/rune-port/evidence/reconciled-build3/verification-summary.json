@@ -1,0 +1,56 @@
+{
+  "sourceRevision": "45534bc4fcf4afcc75a9b1e034b251ac5bbe2eab",
+  "version": "0.2.0",
+  "build": "3",
+  "architecture": "arm64",
+  "installedApp": "/Users/sambitbiswas/Applications/Aiden Rune.app",
+  "previousAppBackup": "/Users/sambitbiswas/Applications/Aiden Rune.app.backup-20261107T014358Z-42424",
+  "archive": {
+    "path": "/Users/sambitbiswas/.codex-workspaces/worktrees/ios-723af320-6d65-4b09-802a-162e42292fd3/aiden-macos/packages/rune-macos/dist/Aiden-Rune-0.2.0-build3-45534bc4-macos-arm64.zip",
+    "bytes": 61116331,
+    "sha256": "305768cb03891d43a4846b3c73713b78a87cfabc36868112ec0449931b1b49a0"
+  },
+  "nativeSha256": "5095c37fa462a9b79cc5ba667621800e4b368b3a2cb4fe8ad63d80d3f198f53d",
+  "matchedEntries": 1739,
+  "validation": {
+    "stagedHttpsScenarios": 6,
+    "isolatedPackagedHostSmoke": "pass",
+    "headlessScenes": 16,
+    "gui": {
+      "result": "pass",
+      "observed": [
+        "Host selection",
+        "Run on this Mac",
+        "Start Aiden",
+        "Running on this Mac",
+        "Stop Aiden",
+        "Stopped. Your work is saved on this Mac.",
+        "Choose another host",
+        "Host selection"
+      ],
+      "leftOpen": true,
+      "hostRunning": false,
+      "credentialsEntered": false,
+      "liveInference": false
+    }
+  },
+  "limits": [
+    "Original intermittent fresh-profile TLS cause remains unproven.",
+    "Ad-hoc prototype; no notarization, real-provider, physical-device or full-parity acceptance."
+  ],
+  "independentReview": {
+    "reviewer": "Fresh GPT-6.1 Sol high, build3_artifact_review",
+    "findings": [],
+    "verified": [
+      "1739 files and 748 directory modes match staged/installed/extracted",
+      "All archive entries, size, SHA256 and safe paths",
+      "Deep strict signatures and arm64 executables",
+      "Node original signature and entitlements",
+      "17 native Mach-O sections and 319 packaged host files",
+      "336 Rust and 191 npm inventories; 820 package notice hashes",
+      "Three source lock hashes and pinned Rune/Node provenance",
+      "Retained six HTTPS, offline host, 16 renders and GUI observations"
+    ],
+    "limits": "Read/hash/signature review, not an independently reproduced build or repeated execution."
+  }
+}

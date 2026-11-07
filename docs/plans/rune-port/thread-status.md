@@ -36,3 +36,5 @@ The user resumed testing on November 6 after load fell from over 900 to about 16
 ## Reconciled prototype accepted
 
 The frozen-main assembly `7401c1ccb` passed fresh lane/root Sol high reviews and integrated validation. See [acceptance](main-reconciliation.md) and its retained receipt. Canonical CLI: 260 passed, zero failed, three macOS PTY skips. Source reference is now frozen `f7dc35c01`; all original failures remain retained and intermittent fresh-profile TLS cause is unproven. Root is packaging version 0.2.0 build 3. Host next designs the attended question responder; UI builds fixture-only questionnaire controls; root owns response transport/controller authority and durable attempts. Full Round 0, live-provider, device, hosted CI and full UI parity gates remain open.
+
+Installed preview is now [version 0.2.0 build 3](reconciled-build3.md), source `45534bc4`, after independent artifact review and native Start/Stop acceptance. The previous installed app is backed up. Next question feature work stays in isolated lanes until root integration; no unfinished controls were included in build 3.
