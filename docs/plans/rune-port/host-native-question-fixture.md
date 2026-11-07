@@ -14,9 +14,9 @@ The Node parent creates exactly one scratch workspace through the private host c
 
 After the driver exits, independent Node checks require exactly two provider requests, the declared question tool, literal tool answer `1. Choose a route.\nAnswer: Safe (Recommended)`, final authoritative chat text `Question complete`, and exactly one answered recap with display answer `Safe`. Strict HTTPS uses the embedded ready frame's private CA. The parent ends the owned host's stdin, requires clean exit zero and persisted private-device revocation, and confirms no additional provider call. The outer deadline stays 60 seconds; native execution stays 15 seconds. There are no retries or deadline overrides.
 
-Current validation: syntax plus three argument rejection cases passed under Node 22.23.4. These checks launch no provider, daemon or native binary. Actual composition execution is held until root supplies its matching driver and reviewed SDK build. A fresh Sol/high source review is required before final acceptance. This fixture cannot establish signing, installed-app behavior, real-provider access, current-profile migration, physical-device acceptance or release readiness.
+Initial pre-run validation passed syntax plus three argument rejection cases under Node 22.23.4, without launching provider, daemon or native processes. Subsequent source reviews and the first failed composition attempt are recorded below. Native execution remains pending the corrected driver and reviewed source/hash release. This fixture cannot establish signing, installed-app behavior, real-provider access, current-profile migration, physical-device acceptance or release readiness.
 
-Source review of `0d5d737a5` found one P2 in the provider counter: requests with no valid JSON body were omitted. The correction records every arrival before parsing and requires POST, the completion path and the fixture model on both expected requests. Syntax and all three rejection checks remain green. The deadline race also observes its already-created operation if cancellation has just fired. Correction re-review and actual composition execution remain pending; runtime is still held.
+Source review of `0d5d737a5` found one P2 in the provider counter: requests with no valid JSON body were omitted. The correction records every arrival before parsing and requires POST, the completion path and the fixture model on both expected requests. Syntax and all three rejection checks remain green. The deadline race also observes its already-created operation if cancellation has just fired. At that pre-run source stage, correction re-review and actual composition execution were pending; subsequent results are recorded below.
 
 
 ## Private failure retention
@@ -27,7 +27,7 @@ Cleanup ends host stdin to allow revocation, with a separate bounded five-second
 
 The existing TLS observer writes directly into the shared build directory and prints immediately, so this fixture adapts its public CA/peer observation locally. Up to four failed strict Node HTTPS requests retain their exact request CA and at most eight peer certificates each. Bounded copies of the owned public CA/leaf are also retained and clearly labeled as the owned identity, not proof of a native client's actual peer. No private key is copied, and native TLS assertion details stay in private native diagnostics. Root can inspect a targeted private error without a blind rerun.
 
-Syntax and the three argument rejection checks pass after this change. No provider, embedded host or native process has been launched. Diagnostic behavior and actual composition remain unexercised while root's matching driver/SDK binary is pending; source review is pending for this extension.
+Syntax and the three argument rejection checks pass. Source review cleared the diagnostics extension at `bc456e404`. The first composition attempt exercised private failure retention and clean EOF shutdown with device revocation and profile removal. Native execution was never reached and remains pending the corrected driver/source release.
 
 
 ## First composed attempt and scratch provenance correction

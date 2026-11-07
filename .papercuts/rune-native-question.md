@@ -10,3 +10,5 @@
 - The first authorized composition attempt failed during embedded-host setup before native launch, with zero provider calls. Private diagnostics were retained with 0700/0600 modes; EOF cleanup exited zero, revoked the private device and removed the profile. Stopped without a rerun or code change pending root attribution.
 
 - Root attributed the first failure to our shared scratch/noWorkspace assumption. Scratch has a managed folder; noWorkspace marks a different hidden per-chat workspace. Bind the private fixture seam to the exact parent-created ID and authenticated DTO instead of an optional flag.
+
+- The workspace-correction review caught an obsolete pre-run validation sentence. Dated the earlier static-only status and explicitly separated exercised Node failure retention/EOF cleanup from pending native execution.
