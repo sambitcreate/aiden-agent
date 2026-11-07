@@ -23,3 +23,9 @@ Reasoning/timeline are retained for history identity, not yet a complete rendere
 ## Gates
 
 Each lane runs meaningful focused behavioral tests and gets an independent GPT-6.1 Sol high review of its immutable candidate. Root then integrates and reviews the composed result. CLI/mobile/window tests are scheduled rather than run concurrently under load. A packaged build needs exact-source/artifact checks and native interaction acceptance. Hosted CI, real-provider accounts, signed distribution and full parity remain separate gates.
+
+## History review correction
+
+Initial candidate `31cba100` passed 162 native cases; independent GPT-6.1 Sol high review found two P2 races. Successful history GETs could lack an unsaved current reply, and persisted replies could arrive before queued SSE suffixes. Both schedules reproduced in behavioral RED tests. The correction keeps one live generation until terminal, fences stale reads and requires current saved-reply evidence before removing visible output. Missing saved output blocks Send; Refresh retries that history read without clearing output or changing its owner. Legitimate no-output terminal responses settle normally. The original failures and corrected logs are retained under `build/rune-setup-history/`.
+
+Focused mobile consumers: Android ForeignRun and RemoteClient 60 passed; iOS 11 selected checkpoint, retained-prefix and history-handoff cases passed with zero skips. Source was unchanged in both clients. The dedicated simulator was removed and absence verified. These are local consumer gates, not physical-device/live-account acceptance. A fresh corrected-source review is required before acceptance.

@@ -4,3 +4,5 @@
 - The coordination directory is outside Git. Query branch/status from each actual checkout, not the shared status directory.
 - Tightened run envelope validation exposed an old HTTPS question fixture missing required terminal:false. It was rejected before question replay, causing the existing five-second wait to expire. Correct the fixture against published host output; preserve the original failure and leave timeout/assertions unchanged.
 - Child-module impl methods need pub(super) for parent controller calls; initial compile visibility error corrected before behavior checks.
+- Independent review found successful history reads can still be stale, and saved replies may arrive before queued SSE suffixes. Both schedules now have behavioral RED reproductions; keep one live generation until terminal and require saved-current-reply evidence before dropping output.
+- zsh treats unmatched globs as errors; use rg file inventories before reading optional paths.

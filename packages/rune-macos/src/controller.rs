@@ -8,6 +8,7 @@ use rune::{Tx, Waker};
 use serde_json::Value;
 use std::{
     cell::RefCell,
+    collections::HashSet,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -231,6 +232,7 @@ struct Controller {
     question_stopped: Option<Target>,
     question_focus_binding: Option<String>,
     history_generation: u64,
+    history_baseline: HashSet<String>,
     run_ended: bool,
     live_reasoning: String,
     live_timeline: Option<Value>,
@@ -281,6 +283,7 @@ impl Controller {
             question_stopped: None,
             question_focus_binding: None,
             history_generation: 0,
+            history_baseline: HashSet::new(),
             run_ended: false,
             live_reasoning: String::new(),
             live_timeline: None,
@@ -816,6 +819,7 @@ impl Controller {
         self.cancel = Arc::new(AtomicBool::new(false));
         self.target = None;
         self.history_generation += 1;
+        self.history_baseline.clear();
         self.run_ended = false;
         self.live_reasoning.clear();
         self.live_timeline = None;
@@ -994,6 +998,12 @@ impl Controller {
         let create_intent = self.create_intent.clone();
         self.navigation += 1;
         self.reset_stream();
+        self.history_baseline = s
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .map(|m| m.id.clone())
+            .collect();
         self.clear_question(s);
         self.question_stopped = None;
         s.loading = true;
@@ -1228,6 +1238,13 @@ impl Controller {
                 });
             }
             UiAction::Refresh if !s.loading => {
+                if self.run_ended && s.messages.iter().any(|m| m.id == "live-assistant") {
+                    if let Some(target) = self.target.clone() {
+                        s.loading = true;
+                        self.refresh_history(s, target, true);
+                        return;
+                    }
+                }
                 if self.question_ui_enabled
                     && matches!(self.target, Some(Target::Stream(_)))
                     && self.question.is_some()
@@ -1507,6 +1524,12 @@ impl Controller {
                     s.run_state_pending = true;
                     return;
                 }
+                self.history_baseline = chat
+                    .messages
+                    .iter()
+                    .filter(|m| m.role == "assistant")
+                    .map(|m| m.id.clone())
+                    .collect();
                 apply_saved_history(s, &chat);
                 s.status = "Ready".into();
                 if let (Some(p), Some(m)) = (&chat.provider_id, &chat.model_id) {

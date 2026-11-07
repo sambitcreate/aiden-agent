@@ -54,13 +54,22 @@ impl Controller {
         {
             return;
         }
+        if terminal {
+            s.loading = false;
+        }
         let chat = match result {
             Ok(chat) if self.history_matches(s, &chat) => chat,
             Ok(_) => {
+                if terminal {
+                    s.run_state_pending = true;
+                }
                 s.error = Some("The host returned a different conversation.".into());
                 return;
             }
             Err(error) => {
+                if terminal {
+                    s.run_state_pending = true;
+                }
                 s.error = Some(format!(
                     "{error} Live output is retained. Refresh to read saved history."
                 ));
@@ -82,11 +91,39 @@ impl Controller {
                     && m.timeline.as_ref().and_then(|t| t["generationId"].as_str()) == Some(id)
             })
         });
-        apply_saved_history(s, &chat);
-        if !terminal && !already_saved {
+        let current_saved = already_saved
+            || chat.messages.iter().any(|m| {
+                m.role == "assistant"
+                    && !m.text.is_empty()
+                    && !self.history_baseline.contains(&m.id)
+            });
+        let mut visible = chat.clone();
+        if !terminal {
+            // A saved reply can race ahead of queued SSE tokens. Until terminal,
+            // one live projection owns this generation; don't mount its saved twin.
+            visible.messages.retain(|m| {
+                m.role != "assistant"
+                    || (self.history_baseline.contains(&m.id)
+                        && !generation_id.is_some_and(|id| {
+                            m.timeline.as_ref().and_then(|t| t["generationId"].as_str()) == Some(id)
+                        }))
+            });
+        }
+        if terminal && (current_saved || live.is_none()) {
+            s.error = None;
+        }
+        apply_saved_history(s, &visible);
+        if !terminal || !current_saved {
             if let Some(live) = live {
                 s.messages.push(live);
+                if terminal {
+                    s.run_state_pending = true;
+                    s.error = Some("The saved conversation does not yet contain this reply. Live output is retained. Refresh to check saved history, or start a new chat.".into());
+                }
             }
+        }
+        if terminal && (current_saved || !s.messages.iter().any(|m| m.id == "live-assistant")) {
+            s.run_state_pending = false;
         }
         if let Some(row) = s.chats.iter_mut().find(|row| row.id == chat.id) {
             row.title = chat.title;
@@ -183,6 +220,7 @@ mod tests {
     #[test]
     fn history_read_keeps_tokens_received_after_the_read_started() {
         let (mut c, mut s) = ready();
+        c.update(&mut s, Update::History(chat("Earlier reply")));
         apply_wire(&mut s, "text_delta", &json!({"text":"Prefix"}));
         apply_wire(&mut s, "text_delta", &json!({"text":" and newer tokens"}));
         c.adopt_history(
@@ -238,6 +276,7 @@ mod tests {
     fn terminal_failure_keeps_readable_reply_then_authoritative_save_replaces_it() {
         let (mut c, mut s) = ready();
         apply_wire(&mut s, "text_delta", &json!({"text":"Readable reply"}));
+        apply_wire(&mut s, "done", &json!({"messageId":"saved"}));
         c.run_ended = true;
         c.adopt_history(
             &mut s,
@@ -247,6 +286,7 @@ mod tests {
             Err("Offline".into()),
         );
         assert_eq!(s.messages[0].text, "Readable reply");
+        assert!(!s.can_send());
         c.adopt_history(
             &mut s,
             7,
@@ -257,6 +297,7 @@ mod tests {
         assert_eq!(s.messages.len(), 1);
         assert_eq!(s.messages[0].id, "saved");
         assert_eq!(s.messages[0].text, "Authoritative reply");
+        assert!(s.can_send());
     }
 
     #[test]
@@ -310,5 +351,108 @@ mod tests {
             ),
         );
         assert!(s.messages.is_empty());
+    }
+
+    #[test]
+    fn successful_terminal_read_without_the_current_reply_keeps_unsaved_output() {
+        let (mut c, mut s) = ready();
+        c.update(&mut s, Update::History(chat("Earlier saved reply")));
+        apply_wire(
+            &mut s,
+            "text_delta",
+            &json!({"text":"Reply whose persistence failed"}),
+        );
+        c.run_ended = true;
+        c.adopt_history(
+            &mut s,
+            7,
+            Target::Run("run".into()),
+            true,
+            Ok(chat("Earlier saved reply")),
+        );
+        assert_eq!(
+            s.messages
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Earlier saved reply", "Reply whose persistence failed"]
+        );
+        assert!(s.error.as_deref().is_some_and(|e| e.contains("not yet")));
+    }
+
+    #[test]
+    fn saved_current_reply_does_not_duplicate_queued_tokens_before_terminal() {
+        for with_timeline in [false, true] {
+            let (mut c, mut s) = ready();
+            c.update(&mut s, Update::History(chat("Earlier saved reply")));
+            if with_timeline {
+                c.retain_checkpoint(
+                    "snapshot",
+                    &json!({"timeline":{"version":3,"generationId":"current","steps":[]}}),
+                );
+            }
+            apply_wire(&mut s, "text_delta", &json!({"text":"Current prefix"}));
+            let mut saved = chat("Earlier saved reply");
+            saved.messages.push(remote::Message {
+                id: "current-reply".into(),
+                role: "assistant".into(),
+                text: "Current prefix plus suffix".into(),
+                timeline: with_timeline
+                    .then(|| json!({"version":3,"generationId":"current","steps":[]})),
+            });
+            c.adopt_history(
+                &mut s,
+                7,
+                Target::Run("run".into()),
+                false,
+                Ok(saved.clone()),
+            );
+            apply_wire(&mut s, "text_delta", &json!({"text":" plus suffix"}));
+            assert_eq!(
+                s.messages
+                    .iter()
+                    .map(|m| m.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["Earlier saved reply", "Current prefix plus suffix"]
+            );
+            c.run_ended = true;
+            c.adopt_history(&mut s, 7, Target::Run("run".into()), true, Ok(saved));
+            assert_eq!(s.messages.len(), 2);
+            assert_eq!(s.messages[1].id, "current-reply");
+        }
+    }
+
+    #[test]
+    fn legitimate_no_output_terminal_accepts_history_without_an_invented_reply() {
+        let (mut c, mut s) = ready();
+        c.update(&mut s, Update::History(chat("Earlier saved reply")));
+        c.run_ended = true;
+        s.run_state_pending = true;
+        c.adopt_history(
+            &mut s,
+            7,
+            Target::Run("run".into()),
+            true,
+            Ok(chat("Earlier saved reply")),
+        );
+        assert_eq!(s.messages.len(), 1);
+        assert_eq!(s.messages[0].id, "saved");
+        assert!(!s.run_state_pending);
+        assert!(s.error.is_none());
+    }
+
+    #[test]
+    fn refresh_of_an_unsaved_terminal_does_not_clear_readable_output_or_owner() {
+        let (mut c, mut s) = ready();
+        apply_wire(&mut s, "text_delta", &json!({"text":"Unsaved reply"}));
+        apply_wire(&mut s, "error", &json!({"message":"Persistence failed"}));
+        c.run_ended = true;
+        s.run_state_pending = true;
+        let navigation = c.navigation;
+        c.action(&mut s, UiAction::Refresh);
+        assert_eq!(c.navigation, navigation);
+        assert_eq!(s.messages[0].text, "Unsaved reply");
+        assert!(s.loading);
+        assert_eq!(c.target, Some(Target::Run("run".into())));
     }
 }
