@@ -5,9 +5,8 @@ import { configStore } from "./config-store.js";
 import {
   MAX_PROFILE_NAME_LENGTH,
   normalizeProfileName,
-  validateProfileName,
+  createProfileService,
 } from "./profile-core.js";
-import type { Profile } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -38,20 +37,8 @@ async function systemDisplayName(): Promise<string> {
   return titleCaseUsername(os.userInfo().username);
 }
 
-export const profileService = {
-  async get(): Promise<Profile> {
-    const settings = await configStore.getSettings();
-    const existing = normalizeProfileName(settings.profileName ?? "");
-    if (existing) return { name: existing };
-
-    const name = validateProfileName(await systemDisplayName());
-    await configStore.setSettings({ profileName: name });
-    return { name };
-  },
-
-  async setName(value: string): Promise<Profile> {
-    const name = validateProfileName(value);
-    await configStore.setSettings({ profileName: name });
-    return { name };
-  },
-};
+export const profileService = createProfileService({
+  getSettings: () => configStore.getSettings(),
+  setSettings: (patch, isCurrent) => configStore.setSettings(patch, isCurrent),
+  systemDisplayName,
+});

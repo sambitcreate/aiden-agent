@@ -1,0 +1,124 @@
+TAP version 13
+# Subtest: Anthropic onboarding validation uses the versioned models endpoint
+ok 1 - Anthropic onboarding validation uses the versioned models endpoint
+  ---
+  duration_ms: 0.311375
+  type: 'test'
+  ...
+# Subtest: onboarding validation commits only after the catalog proves a supported model
+ok 2 - onboarding validation commits only after the catalog proves a supported model
+  ---
+  duration_ms: 9.370625
+  type: 'test'
+  ...
+# Subtest: failed, unsupported, or stale validation never reaches the credential commit
+ok 3 - failed, unsupported, or stale validation never reaches the credential commit
+  ---
+  duration_ms: 0.854209
+  type: 'test'
+  ...
+# Subtest: onboarding forwards current-owner authority through the final settings commit
+ok 4 - onboarding forwards current-owner authority through the final settings commit
+  ---
+  duration_ms: 0.711541
+  type: 'test'
+  ...
+# Subtest: provider readiness requires a chat model and the provider class's credential
+ok 5 - provider readiness requires a chat model and the provider class's credential
+  ---
+  duration_ms: 0.064042
+  type: 'test'
+  ...
+# Subtest: an ambient or stored credential cannot skip validation after relaunch
+ok 6 - an ambient or stored credential cannot skip validation after relaunch
+  ---
+  duration_ms: 0.047542
+  type: 'test'
+  ...
+# Subtest: legacy completion reopens onboarding until current setup readiness is proven
+ok 7 - legacy completion reopens onboarding until current setup readiness is proven
+  ---
+  duration_ms: 0.031459
+  type: 'test'
+  ...
+# Subtest: legacy migration retains a matching usable provider and model without trusting stale selection
+ok 8 - legacy migration retains a matching usable provider and model without trusting stale selection
+  ---
+  duration_ms: 0.104166
+  type: 'test'
+  ...
+# Subtest: progress is versioned and completion is readiness-gated
+ok 9 - progress is versioned and completion is readiness-gated
+  ---
+  duration_ms: 0.297375
+  type: 'test'
+  ...
+# Subtest: completed state reopens when authoritative setup readiness is lost
+ok 10 - completed state reopens when authoritative setup readiness is lost
+  ---
+  duration_ms: 0.120958
+  type: 'test'
+  ...
+# Subtest: the Bots step keeps the chosen provider as first-run evidence
+ok 11 - the Bots step keeps the chosen provider as first-run evidence
+  ---
+  duration_ms: 0.045667
+  type: 'test'
+  ...
+# Subtest: normalizes profile names without retaining control characters
+ok 12 - normalizes profile names without retaining control characters
+  ---
+  duration_ms: 0.811375
+  type: 'test'
+  ...
+# Subtest: profile service seeds a normalized host default once and preserves stored names
+ok 13 - profile service seeds a normalized host default once and preserves stored names
+  ---
+  duration_ms: 0.38875
+  type: 'test'
+  ...
+# Subtest: a stale profile operation or failed persistence returns no saved profile
+ok 14 - a stale profile operation or failed persistence returns no saved profile
+  ---
+  duration_ms: 0.252084
+  type: 'test'
+  ...
+# Subtest: validates profile name presence and length
+ok 15 - validates profile name presence and length
+  ---
+  duration_ms: 0.059167
+  type: 'test'
+  ...
+# Subtest: onboarding state accepts only the current bounded non-secret contract
+ok 16 - onboarding state accepts only the current bounded non-secret contract
+  ---
+  duration_ms: 0.648541
+  type: 'test'
+  ...
+# Subtest: resume position is derived from authoritative readiness
+ok 17 - resume position is derived from authoritative readiness
+  ---
+  duration_ms: 0.061791
+  type: 'test'
+  ...
+# Subtest: only incomplete setup opens onboarding automatically
+ok 18 - only incomplete setup opens onboarding automatically
+  ---
+  duration_ms: 0.03975
+  type: 'test'
+  ...
+# Subtest: the Bots step is a persisted progress marker between provider and tour
+ok 19 - the Bots step is a persisted progress marker between provider and tour
+  ---
+  duration_ms: 0.037834
+  type: 'test'
+  ...
+1..19
+# tests 19
+# suites 0
+# pass 19
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 286.316375
