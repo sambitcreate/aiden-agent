@@ -1,0 +1,30 @@
+# Native desktop critical journey round
+
+Status: implementation in progress, 2026-11-07. Accepted starting checkpoint `205eb981c`, installed build 5. Frozen Aiden outcome reference remains `f7dc35c01`; no upstream rebase or new SDK pin. The product is an Aiden Desktop UI port in Rune with an internally managed Aiden engine. The self-contained server package is implementation reuse, not a CLI product or a required setup step for the person using the app.
+
+## Critical journey and ownership
+
+| Journey | Desktop reference outcome | This round |
+| --- | --- | --- |
+| Launch | Window opens into onboarding or chat, services initialize internally | Root: queue one managed local launch from native setup; keep tooling offline, preserve startup/quit ownership and actionable retry |
+| Profile/provider/tour | Original stored profile/V2, explicit provider validation and deferred setup | Preserve reviewed build 5 behavior; open desktop shell after authoritative acknowledgment |
+| Workspace and new chat | Folder picker in normal desktop context, acknowledged chosen project becomes active; new draft is not sent | UI lane: normal welcome/project picker; root: exact created workspace ID/catalog/navigation ownership, preserve draft |
+| Reopen | Validated last active workspace, most recent saved chat or new draft | Root: private local navigation preference, authoritative inventory fallback, restore history/run observation without replaying a send |
+| Streaming/questions/approvals/Stop | Stable conversation, bound intents and saved outcomes | Retain original admission/idempotency/history fences and rerun focused composed native journeys |
+| TLS | Valid original CA/leaf chain, authenticated loopback connection | Host lane: original execution-context experiment and first-failure public evidence; no speculative verification or timeout changes |
+
+Native UI owns `ui.rs`, its desktop presentation module, Runtime interaction cases and screenshot evidence. Root owns controller/lifecycle/private navigation storage/composed acceptance and integration. Host owns TLS source, diagnostics and causal fixes. Each immutable round receives fresh GPT-6.1 Sol high review; root resolves findings before integration. Heavy tests/builds are scheduled across the three isolated worktrees.
+
+Scratch is not Desktop No workspace. Desktop uses hidden per-chat records with global settings and cleanup; creating a visible scratch folder does not match that outcome. This round does not relabel or fabricate the missing backend behavior. Folderless No workspace, complete activity, queue/steer, rich approval scopes and other catalog gaps remain explicit.
+
+## OpenCode Desktop reference
+
+Live upstream `anomalyco/opencode` dev commit `c33eaa170ed5093c08f1684862a695aae036dcda` uses Electron 44.9.1, desktop package 2.2.5. Its entry opens the first window immediately; service discovery/ensure and authenticated endpoint adoption happen internally. Normal project selection belongs to the new-session UI. The current compatible background-service architecture supersedes search-indexed old sidecar files. Useful pattern: keep transport and backend startup out of the main user journey. Retain Rune's app-owned private host lifetime, loopback TLS, isolated profile and manual-only catalog/provider behavior rather than copying upstream lifetime/network policy.
+
+Primary source: [desktop package](https://github.com/anomalyco/opencode/blob/c33eaa170ed5093c08f1684862a695aae036dcda/packages/desktop/package.json), [entry](https://github.com/anomalyco/opencode/blob/c33eaa170ed5093c08f1684862a695aae036dcda/packages/desktop/src/main/index.ts), [service](https://github.com/anomalyco/opencode/blob/c33eaa170ed5093c08f1684862a695aae036dcda/packages/desktop/src/main/service/background-service.ts), [project picker](https://github.com/anomalyco/opencode/blob/c33eaa170ed5093c08f1684862a695aae036dcda/packages/app/src/new-session/project/controller.ts).
+
+No new numerical parity, release, real-provider or TLS-fix claim follows from this implementation plan. Exact source/packaged/GUI checks and independent reviews are separate acceptance records.
+
+## Root controller checkpoint
+
+The first integrated native core run passed 219 tests, zero failures. Native setup now queues one local start; headless tooling keeps no setup/poll hooks. Original V2/profile acknowledgment opens the normal desktop presentation. Workspace creation follows the exact acknowledged ID and authoritative catalog, waits through catalog-before-receipt or missing-row schedules, preserves the draft and ignores automatic adoption after later navigation. Local navigation persistence stores only a private workspace ID. Reopen validates it against inventory, then loads that workspace's latest saved chat and observes its run; an explicit New chat cancels startup restoration. Corrupt/missing/future/unsafe preferences fall back without creating or sending anything. Final UI/source review and composed native/packaged checks remain pending.

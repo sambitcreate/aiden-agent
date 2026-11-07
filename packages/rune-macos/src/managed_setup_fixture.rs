@@ -114,9 +114,8 @@ pub(super) fn run(path: &str) -> Result<(), String> {
         let _ = sender.send(());
     });
     let mut state = UiState::default();
-    state.host_mode = Some(HostMode::Local);
-    state.set_action_waker(wake.clone());
-    ACTIVE.with(|slot| *slot.borrow_mut() = Some(Controller::new(wake)));
+    // Use the real app's setup hook, including its single automatic managed launch.
+    setup(&mut state, wake);
     let mut rt = Runtime::new(
         state,
         crate::ui::view,
@@ -124,7 +123,6 @@ pub(super) fn run(path: &str) -> Result<(), String> {
         Env::new(false, 1.0),
     );
     rt.poll = Some(poll);
-    rt.state.dispatch(UiAction::StartLocalHost);
     pump(&mut rt, &wakes, deadline, |s| {
         s.onboarding.as_ref().is_some_and(|p| {
             p.snapshot.busy == OnboardingBusy::Idle && !p.snapshot.revision.is_empty()
@@ -216,8 +214,6 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     pump(&mut rt, &wakes, deadline, |s| {
         s.workspaces.iter().any(|w| w.id == workspace_id)
     })?;
-    rt.state
-        .dispatch(UiAction::SelectWorkspace(workspace_id.clone()));
     pump(&mut rt, &wakes, deadline, |s| {
         !s.loading && s.selected_workspace.as_deref() == Some(&workspace_id)
     })?;
@@ -227,8 +223,8 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     }
     rt.state.dispatch(UiAction::SelectModel(model));
     rt.frame(0.0);
-    if !rt.state.show_local_conversations() {
-        return Err("Completed setup did not admit workspace conversations.".into());
+    if !rt.state.chat_visible() {
+        return Err("Completed setup did not open the desktop conversation shell.".into());
     }
     rt.frame(0.0);
     rt.state.dispatch(UiAction::NewChat);
@@ -273,6 +269,11 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     {
         return Err("Original profile/completion settings were not persisted.".into());
     }
+    let saved_chat_id = rt
+        .state
+        .selected_chat
+        .clone()
+        .ok_or("No saved desktop chat.")?;
     let first = client()?;
     rt.state.dispatch(UiAction::StopLocalHost);
     pump(&mut rt, &wakes, deadline, |s| {
@@ -283,7 +284,15 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     }
     rt.state.dispatch(UiAction::StartLocalHost);
     pump(&mut rt, &wakes, deadline, |s| {
-        s.local_host.phase == LocalHostPhase::Ready && s.onboarding.is_none()
+        s.local_host.phase == LocalHostPhase::Ready
+            && s.onboarding.is_none()
+            && s.selected_workspace.as_deref() == Some(&workspace_id)
+            && s.selected_chat.as_deref() == Some(&saved_chat_id)
+            && !s.loading
+            && !s.run_state_pending
+            && s.messages
+                .iter()
+                .any(|m| m.role == "assistant" && m.text == "Setup complete")
     })?;
     let second = client()?;
     rt.state.dispatch(UiAction::StopLocalHost);

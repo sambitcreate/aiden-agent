@@ -15,6 +15,9 @@ mod controller;
 #[path = "../src/credentials.rs"]
 mod credentials;
 #[cfg(test)]
+#[path = "../src/desktop_session.rs"]
+mod desktop_session;
+#[cfg(test)]
 #[path = "../src/host.rs"]
 mod host;
 #[cfg(test)]

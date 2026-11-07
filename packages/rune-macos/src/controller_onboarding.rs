@@ -580,6 +580,7 @@ impl Controller {
             .is_some_and(|snapshot| !snapshot.needs_onboarding())
         {
             s.onboarding = None;
+            s.show_desktop_conversations();
             return;
         }
         let saved = self.setup.snapshot.as_ref();

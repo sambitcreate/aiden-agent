@@ -1,5 +1,6 @@
 mod controller;
 mod credentials;
+mod desktop_session;
 mod host;
 mod idempotency;
 mod local_setup;
