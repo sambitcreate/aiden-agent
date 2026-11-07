@@ -57,3 +57,7 @@ Frozen build 5 source is `9e220df3de17bd96269fb713a5dc9f6fcdc426cf`. Source gate
 Canonical CLI first passed 289/0/3; after five new pure fixture-oracle cases were registered, one run failed with CERT_SIGNATURE_FAILURE (293 pass, one fail, three existing PTY skips). Its original handshake material was not captured. Test-only handshake instrumentation and its negative self-test then passed the complete chain (295/0/3). A bounded standalone sample passed 32 fresh unique CA profiles and 64 authenticated reads, including 32 handshakes and 32 socket reuses, without reproduction. Neither result fixes or waives the original intermittent failure. No speculative production TLS patch, retry or deadline increase was made.
 
 The packaged HTTPS controller initially rejected two inaccurate fixture assumptions: a saved reply ID differed from done.messageId, and cancellation omitted the saved partial reply and its generation timeline. Original server source confirms timeline-before-cancel persistence. Fixture corrections retain strict ownership, all existing assertions and deadlines; both initial failure logs remain in build/rune-setup-history.
+
+## Local delivery checkpoint
+
+[Build 5](setup-build5.md) is installed and locally validated. Native onboarding, original setup persistence and bounded active-run history are delivered; numerical parity, the intermittent TLS bug and broader acceptance remain open. This round is a bounded delivery within the active outcome-parity plan, not completion of that plan.

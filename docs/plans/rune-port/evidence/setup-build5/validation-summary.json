@@ -1,0 +1,153 @@
+{
+  "productionSource": "9e220df3de17bd96269fb713a5dc9f6fcdc426cf",
+  "fixtureCorrection": "0a2853b9d",
+  "version": "0.2.0",
+  "build": 5,
+  "status": "delivered locally; full parity and intermittent TLS acceptance remain open",
+  "checks": {
+    "rustPassed": 209,
+    "platformPassed": 4,
+    "pythonUiPassed": 13,
+    "toolingPassed": 32,
+    "sdkProjectionFiles": 835,
+    "allTargets": "pass",
+    "nativeUiPassed": 76,
+    "nativeUiRenders": 46,
+    "androidHistoryPassed": 60,
+    "iosHistoryPassed": 11,
+    "exactBundleSetup": "pass",
+    "exactBundleQuestion": "pass",
+    "exactBundleOfflineHost": "pass",
+    "exactBundleHttpsCases": 6,
+    "exactBundleScenes": 16,
+    "sceneWarnings": 0
+  },
+  "knownFailure": {
+    "type": "intermittent CERT_SIGNATURE_FAILURE",
+    "failedCliRun": {
+      "pass": 293,
+      "fail": 1,
+      "skip": 3
+    },
+    "laterInstrumentedRun": {
+      "pass": 295,
+      "fail": 0,
+      "skip": 3
+    },
+    "fixed": false,
+    "originalHandshakeMaterialRetained": false
+  },
+  "logs": [
+    {
+      "path": "build/rune-setup-history/build5-package.log",
+      "bytes": 7963,
+      "sha256": "7842f687abe8679386632e0bb837fefdc9a7930a278a2722531ee35741315a99"
+    },
+    {
+      "path": "build/rune-setup-history/build5-setup.log",
+      "bytes": 143,
+      "sha256": "e18fcdabdd76e2cb4e11f55e74986f4a3aba2330d031b9dd308865ee7e7852dd"
+    },
+    {
+      "path": "build/rune-setup-history/build5-question.log",
+      "bytes": 146,
+      "sha256": "130820fd4899dad62b09cfd5be4cd85c3cdff017f2eb5060827a5a9ddf989572"
+    },
+    {
+      "path": "build/rune-setup-history/build5-host-smoke.log",
+      "bytes": 167,
+      "sha256": "a146d90cd1fd0ae4d432fefcbb74e0ee8156d4252a94de1c421c77ac21ef91ad"
+    },
+    {
+      "path": "build/rune-setup-history/build5-transport.log",
+      "bytes": 1278,
+      "sha256": "c225b0b503db9bb7791cb071501c1611073873ba938559e11ee0cc50721aed1b"
+    },
+    {
+      "path": "build/rune-setup-history/build5-transport-corrected.log",
+      "bytes": 1278,
+      "sha256": "a130c36eb96424ed06c96be133fe7f0d1d32f73a7faf6a378026e2b92c343d4b"
+    },
+    {
+      "path": "build/rune-setup-history/build5-transport-contract-corrected.log",
+      "bytes": 538,
+      "sha256": "501101891361506ee1175f247fff8a340a13022c7992b30e3594b854598f114f"
+    },
+    {
+      "path": "build/rune-setup-history/final-rune-suite.log",
+      "bytes": 28227,
+      "sha256": "d28ba18bfdd5d294a6033bbd48a2e0007aff485acc334bd3433d9eb167603314"
+    },
+    {
+      "path": "build/rune-setup-history/all-targets.log",
+      "bytes": 16040,
+      "sha256": "81deb64dc6992aa0ee1b2034982ef043739510ebde4a372c6c1e67ac45c19d56"
+    },
+    {
+      "path": "build/rune-setup-history/final-cli-canonical.log",
+      "bytes": 74853,
+      "sha256": "100d728fcbffb211d264d78447d939de51b205ec5728489a362dd70290b19180"
+    },
+    {
+      "path": "build/rune-setup-history/instrumented-cli-canonical.log",
+      "bytes": 74724,
+      "sha256": "db869b242c7bb74e6236a76bdb49984579e073937a5d401553240f3f9201454d"
+    }
+  ],
+  "limits": [
+    "No full95percentUI or100percentbackend outcome acceptance",
+    "No live providers, physical device, IME or VoiceOver acceptance",
+    "No hostedCI, notarization or release distribution",
+    "Passing TLS sample does not establish a fix"
+  ],
+  "artifact": {
+    "archiveSha256": "b20db4b09a0b2af6ff20f0a143ef0d71dce5244dad0b1be78f028a9718b2a4a8",
+    "archiveBytes": 62147784,
+    "fileCount": 1742,
+    "directoryCount": 749,
+    "nativeSha256": "5b91833a3a5d9326f50da08e3e7d27e6720bc948fbcab11f15d0a7be77693daf",
+    "bundledHostFileCount": 319,
+    "rustPackages": 336,
+    "npmPackages": 191,
+    "noticeEvidenceEntriesVerified": 826
+  },
+  "installed": "/Users/sambitbiswas/Applications/Aiden Rune.app",
+  "backup": "/Users/sambitbiswas/Applications/Aiden Rune.app.backup-20261107T170035Z",
+  "gui": {
+    "method": "CUA native Mac app",
+    "observed": [
+      "HostChoice",
+      "localStopped",
+      "Starting",
+      "onboardingProfile",
+      "draft enables Next",
+      "empty disables Next",
+      "Quit",
+      "reopen HostChoice"
+    ],
+    "savedProfile": false,
+    "providerSignIn": false,
+    "guiInference": false,
+    "ownedDescendantsAfterReopen": 0,
+    "installedBundledNodeProcessesAfterReopen": 0
+  },
+  "tlsDiagnostic": {
+    "executedSource": "8fa715f72",
+    "reviewedFinalSource": "1c615c54a6754a52e20183a6d6024c8468671094",
+    "profiles": 32,
+    "reads": 64,
+    "handshakes": 32,
+    "reusedSockets": 32,
+    "resumedSessions": 0,
+    "reproduced": false,
+    "originalBugFixed": false
+  },
+  "reviews": {
+    "setupSource": "clear33fba0cb",
+    "historySource": "clearb5f568a9",
+    "uiSource": "cleara84a746c",
+    "fixtureCorrection": "clear0a2853b9d",
+    "preInstallArtifact": "clear",
+    "postGuiInstalledArtifact": "clear: all1742files/749directorymodes and strict signatures"
+  }
+}

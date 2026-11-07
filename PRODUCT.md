@@ -10,7 +10,7 @@ adaptive
 
 Aiden Agent is for people who work with code and local project files on a Mac or Linux desktop and want an AI collaborator that can chat, inspect a chosen workspace, and take explicitly permitted actions. They may use hosted or local models and need to understand which workspace, model, and access level are active without leaving the conversation.
 
-A separate experimental [Aiden Rune Mac app](packages/rune-macos/README.md) bundles its own Node/Pi server for native text chat without Electron, provider sign-in, workspace setup and structured question responses. It also supports pairing to an existing host. Its v0.2 UI excludes browser, terminal, attachments, voice and device sharing; it is a local prototype, not a replacement distribution. Source builds add durable native onboarding with explicit deferral, and active-run transcript recovery. [Build 5 packaged acceptance](docs/plans/rune-port/setup-history-round.md) remains in progress.
+A separate experimental [Aiden Rune Mac app](packages/rune-macos/README.md) bundles its own Node/Pi server for native text chat without Electron, provider sign-in, workspace setup and structured question responses. It also supports pairing to an existing host. Its v0.2 UI excludes browser, terminal, attachments, voice and device sharing; it is a local prototype, not a replacement distribution. Source builds add durable native onboarding with explicit deferral, and active-run transcript recovery. [Build 5](docs/plans/rune-port/setup-build5.md) is installed and locally validated; the intermittent TLS failure and full outcome/UI parity gates remain open.
 
 ## Product Purpose
 
