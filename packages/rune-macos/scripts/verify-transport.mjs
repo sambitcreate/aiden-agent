@@ -142,6 +142,10 @@ try {
   const chat = clone(contract.chat);
   delete chat.botId;
   chat.messages = [];
+  // Original cancelled turns save their partial reply and terminal timeline;
+  // the cancelled event itself deliberately has no done.messageId.
+  const cancelledTimeline = { version: 3, generationId: 'stream_fixture_cancelled',
+    status: 'cancelled', startedAt: Date.now(), finishedAt: Date.now(), steps: [] };
   protocol.parseAidenRemoteChatProjection(chat);
   const question = { promptId: 'question_fixture_native', streamId: contract.turnStart.streamId, chatId: chat.id,
     toolCallId: 'call_fixture_question', expiresAt: new Date(Date.now() + 120_000).toISOString(), questions: [
@@ -264,7 +268,8 @@ try {
         while (!state.cancelled && Date.now() < deadline && !response.destroyed) await delay(20);
         assert.ok(state.cancelled && !response.destroyed, 'Stop did not reach the server while the active SSE connection was open.');
         state.stopTerminalSent = true;
-        response.end(frame(event('cancelled', { source: 'device' }, 2, true, 'stream_fixture_cancelled')));
+        response.write(frame(event('timeline', { timeline: cancelledTimeline }, 2, false, 'stream_fixture_cancelled')));
+        response.end(frame(event('cancelled', { source: 'device' }, 3, true, 'stream_fixture_cancelled')));
         state.stopStreamOpen = false;
         return;
       }
@@ -276,7 +281,9 @@ try {
       }
       if (route === `/chats/${chat.id}`) {
         assert.ok(state.approved && state.firstCompleted && (state.mode === 'controller' || state.cancelled), 'History was refreshed before its run settled.');
-        const history = { ...chat, revision: 'fixture_final', messages: [{ id: 'fixture_reply', role: 'assistant', text: 'Hello from the fixture.', createdAt: now() }] };
+        const history = { ...chat, revision: 'fixture_final', messages: [{ id: 'message_fixture_assistant_02', role: 'assistant', text: 'Hello from the fixture.', createdAt: now() }] };
+        if (state.cancelled) history.messages.push({ id: 'message_fixture_cancelled', role: 'assistant',
+          text: 'This reply is still active.', createdAt: now(), timeline: cancelledTimeline });
         protocol.parseAidenRemoteChatProjection(history);
         return json(response, 200, history);
       }

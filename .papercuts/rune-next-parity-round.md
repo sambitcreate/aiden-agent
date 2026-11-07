@@ -10,3 +10,6 @@
 - Early private-controller review caught auth cancel ACK vs terminal cleanup and stale prompt-error ownership; fixture now follows original coordinator semantics rather than treating any ACK as settlement.
 - Assembly review caught raw verifier intents rejected by the real UI draft/selection guards; drive mounted inputs and radio choices instead. Resolve and select the added canonical folder by actual workspace ID before claiming its chat acceptance.
 - Auth request errors can follow accepted input. Preserve the exact flow until authoritative progress or terminal cleanup; a setup snapshot alone cannot resolve that uncertainty.
+
+- Packaged HTTPS fixture used a saved ID different from done.messageId and omitted the cancelled partial transcript/timeline. Strict history ownership exposed both inaccuracies. Align fixture with original server persistence and timeline-before-cancel ordering; retain both initial failures, with no timeout, retry or assertion weakening.
+- Long evidence lines can exceed tool output limits. Read bounded fields or excerpts instead of dumping full manifest/logs.
