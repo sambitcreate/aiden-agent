@@ -7,6 +7,8 @@ pub(super) struct SetupState {
     generation: u64,
     binding: String,
     snapshot: Option<Snapshot>,
+    step_override: Option<OnboardingStep>,
+    pending_step: Option<OnboardingStep>,
     busy: OnboardingBusy,
     error: Option<String>,
     requires_reload: bool,
@@ -525,6 +527,32 @@ mod tests {
         assert!(!s.onboarding.as_ref().unwrap().snapshot.requires_reload);
         c.local_host.take().unwrap().stop();
     }
+
+    #[test]
+    fn saving_profile_again_returns_to_provider_even_when_its_readiness_survives() {
+        let (mut c, mut s, _storage) = fixture();
+        save(&mut c, &mut s, "Draft name");
+        let current = binding(&s);
+        c.onboarding_action(
+            &mut s,
+            current,
+            OnboardingIntent::UseProvider {
+                provider_id: "fixture".into(),
+            },
+        );
+        pump(&mut c, &mut s, |c, _| c.setup.busy == OnboardingBusy::Idle);
+        assert_eq!(
+            s.onboarding.as_ref().unwrap().snapshot.step,
+            OnboardingStep::Tour
+        );
+        // The real UI's Back controls permit editing the profile again. Desktop
+        // Next always returns to Provider after its save, even for a ready provider.
+        save(&mut c, &mut s, "Edited name");
+        let snapshot = &s.onboarding.as_ref().unwrap().snapshot;
+        assert!(snapshot.profile_ready && snapshot.provider_ready);
+        assert_eq!(snapshot.step, OnboardingStep::Provider);
+        c.local_host.take().unwrap().stop();
+    }
 }
 
 impl Controller {
@@ -558,11 +586,15 @@ impl Controller {
         let snapshot = OnboardingSnapshot {
             binding: self.setup.binding.clone(),
             revision: saved.map(|v| v.revision.clone()).unwrap_or_default(),
-            step: match saved.map(Snapshot::step_index).unwrap_or(0) {
-                0 => OnboardingStep::Profile,
-                1 => OnboardingStep::Provider,
-                _ => OnboardingStep::Tour,
-            },
+            step: self
+                .setup
+                .step_override
+                .filter(|_| saved.is_some_and(|v| v.onboarding.profile_ready))
+                .unwrap_or_else(|| match saved.map(Snapshot::step_index).unwrap_or(0) {
+                    0 => OnboardingStep::Profile,
+                    1 => OnboardingStep::Provider,
+                    _ => OnboardingStep::Tour,
+                }),
             profile_name: saved
                 .and_then(|v| v.profile.as_ref())
                 .map(|p| p.name.clone())
@@ -610,6 +642,8 @@ impl Controller {
         };
         self.setup.generation += 1;
         let generation = self.setup.generation;
+        self.setup.pending_step =
+            (request.method() == "onboarding.saveProfile").then_some(OnboardingStep::Provider);
         self.setup.busy = busy;
         self.setup.error = None;
         self.publish_setup(s);
@@ -631,6 +665,11 @@ impl Controller {
         self.setup.busy = OnboardingBusy::Idle;
         match result.and_then(Snapshot::parse) {
             Ok(snapshot) => {
+                self.setup.step_override = self
+                    .setup
+                    .pending_step
+                    .take()
+                    .filter(|_| snapshot.onboarding.profile_ready);
                 if self.setup.snapshot.as_ref().map(|v| &v.revision) != Some(&snapshot.revision) {
                     self.setup.binding = key();
                 }
@@ -639,6 +678,7 @@ impl Controller {
                 self.setup.error = None;
             }
             Err(error) => {
+                self.setup.pending_step = None;
                 // An error may follow a partial durable write. Only a read can
                 // establish its new revision; never automatically repeat a mutation.
                 self.setup.requires_reload = true;
