@@ -29,6 +29,9 @@ security-framework = "3"
 [dev-dependencies]
 rcgen = "0.14"
 
+[patch."https://github.com/anomalyco/rune"]
+rune = { path = "vendor/rune/crates/rune" }
+
 [profile.dev]
 debug = 0
 incremental = false

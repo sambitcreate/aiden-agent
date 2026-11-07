@@ -501,8 +501,8 @@ jobs:
           node-version: 22.23.4
       - name: Install the verified Rust toolchain
         run: rustup toolchain install 1.99.1 --profile minimal --no-self-update
-      - name: Verify Python is available
-        run: python3 --version
+      - name: Verify Python supports the build tooling
+        run: python3 -c 'import sys; assert sys.version_info >= (3, 11), "Rune tooling requires Python 3.11 or newer"; print(sys.version)'
       - name: Test native behavior and parity harnesses
         run: npm run test:rune
 

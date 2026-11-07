@@ -105,3 +105,9 @@ Final corrected source/test snapshot independently reviewed:
 Evidence is retained under ignored `build/rune-focus-delivery-validation/`: `materializer-tests.log`, `containment-red.log`, `containment-green.log`, `locations.json`, baseline/patched/final-locked metadata, baseline/patched locks, standalone metadata, real reuse/repeat summaries `probe-summary.json` and `delivery-receipt.json`. Fresh review can reconstruct and independently verify from the fixed source/patch rather than trusting the temporary outputs.
 
 No SDK or Aiden compilation ran in this phase. Root still owns committing the actual vendor projection, the real Cargo patch/lock change, notice packaging, CI registration, application focus integration and subsequent behavioral/native/packaged acceptance. README.md, PRODUCT.md and the package README's existing shipped-behavior claims are not changed by this unapplied preparation; root's pending integration docs/CI edits are separate work.
+
+## Actual application in the root assembly
+
+Root applied the reviewed 834-file payload plus provenance under `packages/rune-macos/vendor/rune`. The Cargo path patch changes only Rune's source identity. Actual unfiltered metadata preserves all 526 resolved nodes, features and dependency edges before/after/locked; this includes non-host targets and is separate from the 339-node host-filtered preparation probe above. The lockfile removes only Rune's Git source line. Rune Kit and sibling packages retain the exact base pin.
+
+`npm run rune:verify:sdk` validates the tracked projection without Git or network access. Required `test:rune` runs it before Cargo. Production notice generation succeeds for 336 host-target normal/build packages and labels modified Rune source explicitly. Root native integration and packaged acceptance are recorded separately.
