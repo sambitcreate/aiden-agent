@@ -33,9 +33,11 @@ let stage = "provider setup", host, native, provider, passed = false;
 const requests = [];
 
 function wait(promise) {
-  abort.signal.throwIfAborted();
   let cancel;
-  const stopped = new Promise((_, reject) => { cancel = () => reject(new Error("Composition deadline reached.")); abort.signal.addEventListener("abort", cancel, { once: true }); });
+  const stopped = new Promise((_, reject) => {
+    cancel = () => reject(new Error("Composition deadline reached."));
+    if (abort.signal.aborted) cancel(); else abort.signal.addEventListener("abort", cancel, { once: true });
+  });
   return Promise.race([promise, stopped]).finally(() => abort.signal.removeEventListener("abort", cancel));
 }
 function childProcess(executable, argv) {
@@ -95,10 +97,13 @@ function get(ready, suffix) {
 
 try {
   provider = createServer(async (req, res) => {
+    // Count every arrival, including startup GETs and malformed request bodies.
+    const received = { path: req.url, method: req.method, body: null };
+    requests.push(received);
     try {
       let text = "";
       for await (const chunk of req) { text += chunk; if (text.length > 1_048_576) throw new Error(); }
-      const body = JSON.parse(text); requests.push({ path: req.url, body });
+      const body = JSON.parse(text); received.body = body;
       const asking = body.messages.at(-1).role === "user";
       const delta = asking ? { role: "assistant", tool_calls: [{ index: 0, id: "native-question", type: "function",
         function: { name: "ask_user_question", arguments: JSON.stringify({ questions }) } }] } : { role: "assistant", content: "Question complete" };
@@ -156,7 +161,7 @@ try {
 
   stage = "provider and authoritative host outcomes";
   assert.equal(requests.length, 2, "Exactly one question and one continuation are required.");
-  assert.ok(requests.every(r => r.path === "/v1/chat/completions" && r.body.model === "fixture"));
+  assert.ok(requests.every(r => r.method === "POST" && r.path === "/v1/chat/completions" && r.body?.model === "fixture"));
   assert.ok(requests[0].body.tools.some(tool => tool.function.name === "ask_user_question"));
   assert.equal(requests[1].body.messages.at(-1).role, "tool");
   assert.equal(requests[1].body.messages.at(-1).content, "1. Choose a route.\nAnswer: Safe (Recommended)");
