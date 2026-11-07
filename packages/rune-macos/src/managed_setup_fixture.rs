@@ -185,10 +185,21 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     })?;
     click(&mut rt, "onboarding-next")?;
     pump(&mut rt, &wakes, deadline, |s| s.onboarding.is_none())?;
-    rt.state
-        .workspace_path
-        .replace_text(&fixture.workspace_path);
-    rt.state.dispatch(UiAction::AddLocalWorkspace);
+    // Open and cancel the actual native folder dialog, then choose the owned
+    // project through the same mounted controls used in the desktop app.
+    click(&mut rt, "desktop-workspaces")?;
+    click(&mut rt, "desktop-picker-open-folder")?;
+    rt.resolve_file_dialog(None)
+        .map_err(|_| "Desktop folder cancellation did not reach its native dialog.")?;
+    rt.frame(0.0);
+    if rt.state.local_host.operation != LocalOperation::Idle {
+        return Err("Cancelling the folder picker started a workspace mutation.".into());
+    }
+    click(&mut rt, "desktop-workspaces")?;
+    click(&mut rt, "desktop-picker-open-folder")?;
+    rt.resolve_file_dialog(Some(workspace.clone()))
+        .map_err(|_| "Desktop folder selection did not reach its native dialog.")?;
+    rt.frame(0.0);
     pump(&mut rt, &wakes, deadline, |s| {
         !s.loading
             && s.local_host.operation == LocalOperation::Idle
@@ -227,10 +238,17 @@ pub(super) fn run(path: &str) -> Result<(), String> {
         return Err("Completed setup did not open the desktop conversation shell.".into());
     }
     rt.frame(0.0);
-    rt.state.dispatch(UiAction::NewChat);
+    click(&mut rt, "new-chat")?;
+    click(&mut rt, "composer-input")?;
+    rt.key(KeyEvent {
+        key: Key::Text("Verify managed setup".into()),
+        mods: Mods::default(),
+    });
     rt.frame(0.0);
-    rt.state.draft.replace_text("Verify managed setup");
-    rt.state.dispatch(UiAction::Send);
+    if rt.state.draft.text != "Verify managed setup" {
+        return Err("The mounted desktop composer did not accept the foreground message.".into());
+    }
+    click(&mut rt, "send")?;
     pump(&mut rt, &wakes, deadline, |s| {
         !s.busy
             && !s.run_state_pending
