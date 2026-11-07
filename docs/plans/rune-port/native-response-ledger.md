@@ -1,6 +1,6 @@
 # Native response ledger
 
-2026-11-06. Bounded platform component for future native question and approval controllers. There are no production callers yet. This component makes no native response, device, hosted CI or parity acceptance claim.
+2026-11-06. Bounded storage component for native question and approval controllers. Controller wiring and authority policy are root-owned and reviewed separately. These storage helpers make no native response, device, hosted CI or parity acceptance claim.
 
 ## API and ownership
 
@@ -21,6 +21,16 @@ complete_response_in(
     original_key: &str,
     pending_directory: Option<&Path>,
 ) -> Result<(), RemoteError>
+
+unresolved_response_in(
+    connection: &Connection,
+    target: &ResponseTarget<'_>,
+    pending_directory: Option<&Path>,
+) -> Result<Option<ResponseRecovery>, RemoteError>
+
+struct ResponseRecovery {
+    original_device_matches: bool,
+}
 ```
 
 `ResponseTarget` has a `chat_id`, a typed `ResponseTargetId::Stream(id)` or `Run(id)`, and a typed `ResponseInteraction::Question(id)` or `Approval(id)`. Target IDs, host instance and device IDs use the existing Remote identifier rule, 1 through 128 ASCII letters, digits or `_ - . :`, excluding `.` and `..`. The pin must be nonempty, at most 256 bytes and printable ASCII. These are storage admission bounds, not host identity authentication.
@@ -40,6 +50,14 @@ Completion requires the exact original connection authority, target, intent dige
 Records live in `pending/responses/response-v1-<guard digest>.json`. The injected directory is an explicit preexisting trusted durable `pending` anchor. The caller must create and synchronize that anchor before passing it; a missing anchor fails closed. With no override, the preexisting, owned, nonsymlink HOME directory is the trusted durable anchor and storage is `~/Library/Application Support/Aiden Rune/pending`. The helper creates the missing fixed child chain itself. The anchor must be absolute; a relative or traversing anchor fails closed. Existing chat receipts and their legacy JSON scanner remain unchanged and do not traverse `responses`.
 
 Each response receipt contains only `version`, random `key`, `created`, original `deviceId` and `intentDigest`. The filename contains a digest, not the original target. No host endpoint, pin, target IDs, question text, answer text, prompt or credential is persisted. Digests do not encrypt low-entropy intents; the ledger stays private local storage.
+
+## Read-only unresolved lookup
+
+`unresolved_response_in` hydrates unresolved presence without needing the original answer or decision body. It uses the same host instance, exact SPKI and typed target guard as retention. `Some(ResponseRecovery)` contains only `original_device_matches`; no key, intent digest, body, prompt, credential or target identity is returned. Presence grants no authority and does not admit a retry. A different device sees presence with `false`, rather than absence. Aged or future-dated receipts remain unresolved, and a valid unrelated aged receipt does not block the matching-target lookup.
+
+The lookup never creates a directory, lock or receipt, changes permissions, synchronizes an admission, completes a record, allocates a key or purges storage. It requires the same preexisting trusted anchor as retention. A missing injected anchor is an error. Missing descendants below an existing trusted anchor return `None`. Existing private response storage is inspected under a shared nonblocking lock opened without creation; existing mutation helpers use their exclusive lock. The same fork-safe lock guard releases the query lock on return. An empty response directory without a lock returns `None`, while any existing entry without its original lock fails closed.
+
+All existing entries still undergo the bounded structure, owner, mode, symlink, hard-link, size and record-count checks. The read refuses unsafe app-owned directory permissions rather than repairing them. Lock contention, unreadable storage, missing locks with records, partial JSON and any other invalid existing state return an error. Callers must preserve Unknown on error, not interpret an unsuccessful read as absence. Only a successful matching-target `None` proves no local unresolved receipt in that snapshot. Refresh and relaunch handling belongs to the controller and must not turn presence into Ready merely because it has discarded its in-memory attempt.
 
 ## Storage bounds and failure policy
 
@@ -67,3 +85,6 @@ The corrected focused run passed 16/16 tests, zero failures and 70 filtered, wit
 A later root review found that the earlier global age check blocked independent prompts and exact late acknowledgement cleanup. The new behavioral fixture reproduced RED before the production correction: rewriting only A's creation time caused new independent prompt B to fail with the old age error. The fix applies age only to the matched receipt in retention. The fixture covers expired and future-dated A, unchanged failed retry and changed-intent refusal, independent B admission, wrong authority/key/intent and corrupt record refusal, then exact late A completion preserving B. The capacity fixture also proves that a valid aged receipt still counts toward 100.
 
 The latest focused run passed 17/17 with zero failures, 70 filtered and default threading. The command remains `CARGO_BUILD_JOBS=1 cargo test --locked --manifest-path packages/rune-macos/Cargo.toml idempotency::tests::response_`. Compilation took 3.70 seconds and tests took 1.77 seconds. The preceding exact RED case failed 0/1 at B admission, with compilation 3.67 seconds and execution 0.02 seconds. Logs are `/tmp/rune-response-age-red.log` and `/tmp/rune-response-age-green.log` for local investigation. Earlier 12/16 results remain historical; no full suite, controller response or parity acceptance is claimed.
+
+
+The read-only lookup adds eight `response_query_` fixtures. They compare recursive file contents, entries, modes and modification times before and after each lookup. Coverage includes no storage creation on first read, absent injected anchor refusal, original and foreign devices, fresh caller reconstruction, expired/future receipt presence, unrelated target/host/pin absence, corrupt records, missing locks, lock contention, unsafe permissions, symlinked directories/locks and the 100-record bound. The coordinated run passed 25/25, zero failures and 100 filtered, covering the existing 17 admission tests and eight lookup fixtures with default test threading. Command: `CARGO_BUILD_JOBS=1 cargo test --locked --manifest-path packages/rune-macos/Cargo.toml idempotency::tests::response_`. Compilation took 6.37 seconds and tests took 1.99 seconds. The local log is `/tmp/rune-response-readonly-green.log`. Existing unrelated dead-code warnings remain; no full suite was run. Controller Unknown hydration tests and exact-head review are separate root-owned gates.

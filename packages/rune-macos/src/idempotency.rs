@@ -677,6 +677,151 @@ fn sync_response_admission(
 fn response_sync(file: &fs::File, _: &Path) -> std::io::Result<()> {
     file.sync_all()
 }
+
+/// Presence metadata only. UI state must not receive attempt keys or intent
+/// digests from recovery lookup, and presence grants no response authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ResponseRecovery {
+    pub original_device_matches: bool,
+}
+fn existing_response_directory(
+    location: &ResponseLocation,
+) -> Result<Option<PathBuf>, RemoteError> {
+    if !location.anchor.is_absolute()
+        || location.anchor.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(error(
+            "The trusted response recovery anchor must be absolute.",
+        ));
+    }
+    // An injected anchor has the same preexisting/trusted requirement as write
+    // admission. Missing descendants are ordinary absence, never an invitation
+    // to initialize recovery storage during a read.
+    check_response_directory(&location.anchor)?;
+    let relative = location
+        .pending
+        .strip_prefix(&location.anchor)
+        .map_err(|_| error("Response recovery is outside its trusted anchor."))?;
+    if relative
+        .components()
+        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(error("Response recovery has an invalid directory path."));
+    }
+    let app = location
+        .pending
+        .parent()
+        .filter(|_| location.pending != location.anchor);
+    let responses = location.pending.join("responses");
+    let mut path = location.anchor.clone();
+    // Include the anchor itself so an injected app-owned pending directory also
+    // receives private-mode validation, without repairing its permissions.
+    for part in std::iter::once(None)
+        .chain(relative.components().map(Some))
+        .chain(std::iter::once(Some(std::path::Component::Normal(
+            std::ffi::OsStr::new("responses"),
+        ))))
+    {
+        if let Some(part) = part {
+            path.push(part.as_os_str());
+        }
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(error("Could not inspect response recovery.")),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(error("The response recovery directory is unsafe."));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.uid() != unsafe { libc::geteuid() }
+                || ((path == location.pending
+                    || path == responses
+                    || app.is_some_and(|app| app == path))
+                    && metadata.mode() & 0o077 != 0)
+            {
+                return Err(error("The response recovery directory is unsafe."));
+            }
+        }
+    }
+    Ok(Some(responses))
+}
+fn existing_response_lock(dir: &Path) -> Result<Option<RecoveryLock>, RemoteError> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match options.open(dir.join(".recovery-lock")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // With no lock, only a genuinely empty directory can represent
+            // absence. Existing receipts cannot be read as an unlocked snapshot.
+            let mut entries =
+                fs::read_dir(dir).map_err(|_| error("Could not inspect response recovery."))?;
+            return match entries.next() {
+                None => Ok(None),
+                Some(_) => Err(error(
+                    "Response recovery has records without its original lock.",
+                )),
+            };
+        }
+        Err(_) => return Err(error("Could not open the existing response recovery lock.")),
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|_| error("Could not inspect the response recovery lock."))?;
+    if !metadata.is_file() {
+        return Err(error("The response recovery lock is unsafe."));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+        if metadata.nlink() != 1
+            || metadata.mode() & 0o077 != 0
+            || metadata.uid() != unsafe { libc::geteuid() }
+        {
+            return Err(error("The response recovery lock is unsafe."));
+        }
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+            return Err(error(
+                "Response recovery is being updated or cannot be locked. Keep the response outcome unknown and refresh again later.",
+            ));
+        }
+    }
+    Ok(Some(RecoveryLock(file)))
+}
+/// Read unresolved presence under the existing recovery lock without creating,
+/// chmodding, synchronizing, completing or retrying anything. The same trusted
+/// preexisting anchor requirements as retention apply. An aged receipt is still
+/// unresolved. Errors must preserve Unknown, never be interpreted as absence.
+pub(crate) fn unresolved_response_in(
+    c: &Connection,
+    target: &ResponseTarget<'_>,
+    override_dir: Option<&Path>,
+) -> Result<Option<ResponseRecovery>, RemoteError> {
+    let stable = response_identity(c, target)?;
+    let Some(dir) = existing_response_directory(&response_location(override_dir)?)? else {
+        return Ok(None);
+    };
+    let Some(_lock) = existing_response_lock(&dir)? else {
+        return Ok(None);
+    };
+    let (_, saved) = response_records(&dir, &stable)?;
+    Ok(saved.map(|(record, _file)| ResponseRecovery {
+        original_device_matches: record.device_id == c.device_id,
+    }))
+}
+
 /// Retain the original attempt key for this host/pin/target and immutable intent.
 /// This grants no authority and validates no host payload. Callers must capture
 /// their original Connection and validated target before dispatch. UI epochs and
@@ -833,6 +978,316 @@ mod tests {
         ))
     }
 
+    #[derive(Debug, Eq, PartialEq)]
+    struct ResponseTreeEntry {
+        path: PathBuf,
+        mode: u32,
+        modified: SystemTime,
+        bytes: Option<Vec<u8>>,
+        link: Option<PathBuf>,
+    }
+    fn response_tree(root: &Path) -> Vec<ResponseTreeEntry> {
+        fn visit(root: &Path, path: &Path, entries: &mut Vec<ResponseTreeEntry>) {
+            let metadata = fs::symlink_metadata(path).unwrap();
+            #[cfg(unix)]
+            let mode = {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.permissions().mode()
+            };
+            #[cfg(not(unix))]
+            let mode = 0;
+            entries.push(ResponseTreeEntry {
+                path: path.strip_prefix(root).unwrap().to_path_buf(),
+                mode,
+                modified: metadata.modified().unwrap(),
+                bytes: if metadata.is_file() {
+                    Some(fs::read(path).unwrap())
+                } else {
+                    None
+                },
+                link: if metadata.file_type().is_symlink() {
+                    Some(fs::read_link(path).unwrap())
+                } else {
+                    None
+                },
+            });
+            if metadata.is_dir() {
+                let mut paths = fs::read_dir(path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .collect::<Vec<_>>();
+                paths.sort();
+                for path in paths {
+                    visit(root, &path, entries);
+                }
+            }
+        }
+        let mut entries = Vec::new();
+        visit(root, root, &mut entries);
+        entries
+    }
+    #[test]
+    fn response_query_first_read_does_not_create_storage_or_repair_anchor() {
+        let anchor = response_temp();
+        let before = response_tree(&anchor);
+        assert_eq!(
+            unresolved_response_in(&connection("device_a"), &response_target(), Some(&anchor))
+                .unwrap(),
+            None
+        );
+        assert_eq!(response_tree(&anchor), before);
+        assert!(!anchor.join("responses").exists());
+        let home_shape = ResponseLocation {
+            anchor: anchor.clone(),
+            pending: anchor.join("Library/Application Support/Aiden Rune/pending"),
+        };
+        assert!(existing_response_directory(&home_shape).unwrap().is_none());
+        assert!(!anchor.join("Library").exists());
+        assert_eq!(response_tree(&anchor), before);
+        let missing_anchor = anchor.join("missing_anchor");
+        assert!(
+            unresolved_response_in(
+                &connection("device_a"),
+                &response_target(),
+                Some(&missing_anchor)
+            )
+            .is_err()
+        );
+        assert_eq!(response_tree(&anchor), before);
+        fs::remove_dir_all(anchor).unwrap();
+    }
+    #[test]
+    fn response_query_reopens_original_or_foreign_presence_even_after_age_window() {
+        let dir = response_temp();
+        let c = connection("device_a");
+        let target = response_target();
+        let intent = serde_json::json!({"decision":"deny"});
+        retain_response_in(&c, &target, &intent, Some(&dir)).unwrap();
+        let path = response_path(&dir, &c, &target);
+        let mut receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for created in [now(), now() - 24 * 3600, now() + 120] {
+            receipt["created"] = created.into();
+            fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+            let before = response_tree(&dir);
+            // Fresh caller values and disk reads model a new controller after
+            // relaunch; recovery exposes presence without intent or key lookup.
+            assert_eq!(
+                unresolved_response_in(&connection("device_a"), &response_target(), Some(&dir))
+                    .unwrap(),
+                Some(ResponseRecovery {
+                    original_device_matches: true
+                })
+            );
+            assert_eq!(
+                unresolved_response_in(&connection("device_b"), &response_target(), Some(&dir))
+                    .unwrap(),
+                Some(ResponseRecovery {
+                    original_device_matches: false
+                })
+            );
+            let other = ResponseTarget {
+                interaction: ResponseInteraction::Question("other_prompt"),
+                ..target
+            };
+            assert_eq!(
+                unresolved_response_in(&c, &other, Some(&dir)).unwrap(),
+                None
+            );
+            let mut other_host = c.clone();
+            other_host.instance_id = "different_host".into();
+            assert_eq!(
+                unresolved_response_in(&other_host, &target, Some(&dir)).unwrap(),
+                None
+            );
+            let mut other_pin = c.clone();
+            other_pin.server_spki_sha256 = "sha256/different_pin".into();
+            assert_eq!(
+                unresolved_response_in(&other_pin, &target, Some(&dir)).unwrap(),
+                None
+            );
+            assert_eq!(response_tree(&dir), before);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn response_query_corruption_is_an_error_not_false_absence_and_never_mutates() {
+        let dir = response_temp();
+        let c = connection("device_a");
+        let target = response_target();
+        retain_response_in(
+            &c,
+            &target,
+            &serde_json::json!({"decision":"deny"}),
+            Some(&dir),
+        )
+        .unwrap();
+        let path = response_path(&dir, &c, &target);
+        for corrupt in [b"{partial".to_vec(), vec![b'x'; 1025]] {
+            fs::write(&path, corrupt).unwrap();
+            let before = response_tree(&dir);
+            assert!(unresolved_response_in(&c, &target, Some(&dir)).is_err());
+            let other = ResponseTarget {
+                chat_id: "other_chat",
+                ..target
+            };
+            assert!(unresolved_response_in(&c, &other, Some(&dir)).is_err());
+            assert_eq!(response_tree(&dir), before);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn response_query_missing_lock_with_records_fails_closed_but_empty_directory_stays_empty() {
+        let dir = response_temp();
+        private_directory(&dir.join("responses")).unwrap();
+        let before = response_tree(&dir);
+        assert_eq!(
+            unresolved_response_in(&connection("device_a"), &response_target(), Some(&dir))
+                .unwrap(),
+            None
+        );
+        assert_eq!(response_tree(&dir), before);
+        retain_response_in(
+            &connection("device_a"),
+            &response_target(),
+            &serde_json::json!({"decision":"deny"}),
+            Some(&dir),
+        )
+        .unwrap();
+        fs::remove_file(dir.join("responses/.recovery-lock")).unwrap();
+        let before = response_tree(&dir);
+        assert!(
+            unresolved_response_in(&connection("device_a"), &response_target(), Some(&dir))
+                .is_err()
+        );
+        assert_eq!(response_tree(&dir), before);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn response_query_lock_contention_cannot_report_absence_or_replace_storage() {
+        let dir = response_temp();
+        let c = connection("device_a");
+        let target = response_target();
+        retain_response_in(
+            &c,
+            &target,
+            &serde_json::json!({"decision":"deny"}),
+            Some(&dir),
+        )
+        .unwrap();
+        let held = lock_directory(&dir.join("responses"), false).unwrap();
+        let before = response_tree(&dir);
+        assert!(unresolved_response_in(&c, &target, Some(&dir)).is_err());
+        assert_eq!(response_tree(&dir), before);
+        drop(held);
+        assert_eq!(
+            unresolved_response_in(&c, &target, Some(&dir)).unwrap(),
+            Some(ResponseRecovery {
+                original_device_matches: true
+            })
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    #[cfg(unix)]
+    fn response_query_refuses_public_permissions_without_chmod_repair() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = response_temp();
+        let c = connection("device_a");
+        let target = response_target();
+        retain_response_in(
+            &c,
+            &target,
+            &serde_json::json!({"decision":"deny"}),
+            Some(&dir),
+        )
+        .unwrap();
+        for (path, unsafe_mode, original_mode) in [
+            (dir.clone(), 0o755, 0o700),
+            (dir.join("responses"), 0o755, 0o700),
+            (dir.join("responses/.recovery-lock"), 0o644, 0o600),
+            (response_path(&dir, &c, &target), 0o644, 0o600),
+        ] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(unsafe_mode)).unwrap();
+            let before = response_tree(&dir);
+            assert!(unresolved_response_in(&c, &target, Some(&dir)).is_err());
+            assert_eq!(response_tree(&dir), before);
+            fs::set_permissions(path, fs::Permissions::from_mode(original_mode)).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    #[cfg(unix)]
+    fn response_query_refuses_symlinked_storage_or_lock_without_touching_target() {
+        use std::os::unix::fs::symlink;
+        let dir = response_temp();
+        let external = response_temp();
+        let c = connection("device_a");
+        let target = response_target();
+        symlink(&external, dir.join("responses")).unwrap();
+        let before = response_tree(&dir);
+        let outside = response_tree(&external);
+        assert!(unresolved_response_in(&c, &target, Some(&dir)).is_err());
+        assert_eq!(response_tree(&dir), before);
+        assert_eq!(response_tree(&external), outside);
+        fs::remove_file(dir.join("responses")).unwrap();
+        retain_response_in(
+            &c,
+            &target,
+            &serde_json::json!({"decision":"deny"}),
+            Some(&dir),
+        )
+        .unwrap();
+        let lock = dir.join("responses/.recovery-lock");
+        fs::rename(&lock, external.join("lock")).unwrap();
+        symlink(external.join("lock"), &lock).unwrap();
+        let before = response_tree(&dir);
+        let outside = response_tree(&external);
+        assert!(unresolved_response_in(&c, &target, Some(&dir)).is_err());
+        assert_eq!(response_tree(&dir), before);
+        assert_eq!(response_tree(&external), outside);
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(external).unwrap();
+    }
+    #[test]
+    fn response_query_count_overflow_is_error_without_pruning_or_admission() {
+        let dir = response_temp();
+        let c = connection("device_a");
+        let target = response_target();
+        retain_response_in(
+            &c,
+            &target,
+            &serde_json::json!({"decision":"deny"}),
+            Some(&dir),
+        )
+        .unwrap();
+        let original = response_path(&dir, &c, &target);
+        for index in 0..99 {
+            fs::copy(
+                &original,
+                dir.join("responses").join(format!(
+                    "response-v1-{}.json",
+                    digest(("query-count-fixture", index))
+                )),
+            )
+            .unwrap();
+        }
+        assert!(
+            unresolved_response_in(&c, &target, Some(&dir))
+                .unwrap()
+                .is_some()
+        );
+        fs::copy(
+            &original,
+            dir.join("responses")
+                .join(format!("response-v1-{}.json", digest("one-over-limit"))),
+        )
+        .unwrap();
+        let before = response_tree(&dir);
+        assert!(unresolved_response_in(&c, &target, Some(&dir)).is_err());
+        assert_eq!(response_tree(&dir), before);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn response_missing_injected_anchor_cannot_admit_or_create_storage() {
         let missing = temp();
