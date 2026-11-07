@@ -1,0 +1,27 @@
+[
+  {
+    "package": "sherpa-onnx-node",
+    "version": "1.13.8",
+    "packageJsonSha256": "e93e192e89e06d62e45ba583600af3c2f87b01a58f1dff121906714f06d703aa"
+  },
+  {
+    "package": "sherpa-onnx-darwin-arm64",
+    "version": "1.13.8",
+    "packageJsonSha256": "70ac867468808896163ec3739879efd7a393157cf0bfebf2801e531642c14d95"
+  },
+  {
+    "nativeFile": "sherpa-onnx.node",
+    "bytes": 644448,
+    "sha256": "e37e09b2b21e0b07abf0c37d7423884a8ff161fdba8c67407bc99bfe99af8a55"
+  },
+  {
+    "nativeFile": "libsherpa-onnx-c-api.dylib",
+    "bytes": 4275368,
+    "sha256": "6baf16572b925c6d4722a3ffdb7d34c3de6477ba6e587baf8c4573cc3f889ca1"
+  },
+  {
+    "nativeFile": "libonnxruntime.dylib",
+    "bytes": 29006384,
+    "sha256": "b0613d0ae53199a83b05fa48e169211498e9d40d54beaa372068ebe5ec5b0929"
+  }
+]

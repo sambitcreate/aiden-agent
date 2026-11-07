@@ -6,7 +6,7 @@ import type Bonjour from "bonjour-service";
 import { createHash, X509Certificate } from "node:crypto";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
-import { createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
+import { createConnection, type Server as NetServer, type Socket } from "node:net";
 import os from "node:os";
 import { peerLanInterfaceAddresses } from "./peer-routes.js";
 import type { Duplex } from "node:stream";
@@ -323,6 +323,7 @@ async function listen(
   server: NetServer,
   port: number,
   host: string,
+  ipv6Only?: boolean,
 ): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => {
@@ -335,7 +336,8 @@ async function listen(
     };
     server.once("error", onError);
     server.once("listening", onListening);
-    server.listen(port, host);
+    if (ipv6Only) server.listen({ port, host, ipv6Only: true });
+    else server.listen(port, host);
   });
 }
 
@@ -353,17 +355,19 @@ async function closeServer(server: NetServer | null): Promise<void> {
   });
 }
 
-async function ipv4LoopbackPortIsAvailable(port: number): Promise<boolean> {
-  const probe = createNetServer();
-  try {
-    await listen(probe, port, "127.0.0.1");
-    return true;
-  } catch (error) {
-    if (isAddressInUse(error)) return false;
-    throw error;
-  } finally {
-    await closeServer(probe);
-  }
+/** Legacy wildcard binds can coexist with a new specific bind on macOS. */
+async function loopbackPortIsOccupied(port: number, host: "127.0.0.1" | "::1"): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ host, port });
+    const finish = (occupied: boolean) => { socket.destroy(); resolve(occupied); };
+    socket.once("connect", () => finish(true));
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      if (["ECONNREFUSED", "EAFNOSUPPORT", "EADDRNOTAVAIL", "ENETUNREACH"].includes(error.code ?? "")) finish(false);
+      else { socket.destroy(); reject(error); }
+    });
+    // An indeterminate local endpoint is occupied; never probe it with HTTP.
+    socket.setTimeout(500, () => finish(true));
+  });
 }
 
 export class DnsSdAidenRemoteBonjourPublisher implements AidenRemoteBonjourPublisher {
@@ -546,6 +550,7 @@ export function memoizeAidenRemoteWorkspaceApi<Api>(): (
 
 export class AidenRemoteService {
   private lanServer: HttpsServer | null = null;
+  private lanNetworkServer: HttpsServer | null = null;
   private tailscaleServer: HttpServer | null = null;
   private readonly lanConnections = new Set<Duplex>();
   private readonly tailscaleConnections = new Set<Duplex>();
@@ -732,6 +737,7 @@ export class AidenRemoteService {
         : [state.lanPort];
       let selectedPort: number | undefined;
       let selectedLanServer: HttpsServer | null = null;
+      let selectedLanNetworkServer: HttpsServer | null = null;
       let selectedTailscaleServer: HttpServer | null = null;
       for (const candidate of candidates) {
         const validFreshPair = Number.isInteger(candidate)
@@ -747,60 +753,73 @@ export class AidenRemoteService {
           externallyReservedPorts.has(candidate)
           || externallyReservedPorts.has(tailscaleLoopbackPort(candidate))
         ) continue;
-        // On macOS an IPv4 loopback listener can coexist with an IPv6
-        // wildcard listener on the same numeric port. Without this probe,
-        // Aiden can report its HTTPS listener as ready while 127.0.0.1 still
-        // reaches the unrelated plaintext service. Reserve both address
-        // families as one endpoint pair before committing the port.
-        if (!(await ipv4LoopbackPortIsAvailable(candidate))) {
-          if (maySelectAlternatePort) continue;
-          throw new AidenRemotePortInUseError(state.lanPort);
-        }
         let lanServer: HttpsServer | null = null;
+        let lanNetworkServer: HttpsServer | null = null;
         let tailscaleServer: HttpServer | null = null;
         try {
+          // Avoid an already-running legacy wildcard before taking any IPv4
+          // route from it. New profiles then serialize ownership through the
+          // actual loopback bind below; no closed probe grants authority.
+          if (process.platform === "darwin" && (
+            await loopbackPortIsOccupied(candidate, "127.0.0.1") || await loopbackPortIsOccupied(candidate, "::1")
+          )) {
+            throw Object.assign(new Error("An existing loopback endpoint owns this port."), { code: "EADDRINUSE" });
+          }
           const lanHandler = createAidenRemoteRequestHandler(routerDependencies);
-          lanServer = createHttpsServer(
-            { key: tlsIdentity.privateKey, cert: tlsIdentity.certificateChain },
-            (request, response) => {
+          const createLanServer = () => {
+            const server = createHttpsServer(
+              { key: tlsIdentity.privateKey, cert: tlsIdentity.certificateChain },
+              (request, response) => {
+                const mode = this.activeState?.connectionMode ?? state.connectionMode;
+                if (mode === "tailscale") {
+                  response.writeHead(404).end();
+                  return;
+                }
+                lanHandler(request, response);
+              },
+            );
+            const lanUpgrade = createAidenRemoteUpgradeHandler(routerDependencies);
+            server.on("upgrade", (request, socket, head) => {
               const mode = this.activeState?.connectionMode ?? state.connectionMode;
               if (mode === "tailscale") {
-                response.writeHead(404).end();
+                socket.destroy();
                 return;
               }
-              lanHandler(request, response);
-            },
-          );
-          const lanUpgrade = createAidenRemoteUpgradeHandler(routerDependencies);
-          lanServer.on("upgrade", (request, socket, head) => {
-            const mode = this.activeState?.connectionMode ?? state.connectionMode;
-            if (mode === "tailscale") {
-              socket.destroy();
-              return;
+              lanUpgrade(request, socket, head);
+            });
+            server.prependListener("connection", (socket) => {
+              const mode = this.activeState?.connectionMode ?? state.connectionMode;
+              if (mode === "tailscale") {
+                socket.destroy();
+                return;
+              }
+              this.lanConnections.add(socket);
+              socket.once("close", () => this.lanConnections.delete(socket));
+            });
+            configureServer(server);
+            return server;
+          };
+          // macOS permits a specific loopback bind alongside either wildcard.
+          // Hold the actual loopback TLS endpoint before publishing a network
+          // listener, so another Aiden profile cannot claim the IPv4 route.
+          // Other platforms reserve IPv4 through the wildcard itself.
+          const separateLoopback = !this.options.loopbackOnly && process.platform === "darwin";
+          lanServer = createLanServer();
+          await listen(lanServer, candidate, this.options.loopbackOnly || separateLoopback ? "127.0.0.1" : "0.0.0.0");
+          if (!this.options.loopbackOnly) {
+            lanNetworkServer = createLanServer();
+            try {
+              await listen(lanNetworkServer, candidate, "::", !separateLoopback);
+            } catch (error) {
+              const code = (error as NodeJS.ErrnoException | undefined)?.code;
+              if (code !== "EAFNOSUPPORT" && code !== "EADDRNOTAVAIL") throw error;
+              await closeServer(lanNetworkServer);
+              lanNetworkServer = null;
+              if (separateLoopback) {
+                lanNetworkServer = createLanServer();
+                await listen(lanNetworkServer, candidate, "0.0.0.0");
+              }
             }
-            lanUpgrade(request, socket, head);
-          });
-          lanServer.prependListener("connection", (socket) => {
-            const mode = this.activeState?.connectionMode ?? state.connectionMode;
-            if (mode === "tailscale") {
-              socket.destroy();
-              return;
-            }
-            this.lanConnections.add(socket);
-            socket.once("close", () => this.lanConnections.delete(socket));
-          });
-          configureServer(lanServer);
-          // macOS Bonjour commonly resolves both A and AAAA records. The IPv6
-          // wildcard is dual-stack by default, so one listener serves both.
-          // Hosts without IPv6 fall back to the IPv4 wildcard: a kernel built
-          // without it cannot open the socket (EAFNOSUPPORT), and one with it
-          // turned off by sysctl cannot bind "::" (EADDRNOTAVAIL).
-          try {
-            await listen(lanServer, candidate, this.options.loopbackOnly ? "127.0.0.1" : "::");
-          } catch (error) {
-            const code = (error as NodeJS.ErrnoException | undefined)?.code;
-            if (this.options.loopbackOnly || (code !== "EAFNOSUPPORT" && code !== "EADDRNOTAVAIL")) throw error;
-            await listen(lanServer, candidate, "0.0.0.0");
           }
           await this.options.afterListenerBound?.({ transport: "lan", port: candidate });
 
@@ -847,6 +866,7 @@ export class AidenRemoteService {
           }
           selectedPort = candidate;
           selectedLanServer = lanServer;
+          selectedLanNetworkServer = lanNetworkServer;
           selectedTailscaleServer = tailscaleServer;
           break;
         } catch (error) {
@@ -854,6 +874,7 @@ export class AidenRemoteService {
           this.destroyConnections(this.tailscaleConnections);
           await Promise.all([
             closeServer(lanServer),
+            closeServer(lanNetworkServer),
             closeServer(tailscaleServer),
           ]);
           if (isAddressInUse(error) && maySelectAlternatePort) continue;
@@ -872,6 +893,7 @@ export class AidenRemoteService {
           this.destroyConnections(this.tailscaleConnections);
           await Promise.all([
             closeServer(selectedLanServer),
+            closeServer(selectedLanNetworkServer),
             closeServer(selectedTailscaleServer),
           ]);
           throw error;
@@ -883,6 +905,7 @@ export class AidenRemoteService {
         lanPortCommitted: true,
       };
       this.lanServer = selectedLanServer;
+      this.lanNetworkServer = selectedLanNetworkServer;
       this.tailscaleServer = selectedTailscaleServer;
       this.tlsIdentity = tlsIdentity;
       this.scheduleTlsRefresh();
@@ -987,6 +1010,7 @@ export class AidenRemoteService {
         return;
       }
       server.setSecureContext({ key: next.privateKey, cert: next.certificateChain });
+      this.lanNetworkServer?.setSecureContext({ key: next.privateKey, cert: next.certificateChain });
       this.tlsIdentity = next;
       this.options.log?.({ level: "info", event: "tls_certificate_reloaded", details: { validUntil: next.validUntil } });
     });
@@ -1004,8 +1028,10 @@ export class AidenRemoteService {
     this.tailscalePinCache = null;
     this.options.bonjour.stop();
     const lan = this.lanServer;
+    const lanNetwork = this.lanNetworkServer;
     const tailscale = this.tailscaleServer;
     this.lanServer = null;
+    this.lanNetworkServer = null;
     this.tailscaleServer = null;
     this.destroyConnections(this.lanConnections);
     this.destroyConnections(this.tailscaleConnections);
@@ -1014,6 +1040,7 @@ export class AidenRemoteService {
     this.settleRemoteApi = undefined;
     await Promise.all([
       closeServer(lan),
+      closeServer(lanNetwork),
       closeServer(tailscale),
       settleRemoteApi?.() ?? Promise.resolve(),
       // Undelivered approvals are revoked: nobody can collect them any more.
@@ -1078,8 +1105,9 @@ export class AidenRemoteService {
 
   /**
    * Explicit recovery for a saved endpoint occupied by another local Aiden
-   * profile. Ordinary startup remains stable and fail-closed; only a direct
-   * user action may select and persist another available port pair.
+   * profile. Ordinary public startup remains stable and fail-closed. Recovery
+   * must be explicitly invoked; the managed private bootstrap may invoke it
+   * before issuing its next launch-local credential.
    */
   async moveToAvailablePort(): Promise<void> {
     await this.serialized(async () => {

@@ -1,0 +1,44 @@
+[
+  {
+    "tool": "openssl",
+    "case": "lan-own",
+    "exit": 0,
+    "stdout": "packages/cli/build/tls-dual-family/proof-kG4jGc/lan-disk-leaf.pem: OK\n",
+    "stderr": ""
+  },
+  {
+    "tool": "openssl",
+    "case": "private-own",
+    "exit": 0,
+    "stdout": "packages/cli/build/tls-dual-family/proof-kG4jGc/private-disk-leaf.pem: OK\n",
+    "stderr": ""
+  },
+  {
+    "tool": "openssl",
+    "case": "original-peer-under-original-ca",
+    "exit": 2,
+    "stdout": "",
+    "stderr": "CN=Aiden Agent Local\nerror 7 at 0 depth lookup: certificate signature failure\nerror packages/cli/build/tls-dual-family/proof-kG4jGc/request-peer-chain.pem: verification failed\n00C3D8F701000000:error:030000EA:digital envelope routines:EVP_DigestVerifyFinal:provider signature failure:crypto/evp/m_sigver.c:533:ECDSA digest_verify_final:\n00C3D8F701000000:error:06880006:asn1 encoding routines:item_verify:EVP lib:crypto/asn1/a_verify.c:204:\n"
+  },
+  {
+    "tool": "/usr/bin/openssl",
+    "case": "lan-own",
+    "exit": 0,
+    "stdout": "packages/cli/build/tls-dual-family/proof-kG4jGc/lan-disk-leaf.pem: OK\n",
+    "stderr": ""
+  },
+  {
+    "tool": "/usr/bin/openssl",
+    "case": "private-own",
+    "exit": 0,
+    "stdout": "packages/cli/build/tls-dual-family/proof-kG4jGc/private-disk-leaf.pem: OK\n",
+    "stderr": ""
+  },
+  {
+    "tool": "/usr/bin/openssl",
+    "case": "original-peer-under-original-ca",
+    "exit": 2,
+    "stdout": "CN = Aiden Agent Local\nerror 7 at 0 depth lookup:certificate signature failure\npackages/cli/build/tls-dual-family/proof-kG4jGc/request-peer-chain.pem: verification failed: 7 (certificate signature failure)\n",
+    "stderr": "8453145344:error:0DFFF006:asn1 encoding routines:CRYPTO_internal:EVP lib:/AppleInternal/Library/BuildRoots/4~CYXIugCnAUi2WHaGj3aVlACtaVKNyKjcOcwmArs/Library/Caches/com.apple.xbs/TemporaryDirectory.xNkPen/Sources/libressl/libressl-3.3/crypto/asn1/a_verify.c:155:\n"
+  }
+]

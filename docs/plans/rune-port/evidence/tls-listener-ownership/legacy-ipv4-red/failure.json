@@ -1,0 +1,31 @@
+{
+  "node": "v22.23.4",
+  "openssl": "3.5.9",
+  "code": "CERT_SIGNATURE_FAILURE",
+  "request": {
+    "ordinal": 1,
+    "method": "GET",
+    "routeClass": null
+  },
+  "socket": {
+    "reusedSocket": false,
+    "sessionReused": false,
+    "protocol": "TLSv1.3",
+    "remoteAddress": "127.0.0.1",
+    "remotePort": 51000
+  },
+  "disk": {
+    "captured": true,
+    "caSha256": "4241ef9ddc5ef317124905a9067e72c727ed6653e6069eb0bd034b68bc9260f1",
+    "leafSha256": "04f106046767db564026e5caa286c14ccdcab28d9bd479209b5c6ad2c212ab1c",
+    "caSelfSignature": true,
+    "leafSignature": true
+  },
+  "requestCaSha256": "4241ef9ddc5ef317124905a9067e72c727ed6653e6069eb0bd034b68bc9260f1",
+  "peerSha256": [
+    "898c0550fca10a5a7b9b029902e896706221879955414eda75d65f112e71dcd5",
+    "ded49dcc072318b0090927987b15094dbe1a8fbf10e5e01f2174df1ea74120f3"
+  ],
+  "caSelfSignature": true,
+  "leafSignatureWithRequestCa": false
+}

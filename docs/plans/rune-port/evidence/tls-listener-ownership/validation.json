@@ -1,0 +1,73 @@
+{
+  "causalProof": {
+    "source": "69d223487",
+    "requests": 1,
+    "strictError": "CERT_SIGNATURE_FAILURE",
+    "bothReadySamePort": 64972,
+    "peerBelongsToPrivateHost": true,
+    "bothOwnChainsVerify": true,
+    "ownEndpointPositiveAssertionFailed": true,
+    "noReplacementHandshake": true,
+    "privateRootRemoved": true
+  },
+  "sourceHashes": {
+    "main/services/aiden-remote-service.ts": "8f330901ae4fb343680414335c1a84e942cd8dadb6f4b5ec4df668b9b41d7909",
+    "main/services/aiden-remote-service.test.ts": "b5c57d8de91c98760cff8f34bdc1e4e5b51b2b253447e9246a6027f6156ba744",
+    "packages/cli/src/serve.ts": "077c9b20c9d5efaaf73c61fe89b5e2934088f72f2bf63c5038c648753d471401",
+    "packages/cli/src/embedded-host-runtime.ts": "bd90b18d85fd8c3f3995547d8e455181c953bb658408c28771c918954e167e04",
+    "packages/cli/tests/embedded-host.test.mjs": "92ab5e91f56154ce72a664741b378b4c171a42edb3bca6ef12489d916eb0b2a6"
+  },
+  "bundleHashes": {
+    "dist/parity-test-api.js": "956e0b3e69989f369247819f8153eb2304e6ba6545eb9434817d5adab0b68182",
+    "dist/app/embedded-host.js": "c11cda002e92d9c796d2846a44d6df4928118c49fd61a9bf112e80df9dea1b5a",
+    "dist/app/cli.js": "257645df95f8a4b055cf052698b1b26e16a92248a57c8be1cf8d144b84cd6421"
+  },
+  "sharedSuites": {
+    "tests": 121,
+    "pass": 120,
+    "fail": 0,
+    "skipped": 1,
+    "durationMs": 3624.371459
+  },
+  "cliFocused": {
+    "tests": 50,
+    "pass": 47,
+    "fail": 0,
+    "skipped": 3,
+    "durationMs": 48997.970875
+  },
+  "originalRemoteConcurrent": {
+    "tests": 1,
+    "pass": 1,
+    "fail": 0,
+    "skipped": 0,
+    "durationMs": 5222.637708
+  },
+  "managedRelocationRed": {
+    "tests": 1,
+    "pass": 0,
+    "fail": 1,
+    "skipped": 0,
+    "durationMs": 2452.188875
+  },
+  "managedRelocationGreen": {
+    "tests": 1,
+    "pass": 1,
+    "fail": 0,
+    "skipped": 0,
+    "durationMs": 2792.114416
+  },
+  "typechecks": {
+    "root": true,
+    "cli": true
+  },
+  "sourceReview": "pending",
+  "limits": [
+    "Historicalb80 originalbytes unavailable; causalmechanism matcheserrorclass, attribution of that specific lost handshake remains inference.",
+    "UnmodifiedlegacyLAN that passed its oldprobe before newprivatecheck then binds later is not atomicallycontrolled; ordinaryalreadyboundlegacy endpoints are avoided.",
+    "Publicpairedcommittedendpointpolicy unchanged. Private-only launchrecovery requires explicitinternal flag, ownedlease, allstaledevicesrevoked and no newcredentialissued.",
+    "No fullcanonicalCLI, mobileconsumer, packagedapp, physicaldevice or Linuxruntime acceptance by host this round. Root owns those gates.",
+    "AllfailedREDcaptures and wildcard-onlyfailedattempt retained; no clientverification/issuer/retry/pin/protocol changes.",
+    "Firstmanagedfixture-seedfailure rawlog overwritten in cwdcorrection; metadata/tooltranscript retained and explicitly not behavioralRED."
+  ]
+}

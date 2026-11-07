@@ -65,7 +65,7 @@ export async function runEmbeddedHost() {
   const onSignal = () => stop();
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, onSignal);
   try {
-    await serve(agentDir, controller.signal, { remote: true, loopbackOnly: true, privateChannel: true,
+    await serve(agentDir, controller.signal, { remote: true, loopbackOnly: true, privateChannel: true, recoverPrivatePortCollision: true,
       async onReady(value) {
         remote = value;
         if (!remote || invalidated) throw new Error();

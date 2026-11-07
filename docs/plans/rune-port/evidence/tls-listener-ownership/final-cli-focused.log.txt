@@ -1,0 +1,321 @@
+TAP version 13
+# (node:18018) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# (node:18018) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# Subtest: daemon questions preserve the shared single, multi, custom, skipped and cancelled results
+ok 1 - daemon questions preserve the shared single, multi, custom, skipped and cancelled results
+  ---
+  duration_ms: 5.40725
+  type: 'test'
+  ...
+# Subtest: daemon question deadlines use the shared Remote minimum and default cap
+ok 2 - daemon question deadlines use the shared Remote minimum and default cap
+  ---
+  duration_ms: 1.430833
+  type: 'test'
+  ...
+# Subtest: question owner invalidation, Stop, replacement and shutdown cannot retain stale authority
+ok 3 - question owner invalidation, Stop, replacement and shutdown cannot retain stale authority
+  ---
+  duration_ms: 1.098959
+  type: 'test'
+  ...
+# Subtest: failed and re-entrant question publication withdraw attention once
+ok 4 - failed and re-entrant question publication withdraw attention once
+  ---
+  duration_ms: 1.032041
+  type: 'test'
+  ...
+# Subtest: the daemon retains its five-minute active budget when no question waits
+ok 5 - the daemon retains its five-minute active budget when no question waits
+  ---
+  duration_ms: 0.536042
+  type: 'test'
+  ...
+# Subtest: default question expires with only the remaining active budget resumed
+ok 6 - default question expires with only the remaining active budget resumed
+  ---
+  duration_ms: 0.741666
+  type: 'test'
+  ...
+# Subtest: late requested question expires with only the remaining active budget resumed
+ok 7 - late requested question expires with only the remaining active budget resumed
+  ---
+  duration_ms: 0.37775
+  type: 'test'
+  ...
+# Subtest: owned wait tokens cannot underflow, resume a replacement, or rearm after terminal abort
+ok 8 - owned wait tokens cannot underflow, resume a replacement, or rearm after terminal abort
+  ---
+  duration_ms: 0.382417
+  type: 'test'
+  ...
+# Subtest: an overdue active budget cannot be rescued by publishing a questionnaire
+ok 9 - an overdue active budget cannot be rescued by publishing a questionnaire
+  ---
+  duration_ms: 0.297708
+  type: 'test'
+  ...
+# Subtest: failed publication returns its own wait token without resetting the active budget
+ok 10 - failed publication returns its own wait token without resetting the active budget
+  ---
+  duration_ms: 0.606791
+  type: 'test'
+  ...
+# Subtest: reentrant publication returns its own wait token without resetting the active budget
+ok 11 - reentrant publication returns its own wait token without resetting the active budget
+  ---
+  duration_ms: 0.236541
+  type: 'test'
+  ...
+# Subtest: re-entrant shutdown cannot publish or resume a cancelled question wait
+ok 12 - re-entrant shutdown cannot publish or resume a cancelled question wait
+  ---
+  duration_ms: 0.365708
+  type: 'test'
+  ...
+# Subtest: attended daemon questions compose real Pi, Remote responses and transcript recap
+ok 13 - attended daemon questions compose real Pi, Remote responses and transcript recap
+  ---
+  duration_ms: 48694.612625
+  type: 'test'
+  ...
+# (node:18019) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: private parent channel bounds frames and redacts command errors
+ok 14 - private parent channel bounds frames and redacts command errors
+  ---
+  duration_ms: 2.902916
+  type: 'test'
+  ...
+# Subtest: parent EOF invalidates an active command and suppresses later replies
+ok 15 - parent EOF invalidates an active command and suppresses later replies
+  ---
+  duration_ms: 1.128125
+  type: 'test'
+  ...
+# Subtest: embedded host serves trusted private HTTPS, fresh profile, and revokes on EOF/relaunch
+ok 16 - embedded host serves trusted private HTTPS, fresh profile, and revokes on EOF/relaunch
+  ---
+  duration_ms: 4905.5825
+  type: 'test'
+  ...
+# Subtest: parent EOF cancels provider authentication before any credential commit
+ok 17 - parent EOF cancels provider authentication before any credential commit
+  ---
+  duration_ms: 1.5845
+  type: 'test'
+  ...
+# Subtest: embedded host runs a selected model through the real agent and retains its streamed reply after restart
+ok 18 - embedded host runs a selected model through the real agent and retains its streamed reply after restart
+  ---
+  duration_ms: 3615.31125
+  type: 'test'
+  ...
+# Subtest: built embedded process publishes and answers an ordinary scratch-chat question over private HTTPS
+ok 19 - built embedded process publishes and answers an ordinary scratch-chat question over private HTTPS
+  ---
+  duration_ms: 2598.345417
+  type: 'test'
+  ...
+# Subtest: emergency cleanup kills only verified embedded-host MCP groups while its owner remains alive
+ok 20 - emergency cleanup kills only verified embedded-host MCP groups while its owner remains alive
+  ---
+  duration_ms: 379.231708
+  type: 'test'
+  ...
+# Subtest: Rune Round 0 portable host comparison obeys consent, Stop and restart oracle
+ok 21 - Rune Round 0 portable host comparison obeys consent, Stop and restart oracle
+  ---
+  duration_ms: 4282.792416
+  type: 'test'
+  ...
+# {"schema":"aiden.rune.round0-portable-comparison.v1","auth":{"committedCredentials":1,"cancelledLateCredential":true},"results":[{"mode":"daemon","messages":[{"role":"user","content":"Approve fixture"},{"role":"assistant","content":"Accepted fixture reply"},{"role":"user","content":"Stop fixture"},{"role":"assistant","content":"Partial fixture reply"}],"marker":"approved once","inferenceRequests":3},{"mode":"embedded-https","messages":[{"role":"user","content":"Approve fixture"},{"role":"assistant","content":"Accepted fixture reply"},{"role":"user","content":"Stop fixture"},{"role":"assistant","content":"Partial fixture reply"}],"marker":"approved once","inferenceRequests":3}]}
+# (node:18020) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: managed setup reuses desktop durable profile/progress/completion policies
+ok 22 - managed setup reuses desktop durable profile/progress/completion policies
+  ---
+  duration_ms: 270.781375
+  type: 'test'
+  ...
+# Subtest: explicit provider skip survives restart without becoming completed or ready
+ok 23 - explicit provider skip survives restart without becoming completed or ready
+  ---
+  duration_ms: 171.121458
+  type: 'test'
+  ...
+# Subtest: live provider loss reopens completed setup and rejects unavailable selection
+ok 24 - live provider loss reopens completed setup and rejects unavailable selection
+  ---
+  duration_ms: 377.169958
+  type: 'test'
+  ...
+# Subtest: setup revisions serialize concurrent changes and reject invented readiness
+ok 25 - setup revisions serialize concurrent changes and reject invented readiness
+  ---
+  duration_ms: 173.835959
+  type: 'test'
+  ...
+# Subtest: owner invalidation at the real store commit fence prevents a durable setup effect
+ok 26 - owner invalidation at the real store commit fence prevents a durable setup effect
+  ---
+  duration_ms: 97.084458
+  type: 'test'
+  ...
+# Subtest: partial profile persistence keeps original state and invalidates the old revision
+ok 27 - partial profile persistence keeps original state and invalidates the old revision
+  ---
+  duration_ms: 283.828083
+  type: 'test'
+  ...
+# Subtest: post-rename directory fsync failure invalidates the original setup revision
+ok 28 - post-rename directory fsync failure invalidates the original setup revision
+  ---
+  duration_ms: 146.080125
+  type: 'test'
+  ...
+# Subtest: corrupt durable setup fails closed without replacing the original file
+ok 29 - corrupt durable setup fails closed without replacing the original file
+  ---
+  duration_ms: 23.7085
+  type: 'test'
+  ...
+# Subtest: twenty thousand usable models remain a small complete provider count on the private pipe
+ok 30 - twenty thousand usable models remain a small complete provider count on the private pipe
+  ---
+  duration_ms: 82.049125
+  type: 'test'
+  ...
+# Subtest: oversized provider inventories reject every setup response without closing the host channel
+ok 31 - oversized provider inventories reject every setup response without closing the host channel
+  ---
+  duration_ms: 249.876791
+  type: 'test'
+  ...
+# Subtest: near-limit inventory cannot admit a valid profile that makes setup unreadable
+ok 32 - near-limit inventory cannot admit a valid profile that makes setup unreadable
+  ---
+  duration_ms: 172.956875
+  type: 'test'
+  ...
+# Subtest: explicit auth cancel cannot commit late credentials or provider setup
+ok 33 - explicit auth cancel cannot commit late credentials or provider setup
+  ---
+  duration_ms: 147.979458
+  type: 'test'
+  ...
+# Subtest: explicit auth owner loss cannot commit late credentials or provider setup
+ok 34 - explicit auth owner loss cannot commit late credentials or provider setup
+  ---
+  duration_ms: 124.321667
+  type: 'test'
+  ...
+# Subtest: foreground auth success enables explicit provider selection without auto-completing setup
+ok 35 - foreground auth success enables explicit provider selection without auto-completing setup
+  ---
+  duration_ms: 224.695458
+  type: 'test'
+  ...
+# Subtest: built private setup channel survives auth cancellation, EOF and restart with persisted prompt evidence
+ok 36 - built private setup channel survives auth cancellation, EOF and restart with persisted prompt evidence
+  ---
+  duration_ms: 4140.977291
+  type: 'test'
+  ...
+# \# Setup prompt inventory: {"profileNameInjected":false,"agentGuidance":true,"workspaceGuidance":true,"portableConfigGuidance":false}
+# (node:18021) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: startup TLS diagnostics retain the failed request's exact CA and public peer chain under strict verification
+ok 37 - startup TLS diagnostics retain the failed request's exact CA and public peer chain under strict verification
+  ---
+  duration_ms: 229.208875
+  type: 'test'
+  ...
+# Subtest: aiden serve starts Remote by default, reports it, and opens no pairing window without a terminal
+ok 38 - aiden serve starts Remote by default, reports it, and opens no pairing window without a terminal
+  ---
+  duration_ms: 3405.406792
+  type: 'test'
+  ...
+# Subtest: aiden serve --no-remote serves without Remote
+ok 39 - aiden serve --no-remote serves without Remote
+  ---
+  duration_ms: 2120.962834
+  type: 'test'
+  ...
+# Subtest: aiden serve --daemon passes the Remote choice to the background server
+ok 40 - aiden serve --daemon passes the Remote choice to the background server
+  ---
+  duration_ms: 5641.923791
+  type: 'test'
+  ...
+# Subtest: aiden serve rejects contradictory pairing and Remote flags before starting
+ok 41 - aiden serve rejects contradictory pairing and Remote flags before starting
+  ---
+  duration_ms: 963.840625
+  type: 'test'
+  ...
+# Subtest: aiden serve in a terminal shows a LAN pairing code that the server is waiting on
+ok 42 - aiden serve in a terminal shows a LAN pairing code that the server is waiting on # SKIP needs util-linux script for a pseudo-terminal
+  ---
+  duration_ms: 0.040375
+  type: 'test'
+  ...
+# Subtest: aiden serve --no-pair in a terminal serves Remote without minting a pairing code
+ok 43 - aiden serve --no-pair in a terminal serves Remote without minting a pairing code # SKIP needs util-linux script for a pseudo-terminal
+  ---
+  duration_ms: 0.027875
+  type: 'test'
+  ...
+# Subtest: Tailscale pairing on a fresh LAN profile adds Tailscale and connects Serve before opening the window
+ok 44 - Tailscale pairing on a fresh LAN profile adds Tailscale and connects Serve before opening the window
+  ---
+  duration_ms: 0.519125
+  type: 'test'
+  ...
+# Subtest: Tailscale pairing leaves foreign routes alone and names the setup step instead of a bare retry
+ok 45 - Tailscale pairing leaves foreign routes alone and names the setup step instead of a bare retry
+  ---
+  duration_ms: 1.082917
+  type: 'test'
+  ...
+# Subtest: aiden serve --pair tailscale without Tailscale says how to set it up and keeps LAN mode
+ok 46 - aiden serve --pair tailscale without Tailscale says how to set it up and keeps LAN mode # SKIP needs util-linux script for a pseudo-terminal
+  ---
+  duration_ms: 0.122625
+  type: 'test'
+  ...
+# Subtest: serve status reports Remote as unknown instead of waiting on a daemon that never answers
+ok 47 - serve status reports Remote as unknown instead of waiting on a daemon that never answers
+  ---
+  duration_ms: 202.921041
+  type: 'test'
+  ...
+# Subtest: startup pairing on a Tailscale-only server pairs over Tailscale and reports a failed window
+ok 48 - startup pairing on a Tailscale-only server pairs over Tailscale and reports a failed window
+  ---
+  duration_ms: 2012.02475
+  type: 'test'
+  ...
+# Subtest: startup pairing names both pair commands when the server's network is unknown and LAN fails
+ok 49 - startup pairing names both pair commands when the server's network is unknown and LAN fails
+  ---
+  duration_ms: 14.820208
+  type: 'test'
+  ...
+# Subtest: Linux discovery keeps retrying when avahi-publish-service exits, warns once, and stops when Remote stops
+ok 50 - Linux discovery keeps retrying when avahi-publish-service exits, warns once, and stops when Remote stops
+  ---
+  duration_ms: 547.122458
+  type: 'test'
+  ...
+1..50
+# tests 50
+# suites 0
+# pass 47
+# fail 0
+# cancelled 0
+# skipped 3
+# todo 0
+# duration_ms 48997.970875

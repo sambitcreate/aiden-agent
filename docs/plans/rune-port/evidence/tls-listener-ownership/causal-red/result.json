@@ -1,0 +1,40 @@
+{
+  "baseSource": "1e7c940d716bc9d8fb90d06347c1104ebd575743",
+  "fixtureSha256": "65c3684afa92c086b779511dc3e23cd213b44070061a018b2cbef9c4cdd20fb3",
+  "proof": "LAN preflight then private bind then real LAN wildcard bind",
+  "requests": 1,
+  "stage": "original strict request",
+  "bothReadySamePort": true,
+  "ownEndpointReached": false,
+  "strictErrorCode": "CERT_SIGNATURE_FAILURE",
+  "publicCapture": "/Users/sambitbiswas/.codex-workspaces/worktrees/rune-port-host/aiden-macos/packages/cli/build/question-tls-failures/request-jGOu48",
+  "cleanupErrors": 0,
+  "port": 64972,
+  "privateStatus": {
+    "running": true,
+    "port": 64972
+  },
+  "lanStatus": {
+    "running": true,
+    "port": 64972
+  },
+  "lanIdentity": {
+    "caSha256": "da2e4420b5851305bac137fc26f5e5c0609017e4b05b573d979e61306348e6d5",
+    "leafSha256": "89b7fb37619d9eedaff54df27c3ad493c5ef50677546e54a06b7d13ac34b1f5f",
+    "caSelfSignature": true,
+    "leafSignature": true
+  },
+  "privateIdentity": {
+    "caSha256": "60066c7c55896bdd48ed146065cc754a35e48c1d1dcba8c8c0bacb1787e6b94a",
+    "leafSha256": "2b823b9a6f6fa9df696b006b2c3dfd4587439031acae0494f12ae4f258d25d2b",
+    "caSelfSignature": true,
+    "leafSignature": true
+  },
+  "actualPeerSha256": "2b823b9a6f6fa9df696b006b2c3dfd4587439031acae0494f12ae4f258d25d2b",
+  "peerIsPrivateLeaf": true,
+  "peerIsLanLeaf": false,
+  "peerVerifiesWithLanCa": false,
+  "assertionFailed": true,
+  "failureCode": "ERR_ASSERTION",
+  "privateRootRemoved": true
+}
