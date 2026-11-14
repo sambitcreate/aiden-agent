@@ -74,30 +74,35 @@ export function makeOnboardingProvider(
 
   const localProviderId = LOCAL_PROVIDER_IDS[choice];
   if (localProviderId) {
+    const trimmedUrl = baseUrl.trim();
     const existing = currentProviders.find(
       (provider) => provider.id === localProviderId && provider.isBuiltin !== true,
     );
-    if (existing) return providerIntent(existing);
-    if (choice === "lmstudio") {
-      return {
-        id: localProviderId,
-        kind: "openai",
-        label: "LM Studio (local)",
-        baseUrl: "http://127.0.0.1:1234/v1",
-        models: [],
-        needsKey: false,
-        deployment: "local",
-      };
+    if (existing) {
+      const intent = providerIntent(existing);
+      return trimmedUrl ? { ...intent, baseUrl: trimmedUrl } : intent;
     }
-    return {
-      id: localProviderId,
-      kind: "openai",
-      label: "Ollama (local)",
-      baseUrl: "http://127.0.0.1:11434/v1",
-      models: [],
-      needsKey: false,
-      deployment: "local",
-    };
+    const canonicalDraft: OnboardingProviderDraft =
+      choice === "lmstudio"
+        ? {
+            id: localProviderId,
+            kind: "openai",
+            label: "LM Studio (local)",
+            baseUrl: "http://127.0.0.1:1234/v1",
+            models: [],
+            needsKey: false,
+            deployment: "local",
+          }
+        : {
+            id: localProviderId,
+            kind: "openai",
+            label: "Ollama (local)",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            models: [],
+            needsKey: false,
+            deployment: "local",
+          };
+    return trimmedUrl ? { ...canonicalDraft, baseUrl: trimmedUrl } : canonicalDraft;
   }
 
   return {

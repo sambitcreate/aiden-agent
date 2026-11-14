@@ -1,7 +1,16 @@
+import "../main/bots/test-dom.js";
+
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import test from "node:test";
+import { afterEach, test } from "node:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
+import {
+  emitBotTestNotification,
+  installBotTestIpc,
+  type BotTestIpcCall,
+} from "../main/bots/test-dom.js";
+import { OnboardingFlow } from "./onboarding-flow.js";
 import { OnboardingOpenAiLogin } from "./onboarding-openai-login.js";
 import {
   discoveredDefaultModel,
@@ -10,66 +19,250 @@ import {
   visibleOnboardingFeatures,
   type OnboardingProviderChoice,
 } from "../lib/onboarding-provider.js";
-import type { Provider } from "../lib/types.js";
+import { NewChatActionsProvider } from "../lib/new-chat-actions.js";
+import { WorkspaceProvider } from "../lib/workspace-context.js";
+import type { Provider, Workspace } from "../lib/types.js";
+import type { NativeThemeInfo } from "../preload.js";
+import { createDefaultAppearanceConfig } from "../shared/appearance.js";
 import { BOT_AVATAR_COLORS } from "../shared/bots.js";
+import type { OnboardingSnapshot } from "../shared/onboarding.js";
 import { OnboardingFeatureGallery, onboardingFeatures } from "./onboarding-feature-gallery.js";
 import { FEATURE_ART } from "./onboarding-art/feature-art.js";
 import { hostPlatformCapabilities } from "../../main/services/host-platform-capabilities.js";
 
-const source = readFileSync(new URL("./onboarding-flow.tsx", import.meta.url), "utf8");
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+function flush(): Promise<void> {
+  return act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+function channelCalls(calls: readonly BotTestIpcCall[], channel: string): unknown[][] {
+  return calls.filter((call) => call.channel === channel).map((call) => call.args);
+}
+
+function makeSnapshot(overrides: Partial<OnboardingSnapshot> = {}): OnboardingSnapshot {
+  return {
+    version: 2,
+    outcome: "incomplete",
+    lastSatisfiedStep: "none",
+    profileReady: false,
+    providerReady: false,
+    ...overrides,
+  };
+}
+
+const DEFAULT_ANALYTICS_STATUS = {
+  enabled: true,
+  envDisabled: false,
+  buildConfigured: false,
+  sendingActive: false,
+  noticePending: true,
+};
+
+const BUILTIN_PROVIDERS: Provider[] = [
+  {
+    id: "openai",
+    kind: "openai",
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    models: [],
+    needsKey: true,
+    hasKey: false,
+    isBuiltin: true,
+    deployment: "hosted",
+    authMethods: [
+      { type: "oauth", label: "Sign in with OpenAI", canLogin: true },
+      { type: "api_key", label: "Use API key", canLogin: true },
+    ],
+  },
+  {
+    id: "anthropic",
+    kind: "anthropic",
+    label: "Anthropic",
+    baseUrl: "https://api.anthropic.com/v1",
+    models: [],
+    needsKey: true,
+    hasKey: false,
+    isBuiltin: true,
+    deployment: "hosted",
+    authMethods: [{ type: "api_key", label: "Use API key", canLogin: true }],
+  },
+  {
+    id: "google",
+    kind: "openai",
+    label: "Google Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com",
+    models: [],
+    needsKey: true,
+    hasKey: false,
+    isBuiltin: true,
+    deployment: "hosted",
+    authMethods: [{ type: "api_key", label: "Paste Gemini API key", canLogin: true }],
+  },
+  {
+    id: "openrouter",
+    kind: "openai",
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    models: [],
+    needsKey: true,
+    hasKey: false,
+    isBuiltin: true,
+    deployment: "hosted",
+    authMethods: [{ type: "api_key", label: "Paste OpenRouter key", canLogin: true }],
+  },
+  {
+    id: "antigravity",
+    kind: "openai",
+    label: "Google Antigravity",
+    baseUrl: "https://antigravity.local",
+    models: [],
+    needsKey: true,
+    hasKey: false,
+    isBuiltin: true,
+    deployment: "local",
+    authMethods: [{ type: "oauth", label: "Sign in with Google", canLogin: true }],
+  },
+  {
+    id: "deepseek",
+    kind: "openai",
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com",
+    models: [],
+    needsKey: true,
+    hasKey: false,
+    isBuiltin: true,
+    deployment: "hosted",
+    authMethods: [{ type: "api_key", label: "Paste DeepSeek key", canLogin: true }],
+  },
+];
+
+function renderGate(
+  handlers: Record<string, (...args: unknown[]) => unknown> = {},
+  options: {
+    withWorkspaceProvider?: boolean;
+    onOpenNewChatIn?: (workspaceId: string) => Promise<void>;
+    nativeTheme?: {
+      getInfo: () => Promise<NativeThemeInfo>;
+      setThemeSource: (mode: "system" | "light" | "dark") => Promise<NativeThemeInfo>;
+      onChanged: (cb: (info: NativeThemeInfo) => void) => () => void;
+    };
+  } = {},
+) {
+  let state = makeSnapshot();
+  const baseHandlers: Record<string, (...args: unknown[]) => unknown> = {
+    "app:getOnboardingState": () => state,
+    "app:setOnboardingProgress": (step, selectedProviderId) => {
+      if (step === "profile") {
+        state = { ...state, lastSatisfiedStep: "profile", profileReady: true };
+      } else if (step === "provider") {
+        state = {
+          ...state,
+          lastSatisfiedStep: "provider",
+          profileReady: true,
+          providerReady: true,
+          selectedProviderId: typeof selectedProviderId === "string" ? selectedProviderId : undefined,
+        };
+      }
+      return state;
+    },
+    "app:setOnboardingOutcome": (outcome, selectedProviderId) => {
+      state = {
+        ...state,
+        outcome: outcome as OnboardingSnapshot["outcome"],
+        selectedProviderId:
+          typeof selectedProviderId === "string" ? selectedProviderId : state.selectedProviderId,
+      };
+      return state;
+    },
+    "profile:get": () => ({ name: "Ada" }),
+    "profile:setName": (nextName) => ({ name: String(nextName).trim() }),
+    "providers:list": () => BUILTIN_PROVIDERS,
+    "codexProvider:status": () => ({
+      configured: false,
+      needsAttention: false,
+      models: [],
+    }),
+    "analytics:status": () => DEFAULT_ANALYTICS_STATUS,
+    "analytics:markNoticeShown": () => ({ ...DEFAULT_ANALYTICS_STATUS, noticePending: false }),
+    "settings:getAppearanceState": () => ({
+      appearance: createDefaultAppearanceConfig(),
+      pending: false,
+    }),
+    "settings:previewAppearance": () => undefined,
+    "settings:set": () => ({}),
+    "workspaces:list": () => [],
+    ...handlers,
+  };
+
+  const calls = installBotTestIpc(baseHandlers);
+  if (options.nativeTheme) {
+    (window.aidenAPI as unknown as { nativeTheme: unknown }).nativeTheme = options.nativeTheme;
+  }
+
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+
+  let tree = <OnboardingFlow />;
+  if (options.onOpenNewChatIn) {
+    tree = (
+      <NewChatActionsProvider
+        value={{
+          openNewChatIn: options.onOpenNewChatIn,
+          openFolderForNewChat: async () => undefined,
+          cloneRepositoryForNewChat: async () => undefined,
+        }}
+      >
+        {tree}
+      </NewChatActionsProvider>
+    );
+  }
+  if (options.withWorkspaceProvider) {
+    tree = <WorkspaceProvider>{tree}</WorkspaceProvider>;
+  }
+
+  render(<QueryClientProvider client={client}>{tree}</QueryClientProvider>);
+  return { calls, client };
+}
 
 test("OpenAI onboarding discloses login identity and waits for an available auth method", () => {
   let calls = 0;
-  const enabled = renderToStaticMarkup(<OnboardingOpenAiLogin available disabled={false} onConnect={() => { calls++; }} />);
+  const enabled = renderToStaticMarkup(
+    <OnboardingOpenAiLogin
+      available
+      disabled={false}
+      onConnect={() => {
+        calls++;
+      }}
+    />,
+  );
   assert.match(enabled, /Sign in with OpenAI/u);
   assert.match(enabled, /random installation/u);
   assert.doesNotMatch(enabled, /disabled=""/u);
-  for (const props of [{ available: false, disabled: false }, { available: true, disabled: true }]) {
-    const markup = renderToStaticMarkup(<OnboardingOpenAiLogin {...props} onConnect={() => { calls++; }} />);
+  for (const props of [
+    { available: false, disabled: false },
+    { available: true, disabled: true },
+  ]) {
+    const markup = renderToStaticMarkup(
+      <OnboardingOpenAiLogin
+        {...props}
+        onConnect={() => {
+          calls++;
+        }}
+      />,
+    );
     assert.match(markup, /disabled=""/u);
   }
   assert.equal(calls, 0, "rendering onboarding must never start login");
 });
 
-function sourceSection(startMarker: string, endMarker: string): string {
-  const start = source.indexOf(startMarker);
-  const end = source.indexOf(endMarker, start);
-  assert.ok(start >= 0, `Missing source section start: ${startMarker}`);
-  assert.ok(end > start, `Missing source section end: ${endMarker}`);
-  return source.slice(start, end);
-}
-
-const providerPresentation = sourceSection("const providerChoices", "function OnboardingDialogShell");
-/** Rendered markup as the reader sees its text. */
-function markupText(markup: string): string {
-  return markup
-    .replace(/<[^>]+>/gu, " ")
-    .replace(/&amp;/gu, "&")
-    .replace(/&quot;/gu, '"')
-    .replace(/&#x27;/gu, "'")
-    .replace(/\s+/gu, " ");
-}
-const galleryMarkup = renderToStaticMarkup(
-  <OnboardingFeatureGallery features={onboardingFeatures} platform="darwin" />,
-);
-const featurePresentation = markupText(galleryMarkup);
-const galleryTiles = galleryMarkup.match(/<article\b[\s\S]*?<\/article>/gu) ?? [];
-function tileMarkup(id: string): string {
-  const tile = galleryTiles.find((markup) => markup.includes(`data-onboarding-feature="${id}"`));
-  assert.ok(tile, `missing tour tile ${id}`);
-  return tile;
-}
-
-test("onboarding uses the Aiden mark and the existing provider icon system", () => {
-  assert.match(source, /resources\/app-icon\.png/u);
-  assert.match(source, /<ProviderIcon/u);
-  for (const providerId of ["openai", "openai-codex", "anthropic", "lmstudio", "ollama", "tailscale"]) {
-    assert.match(providerPresentation, new RegExp(`iconProviderId: "${providerId}"`, "u"));
-  }
-  assert.match(source, /aria-pressed=\{choice === item\.id\}/u);
-});
-
-test("local onboarding reuses canonical intent and never applies another choice's hidden URL", () => {
+test("local onboarding preserves canonical or existing intent when URL is blank and overrides only when edited", () => {
   const existing: Provider = {
     id: "custom:lmstudio",
     kind: "anthropic",
@@ -86,7 +279,7 @@ test("local onboarding reuses canonical intent and never applies another choice'
     legacyIds: ["old-studio"],
   };
 
-  assert.deepEqual(makeOnboardingProvider("lmstudio", "https://hidden.example/v1", [existing]), {
+  assert.deepEqual(makeOnboardingProvider("lmstudio", "", [existing]), {
     id: existing.id,
     kind: existing.kind,
     label: existing.label,
@@ -100,11 +293,15 @@ test("local onboarding reuses canonical intent and never applies another choice'
     isBuiltin: existing.isBuiltin,
   });
   assert.equal(
-    makeOnboardingProvider("ollama", "https://hidden.example/v1")?.baseUrl,
-    "http://127.0.0.1:11434/v1",
+    makeOnboardingProvider("lmstudio", "  http://192.168.1.25:1234/v1  ", [existing])?.baseUrl,
+    "http://192.168.1.25:1234/v1",
   );
-  assert.equal(makeOnboardingProvider("lmstudio", "")?.id, "custom:lmstudio");
-  assert.equal(makeOnboardingProvider("ollama", "")?.id, "custom:ollama");
+  assert.equal(makeOnboardingProvider("lmstudio", "")?.baseUrl, "http://127.0.0.1:1234/v1");
+  assert.equal(makeOnboardingProvider("ollama", "")?.baseUrl, "http://127.0.0.1:11434/v1");
+  assert.equal(
+    makeOnboardingProvider("ollama", "http://127.0.0.1:11435/v1")?.baseUrl,
+    "http://127.0.0.1:11435/v1",
+  );
 });
 
 test("switching provider choices clears API-key and URL drafts before they become hidden", () => {
@@ -153,176 +350,487 @@ test("local discovery preserves a still-usable default before transient recommen
   );
 });
 
-test("local onboarding discovers and selects a usable default model before continuing", () => {
-  const providerStep = source.slice(
-    source.indexOf('if (step === "provider")'),
-    source.indexOf("markOnboardingComplete()"),
-  );
-  const freshList = providerStep.indexOf("await providersApi.list()");
-  const providerBuild = providerStep.indexOf("makeOnboardingProvider(choice");
-  const discovery = providerStep.indexOf("await providersApi.test(providerToSave)");
-  const save = providerStep.indexOf("await providersApi.save(");
-  const cache = providerStep.indexOf("queryClient.setQueryData<Provider[]>");
-  const selection = providerStep.indexOf("persistModelSelection(saved.id");
+test("3-step centered gate advances from Identity & Theme to Connect AI and blocks Escape dismissal", async () => {
+  const { calls } = renderGate();
+  await flush();
+  await flush();
 
-  assert.ok(freshList >= 0 && freshList < providerBuild, "resolve live intent before building");
-  assert.ok(providerBuild >= 0 && providerBuild < discovery, "reuse intent before discovery");
-  assert.ok(discovery >= 0 && discovery < save, "discover before saving a local provider");
-  assert.match(providerStep, /models: discovery\.models/u);
-  assert.match(providerStep, /modelMetadata: discovery\.modelMetadata/u);
-  assert.match(providerStep, /discoveredDefaultModel\(providerToSave, discovery\)/u);
-  assert.match(providerStep, /defaultModel,/u);
-  assert.match(providerStep, /if \(!defaultModel\)[\s\S]*?no chat models were found/u);
-  assert.ok(cache >= 0 && cache < selection, "publish the provider before selecting its model");
-  assert.match(
-    providerStep,
-    /persistModelSelection\(saved\.id, saved\.defaultModel \?\? providerToSave\.defaultModel!\)/u,
-  );
-  assert.match(source, /\{discovering[\s\S]*?Discovering models…/u);
-  assert.match(source, /providerError[\s\S]*?role="alert"/u);
-});
+  const dialog = document.querySelector('[data-slot="dialog-content"][data-onboarding-active="true"]');
+  assert.ok(dialog);
+  assert.ok(screen.getByRole("region", { name: "Set up Aiden" }));
 
-test("onboarding keeps navigation fixed while its content scrolls", () => {
-  assert.match(
-    source,
-    /data-onboarding-scroll[\s\S]*?className="[^"]*min-h-0[^"]*overflow-y-auto[^"]*"/u,
-  );
-  assert.match(
-    source,
-    /data-onboarding-footer[\s\S]*?className="[^"]*shrink-0[^"]*border-t[^"]*"/u,
-  );
-  assert.match(source, /h-\[min\(600px,calc\(100vh-60px\)\)\]/u);
-  assert.match(source, /ref=\{scrollContainerRef\}[\s\S]*?data-onboarding-scroll/u);
-  assert.match(
-    source,
-    /scrollContainerRef\.current\?\.scrollTo\(\{ top: 0, behavior: "auto" \}\);[\s\S]*?\}, \[index, open\]\);/u,
-  );
-});
+  const stepsList = screen.getByRole("list", { name: "Setup steps" });
+  const items = within(stepsList).getAllByRole("listitem");
+  assert.equal(items.length, 3);
+  assert.equal(items[0]?.getAttribute("aria-current"), "step");
+  assert.match(items[0]?.textContent ?? "", /Identity & Theme/u);
+  assert.match(items[1]?.textContent ?? "", /Connect AI/u);
+  assert.match(items[2]?.textContent ?? "", /Project & Safety/u);
 
-test("provider setup progressively reveals configurable Pi providers and uses the dedicated Codex surface", () => {
-  assert.match(source, />\s*Other ways\s*</u);
-  assert.match(source, /aria-controls="onboarding-more-providers"/u);
-  assert.match(source, /aria-expanded=\{showMoreProviders\}/u);
-  assert.match(source, /data-onboarding-more-providers/u);
-  assert.match(source, /getOnboardingMoreProviders\(providers\.data \?\? \[\]\)/u);
-  assert.match(source, /providers\.isLoading/u);
-  assert.match(source, /providers\.isError/u);
-  assert.match(source, /providers\.refetch\(\)/u);
-  assert.match(source, /disabled=\{!canChoose \|\| saving\}/u);
-  assert.match(source, /canConfigureOnboardingBuiltinProvider\(provider\)/u);
-  assert.match(source, /onboardingBuiltinProviderSetupLabel\(provider\)/u);
-  assert.match(
-    source,
-    /if \(!isOnboardingBuiltinProviderReady\(provider\)\)[\s\S]*?setSettingUpProvider\(provider\)/u,
-  );
-  assert.match(source, /<BuiltinProviderEditor[\s\S]*?layer="onboarding"/u);
-  assert.match(source, /<CodexProviderSettings/u);
-  assert.match(source, /<CodexProviderSettings layer="onboarding"/u);
-  assert.match(source, /useCodexProviderStatus\(\)/u);
-  assert.doesNotMatch(source, /chatGptProvider/u);
-  assert.doesNotMatch(source, /providersApi\.authStart/u);
-});
+  assert.ok(screen.getByRole("heading", { name: "Welcome to Aiden" }));
+  assert.ok(screen.getByText("Stored locally on this computer"));
 
-test("Tailscale model setup advertises its supported HTTP transport", () => {
-  assert.match(source, /http:\/\/model\.tailnet\.ts\.net:11434\/v1/u);
-});
+  // Escape must not close onboarding.
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  assert.ok(screen.getByRole("heading", { name: "Welcome to Aiden" }));
 
-test("onboarding is an application modal with an explicit provider deferral", () => {
-  assert.match(source, /<DialogPrimitive\.Root open>/u);
-  assert.match(source, /const \[open, setOpen\] = React\.useState\(true\)/u);
-  assert.match(source, /data-onboarding-active="true"/u);
-  assert.match(source, /<DialogPrimitive\.Content[\s\S]*?data-slot="dialog-content"/u);
-  assert.match(source, /onEscapeKeyDown=\{\(event\) => event\.preventDefault\(\)\}/u);
-  assert.match(source, /<DialogPrimitive\.Title className="sr-only">Set up Aiden/u);
-  assert.match(source, /if \(!canContinue \|\| savingRef\.current\) return/u);
-  assert.match(source, /aria-busy=\{saving \|\| undefined\}/u);
-  assert.match(source, /aria-current=\{itemIndex === index \? "step" : undefined\}/u);
-  assert.match(source, />\s*Skip provider\s*</u);
-  assert.match(source, /setProviderSkipped\(true\)/u);
-  assert.match(source, /providerSkipped \|\| !selectedProviderId \? "deferred" : "completed"/u);
-  assert.match(source, /Provider setup skipped/u);
-  assert.doesNotMatch(source, />\s*Set up later\s*</u);
-  assert.match(source, /setOpen\(shouldOpenOnboarding\(snapshot\.outcome\)\)/u);
-  assert.ok((source.match(/disabled=\{saving\}/gu) ?? []).length >= 5);
-});
+  const continueBtn = screen.getByRole("button", { name: /Continue/u });
+  assert.equal(continueBtn.hasAttribute("disabled"), true);
 
-test("Other ways OpenAI, Anthropic, and Tailscale choices reuse ProviderIcon wells", () => {
-  const moreWays = sourceSection("data-onboarding-more-providers", "{moreProviders.map((provider) => {");
-  assert.match(
-    moreWays,
-    /\["openai-key", "anthropic", "tailscale"\][\s\S]*providerId=\{item\.iconProviderId\}/u,
-  );
-  assert.match(moreWays, /rounded-control bg-popover text-primary shadow-control/u);
-  assert.match(providerPresentation, /iconProviderId: "openai"/u);
-  assert.match(providerPresentation, /iconProviderId: "anthropic"/u);
-  assert.match(providerPresentation, /iconProviderId: "tailscale"/u);
-});
+  const nameInput = screen.getByPlaceholderText("Your name");
+  fireEvent.change(nameInput, { target: { value: "Ada Lovelace" } });
+  assert.equal(continueBtn.hasAttribute("disabled"), false);
 
-test("profile onboarding keeps Web Search default-on without a first-run toggle", () => {
-  const profileStep = source.slice(
-    source.indexOf('step === "profile"'),
-    source.indexOf('step === "provider"'),
-  );
-  assert.doesNotMatch(profileStep, /data-onboarding-web-search/u);
-  assert.doesNotMatch(profileStep, /Allow Web Search in attended chats/u);
-  assert.doesNotMatch(source, /useWebSearch\(/u);
-  assert.doesNotMatch(source, /webSearchApi/u);
-  assert.doesNotMatch(source, /setWebSearchEnabled/u);
-  assert.match(
-    featurePresentation,
-    /Search the live web when needed—on by default with anonymous Exa, with a reviewed provider zoo in Settings\./u,
+  fireEvent.keyDown(nameInput, { key: "Enter" });
+  await flush();
+  await flush();
+
+  assert.deepEqual(channelCalls(calls, "profile:setName"), [["Ada Lovelace"]]);
+  assert.deepEqual(channelCalls(calls, "app:setOnboardingProgress"), [["profile", undefined]]);
+  assert.ok(screen.getByRole("heading", { name: "Connect your AI" }));
+  assert.equal(
+    within(screen.getByRole("list", { name: "Setup steps" }))
+      .getAllByRole("listitem")[1]
+      ?.getAttribute("aria-current"),
+    "step",
   );
 });
 
-test("hosted keys validate before selection and endpoint routes require discovered models", () => {
-  const hostedKeyFlow = source.slice(
-    source.indexOf("const validateHostedApiKey"),
-    source.indexOf("const skipProvider"),
+test("Step 1 live appearance mode and theme presets update the live window and persist settings without network calls", async () => {
+  const themeSources: string[] = [];
+  let darkSystem = false;
+  const { calls } = renderGate(
+    {},
+    {
+      nativeTheme: {
+        getInfo: async () => ({
+          themeSource:
+            (themeSources[themeSources.length - 1] as "system" | "light" | "dark" | undefined) ??
+            "system",
+          shouldUseDarkColors: darkSystem,
+          shouldUseHighContrastColors: false,
+        }),
+        setThemeSource: async (mode) => {
+          themeSources.push(mode);
+          darkSystem = mode === "dark";
+          return {
+            themeSource: mode,
+            shouldUseDarkColors: darkSystem,
+            shouldUseHighContrastColors: false,
+          };
+        },
+        onChanged: () => () => undefined,
+      },
+    },
   );
-  const validate = hostedKeyFlow.indexOf("providersApi.validateOnboardingApiKey");
-  const publish = hostedKeyFlow.indexOf("queryClient.setQueryData<Provider[]>", validate);
-  const select = hostedKeyFlow.indexOf("persistModelSelection(saved.id", validate);
-  assert.ok(validate >= 0 && validate < publish && publish < select);
-  const providerStep = source.slice(
-    source.indexOf('if (step === "provider")'),
-    source.indexOf("  return (", source.indexOf('if (step === "provider")')),
+  await flush();
+  await flush();
+
+  const modeGroup = screen.getByRole("radiogroup", { name: "Appearance mode" });
+  const modeRadios = within(modeGroup).getAllByRole("radio");
+  assert.equal(modeRadios.length, 3);
+
+  const darkRadio = within(modeGroup).getByRole("radio", { name: "Dark" });
+  fireEvent.click(darkRadio);
+  await flush();
+  await flush();
+
+  assert.equal(darkRadio.getAttribute("aria-checked"), "true");
+  assert.equal(document.documentElement.classList.contains("dark"), true);
+  assert.deepEqual(themeSources, ["dark"]);
+
+  const themeGroup = screen.getByRole("radiogroup", { name: "Themes" });
+  const presetRadios = within(themeGroup).getAllByRole("radio");
+  assert.equal(presetRadios.length, 10);
+
+  const mossTile = within(themeGroup).getByRole("radio", { name: "Moss" });
+  fireEvent.click(mossTile);
+  await flush();
+  await flush();
+
+  assert.equal(mossTile.getAttribute("aria-checked"), "true");
+  const savedAppearances = channelCalls(calls, "settings:set").map(
+    (args) => (args[0] as { appearance: { mode: string; light: { preset: string }; dark: { preset: string } } }).appearance,
   );
-  assert.match(
-    providerStep,
-    /needsEndpointDiscovery = isLocalRuntime \|\| choice === "tailscale"/u,
+  assert.ok(savedAppearances.some((entry) => entry.mode === "dark"));
+  assert.ok(
+    savedAppearances.some(
+      (entry) => entry.light.preset === "moss" && entry.dark.preset === "moss",
+    ),
   );
-  assert.match(providerStep, /if \(!defaultModel\)[\s\S]*?no chat models were found/u);
-  assert.match(
-    source,
-    /title=\{`Connect \$\{apiKeyDialogChoice === "openai-key" \? "OpenAI" : "Anthropic"\}`\}/u,
-  );
-  assert.match(source, /confirmLabel=\{discovering \? "Validating…" : "Validate & continue"\}/u);
-  assert.match(source, /type="password"[\s\S]*?Paste your API key/u);
-  assert.doesNotMatch(source, /<Text variant="small-strong">API key<\/Text>/u);
+  assert.equal(channelCalls(calls, "providers:test").length, 0);
+  assert.equal(channelCalls(calls, "providers:auth:start").length, 0);
 });
 
-test("onboarding presentation stays compact and free of decorative gradients", () => {
-  assert.doesNotMatch(source, /blur-3xl|backdrop-blur|bg-gradient/u);
-  assert.doesNotMatch(providerPresentation, /footnote|Default URL|127\.0\.0\.1/u);
-  assert.doesNotMatch(
-    providerPresentation,
-    /The key stays on this Mac and can be rotated later in Settings\./u,
-  );
-  assert.match(source, /shadow-onboarding/u);
-  assert.match(source, /px-4 pb-4 pt-11/u);
-  assert.doesNotMatch(source, /max-\[760px\]:rounded-none|max-\[760px\]:shadow-none/u);
-  assert.match(source, /border-transparent bg-input[\s\S]*?focus:border-transparent/u);
+test("Step 1 usage-data row acknowledgement survives step transitions until Start using Aiden", async () => {
+  const { calls } = renderGate();
+  await flush();
+  await flush();
+
+  const usageSwitch = screen.getByRole("switch", { name: "Share anonymous usage and crash data" });
+  assert.equal(usageSwitch.getAttribute("aria-checked"), "true");
+
+  fireEvent.change(screen.getByPlaceholderText("Your name"), { target: { value: "Ada" } });
+  fireEvent.click(screen.getByRole("button", { name: /Continue/u }));
+  await flush();
+  await flush();
+
+  fireEvent.click(screen.getByRole("button", { name: "Skip provider" }));
+  await flush();
+  await flush();
+
+  assert.ok(screen.getByRole("heading", { name: "Project folder & safety" }));
+  fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+  await flush();
+  await flush();
+
+  assert.deepEqual(channelCalls(calls, "analytics:markNoticeShown"), [["ok"]]);
 });
 
-test("the final step is a complete grouped bento gallery with hover descriptions", () => {
-  assert.match(
-    source,
-    /<OnboardingFeatureGallery features=\{visibleFeatureBentos\} platform=\{capabilities\.platform\} \/>/u,
+test("Step 2 discloses privacy notes, validates hosted API keys inline, cancels inline auth sessions on switch, and keeps Antigravity manual-only", async () => {
+  const cancelledSessions: Array<{ flowId: string; providerId: string }> = [];
+  const startedFlows: Array<{ flowId: string; providerId: string; authType?: string }> = [];
+  const { calls } = renderGate({
+    "app:getOnboardingState": () =>
+      makeSnapshot({ lastSatisfiedStep: "profile", profileReady: true }),
+    "providers:harness:status": (providerId) => ({
+      providerId: String(providerId),
+      publisher: "Google",
+      runtime: {
+        status: "not_installed",
+        version: "1.0.0",
+        downloadBytes: 10_000_000,
+        downloadHost: "dl.google.com",
+      },
+      signedIn: false,
+      busy: false,
+    }),
+    "providers:auth:start": (request) => {
+      startedFlows.push(request as { flowId: string; providerId: string; authType?: string });
+      return { started: true };
+    },
+    "providers:auth:cancel": (request) => {
+      cancelledSessions.push(request as { flowId: string; providerId: string });
+      return { cancelled: true };
+    },
+    "providers:validateOnboardingApiKey": (providerId, key) => ({
+      provider: {
+        id: String(providerId),
+        kind: providerId === "anthropic" ? "anthropic" : "openai",
+        label: providerId === "anthropic" ? "Anthropic" : "OpenAI",
+        baseUrl: "https://api.anthropic.com/v1",
+        models: ["claude-sonnet-4-5", "claude-haiku-4-5"],
+        defaultModel: "claude-sonnet-4-5",
+        needsKey: true,
+        hasKey: Boolean(key),
+        isBuiltin: true,
+        deployment: "hosted",
+      },
+    }),
+  });
+  await flush();
+  await flush();
+
+  // Privacy & billing notes disclosure
+  const privacyBtn = screen.getByRole("button", { name: "Privacy & billing notes" });
+  assert.equal(privacyBtn.getAttribute("aria-expanded"), "false");
+  assert.equal(document.querySelector("[data-onboarding-tts-privacy]"), null);
+  fireEvent.click(privacyBtn);
+  assert.equal(privacyBtn.getAttribute("aria-expanded"), "true");
+  const ttsNote = document.querySelector("[data-onboarding-tts-privacy]");
+  assert.ok(ttsNote);
+  assert.match(ttsNote.textContent ?? "", /Settings → Text to Speech/u);
+  assert.match(ttsNote.textContent ?? "", /Google charges may apply/u);
+
+  // Antigravity never auto-installs; sign-in button stays disabled while runtime is not_installed
+  assert.equal(channelCalls(calls, "providers:harness:install").length, 0);
+  fireEvent.click(screen.getByRole("button", { name: /Google Antigravity/u }));
+  await flush();
+  await flush();
+  assert.equal(channelCalls(calls, "providers:harness:install").length, 0);
+  assert.ok(screen.getByRole("button", { name: "Install Google Antigravity" }));
+  const googleSignInBtn = screen.getByRole("button", { name: "Sign in with Google" });
+  assert.equal(googleSignInBtn.hasAttribute("disabled"), true);
+
+  // Inline Gemini setup uses createProviderAuthSession without modal dialogs or Pi jargon
+  fireEvent.click(screen.getByRole("button", { name: /Google Gemini/u }));
+  await flush();
+  const geminiMethodBtn = screen.getByRole("button", { name: "Paste Gemini API key" });
+  assert.equal(document.body.textContent?.includes("Pi owns"), false);
+  fireEvent.click(geminiMethodBtn);
+  await flush();
+  const activeFlow = startedFlows[0];
+  assert.ok(activeFlow);
+  assert.equal(activeFlow.providerId, "google");
+  assert.equal(activeFlow.authType, "api_key");
+  act(() => {
+    emitBotTestNotification("providers:auth:prompt", {
+      flowId: activeFlow.flowId,
+      providerId: "google",
+      promptId: "p-1",
+      type: "secret",
+      message: "Enter your Gemini key",
+    });
+  });
+  await flush();
+  assert.ok(screen.getByLabelText("Enter your Gemini key"));
+
+  // Switching to Anthropic cancels the active Gemini auth session and clears fields
+  fireEvent.click(screen.getByRole("button", { name: /Anthropic API key/u }));
+  await flush();
+  assert.deepEqual(cancelledSessions, [{ flowId: activeFlow.flowId, providerId: "google" }]);
+
+  const continueBtn = screen.getByRole("button", { name: /Continue/u });
+  assert.equal(continueBtn.hasAttribute("disabled"), true);
+  assert.equal(continueBtn.getAttribute("aria-describedby"), "onboarding-next-blocked-reason");
+
+  const keyInput = screen.getByLabelText("API key");
+  fireEvent.change(keyInput, { target: { value: "  sk-ant-test-key  " } });
+  fireEvent.click(screen.getByRole("button", { name: "Validate key" }));
+  await flush();
+  await flush();
+
+  assert.deepEqual(channelCalls(calls, "providers:validateOnboardingApiKey"), [
+    ["anthropic", "sk-ant-test-key"],
+  ]);
+  assert.ok(screen.getByText(/Key verified — 2 models available\./u));
+
+  fireEvent.click(screen.getByRole("button", { name: /Continue/u }));
+  await flush();
+  await flush();
+  assert.ok(screen.getByRole("heading", { name: "Project folder & safety" }));
+});
+
+test("Step 2 LM Studio keeps blank URL canonical on Continue, supports Check server, and More providers filters by search", async () => {
+  let savedDraft: unknown = null;
+  const { calls } = renderGate({
+    "app:getOnboardingState": () =>
+      makeSnapshot({ lastSatisfiedStep: "profile", profileReady: true }),
+    "providers:test": () => ({
+      models: ["qwen2.5-coder-7b", "llama-3.2-3b"],
+      recommendedModel: "qwen2.5-coder-7b",
+    }),
+    "providers:save": (provider) => {
+      savedDraft = provider;
+      return { ...(provider as Provider), hasKey: false };
+    },
+  });
+  await flush();
+  await flush();
+
+  // Group 4 More providers excludes Google/OpenRouter by default, includes DeepSeek, and matches Google when searched
+  const moreBtn = screen.getByRole("button", { name: /More providers & custom endpoints/u });
+  fireEvent.click(moreBtn);
+  const moreContainer = document.getElementById("onboarding-more-providers");
+  assert.ok(moreContainer);
+  assert.ok(within(moreContainer).getByRole("button", { name: /DeepSeek/u }));
+  assert.equal(within(moreContainer).queryByRole("button", { name: /OpenRouter/u }), null);
+
+  const searchInput = within(moreContainer).getByPlaceholderText("Search providers…");
+  fireEvent.change(searchInput, { target: { value: "openrouter" } });
+  assert.ok(within(moreContainer).getByRole("button", { name: /OpenRouter/u }));
+
+  // Select LM Studio in Group 3 without editing the URL input
+  fireEvent.click(screen.getByRole("button", { name: /LM Studio/u }));
+  const urlInput = screen.getByLabelText("Server URL") as HTMLInputElement;
+  assert.equal(urlInput.value, "");
+  assert.equal(urlInput.placeholder, "http://127.0.0.1:1234/v1");
+
+  fireEvent.click(screen.getByRole("button", { name: "Check server" }));
+  await flush();
+  await flush();
+  assert.ok(screen.getByText(/Server reachable — 2 models found\./u));
+
+  // Continue discovers, saves canonical http://127.0.0.1:1234/v1, and advances to Step 3
+  fireEvent.click(screen.getByRole("button", { name: /Continue/u }));
+  await flush();
+  await flush();
+
+  assert.equal((savedDraft as { id: string; baseUrl: string })?.id, "custom:lmstudio");
+  assert.equal(
+    (savedDraft as { id: string; baseUrl: string })?.baseUrl,
+    "http://127.0.0.1:1234/v1",
   );
+  assert.ok(channelCalls(calls, "app:setOnboardingProgress").some((args) => args[1] === "custom:lmstudio"));
+  assert.ok(screen.getByRole("heading", { name: "Project folder & safety" }));
+});
+
+test("Skip provider sets deferred outcome and displays skipped banner on Step 3", async () => {
+  const { calls } = renderGate({
+    "app:getOnboardingState": () =>
+      makeSnapshot({ lastSatisfiedStep: "profile", profileReady: true }),
+  });
+  await flush();
+  await flush();
+
+  fireEvent.click(screen.getByRole("button", { name: "Skip provider" }));
+  await flush();
+  await flush();
+
+  assert.deepEqual(channelCalls(calls, "app:setOnboardingOutcome"), [["deferred", undefined]]);
+  assert.ok(
+    screen.getByText(
+      "Provider setup skipped — connect a provider anytime in Settings → Providers.",
+    ),
+  );
+});
+
+test("Step 3 chooses optional folder, applies starter permission only to picked workspace, shows Full access warning, and supports Cmd+Enter", async () => {
+  const picked: Workspace = {
+    id: "ws-picked",
+    name: "aiden-demo",
+    folderPath: "/Users/ada/aiden-demo",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const openedWorkspaceIds: string[] = [];
+
+  const { calls } = renderGate(
+    {
+      "app:getOnboardingState": () =>
+        makeSnapshot({
+          lastSatisfiedStep: "provider",
+          profileReady: true,
+          providerReady: true,
+          selectedProviderId: "anthropic",
+        }),
+      "workspaces:createFromFolder": () => picked,
+      "workspaces:update": (id, patch) => ({
+        ...picked,
+        id: String(id),
+        ...(patch as Partial<Workspace>),
+      }),
+    },
+    {
+      withWorkspaceProvider: true,
+      onOpenNewChatIn: async (workspaceId) => {
+        openedWorkspaceIds.push(workspaceId);
+      },
+    },
+  );
+  await flush();
+  await flush();
+
+  assert.ok(screen.getByRole("heading", { name: "Project folder & safety" }));
+  assert.ok(screen.getByText("No folder selected (general chat)"));
+
+  fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
+  await flush();
+  await flush();
+
+  assert.ok(screen.getByText("aiden-demo"));
+  assert.ok(screen.getByText("/Users/ada/aiden-demo"));
+
+  // Clear and re-pick
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  assert.ok(screen.getByText("No folder selected (general chat)"));
+  fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
+  await flush();
+
+  const permGroup = screen.getByRole("radiogroup", { name: "Starter workspace permission" });
+  const askRadio = within(permGroup).getByRole("radio", { name: /Ask first/u });
+  const fullRadio = within(permGroup).getByRole("radio", { name: /Full access/u });
+  assert.equal(askRadio.getAttribute("aria-checked"), "true");
+  assert.equal(screen.queryByRole("note"), null);
+
+  fireEvent.click(fullRadio);
+  assert.equal(fullRadio.getAttribute("aria-checked"), "true");
+  assert.ok(
+    screen.getByText(
+      /Full access lets Aiden edit files and run shell commands in this starter workspace without asking each time\./u,
+    ),
+  );
+
+  // Cmd+Enter finishes onboarding, updates only the picked workspace, opens new chat, and marks completed
+  fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+  await flush();
+  await flush();
+
+  assert.deepEqual(channelCalls(calls, "workspaces:update"), [
+    ["ws-picked", { permission: "full" }],
+  ]);
+  assert.equal(channelCalls(calls, "settings:set").length, 0);
+  assert.deepEqual(openedWorkspaceIds, ["ws-picked"]);
+  assert.deepEqual(channelCalls(calls, "app:setOnboardingOutcome"), [
+    ["completed", "anthropic"],
+  ]);
+  assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
+});
+
+test("Step 3 updates active workspace permission when no folder was picked and renders cleanly without WorkspaceProvider", async () => {
+  const starterWs: Workspace = {
+    id: "ws-starter",
+    name: "Starter",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const { calls } = renderGate(
+    {
+      "app:getOnboardingState": () =>
+        makeSnapshot({
+          lastSatisfiedStep: "provider",
+          profileReady: true,
+          providerReady: true,
+          selectedProviderId: "openai",
+        }),
+      "workspaces:list": () => [starterWs],
+      "workspaces:update": (id, patch) => ({
+        ...starterWs,
+        id: String(id),
+        ...(patch as Partial<Workspace>),
+      }),
+    },
+    { withWorkspaceProvider: true },
+  );
+  await flush();
+  await flush();
+
+  const permGroup = screen.getByRole("radiogroup", { name: "Starter workspace permission" });
+  fireEvent.click(within(permGroup).getByRole("radio", { name: /No access/u }));
+  fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+  await flush();
+  await flush();
+
+  assert.deepEqual(channelCalls(calls, "workspaces:update"), [
+    ["ws-starter", { permission: "none" }],
+  ]);
+  assert.deepEqual(channelCalls(calls, "app:setOnboardingOutcome"), [["completed", "openai"]]);
+});
+
+/** Rendered markup as the reader sees its text. */
+function markupText(markup: string): string {
+  return markup
+    .replace(/<[^>]+>/gu, " ")
+    .replace(/&amp;/gu, "&")
+    .replace(/&quot;/gu, '"')
+    .replace(/&#x27;/gu, "'")
+    .replace(/\s+/gu, " ");
+}
+const galleryMarkup = renderToStaticMarkup(
+  <OnboardingFeatureGallery features={onboardingFeatures} platform="darwin" />,
+);
+const featurePresentation = markupText(galleryMarkup);
+const galleryTiles = galleryMarkup.match(/<article\b[\s\S]*?<\/article>/gu) ?? [];
+function tileMarkup(id: string): string {
+  const tile = galleryTiles.find((markup) => markup.includes(`data-onboarding-feature="${id}"`));
+  assert.ok(tile, `missing tour tile ${id}`);
+  return tile;
+}
+
+test("the feature-tour bento gallery renders grouped shipped capabilities with hover and focus descriptions", () => {
   assert.match(featurePresentation, /Queue follow-ups, edit them, or steer the next response/u);
-  assert.match(galleryMarkup, new RegExp(`data-onboarding-feature-count="${onboardingFeatures.length}"`, "u"));
+  assert.match(
+    galleryMarkup,
+    new RegExp(`data-onboarding-feature-count="${onboardingFeatures.length}"`, "u"),
+  );
   for (const hero of onboardingFeatures.filter((feature) => feature.size === "hero")) {
-    assert.match(tileMarkup(hero.id), /^<article [^>]*class="[^"]*col-span-4 row-span-2/u, hero.id);
+    assert.match(
+      tileMarkup(hero.id),
+      /^<article [^>]*class="[^"]*col-span-4 row-span-2/u,
+      hero.id,
+    );
   }
   assert.match(galleryMarkup, /group-hover:opacity-100/u);
   assert.match(galleryMarkup, /group-focus:opacity-100/u);
@@ -343,7 +851,6 @@ test("the final step is a complete grouped bento gallery with hover descriptions
     /Search the live web when needed—on by default with anonymous Exa, with a reviewed provider zoo in Settings\./u,
   );
   assert.doesNotMatch(featurePresentation, /choose to connect it/u);
-  assert.match(source, /Phone and tablet access starts off[\s\S]*?Settings →\s*Connections/u);
   for (const group of [
     "Build in your workspace",
     "Choose and extend",
@@ -384,9 +891,14 @@ test("the final step is a complete grouped bento gallery with hover descriptions
   assert.match(featurePresentation, /reopen it with sanitized local history/u);
   assert.match(featurePresentation, /explicitly choose an image-understanding companion/u);
   assert.match(featurePresentation, /workspace agent show raster images inline/u);
-  assert.match(featurePresentation, /Each Bot keeps one chat, remembers what matters to you, and can check in on a schedule/u);
-  // Bot computers are opt-in: the tile points to Settings and promises no download before Set up.
-  assert.match(featurePresentation, /Set it up in Settings → Bot computers; nothing downloads until you choose Set up\./u);
+  assert.match(
+    featurePresentation,
+    /Each Bot keeps one chat, remembers what matters to you, and can check in on a schedule/u,
+  );
+  assert.match(
+    featurePresentation,
+    /Set it up in Settings → Bot computers; nothing downloads until you choose Set up\./u,
+  );
   assert.match(
     featurePresentation,
     /Ask Aiden in any chat to schedule recurring work, review its unattended access/u,
@@ -403,30 +915,53 @@ test("the final step is a complete grouped bento gallery with hover descriptions
   assert.match(featurePresentation, /Browser profiles keep their own local sign-ins/u);
   assert.match(featurePresentation, /Incognito is temporary/u);
   assert.doesNotMatch(featurePresentation, /Designer Mode|Image Generation|Proactive nudges/u);
+  assert.match(
+    featurePresentation,
+    /Connected services may also provide guidance for using those tools\./u,
+  );
+  assert.match(featurePresentation, /read the resources they share/u);
+  assert.doesNotMatch(galleryMarkup, /data-onboarding-feature="formFill"/u);
+  assert.doesNotMatch(featurePresentation, /form fill/iu);
+  assert.match(
+    featurePresentation,
+    /global and workspace AGENTS\.md guidance, refreshing it between model turns/u,
+  );
+  assert.match(
+    featurePresentation,
+    /On your phone, expand folders on demand and preview source before editing\./u,
+  );
 });
 
 test("every tour tile draws its own themed illustration without raster assets", () => {
   const ids = onboardingFeatures.map((feature) => feature.id);
   assert.equal(new Set(ids).size, ids.length);
-  assert.deepEqual(new Set(Object.keys(FEATURE_ART)), new Set(ids), "every tile has art and no art is orphaned");
+  assert.deepEqual(
+    new Set(Object.keys(FEATURE_ART)),
+    new Set(ids),
+    "every tile has art and no art is orphaned",
+  );
   assert.equal(galleryTiles.length, onboardingFeatures.length);
   for (const feature of onboardingFeatures) {
     const tile = tileMarkup(feature.id);
-    assert.match(tile, new RegExp(`<div aria-hidden="true" class="oa-art" data-onboarding-art="${feature.id}"`, "u"));
+    assert.match(
+      tile,
+      new RegExp(`<div aria-hidden="true" class="oa-art" data-onboarding-art="${feature.id}"`, "u"),
+    );
     assert.doesNotMatch(
       tile,
       /<img\b|<picture\b|url\([^)]*\.(?:png|jpe?g|webp|gif|avif)\b|data:image\/(?!svg)/iu,
       `${feature.id} must not load raster art`,
     );
   }
-  // Neighbouring tiles never share a tint, in the tour each platform really shows.
   for (const [name, host] of [
     ["Apple silicon Mac", hostPlatformCapabilities("darwin", "arm64")],
     ["Intel Mac", hostPlatformCapabilities("darwin", "x64")],
     ["Linux", hostPlatformCapabilities("linux", "x64")],
   ] as const) {
     const shown = visibleOnboardingFeatures(onboardingFeatures, host);
-    const markup = renderToStaticMarkup(<OnboardingFeatureGallery features={shown} platform="darwin" />);
+    const markup = renderToStaticMarkup(
+      <OnboardingFeatureGallery features={shown} platform="darwin" />,
+    );
     const tiles = markup.match(/<article\b[\s\S]*?<\/article>/gu) ?? [];
     assert.equal(tiles.length, shown.length, name);
     for (const group of ["create", "extend", "control"] as const) {
@@ -434,7 +969,10 @@ test("every tour tile draws its own themed illustration without raster assets", 
       for (const feature of shown.filter((item) => item.group === group)) {
         const tile = tiles.find((item) => item.includes(`data-onboarding-feature="${feature.id}"`));
         const tint = tile ? /--oa-tint:var\(--bot-avatar-([a-z]+)\)/u.exec(tile)?.[1] : undefined;
-        assert.ok(tint && (BOT_AVATAR_COLORS as readonly string[]).includes(tint), `${name}: ${feature.id} tint ${tint}`);
+        assert.ok(
+          tint && (BOT_AVATAR_COLORS as readonly string[]).includes(tint),
+          `${name}: ${feature.id} tint ${tint}`,
+        );
         assert.notEqual(tint, previousTint, `${name}: ${feature.id} repeats its neighbour's tint`);
         previousTint = tint;
       }
@@ -461,53 +999,6 @@ test("the command palette tile draws the shortcuts of the platform it runs on", 
   assert.doesNotMatch(linux, /[⌘⇧⌥]/u);
 });
 
-test("primary AI choices include custom setup without opening advanced providers", () => {
-  assert.match(source, /\["openai-signin", "lmstudio", "ollama", "custom"\]/u);
-  for (const title of ["ChatGPT", "LM Studio", "Ollama", "Other Custom Provider"]) {
-    assert.ok(source.includes(`title: "${title}"`));
-  }
-  assert.match(source, /<ProviderEditor[\s\S]*?layer="onboarding"[\s\S]*?requireReady/u);
-  const editor = readFileSync(new URL("./settings/provider-editor.tsx", import.meta.url), "utf8");
-  assert.match(editor, /requireReady &&/u);
-  assert.match(editor, /models.length === 0/u);
-  assert.match(editor, /defaultModelIsHidden/u);
-  assert.match(editor, /await onSaved\(\)/u);
-});
-
-
-test("Connectors onboarding discloses service-supplied tool guidance", () => {
-  assert.match(featurePresentation, /Connected services may also provide guidance for using those tools\./u);
-});
-
-test("Connectors tour explains connected-service resource reads", () => {
-  assert.match(featurePresentation, /read the resources they share/u);
-});
-
-test("blocked form filling is not advertised as a shipped tour feature", () => {
-  assert.doesNotMatch(galleryMarkup, /data-onboarding-feature="formFill"/u);
-  assert.doesNotMatch(featurePresentation, /form fill/iu);
-});
-
-test("workspace tour discloses AGENTS instruction loading and refresh", () => {
-  assert.match(featurePresentation, /global and workspace AGENTS\.md guidance, refreshing it between model turns/u);
-});
-
-
-test("provider onboarding explains separate opt-in and cloud speech privacy without network setup", () => {
-  const disclosure = source.slice(source.indexOf("data-onboarding-tts-privacy"), source.indexOf("</Text>", source.indexOf("data-onboarding-tts-privacy")));
-  assert.match(disclosure, /off by default/u);
-  assert.match(disclosure, /Settings → Text to Speech/u);
-  assert.match(disclosure, /response text to Google/u);
-  assert.match(disclosure, /local-model replies/u);
-  assert.match(disclosure, /charges may apply/u);
-  assert.doesNotMatch(source, /ttsApi\.(start|preview)/u);
-});
-
-test("feature tour introduces native folder browsing and source previews", () => {
-  assert.match(featurePresentation, /On your phone, expand folders on demand and preview source before editing\./u);
-});
-
-
 test("platform feature filtering preserves classifier consent and unavailable-feature boundaries", () => {
   const features = [
     { id: "models", description: "Platform model choices" },
@@ -516,14 +1007,27 @@ test("platform feature filtering preserves classifier consent and unavailable-fe
     { id: "bots", description: "Configure a Bot." },
     { id: "botComputers", description: "Give a Bot a computer." },
   ];
-  const linux = visibleOnboardingFeatures(features, { platform: "linux", computerUse: false, bots: false, botComputers: false });
-  assert.deepEqual(linux.map(({ id }) => id), ["models", "commands"]);
+  const linux = visibleOnboardingFeatures(features, {
+    platform: "linux",
+    computerUse: false,
+    bots: false,
+    botComputers: false,
+  });
+  assert.deepEqual(
+    linux.map(({ id }) => id),
+    ["models", "commands"],
+  );
   assert.match(linux[0]!.description, /classifiers.*approve sending it; provider charges/u);
   assert.match(linux[0]!.description, /Enable local llama.cpp classification.*More options/u);
   assert.doesNotMatch(linux[0]!.description, /Apple/u);
   assert.match(linux[1]!.description, /Ctrl-K/u);
   assert.equal(features[1]!.description, "Use Command-K to open commands.");
-  const mac = visibleOnboardingFeatures(features, { platform: "darwin", computerUse: true, bots: true, botComputers: true });
+  const mac = visibleOnboardingFeatures(features, {
+    platform: "darwin",
+    computerUse: true,
+    bots: true,
+    botComputers: true,
+  });
   assert.equal(mac.length, 5);
   assert.match(mac[0]!.description, /Apple models/u);
   assert.match(mac[0]!.description, /classifiers.*approve sending it; provider charges/u);
@@ -535,7 +1039,11 @@ test("the Bot computers tile shows only where a Bot can have its own macOS compu
     visibleOnboardingFeatures(onboardingFeatures, host).map(({ id }) => id);
   const appleSilicon = tiles(hostPlatformCapabilities("darwin", "arm64"));
   assert.ok(appleSilicon.includes("botComputers"));
-  assert.equal(appleSilicon.indexOf("botComputers"), appleSilicon.indexOf("bots") + 1, "it follows Meet your Bots");
+  assert.equal(
+    appleSilicon.indexOf("botComputers"),
+    appleSilicon.indexOf("bots") + 1,
+    "it follows Meet your Bots",
+  );
   for (const [name, host] of [
     ["Intel Mac", hostPlatformCapabilities("darwin", "x64")],
     ["Linux", hostPlatformCapabilities("linux", "arm64")],
