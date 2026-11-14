@@ -4,7 +4,6 @@ import {
   E2E_PROFILE_NAME,
   expect,
   readJsonFile,
-  skipBotsOnboardingStep,
   test,
 } from "./fixtures";
 
@@ -23,13 +22,6 @@ test.describe("usage data", () => {
 
   test("is on in onboarding, and turning it off in Settings survives relaunch", async ({ aiden }) => {
     const onboarding = aiden.page.locator('section[aria-label="Set up Aiden"]');
-    await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-    await onboarding.getByRole("button", { name: /^Next/u }).click();
-    const lmStudio = onboarding.getByRole("button", { name: /LM Studio.*Use models running in LM Studio/u });
-    await lmStudio.click();
-    await onboarding.getByRole("button", { name: /^Next/u }).click();
-    await skipBotsOnboardingStep(onboarding);
-
     await expect(onboarding.getByRole("switch", USAGE_SWITCH)).toBeChecked();
     await onboarding.getByRole("button", { name: "What’s sent" }).click();
     const sheet = aiden.page.getByRole("dialog", { name: "What’s sent" });
@@ -37,7 +29,12 @@ test.describe("usage data", () => {
     await sheet.getByRole("button", { name: "Close" }).click();
     await expect(sheet).toBeHidden();
 
-    await onboarding.getByRole("button", { name: "Start using Aiden" }).click();
+    await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
+    await onboarding.getByRole("button", { name: /^Continue/u }).click();
+    const lmStudio = onboarding.getByRole("button", { name: /LM Studio.*Use models running in LM Studio/u });
+    await lmStudio.click();
+    await onboarding.getByRole("button", { name: /^Continue/u }).click();
+    await onboarding.getByRole("button", { name: /^Start using Aiden/u }).click();
     await expect(onboarding).toBeHidden();
     // A new install answered the question in onboarding, so the upgrade notice never appears.
     await expect(aiden.page.getByRole("region", { name: "Aiden now shares anonymous usage data" })).toHaveCount(0);

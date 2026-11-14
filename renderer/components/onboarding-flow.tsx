@@ -70,6 +70,7 @@ import {
 import { queryKeys, useCodexProviderStatus, useProviders } from "../lib/queries";
 import { persistModelSelection } from "../lib/use-model-selection";
 import type {
+  AppSettings,
   Provider,
   ProviderAuthEvent,
   ProviderAuthPrompt,
@@ -79,8 +80,8 @@ import type {
 import type { NativeThemeInfo } from "../preload";
 import {
   leadingClusterOffset,
-  useTrailingWindowControlsClearance,
   useWindowChrome,
+  useWindowControlsInset,
 } from "../lib/window-chrome";
 import { useActiveWorkspace } from "../lib/workspace-context";
 import { harnessSignInHint, isAcpHarnessProvider } from "../shared/acp-harness";
@@ -557,8 +558,7 @@ export function OnboardingFlow({
 } = {}) {
   const queryClient = useQueryClient();
   const windowChrome = useWindowChrome();
-  const topBarRef = React.useRef<HTMLElement>(null);
-  const trailingClearance = useTrailingWindowControlsClearance(topBarRef);
+  const windowControlsInset = useWindowControlsInset();
   const newChatActions = useOptionalNewChatActions();
   const workspaceCtx = useOptionalActiveWorkspace();
   const providers = useProviders();
@@ -819,6 +819,28 @@ export function OnboardingFlow({
     });
   }, []);
 
+  const syncOnboardingSettingsCache = React.useCallback(
+    (snapshot: OnboardingSnapshot) => {
+      queryClient.setQueryData<AppSettings>(queryKeys.settings, (current) =>
+        current
+          ? {
+              ...current,
+              onboarding: {
+                version: snapshot.version,
+                outcome: snapshot.outcome,
+                lastSatisfiedStep: snapshot.lastSatisfiedStep,
+                ...(snapshot.selectedProviderId
+                  ? { selectedProviderId: snapshot.selectedProviderId }
+                  : {}),
+              },
+            }
+          : current,
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+    },
+    [queryClient],
+  );
+
   const loadOnboarding = React.useCallback(
     async (reopen = false) => {
       const generation = loadGenerationRef.current + 1;
@@ -832,6 +854,7 @@ export function OnboardingFlow({
           : await appApi.getOnboardingState(!shouldShowOnboarding());
         if (loadGenerationRef.current !== generation) return;
         onboardingSnapshotRef.current = snapshot;
+        if (reopen) syncOnboardingSettingsCache(snapshot);
         readyProviderIdRef.current = snapshot.selectedProviderId ?? null;
         setProviderSkipped(false);
         const reached = onboardingStepIndex(snapshot);
@@ -856,7 +879,7 @@ export function OnboardingFlow({
         setOpen(true);
       }
     },
-    [queryClient],
+    [queryClient, syncOnboardingSettingsCache],
   );
 
   React.useEffect(() => {
@@ -1295,9 +1318,10 @@ export function OnboardingFlow({
       .setOnboardingOutcome("deferred")
       .then((snapshot) => {
         onboardingSnapshotRef.current = snapshot;
+        syncOnboardingSettingsCache(snapshot);
       })
       .catch(() => undefined);
-  }, [cancelActiveAuthSession, selectProviderChoice, stateReady]);
+  }, [cancelActiveAuthSession, selectProviderChoice, stateReady, syncOnboardingSettingsCache]);
 
   const openCustomProviderEditor = React.useCallback(() => {
     setCustomProvider(
@@ -1530,6 +1554,7 @@ export function OnboardingFlow({
         verifiedProviderId,
       );
       onboardingSnapshotRef.current = snapshot;
+      syncOnboardingSettingsCache(snapshot);
       clearLegacyOnboardingCompletion();
       setOpen(false);
       focusRegionWhenShown("composer");
@@ -1556,6 +1581,7 @@ export function OnboardingFlow({
     savedCustomProvider,
     selectedBuiltinProvider,
     step,
+    syncOnboardingSettingsCache,
     usageShownEnabled,
     validateHostedApiKey,
     validatedHosted?.choice,
@@ -1719,10 +1745,9 @@ export function OnboardingFlow({
         className="flex h-full min-h-0 w-full flex-col"
       >
         <header
-          ref={topBarRef}
           style={{
             paddingLeft: leadingClusterOffset(windowChrome),
-            paddingRight: Math.max(16, trailingClearance + 12),
+            paddingRight: Math.max(16, windowControlsInset + 12),
           }}
           className="drag-region grid h-13 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3"
         >
@@ -1943,7 +1968,7 @@ export function OnboardingFlow({
 
                   {/* Group 1 — Sign in */}
                   <div className="space-y-1.5">
-                    <Text variant="small-strong" color="tertiary" className="block px-1">
+                    <Text as="h3" variant="small-strong" color="tertiary" className="block px-1">
                       Sign in
                     </Text>
                     <div className="space-y-2">
@@ -2024,7 +2049,7 @@ export function OnboardingFlow({
 
                   {/* Group 2 — API Keys (BYOK) */}
                   <div className="space-y-1.5">
-                    <Text variant="small-strong" color="tertiary" className="block px-1">
+                    <Text as="h3" variant="small-strong" color="tertiary" className="block px-1">
                       API keys
                     </Text>
                     <div className="space-y-2">
@@ -2096,7 +2121,7 @@ export function OnboardingFlow({
 
                   {/* Group 3 — Local & Private Models */}
                   <div className="space-y-1.5">
-                    <Text variant="small-strong" color="tertiary" className="block px-1">
+                    <Text as="h3" variant="small-strong" color="tertiary" className="block px-1">
                       Local &amp; private models
                     </Text>
                     <div className="space-y-2">

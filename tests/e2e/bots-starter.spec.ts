@@ -1,5 +1,5 @@
 import { botFixture } from "../../renderer/main/bots/test-fixtures";
-import { E2E_PROFILE_NAME, expect, finishLmStudioOnboarding, test } from "./fixtures";
+import { expect, finishLmStudioOnboarding, test } from "./fixtures";
 
 // The e2e profile has no macOS Keychain authority, so the real Bot store cannot
 // open (bots:list fails with "Bot bootstrap marker could not be updated"). Only
@@ -243,9 +243,9 @@ test("an empty Bots list opens a starter Bot chat, sends to it, and answers its 
     ]);
 });
 
-// Onboarding decides whether to offer "Meet your first Bot" when it loads, so
-// the Bot IPC is substituted first and the window reloaded.
-test("onboarding Start Chat creates the starter Bot and opens its chat when setup finishes", async ({ aiden }) => {
+// Post-onboarding Get started strip offers "Try a Bot" on empty new chats,
+// opening the "Meet your first Bot" dialog and jumping straight into the new Bot's chat.
+test("post-onboarding Try a Bot creates the starter Bot and opens its chat focused", async ({ aiden }) => {
   const { page } = aiden;
   const bot = botFixture({ id: "bot-chief", name: "Chief of Staff", description: "Keeps your week on track" });
   await aiden.app.evaluate(({ ipcMain }, fixture) => {
@@ -274,25 +274,21 @@ test("onboarding Start Chat creates the starter Bot and opens its chat when setu
   }, bot);
   await page.reload();
 
-  const onboarding = page.locator('section[aria-label="Set up Aiden"]');
-  await expect(onboarding).toBeVisible();
-  const next = onboarding.getByRole("button", { name: /^Next/u });
-  await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-  await next.click();
-  const lmStudio = onboarding.getByRole("button", { name: /LM Studio.*Use models running in LM Studio/u });
-  await lmStudio.click();
-  await next.click();
+  await finishLmStudioOnboarding(page);
 
-  await expect(onboarding.getByRole("heading", { name: "Meet your first Bot" })).toBeVisible();
-  const starters = onboarding.getByRole("list", { name: "Starter Bots" });
+  const getStarted = page.getByRole("region", { name: "Get started" });
+  await expect(getStarted).toBeVisible();
+  await getStarted.getByRole("button", { name: "Try a Bot" }).click();
+
+  const starterDialog = page.getByRole("dialog", { name: "Meet your first Bot" });
+  await expect(starterDialog).toBeVisible();
+  const starters = starterDialog.getByRole("list", { name: "Starter Bots" });
   await starters
     .getByRole("listitem")
     .filter({ hasText: "Chief of Staff" })
     .getByRole("button", { name: "Start chat", exact: true })
     .click();
-  await expect(onboarding.getByRole("heading", { name: "Everything Aiden brings together" })).toBeVisible();
-  await onboarding.getByRole("button", { name: "Start using Aiden" }).click();
-  await expect(onboarding).toBeHidden();
+  await expect(starterDialog).toBeHidden();
 
   await expect(page.getByPlaceholder("Ask Chief of Staff")).toBeVisible();
   // Ready to type in the Bot's chat straight away.

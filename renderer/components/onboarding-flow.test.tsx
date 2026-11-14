@@ -20,8 +20,10 @@ import {
   type OnboardingProviderChoice,
 } from "../lib/onboarding-provider.js";
 import { NewChatActionsProvider } from "../lib/new-chat-actions.js";
+import { queryKeys } from "../lib/queries.js";
+import { setWindowControlsWidth } from "../lib/window-chrome.js";
 import { WorkspaceProvider } from "../lib/workspace-context.js";
-import type { Provider, Workspace } from "../lib/types.js";
+import type { AppSettings, Provider, Workspace } from "../lib/types.js";
 import type { NativeThemeInfo } from "../preload.js";
 import { createDefaultAppearanceConfig } from "../shared/appearance.js";
 import { BOT_AVATAR_COLORS } from "../shared/bots.js";
@@ -33,6 +35,7 @@ import { hostPlatformCapabilities } from "../../main/services/host-platform-capa
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  setWindowControlsWidth(0);
 });
 
 function flush(): Promise<void> {
@@ -146,6 +149,7 @@ function renderGate(
   handlers: Record<string, (...args: unknown[]) => unknown> = {},
   options: {
     withWorkspaceProvider?: boolean;
+    windowChrome?: "mac" | "aiden" | "system";
     onOpenNewChatIn?: (workspaceId: string) => Promise<void>;
     nativeTheme?: {
       getInfo: () => Promise<NativeThemeInfo>;
@@ -201,6 +205,11 @@ function renderGate(
   };
 
   const calls = installBotTestIpc(baseHandlers);
+  if (options.windowChrome) {
+    (window.aidenAPI as unknown as { window?: { chrome: string } }).window = {
+      chrome: options.windowChrome,
+    };
+  }
   if (options.nativeTheme) {
     (window.aidenAPI as unknown as { nativeTheme: unknown }).nativeTheme = options.nativeTheme;
   }
@@ -766,7 +775,9 @@ test("Step 3 updates active workspace permission when no folder was picked and r
     createdAt: 1,
     updatedAt: 1,
   };
-  const { calls } = renderGate(
+  setWindowControlsWidth(96);
+
+  const { calls, client } = renderGate(
     {
       "app:getOnboardingState": () =>
         makeSnapshot({
@@ -782,10 +793,16 @@ test("Step 3 updates active workspace permission when no folder was picked and r
         ...(patch as Partial<Workspace>),
       }),
     },
-    { withWorkspaceProvider: true },
+    { withWorkspaceProvider: true, windowChrome: "aiden" },
   );
+  client.setQueryData<AppSettings>(queryKeys.settings, {
+    onboarding: { version: 2, outcome: "incomplete", lastSatisfiedStep: "provider" },
+  });
   await flush();
   await flush();
+
+  const header = screen.getByRole("region", { name: "Set up Aiden" }).querySelector("header");
+  assert.equal(header?.style.paddingRight, "108px");
 
   const permGroup = screen.getByRole("radiogroup", { name: "Starter workspace permission" });
   fireEvent.click(within(permGroup).getByRole("radio", { name: /No access/u }));
@@ -797,6 +814,7 @@ test("Step 3 updates active workspace permission when no folder was picked and r
     ["ws-starter", { permission: "none" }],
   ]);
   assert.deepEqual(channelCalls(calls, "app:setOnboardingOutcome"), [["completed", "openai"]]);
+  assert.equal(client.getQueryData<AppSettings>(queryKeys.settings)?.onboarding?.outcome, "completed");
 });
 
 /** Rendered markup as the reader sees its text. */
@@ -819,7 +837,7 @@ function tileMarkup(id: string): string {
   return tile;
 }
 
-test("the feature-tour bento gallery renders grouped shipped capabilities with hover and focus descriptions", () => {
+test("the feature-tour bento gallery renders grouped shipped capabilities with always-visible descriptions", () => {
   assert.match(featurePresentation, /Queue follow-ups, edit them, or steer the next response/u);
   assert.match(
     galleryMarkup,
@@ -832,8 +850,11 @@ test("the feature-tour bento gallery renders grouped shipped capabilities with h
       hero.id,
     );
   }
-  assert.match(galleryMarkup, /group-hover:opacity-100/u);
-  assert.match(galleryMarkup, /group-focus:opacity-100/u);
+  assert.equal(
+    (galleryMarkup.match(/data-onboarding-feature-description=/gu) ?? []).length,
+    onboardingFeatures.length,
+  );
+  assert.doesNotMatch(galleryMarkup, /opacity-0[^\n"]*data-onboarding-feature-description/u);
   assert.match(
     featurePresentation,
     /Use Command-K or \/ for app commands, and \$ to attach a reusable skill\./u,

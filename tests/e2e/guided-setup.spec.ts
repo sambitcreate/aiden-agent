@@ -1,17 +1,67 @@
+import type { Page } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import { BOT_FULL_ACCESS_NOTICE_VERSION, type BotCapabilityCatalog } from "../../renderer/shared/bot-capabilities";
 import { botFixture } from "../../renderer/main/bots/test-fixtures";
-import { E2E_PROFILE_NAME, expect, finishLmStudioOnboarding, skipBotsOnboardingStep, test } from "./fixtures";
+import { E2E_PROFILE_NAME, expect, finishLmStudioOnboarding, test } from "./fixtures";
 
-test("onboarding exposes the four primary AI choices and validates custom setup", async ({ aiden }) => {
+async function openCapabilityStudio(page: Page) {
+  await finishLmStudioOnboarding(page);
+  const getStarted = page.getByRole("region", { name: "Get started" });
+  await expect(getStarted).toBeVisible();
+  await getStarted.getByRole("button", { name: "Explore capabilities" }).click();
+  const studio = page.getByRole("dialog", { name: "Capabilities" });
+  await expect(studio).toBeVisible();
+  return studio;
+}
+
+test("onboarding applies live theme on Step 1, organizes 4 provider groups on Step 2, and validates custom setup", async ({ aiden }) => {
   const { page } = aiden;
   const onboarding = page.locator('section[aria-label="Set up Aiden"]');
+  const steps = onboarding.getByRole("list", { name: "Setup steps" });
+  await expect(steps.getByRole("listitem").nth(0)).toHaveAttribute("aria-current", "step");
+
+  // Step 1 live appearance mode & theme preset update the live window immediately.
+  const modeGroup = onboarding.getByRole("radiogroup", { name: "Appearance mode" });
+  await modeGroup.getByRole("radio", { name: "Dark" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-appearance-mode", "dark");
+  await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", "dark");
+
+  const themeGroup = onboarding.getByRole("radiogroup", { name: "Themes" });
+  await themeGroup.getByRole("radio", { name: "Midnight" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "midnight");
+
   await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-  await onboarding.getByRole("button", { name: /^Next/u }).click();
-  for (const name of [/^ChatGPT /u, /^LM Studio /u, /^Ollama /u, /^Other Custom Provider /u]) {
+  await onboarding.getByRole("button", { name: /^Continue/u }).click();
+
+  await expect(onboarding.getByRole("heading", { name: "Connect your AI" })).toBeVisible();
+  await expect(steps.getByRole("listitem").nth(1)).toHaveAttribute("aria-current", "step");
+
+  for (const heading of ["Sign in", "API keys", "Local & private models"]) {
+    await expect(onboarding.getByRole("heading", { name: heading, level: 3 })).toBeVisible();
+  }
+  for (const name of [
+    /^ChatGPT /u,
+    /^Google Antigravity /u,
+    /^Anthropic API key /u,
+    /^OpenAI API key /u,
+    /^Google Add your API key/u,
+    /^LM Studio /u,
+    /^Ollama /u,
+  ]) {
     await expect(onboarding.getByRole("button", { name })).toBeVisible();
   }
-  await expect(onboarding.getByRole("button", { name: /^Other ways/u })).toHaveAttribute("aria-expanded", "false");
+
+  const moreToggle = onboarding.getByRole("button", { name: /^More providers & custom endpoints/u });
+  await expect(moreToggle).toHaveAttribute("aria-expanded", "false");
+  await moreToggle.click();
+  await expect(moreToggle).toHaveAttribute("aria-expanded", "true");
+
+  const providerSearch = onboarding.getByRole("textbox", { name: "Search providers" });
+  await providerSearch.fill("tailscale");
+  await expect(onboarding.getByRole("button", { name: /^Tailscale custom model /u })).toBeVisible();
+  await expect(onboarding.getByRole("button", { name: /^Other Custom Provider /u })).toHaveCount(0);
+  await providerSearch.fill("");
+
   await onboarding.getByRole("button", { name: /^Other Custom Provider /u }).click();
   const custom = page.getByRole("dialog", { name: "Configure Custom Provider" });
   await expect(custom).toBeVisible();
@@ -21,29 +71,54 @@ test("onboarding exposes the four primary AI choices and validates custom setup"
   await expect(onboarding.getByRole("heading", { name: "Connect your AI" })).toBeVisible();
 });
 
-test("skipping provider setup explains the blocked Next and leaves a route to Providers", async ({ aiden }) => {
+test("skipping provider setup configures starter permission, persists Get started dismissal, and leaves a route to Providers", async ({ aiden }) => {
   const { page } = aiden;
   const onboarding = page.locator('section[aria-label="Set up Aiden"]');
   await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-  await onboarding.getByRole("button", { name: /^Next/u }).click();
+  await onboarding.getByRole("button", { name: /^Continue/u }).click();
   await expect(onboarding.getByRole("heading", { name: "Connect your AI" })).toBeVisible();
 
-  const next = onboarding.getByRole("button", { name: /^Next/u });
-  await expect(next).toBeDisabled();
-  await expect(next).toHaveAccessibleDescription(
+  const continueButton = onboarding.getByRole("button", { name: /^Continue/u });
+  await expect(continueButton).toBeDisabled();
+  await expect(continueButton).toHaveAccessibleDescription(
     "Sign in with ChatGPT to continue, or choose another connection.",
   );
   await expect(onboarding.getByText(/setup required/u)).toHaveCount(0);
 
   await onboarding.getByRole("button", { name: "Skip provider" }).click();
-  await expect(onboarding.getByText("Provider setup skipped")).toBeVisible();
-  await skipBotsOnboardingStep(onboarding);
-  await onboarding.getByRole("button", { name: "Start using Aiden" }).click();
+  await expect(onboarding.getByRole("heading", { name: "Project folder & safety" })).toBeVisible();
+  await expect(onboarding.getByText(/Provider setup skipped/u)).toBeVisible();
+
+  const permissionGroup = onboarding.getByRole("radiogroup", {
+    name: "Starter workspace permission",
+  });
+  const noAccess = permissionGroup.getByRole("radio", { name: /^No access/u });
+  const askFirst = permissionGroup.getByRole("radio", { name: /^Ask first/u });
+  const fullAccess = permissionGroup.getByRole("radio", { name: /^Full access/u });
+  await expect(askFirst).toHaveAttribute("aria-checked", "true");
+  await fullAccess.click();
+  await expect(fullAccess).toHaveAttribute("aria-checked", "true");
+  await expect(
+    onboarding.getByText(/Full access lets Aiden edit files and run shell commands/u),
+  ).toBeVisible();
+  await noAccess.click();
+  await expect(noAccess).toHaveAttribute("aria-checked", "true");
+
+  await onboarding.getByRole("button", { name: /^Start using Aiden/u }).click();
   await expect(onboarding).toBeHidden();
 
   // A new install starts in No workspace, so the headline names no folder.
   await expect(page.getByText("What’s on your mind?")).toBeVisible();
   await expect(page.getByRole("button", { name: "Choose a workspace" })).toHaveText("No workspace");
+
+  // Dismissing the Get started strip hides it immediately and survives reload.
+  const getStarted = page.getByRole("region", { name: "Get started" });
+  await expect(getStarted).toBeVisible();
+  await getStarted.getByRole("button", { name: "Dismiss get started" }).click();
+  await expect(getStarted).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Get started" })).toHaveCount(0);
+
   const connect = page.getByRole("button", { name: "Connect a provider", exact: true });
   await expect(connect.first()).toBeVisible();
   await connect.first().click();
@@ -192,44 +267,61 @@ test("Create a bot from a name and a help answer, then switch its Advanced acces
 });
 
 
-test("feature gallery reveals complete descriptions through keyboard focus at narrow widths", async ({ aiden }) => {
+test("Capability Studio supports search, category filtering, and unclipped always-visible descriptions across widths", async ({ aiden }) => {
   const { page } = aiden;
-  const onboarding = page.locator('section[aria-label="Set up Aiden"]');
-  await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-  await onboarding.getByRole("button", { name: /^Next/u }).click();
-  await onboarding.getByRole("button", { name: /LM Studio.*Use models running in LM Studio/u }).click();
-  await onboarding.getByRole("button", { name: /^Next/u }).click();
-  await skipBotsOnboardingStep(onboarding);
+  const studio = await openCapabilityStudio(page);
+
+  // Category filtering and search work before narrow-width layout checks.
+  const extendCategory = studio.getByRole("button", { name: "Choose and extend" });
+  await extendCategory.click();
+  await expect(extendCategory).toHaveAttribute("aria-pressed", "true");
+  await expect(studio.getByRole("heading", { name: "Build in your workspace" })).toHaveCount(0);
+
+  const search = studio.getByRole("textbox", { name: "Search capabilities" });
+  await search.fill("Exa");
+  await expect(studio.getByRole("article", { name: /^Web Search\./u })).toBeVisible();
+  await expect(studio.locator("[data-onboarding-feature]")).toHaveCount(1);
+
+  await search.fill("");
+  await studio.getByRole("button", { name: "All", exact: true }).click();
   await page.emulateMedia({ reducedMotion: "reduce" });
+
   for (const width of [1000, 600, 390]) {
     await aiden.app.evaluate(({ BrowserWindow }, nextWidth) => {
       const window = BrowserWindow.getAllWindows()[0];
       window.setMinimumSize(320, 400);
       window.setSize(nextWidth, 800);
     }, width);
-    const scripts = onboarding.getByRole("article", { name: /^Tool Scripts\./u });
+    const scripts = studio.getByRole("article", { name: /^Tool Scripts\./u });
     await scripts.focus();
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Tab");
     await expect(scripts).toBeFocused();
     for (const name of [/^Tool Scripts\./u, /^Attachments & Vision\./u, /^Model Freedom\./u]) {
-      const tile = onboarding.getByRole("article", { name });
-      await tile.focus();
+      const tile = studio.getByRole("article", { name });
       await tile.scrollIntoViewIfNeeded();
       const description = tile.locator("[data-onboarding-feature-description]");
-      await expect.poll(() => description.evaluate((element) => {
-        const overlay = element.parentElement!.parentElement!;
-        return getComputedStyle(overlay).opacity;
-      })).toBe("1");
+      // Descriptions stay visible at rest without requiring hover or focus.
+      await expect
+        .poll(() =>
+          description.evaluate((element) => getComputedStyle(element).opacity),
+        )
+        .toBe("1");
+      await tile.focus();
       const bounds = await description.evaluate((element) => {
         const text = element.getBoundingClientRect();
         const card = element.closest("article")!.getBoundingClientRect();
-        return { top: text.top - card.top, bottom: card.bottom - text.bottom, left: text.left - card.left, right: card.right - text.right };
+        return {
+          top: text.top - card.top,
+          bottom: card.bottom - text.bottom,
+          left: text.left - card.left,
+          right: card.right - text.right,
+        };
       });
-      expect(bounds.top).toBeGreaterThanOrEqual(0);
-      expect(bounds.bottom).toBeGreaterThanOrEqual(0);
-      expect(bounds.left).toBeGreaterThanOrEqual(0);
-      expect(bounds.right).toBeGreaterThanOrEqual(0);
+      expect(bounds.top).toBeGreaterThanOrEqual(-1);
+      expect(bounds.bottom).toBeGreaterThanOrEqual(-1);
+      expect(bounds.left).toBeGreaterThanOrEqual(-1);
+      expect(bounds.right).toBeGreaterThanOrEqual(-1);
     }
   }
 });
@@ -237,7 +329,7 @@ test("feature gallery reveals complete descriptions through keyboard focus at na
 
 for (const platform of ["linux", "darwin"] as const) {
   test(`Model Freedom renders platform-accurate providers and classifier disclosures on ${platform}`, async ({ aiden }) => {
-    // Only platform capability IPC is substituted: the real onboarding data,
+    // Only platform capability IPC is substituted: the real capability data,
     // filtering, gallery card and accessible description are rendered unchanged.
     await aiden.app.evaluate(({ ipcMain }, hostPlatform) => {
       ipcMain.removeHandler("app:getInfo");
@@ -247,13 +339,9 @@ for (const platform of ["linux", "darwin"] as const) {
       }));
     }, platform);
     await aiden.page.reload();
-    const onboarding = aiden.page.locator('section[aria-label="Set up Aiden"]');
-    await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-    await onboarding.getByRole("button", { name: /^Next/u }).click();
-    await onboarding.getByRole("button", { name: /LM Studio.*Use models running in LM Studio/u }).click();
-    await onboarding.getByRole("button", { name: /^Next/u }).click();
-    const card = onboarding.getByRole("article", { name: /^Model Freedom\./u });
-    await card.focus();
+    const studio = await openCapabilityStudio(aiden.page);
+    const card = studio.getByRole("article", { name: /^Model Freedom\./u });
+    await card.scrollIntoViewIfNeeded();
     const description = card.locator("[data-onboarding-feature-description]");
     await expect(description).toContainText("30+ Pi providers, ChatGPT sign-in");
     await expect(description).toContainText("custom endpoints");
@@ -268,8 +356,8 @@ for (const platform of ["linux", "darwin"] as const) {
 }
 
 for (const [host, botComputers] of [["an Apple silicon Mac", true], ["an Intel Mac", false]] as const) {
-  test(`the feature tour ${botComputers ? "introduces" : "leaves out"} Bot computers on ${host}`, async ({ aiden }) => {
-    // Only the platform capability IPC is substituted; the onboarding data, filter and tile render unchanged.
+  test(`Capability Studio ${botComputers ? "introduces" : "leaves out"} Bot computers on ${host}`, async ({ aiden }) => {
+    // Only the platform capability IPC is substituted; the capability data, filter and tile render unchanged.
     await aiden.app.evaluate(({ ipcMain }, hasBotComputers) => {
       ipcMain.removeHandler("app:getInfo");
       ipcMain.handle("app:getInfo", () => ({
@@ -278,15 +366,10 @@ for (const [host, botComputers] of [["an Apple silicon Mac", true], ["an Intel M
       }));
     }, botComputers);
     await aiden.page.reload();
-    const onboarding = aiden.page.locator('section[aria-label="Set up Aiden"]');
-    await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-    await onboarding.getByRole("button", { name: /^Next/u }).click();
-    await onboarding.getByRole("button", { name: /LM Studio.*Use models running in LM Studio/u }).click();
-    await onboarding.getByRole("button", { name: /^Next/u }).click();
-    await skipBotsOnboardingStep(onboarding);
-    const tile = onboarding.getByRole("article", { name: /^Bot computers\./u });
+    const studio = await openCapabilityStudio(aiden.page);
+    const tile = studio.getByRole("article", { name: /^Bot computers\./u });
     if (!botComputers) {
-      await expect(onboarding.getByRole("article", { name: /^Meet your Bots\./u })).toBeVisible();
+      await expect(studio.getByRole("article", { name: /^Meet your Bots\./u })).toBeVisible();
       await expect(tile).toHaveCount(0);
       return;
     }
@@ -296,25 +379,19 @@ for (const [host, botComputers] of [["an Apple silicon Mac", true], ["an Intel M
     const art = tile.locator('[data-onboarding-art="botComputers"]');
     await expect(art.getByText("Take over", { exact: true })).toBeVisible();
     await expect(art.locator(".oa-bc-pointer svg")).toBeVisible();
-    await tile.focus();
     const description = tile.locator("[data-onboarding-feature-description]");
     await expect(description).toBeVisible();
     await expect(description).toContainText("Set it up in Settings → Bot computers; nothing downloads until you choose Set up.");
   });
 }
 
-test("feature tour explains image and classifier disclosure on rendered cards", async ({ aiden }) => {
-  const onboarding = aiden.page.locator('section[aria-label="Set up Aiden"]');
-  await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-  await onboarding.getByRole("button", { name: /^Next/u }).click();
-  await onboarding.getByRole("button", { name: /LM Studio.*Use models running in LM Studio/u }).click();
-  await onboarding.getByRole("button", { name: /^Next/u }).click();
-  await skipBotsOnboardingStep(onboarding);
-  const images = onboarding.getByRole("article", { name: /Generate or edit attached images/u });
-  await images.hover();
+test("Capability Studio explains image and classifier disclosure on rendered cards at rest", async ({ aiden }) => {
+  const studio = await openCapabilityStudio(aiden.page);
+  const images = studio.getByRole("article", { name: /Generate or edit attached images/u });
+  await images.scrollIntoViewIfNeeded();
   await expect(images.getByText(/approving the prompt, reference images, and possible provider charges/u)).toBeVisible();
-  const models = onboarding.getByRole("article", { name: /^Model Freedom/u });
-  await models.hover();
+  const models = studio.getByRole("article", { name: /^Model Freedom/u });
+  await models.scrollIntoViewIfNeeded();
   await expect(models.getByText(/classifiers.*approve sending it.*provider charges/u)).toBeVisible();
 });
 

@@ -163,6 +163,51 @@ test("Try a Bot opens StarterBotsDialog and starting a preset closes the dialog 
   await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Meet your first Bot" }), null));
 });
 
+test("StarterBotsDialog deduplicates rapid Start chat clicks and stays open on failure so the user can retry", async () => {
+  const openedBots: string[] = [];
+  let shouldFail = true;
+  const calls = mountStrip({
+    botsCapability: true,
+    onOpenBotChat: (botId) => openedBots.push(botId),
+    ipcOverrides: {
+      "bots:createFromPreset": async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (shouldFail) {
+          throw new Error("Bots are open in another Aiden window.");
+        }
+        return {
+          bot: botFixture({ id: "bot-chief", name: "Chief of Staff" }),
+          created: true,
+        };
+      },
+    },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Try a Bot" }));
+  const dialog = await screen.findByRole("dialog", { name: "Meet your first Bot" });
+  const starters = within(dialog).getByRole("list", { name: "Starter Bots" });
+  const startButton = within(starters).getAllByRole("button", { name: "Start chat" })[0]!;
+
+  // Rapid double-click while createFromPreset is in flight sends only one IPC call.
+  fireEvent.click(startButton);
+  fireEvent.click(startButton);
+  await waitFor(() =>
+    assert.equal(calls.filter((call) => call.channel === "bots:createFromPreset").length, 1),
+  );
+  await waitFor(() => assert.equal(startButton.hasAttribute("disabled"), false));
+  assert.ok(screen.getByRole("dialog", { name: "Meet your first Bot" }));
+  assert.deepEqual(openedBots, []);
+
+  // Retrying once the error clears creates the Bot and closes the dialog.
+  shouldFail = false;
+  fireEvent.click(within(starters).getAllByRole("button", { name: "Start chat" })[0]!);
+  await waitFor(() => assert.deepEqual(openedBots, ["bot-chief"]));
+  assert.equal(calls.filter((call) => call.channel === "bots:createFromPreset").length, 2);
+  await waitFor(() =>
+    assert.equal(screen.queryByRole("dialog", { name: "Meet your first Bot" }), null),
+  );
+});
+
 test("dismissing Get started hides all mounted strips immediately and reopening onboarding from About restores them", async () => {
   installBotTestIpc({
     "app:getInfo": async () => ({

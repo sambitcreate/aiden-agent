@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Bot, Compass, FolderOpen, X } from "lucide-react";
 import { useAppCapabilities } from "../lib/app-capabilities";
+import { focusRegionWhenShown } from "../lib/focus-regions";
 import { visibleOnboardingFeatures } from "../lib/onboarding-provider";
 import {
   dismissGetStarted,
@@ -134,20 +135,31 @@ export function StarterBotsDialog({
   onOpenBotChat(botId: string): void;
   returnFocus?: () => HTMLElement | null;
 }) {
+  const openingBotRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (open) openingBotRef.current = false;
+  }, [open]);
+
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
       size="wide"
       confirmHidden
-      returnFocus={returnFocus}
+      returnFocus={() =>
+        openingBotRef.current ? document.body : (returnFocus?.() ?? null)
+      }
       title="Meet your first Bot"
       description="Bots hand you the steps only you should do, and follow rules you set."
     >
       <BotStarterCarousel
         onOpenChat={(bot) => {
+          openingBotRef.current = true;
+          (document.activeElement as HTMLElement | null)?.blur?.();
           onOpenChange(false);
           onOpenBotChat(bot.id);
+          focusRegionWhenShown("composer");
         }}
       />
     </Dialog>
