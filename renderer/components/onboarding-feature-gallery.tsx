@@ -30,7 +30,7 @@ import {
   Wand2,
   type LucideIcon,
 } from "lucide-react";
-import { Text } from "./ui";
+import { EmptyState, Text } from "./ui";
 import { onboardingModelDescription } from "../lib/onboarding-provider";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import type { KeyboardPlatform } from "../shared/keybindings";
@@ -41,7 +41,7 @@ import {
   type FeatureArtSize,
 } from "./onboarding-art/feature-art";
 
-type FeatureGroupId = "create" | "extend" | "control";
+export type FeatureGroupId = "create" | "extend" | "control";
 
 export interface OnboardingFeature {
   id: FeatureArtId;
@@ -52,11 +52,29 @@ export interface OnboardingFeature {
   size: FeatureArtSize;
 }
 
-const featureGroups: ReadonlyArray<{ id: FeatureGroupId; title: string }> = [
+export const ONBOARDING_FEATURE_GROUPS: ReadonlyArray<{ id: FeatureGroupId; title: string }> = [
   { id: "create", title: "Build in your workspace" },
   { id: "extend", title: "Choose and extend" },
   { id: "control", title: "Automate and stay in control" },
 ];
+
+export function filterOnboardingFeatures<
+  T extends Pick<OnboardingFeature, "group" | "title" | "description">,
+>(
+  features: readonly T[],
+  filter: { group?: FeatureGroupId | "all" | null; query?: string } = {},
+): T[] {
+  const activeGroup = filter.group && filter.group !== "all" ? filter.group : null;
+  const normalizedQuery = filter.query?.trim().toLowerCase() ?? "";
+  return features.filter((feature) => {
+    if (activeGroup && feature.group !== activeGroup) return false;
+    if (!normalizedQuery) return true;
+    return (
+      feature.title.toLowerCase().includes(normalizedQuery) ||
+      feature.description.toLowerCase().includes(normalizedQuery)
+    );
+  });
+}
 
 export const onboardingFeatures: OnboardingFeature[] = [
   {
@@ -337,21 +355,13 @@ export const onboardingFeatures: OnboardingFeature[] = [
 ];
 
 const FEATURE_LAYOUTS: Readonly<Record<FeatureArtSize, string>> = {
-  hero: "col-span-4 row-span-2 max-[560px]:col-span-2 max-[420px]:col-span-1",
-  tall: "col-span-2 row-span-2 max-[560px]:col-span-1 max-[420px]:col-span-1",
+  hero: "col-span-4 row-span-2 max-[560px]:col-span-2 max-[560px]:row-span-1 max-[420px]:col-span-1",
+  tall: "col-span-2 row-span-2 max-[560px]:col-span-1 max-[560px]:row-span-1 max-[420px]:col-span-1",
   standard: "col-span-2 max-[560px]:col-span-1 max-[420px]:col-span-1",
   wide: "col-span-3 max-[560px]:col-span-2 max-[420px]:col-span-1",
 };
 
-/** Keeps each title clear of the art it sits beside. */
-const TITLE_LAYOUTS: Readonly<Record<FeatureArtSize, string>> = {
-  hero: "max-w-[132px]",
-  tall: "right-3 text-center",
-  standard: "right-3",
-  wide: "max-w-[112px]",
-};
-
-/** The final onboarding step's feature tour: grouped bento tiles with code-drawn art. */
+/** Feature gallery: grouped bento tiles with code-drawn art and always-visible copy. */
 export function OnboardingFeatureGallery({
   features,
   platform,
@@ -366,70 +376,70 @@ export function OnboardingFeatureGallery({
       data-onboarding-feature-count={features.length}
       className="mt-5 space-y-7 pb-1"
     >
-      {featureGroups.map((group) => {
-        const groupFeatures = features.filter((feature) => feature.group === group.id);
-        const headingId = `onboarding-feature-group-${group.id}`;
-        return (
-          <section key={group.id} aria-labelledby={headingId}>
-            <div className="mb-2.5 flex items-center justify-between gap-3 px-0.5">
-              <Text id={headingId} as="h3" variant="small-strong" color="secondary">
-                {group.title}
-              </Text>
-              <Text variant="small" color="tertiary" className="text-mini">
-                {groupFeatures.length} features
-              </Text>
-            </div>
-            <div className="grid auto-rows-[minmax(118px,auto)] grid-cols-6 gap-2.5 max-[560px]:auto-rows-[minmax(112px,auto)] max-[560px]:grid-cols-2 max-[420px]:grid-cols-1">
-              {groupFeatures.map((feature) => {
-                const Icon = feature.icon;
-                return (
-                  <article
-                    key={feature.id}
-                    ref={pauseWhenUnseen}
-                    tabIndex={0}
-                    aria-label={`${feature.title}. ${feature.description}`}
-                    data-onboarding-feature={feature.id}
-                    style={featureArtTintStyle(feature.id)}
-                    className={`oa-tile group relative overflow-hidden rounded-card shadow-control outline-none transition-[background-color,box-shadow] duration-150 hover:shadow-control-hover focus-visible:shadow-control-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring motion-reduce:transition-none ${FEATURE_LAYOUTS[feature.size]}`}
-                  >
-                    <div
-                      aria-hidden="true"
-                      className="absolute inset-0 transition-opacity duration-150 group-hover:opacity-0 group-focus:opacity-0 motion-reduce:transition-none"
+      {features.length === 0 ? (
+        <EmptyState
+          placement="inline"
+          role="status"
+          title="No capabilities match your search."
+        />
+      ) : (
+        ONBOARDING_FEATURE_GROUPS.map((group) => {
+          const groupFeatures = features.filter((feature) => feature.group === group.id);
+          if (groupFeatures.length === 0) return null;
+          const headingId = `onboarding-feature-group-${group.id}`;
+          return (
+            <section key={group.id} aria-labelledby={headingId}>
+              <div className="mb-2.5 flex items-center justify-between gap-3 px-0.5">
+                <Text id={headingId} as="h3" variant="small-strong" color="secondary">
+                  {group.title}
+                </Text>
+                <Text variant="small" color="tertiary" className="text-mini">
+                  {groupFeatures.length} {groupFeatures.length === 1 ? "feature" : "features"}
+                </Text>
+              </div>
+              <div className="grid auto-rows-[minmax(180px,auto)] grid-cols-6 gap-2.5 max-[560px]:grid-cols-2 max-[420px]:grid-cols-1">
+                {groupFeatures.map((feature) => {
+                  const Icon = feature.icon;
+                  return (
+                    <article
+                      key={feature.id}
+                      ref={pauseWhenUnseen}
+                      tabIndex={0}
+                      aria-label={`${feature.title}. ${feature.description}`}
+                      data-onboarding-feature={feature.id}
+                      style={featureArtTintStyle(feature.id)}
+                      className={`oa-tile group relative flex flex-col overflow-hidden rounded-card shadow-control outline-none transition-[background-color,box-shadow] duration-150 hover:shadow-control-hover focus-visible:shadow-control-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring motion-reduce:transition-none ${FEATURE_LAYOUTS[feature.size]}`}
                     >
-                      <FeatureArt id={feature.id} size={feature.size} platform={platform} />
-                      <Text
-                        variant="small-strong"
-                        className={`absolute bottom-3 left-3 block leading-4 ${TITLE_LAYOUTS[feature.size]}`}
+                      <div
+                        aria-hidden="true"
+                        className="relative h-[116px] shrink-0 grow overflow-hidden [&_.oa-art]:bottom-0"
                       >
-                        {feature.title}
-                      </Text>
-                    </div>
-                    <div
-                      aria-hidden="true"
-                      className="relative flex min-h-full flex-col justify-end bg-popover p-3 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100 motion-reduce:transition-none"
-                    >
-                      <Icon aria-hidden="true" className="absolute right-3 top-3 size-4 text-accent-text" />
-                      <div className="mt-5">
-                        <Text variant="small-strong" className="block leading-4">
-                          {feature.title}
-                        </Text>
+                        <FeatureArt id={feature.id} size={feature.size} platform={platform} />
+                      </div>
+                      <div className="relative flex flex-col gap-1 bg-popover p-3">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Icon aria-hidden="true" className="size-4 shrink-0 text-accent-text" />
+                          <Text variant="small-strong" className="min-w-0 break-words leading-4">
+                            {feature.title}
+                          </Text>
+                        </div>
                         <Text
                           variant="small"
                           color="secondary"
-                          className="mt-1 block text-small leading-4"
+                          className="block break-words text-small leading-4"
                           data-onboarding-feature-description
                         >
                           {feature.description}
                         </Text>
                       </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })}
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })
+      )}
     </div>
   );
 }
