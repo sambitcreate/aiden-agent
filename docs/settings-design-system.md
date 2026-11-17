@@ -55,7 +55,7 @@ Model Pad is one card: a header (model count with an ⓘ hint for the marker lan
 
 ## Provider connections
 
-Providers lists configured services and offers **Connect AI** on a fresh install or **Connect another AI** when a connection exists. The same three choices appear in onboarding. Keep manual catalogs and title routing in **Advanced**, with custom endpoints accessible there in Settings and under **Advanced connection** on first run. Connection errors belong beside the attempted action.
+Providers lists configured services and offers **Connect AI** on a fresh install or **Connect another AI** when a connection exists, using the guided three-choice chooser (**I have an account**, **I have an API key**, **I run a local model**). Keep manual catalogs, title routing, and custom endpoints in **Advanced** in Settings; first-run onboarding instead expands four inline groups (**Sign in**, **API keys**, **Local & private models**, and **More providers & custom endpoints**) with **Skip provider**. Connection errors belong beside the attempted action.
 
 ## Workspace labels
 

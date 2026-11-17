@@ -171,6 +171,11 @@ function TemplateDetail({
           </Text>
         </section>
       ) : null}
+      {!existing ? (
+        <Text as="p" variant="small" color="tertiary">
+          Starts with Full access. You can narrow what it may reach any time in its Advanced tab.
+        </Text>
+      ) : null}
     </div>
   );
 }
@@ -222,6 +227,7 @@ export function BotTemplatesDialog({
       const { bot } = await botsApi.createFromPreset({ presetId: preset.id, version: preset.version });
       addBotToCache(qc, bot);
       void qc.invalidateQueries({ queryKey: queryKeys.bots });
+      void qc.invalidateQueries({ queryKey: queryKeys.botCapabilityCatalog });
       void qc.invalidateQueries({ queryKey: BOT_PRESET_BOTS_QUERY_KEY });
       openingChatRef.current = true;
       onOpenChange(false);

@@ -4,11 +4,22 @@
 // as the fixed desktop audience, and a paired Telegram owner is derived from
 // the main-owned profile settings. Renderer input never names an audience.
 
-import { parseBotNoticeAcknowledgement } from "../../renderer/shared/bot-capabilities.js";
+import {
+  BOT_FULL_ACCESS_NOTICE_VERSION,
+  parseBotNoticeAcknowledgement,
+} from "../../renderer/shared/bot-capabilities.js";
+import { BOT_TEMPLATE_STALE_MESSAGE, getBotPreset } from "../../renderer/shared/bot-presets.js";
 import type { BotApplicationService } from "../services/bot-application-service.js";
+import type { BotStarter } from "../services/bot-runtime/bot-starter.js";
 import { normalizeTelegramProfileName, telegramBotNoticeAudienceId } from "../services/telegram/telegram-profile-config.js";
 import { botAccessUpdateRendererError, botCreateRendererError } from "./bot-renderer-errors.js";
-import { parseBotAccessUpdateInput, parseBotCreateWithAccess, parseBotId, parseBotModelThinkingLevelsInput } from "./bot-params.js";
+import {
+  parseBotAccessUpdateInput,
+  parseBotCreateFromPreset,
+  parseBotCreateWithAccess,
+  parseBotId,
+  parseBotModelThinkingLevelsInput,
+} from "./bot-params.js";
 
 export interface BotAccessTelegramProfile {
   name: string;
@@ -34,6 +45,7 @@ export interface BotAccessHandlerDependencies<Event> {
   desktopAudienceId: string;
   /** The live application document that sent the request; throws for a stale one. */
   documentOwner(event: Event): { isDestroyed(): boolean };
+  starter(): Pick<BotStarter, "startFromPreset" | "introduce">;
   telegramProfiles(): Promise<readonly BotAccessTelegramProfile[]>;
   warn(message: string, error: unknown): void;
 }
@@ -118,6 +130,35 @@ export function registerBotAccessHandlers<Event>(deps: BotAccessHandlerDependenc
       deps.warn("Bot creation failed.", error);
       throw botCreateRendererError(error);
     }
+  });
+  deps.handle("bots:createFromPreset", async (event, input: unknown) => {
+    const { presetId, version, access } = parseBotCreateFromPreset(input);
+    const preset = getBotPreset(presetId);
+    if (!preset) throw new Error("That starter Bot isn't available.");
+    if (version !== undefined && version !== preset.version) {
+      throw new Error(BOT_TEMPLATE_STALE_MESSAGE);
+    }
+    if (access === undefined || access.accessMode === "full") {
+      const assertCurrent = ownerCheck(event);
+      await service.acknowledgeNotice(
+        desktopAudienceId,
+        {
+          version: BOT_FULL_ACCESS_NOTICE_VERSION,
+          decision: "continue_full",
+          confirmedForeground: true,
+        },
+        assertCurrent,
+      );
+    }
+    // The chat opens as soon as the Bot exists; its self-intro arrives in that chat.
+    const starter = deps.starter();
+    const { bot, created } = await starter.startFromPreset(presetId, {
+      ...(access === undefined ? {} : { access }),
+      ...(version === undefined ? {} : { version }),
+      introduce: false,
+    });
+    if (created) void starter.introduce(bot.id);
+    return { bot, created };
   });
   deps.handle("bots:getCapabilityCatalog", async (_event, id: unknown) =>
     service.capabilityCatalog(desktopAudienceId, id === undefined ? undefined : parseBotId(id)),

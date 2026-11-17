@@ -146,6 +146,7 @@ test("a template's detail shows what it adds, paused, and the apps it works with
   within(adds).getByRole("button", { name: /paused until you turn it on$/u });
   const works = within(detail).getByRole("region", { name: "Works with" });
   within(works).getByText("Not connected");
+  within(detail).getByText(/Starts with Full access/u);
   fireEvent.click(within(detail).getByRole("button", { name: "Create bot" }));
   await waitFor(() => assert.equal(router.state.location.pathname, "/bots/bot-mp/chat"));
   assert.deepEqual(createdWith, { presetId: "meal-planner", version: BOT_PRESETS.find((preset) => preset.id === "meal-planner")!.version });
@@ -162,7 +163,9 @@ test("a template whose Bot exists offers Open, which opens that Bot without maki
   const templates = await screen.findByRole("dialog", { name: "Templates" });
   fireEvent.click(within(templates).getByRole("button", { name: /^Researcher:/u }));
   const detail = await screen.findByRole("dialog", { name: "Researcher" });
-  fireEvent.click(await within(detail).findByRole("button", { name: "Open" }));
+  const openButton = await within(detail).findByRole("button", { name: "Open" });
+  assert.equal(within(detail).queryByText(/Starts with Full access/u), null);
+  fireEvent.click(openButton);
   await waitFor(() => assert.equal(router.state.location.pathname, "/bots/bot-r/chat"));
   assert.equal(calls.filter((call) => call.channel === "bots:createFromPreset").length, 0);
 });

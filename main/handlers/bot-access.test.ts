@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BOT_FULL_ACCESS_NOTICE_VERSION } from "../../renderer/shared/bot-capabilities.js";
+import { BOT_PRESETS, BOT_TEMPLATE_STALE_MESSAGE } from "../../renderer/shared/bot-presets.js";
 import { BotCapabilityRevisionConflictError } from "../services/bot-capability-store-core.js";
 import { BotRuntimeInventoryLeaseInvalidError } from "../services/bot-runtime-inventory-lease.js";
 import {
@@ -38,6 +39,7 @@ function setup(options: {
   profiles?: BotAccessTelegramProfile[];
   createBot?: () => Promise<unknown>;
   updateBotAccess?: () => Promise<unknown>;
+  startFromPreset?: (...args: unknown[]) => Promise<{ bot: { id: string }; created: boolean }>;
 } = {}) {
   const calls: Array<{ method: string; args: unknown[] }> = [];
   const warnings: string[] = [];
@@ -60,6 +62,13 @@ function setup(options: {
     botWebSearchEnabled: record("botWebSearchEnabled", () => true),
     updateBotAccess: record("updateBotAccess", options.updateBotAccess ?? (() => ({ revision: "next" }))),
   };
+  const starter = {
+    startFromPreset: record(
+      "startFromPreset",
+      options.startFromPreset ?? (() => ({ bot: { id: "bot-preset" }, created: true, introduced: false })),
+    ),
+    introduce: record("introduce", () => true),
+  };
   const handlers = new Map<string, (event: FakeEvent, ...args: unknown[]) => unknown>();
   registerBotAccessHandlers<FakeEvent>({
     handle: (channel, handler) => handlers.set(channel, handler),
@@ -70,6 +79,7 @@ function setup(options: {
       if (!document) throw new Error("Bot access notice requires the active application document.");
       return { isDestroyed: () => document.destroyed };
     },
+    starter: () => starter as unknown as ReturnType<BotAccessHandlerDependencies<FakeEvent>["starter"]>,
     telegramProfiles: async () => options.profiles ?? [],
     warn: (message) => warnings.push(message),
   });
@@ -263,4 +273,61 @@ test("onboarding's first-Bot acceptance asks main to keep a review-first choice,
     invokeFrom({ document: { destroyed: true } }, "bots:acceptFirstBotAccess", ACKNOWLEDGEMENT),
     /changed before Bot access was confirmed/u,
   );
+});
+
+test("template Bot creation acknowledges Full access for the active desktop document before starting and introducing", async () => {
+  const mealPlanner = BOT_PRESETS.find((preset) => preset.id === "meal-planner")!;
+  const { invoke, invokeFrom, calls } = setup();
+  assert.deepEqual(
+    await invoke("bots:createFromPreset", { presetId: mealPlanner.id, version: mealPlanner.version }),
+    { bot: { id: "bot-preset" }, created: true },
+  );
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ["acknowledgeNotice", "startFromPreset", "introduce"],
+  );
+  assert.equal(calls[0]?.args[0], DESKTOP);
+  assert.deepEqual(calls[0]?.args[1], ACKNOWLEDGEMENT);
+  assert.deepEqual(calls[1]?.args, [mealPlanner.id, { version: mealPlanner.version, introduce: false }]);
+  assert.deepEqual(calls[2]?.args, ["bot-preset"]);
+
+  // Repeat/idempotent calls where the preset Bot already exists do not re-introduce it.
+  const existingSetup = setup({
+    startFromPreset: async () => ({ bot: { id: "bot-existing" }, created: false }),
+  });
+  await existingSetup.invoke("bots:createFromPreset", { presetId: mealPlanner.id, version: mealPlanner.version });
+  assert.deepEqual(
+    existingSetup.calls.map((call) => call.method),
+    ["acknowledgeNotice", "startFromPreset"],
+  );
+
+  // Stale template versions, unknown presets, malformed inputs, and destroyed documents never acknowledge or create.
+  calls.length = 0;
+  await assert.rejects(
+    invoke("bots:createFromPreset", { presetId: mealPlanner.id, version: mealPlanner.version + 1 }),
+    { message: BOT_TEMPLATE_STALE_MESSAGE },
+  );
+  await assert.rejects(
+    invoke("bots:createFromPreset", { presetId: "unknown-preset", version: 1 }),
+    /isn't available/u,
+  );
+  await assert.rejects(
+    invoke("bots:createFromPreset", { presetId: mealPlanner.id, audienceId: "telegram:work:owner:1" }),
+    /Invalid starter Bot fields/u,
+  );
+  await assert.rejects(
+    invokeFrom({ document: null }, "bots:createFromPreset", { presetId: mealPlanner.id, version: mealPlanner.version }),
+    /active application document/u,
+  );
+  assert.equal(calls.length, 0);
+
+  await assert.rejects(
+    invokeFrom(
+      { document: { destroyed: true } },
+      "bots:createFromPreset",
+      { presetId: mealPlanner.id, version: mealPlanner.version },
+    ),
+    /changed before Bot access was confirmed/u,
+  );
+  assert.deepEqual(calls.map((call) => call.method), ["acknowledgeNotice"], "a replaced document never starts or introduces the preset Bot");
 });

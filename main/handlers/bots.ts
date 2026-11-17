@@ -65,7 +65,6 @@ import {
 import { telegramService } from "../services/telegram/telegram-service.js";
 import { telegramProfileMutationFence } from "../services/telegram/telegram-profile-mutation-fence.js";
 import {
-  parseBotCreateFromPreset,
   parseConnectionPluginId,
   parseBotId,
   parseBotSend,
@@ -125,6 +124,7 @@ export function registerBotHandlers(): void {
         event,
         () => new Error("Bot access notice requires the active application document."),
       ),
+    starter: () => botStarter(),
     telegramProfiles: () => telegramService.listProfiles(),
     warn: (message, error) => logger.warn("bots", message, error),
   });
@@ -170,18 +170,6 @@ export function registerBotHandlers(): void {
     const botId = parseBotId(id);
     // "Stopping" in every open chat, on the Mac and on phones; taken back if the Stop fails.
     return stopWithIntents(botTurnIntents, botId, async () => (await botSessionRuntime()).stop(botId));
-  });
-  ipcMain.handle("bots:createFromPreset", async (_event, input: unknown) => {
-    const { presetId, version, access } = parseBotCreateFromPreset(input);
-    // The chat opens as soon as the Bot exists; its self-intro arrives in that chat.
-    const starter = botStarter();
-    const { bot, created } = await starter.startFromPreset(presetId, {
-      ...(access === undefined ? {} : { access }),
-      ...(version === undefined ? {} : { version }),
-      introduce: false,
-    });
-    if (created) void starter.introduce(bot.id);
-    return { bot, created };
   });
   // Onboarding's silent first Bot (plan §4.1): made once, a repeat returns it.
   // It introduces itself only after the person presses Start using Aiden,
