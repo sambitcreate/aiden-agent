@@ -251,12 +251,18 @@ export function OnboardingOpenAiLogin({
   onConnect: () => void;
 }) {
   return (
-    <div className="space-y-2">
-      <Text as="p" variant="small" color="secondary">
-        Connect your ChatGPT subscription through OpenAI. Sign-in shares a random installation
-        identifier with OpenAI; it does not contain your chats or workspace details.
+    <div className="flex items-center justify-between gap-3 max-[520px]:flex-col max-[520px]:items-start">
+      <Text as="p" variant="small" color="secondary" className="min-w-0 flex-1 leading-4.5">
+        Connect your ChatGPT subscription. Sign-in shares a random installation ID with OpenAI,
+        never your chats or workspace details.
       </Text>
-      <Button size="small" variant="muted" disabled={disabled || !available} onClick={onConnect}>
+      <Button
+        size="small"
+        variant="filled"
+        className="shrink-0"
+        disabled={disabled || !available}
+        onClick={onConnect}
+      >
         Sign in with OpenAI
       </Button>
     </div>
@@ -571,6 +577,7 @@ function InlineBuiltinAuthBody({
 
 function ProviderChoiceCard({
   selected,
+  ready = false,
   disabled,
   iconProviderId,
   title,
@@ -579,6 +586,7 @@ function ProviderChoiceCard({
   children,
 }: {
   selected: boolean;
+  ready?: boolean;
   disabled?: boolean;
   iconProviderId?: string;
   title: string;
@@ -587,42 +595,54 @@ function ProviderChoiceCard({
   children?: React.ReactNode;
 }) {
   return (
-    <div
-      className={`rounded-control transition-colors duration-150 ${
-        selected ? "bg-control" : "bg-well hover:bg-control"
-      }`}
-    >
+    <>
       <button
         type="button"
         disabled={disabled}
         aria-pressed={selected}
-        className="flex w-full items-center gap-3 rounded-control px-3.5 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-50"
+        className={`flex min-w-0 w-full items-center gap-2.5 rounded-button px-3 py-2 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-50 ${
+          selected ? "bg-control" : "bg-well hover:bg-control"
+        }`}
         onClick={onSelect}
       >
-        <span className="grid size-8 shrink-0 place-items-center rounded-menu bg-popover text-primary shadow-control">
+        <span
+          aria-hidden="true"
+          className="grid size-7 shrink-0 place-items-center rounded-menu bg-popover text-primary shadow-control"
+        >
           {iconProviderId ? (
-            <ProviderIcon providerId={iconProviderId} providerLabel={title} className="size-4.5" />
+            <ProviderIcon providerId={iconProviderId} providerLabel={title} className="size-4" />
           ) : (
-            <Network className="size-4.5" aria-hidden="true" />
+            <Network className="size-4" aria-hidden="true" />
           )}
         </span>
         <span className="min-w-0 flex-1">
-          <Text variant="small-strong" className="block">
+          <Text variant="small-strong" truncate className="block">
             {title}
           </Text>
-          <Text variant="small" color="secondary" className="mt-0.5 block">
+          <Text variant="small" color="secondary" truncate className="block">
             {description}
           </Text>
         </span>
-        <Check
-          aria-hidden="true"
-          className={`size-4 shrink-0 text-accent-text transition-opacity duration-150 ${
-            selected ? "opacity-100" : "opacity-0"
-          }`}
-        />
+        {ready && !selected ? (
+          <span
+            aria-hidden="true"
+            className="grid size-5 shrink-0 place-items-center rounded-pill bg-status-green-surface text-status-green"
+          >
+            <Check className="size-3" />
+          </span>
+        ) : (
+          <Check
+            aria-hidden="true"
+            className={`size-4 shrink-0 text-accent-text transition-opacity duration-150 ${
+              selected ? "opacity-100" : "opacity-0"
+            }`}
+          />
+        )}
       </button>
-      {selected && children ? <div className="px-3.5 pb-3.5 pt-1">{children}</div> : null}
-    </div>
+      {selected && children ? (
+        <div className="col-span-full rounded-card bg-well p-3">{children}</div>
+      ) : null}
+    </>
   );
 }
 
@@ -695,7 +715,7 @@ export function OnboardingFlow({
   const pendingAppearanceRevisionRef = React.useRef<number | null>(null);
 
   // Step 2 provider state
-  const [choice, setChoice] = React.useState<OnboardingProviderChoice | null>("openai-signin");
+  const [choice, setChoice] = React.useState<OnboardingProviderChoice | null>(null);
   const [builtinChoiceId, setBuiltinChoiceId] = React.useState<string | null>(null);
   const [showPrivacyNotes, setShowPrivacyNotes] = React.useState(false);
   const [showMoreProviders, setShowMoreProviders] = React.useState(false);
@@ -730,7 +750,7 @@ export function OnboardingFlow({
   const savingRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const [usageShownEnabled, setUsageShownEnabled] = React.useState(false);
-  const scrollContainerRef = React.useRef<HTMLElement>(null);
+  const scrollContainerRef = React.useRef<HTMLDivElement>(null);
   const profileInitializedRef = React.useRef(false);
   const loadGenerationRef = React.useRef(0);
   const [usageNoticeEligible, setUsageNoticeEligible] = React.useState(false);
@@ -986,6 +1006,8 @@ export function OnboardingFlow({
         if (reopen) syncOnboardingSettingsCache(snapshot);
         readyProviderIdRef.current = snapshot.selectedProviderId ?? null;
         setProviderSkipped(!snapshot.selectedProviderId && snapshot.lastSatisfiedStep === "bots");
+        setChoice(null);
+        setBuiltinChoiceId(null);
         setGoogleScope(null);
         setCustomProvider(null);
         setProviderError(null);
@@ -1167,7 +1189,7 @@ export function OnboardingFlow({
     if (choice === "custom") {
       return "Configure and save a custom provider to continue.";
     }
-    return "Choose a connection to continue, or skip provider for now.";
+    return "Choose a model connection to continue, or skip for now.";
   }, [canContinue, choice, effectiveSettings.geminiUsageScope, selectedBuiltinProvider, stateReady, step]);
 
   const selectProviderChoice = React.useCallback(
@@ -2153,13 +2175,18 @@ export function OnboardingFlow({
           </div>
         </header>
 
-        <main
-          ref={scrollContainerRef}
-          data-onboarding-scroll
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6"
-        >
-          <div className="mx-auto flex min-h-full w-full max-w-[540px] flex-col justify-center">
-            <div className="rounded-card bg-popover p-6 shadow-popover">
+        <main className="flex min-h-0 flex-1 flex-col justify-center overflow-hidden px-5 py-4">
+          <div
+            className={`mx-auto flex max-h-full min-h-0 w-full flex-col transition-[max-width] duration-300 ease-emphasized motion-reduce:transition-none ${
+              step === "provider" ? "max-w-[740px]" : "max-w-[540px]"
+            }`}
+          >
+            <div className="flex max-h-full min-h-0 flex-col overflow-hidden rounded-card bg-popover shadow-popover">
+              <div
+                ref={scrollContainerRef}
+                data-onboarding-scroll
+                className="min-h-0 overflow-y-auto overscroll-contain px-6 pt-5 pb-4"
+              >
               {onboardingLoadError ? (
                 <div role="alert" className="mb-4 rounded-card bg-status-red-surface p-3.5">
                   <Text variant="small" color="status-red" className="block">
@@ -2249,43 +2276,43 @@ export function OnboardingFlow({
               ) : null}
 
               {stateReady && step === "provider" ? (
-                <div className="space-y-4">
-                  <div>
-                    <Text
-                      as="h2"
-                      tabIndex={-1}
-                      variant="heading1"
-                      className="block text-heading2 outline-none"
-                    >
-                      Connect your AI
-                    </Text>
-                    <Text as="p" variant="small" color="secondary" className="mt-1 block">
-                      Sign in, paste an API key, or connect a local model server.
-                    </Text>
-                  </div>
-
-                  <div>
-                    <button
-                      type="button"
-                      aria-expanded={showPrivacyNotes}
-                      aria-controls="onboarding-privacy-notes"
-                      className="flex w-full items-center justify-between gap-2 rounded-control bg-well px-3 py-2 text-left outline-none transition-colors duration-150 hover:bg-control focus-visible:ring-2 focus-visible:ring-focus-ring"
-                      onClick={() => setShowPrivacyNotes((visible) => !visible)}
-                    >
-                      <Text variant="small-strong" color="secondary">
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <Text
+                          as="h2"
+                          tabIndex={-1}
+                          variant="heading1"
+                          className="block text-heading2 outline-none"
+                        >
+                          Connect your AI
+                        </Text>
+                        <Text as="p" variant="small" color="secondary" className="mt-0.5 block">
+                          Sign in, paste an API key, or connect a local model server.
+                        </Text>
+                      </div>
+                      <Button
+                        size="small"
+                        variant="transparent"
+                        aria-expanded={showPrivacyNotes}
+                        aria-controls="onboarding-privacy-notes"
+                        className="shrink-0 text-secondary hover:text-primary"
+                        onClick={() => setShowPrivacyNotes((visible) => !visible)}
+                      >
                         Privacy &amp; billing notes
-                      </Text>
-                      <ChevronDown
-                        aria-hidden="true"
-                        className={`size-4 shrink-0 text-tertiary transition-transform duration-150 ${
-                          showPrivacyNotes ? "rotate-180" : ""
-                        }`}
-                      />
-                    </button>
+                        <ChevronDown
+                          aria-hidden="true"
+                          className={`size-3.5 shrink-0 text-tertiary transition-transform duration-150 ${
+                            showPrivacyNotes ? "rotate-180" : ""
+                          }`}
+                        />
+                      </Button>
+                    </div>
                     {showPrivacyNotes ? (
                       <div
                         id="onboarding-privacy-notes"
-                        className="mt-2 space-y-2 rounded-card bg-well px-3.5 py-3"
+                        className="space-y-1.5 rounded-card bg-well px-3.5 py-2.5"
                       >
                         <Text
                           as="p"
@@ -2315,88 +2342,99 @@ export function OnboardingFlow({
                   </div>
 
                   {showSavedConnections ? (
-                    <div className="space-y-1.5" data-onboarding-saved-connections>
-                      <Text as="h3" variant="small-strong" color="tertiary" className="block px-1">
-                        Saved connections
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      data-onboarding-saved-connections
+                    >
+                      <Text
+                        as="h3"
+                        variant="small-strong"
+                        color="tertiary"
+                        className="mr-1 shrink-0"
+                      >
+                        Saved
                       </Text>
-                      <div className="grid gap-2">
-                        {existingConnections.map((provider) =>
-                          availableChatModel(provider, effectiveSettings) ? (
-                            <Button
-                              key={provider.id}
-                              variant="filled"
-                              size="small"
-                              className="justify-start"
-                              disabled={saving}
-                              onClick={() => void confirmExistingConnection(provider)}
-                            >
-                              <ProviderIcon
-                                providerId={provider.id}
-                                providerLabel={provider.label}
-                                className="size-4"
-                              />
-                              Use this connection: {provider.label}
-                            </Button>
-                          ) : (
-                            <Button
-                              key={provider.id}
-                              variant="filled"
-                              size="small"
-                              className="justify-start"
-                              disabled={saving}
-                              onClick={(event) =>
-                                repairSavedConnection(provider, event.currentTarget)
-                              }
-                            >
-                              <ProviderIcon
-                                providerId={provider.id}
-                                providerLabel={provider.label}
-                                className="size-4"
-                              />
-                              {needsGoogleChatAccess(provider)
-                                ? "Review chat access"
-                                : "Finish connection"}
-                              : {provider.label}
-                            </Button>
-                          ),
-                        )}
-                        {showCodexQuickPick && codexProvider ? (
+                      {existingConnections.map((provider) => {
+                        const ready = Boolean(availableChatModel(provider, effectiveSettings));
+                        const reviewGoogle = !ready && needsGoogleChatAccess(provider);
+                        const ariaLabel = ready
+                          ? `Use this connection: ${provider.label}`
+                          : reviewGoogle
+                            ? `Review chat access: ${provider.label}`
+                            : `Finish connection: ${provider.label}`;
+                        return (
                           <Button
+                            key={provider.id}
                             variant="filled"
                             size="small"
-                            className="justify-start"
+                            aria-label={ariaLabel}
+                            className="h-8 gap-1.5 px-2.5 text-small"
                             disabled={saving}
-                            onClick={() => void confirmExistingConnection(codexProvider)}
+                            onClick={(event) => {
+                              if (ready) {
+                                void confirmExistingConnection(provider);
+                              } else {
+                                repairSavedConnection(provider, event.currentTarget);
+                              }
+                            }}
                           >
                             <ProviderIcon
-                              providerId="openai-codex"
-                              providerLabel="ChatGPT / Codex"
-                              className="size-4"
+                              providerId={provider.id}
+                              providerLabel={provider.label}
+                              className="size-3.5 shrink-0"
                             />
-                            Use this connection: ChatGPT / Codex
+                            <span>
+                              {provider.label}
+                              {ready ? "" : reviewGoogle ? " · Review" : " · Finish"}
+                            </span>
                           </Button>
-                        ) : null}
-                      </div>
+                        );
+                      })}
+                      {showCodexQuickPick && codexProvider ? (
+                        <Button
+                          variant="filled"
+                          size="small"
+                          aria-label="Use this connection: ChatGPT / Codex"
+                          className="h-8 gap-1.5 px-2.5 text-small"
+                          disabled={saving}
+                          onClick={() => void confirmExistingConnection(codexProvider)}
+                        >
+                          <ProviderIcon
+                            providerId="openai-codex"
+                            providerLabel="ChatGPT / Codex"
+                            className="size-3.5 shrink-0"
+                          />
+                          <span>ChatGPT / Codex</span>
+                        </Button>
+                      ) : null}
                     </div>
                   ) : null}
 
                   {/* Group 1 — Sign in */}
-                  <div className="space-y-1.5">
-                    <Text as="h3" variant="small-strong" color="tertiary" className="block px-1">
+                  <div>
+                    <Text
+                      as="h3"
+                      variant="small-strong"
+                      color="tertiary"
+                      className="mb-1.5 block px-1"
+                    >
                       Sign in
                     </Text>
-                    <div className="space-y-2">
+                    <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
                       <ProviderChoiceCard
                         selected={choice === "openai-signin"}
+                        ready={Boolean(chatGptSelection)}
                         disabled={saving}
                         iconProviderId="openai-codex"
                         title="ChatGPT"
                         description="Sign in with your OpenAI or Codex account."
-                        onSelect={() => selectProviderChoice("openai-signin")}
+                        onSelect={() =>
+                          selectProviderChoice(choice === "openai-signin" ? null : "openai-signin")
+                        }
                       >
-                        <div className="space-y-3">
+                        <div className="space-y-2.5">
                           {chatGptSelection ? (
-                            <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-2">
+                            <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-1.5">
                               <Check
                                 className="size-3.5 shrink-0 text-status-green"
                                 aria-hidden="true"
@@ -2435,9 +2473,11 @@ export function OnboardingFlow({
                               hideMethodList
                             />
                           ) : null}
-                          <CodexProviderSettings layer="onboarding" />
+                          <div className="border-t border-separator pt-2.5">
+                            <CodexProviderSettings layer="onboarding" compact />
+                          </div>
                           {codexProvider && !availableChatModel(codexProvider, effectiveSettings) ? (
-                            <details className="rounded-control bg-popover p-3">
+                            <details className="rounded-control bg-popover p-2.5">
                               <summary className="cursor-pointer text-small-strong">
                                 Advanced model visibility
                               </summary>
@@ -2452,6 +2492,10 @@ export function OnboardingFlow({
                       {antigravityProvider ? (
                         <ProviderChoiceCard
                           selected={builtinChoiceId === antigravityProvider.id}
+                          ready={isOnboardingBuiltinProviderReady(
+                            antigravityProvider,
+                            effectiveSettings,
+                          )}
                           disabled={
                             saving ||
                             !canConfigureOnboardingBuiltinProvider(
@@ -2465,7 +2509,11 @@ export function OnboardingFlow({
                             antigravityProvider,
                             effectiveSettings,
                           )}
-                          onSelect={() => selectBuiltinProvider(antigravityProvider)}
+                          onSelect={() =>
+                            builtinChoiceId === antigravityProvider.id
+                              ? selectProviderChoice(null)
+                              : selectBuiltinProvider(antigravityProvider)
+                          }
                         >
                           <InlineBuiltinAuthBody
                             provider={antigravityProvider}
@@ -2481,29 +2529,46 @@ export function OnboardingFlow({
                   </div>
 
                   {/* Group 2 — API Keys (BYOK) */}
-                  <div className="space-y-1.5">
-                    <Text as="h3" variant="small-strong" color="tertiary" className="block px-1">
+                  <div>
+                    <Text
+                      as="h3"
+                      variant="small-strong"
+                      color="tertiary"
+                      className="mb-1.5 block px-1"
+                    >
                       API keys
                     </Text>
-                    <div className="space-y-2">
+                    <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
                       <ProviderChoiceCard
                         selected={choice === "anthropic"}
+                        ready={
+                          validatedHosted?.choice === "anthropic" &&
+                          Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))
+                        }
                         disabled={saving}
                         iconProviderId="anthropic"
                         title="Anthropic API key"
                         description="Connect Claude models with your Anthropic key."
-                        onSelect={() => selectProviderChoice("anthropic")}
+                        onSelect={() =>
+                          selectProviderChoice(choice === "anthropic" ? null : "anthropic")
+                        }
                       >
                         {renderHostedKeyControls("anthropic")}
                       </ProviderChoiceCard>
 
                       <ProviderChoiceCard
                         selected={choice === "openai-key"}
+                        ready={
+                          validatedHosted?.choice === "openai-key" &&
+                          Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))
+                        }
                         disabled={saving}
                         iconProviderId="openai"
                         title="OpenAI API key"
                         description="Connect GPT and reasoning models with your OpenAI key."
-                        onSelect={() => selectProviderChoice("openai-key")}
+                        onSelect={() =>
+                          selectProviderChoice(choice === "openai-key" ? null : "openai-key")
+                        }
                       >
                         {renderHostedKeyControls("openai-key")}
                       </ProviderChoiceCard>
@@ -2511,6 +2576,10 @@ export function OnboardingFlow({
                       {googleProvider ? (
                         <ProviderChoiceCard
                           selected={builtinChoiceId === googleProvider.id}
+                          ready={isOnboardingBuiltinProviderReady(
+                            googleProvider,
+                            effectiveSettings,
+                          )}
                           disabled={
                             saving ||
                             !canConfigureOnboardingBuiltinProvider(googleProvider, effectiveSettings)
@@ -2521,7 +2590,11 @@ export function OnboardingFlow({
                             googleProvider,
                             effectiveSettings,
                           )}
-                          onSelect={() => selectBuiltinProvider(googleProvider)}
+                          onSelect={() =>
+                            builtinChoiceId === googleProvider.id
+                              ? selectProviderChoice(null)
+                              : selectBuiltinProvider(googleProvider)
+                          }
                         >
                           <InlineBuiltinAuthBody
                             provider={googleProvider}
@@ -2538,6 +2611,10 @@ export function OnboardingFlow({
                       {openRouterProvider ? (
                         <ProviderChoiceCard
                           selected={builtinChoiceId === openRouterProvider.id}
+                          ready={isOnboardingBuiltinProviderReady(
+                            openRouterProvider,
+                            effectiveSettings,
+                          )}
                           disabled={
                             saving ||
                             !canConfigureOnboardingBuiltinProvider(
@@ -2551,7 +2628,11 @@ export function OnboardingFlow({
                             openRouterProvider,
                             effectiveSettings,
                           )}
-                          onSelect={() => selectBuiltinProvider(openRouterProvider)}
+                          onSelect={() =>
+                            builtinChoiceId === openRouterProvider.id
+                              ? selectProviderChoice(null)
+                              : selectBuiltinProvider(openRouterProvider)
+                          }
                         >
                           <InlineBuiltinAuthBody
                             provider={openRouterProvider}
@@ -2567,18 +2648,25 @@ export function OnboardingFlow({
                   </div>
 
                   {/* Group 3 — Local & Private Models */}
-                  <div className="space-y-1.5">
-                    <Text as="h3" variant="small-strong" color="tertiary" className="block px-1">
+                  <div>
+                    <Text
+                      as="h3"
+                      variant="small-strong"
+                      color="tertiary"
+                      className="mb-1.5 block px-1"
+                    >
                       Local &amp; private models
                     </Text>
-                    <div className="space-y-2">
+                    <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
                       <ProviderChoiceCard
                         selected={choice === "lmstudio"}
                         disabled={saving}
                         iconProviderId="lmstudio"
                         title="LM Studio"
                         description="Use models running in LM Studio."
-                        onSelect={() => selectProviderChoice("lmstudio")}
+                        onSelect={() =>
+                          selectProviderChoice(choice === "lmstudio" ? null : "lmstudio")
+                        }
                       >
                         {renderLocalDraftControls("lmstudio")}
                       </ProviderChoiceCard>
@@ -2589,7 +2677,9 @@ export function OnboardingFlow({
                         iconProviderId="ollama"
                         title="Ollama"
                         description="Use models running in Ollama."
-                        onSelect={() => selectProviderChoice("ollama")}
+                        onSelect={() =>
+                          selectProviderChoice(choice === "ollama" ? null : "ollama")
+                        }
                       >
                         {renderLocalDraftControls("ollama")}
                       </ProviderChoiceCard>
@@ -2604,17 +2694,20 @@ export function OnboardingFlow({
                       disabled={saving}
                       aria-controls="onboarding-more-providers"
                       aria-expanded={showMoreProviders}
-                      className="flex w-full items-center gap-3 rounded-control bg-well px-3.5 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-control focus-visible:ring-2 focus-visible:ring-focus-ring"
+                      className="flex w-full items-center gap-2.5 rounded-button bg-well px-3 py-2 text-left outline-none transition-colors duration-150 hover:bg-control focus-visible:ring-2 focus-visible:ring-focus-ring"
                       onClick={() => setShowMoreProviders((visible) => !visible)}
                     >
-                      <span className="grid size-8 shrink-0 place-items-center rounded-menu bg-popover text-secondary shadow-control">
-                        <Blocks className="size-4.5" aria-hidden="true" />
+                      <span
+                        aria-hidden="true"
+                        className="grid size-7 shrink-0 place-items-center rounded-menu bg-popover text-secondary shadow-control"
+                      >
+                        <Blocks className="size-4" />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <Text variant="small-strong" className="block">
+                        <Text variant="small-strong" truncate className="block">
                           More providers &amp; custom endpoints
                         </Text>
-                        <Text variant="small" color="secondary" className="mt-0.5 block">
+                        <Text variant="small" color="secondary" truncate className="block">
                           {providers.isLoading
                             ? "Loading provider catalog…"
                             : selectedBuiltinProvider &&
@@ -2635,7 +2728,7 @@ export function OnboardingFlow({
                       <div
                         id="onboarding-more-providers"
                         data-onboarding-more-providers
-                        className="mt-2 space-y-2 rounded-card bg-well p-2.5"
+                        className="mt-2 space-y-2"
                       >
                         <Input
                           aria-label="Search providers"
@@ -2644,83 +2737,6 @@ export function OnboardingFlow({
                           onChange={(event) => setProviderSearch(event.currentTarget.value)}
                         />
 
-                        {matchesSearch(["Tailscale custom model", "tailscale", "private"]) ? (
-                          <ProviderChoiceCard
-                            selected={choice === "tailscale"}
-                            disabled={saving}
-                            iconProviderId="tailscale"
-                            title="Tailscale custom model"
-                            description="Connect a private model server over your tailnet."
-                            onSelect={() => selectProviderChoice("tailscale")}
-                          >
-                            <div className="space-y-2.5">
-                              <div className="flex items-center gap-2 max-[480px]:flex-col max-[480px]:items-stretch">
-                                <Input
-                                  aria-label="Tailscale server URL"
-                                  className="flex-1"
-                                  disabled={saving || checkingServer}
-                                  value={baseUrl}
-                                  placeholder="http://model.tailnet.ts.net:11434/v1"
-                                  onChange={(event) => {
-                                    setBaseUrl(event.currentTarget.value);
-                                    setLocalServerModels(null);
-                                    setProviderError(null);
-                                  }}
-                                />
-                                <Button
-                                  size="small"
-                                  variant="muted"
-                                  disabled={saving || checkingServer || !baseUrl.trim()}
-                                  onClick={() => void checkEndpointServer("tailscale")}
-                                >
-                                  {checkingServer ? "Checking…" : "Check server"}
-                                </Button>
-                              </div>
-                              {localServerModels !== null ? (
-                                <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-2">
-                                  <Check
-                                    className="size-3.5 shrink-0 text-status-green"
-                                    aria-hidden="true"
-                                  />
-                                  <Text variant="small" className="text-status-green">
-                                    Server reachable — {localServerModels} model
-                                    {localServerModels === 1 ? "" : "s"} found.
-                                  </Text>
-                                </div>
-                              ) : null}
-                            </div>
-                          </ProviderChoiceCard>
-                        ) : null}
-
-                        {matchesSearch(["Other Custom Provider", "custom", "endpoint"]) ? (
-                          <ProviderChoiceCard
-                            selected={choice === "custom"}
-                            disabled={saving}
-                            title="Other Custom Provider"
-                            description="Connect any OpenAI- or Anthropic-compatible endpoint."
-                            onSelect={() => {
-                              selectProviderChoice("custom");
-                              openCustomProviderEditor();
-                            }}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <Text variant="small" color="secondary">
-                                {savedCustomProvider
-                                  ? `${savedCustomProvider.label} ready (${savedCustomProvider.models.length} model${savedCustomProvider.models.length === 1 ? "" : "s"}).`
-                                  : "Configure your endpoint URL, credentials, and default model."}
-                              </Text>
-                              <Button
-                                size="small"
-                                variant="muted"
-                                disabled={saving}
-                                onClick={(event) => openCustomProviderEditor(event.currentTarget)}
-                              >
-                                {savedCustomProvider ? "Edit…" : "Configure…"}
-                              </Button>
-                            </div>
-                          </ProviderChoiceCard>
-                        ) : null}
-
                         {providers.isLoading && moreProviders.length === 0 ? (
                           <Text variant="small" color="secondary" className="block px-2 py-2">
                             Loading provider catalog…
@@ -2728,7 +2744,7 @@ export function OnboardingFlow({
                         ) : providers.isError && moreProviders.length === 0 ? (
                           <div
                             role="alert"
-                            className="flex items-center justify-between gap-3 px-2 py-2"
+                            className="flex items-center justify-between gap-3 rounded-card bg-well px-3 py-2"
                           >
                             <Text variant="small" color="secondary">
                               Additional providers could not be loaded.
@@ -2742,39 +2758,136 @@ export function OnboardingFlow({
                             </Button>
                           </div>
                         ) : (
-                          filteredMoreBuiltins.map((provider) => {
-                            const canChoose = canConfigureOnboardingBuiltinProvider(
-                              provider,
-                              effectiveSettings,
-                            );
-                            const isSelected = builtinChoiceId === provider.id;
-                            return (
+                          <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
+                            {matchesSearch(["Tailscale custom model", "tailscale", "private"]) ? (
                               <ProviderChoiceCard
-                                key={provider.id}
-                                selected={isSelected}
-                                disabled={!canChoose || saving}
-                                iconProviderId={provider.id}
-                                title={provider.label}
-                                description={onboardingBuiltinProviderSetupLabel(
-                                  provider,
-                                  effectiveSettings,
-                                )}
-                                onSelect={() => selectBuiltinProvider(provider)}
+                                selected={choice === "tailscale"}
+                                disabled={saving}
+                                iconProviderId="tailscale"
+                                title="Tailscale custom model"
+                                description="Connect a private model server over your tailnet."
+                                onSelect={() =>
+                                  selectProviderChoice(choice === "tailscale" ? null : "tailscale")
+                                }
                               >
-                                <InlineBuiltinAuthBody
-                                  provider={provider}
-                                  settings={effectiveSettings}
-                                  authState={inlineAuth}
-                                  onStart={(target, method) => void startInlineAuth(target, method)}
-                                  onValueChange={(value) =>
-                                    setInlineAuth((prev) => ({ ...prev, value }))
-                                  }
-                                  onRespond={(response) => void respondInlineAuth(response)}
-                                  onReviewGoogleChatAccess={openGoogleChatAccessDialog}
-                                />
+                                <div className="space-y-2.5">
+                                  <div className="flex items-center gap-2 max-[480px]:flex-col max-[480px]:items-stretch">
+                                    <Input
+                                      aria-label="Tailscale server URL"
+                                      className="flex-1"
+                                      disabled={saving || checkingServer}
+                                      value={baseUrl}
+                                      placeholder="http://model.tailnet.ts.net:11434/v1"
+                                      onChange={(event) => {
+                                        setBaseUrl(event.currentTarget.value);
+                                        setLocalServerModels(null);
+                                        setProviderError(null);
+                                      }}
+                                    />
+                                    <Button
+                                      size="small"
+                                      variant="muted"
+                                      disabled={saving || checkingServer || !baseUrl.trim()}
+                                      onClick={() => void checkEndpointServer("tailscale")}
+                                    >
+                                      {checkingServer ? "Checking…" : "Check server"}
+                                    </Button>
+                                  </div>
+                                  {localServerModels !== null ? (
+                                    <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-2">
+                                      <Check
+                                        className="size-3.5 shrink-0 text-status-green"
+                                        aria-hidden="true"
+                                      />
+                                      <Text variant="small" className="text-status-green">
+                                        Server reachable — {localServerModels} model
+                                        {localServerModels === 1 ? "" : "s"} found.
+                                      </Text>
+                                    </div>
+                                  ) : null}
+                                </div>
                               </ProviderChoiceCard>
-                            );
-                          })
+                            ) : null}
+
+                            {matchesSearch(["Other Custom Provider", "custom", "endpoint"]) ? (
+                              <ProviderChoiceCard
+                                selected={choice === "custom"}
+                                ready={Boolean(
+                                  savedCustomProvider &&
+                                    availableChatModel(savedCustomProvider, effectiveSettings),
+                                )}
+                                disabled={saving}
+                                title="Other Custom Provider"
+                                description="Connect any OpenAI- or Anthropic-compatible endpoint."
+                                onSelect={() => {
+                                  selectProviderChoice("custom");
+                                  openCustomProviderEditor();
+                                }}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <Text variant="small" color="secondary">
+                                    {savedCustomProvider
+                                      ? `${savedCustomProvider.label} ready (${savedCustomProvider.models.length} model${savedCustomProvider.models.length === 1 ? "" : "s"}).`
+                                      : "Configure your endpoint URL, credentials, and default model."}
+                                  </Text>
+                                  <Button
+                                    size="small"
+                                    variant="muted"
+                                    disabled={saving}
+                                    onClick={(event) =>
+                                      openCustomProviderEditor(event.currentTarget)
+                                    }
+                                  >
+                                    {savedCustomProvider ? "Edit…" : "Configure…"}
+                                  </Button>
+                                </div>
+                              </ProviderChoiceCard>
+                            ) : null}
+
+                            {filteredMoreBuiltins.map((provider) => {
+                              const canChoose = canConfigureOnboardingBuiltinProvider(
+                                provider,
+                                effectiveSettings,
+                              );
+                              const isSelected = builtinChoiceId === provider.id;
+                              return (
+                                <ProviderChoiceCard
+                                  key={provider.id}
+                                  selected={isSelected}
+                                  ready={isOnboardingBuiltinProviderReady(
+                                    provider,
+                                    effectiveSettings,
+                                  )}
+                                  disabled={!canChoose || saving}
+                                  iconProviderId={provider.id}
+                                  title={provider.label}
+                                  description={onboardingBuiltinProviderSetupLabel(
+                                    provider,
+                                    effectiveSettings,
+                                  )}
+                                  onSelect={() =>
+                                    isSelected
+                                      ? selectProviderChoice(null)
+                                      : selectBuiltinProvider(provider)
+                                  }
+                                >
+                                  <InlineBuiltinAuthBody
+                                    provider={provider}
+                                    settings={effectiveSettings}
+                                    authState={inlineAuth}
+                                    onStart={(target, method) =>
+                                      void startInlineAuth(target, method)
+                                    }
+                                    onValueChange={(value) =>
+                                      setInlineAuth((prev) => ({ ...prev, value }))
+                                    }
+                                    onRespond={(response) => void respondInlineAuth(response)}
+                                    onReviewGoogleChatAccess={openGoogleChatAccessDialog}
+                                  />
+                                </ProviderChoiceCard>
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
                     ) : null}
@@ -2958,11 +3071,12 @@ export function OnboardingFlow({
                   </div>
                 </div>
               ) : null}
+              </div>
             </div>
 
             <footer
               data-onboarding-footer
-              className="mt-4 flex shrink-0 items-center justify-between gap-3 px-1"
+              className="flex shrink-0 items-center justify-between gap-3 px-1 pt-3"
             >
               <div>
                 {index > 0 ? (

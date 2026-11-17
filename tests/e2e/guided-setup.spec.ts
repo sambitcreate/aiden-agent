@@ -31,9 +31,31 @@ test("onboarding applies live theme on Step 1, organizes 4 provider groups on St
   await expect(onboarding.getByRole("heading", { name: "Connect your AI" })).toBeVisible();
   await expect(steps.getByRole("listitem").nth(1)).toHaveAttribute("aria-current", "step");
 
+  // Step 2 fits within the default desktop viewport at rest without scrolling.
+  const scrollBody = onboarding.locator("[data-onboarding-scroll]");
+  await expect
+    .poll(() =>
+      scrollBody.evaluate((el) => ({
+        scrollTop: el.scrollTop,
+        overflow: el.scrollHeight - el.clientHeight,
+      })),
+    )
+    .toEqual({ scrollTop: 0, overflow: 0 });
+  await expect(onboarding.getByRole("heading", { name: "Connect your AI" })).toBeInViewport({
+    ratio: 1,
+  });
   for (const heading of ["Sign in", "API keys", "Local & private models"]) {
-    await expect(onboarding.getByRole("heading", { name: heading, level: 3 })).toBeVisible();
+    await expect(onboarding.getByRole("heading", { name: heading, level: 3 })).toBeInViewport({
+      ratio: 1,
+    });
   }
+  await expect(onboarding.getByRole("button", { name: /^LM Studio /u })).toBeInViewport({
+    ratio: 1,
+  });
+  await expect(onboarding.getByRole("button", { name: /^Continue/u })).toBeInViewport({
+    ratio: 1,
+  });
+
   for (const name of [
     /^ChatGPT /u,
     /^Google Antigravity /u,
@@ -76,8 +98,9 @@ test("skipping provider setup configures starter approvals, persists Get started
   const continueButton = onboarding.getByRole("button", { name: /^Continue/u });
   await expect(continueButton).toBeDisabled();
   await expect(continueButton).toHaveAccessibleDescription(
-    "Sign in with ChatGPT to continue, or choose another connection.",
+    "Choose a model connection to continue, or skip for now.",
   );
+  await expect(onboarding.locator('button[aria-pressed="true"]')).toHaveCount(0);
   await expect(onboarding.getByText(/setup required/u)).toHaveCount(0);
 
   await onboarding.getByRole("button", { name: "Skip provider" }).click();

@@ -585,6 +585,30 @@ test("Step 2 discloses 17-page Settings privacy notes, validates hosted API keys
   await flush();
   await flush();
 
+  // Step 2 starts unexpanded with Continue disabled until a connection is chosen
+  const continueBtn = screen.getByRole("button", { name: /Continue/u });
+  assert.equal(continueBtn.hasAttribute("disabled"), true);
+  assert.equal(continueBtn.getAttribute("aria-describedby"), "onboarding-next-blocked-reason");
+  assert.equal(
+    document.getElementById("onboarding-next-blocked-reason")?.textContent,
+    "Choose a model connection to continue, or skip for now.",
+  );
+  assert.equal(document.querySelectorAll('button[aria-pressed="true"]').length, 0);
+  assert.equal(screen.queryByRole("button", { name: "Sign in with OpenAI" }), null);
+
+  // Clicking ChatGPT expands OpenAI + Codex sign-in inline; clicking again collapses it
+  const chatGptBtn = screen.getByRole("button", { name: /^ChatGPT /u });
+  fireEvent.click(chatGptBtn);
+  assert.equal(chatGptBtn.getAttribute("aria-pressed"), "true");
+  assert.ok(screen.getByRole("button", { name: "Sign in with OpenAI" }));
+  assert.equal(
+    document.getElementById("onboarding-next-blocked-reason")?.textContent,
+    "Sign in with ChatGPT to continue, or choose another connection.",
+  );
+  fireEvent.click(chatGptBtn);
+  assert.equal(chatGptBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(screen.queryByRole("button", { name: "Sign in with OpenAI" }), null);
+
   // Privacy & billing notes disclosure with updated Settings paths & computer noun
   const privacyBtn = screen.getByRole("button", { name: "Privacy & billing notes" });
   assert.equal(privacyBtn.getAttribute("aria-expanded"), "false");
@@ -636,7 +660,6 @@ test("Step 2 discloses 17-page Settings privacy notes, validates hosted API keys
   await flush();
   assert.deepEqual(cancelledSessions, [{ flowId: activeFlow.flowId, providerId: "google" }]);
 
-  const continueBtn = screen.getByRole("button", { name: /Continue/u });
   assert.equal(continueBtn.hasAttribute("disabled"), true);
   assert.equal(continueBtn.getAttribute("aria-describedby"), "onboarding-next-blocked-reason");
 
@@ -679,6 +702,13 @@ test("Step 2 reuses ready saved connections respecting hidden models and repairs
         defaultModel: "claude-sonnet-4-5",
       };
     }
+    if (provider.id === "deepseek") {
+      return {
+        ...provider,
+        hasKey: true,
+        models: [],
+      };
+    }
     return provider;
   });
 
@@ -699,9 +729,14 @@ test("Step 2 reuses ready saved connections respecting hidden models and repairs
   await flush();
 
   // Anthropic has a non-hidden fallback model, so it offers Use this connection;
-  // Google is transcription_only, so it offers Review chat access instead of claiming readiness!
-  assert.ok(screen.getByRole("button", { name: "Use this connection: Anthropic" }));
+  // Google is transcription_only, so it offers Review chat access instead of claiming readiness;
+  // DeepSeek has a saved key without chat models, so its chip offers Finish connection.
+  const useAnthropic = screen.getByRole("button", { name: "Use this connection: Anthropic" });
+  assert.equal(useAnthropic.textContent?.trim(), "Anthropic");
+  const finishDeepSeek = screen.getByRole("button", { name: "Finish connection: DeepSeek" });
+  assert.equal(finishDeepSeek.textContent?.trim(), "DeepSeek · Finish");
   const reviewGoogle = screen.getByRole("button", { name: "Review chat access: Google Gemini" });
+  assert.equal(reviewGoogle.textContent?.trim(), "Google Gemini · Review");
   fireEvent.click(reviewGoogle);
   await flush();
 
