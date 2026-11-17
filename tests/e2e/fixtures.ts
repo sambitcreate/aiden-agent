@@ -1,4 +1,4 @@
-import { type ElectronApplication, type Page } from "@playwright/test";
+import { type ElectronApplication, type Locator, type Page } from "@playwright/test";
 import playwrightTest from "@playwright/test";
 import type * as PlaywrightTestModule from "@playwright/test";
 import { execFile, type ChildProcess } from "node:child_process";
@@ -753,6 +753,18 @@ async function assertRuntimeIsolation(
   }
 }
 
+/** Connect through the same local discovery and checkpoint as a first-run user. */
+export async function connectOnboardingLmStudio(onboarding: Locator): Promise<void> {
+  await expect(onboarding.getByRole("heading", { name: "Connect your AI" })).toBeVisible();
+  const lmStudio = onboarding.getByRole("button", {
+    name: /LM Studio.*Use models running in LM Studio/u,
+  });
+  await lmStudio.click();
+  await expect(lmStudio).toHaveAttribute("aria-pressed", "true");
+  await onboarding.getByRole("button", { name: /^Continue/u }).click();
+  await expect(onboarding.getByRole("heading", { name: "Project folder & safety" })).toBeVisible();
+}
+
 /** Complete the 3-step first-run setup gate with the disposable keyless LM Studio connection. */
 export async function finishLmStudioOnboarding(page: Page): Promise<void> {
   const onboarding = page.locator('section[aria-label="Set up Aiden"]');
@@ -762,16 +774,7 @@ export async function finishLmStudioOnboarding(page: Page): Promise<void> {
   await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
   await continueButton.click();
 
-  await expect(onboarding.getByRole("heading", { name: "Connect your AI" })).toBeVisible();
-  const lmStudio = onboarding.getByRole("button", {
-    name: /LM Studio.*Use models running in LM Studio/u,
-  });
-  await lmStudio.click();
-  await expect(lmStudio).toHaveAttribute("aria-pressed", "true");
-
-  // Discovery must return and persist at least one model before onboarding can advance.
-  await continueButton.click();
-  await expect(onboarding.getByRole("heading", { name: "Project folder & safety" })).toBeVisible();
+  await connectOnboardingLmStudio(onboarding);
   await onboarding.getByRole("button", { name: /^Start using Aiden/u }).click();
   await expect(onboarding).toBeHidden();
   await expect(
@@ -779,6 +782,17 @@ export async function finishLmStudioOnboarding(page: Page): Promise<void> {
       name: /^Selected model: .+\. Choose a model\.$/u,
     }),
   ).toBeVisible();
+}
+
+/** Finish onboarding and open the post-onboarding Capability Studio dialog from Get started. */
+export async function openCapabilityStudio(page: Page): Promise<Locator> {
+  await finishLmStudioOnboarding(page);
+  const getStarted = page.getByRole("region", { name: "Get started" });
+  await expect(getStarted).toBeVisible();
+  await getStarted.getByRole("button", { name: "Explore capabilities" }).click();
+  const studio = page.getByRole("dialog", { name: "Capabilities" });
+  await expect(studio).toBeVisible();
+  return studio;
 }
 
 /**
@@ -871,7 +885,13 @@ async function terminateOwnedProcess(child: ChildProcess): Promise<void> {
 /** Close Electron and fail observably if its test-owned main process leaks. */
 export async function closeAiden(app: ElectronApplication | undefined): Promise<void> {
   if (!app) return;
-  const child = app.process();
+  let child: ReturnType<ElectronApplication["process"]>;
+  try {
+    child = app.process();
+  } catch {
+    // Playwright drops the process handle of an app a test crashed on purpose.
+    return;
+  }
   const pid = child.pid;
   let closeError: unknown;
   try {

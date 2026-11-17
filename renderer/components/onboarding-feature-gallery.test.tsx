@@ -1,13 +1,17 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import {
   filterOnboardingFeatures,
   ONBOARDING_FEATURE_GROUPS,
+  onboardingFeatureDescription,
   OnboardingFeatureGallery,
   onboardingFeatures,
 } from "./onboarding-feature-gallery.js";
+import { visibleOnboardingFeatures } from "../lib/onboarding-provider.js";
+import { hostPlatformCapabilities } from "../../main/services/host-platform-capabilities.js";
+import { BotsArt } from "./onboarding-art/control-art.js";
 
 /** A stand-in for the browser's IntersectionObserver that the test scrolls by hand. */
 class FakeIntersectionObserver {
@@ -30,9 +34,60 @@ class FakeIntersectionObserver {
   }
 }
 (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeIntersectionObserver;
+afterEach(cleanup);
 
-afterEach(() => {
-  FakeIntersectionObserver.instances = [];
+test("Mac and Linux tours show a Calendar watch example while unsupported Bots hosts withhold the tile", () => {
+  for (const platform of ["darwin", "linux", "win32"] as const) {
+    const host = hostPlatformCapabilities(platform, "x64");
+    const features = visibleOnboardingFeatures(onboardingFeatures, host);
+    const { container, unmount } = render(<OnboardingFeatureGallery features={features} platform={host.platform} />);
+    const tile = container.querySelector('[data-onboarding-feature="botWatches"]');
+    if (host.bots) {
+      assert.ok(tile, `${platform} explains its available connected-app watches`);
+      assert.ok(within(container).getByRole("article", { name: /^Connected-app watches\. Watch upcoming Calendar events on Mac or Linux/u }));
+      assert.ok(within(tile as HTMLElement).getByText("Calendar · Team events"));
+      assert.ok(within(tile as HTMLElement).getByText("Next 2 hours"));
+      assert.ok(within(tile as HTMLElement).getByText(/Calendar events on Mac or Linux, or a Mail mailbox on Mac/u));
+      assert.equal(tile.querySelectorAll("img").length, 0, "the Calendar example remains code-drawn");
+    } else assert.equal(tile, null);
+    unmount();
+  }
+  assert.equal(visibleOnboardingFeatures(onboardingFeatures, { ...hostPlatformCapabilities("linux"), bots: false }).some((feature) => feature.id === "botWatches"), false);
+});
+
+test("the Bots tile introduces the first Bot's set-up chat and still explains bounded plan approval", () => {
+  const { container, unmount } = render(<OnboardingFeatureGallery features={onboardingFeatures} platform="darwin" />);
+  const tile = container.querySelector<HTMLElement>('[data-onboarding-feature="bots"]');
+  assert.ok(tile);
+  assert.equal(container.querySelectorAll('[data-onboarding-feature="bots"]').length, 1);
+  assert.ok(within(tile).getByText("Your first Bot asks what you need and sets itself up. Bots remember, ask each other for help, run routines, and hand steps back to you. Approve a whole plan in Aiden Agent or on your phone, follow its checklist, or stop it. Approval covers only listed actions within the Bot's access and limits, for this run and up to 60 minutes."));
+  assert.match(tile.getAttribute("aria-label") ?? "", /Approve a whole plan in Aiden Agent or on your phone/u);
+  assert.equal(tile.tabIndex, 0, "the tile remains reachable by keyboard");
+  assert.ok(within(tile).getByText("COS replied"));
+  unmount();
+  cleanup();
+});
+
+test("the Bots illustration is the first Bot's chat: it asks, the person answers, and it sets itself up", () => {
+  const { container, unmount } = render(<BotsArt />);
+  const art = within(container);
+  const chat = art.getByRole("group", { name: "Chief's first chat" });
+  assert.ok(art.getByText("Chief"));
+  const ask = within(chat).getByRole("group", { name: "Chief asks what it should help with" });
+  assert.ok(within(ask).getByText("What should I help with?"));
+  assert.equal(within(within(ask).getByRole("list", { name: "Replies to tap" })).getAllByRole("listitem").length, 2);
+  assert.ok(within(chat).getByRole("group", { name: "Your answer" }));
+  assert.ok(within(within(chat).getByRole("group", { name: "Chief set itself up" })).getByText("Instructions updated · Undo"));
+  assert.ok(art.getByText("Every Sunday at 9:00 AM"));
+  assert.ok(art.getByText("COS replied"));
+  assert.equal(art.queryAllByRole("button").length, 0, "the drawing does not add fake keyboard actions");
+  // Only the shared oa-anim-* classes move, so Reduce Motion leaves a still pose.
+  for (const element of container.querySelectorAll<HTMLElement>("[class*='anim']")) {
+    for (const name of element.className.split(/\s+/u).filter((part) => part.includes("anim"))) {
+      assert.match(name, /^oa-anim-[a-z]+$/u);
+    }
+  }
+  unmount();
   cleanup();
 });
 
@@ -63,10 +118,11 @@ test("every feature tile renders both its illustration stage and always-visible 
   assert.equal(bento.getAttribute("data-onboarding-feature-count"), String(onboardingFeatures.length));
 
   for (const feature of onboardingFeatures) {
+    const expectedDescription = onboardingFeatureDescription(feature, "darwin");
     const tile = container.querySelector<HTMLElement>(`[data-onboarding-feature="${feature.id}"]`);
     assert.ok(tile, `tile ${feature.id} rendered`);
     assert.equal(tile.getAttribute("tabindex"), "0");
-    assert.equal(tile.getAttribute("aria-label"), `${feature.title}. ${feature.description}`);
+    assert.equal(tile.getAttribute("aria-label"), `${feature.title}. ${expectedDescription}`);
     assert.ok(tile.style.getPropertyValue("--oa-tint").startsWith("var(--bot-avatar-"));
 
     const art = tile.querySelector<HTMLElement>(`[data-onboarding-art="${feature.id}"]`);
@@ -74,7 +130,7 @@ test("every feature tile renders both its illustration stage and always-visible 
 
     const description = tile.querySelector<HTMLElement>("[data-onboarding-feature-description]");
     assert.ok(description, `tile ${feature.id} renders description`);
-    assert.equal(description.textContent, feature.description);
+    assert.equal(description.textContent, expectedDescription);
     assert.equal(art.contains(description), false, "copy lives outside the art stage");
 
     let node: HTMLElement | null = description;
@@ -100,6 +156,12 @@ test("filterOnboardingFeatures matches title and description case-insensitively 
 
   const byDescription = filterOnboardingFeatures(onboardingFeatures, { query: "sanitized local history" });
   assert.deepEqual(byDescription.map((item) => item.id), ["terminal"]);
+
+  const byPlatformDescription = filterOnboardingFeatures(onboardingFeatures, {
+    query: "keep audio on this computer",
+    platform: "linux",
+  });
+  assert.deepEqual(byPlatformDescription.map((item) => item.id), ["voice"]);
 
   const wrongGroup = filterOnboardingFeatures(onboardingFeatures, {
     group: "control",
@@ -129,4 +191,24 @@ test("OnboardingFeatureGallery omits empty group sections and shows an empty sta
   );
   assert.ok(screen.getByText("No capabilities match your search."));
   assert.equal(container.querySelectorAll("section").length, 0);
+});
+
+test("the Design Mode tile shows a canvas with a page, a comment pin and Send, and leaves the tour when design mode is off", () => {
+  const host = hostPlatformCapabilities("linux", "x64");
+  const features = visibleOnboardingFeatures(onboardingFeatures, { ...host, designMode: true });
+  const { container, unmount } = render(<OnboardingFeatureGallery features={features} platform={host.platform} />);
+  const tile = container.querySelector<HTMLElement>('[data-onboarding-feature="designMode"]');
+  assert.ok(tile, "design mode is part of the tour");
+  assert.match(tile.getAttribute("aria-label") ?? "", /^Design Mode\. Turn a chat into a design canvas/u);
+  const art = within(tile);
+  assert.ok(art.getByText("hero.html"), "a live page sits on the canvas");
+  assert.ok(art.getByText("1 comment"), "the tray holds the comment for Aiden");
+  assert.ok(art.getByText("Send"));
+  assert.equal(tile.querySelectorAll("img").length, 0, "the canvas is code-drawn");
+  unmount();
+  assert.equal(
+    visibleOnboardingFeatures(onboardingFeatures, { ...host, designMode: false }).some((feature) => feature.id === "designMode"),
+    false,
+    "AIDEN_DESIGN_MODE=0 keeps the tile out",
+  );
 });

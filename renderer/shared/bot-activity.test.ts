@@ -5,6 +5,7 @@ import {
   botElapsedLabel,
   botStepInfinitive,
   botStepPhrase,
+  botToolStepLabel,
   botToolApp,
   botToolPhase,
   nextBotAnnouncement,
@@ -108,7 +109,7 @@ test("Always Thinking says Thinking for everything except waiting, stopping and 
   }
   assert.equal(botActivityDisplay("waiting", "thinking").word, "Waiting for you");
   assert.equal(botActivityDisplay("stopping", "thinking").word, "Stopping");
-  assert.equal(botActivityDisplay("reconnecting", "thinking").word, "Reconnecting to your Mac");
+  assert.equal(botActivityDisplay("reconnecting", "thinking").word, "Reconnecting to your computer");
 });
 
 test("elapsed time shows only after 20 seconds, as minutes and seconds", () => {
@@ -140,4 +141,9 @@ test("step phrases read naturally and count repeats", () => {
   assert.equal(botStepPhrase("command", 2), "Ran 2 commands");
   assert.equal(botStepInfinitive("command"), "run a command");
   assert.equal(botStepInfinitive("app", "Notion"), "use Notion");
+});
+
+test('message_bot labels the peer',()=>{
+ assert.equal(botToolStepLabel('message_bot','helper','COS'),'Messaged COS');
+ assert.equal(botToolStepLabel('message_bot','helper'),'Messaged a Bot');
 });

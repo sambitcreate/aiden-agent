@@ -1,3 +1,5 @@
+import { parseBotResumeAcknowledgement } from "../../renderer/shared/bot-execution-resume.js";
+import { parseBotAccessChoice, type BotAccessChoice } from "../../renderer/shared/bot-access-requests.js";
 import {
   BOT_LIMITS,
   isBotAvatar,
@@ -13,6 +15,7 @@ import {
   type BotAccessUpdate,
 } from "../../renderer/shared/bot-capabilities.js";
 import type { BotMemoryEditInput, BotMemoryTarget } from "../../renderer/shared/bot-memory.js";
+import { BOT_ROUTINE_THINKING_LEVELS, type BotRoutineThinkingLevel } from "../../renderer/shared/bot-routine-models.js";
 import { BOT_HANDOFF_NOTE_MAX_CHARS, type BotHandoffOutcome } from "../../renderer/shared/bot-handoffs.js";
 import { isBotRuleBehavior, type BotRuleBehavior, type BotRuleChange, type BotRulesUpdateInput } from "../../renderer/shared/bot-rules.js";
 import {
@@ -32,7 +35,7 @@ const CREATE_KEYS = new Set([
   "name",
 ]);
 const CREATE_WITH_ACCESS_KEYS = new Set(["access", "bot"]);
-const UPDATE_KEYS = new Set([...CREATE_KEYS, "chatActivity", "interruptions", "selfWakeUps", "expectedRevision", "id"]);
+const UPDATE_KEYS = new Set([...CREATE_KEYS, "chatActivity", "interruptions", "selfWakeUps", "acceptsBotMessages", "messagesOtherBots", "thinkingLevel", "expectedRevision", "id"]);
 const CHAT_KEYS = new Set(["botId", "model", "providerId", "workspaceId"]);
 const ACCESS_UPDATE_KEYS = new Set(["access", "botId", "expectedRevision"]);
 function exact(value: unknown, keys: ReadonlySet<string>, label: string) {
@@ -80,11 +83,14 @@ export function parseBotCreateWithAccess(value: unknown): {
   };
 }
 
-const FROM_PRESET_KEYS = new Set(["access", "presetId"]);
+const FROM_PRESET_KEYS = new Set(["access", "presetId", "version"]);
 const PRESET_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 
-/** `bots:createFromPreset`: a starter Bot id and, optionally, the access the person confirmed. */
-export function parseBotCreateFromPreset(value: unknown): { presetId: string; access?: BotAccessUpdate } {
+/**
+ * `bots:createFromPreset`: a template id, optionally the template version the
+ * person was shown, and optionally the access they confirmed.
+ */
+export function parseBotCreateFromPreset(value: unknown): { presetId: string; version?: number; access?: BotAccessUpdate } {
   const record = value as Record<string, unknown> | null;
   if (!record || typeof record !== "object" || Array.isArray(record) || !Object.keys(record).every((key) => FROM_PRESET_KEYS.has(key))) {
     throw new Error("Invalid starter Bot fields.");
@@ -92,8 +98,12 @@ export function parseBotCreateFromPreset(value: unknown): { presetId: string; ac
   if (typeof record.presetId !== "string" || !PRESET_ID.test(record.presetId)) {
     throw new Error("Invalid starter Bot id.");
   }
+  if (record.version !== undefined && (typeof record.version !== "number" || !Number.isSafeInteger(record.version) || record.version < 1)) {
+    throw new Error("Invalid template version.");
+  }
   return {
     presetId: record.presetId,
+    ...(record.version === undefined ? {} : { version: record.version }),
     ...(record.access === undefined ? {} : { access: parseBotAccessUpdate(record.access) }),
   };
 }
@@ -114,8 +124,31 @@ export function parseBotUpdate(value: unknown): BotUpdateInput {
     ...createFields(record),
     ...(chatActivity ? { chatActivity } : {}),
     ...(record.interruptions !== undefined ? { interruptions: parseBotInterruptions(record.interruptions) } : {}),
+    ...(record.acceptsBotMessages !== undefined ? {acceptsBotMessages: parseMessagingSwitch(record.acceptsBotMessages)} : {}),
+    ...(record.messagesOtherBots !== undefined ? {messagesOtherBots: parseMessagingSwitch(record.messagesOtherBots)} : {}),
     ...(record.selfWakeUps !== undefined ? { selfWakeUps: parseSelfWakeUps(record.selfWakeUps) } : {}),
+    ...(record.thinkingLevel !== undefined ? { thinkingLevel: parseBotThinkingLevel(record.thinkingLevel) } : {}),
   };
+}
+
+/** One catalog model to read thinking levels for: the picker's opaque ids, never provider ids. */
+export function parseBotModelThinkingLevelsInput(value: unknown): { botId?: string; providerId: string; modelId: string } {
+  const record = exact(value, new Set(["botId", "providerId", "modelId"]), "model thinking level fields");
+  const id = (raw: unknown) => {
+    if (typeof raw !== "string" || raw.length === 0 || raw.length > 256) throw new Error("Invalid model id.");
+    return raw;
+  };
+  return { ...(record.botId === undefined ? {} : { botId: parseBotId(record.botId) }), providerId: id(record.providerId), modelId: id(record.modelId) };
+}
+
+function parseBotThinkingLevel(value: unknown): BotRoutineThinkingLevel {
+  if (!BOT_ROUTINE_THINKING_LEVELS.includes(value as BotRoutineThinkingLevel)) throw new Error("Invalid Bot thinking level.");
+  return value as BotRoutineThinkingLevel;
+}
+
+function parseMessagingSwitch(value: unknown): boolean {
+  if (typeof value !== "boolean") throw new Error("Invalid Bot messaging setting.");
+  return value;
 }
 
 function parseSelfWakeUps(value: unknown): boolean {
@@ -205,18 +238,19 @@ export function parseBotSend(input: unknown): {
 export function parseBotSessionAction(
   input: unknown,
   action: "resume" | "dismiss",
-): { botId: string; requestId: string } {
+): { botId: string; requestId: string; acknowledgeUnknownCost?: true; expectedSubmissionId?: string; expectedCostReceiptId?: string } {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new Error(`Invalid bot ${action} fields.`);
   }
   const fields = input as Record<string, unknown>;
-  if (!Object.keys(fields).every((key) => key === "botId" || key === "requestId")) {
+  if (!Object.keys(fields).every((key) => key === "botId" || key === "requestId" || action === "resume" && (key === "acknowledgeUnknownCost" || key === "expectedSubmissionId" || key === "expectedCostReceiptId"))) {
     throw new Error(`Invalid bot ${action} fields.`);
   }
   if (typeof fields.requestId !== "string" || !BOT_SESSION_REQUEST_ID.test(fields.requestId)) {
     throw new Error(`Invalid bot ${action} request id.`);
   }
-  return { botId: parseBotId(fields.botId), requestId: fields.requestId };
+  const confirmation = parseBotResumeAcknowledgement({ ...(fields.acknowledgeUnknownCost === undefined ? {} : { acknowledgeUnknownCost: fields.acknowledgeUnknownCost }), ...(fields.expectedSubmissionId === undefined ? {} : { expectedSubmissionId: fields.expectedSubmissionId }), ...(fields.expectedCostReceiptId === undefined ? {} : { expectedCostReceiptId: fields.expectedCostReceiptId }) });
+  return { botId: parseBotId(fields.botId), requestId: fields.requestId, ...confirmation };
 }
 
 /** At most 15 digits, so `Number()` stays exact (below 2^53). */
@@ -238,17 +272,35 @@ export function parseBotWithdraw(input: unknown): { botId: string; submissionId:
 const BOT_APPROVAL_WAIT_ID = /^[A-Za-z0-9-]{1,64}$/u;
 
 /** A Bot approval answer: the durable `waitId` and allow or deny. */
-export function parseBotApprovalDecision(input: unknown): { waitId: string; decision: "allow" | "deny" } {
+export function parseBotApprovalDecision(input: unknown): { waitId: string; decision: "allow" | "deny"; scope?: "always" } {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid bot approval fields.");
   const fields = input as Record<string, unknown>;
-  if (!Object.keys(fields).every((key) => key === "waitId" || key === "decision")) {
+  if (!Object.keys(fields).every((key) => key === "waitId" || key === "decision" || key === "scope") ||
+      (Object.prototype.hasOwnProperty.call(fields, "scope") && (fields.scope !== "always" || fields.decision !== "allow"))) {
     throw new Error("Invalid bot approval fields.");
   }
   if (typeof fields.waitId !== "string" || !BOT_APPROVAL_WAIT_ID.test(fields.waitId)) {
     throw new Error("Invalid bot approval id.");
   }
   if (fields.decision !== "allow" && fields.decision !== "deny") throw new Error("Invalid bot approval decision.");
-  return { waitId: fields.waitId, decision: fields.decision };
+  return { waitId: fields.waitId, decision: fields.decision, ...(fields.scope === "always" ? { scope: "always" } : {}) };
+}
+
+/** Omission selects all Bots; a renderer cannot supply an audience or target. */
+export function parseBotAllowedList(input: unknown): string | undefined {
+  if (input === undefined) return undefined;
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid bot allowed list fields.");
+  const fields = input as Record<string, unknown>;
+  if (!Object.keys(fields).every(key => key === "botId")) throw new Error("Invalid bot allowed list fields.");
+  return fields.botId === undefined ? undefined : parseBotId(fields.botId);
+}
+
+export function parseBotAllowedRemove(input: unknown): { botId: string; entryId: string } {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid bot allowed remove fields.");
+  const fields = input as Record<string, unknown>;
+  if (!Object.keys(fields).every(key => key === "botId" || key === "entryId")) throw new Error("Invalid bot allowed remove fields.");
+  if (typeof fields.entryId !== "string" || !/^[A-Za-z0-9_-]{1,80}$/u.test(fields.entryId)) throw new Error("Invalid bot allowed entry id.");
+  return { botId: parseBotId(fields.botId), entryId: fields.entryId };
 }
 
 const ANSWER_KEYS = new Set(["botId", "waitId", "answer"]);
@@ -338,6 +390,17 @@ export function parseBotHandoffAnswer(input: unknown): {
     outcome: fields.outcome,
     ...(note === undefined ? {} : { note }),
   };
+}
+
+const ACCESS_ANSWER_KEYS = new Set(["botId", "waitId", "choice"]);
+
+export function parseBotAccessAnswer(input: unknown): { botId: string; waitId: string; choice: BotAccessChoice } {
+  const fields = exact(input, ACCESS_ANSWER_KEYS, "bot access answer fields");
+  if (typeof fields.waitId !== "string" || !BOT_APPROVAL_WAIT_ID.test(fields.waitId))
+    throw new Error("Invalid bot access request id.");
+  const choice = parseBotAccessChoice(fields.choice);
+  if (choice === null) throw new Error("Invalid bot access answer.");
+  return { botId: parseBotId(fields.botId), waitId: fields.waitId, choice };
 }
 
 /** Open on a hand-off card: the Bot and the durable `waitId`. */
@@ -477,4 +540,17 @@ export function parseBotRulesUpdate(value: unknown): BotRulesUpdateInput {
     throw new Error("Invalid bot rules revision.");
   }
   return { botId: parseBotId(record.botId), revision, change: ruleChange(record.change) };
+}
+
+/** The person's answer to a settings change from chat (§4.6): exact keys, a known decision. */
+export function parseBotSettingsChangeResponse(input: unknown): { botId: string; changeId: string; decision: "undo" | "apply" | "edited" | "dismiss" } {
+  const fail = (): never => {
+    throw new Error("Invalid settings response.");
+  };
+  if (!input || typeof input !== "object" || Array.isArray(input)) return fail();
+  const fields = input as Record<string, unknown>;
+  if (Object.keys(fields).some((key) => key !== "botId" && key !== "changeId" && key !== "decision")) return fail();
+  if (fields.decision !== "undo" && fields.decision !== "apply" && fields.decision !== "edited" && fields.decision !== "dismiss") return fail();
+  if (typeof fields.changeId !== "string" || !/^[0-9a-f-]{36}$/iu.test(fields.changeId)) return fail();
+  return { botId: parseBotId(fields.botId), changeId: fields.changeId, decision: fields.decision };
 }

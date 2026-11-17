@@ -1,6 +1,13 @@
+import "./bots/test-dom";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { afterEach } from "node:test";
+import { cleanup, waitFor } from "@testing-library/react";
+import { installBotTestIpc } from "./bots/test-dom";
+import { mountWithBotRouter } from "./bots/test-providers";
+import { botFixture } from "./bots/test-fixtures";
+import { BotsView } from "./bots-view";
+afterEach(cleanup);
 import {
   BOT_CANONICAL_PHOTO_CACHE_MAX_BYTES,
   BOT_CANONICAL_PHOTO_MAX_CONCURRENT,
@@ -230,4 +237,11 @@ test("visible and selected subscribers share one active canonical-photo read", a
 test("Bots is a stable sidebar destination and bot rosters do not open the terminal", () => {
   const layout = source("./chat-layout.tsx");
   assert.match(layout, /pathname\.startsWith\("\/bots"\) && !params\.chatId/u);
+});
+
+
+test("an old allowed deep link opens Settings → Approvals instead", async () => {
+  installBotTestIpc({ "bots:get": () => botFixture({ id: "bot:a" }) });
+  const { router } = await mountWithBotRouter(<BotsView />, { initialPath: "/bots/bot%3Aa?page=allowed" });
+  await waitFor(() => assert.equal(router.state.location.href, "/settings?section=approvals"));
 });

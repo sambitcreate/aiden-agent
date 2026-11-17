@@ -19,6 +19,7 @@ import {
 } from "./bot-capability-store-core.js";
 import { BotIdentityRevisionConflictError } from "./bot-store-core.js";
 import { projectAidenRemoteChat, type AidenRemoteChatProjection } from "./aiden-remote-chats.js";
+import { executeAidenDurableOperation } from "./aiden-remote-durable-operation.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import {
   AidenIdempotencyLedger,
@@ -35,6 +36,7 @@ import {
   parseAidenRemoteBotDetail,
   parseAidenRemoteBotIdentityPatchRequest,
   parseAidenRemoteBotList,
+  parseAidenRemoteBotMessagingSettings,
   parseAidenRemoteBotSummary,
   type AidenRemoteBotAccessView,
   type AidenRemoteBotAvatarView,
@@ -143,7 +145,7 @@ function mapBotMutationError(error: unknown): never {
   if (error instanceof BotCapabilityUnavailableError) {
     throw new AidenRemoteServiceError(
       "operation_stale",
-      "Some selected Bot access is unavailable. Refresh and review it on your Mac.",
+      "Some selected Bot access is unavailable. Refresh and review it on your computer.",
       409,
       true,
     );
@@ -242,6 +244,8 @@ type BotApplicationPort = {
     botId: string;
     expectedRevision: string;
     access: BotAccessUpdate;
+    /** Full → Custom from a device never adds Web search Full did not grant. */
+    noWiderThanFull?: true;
   }): Promise<BotAccessView>;
   withBotMutation?<Result>(
     botId: string,
@@ -253,6 +257,7 @@ export interface AidenRemoteBotServiceOptions {
   application: BotApplicationPort;
   /** Contract revision 30 (`bot-activity-v1`): Bot detail carries `chatActivity` and `PATCH` accepts it. */
   chatActivity?: boolean;
+  messaging?: { enabled(): Promise<boolean>; setEnabled(value: boolean): Promise<boolean> };
   chatStore: { get(chatId: string): Promise<Chat | null> };
   /** Permanently erases a Bot (the durable session's `deleteBot`). */
   deleteBot?(botId: string): Promise<void>;
@@ -308,6 +313,20 @@ export class AidenRemoteBotService {
     return this.options.chatActivity === true;
   }
 
+  get supportsBotMessaging(): boolean {
+    return this.options.messaging !== undefined;
+  }
+
+  async updateMessaging(input: unknown): Promise<{enabled: boolean}> {
+    const parsed = parseRequest(parseAidenRemoteBotMessagingSettings, input, "The Bot messaging settings are invalid.");
+    if (!this.options.messaging) {
+      throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    }
+    const enabled = await this.options.messaging.setEnabled(parsed.enabled);
+    this.options.notifyBotsChanged?.();
+    return { enabled };
+  }
+
   /** Shared with the durable-session routes so every Bot POST uses one ledger. */
   executeIdempotent<Result>(
     scope: { deviceId: string; route: string; resourceId: string; key: string },
@@ -325,49 +344,17 @@ export class AidenRemoteBotService {
     if (!IDEMPOTENCY_KEY.test(scope.key)) {
       throw new AidenRemoteServiceError("invalid_request", "Idempotency-Key is invalid.", 400);
     }
-    if (!this.options.persistIdempotency) {
-      return this.idempotency.execute(scope, input, action);
-    }
-    let admit!: () => void;
-    let reject!: (error: unknown) => void;
-    const durableAdmission = new Promise<void>((resolve, rejectPromise) => {
-      admit = resolve;
-      reject = rejectPromise;
-    });
-    const pending = this.idempotency.execute(scope, input, async () => {
-      await durableAdmission;
-      return action();
-    });
-    try {
-      await this.options.persistIdempotency(this.idempotency.snapshot());
-      admit();
-    } catch (error) {
-      reject(error);
-      await pending.catch(() => undefined);
-      throw new AidenRemoteServiceError(
-        "internal_error",
-        "Aiden could not durably prepare this Bot request.",
-        500,
-      );
-    }
-    let result: Result | undefined;
-    let failure: unknown;
-    try {
-      result = await pending;
-    } catch (error) {
-      failure = error;
-    }
-    try {
-      await this.options.persistIdempotency(this.idempotency.snapshot());
-    } catch {
-      throw new AidenRemoteServiceError(
-        "idempotency_in_flight",
-        "The Bot change may have completed, but Aiden could not record its outcome.",
-        409,
-      );
-    }
-    if (failure) throw failure;
-    return result!;
+    return executeAidenDurableOperation(
+      {
+        ledger: this.idempotency,
+        persist: this.options.persistIdempotency,
+        notPreparedMessage: "Aiden could not durably prepare this Bot request.",
+        outcomeUnrecordedMessage: "The Bot change may have completed, but Aiden could not record its outcome.",
+      },
+      scope,
+      input,
+      action,
+    );
   }
 
   /** A live Bot. A deleted Bot reads as missing. */
@@ -495,6 +482,7 @@ export class AidenRemoteBotService {
     return parseAidenRemoteBotDetail({
       ...summary,
       instructions: bot.instructions,
+      ...(this.supportsBotMessaging ? {botMessaging: {receive: bot.acceptsBotMessages !== false, send: bot.messagesOtherBots !== false}} : {}),
       access: parseAidenRemoteBotAccessView(access),
       ...(modelSelection ? { modelSelection } : {}),
       ...(visionModelSelection ? { visionModelSelection } : {}),
@@ -514,7 +502,7 @@ export class AidenRemoteBotService {
     ]);
     const summaries = await mapBounded(bots, 8, (bot) =>
       this.summary(bot, health?.get(bot.id) ?? "ready", sessions?.get(bot.id)));
-    return parseAidenRemoteBotList({ bots: summaries, maxBots: MAX_BOTS });
+    return parseAidenRemoteBotList({ bots: summaries, maxBots: MAX_BOTS, ...(this.options.messaging ? {messaging: {enabled: await this.options.messaging.enabled()}} : {}) });
   }
 
   async get(botId: string, audienceId?: string): Promise<AidenRemoteBotDetail> {
@@ -693,7 +681,7 @@ export class AidenRemoteBotService {
   ): Promise<AidenRemoteBotDetail> {
     const parsed = parseRequest(
       (value: unknown) =>
-        parseAidenRemoteBotIdentityPatchRequest(value, { allowChatActivity: this.supportsChatActivity }),
+        parseAidenRemoteBotIdentityPatchRequest(value, { allowChatActivity: this.supportsChatActivity, allowBotMessaging: this.supportsBotMessaging }),
       input,
       "The Bot identity update is invalid.",
     );
@@ -723,6 +711,8 @@ export class AidenRemoteBotService {
         avatar: recipe(parsed.avatar ?? existing.avatar),
         // Absent keeps the saved choice (slice B ruling 2); only an explicit pick changes it.
         ...(parsed.chatActivity ? { chatActivity: parsed.chatActivity } : {}),
+        ...(parsed.botMessaging?.receive === undefined ? {} : {acceptsBotMessages: parsed.botMessaging.receive}),
+        ...(parsed.botMessaging?.send === undefined ? {} : {messagesOtherBots: parsed.botMessaging.send}),
       });
       this.options.notifyBotsChanged?.(updated.id);
       return this.detail(updated, audienceId);
@@ -785,6 +775,7 @@ export class AidenRemoteBotService {
         botId: existing.id,
         expectedRevision,
         access: parsed as BotAccessUpdate,
+        noWiderThanFull: true,
       });
       this.options.notifyBotsChanged?.(existing.id);
       const canonical = await this.options.application.getCanonicalChat(existing.id);

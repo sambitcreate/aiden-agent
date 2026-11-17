@@ -8,7 +8,7 @@ import {
   isGetStartedDismissed,
   ONBOARDING_GET_STARTED_CHANGE_EVENT,
 } from "../lib/onboarding-state";
-import { BotStarterCarousel } from "../main/bots/bot-starter-carousel";
+import { BotTemplatesDialog } from "../main/bots/bot-templates-dialog";
 import {
   filterOnboardingFeatures,
   ONBOARDING_FEATURE_GROUPS,
@@ -61,14 +61,26 @@ export function CapabilityStudioDialog({
         bots: capabilities.bots,
         botComputers: capabilities.botComputers,
         computerUse: capabilities.computerUse,
+        designMode: capabilities.designMode,
         platform: capabilities.platform,
       }),
-    [capabilities.bots, capabilities.botComputers, capabilities.computerUse, capabilities.platform],
+    [
+      capabilities.bots,
+      capabilities.botComputers,
+      capabilities.computerUse,
+      capabilities.designMode,
+      capabilities.platform,
+    ],
   );
 
   const filteredFeatures = React.useMemo(
-    () => filterOnboardingFeatures(availableFeatures, { group: selectedGroup, query }),
-    [availableFeatures, query, selectedGroup],
+    () =>
+      filterOnboardingFeatures(availableFeatures, {
+        group: selectedGroup,
+        query,
+        platform: capabilities.platform,
+      }),
+    [availableFeatures, capabilities.platform, query, selectedGroup],
   );
 
   return (
@@ -120,48 +132,6 @@ export function CapabilityStudioDialog({
           <OnboardingFeatureGallery features={filteredFeatures} platform={capabilities.platform} />
         </div>
       </div>
-    </Dialog>
-  );
-}
-
-export function StarterBotsDialog({
-  open,
-  onOpenChange,
-  onOpenBotChat,
-  returnFocus,
-}: {
-  open: boolean;
-  onOpenChange(open: boolean): void;
-  onOpenBotChat(botId: string): void;
-  returnFocus?: () => HTMLElement | null;
-}) {
-  const openingBotRef = React.useRef(false);
-
-  React.useEffect(() => {
-    if (open) openingBotRef.current = false;
-  }, [open]);
-
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      size="wide"
-      confirmHidden
-      returnFocus={() =>
-        openingBotRef.current ? document.body : (returnFocus?.() ?? null)
-      }
-      title="Meet your first Bot"
-      description="Bots hand you the steps only you should do, and follow rules you set."
-    >
-      <BotStarterCarousel
-        onOpenChat={(bot) => {
-          openingBotRef.current = true;
-          (document.activeElement as HTMLElement | null)?.blur?.();
-          onOpenChange(false);
-          onOpenBotChat(bot.id);
-          focusRegionWhenShown("composer");
-        }}
-      />
     </Dialog>
   );
 }
@@ -232,11 +202,15 @@ export function OnboardingGetStartedStrip({
         </div>
       </section>
       {capabilities.bots ? (
-        <StarterBotsDialog
+        <BotTemplatesDialog
           open={botsOpen}
           onOpenChange={setBotsOpen}
-          onOpenBotChat={onOpenBotChat}
           returnFocus={() => botsTriggerRef.current}
+          onOpenChat={(bot) => {
+            (document.activeElement as HTMLElement | null)?.blur?.();
+            onOpenBotChat(bot.id);
+            focusRegionWhenShown("composer");
+          }}
         />
       ) : null}
       <CapabilityStudioDialog

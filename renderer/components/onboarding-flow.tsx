@@ -17,12 +17,14 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { LiveGuard } from "./live-guard";
 import { ProviderIcon } from "./provider-icon";
 import { ProviderEditor } from "./settings/provider-editor";
 import { CodexProviderSettings } from "./settings/codex-provider-settings";
+import { GeminiVoiceSetupDialog } from "./settings/gemini-voice-setup-dialog";
 import { HarnessRuntimeSection, useHarnessStatus } from "./settings/harness-runtime-section";
+import { ProviderModelVisibility } from "./settings/provider-model-visibility";
 import { handleRadioNavigation } from "./settings/radio-navigation";
-import { OnboardingOpenAiLogin } from "./onboarding-openai-login";
 import { Badge, Button, Input, Text, toast } from "./ui";
 import { UsageDataNotice, UsageDataOnboardingRow } from "./usage-data";
 import {
@@ -33,6 +35,7 @@ import {
   settingsApi,
   workspacesApi,
 } from "../lib/ipc";
+import { useAppCapabilities } from "../lib/app-capabilities";
 import {
   APPEARANCE_CHANGE_EVENT,
   announceAppearanceIntentFailure,
@@ -48,7 +51,11 @@ import {
 } from "../lib/appearance-runtime";
 import { useBrowserSurfaceBlocker } from "../lib/link-opener";
 import { useOptionalNewChatActions } from "../lib/new-chat-actions";
-import { clearLegacyOnboardingCompletion, shouldShowOnboarding } from "../lib/onboarding-state";
+import {
+  clearLegacyOnboardingCompletion,
+  markOnboardingComplete,
+  shouldShowOnboarding,
+} from "../lib/onboarding-state";
 import {
   discoveredDefaultModel,
   fieldsAfterProviderChoiceChange,
@@ -67,15 +74,16 @@ import {
   type PiAuthMethod,
   type ProviderAuthSession,
 } from "../lib/provider-auth-session";
-import { queryKeys, useCodexProviderStatus, useProviders } from "../lib/queries";
+import { availableChatModel } from "../lib/provider-chat-readiness";
+import { queryKeys, useCodexProviderStatus, useProviders, useSettings } from "../lib/queries";
 import { persistModelSelection } from "../lib/use-model-selection";
 import type {
   AppSettings,
+  GeminiUsageScope,
   Provider,
   ProviderAuthEvent,
   ProviderAuthPrompt,
   Workspace,
-  WorkspacePermission,
 } from "../lib/types";
 import type { NativeThemeInfo } from "../preload";
 import {
@@ -95,6 +103,8 @@ import {
   type AppearanceScheme,
   type ThemePresetId,
 } from "../shared/appearance";
+import { parseApprovalMode, type ApprovalMode } from "../shared/approval-mode";
+import { localComputerNoun, type LocalComputerNoun } from "../shared/computer-noun";
 import {
   onboardingStepIndex,
   shouldOpenOnboarding,
@@ -111,6 +121,8 @@ const stepLabels: Readonly<Record<Step, string>> = {
 };
 
 type ThemePreset = (typeof THEME_PRESETS)[number];
+type ChatReadinessSettings = Pick<AppSettings, "hiddenModelsByProvider" | "geminiUsageScope">;
+const EMPTY_READINESS_SETTINGS: ChatReadinessSettings = {};
 
 /** The scheme that visually defines each preset on its tile. */
 const TILE_SIGNATURE_SCHEME: Record<ThemePresetId, AppearanceScheme> = {
@@ -136,29 +148,60 @@ const APPEARANCE_MODES: ReadonlyArray<{
   { value: "dark", label: "Dark", icon: <Moon className="size-3.5" aria-hidden="true" /> },
 ];
 
-const WORKSPACE_PERMISSIONS: ReadonlyArray<{
-  value: WorkspacePermission;
+export type StarterWorkspaceSafetyChoice = ApprovalMode | "chat-only";
+
+function starterSafetyOptions(computer: LocalComputerNoun): ReadonlyArray<{
+  value: StarterWorkspaceSafetyChoice;
   label: string;
   description: string;
   recommended?: boolean;
-}> = [
-  {
-    value: "none",
-    label: "No access",
-    description: "Chat only; cannot read files or run commands.",
-  },
-  {
-    value: "ask",
-    label: "Ask first",
-    description: "Reads workspace files; asks before editing files or running commands.",
-    recommended: true,
-  },
-  {
-    value: "full",
-    label: "Full access",
-    description: "Edits files and runs commands in this workspace without asking each time.",
-  },
-];
+}> {
+  return [
+    {
+      value: "auto",
+      label: "Auto",
+      description: "A model approves routine actions and asks you about the rest.",
+      recommended: true,
+    },
+    {
+      value: "ask",
+      label: "Ask",
+      description: "Asks before sending, spending, or changing anything.",
+    },
+    {
+      value: "never",
+      label: "Never ask",
+      description: `Asks only before purchases, sharing your data, and the first use of your ${computer}.`,
+    },
+    {
+      value: "chat-only",
+      label: "Chat only",
+      description: "Chat without reading files or running commands in this workspace.",
+    },
+  ];
+}
+
+export function starterWorkspaceApprovalPatch(choice: StarterWorkspaceSafetyChoice): {
+  approvalMode: ApprovalMode | null;
+  permission: "ask" | "none";
+} {
+  if (choice === "chat-only") {
+    return { approvalMode: null, permission: "none" };
+  }
+  return { approvalMode: choice, permission: "ask" };
+}
+
+function initialStarterSafetyChoice(workspace: Workspace | null | undefined): {
+  choice: StarterWorkspaceSafetyChoice;
+  customized: boolean;
+} {
+  if (!workspace) return { choice: "auto", customized: false };
+  if (workspace.permission === "none") return { choice: "chat-only", customized: true };
+  const ownMode = parseApprovalMode(workspace.approvalMode);
+  if (ownMode) return { choice: ownMode, customized: true };
+  if (workspace.permission === "full") return { choice: "never", customized: true };
+  return { choice: "auto", customized: false };
+}
 
 function useOptionalActiveWorkspace() {
   try {
@@ -198,6 +241,28 @@ const EMPTY_INLINE_AUTH_STATE: InlineAuthState = {
   authLink: null,
 };
 
+export function OnboardingOpenAiLogin({
+  available,
+  disabled,
+  onConnect,
+}: {
+  available: boolean;
+  disabled: boolean;
+  onConnect: () => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <Text as="p" variant="small" color="secondary">
+        Connect your ChatGPT subscription through OpenAI. Sign-in shares a random installation
+        identifier with OpenAI; it does not contain your chats or workspace details.
+      </Text>
+      <Button size="small" variant="muted" disabled={disabled || !available} onClick={onConnect}>
+        Sign in with OpenAI
+      </Button>
+    </div>
+  );
+}
+
 function OnboardingThemeModePicker({
   value,
   onChange,
@@ -220,7 +285,7 @@ function OnboardingThemeModePicker({
             role="radio"
             aria-checked={selected}
             tabIndex={selected ? 0 : -1}
-            className={`flex h-8 items-center justify-center gap-1.5 rounded-menu px-2.5 text-small font-medium outline-none transition-colors duration-150 ${
+            className={`flex h-8 items-center justify-center gap-1.5 rounded-menu px-2.5 text-small font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-focus-ring ${
               selected
                 ? "bg-popover text-primary shadow-control"
                 : "text-secondary hover:text-primary"
@@ -297,17 +362,21 @@ function OnboardingThemePresetGrid({
 
 function InlineBuiltinAuthBody({
   provider,
+  settings,
   authState,
   onStart,
   onValueChange,
   onRespond,
+  onReviewGoogleChatAccess,
   hideMethodList = false,
 }: {
   provider: Provider;
+  settings: ChatReadinessSettings;
   authState: InlineAuthState;
   onStart: (provider: Provider, method: PiAuthMethod) => void;
   onValueChange: (value: string) => void;
   onRespond: (response: string) => void;
+  onReviewGoogleChatAccess?: (trigger: HTMLButtonElement) => void;
   hideMethodList?: boolean;
 }) {
   const harness = isAcpHarnessProvider(provider.id);
@@ -315,7 +384,13 @@ function InlineBuiltinAuthBody({
   const harnessStatus = harnessState.status;
   const harnessReady = !harness || harnessStatus?.runtime.status === "installed";
   const signInHint = harness ? harnessSignInHint(harnessStatus?.runtime) : undefined;
-  const isReady = isOnboardingBuiltinProviderReady(provider);
+  const isReady = isOnboardingBuiltinProviderReady(provider, settings);
+  const needsGoogleAccess =
+    provider.id === "google" &&
+    provider.hasKey &&
+    settings.geminiUsageScope === "transcription_only";
+  const allModelsHidden =
+    !isReady && !needsGoogleAccess && provider.hasKey && provider.models.length > 0;
   const isCurrentAuth = authState.providerId === provider.id;
   const prompt = isCurrentAuth ? authState.prompt : null;
   const starting = isCurrentAuth && authState.starting;
@@ -335,7 +410,7 @@ function InlineBuiltinAuthBody({
           <Text variant="small" color="secondary" className="block">
             {provider.label} runs{" "}
             {harnessStatus?.publisher ? `${harnessStatus.publisher}'s` : "its own"} agent on this
-            computer and follows each folder&apos;s permission setting.
+            computer and follows each folder&apos;s approval setting.
           </Text>
           <HarnessRuntimeSection
             providerId={provider.id}
@@ -355,6 +430,31 @@ function InlineBuiltinAuthBody({
             {provider.models.length === 1 ? "" : "s"} available.
           </Text>
         </div>
+      ) : null}
+
+      {needsGoogleAccess && !prompt && !starting ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-popover px-3 py-2.5">
+          <Text variant="small" color="secondary" className="min-w-0 flex-1">
+            Your saved Google key is limited to voice transcription. Allow Gemini chat models to
+            use it here.
+          </Text>
+          <Button
+            size="small"
+            variant="filled"
+            onClick={(event) => onReviewGoogleChatAccess?.(event.currentTarget)}
+          >
+            Review chat access
+          </Button>
+        </div>
+      ) : null}
+
+      {allModelsHidden && !prompt && !starting ? (
+        <details className="rounded-control bg-popover p-3">
+          <summary className="cursor-pointer text-small-strong">Model visibility</summary>
+          <div className="mt-2">
+            <ProviderModelVisibility provider={provider} />
+          </div>
+        </details>
       ) : null}
 
       {prompt?.type === "select" ? (
@@ -413,7 +513,7 @@ function InlineBuiltinAuthBody({
         </div>
       ) : !hideMethodList && interactiveMethods.length > 0 ? (
         <div className="space-y-2">
-          {!isReady ? (
+          {!isReady && !needsGoogleAccess ? (
             <Text variant="small" color="secondary" className="block">
               Choose how you want to connect {provider.label}. Credentials stay encrypted on this
               computer.
@@ -496,7 +596,7 @@ function ProviderChoiceCard({
         type="button"
         disabled={disabled}
         aria-pressed={selected}
-        className="flex w-full items-center gap-3 rounded-control px-3.5 py-2.5 text-left outline-none disabled:cursor-not-allowed disabled:opacity-50"
+        className="flex w-full items-center gap-3 rounded-control px-3.5 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-50"
         onClick={onSelect}
       >
         <span className="grid size-8 shrink-0 place-items-center rounded-menu bg-popover text-primary shadow-control">
@@ -528,25 +628,28 @@ function ProviderChoiceCard({
 
 function OnboardingDialogShell({ children }: React.PropsWithChildren) {
   return (
-    <DialogPrimitive.Root open>
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-60 bg-background" />
-        <DialogPrimitive.Content
-          data-slot="dialog-content"
-          data-onboarding-active="true"
-          onEscapeKeyDown={(event) => event.preventDefault()}
-          onPointerDownOutside={(event) => event.preventDefault()}
-          className="fixed inset-0 z-60 flex flex-col bg-background outline-none"
-        >
-          <DialogPrimitive.Title className="sr-only">Set up Aiden</DialogPrimitive.Title>
-          <DialogPrimitive.Description className="sr-only">
-            Personalize your profile and theme, connect a model provider, and choose your starter
-            workspace permission.
-          </DialogPrimitive.Description>
-          {children}
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+    <LiveGuard guard="you" wrap={false}>
+      <DialogPrimitive.Root open>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="fixed inset-0 z-60 bg-background" />
+          <DialogPrimitive.Content
+            data-slot="dialog-content"
+            data-onboarding-active="true"
+            data-live-guard="you"
+            onEscapeKeyDown={(event) => event.preventDefault()}
+            onPointerDownOutside={(event) => event.preventDefault()}
+            className="fixed inset-0 z-60 flex flex-col bg-background outline-none"
+          >
+            <DialogPrimitive.Title className="sr-only">Set up Aiden</DialogPrimitive.Title>
+            <DialogPrimitive.Description className="sr-only">
+              Personalize your profile and theme, connect a model provider, and choose your starter
+              workspace approvals.
+            </DialogPrimitive.Description>
+            {children}
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
+    </LiveGuard>
   );
 }
 
@@ -557,12 +660,22 @@ export function OnboardingFlow({
   onOpenBotChat?(botId: string): void;
 } = {}) {
   const queryClient = useQueryClient();
+  const capabilities = useAppCapabilities();
+  const computerNoun = localComputerNoun(capabilities.platform);
   const windowChrome = useWindowChrome();
   const windowControlsInset = useWindowControlsInset();
   const newChatActions = useOptionalNewChatActions();
   const workspaceCtx = useOptionalActiveWorkspace();
   const providers = useProviders();
+  const settings = useSettings();
   const codexStatus = useCodexProviderStatus();
+
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const continueRef = React.useRef<HTMLButtonElement | null>(null);
+  const returnFocus = React.useCallback(
+    () => (triggerRef.current?.isConnected ? triggerRef.current : continueRef.current),
+    [],
+  );
 
   // Main-owned state is authoritative. Block the workbench until it has been
   // checked so a stale legacy renderer marker cannot expose a bypass window.
@@ -589,6 +702,7 @@ export function OnboardingFlow({
   const [providerSearch, setProviderSearch] = React.useState("");
   const [customProvider, setCustomProvider] = React.useState<Provider | null>(null);
   const [savedCustomProvider, setSavedCustomProvider] = React.useState<Provider | null>(null);
+  const [googleScope, setGoogleScope] = React.useState<GeminiUsageScope | null>(null);
   const [apiKey, setApiKey] = React.useState("");
   const [baseUrl, setBaseUrl] = React.useState("");
   const [validatedHosted, setValidatedHosted] = React.useState<{
@@ -600,9 +714,10 @@ export function OnboardingFlow({
   const [inlineAuth, setInlineAuth] = React.useState<InlineAuthState>(EMPTY_INLINE_AUTH_STATE);
   const authSessionRef = React.useRef<ProviderAuthSession | null>(null);
 
-  // Step 3 workspace & permission state
+  // Step 3 workspace & starter safety state
   const [pickedWorkspace, setPickedWorkspace] = React.useState<Workspace | null>(null);
-  const [permission, setPermission] = React.useState<WorkspacePermission>("ask");
+  const [safetyChoice, setSafetyChoice] = React.useState<StarterWorkspaceSafetyChoice>("auto");
+  const [safetyTouched, setSafetyTouched] = React.useState(false);
   const [pickingFolder, setPickingFolder] = React.useState(false);
 
   // Shared progress & lifecycle state
@@ -623,6 +738,20 @@ export function OnboardingFlow({
   const step: Step = steps[index] ?? "profile";
   const profileStepActiveRef = React.useRef(false);
   profileStepActiveRef.current = open && stateReady && step === "profile";
+
+  const effectiveSettings: ChatReadinessSettings = settings.data ?? EMPTY_READINESS_SETTINGS;
+  const effectiveSettingsRef = React.useRef(effectiveSettings);
+  effectiveSettingsRef.current = effectiveSettings;
+
+  const readCurrentSettings = React.useCallback(async (): Promise<ChatReadinessSettings> => {
+    try {
+      const fresh = await settingsApi.get();
+      queryClient.setQueryData(queryKeys.settings, fresh);
+      return fresh;
+    } catch {
+      return effectiveSettingsRef.current;
+    }
+  }, [queryClient]);
 
   const handleUsageDisplay = React.useCallback((enabled: boolean) => {
     if (profileStepActiveRef.current) {
@@ -856,7 +985,11 @@ export function OnboardingFlow({
         onboardingSnapshotRef.current = snapshot;
         if (reopen) syncOnboardingSettingsCache(snapshot);
         readyProviderIdRef.current = snapshot.selectedProviderId ?? null;
-        setProviderSkipped(false);
+        setProviderSkipped(!snapshot.selectedProviderId && snapshot.lastSatisfiedStep === "bots");
+        setGoogleScope(null);
+        setCustomProvider(null);
+        setProviderError(null);
+        setSafetyTouched(false);
         const reached = onboardingStepIndex(snapshot);
         setIndex(Math.min(reached, steps.length - 1));
         const nextOpen = shouldOpenOnboarding(snapshot.outcome);
@@ -916,24 +1049,66 @@ export function OnboardingFlow({
   const selectedBuiltinProvider = builtinChoiceId
     ? allProviders.find((provider) => provider.id === builtinChoiceId)
     : undefined;
-  const chatGptSelection = onboardingChatGptSelection(openAiLoginProvider, codexStatus.data);
+  const chatGptSelection = onboardingChatGptSelection(
+    openAiLoginProvider,
+    codexStatus.data,
+    effectiveSettings,
+  );
+
+  const codexProvider: Provider | null =
+    codexStatus.data?.configured && codexStatus.data.needsAttention === false
+      ? {
+          id: "openai-codex",
+          label: "ChatGPT / Codex",
+          kind: "openai",
+          baseUrl: "",
+          models: codexStatus.data.models.map((item) => item.id),
+          needsKey: true,
+          hasKey: true,
+        }
+      : null;
+
+  const existingConnections = allProviders.filter((provider) => {
+    if (provider.id === "openai-codex") return false;
+    if (provider.isBuiltin) return provider.hasKey || provider.canLogout === true;
+    // Keyless empty local runtime placeholders are configured directly in Group 3.
+    if (
+      (provider.id === "custom:lmstudio" || provider.id === "custom:ollama") &&
+      provider.models.length === 0 &&
+      !provider.needsKey
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const needsGoogleChatAccess = (provider: Provider): boolean =>
+    provider.id === "google" &&
+    provider.hasKey &&
+    effectiveSettings.geminiUsageScope === "transcription_only";
 
   const selectedChoiceReady = React.useMemo(() => {
     if (selectedBuiltinProvider) {
-      return isOnboardingBuiltinProviderReady(selectedBuiltinProvider);
+      return isOnboardingBuiltinProviderReady(selectedBuiltinProvider, effectiveSettings);
     }
     if (choice === "openai-signin") return Boolean(chatGptSelection);
     if (choice === "anthropic" || choice === "openai-key") {
-      return validatedHosted?.choice === choice;
+      return (
+        validatedHosted?.choice === choice &&
+        Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))
+      );
     }
-    if (choice === "custom") return Boolean(savedCustomProvider);
+    if (choice === "custom") {
+      return Boolean(savedCustomProvider && availableChatModel(savedCustomProvider, effectiveSettings));
+    }
     return Boolean(readyProviderIdRef.current);
   }, [
     chatGptSelection,
     choice,
+    effectiveSettings,
     savedCustomProvider,
     selectedBuiltinProvider,
-    validatedHosted?.choice,
+    validatedHosted,
   ]);
 
   const canContinue = React.useMemo(() => {
@@ -941,33 +1116,43 @@ export function OnboardingFlow({
     if (step === "profile") return name.trim().length > 0;
     if (step === "workspace") return true;
     if (selectedBuiltinProvider) {
-      return isOnboardingBuiltinProviderReady(selectedBuiltinProvider);
+      return isOnboardingBuiltinProviderReady(selectedBuiltinProvider, effectiveSettings);
     }
     if (!choice) return false;
     if (choice === "openai-signin") return Boolean(chatGptSelection);
     if (choice === "anthropic" || choice === "openai-key") {
-      return validatedHosted?.choice === choice || apiKey.trim().length > 0;
+      return (
+        (validatedHosted?.choice === choice &&
+          Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))) ||
+        apiKey.trim().length > 0
+      );
     }
     if (choice === "lmstudio" || choice === "ollama") return true;
     if (choice === "tailscale") return baseUrl.trim().length > 0;
-    if (choice === "custom") return Boolean(savedCustomProvider);
+    if (choice === "custom") {
+      return Boolean(savedCustomProvider && availableChatModel(savedCustomProvider, effectiveSettings));
+    }
     return false;
   }, [
     apiKey,
     baseUrl,
     chatGptSelection,
     choice,
+    effectiveSettings,
     name,
     savedCustomProvider,
     selectedBuiltinProvider,
     stateReady,
     step,
-    validatedHosted?.choice,
+    validatedHosted,
   ]);
 
   const nextBlockedReason = React.useMemo(() => {
     if (!stateReady || step !== "provider" || canContinue) return undefined;
     if (selectedBuiltinProvider) {
+      if (needsGoogleChatAccess(selectedBuiltinProvider)) {
+        return "Review Google Gemini chat access to continue, or skip provider for now.";
+      }
       return `Finish connecting ${selectedBuiltinProvider.label} to continue, or skip provider for now.`;
     }
     if (choice === "openai-signin") {
@@ -983,7 +1168,7 @@ export function OnboardingFlow({
       return "Configure and save a custom provider to continue.";
     }
     return "Choose a connection to continue, or skip provider for now.";
-  }, [canContinue, choice, selectedBuiltinProvider, stateReady, step]);
+  }, [canContinue, choice, effectiveSettings.geminiUsageScope, selectedBuiltinProvider, stateReady, step]);
 
   const selectProviderChoice = React.useCallback(
     (nextChoice: OnboardingProviderChoice | null) => {
@@ -1019,6 +1204,87 @@ export function OnboardingFlow({
       setProviderError(null);
     },
     [apiKey, baseUrl, builtinChoiceId, cancelActiveAuthSession, choice],
+  );
+
+  const openGoogleChatAccessDialog = React.useCallback((trigger?: HTMLButtonElement | null) => {
+    if (trigger) triggerRef.current = trigger;
+    setProviderError(null);
+    setGoogleScope("transcription_only");
+  }, []);
+
+  const completeProviderStep = React.useCallback(async (providerId: string) => {
+    const snapshot = await appApi.setOnboardingProgress("provider", providerId);
+    onboardingSnapshotRef.current = snapshot;
+    readyProviderIdRef.current = providerId;
+    setProviderSkipped(false);
+    setIndex(2);
+  }, []);
+
+  const confirmExistingConnection = React.useCallback(
+    async (
+      provider: Pick<Provider, "id" | "label" | "defaultModel" | "models" | "needsKey" | "hasKey">,
+    ) => {
+      if (savingRef.current) return;
+      savingRef.current = true;
+      setSaving(true);
+      setProviderError(null);
+      try {
+        const currentSettings = await readCurrentSettings();
+        const model = availableChatModel(provider, currentSettings);
+        if (!model) {
+          throw new Error(
+            "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.",
+          );
+        }
+        persistModelSelection(provider.id, model);
+        await completeProviderStep(provider.id);
+      } catch (cause) {
+        setProviderError(
+          cause instanceof Error ? cause.message : "Couldn’t use this connection.",
+        );
+      } finally {
+        savingRef.current = false;
+        setSaving(false);
+      }
+    },
+    [completeProviderStep, readCurrentSettings],
+  );
+
+  const repairSavedConnection = React.useCallback(
+    (provider: Provider, trigger: HTMLButtonElement) => {
+      triggerRef.current = trigger;
+      setProviderError(null);
+      if (
+        provider.id === "google" &&
+        provider.hasKey &&
+        effectiveSettingsRef.current.geminiUsageScope === "transcription_only"
+      ) {
+        setGoogleScope("transcription_only");
+        return;
+      }
+      if (provider.isBuiltin) {
+        if (
+          provider.id !== "google" &&
+          provider.id !== "openrouter" &&
+          !isAcpHarnessProvider(provider.id)
+        ) {
+          setShowMoreProviders(true);
+        }
+        selectBuiltinProvider(provider);
+        return;
+      }
+      if (provider.id === "custom:lmstudio" && !provider.needsKey) {
+        selectProviderChoice("lmstudio");
+        return;
+      }
+      if (provider.id === "custom:ollama" && !provider.needsKey) {
+        selectProviderChoice("ollama");
+        return;
+      }
+      selectProviderChoice("custom");
+      setCustomProvider(provider);
+    },
+    [selectBuiltinProvider, selectProviderChoice],
   );
 
   const startInlineAuth = React.useCallback(
@@ -1076,8 +1342,32 @@ export function OnboardingFlow({
             try {
               const refreshedList = await providersApi.list();
               queryClient.setQueryData(queryKeys.providers, refreshedList);
+              const currentSettings = await readCurrentSettings();
               const refreshed = refreshedList.find((item) => item.id === provider.id);
-              if (!refreshed || !isOnboardingBuiltinProviderReady(refreshed)) {
+              if (
+                refreshed?.id === "google" &&
+                refreshed.hasKey &&
+                currentSettings.geminiUsageScope === "transcription_only"
+              ) {
+                if (mountedRef.current) {
+                  setInlineAuth((prev) =>
+                    prev.providerId === provider.id
+                      ? {
+                          ...prev,
+                          prompt: null,
+                          value: "",
+                          starting: false,
+                          responding: false,
+                          message: null,
+                        }
+                      : prev,
+                  );
+                  setGoogleScope("transcription_only");
+                }
+                return;
+              }
+              const model = refreshed ? availableChatModel(refreshed, currentSettings) : undefined;
+              if (!refreshed || !model) {
                 if (mountedRef.current) {
                   setInlineAuth((prev) =>
                     prev.providerId === provider.id
@@ -1092,8 +1382,7 @@ export function OnboardingFlow({
                 }
                 return;
               }
-              const model = refreshed.defaultModel ?? refreshed.models[0];
-              if (model) persistModelSelection(refreshed.id, model);
+              persistModelSelection(refreshed.id, model);
               const snapshot = await appApi.setOnboardingProgress("provider", refreshed.id);
               onboardingSnapshotRef.current = snapshot;
               readyProviderIdRef.current = refreshed.id;
@@ -1169,7 +1458,7 @@ export function OnboardingFlow({
         }
       }
     },
-    [cancelActiveAuthSession, queryClient],
+    [cancelActiveAuthSession, queryClient, readCurrentSettings],
   );
 
   const respondInlineAuth = React.useCallback(
@@ -1202,14 +1491,6 @@ export function OnboardingFlow({
     [inlineAuth.prompt],
   );
 
-  const completeProviderStep = React.useCallback(async (providerId: string) => {
-    const snapshot = await appApi.setOnboardingProgress("provider", providerId);
-    onboardingSnapshotRef.current = snapshot;
-    readyProviderIdRef.current = providerId;
-    setProviderSkipped(false);
-    setIndex(2);
-  }, []);
-
   const validateHostedApiKey = React.useCallback(
     async (hostedChoice: "openai-key" | "anthropic", advanceOnSuccess: boolean) => {
       if (savingRef.current) return;
@@ -1230,9 +1511,12 @@ export function OnboardingFlow({
           const without = (current ?? []).filter((item) => item.id !== saved.id);
           return [...without, saved];
         });
-        const model = saved.defaultModel ?? saved.models[0];
+        const currentSettings = await readCurrentSettings();
+        const model = availableChatModel(saved, currentSettings);
         if (!model) {
-          throw new Error("Credentials were accepted, but no chat models are available.");
+          throw new Error(
+            "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.",
+          );
         }
         persistModelSelection(saved.id, model);
         setValidatedHosted({ choice: hostedChoice, provider: saved });
@@ -1256,7 +1540,7 @@ export function OnboardingFlow({
         setSaving(false);
       }
     },
-    [apiKey, queryClient],
+    [apiKey, queryClient, readCurrentSettings],
   );
 
   const checkEndpointServer = React.useCallback(
@@ -1311,6 +1595,7 @@ export function OnboardingFlow({
     setValidatedHosted(null);
     setLocalServerModels(null);
     setShowMoreProviders(false);
+    setGoogleScope(null);
     setProviderSkipped(true);
     readyProviderIdRef.current = null;
     setIndex(2);
@@ -1323,22 +1608,26 @@ export function OnboardingFlow({
       .catch(() => undefined);
   }, [cancelActiveAuthSession, selectProviderChoice, stateReady, syncOnboardingSettingsCache]);
 
-  const openCustomProviderEditor = React.useCallback(() => {
-    setCustomProvider(
-      (current) =>
-        current ??
-        savedCustomProvider ?? {
-          id: `custom:${crypto.randomUUID()}`,
-          kind: "openai",
-          label: "Custom Provider",
-          baseUrl: "",
-          models: [],
-          needsKey: true,
-          hasKey: false,
-          deployment: "hosted",
-        },
-    );
-  }, [savedCustomProvider]);
+  const openCustomProviderEditor = React.useCallback(
+    (trigger?: HTMLButtonElement | null) => {
+      if (trigger) triggerRef.current = trigger;
+      setCustomProvider(
+        (current) =>
+          current ??
+          savedCustomProvider ?? {
+            id: `custom:${crypto.randomUUID()}`,
+            kind: "openai",
+            label: "Custom Provider",
+            baseUrl: "",
+            models: [],
+            needsKey: true,
+            hasKey: false,
+            deployment: "hosted",
+          },
+      );
+    },
+    [savedCustomProvider],
+  );
 
   const chooseProjectFolder = React.useCallback(async () => {
     if (pickingFolder || savingRef.current) return;
@@ -1355,6 +1644,12 @@ export function OnboardingFlow({
       setPickingFolder(false);
     }
   }, [pickingFolder, queryClient]);
+
+  const targetWorkspace = pickedWorkspace ?? workspaceCtx?.active ?? null;
+  const inheritedSafety = initialStarterSafetyChoice(targetWorkspace);
+  const effectiveSafetyChoice: StarterWorkspaceSafetyChoice = safetyTouched
+    ? safetyChoice
+    : inheritedSafety.choice;
 
   const next = React.useCallback(async () => {
     if (!canContinue || savingRef.current) return;
@@ -1380,16 +1675,26 @@ export function OnboardingFlow({
 
     if (step === "provider") {
       if (selectedBuiltinProvider) {
-        if (!isOnboardingBuiltinProviderReady(selectedBuiltinProvider)) {
-          setProviderError(`Finish connecting ${selectedBuiltinProvider.label} before continuing.`);
-          return;
-        }
         savingRef.current = true;
         setSaving(true);
         try {
-          const model =
-            selectedBuiltinProvider.defaultModel ?? selectedBuiltinProvider.models[0];
-          if (model) persistModelSelection(selectedBuiltinProvider.id, model);
+          const currentSettings = await readCurrentSettings();
+          if (
+            selectedBuiltinProvider.id === "google" &&
+            selectedBuiltinProvider.hasKey &&
+            currentSettings.geminiUsageScope === "transcription_only"
+          ) {
+            setGoogleScope("transcription_only");
+            return;
+          }
+          const model = availableChatModel(selectedBuiltinProvider, currentSettings);
+          if (!model) {
+            setProviderError(
+              "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.",
+            );
+            return;
+          }
+          persistModelSelection(selectedBuiltinProvider.id, model);
           await completeProviderStep(selectedBuiltinProvider.id);
         } catch (error) {
           setProviderError(
@@ -1433,9 +1738,15 @@ export function OnboardingFlow({
           savingRef.current = true;
           setSaving(true);
           try {
-            const model =
-              savedCustomProvider.defaultModel ?? savedCustomProvider.models[0];
-            if (model) persistModelSelection(savedCustomProvider.id, model);
+            const currentSettings = await readCurrentSettings();
+            const model = availableChatModel(savedCustomProvider, currentSettings);
+            if (!model) {
+              setProviderError(
+                "This connection has no available chat model. Check model visibility in Settings → Providers.",
+              );
+              return;
+            }
+            persistModelSelection(savedCustomProvider.id, model);
             await completeProviderStep(savedCustomProvider.id);
           } finally {
             savingRef.current = false;
@@ -1448,7 +1759,10 @@ export function OnboardingFlow({
       }
 
       if (choice === "openai-key" || choice === "anthropic") {
-        if (validatedHosted?.choice === choice) {
+        if (
+          validatedHosted?.choice === choice &&
+          availableChatModel(validatedHosted.provider, effectiveSettings)
+        ) {
           setApiKey("");
           setIndex(2);
           return;
@@ -1509,7 +1823,15 @@ export function OnboardingFlow({
             const without = (current ?? []).filter((item) => item.id !== saved.id);
             return [...without, saved];
           });
-          persistModelSelection(saved.id, saved.defaultModel ?? providerToSave.defaultModel!);
+          const currentSettings = await readCurrentSettings();
+          const model = availableChatModel(saved, currentSettings);
+          if (!model) {
+            setProviderError(
+              "This connection has no available chat model. Check model visibility in Settings → Providers.",
+            );
+            return;
+          }
+          persistModelSelection(saved.id, model);
           await completeProviderStep(saved.id);
           toast.success(`${saved.label} added.`);
         }
@@ -1523,14 +1845,18 @@ export function OnboardingFlow({
       return;
     }
 
-    // Step 3: Starter workspace permission + finish onboarding
+    // Step 3: Starter workspace approvals + finish onboarding
     savingRef.current = true;
     setSaving(true);
     try {
       const activeWorkspace = workspaceCtx?.active;
+      const patch = starterWorkspaceApprovalPatch(effectiveSafetyChoice);
       if (pickedWorkspace) {
-        if (permission !== pickedWorkspace.permission) {
-          await workspacesApi.update(pickedWorkspace.id, { permission });
+        const pickedChanged =
+          pickedWorkspace.permission !== patch.permission ||
+          (pickedWorkspace.approvalMode ?? null) !== patch.approvalMode;
+        if (pickedChanged) {
+          await workspacesApi.update(pickedWorkspace.id, patch);
         }
         await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
         if (newChatActions) {
@@ -1538,9 +1864,17 @@ export function OnboardingFlow({
         } else {
           workspaceCtx?.select(pickedWorkspace.id);
         }
-      } else if (activeWorkspace && permission !== activeWorkspace.permission) {
-        await workspacesApi.update(activeWorkspace.id, { permission });
-        await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+      } else if (activeWorkspace) {
+        const activeInitial = initialStarterSafetyChoice(activeWorkspace);
+        const shouldWriteActive =
+          safetyTouched ||
+          (!activeInitial.customized &&
+            (activeWorkspace.permission !== patch.permission ||
+              (activeWorkspace.approvalMode ?? null) !== patch.approvalMode));
+        if (shouldWriteActive) {
+          await workspacesApi.update(activeWorkspace.id, patch);
+          await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+        }
       }
 
       const verifiedProviderId = providerSkipped
@@ -1555,6 +1889,7 @@ export function OnboardingFlow({
       );
       onboardingSnapshotRef.current = snapshot;
       syncOnboardingSettingsCache(snapshot);
+      markOnboardingComplete();
       clearLegacyOnboardingCompletion();
       setOpen(false);
       focusRegionWhenShown("composer");
@@ -1571,20 +1906,23 @@ export function OnboardingFlow({
     chatGptSelection,
     choice,
     completeProviderStep,
+    effectiveSafetyChoice,
+    effectiveSettings,
     name,
     newChatActions,
     openCustomProviderEditor,
-    permission,
     pickedWorkspace,
     providerSkipped,
     queryClient,
+    readCurrentSettings,
+    safetyTouched,
     savedCustomProvider,
     selectedBuiltinProvider,
     step,
     syncOnboardingSettingsCache,
     usageShownEnabled,
     validateHostedApiKey,
-    validatedHosted?.choice,
+    validatedHosted,
     workspaceCtx,
   ]);
 
@@ -1593,14 +1931,16 @@ export function OnboardingFlow({
     if (!open || !stateReady) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key !== "Enter") return;
-      if (!canContinue || savingRef.current || customProvider !== null) return;
+      if (!canContinue || savingRef.current || customProvider !== null || googleScope !== null) {
+        return;
+      }
       if (document.querySelectorAll('[data-slot="dialog-content"]').length > 1) return;
       event.preventDefault();
       void next();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canContinue, customProvider, next, open, stateReady]);
+  }, [canContinue, customProvider, googleScope, next, open, stateReady]);
 
   if (!open) return usageNoticeEligible ? <UsageDataNotice /> : null;
 
@@ -1622,6 +1962,14 @@ export function OnboardingFlow({
     if (!trimmedSearch && featuredGroupBuiltinIds.has(provider.id)) return false;
     return matchesSearch([provider.label, provider.id]);
   });
+
+  const showCodexQuickPick =
+    Boolean(codexProvider && availableChatModel(codexProvider, effectiveSettings)) &&
+    !existingConnections.some(
+      (provider) => provider.id === "openai" && availableChatModel(provider, effectiveSettings),
+    );
+  const showSavedConnections = existingConnections.length > 0 || showCodexQuickPick;
+  const safetyOptions = starterSafetyOptions(computerNoun);
 
   const renderLocalDraftControls = (localChoice: "lmstudio" | "ollama") => {
     const draftBaseUrl =
@@ -1793,7 +2141,7 @@ export function OnboardingFlow({
           <div className="flex justify-end">
             {step === "provider" ? (
               <Button
-                className="no-drag"
+                className="no-drag relative z-10"
                 size="small"
                 variant="transparent"
                 disabled={!stateReady || saving}
@@ -1877,7 +2225,7 @@ export function OnboardingFlow({
                     <div className="mt-2 flex items-center gap-1.5 text-secondary">
                       <Lock className="size-3.5 shrink-0 text-tertiary" aria-hidden="true" />
                       <Text variant="small" color="secondary">
-                        Stored locally on this computer
+                        Stored locally on this {computerNoun}
                       </Text>
                     </div>
                   </div>
@@ -1921,7 +2269,7 @@ export function OnboardingFlow({
                       type="button"
                       aria-expanded={showPrivacyNotes}
                       aria-controls="onboarding-privacy-notes"
-                      className="flex w-full items-center justify-between gap-2 rounded-control bg-well px-3 py-2 text-left outline-none transition-colors duration-150 hover:bg-control"
+                      className="flex w-full items-center justify-between gap-2 rounded-control bg-well px-3 py-2 text-left outline-none transition-colors duration-150 hover:bg-control focus-visible:ring-2 focus-visible:ring-focus-ring"
                       onClick={() => setShowPrivacyNotes((visible) => !visible)}
                     >
                       <Text variant="small-strong" color="secondary">
@@ -1947,16 +2295,16 @@ export function OnboardingFlow({
                           data-onboarding-tts-privacy
                         >
                           Read aloud is separate and off by default. Configure it later in Settings
-                          → Text to Speech. Pressing the speaker sends the latest response text to
-                          Google, even for local-model replies; Google charges may apply. Paired
-                          phones and tablets use this same desktop setup; they cannot enable or
-                          configure Read aloud themselves. This setup screen does not send speech
-                          requests.
+                          → Voice &amp; Speech → Text to Speech. Pressing the speaker sends the
+                          latest response text to Google, even for local-model replies; Google
+                          charges may apply. Paired phones and tablets use this {computerNoun}’s
+                          setup; they cannot enable or configure Read aloud themselves. This setup
+                          screen does not send speech requests.
                         </Text>
                         <Text as="p" variant="small" color="secondary" className="block leading-5">
-                          Settings → Memory offers optional background prompt cache warming. It is
-                          off by default; enabling it allows paid refresh requests during active
-                          desktop chats when estimated savings justify the cost.
+                          Settings → Context &amp; Limits offers optional prompt cache warming. It
+                          is off by default; enabling it allows paid refresh requests during active
+                          Aiden Agent chats when estimated savings justify the cost.
                         </Text>
                         <Text as="p" variant="small" color="secondary" className="block leading-5">
                           Image generation uses separate keys configured in Settings → Image
@@ -1965,6 +2313,72 @@ export function OnboardingFlow({
                       </div>
                     ) : null}
                   </div>
+
+                  {showSavedConnections ? (
+                    <div className="space-y-1.5" data-onboarding-saved-connections>
+                      <Text as="h3" variant="small-strong" color="tertiary" className="block px-1">
+                        Saved connections
+                      </Text>
+                      <div className="grid gap-2">
+                        {existingConnections.map((provider) =>
+                          availableChatModel(provider, effectiveSettings) ? (
+                            <Button
+                              key={provider.id}
+                              variant="filled"
+                              size="small"
+                              className="justify-start"
+                              disabled={saving}
+                              onClick={() => void confirmExistingConnection(provider)}
+                            >
+                              <ProviderIcon
+                                providerId={provider.id}
+                                providerLabel={provider.label}
+                                className="size-4"
+                              />
+                              Use this connection: {provider.label}
+                            </Button>
+                          ) : (
+                            <Button
+                              key={provider.id}
+                              variant="filled"
+                              size="small"
+                              className="justify-start"
+                              disabled={saving}
+                              onClick={(event) =>
+                                repairSavedConnection(provider, event.currentTarget)
+                              }
+                            >
+                              <ProviderIcon
+                                providerId={provider.id}
+                                providerLabel={provider.label}
+                                className="size-4"
+                              />
+                              {needsGoogleChatAccess(provider)
+                                ? "Review chat access"
+                                : "Finish connection"}
+                              : {provider.label}
+                            </Button>
+                          ),
+                        )}
+                        {showCodexQuickPick && codexProvider ? (
+                          <Button
+                            variant="filled"
+                            size="small"
+                            className="justify-start"
+                            disabled={saving}
+                            onClick={() => void confirmExistingConnection(codexProvider)}
+                          >
+                            <ProviderIcon
+                              providerId="openai-codex"
+                              providerLabel="ChatGPT / Codex"
+                              className="size-4"
+                            />
+                            Use this connection: ChatGPT / Codex
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
 
                   {/* Group 1 — Sign in */}
                   <div className="space-y-1.5">
@@ -2011,6 +2425,7 @@ export function OnboardingFlow({
                           {openAiLoginProvider && inlineAuth.providerId === openAiLoginProvider.id ? (
                             <InlineBuiltinAuthBody
                               provider={openAiLoginProvider}
+                              settings={effectiveSettings}
                               authState={inlineAuth}
                               onStart={(provider, method) => void startInlineAuth(provider, method)}
                               onValueChange={(value) =>
@@ -2021,6 +2436,16 @@ export function OnboardingFlow({
                             />
                           ) : null}
                           <CodexProviderSettings layer="onboarding" />
+                          {codexProvider && !availableChatModel(codexProvider, effectiveSettings) ? (
+                            <details className="rounded-control bg-popover p-3">
+                              <summary className="cursor-pointer text-small-strong">
+                                Advanced model visibility
+                              </summary>
+                              <div className="mt-2">
+                                <ProviderModelVisibility provider={codexProvider} />
+                              </div>
+                            </details>
+                          ) : null}
                         </div>
                       </ProviderChoiceCard>
 
@@ -2028,15 +2453,23 @@ export function OnboardingFlow({
                         <ProviderChoiceCard
                           selected={builtinChoiceId === antigravityProvider.id}
                           disabled={
-                            saving || !canConfigureOnboardingBuiltinProvider(antigravityProvider)
+                            saving ||
+                            !canConfigureOnboardingBuiltinProvider(
+                              antigravityProvider,
+                              effectiveSettings,
+                            )
                           }
                           iconProviderId={antigravityProvider.id}
                           title={antigravityProvider.label}
-                          description={onboardingBuiltinProviderSetupLabel(antigravityProvider)}
+                          description={onboardingBuiltinProviderSetupLabel(
+                            antigravityProvider,
+                            effectiveSettings,
+                          )}
                           onSelect={() => selectBuiltinProvider(antigravityProvider)}
                         >
                           <InlineBuiltinAuthBody
                             provider={antigravityProvider}
+                            settings={effectiveSettings}
                             authState={inlineAuth}
                             onStart={(provider, method) => void startInlineAuth(provider, method)}
                             onValueChange={(value) => setInlineAuth((prev) => ({ ...prev, value }))}
@@ -2079,19 +2512,25 @@ export function OnboardingFlow({
                         <ProviderChoiceCard
                           selected={builtinChoiceId === googleProvider.id}
                           disabled={
-                            saving || !canConfigureOnboardingBuiltinProvider(googleProvider)
+                            saving ||
+                            !canConfigureOnboardingBuiltinProvider(googleProvider, effectiveSettings)
                           }
                           iconProviderId={googleProvider.id}
                           title={googleProvider.label}
-                          description={onboardingBuiltinProviderSetupLabel(googleProvider)}
+                          description={onboardingBuiltinProviderSetupLabel(
+                            googleProvider,
+                            effectiveSettings,
+                          )}
                           onSelect={() => selectBuiltinProvider(googleProvider)}
                         >
                           <InlineBuiltinAuthBody
                             provider={googleProvider}
+                            settings={effectiveSettings}
                             authState={inlineAuth}
                             onStart={(provider, method) => void startInlineAuth(provider, method)}
                             onValueChange={(value) => setInlineAuth((prev) => ({ ...prev, value }))}
                             onRespond={(response) => void respondInlineAuth(response)}
+                            onReviewGoogleChatAccess={openGoogleChatAccessDialog}
                           />
                         </ProviderChoiceCard>
                       ) : null}
@@ -2100,15 +2539,23 @@ export function OnboardingFlow({
                         <ProviderChoiceCard
                           selected={builtinChoiceId === openRouterProvider.id}
                           disabled={
-                            saving || !canConfigureOnboardingBuiltinProvider(openRouterProvider)
+                            saving ||
+                            !canConfigureOnboardingBuiltinProvider(
+                              openRouterProvider,
+                              effectiveSettings,
+                            )
                           }
                           iconProviderId={openRouterProvider.id}
                           title={openRouterProvider.label}
-                          description={onboardingBuiltinProviderSetupLabel(openRouterProvider)}
+                          description={onboardingBuiltinProviderSetupLabel(
+                            openRouterProvider,
+                            effectiveSettings,
+                          )}
                           onSelect={() => selectBuiltinProvider(openRouterProvider)}
                         >
                           <InlineBuiltinAuthBody
                             provider={openRouterProvider}
+                            settings={effectiveSettings}
                             authState={inlineAuth}
                             onStart={(provider, method) => void startInlineAuth(provider, method)}
                             onValueChange={(value) => setInlineAuth((prev) => ({ ...prev, value }))}
@@ -2157,7 +2604,7 @@ export function OnboardingFlow({
                       disabled={saving}
                       aria-controls="onboarding-more-providers"
                       aria-expanded={showMoreProviders}
-                      className="flex w-full items-center gap-3 rounded-control bg-well px-3.5 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-control"
+                      className="flex w-full items-center gap-3 rounded-control bg-well px-3.5 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-control focus-visible:ring-2 focus-visible:ring-focus-ring"
                       onClick={() => setShowMoreProviders((visible) => !visible)}
                     >
                       <span className="grid size-8 shrink-0 place-items-center rounded-menu bg-popover text-secondary shadow-control">
@@ -2266,7 +2713,7 @@ export function OnboardingFlow({
                                 size="small"
                                 variant="muted"
                                 disabled={saving}
-                                onClick={openCustomProviderEditor}
+                                onClick={(event) => openCustomProviderEditor(event.currentTarget)}
                               >
                                 {savedCustomProvider ? "Edit…" : "Configure…"}
                               </Button>
@@ -2296,7 +2743,10 @@ export function OnboardingFlow({
                           </div>
                         ) : (
                           filteredMoreBuiltins.map((provider) => {
-                            const canChoose = canConfigureOnboardingBuiltinProvider(provider);
+                            const canChoose = canConfigureOnboardingBuiltinProvider(
+                              provider,
+                              effectiveSettings,
+                            );
                             const isSelected = builtinChoiceId === provider.id;
                             return (
                               <ProviderChoiceCard
@@ -2305,17 +2755,22 @@ export function OnboardingFlow({
                                 disabled={!canChoose || saving}
                                 iconProviderId={provider.id}
                                 title={provider.label}
-                                description={onboardingBuiltinProviderSetupLabel(provider)}
+                                description={onboardingBuiltinProviderSetupLabel(
+                                  provider,
+                                  effectiveSettings,
+                                )}
                                 onSelect={() => selectBuiltinProvider(provider)}
                               >
                                 <InlineBuiltinAuthBody
                                   provider={provider}
+                                  settings={effectiveSettings}
                                   authState={inlineAuth}
                                   onStart={(target, method) => void startInlineAuth(target, method)}
                                   onValueChange={(value) =>
                                     setInlineAuth((prev) => ({ ...prev, value }))
                                   }
                                   onRespond={(response) => void respondInlineAuth(response)}
+                                  onReviewGoogleChatAccess={openGoogleChatAccessDialog}
                                 />
                               </ProviderChoiceCard>
                             );
@@ -2347,16 +2802,13 @@ export function OnboardingFlow({
                       Project folder &amp; safety
                     </Text>
                     <Text as="p" variant="small" color="secondary" className="mt-1 block">
-                      Configure your starter chat. Future folders you open always default to Ask
-                      first.
+                      Configure your starter chat. Future folders follow Settings → Approvals unless
+                      customized.
                     </Text>
                   </div>
 
                   {providerSkipped && !selectedChoiceReady ? (
-                    <div
-                      role="status"
-                      className="rounded-card bg-well px-3.5 py-2.5"
-                    >
+                    <div role="status" className="rounded-card bg-well px-3.5 py-2.5">
                       <Text variant="small" color="secondary" className="block">
                         Provider setup skipped — connect a provider anytime in Settings → Providers.
                       </Text>
@@ -2433,15 +2885,19 @@ export function OnboardingFlow({
 
                   <div className="space-y-2">
                     <Text variant="small-strong" className="block">
-                      Starter workspace permission
+                      Starter workspace approvals
                     </Text>
                     <div
                       role="radiogroup"
-                      aria-label="Starter workspace permission"
+                      aria-label="Starter workspace approvals"
                       className="space-y-2"
                     >
-                      {WORKSPACE_PERMISSIONS.map((item, permIndex) => {
-                        const checked = permission === item.value;
+                      {safetyOptions.map((item, safetyIndex) => {
+                        const checked = effectiveSafetyChoice === item.value;
+                        const choose = (value: StarterWorkspaceSafetyChoice) => {
+                          setSafetyChoice(value);
+                          setSafetyTouched(true);
+                        };
                         return (
                           <button
                             key={item.value}
@@ -2450,17 +2906,12 @@ export function OnboardingFlow({
                             aria-checked={checked}
                             disabled={saving}
                             tabIndex={checked ? 0 : -1}
-                            className={`flex w-full items-start gap-3 rounded-control px-3.5 py-3 text-left outline-none transition-colors duration-150 ${
+                            className={`flex w-full items-start gap-3 rounded-control px-3.5 py-3 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-focus-ring ${
                               checked ? "bg-control" : "bg-well hover:bg-control"
                             }`}
-                            onClick={() => setPermission(item.value)}
+                            onClick={() => choose(item.value)}
                             onKeyDown={(event) =>
-                              handleRadioNavigation(
-                                event,
-                                permIndex,
-                                WORKSPACE_PERMISSIONS,
-                                setPermission,
-                              )
+                              handleRadioNavigation(event, safetyIndex, safetyOptions, choose)
                             }
                           >
                             <span
@@ -2491,15 +2942,16 @@ export function OnboardingFlow({
                       })}
                     </div>
 
-                    {permission === "full" ? (
+                    {effectiveSafetyChoice === "never" ? (
                       <div
                         role="note"
                         className="flex items-start gap-2.5 rounded-card bg-status-warning-surface px-3.5 py-2.5 text-status-warning"
                       >
                         <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                         <Text variant="small" className="block leading-5 text-status-warning">
-                          Full access lets Aiden edit files and run shell commands in this starter
-                          workspace without asking each time.
+                          Never ask runs routine actions in this starter workspace without asking
+                          each time, pausing only before purchases, sharing your data, and the first
+                          use of your {computerNoun}.
                         </Text>
                       </div>
                     ) : null}
@@ -2538,6 +2990,7 @@ export function OnboardingFlow({
                   </Text>
                 ) : null}
                 <Button
+                  ref={continueRef}
                   variant="filled"
                   pressFeedback
                   disabled={!stateReady || !canContinue || saving}
@@ -2557,6 +3010,7 @@ export function OnboardingFlow({
       {customProvider ? (
         <ProviderEditor
           provider={customProvider}
+          returnFocus={returnFocus}
           open
           layer="onboarding"
           requireReady
@@ -2566,14 +3020,66 @@ export function OnboardingFlow({
           onSaved={async () => {
             const refreshed = await providersApi.list();
             queryClient.setQueryData(queryKeys.providers, refreshed);
+            const currentSettings = await readCurrentSettings();
             const ready = refreshed.find((provider) => provider.id === customProvider.id);
-            const model = ready?.defaultModel;
-            if (!ready || !model || !ready.models.includes(model)) {
-              throw new Error("Choose an available default model before continuing.");
+            const model = ready ? availableChatModel(ready, currentSettings) : undefined;
+            if (!ready || !model) {
+              throw new Error(
+                "This connection has no available chat model. Choose an available default model before continuing.",
+              );
             }
             setSavedCustomProvider(ready);
             persistModelSelection(ready.id, model);
             await completeProviderStep(ready.id);
+          }}
+        />
+      ) : null}
+
+      {googleScope ? (
+        <GeminiVoiceSetupDialog
+          open
+          layer="onboarding"
+          activatesVoice={false}
+          returnFocus={returnFocus}
+          scope={googleScope}
+          hasKey={Boolean(googleProvider?.hasKey)}
+          busy={saving}
+          error={providerError}
+          provider={googleProvider}
+          onScopeChange={setGoogleScope}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setGoogleScope(null);
+          }}
+          onConfirm={async () => {
+            if (savingRef.current) return;
+            savingRef.current = true;
+            setSaving(true);
+            setProviderError(null);
+            try {
+              const updatedSettings = await settingsApi.setGeminiUsageScope(googleScope);
+              queryClient.setQueryData(queryKeys.settings, updatedSettings);
+              if (googleScope === "models_and_transcription") {
+                const refreshed = await providersApi.list();
+                queryClient.setQueryData(queryKeys.providers, refreshed);
+                const google = refreshed.find((provider) => provider.id === "google");
+                const model = google ? availableChatModel(google, updatedSettings) : undefined;
+                if (!google || !model) {
+                  throw new Error(
+                    "This connection has no available chat model. Check model visibility in Settings → Providers.",
+                  );
+                }
+                persistModelSelection(google.id, model);
+                await completeProviderStep(google.id);
+              }
+              setGoogleScope(null);
+            } catch (cause) {
+              setProviderError(
+                cause instanceof Error ? cause.message : "Couldn’t save Google chat access.",
+              );
+            } finally {
+              savingRef.current = false;
+              setSaving(false);
+            }
           }}
         />
       ) : null}

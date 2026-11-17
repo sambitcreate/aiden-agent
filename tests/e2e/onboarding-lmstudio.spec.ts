@@ -7,12 +7,35 @@ import {
   expect,
   finishLmStudioOnboarding,
   LM_STUDIO_PROVIDER_ID,
+  openCapabilityStudio,
   readJsonFile,
   test,
   type AidenE2e,
 } from "./fixtures";
 
 const DEFAULT_LM_STUDIO_BASE_URL = "http://127.0.0.1:1234/v1";
+
+test("Capability Studio explains Calendar watches on supported desktop hosts", async ({ aiden }) => {
+  const { page } = aiden;
+  const studio = await openCapabilityStudio(page);
+  const tile = studio.getByRole("article", {
+    name: /^Connected-app watches\. Watch upcoming Calendar events on Mac or Linux/u,
+  });
+  await tile.scrollIntoViewIfNeeded();
+  await expect(tile).toBeVisible();
+  await expect(tile.getByText("Calendar · Team events", { exact: true })).toBeVisible();
+  await expect(tile.getByText("Next 2 hours", { exact: true })).toBeVisible();
+  await tile.focus();
+  await expect(tile.locator("[data-onboarding-feature-description]")).toBeVisible();
+  await expect(tile.locator("[data-onboarding-feature-description]")).toContainText(
+    "Mail mailbox on Mac",
+  );
+  await studio.getByRole("textbox", { name: "Search capabilities" }).focus();
+  await page.mouse.move(1, 1);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await tile.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath("calendar-watch-tour.png"), fullPage: true });
+});
 
 function record(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {

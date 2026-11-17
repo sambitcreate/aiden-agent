@@ -221,6 +221,7 @@ function renderOnboarding(
     "profile:get": () => ({ name: "Ada" }),
     "profile:setName": (nextName) => ({ name: String(nextName) }),
     "providers:list": () => [readyGoogleProvider],
+    "settings:get": () => ({}),
     "analytics:status": readStatus,
     "analytics:markNoticeShown": () => status(),
   });
@@ -284,8 +285,7 @@ for (const [label, read, displayed] of [
     fireEvent.change(nameInput, { target: { value: "Ada" } });
     fireEvent.click(screen.getByRole("button", { name: /Continue/u }));
     await screen.findByRole("heading", { name: "Connect your AI" });
-    fireEvent.click(screen.getByRole("button", { name: /Google Gemini/u }));
-    fireEvent.click(screen.getByRole("button", { name: /Continue/u }));
+    fireEvent.click(screen.getByRole("button", { name: "Use this connection: Google Gemini" }));
     const finish = await screen.findByRole("button", { name: /Start using Aiden/u });
     fireEvent.click(finish);
     await flush();

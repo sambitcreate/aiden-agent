@@ -27,6 +27,11 @@ interface AidenBotSessionTransport {
     fun events(botId: String): Flow<AidenBotSessionEvent>
     /** `whenBusy` is Steer or Queue while the Bot works; only a Mac announcing `bot-activity-v1` takes it. */
     suspend fun send(botId: String, text: String, key: UUID, whenBusy: AidenStreamInputMode? = null): AidenBotSessionSendResponse
+    suspend fun resumeStatus(botId: String): AidenBotResumeStatus = throw AidenRemoteClientException.InvalidResponse()
+    suspend fun resumeWithAcknowledgement(botId: String, key: UUID, request: AidenBotResumeRequest): AidenBotSessionStateView {
+        if(request.acknowledgeUnknownCost == true) throw AidenRemoteClientException.InvalidResponse()
+        return resume(botId,key)
+    }
     suspend fun resume(botId: String, key: UUID): AidenBotSessionStateView
     suspend fun dismiss(botId: String, key: UUID): AidenBotSessionStateView
     suspend fun stop(botId: String, key: UUID): AidenBotSessionStateView
@@ -37,8 +42,12 @@ interface AidenBotSessionTransport {
         key: UUID
     ): AidenBotQuestionAnswerReceipt
     suspend fun requestConnection(botId: String, pluginId: String, key: UUID): AidenBotConnectionRequestReceipt
-    /** The generic `POST /approvals/{waitId}/respond`; a Bot approval takes no scope. */
+    /** The generic `POST /approvals/{waitId}/respond`; Remote 57 permits Always only for an offered, held grant. */
     suspend fun respondToApproval(waitId: String, decision: AidenApprovalDecision, key: UUID): AidenApprovalResponse
+    suspend fun respondToApproval(waitId: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, key: UUID): AidenApprovalResponse {
+        if (scope != null) throw AidenRemoteClientException.InvalidResponse()
+        return respondToApproval(waitId,decision,key)
+    }
     /** Revision 27 (`bot-proactive-v1`): Add routine or Not now on a proposal card. */
     suspend fun respondToRoutineProposal(
         botId: String,
@@ -51,6 +60,9 @@ interface AidenBotSessionTransport {
      * Revision 37 (`bot:handoffs`): Done or Skip on a hand-off card. A transport that predates
      * hand-offs answers nothing: the card only shows to a phone the Mac sends hand-offs to.
      */
+    suspend fun respondPlan(botId: String, planId: String, request: AidenBotPlanRespondRequest, key: UUID): AidenBotPlanRespondReceipt = throw AidenRemoteClientException.InvalidResponse()
+    suspend fun answerAccessRequest(botId: String, waitId: String, request: AidenBotAccessAnswerRequest, key: UUID): AidenBotAccessAnswerReceipt =
+        throw AidenRemoteClientException.InvalidResponse()
     suspend fun answerHandoff(
         botId: String,
         waitId: String,
@@ -76,6 +88,22 @@ interface AidenBotSessionTransport {
         request: AidenBotIssueActRequest,
         key: UUID
     ): AidenBotIssueActReceipt = throw AidenRemoteClientException.InvalidResponse()
+
+    /** Revision 61 (`bot:settings-changes`): Apply, Dismiss or Undo a settings change. */
+    suspend fun respondToSettingsChange(botId: String, changeId: String, decision: AidenBotSettingsChangeDecision): AidenBotSettingsChangeRespondResult =
+        throw AidenRemoteClientException.InvalidResponse()
+    /** Revision 61 (`bot:suggestions`): Add or Not now on a skill suggestion. */
+    suspend fun respondToSkillProposal(botId: String, proposalId: String, decision: AidenBotSkillProposalDecision): AidenBotSkillProposalRespondResult =
+        throw AidenRemoteClientException.InvalidResponse()
+    /** Revision 61: Add or Not now on a lesson suggestion. */
+    suspend fun respondToLesson(botId: String, lessonId: String, decision: AidenBotLessonDecision): AidenBotLessonRespondResult =
+        throw AidenRemoteClientException.InvalidResponse()
+    /** Revision 61: Undo on a Learned line. */
+    suspend fun removeLesson(botId: String, lessonId: String): AidenBotLessonRespondResult =
+        throw AidenRemoteClientException.InvalidResponse()
+    /** Revision 61: Undo on "Tidied memory". */
+    suspend fun undoLearning(botId: String, changeId: String): AidenBotLearningUndoResult =
+        throw AidenRemoteClientException.InvalidResponse()
 }
 
 /**
@@ -88,6 +116,8 @@ class AidenRemoteBotSessionTransport(private val client: AidenRemoteClient) : Ai
     override fun events(botId: String) = client.botSessionEvents(botId)
     override suspend fun send(botId: String, text: String, key: UUID, whenBusy: AidenStreamInputMode?) =
         client.sendBotMessage(botId, text, key, whenBusy, supportsBotActivity = whenBusy != null)
+    override suspend fun resumeStatus(botId: String) = client.botRoutineResumeStatus(botId)
+    override suspend fun resumeWithAcknowledgement(botId: String, key: UUID, request: AidenBotResumeRequest) = client.resumeBotSession(botId,key,request)
     override suspend fun resume(botId: String, key: UUID) = client.resumeBotSession(botId, key)
     override suspend fun dismiss(botId: String, key: UUID) = client.dismissBotSession(botId, key)
     override suspend fun stop(botId: String, key: UUID) = client.stopBotSession(botId, key)
@@ -99,6 +129,8 @@ class AidenRemoteBotSessionTransport(private val client: AidenRemoteClient) : Ai
     ) = client.answerBotQuestion(botId, waitId, request, key)
     override suspend fun requestConnection(botId: String, pluginId: String, key: UUID) =
         client.requestBotConnection(botId, pluginId, key)
+    override suspend fun respondToApproval(waitId: String, decision: AidenApprovalDecision, scope: AidenApprovalScope?, key: UUID) =
+        client.respondToApproval(waitId, decision, scope, key)
     override suspend fun respondToApproval(waitId: String, decision: AidenApprovalDecision, key: UUID) =
         client.respondToApproval(waitId, decision, idempotencyKey = key)
     override suspend fun respondToRoutineProposal(
@@ -107,6 +139,9 @@ class AidenRemoteBotSessionTransport(private val client: AidenRemoteClient) : Ai
         decision: AidenBotRoutineProposalDecision,
         key: UUID
     ) = client.respondToBotRoutineProposal(botId, proposalId, decision, key)
+    override suspend fun respondPlan(botId: String, planId: String, request: AidenBotPlanRespondRequest, key: UUID) = client.respondBotPlan(botId, planId, request, key)
+    override suspend fun answerAccessRequest(botId: String, waitId: String, request: AidenBotAccessAnswerRequest, key: UUID) =
+        client.answerBotAccessRequest(botId, waitId, request, key)
     override suspend fun answerHandoff(
         botId: String,
         waitId: String,
@@ -123,6 +158,14 @@ class AidenRemoteBotSessionTransport(private val client: AidenRemoteClient) : Ai
         request: AidenBotIssueActRequest,
         key: UUID
     ) = client.actOnBotIssue(botId, issueId, request, key)
+    override suspend fun respondToSettingsChange(botId: String, changeId: String, decision: AidenBotSettingsChangeDecision) =
+        client.respondToBotSettingsChange(botId, changeId, decision)
+    override suspend fun respondToSkillProposal(botId: String, proposalId: String, decision: AidenBotSkillProposalDecision) =
+        client.respondToBotSkillProposal(botId, proposalId, decision)
+    override suspend fun respondToLesson(botId: String, lessonId: String, decision: AidenBotLessonDecision) =
+        client.respondToBotLesson(botId, lessonId, decision)
+    override suspend fun removeLesson(botId: String, lessonId: String) = client.removeBotLesson(botId, lessonId)
+    override suspend fun undoLearning(botId: String, changeId: String) = client.undoBotLearning(botId, changeId)
 }
 
 /** One transcript row. Consecutive `memory_update` entries share one quiet caption. */
@@ -230,6 +273,10 @@ fun aidenApplyBotSessionEvent(current: AidenBotSession?, event: AidenBotSessionE
         is AidenBotSessionEventPayload.Handoff ->
             AidenBotSessionEventOutcome.Applied(current.copy(seq = event.seq, handoff = payload.handoff))
         // Revision 42: the frame carries the whole card list; an empty list clears it.
+        is AidenBotSessionEventPayload.Plan ->
+            AidenBotSessionEventOutcome.Applied(current.copy(seq = event.seq, plan = payload.plan))
+        is AidenBotSessionEventPayload.AccessRequest ->
+            AidenBotSessionEventOutcome.Applied(current.copy(seq = event.seq, accessRequest = payload.accessRequest))
         is AidenBotSessionEventPayload.Issues ->
             AidenBotSessionEventOutcome.Applied(current.copy(seq = event.seq, issues = payload.issues))
         AidenBotSessionEventPayload.Closed -> AidenBotSessionEventOutcome.Reconnect
@@ -247,6 +294,9 @@ class AidenBotActionKeys(private val newKey: () -> UUID = UUID::randomUUID) {
 
     @Synchronized
     fun key(action: String): UUID = keys.getOrPut(action, newKey)
+
+    @Synchronized
+    fun hasPending(action: String): Boolean = keys.containsKey(action)
 
     @Synchronized
     fun complete(action: String) {
@@ -288,6 +338,38 @@ enum class AidenBotSessionNotice(@param:StringRes val text: Int) {
 /** A Bot session request that got no answer within its limit (FR-I3): it may have reached the Mac. */
 class AidenBotSessionTimeout : java.io.IOException("The Mac didn’t answer in time.")
 
+/**
+ * What a failed send does to a message in the outbox. Only a definite refusal gives up the key:
+ * anything that may have reached the Mac keeps it, so a retry can never become a second request.
+ */
+enum class AidenBotOutboxFailureStep {
+    /** The Mac answered without running it; Try again is a new request. */
+    REFUSED,
+
+    /** It keeps its place and key for the next connection or backoff. */
+    RETRY_LATER,
+
+    /** Out of tries, but an entry with no submission id already shows it. */
+    SETTLED_BY_ECHO,
+
+    /** Out of tries: "Couldn't send", and Try again keeps the key. */
+    OUT_OF_TRIES
+}
+
+/** [attempts] counts the tries before this failure. */
+fun aidenBotOutboxFailureStep(
+    ambiguous: Boolean,
+    attempts: Int,
+    maxAttempts: Int,
+    echoed: Boolean,
+    echoNamesSubmission: Boolean
+): AidenBotOutboxFailureStep = when {
+    !ambiguous -> AidenBotOutboxFailureStep.REFUSED
+    attempts + 1 < maxAttempts -> AidenBotOutboxFailureStep.RETRY_LATER
+    echoed && !echoNamesSubmission -> AidenBotOutboxFailureStep.SETTLED_BY_ECHO
+    else -> AidenBotOutboxFailureStep.OUT_OF_TRIES
+}
+
 /** True when a message request may have reached the Mac, so the next attempt must reuse its key. */
 fun aidenBotMessageFailureIsAmbiguous(error: Exception): Boolean = when (error) {
     is AidenRemoteClientException.Server -> error.statusCode >= 500 || error.statusCode == 408 || error.statusCode == 429 ||
@@ -311,11 +393,11 @@ fun aidenBotLostAccess(error: Exception): Boolean = when (error) {
 }
 
 /**
- * Which of `bot:cards`, `bot:activity`, `bot:handoffs`, `bot:handoff-notes`, `bot:handoff-on-mac` and `bot:images` [installation] holds. The Mac shapes a
+ * The audience-shaping Bot session grants [installation] holds. The Mac shapes a
  * Bot session feed by these (its cards, Chat activity, hand-offs and the paused state) when the
  * feed opens, and keeps that shape for the feed's life. A Bot chat can open from the pairing's
  * saved features while it connects, before this connection has negotiated a grant, so the chat
- * compares these once `/server` has answered and reopens a feed that opened without one
+ * adopts each changed grant set once `/server` has answered and reopens its feed
  * ([AidenBotSessionController.reopenFeed]).
  */
 fun aidenBotSessionFeedGrants(installation: AidenInstallation?): Set<AidenRemoteCapability> =
@@ -325,7 +407,16 @@ fun aidenBotSessionFeedGrants(installation: AidenInstallation?): Set<AidenRemote
         AidenRemoteCapability.BOT_HANDOFFS,
         AidenRemoteCapability.BOT_HANDOFF_NOTES,
         AidenRemoteCapability.BOT_HANDOFF_ON_MAC,
-        AidenRemoteCapability.BOT_IMAGES
+        AidenRemoteCapability.BOT_IMAGES,
+        AidenRemoteCapability.BOT_ISSUES,
+        AidenRemoteCapability.BOT_PEERS,
+        AidenRemoteCapability.BOT_ACCESS_REQUESTS,
+        AidenRemoteCapability.BOT_PLANS,
+        AidenRemoteCapability.BOT_ALLOWED,
+        // Revision 61: the typed approval card and the settings, suggestion and learning entries.
+        AidenRemoteCapability.APPROVAL_CARDS,
+        AidenRemoteCapability.BOT_SETTINGS_CHANGES,
+        AidenRemoteCapability.BOT_SUGGESTIONS
     )
         .filterTo(mutableSetOf()) { installation?.hasNegotiatedAccess(it) == true }
 
@@ -346,6 +437,9 @@ enum class AidenBotComposerMode {
     PAUSED
 }
 
+/** The line a typed approval card settles to ("Allowed once", "Denied") after a tap. */
+data class AidenBotAnsweredApproval(val waitId: String, val title: String, val answered: String)
+
 /** The Mac's answer to Finish on your Mac: whether it brought the Bot's browser forward. */
 data class AidenBotHandoffMacPrompt(val waitId: String, val opened: Boolean)
 
@@ -364,8 +458,13 @@ data class AidenBotSessionUiState(
     val isDismissing: Boolean = false,
     val isAnsweringQuestion: Boolean = false,
     val isRespondingToApproval: Boolean = false,
+    val approvalSuccessNotice: String? = null,
     /** Revision 37: Done or Skip on the hand-off card is on its way. */
     val isAnsweringHandoff: Boolean = false,
+    val isAnsweringAccessRequest: Boolean = false,
+    val plansSupported: Boolean = false,
+    val respondingPlanIds: Set<String> = emptySet(),
+    val planError: String? = null,
     /** Revision 37: Finish on your Mac is on its way. */
     val isFinishingHandoffOnMac: Boolean = false,
     /** What the Mac said after Finish on your Mac, for the card it was pressed on. */
@@ -375,6 +474,7 @@ data class AidenBotSessionUiState(
     /** Revision 42: the cards whose action is on its way, so their buttons wait. */
     val actingIssueIds: Set<String> = emptySet(),
     val actionError: String? = null,
+    val accessSuccessNotice: String? = null,
     /** A notice about unsent messages; shown in place of [actionError] until dismissed or the next send. */
     val notice: AidenBotSessionNotice? = null,
     val connectRequests: Map<String, AidenBotConnectRequestPhase> = emptyMap(),
@@ -397,7 +497,15 @@ data class AidenBotSessionUiState(
     /** Stop was tapped: "Stopping" until the Mac's word stands for it or the turn ends. */
     val stopIntent: AidenBotTurnIntent = AidenBotTurnIntent.NONE,
     /** Resume was tapped: "Picking up where it left off" until the Mac says what the run is doing. */
-    val resumeIntent: AidenBotTurnIntent = AidenBotTurnIntent.NONE
+    val resumeIntent: AidenBotTurnIntent = AidenBotTurnIntent.NONE,
+    /** Revision 61: settings, suggestion and learning entries whose answer is on its way, by entry id. */
+    val uxSending: Set<String> = emptySet(),
+    /** Revision 61: why an entry's answer didn't land, by entry id, until the next answer. */
+    val uxErrors: Map<String, String> = emptyMap(),
+    /** Revision 61: "Tidied memory" lines this phone undid; the entry itself carries no status. */
+    val undoneTidyIds: Set<String> = emptySet(),
+    /** Revision 61: the typed card's answered line, shown in the card's place once a button is tapped. */
+    val answeredApproval: AidenBotAnsweredApproval? = null
 ) {
     val state: AidenBotSessionState? get() = session?.state ?: knownState
     val needsModel: Boolean get() = state == AidenBotSessionState.NEEDS_MODEL
@@ -414,6 +522,7 @@ data class AidenBotSessionUiState(
     val openIssues: List<AidenBotIssue> get() = session?.issues.orEmpty().filter { !it.resolved }
     fun isActingOn(issue: AidenBotIssue): Boolean = actingIssueIds.contains(issue.id)
     /** The composer's text goes to an action hand-off as Done's note, unless the card takes none. */
+    val composerHeldForPlan: Boolean get() = plansSupported && session?.plan?.status == AidenBotPlanStatus.PENDING
     val composerAnswersHandoff: Boolean get() = handoff?.kind == AidenBotHandoffKind.ACTION && handoff?.takesNote != false
     /** Revision 40: the waiting card takes no note, so the composer waits for Done or Skip. */
     val composerHeldForNoNote: Boolean get() = handoff?.kind == AidenBotHandoffKind.ACTION && handoff?.takesNote == false
@@ -547,6 +656,7 @@ class AidenBotSessionController(
     private val scope: CoroutineScope,
     knownState: AidenBotSessionState? = null,
     activitySupported: Boolean = false,
+    plansSupported: Boolean = false,
     private val keys: AidenBotActionKeys = AidenBotActionKeys(),
     private val reconnectDelayMillis: Long = 1_500,
     private val sessionKey: AidenBotSessionKey? = null,
@@ -561,11 +671,17 @@ class AidenBotSessionController(
     private val unheldGraceMillis: Long = UNHELD_GRACE_MILLIS,
     /** Revision 45: how many bytes of shared images this chat keeps in memory. */
     sharedImageBudgetBytes: Long = AidenSharedImageBytes.DEFAULT_MAX_BYTES,
-    private val nowMs: () -> Long = System::currentTimeMillis
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val routineModelsSupported: () -> Boolean = { false },
+    private val mayResume: () -> Boolean = { true },
+    private val resumeLifetime: () -> String = { "active" },
+    resumeJournal: sbtbiswas.AidenOnTheGo.persistence.AidenBotWatchJournal? = null,
+    initialFeedGrants: Set<AidenRemoteCapability> = emptySet()
 ) {
     private val _state: MutableStateFlow<AidenBotSessionUiState>
     val state: StateFlow<AidenBotSessionUiState>
 
+    private var adoptedFeedGrants = initialFeedGrants.toSet()
     private var feedJob: Job? = null
     private var flushJob: Job? = null
     private var backoffJob: Job? = null
@@ -579,15 +695,23 @@ class AidenBotSessionController(
     /** Bumped by every access-loss purge: a disk restore that started before it is stale and is dropped, not merged. */
     private var purgeGeneration = 0
     private var released = false
+    private var resumeVisitGeneration = 0
     private var isFlushing = false
     private val inFlight = mutableSetOf<String>()
     private var pendingAnswer: Pair<String, AidenQuestionRespondRequest>? = null
-    private var pendingApprovalDecision: Pair<String, AidenApprovalDecision>? = null
     private var pendingHandoffAnswer: Pair<String, AidenBotHandoffAnswerRequest>? = null
     /** How many times the Mac has written each field, so a failed action rolls back only what nothing newer replaced. */
     private var stateWrites = 0
     private var questionWrites = 0
+    var allowedSupported = false
+    private var approvalGeneration = 0
+    private val approvalKeys = mutableMapOf<String, UUID>()
     private var approvalWrites = 0
+    private var accessRequestWrites = 0
+    private var planGeneration = 0
+    private var planWrites = 0
+    private val planKeys = mutableMapOf<String, UUID>()
+    private val planTokens = mutableMapOf<String, UUID>()
     private var handoffWrites = 0
     private var issueWrites = 0
     /** Transcript entries that already stand for an outgoing message, for the life of an epoch. */
@@ -597,6 +721,7 @@ class AidenBotSessionController(
     private var stopStartedAt: Long? = null
     /** Revision 45: images the Bot shared, kept in memory within a budget while this chat is open; never written to disk. */
     private val sharedImages = AidenSharedImageBytes(sharedImageBudgetBytes)
+    val resumeController: AidenBotResumeController?
 
     init {
         val cached = sessionKey?.let { store?.transcript(it) }.orEmpty()
@@ -610,12 +735,19 @@ class AidenBotSessionController(
             AidenBotSessionUiState(
                 knownState = knownState,
                 activitySupported = activitySupported,
+                plansSupported = plansSupported,
                 cachedEntries = cached,
                 outbox = adopted
             )
         )
         state = _state.asStateFlow()
         if (held != null && adopted != held && sessionKey != null) store?.storeOutbox(sessionKey, this, adopted)
+        resumeController = resumeJournal?.let { journal -> AidenBotResumeController(object:AidenBotResumeTransport {
+            override suspend fun status() = bounded { transport.resumeStatus(botId) }
+            override suspend fun resume(key:UUID,request:AidenBotResumeRequest) = bounded { transport.resumeWithAcknowledgement(botId,key,request) }
+        },mayResume={mayResume() && !released && !_state.value.isAccessBlocked && !_state.value.accessLost && !_state.value.botMissing},
+            supportsPreflight=routineModelsSupported,version={"$resumeVisitGeneration|${resumeLifetime()}|$stateWrites|${_state.value.session?.entries?.lastOrNull()?.id.orEmpty()}"},journal=journal,now=nowMs) }
+
     }
 
     /**
@@ -645,7 +777,12 @@ class AidenBotSessionController(
      * messages stay, key and body, for the next visit.
      */
     fun stopFollowing() {
+        resumeVisitGeneration++
+        resumeController?.cancelConsent()
         released = true
+        approvalGeneration++
+        _state.update { it.copy(isRespondingToApproval = false, approvalSuccessNotice = null) }
+        invalidatePlanResponses()
         feedJob?.cancel()
         feedJob = null
         flushJob?.cancel()
@@ -657,6 +794,13 @@ class AidenBotSessionController(
         sharedImages.clear()
     }
 
+    /** Adopt every audience transition, including a loss back to the first-open set. */
+    fun updateFeedGrants(grants: Set<AidenRemoteCapability>) {
+        if (grants == adoptedFeedGrants) return
+        adoptedFeedGrants = grants.toSet()
+        reopenFeed()
+    }
+
     /**
      * Opens the feed again: a fresh read of the session, then a new feed whose first frame is a
      * snapshot. The Mac shapes a feed by this phone's grants when it opens, so a grant negotiated
@@ -665,6 +809,9 @@ class AidenBotSessionController(
      * unless the feed is following.
      */
     fun reopenFeed() {
+        approvalGeneration++
+        _state.update { it.copy(isRespondingToApproval = false, approvalSuccessNotice = null) }
+        invalidatePlanResponses()
         if (released || feedJob?.isActive != true) return
         feedJob?.cancel()
         feedJob = scope.launch { follow() }
@@ -810,15 +957,25 @@ class AidenBotSessionController(
             return
         }
         val previous = _state.value.session
-        _state.update { it.copy(session = session, isLoading = false, loadFailed = false) }
+        if (payload is AidenBotSessionEventPayload.Plan) planWritten(previous?.plan, session.plan)
+        _state.update { it.copy(session = if (it.plansSupported) session else session.copy(plan = null), isLoading = false, loadFailed = false) }
         settleCards(session)
         when (payload) {
             is AidenBotSessionEventPayload.State -> afterStateWrite(previous)
             is AidenBotSessionEventPayload.Question -> questionWrites += 1
-            is AidenBotSessionEventPayload.Approval -> approvalWrites += 1
+            is AidenBotSessionEventPayload.Approval -> {
+                if (session.approval != null) _state.update { it.copy(answeredApproval = null) }
+                approvalWrites += 1
+                approvalKeys.keys.removeAll { session.approval == null || !it.startsWith("$RESPOND_APPROVAL:${session.approval.waitId}:") }
+                _state.update { it.copy(approvalSuccessNotice = null) }
+            }
+            is AidenBotSessionEventPayload.AccessRequest -> accessRequestWrites += 1
             is AidenBotSessionEventPayload.Handoff -> handoffWritten(previous?.handoff, payload.handoff)
             is AidenBotSessionEventPayload.Activity -> activityArrived(payload.activity)
-            is AidenBotSessionEventPayload.Entry -> storeTranscript()
+            is AidenBotSessionEventPayload.Entry -> {
+                if (!_state.value.isRespondingToApproval) _state.update { it.copy(answeredApproval = null) }
+                storeTranscript()
+            }
             else -> Unit
         }
         reconcileOutbox(snapshot = false)
@@ -826,18 +983,28 @@ class AidenBotSessionController(
     }
 
     /** A snapshot replaces everything, and means the Mac is reachable: the outbox goes out. */
-    private fun applySnapshot(session: AidenBotSession) {
+    private fun applySnapshot(session: AidenBotSession, wakesOutbox: Boolean = true) {
         val previous = _state.value.session
-        _state.update { it.copy(session = session, isLoading = false, loadFailed = false, hasLoaded = true, accessLost = false) }
+        planWritten(previous?.plan, session.plan)
+        _state.update { it.copy(session = if (it.plansSupported) session else session.copy(plan = null), isLoading = false, loadFailed = false, hasLoaded = true, accessLost = false) }
         settleCards(session)
         questionWrites += 1
+        accessRequestWrites += 1
         approvalWrites += 1
+        approvalKeys.keys.removeAll { session.approval == null || !it.startsWith("$RESPOND_APPROVAL:${session.approval.waitId}:") }
+        // Another approval is waiting: an earlier one's answered line gives way, as on a feed frame.
+        _state.update { current ->
+            current.copy(
+                approvalSuccessNotice = null,
+                answeredApproval = current.answeredApproval?.takeUnless { session.approval != null && it.waitId != session.approval.waitId }
+            )
+        }
         handoffWritten(previous?.handoff, session.handoff)
         if (session.activity != previous?.activity) activityArrived(session.activity)
         afterStateWrite(previous)
         storeTranscript()
         reconcileOutbox(snapshot = true)
-        wakeOutbox()
+        if(wakesOutbox) wakeOutbox()
     }
 
     /** The Mac wrote the hand-off: another card's Mac prompt goes, and a new card is announced once. */
@@ -976,7 +1143,7 @@ class AidenBotSessionController(
         val trimmed = text.trim()
         if (trimmed.isEmpty() || trimmed.codePointCount(0, trimmed.length) > AidenBotSessionWire.MAX_MESSAGE_LENGTH) return false
         val current = _state.value
-        if (!current.canSend) return false
+        if (!current.canSend || current.composerHeldForPlan) return false
         _state.update { it.copy(actionError = null, notice = null) }
         val mode = if (current.offersBusyModes) whenBusy ?: AidenStreamInputMode.QUEUE else null
         if (!enqueue(trimmed, mode, retryOf = null)) return false
@@ -1312,26 +1479,42 @@ class AidenBotSessionController(
                 purgeForAccessLoss()
                 return
             }
-            if (!aidenBotMessageFailureIsAmbiguous(error)) {
-                // Refused outright: it never reached the Mac, and Try again is a new request.
-                updateMessage(key) { it.copy(status = AidenBotOutgoingStatus.FAILED, keepsKey = false, echoed = false) }
-                return
-            }
             val attempts = latest.connectionAttempts + 1
-            if (attempts < MAX_CONNECTION_ATTEMPTS) {
-                // It keeps its place and key: the next connection, or a short wait while
-                // connected, tries again. Nothing behind it overtakes it.
-                updateMessage(key) { it.copy(keepsKey = true, connectionAttempts = attempts, deferred = true) }
-                scheduleBackoff(attempts)
-            } else {
-                updateMessage(key) {
-                    if (it.echoed && it.echoSubmissionId == null) {
-                        // An untagged entry of its text already shows it.
-                        null
-                    } else {
-                        // An entry naming another submission is not its echo: "Couldn't send · Try
-                        // again" with its key, and the entry goes back to whoever it belongs to.
-                        it.echoEntryId?.let { entry -> claimedEntries -= entry }
+            val step = aidenBotOutboxFailureStep(
+                ambiguous = aidenBotMessageFailureIsAmbiguous(error),
+                attempts = latest.connectionAttempts,
+                maxAttempts = MAX_CONNECTION_ATTEMPTS,
+                echoed = latest.echoed,
+                echoNamesSubmission = latest.echoSubmissionId != null
+            )
+            when (step) {
+                AidenBotOutboxFailureStep.REFUSED -> {
+                    // Refused outright: it never reached the Mac, Try again is a new request, and
+                    // any entry it waited on goes back to the others, as on iOS.
+                    latest.echoEntryId?.let { claimedEntries -= it }
+                    updateMessage(key) {
+                        it.copy(
+                            status = AidenBotOutgoingStatus.FAILED,
+                            keepsKey = false,
+                            echoed = false,
+                            echoEntryId = null,
+                            echoSubmissionId = null
+                        )
+                    }
+                }
+                AidenBotOutboxFailureStep.RETRY_LATER -> {
+                    // It keeps its place and key: the next connection, or a short wait while
+                    // connected, tries again. Nothing behind it overtakes it.
+                    updateMessage(key) { it.copy(keepsKey = true, connectionAttempts = attempts, deferred = true) }
+                    scheduleBackoff(attempts)
+                }
+                // An untagged entry of its text already shows it.
+                AidenBotOutboxFailureStep.SETTLED_BY_ECHO -> updateMessage(key) { null }
+                AidenBotOutboxFailureStep.OUT_OF_TRIES -> {
+                    // An entry naming another submission is not its echo: "Couldn't send · Try
+                    // again" with its key, and the entry goes back to whoever it belongs to.
+                    latest.echoEntryId?.let { claimedEntries -= it }
+                    updateMessage(key) {
                         it.copy(
                             status = AidenBotOutgoingStatus.FAILED,
                             keepsKey = true,
@@ -1363,6 +1546,10 @@ class AidenBotSessionController(
         val hadUnsent = _state.value.outbox.any { it.status != AidenBotOutgoingStatus.SENT }
         // A disk restore still under way is stale from here on, and the chat has nothing on disk left to wait for.
         purgeGeneration += 1
+        approvalGeneration++
+        _state.update { it.copy(isRespondingToApproval = false, approvalSuccessNotice = null) }
+        invalidatePlanResponses()
+        _state.update { it.copy(session = it.session?.copy(plan = null)) }
         restoreJob?.cancel()
         restored = true
         backoffJob?.cancel()
@@ -1382,15 +1569,31 @@ class AidenBotSessionController(
 
     /** Resume shows "Picking up where it left off" at once and goes back if the Mac didn't take it. A second tap sends nothing. */
     suspend fun resume(): Boolean {
+        resumeController?.let { control ->
+            if(!mayResume() || (!_state.value.isInterrupted && control.state.value.pending==null)) return false
+            if(RESUME in inFlight) return false
+            val replayingUnknown=control.state.value.pending!=null
+            val writes=stateWrites;val visit=resumeVisitGeneration;val lifetime=resumeLifetime();val purge=purgeGeneration
+            inFlight+=RESUME
+            _state.update{it.copy(isResuming=true)}
+            try {
+                val view=control.request() ?: return false
+                if(replayingUnknown) reconcileResumeReplay(visit,lifetime,purge)
+                else if(resumeVisitIsCurrent(visit,lifetime,purge) && stateWrites==writes) { applyStateView(view); _state.update { it.copy(resumeIntent=AidenBotTurnIntent.ACKNOWLEDGED) } }
+                return true
+            } finally { inFlight-=RESUME;_state.update{it.copy(isResuming=false)} }
+        }
         val current = _state.value
         val before = current.session ?: return false
         if (!current.isInterrupted || current.isAccessBlocked || RESUME in inFlight) return false
+        val replayingUnknown=keys.hasPending(RESUME)
+        val visit=resumeVisitGeneration;val lifetime=resumeLifetime();val purge=purgeGeneration
         inFlight += RESUME
         val writes = stateWrites
         _state.update {
             it.copy(
-                session = it.session?.copy(state = AidenBotSessionState.RUNNING, interrupted = false, blocked = null, activity = null),
-                resumeIntent = AidenBotTurnIntent.REQUESTED,
+                session = if(replayingUnknown)it.session else it.session?.copy(state = AidenBotSessionState.RUNNING, interrupted = false, blocked = null, activity = null),
+                resumeIntent = if(replayingUnknown)AidenBotTurnIntent.NONE else AidenBotTurnIntent.REQUESTED,
                 isResuming = true,
                 actionError = null
             )
@@ -1398,15 +1601,18 @@ class AidenBotSessionController(
         return try {
             val view = bounded { transport.resume(botId, keys.key(RESUME)) }
             keys.complete(RESUME)
-            if (stateWrites == writes) applyStateView(view)
-            _state.update {
-                if (it.resumeIntent == AidenBotTurnIntent.REQUESTED) it.copy(resumeIntent = AidenBotTurnIntent.ACKNOWLEDGED) else it
+            if(replayingUnknown) reconcileResumeReplay(visit,lifetime,purge)
+            else if(resumeVisitIsCurrent(visit,lifetime,purge)) {
+                if (stateWrites == writes) applyStateView(view)
+                _state.update {
+                    if (it.resumeIntent == AidenBotTurnIntent.REQUESTED) it.copy(resumeIntent = AidenBotTurnIntent.ACKNOWLEDGED) else it
+                }
             }
             true
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            keys.failed(RESUME, error)
+            if(!replayingUnknown && !aidenBotResumeFailureIsAmbiguous(error)) keys.complete(RESUME)
             _state.update {
                 it.copy(
                     session = if (stateWrites == writes) it.session?.restoringState(before) else it.session,
@@ -1421,8 +1627,43 @@ class AidenBotSessionController(
         }
     }
 
+    private fun resumeVisitIsCurrent(visit: Int, lifetime: String, purge: Int): Boolean =
+        !released && mayResume() && resumeController?.hasCurrentScope()!=false && resumeVisitGeneration==visit && resumeLifetime()==lifetime && purgeGeneration==purge &&
+            !_state.value.accessLost && !_state.value.botMissing
+
+    /** A replay settles an action, but the ledger's cached state may predate another interruption. */
+    private suspend fun reconcileResumeReplay(visit: Int, lifetime: String, purge: Int) {
+        if(!resumeVisitIsCurrent(visit,lifetime,purge)) return
+        val before=_state.value.session
+        try {
+            val session=bounded{transport.session(botId)}
+            if(!resumeVisitIsCurrent(visit,lifetime,purge)) return
+            if(session.botId!=botId) throw AidenRemoteClientException.InvalidResponse()
+            val current=_state.value.session
+            // Same-epoch stale reads and a read from an epoch replaced while it was held cannot win.
+            if(current!=null && (session.epoch==current.epoch && session.seq<current.seq ||
+                before?.epoch!=current.epoch && session.epoch!=current.epoch)) return
+            _state.update{it.copy(actionError=null)}
+            applySnapshot(session,wakesOutbox=false)
+        } catch(error: CancellationException) { throw error }
+        catch(error: Exception) {
+            if(!resumeVisitIsCurrent(visit,lifetime,purge)) return
+            if(aidenBotLostAccess(error)) purgeForAccessLoss()
+            _state.update{it.copy(actionError=RESUME_REFRESH_FAILED)}
+        }
+    }
+
+    suspend fun confirmResume(): Boolean {
+        val control=resumeController ?: return false
+        val writes=stateWrites;val visit=resumeVisitGeneration;val lifetime=resumeLifetime();val purge=purgeGeneration
+        val view=control.confirm() ?: return false
+        if(resumeVisitIsCurrent(visit,lifetime,purge) && stateWrites==writes) { applyStateView(view); _state.update { it.copy(resumeIntent=AidenBotTurnIntent.ACKNOWLEDGED) } }
+        return true
+    }
+
     /** Dismiss clears the paused card at once and brings it back if the Mac didn't take it. */
     suspend fun dismiss(): Boolean {
+        if(resumeController?.state?.value?.pending!=null || resumeController?.state?.value?.busy==true) return false
         val current = _state.value
         val before = current.session ?: return false
         if (!current.isInterrupted || DISMISS in inFlight) return false
@@ -1534,65 +1775,181 @@ class AidenBotSessionController(
     }
 
     /**
-     * Allows or denies the waiting tool approval once. The card goes at once and comes back with
+     * Answers the waiting tool approval, with Always only for an offered, held grant. The card goes at once and comes back with
      * an error if the decision didn't reach the Mac, unless the Mac has since changed it (R18).
      * Allow is refused when the approval cannot be allowed from a phone. An unanswered attempt
      * keeps its key, so retrying the same decision replays the Mac's outcome; the other decision
      * gets a new key. An expired or already-settled approval stays gone.
      */
-    suspend fun respondToApproval(decision: AidenApprovalDecision): Boolean {
+    suspend fun respondToApproval(decision: AidenApprovalDecision, scope: AidenApprovalScope? = null): Boolean {
         val approval = _state.value.session?.approval ?: return false
         if (decision == AidenApprovalDecision.ALLOW && !approval.canAllow) return false
         var claimed = false
+        // A typed card (revision 61) offers exactly its buttons: only those answers go out.
+        val card = approval.card
+        val button = card?.button(decision, scope ?: AidenApprovalScope.ONCE)
+        // A card shows only answers this route can send; anything else is said, never dropped quietly.
+        if (card != null && (button == null ||
+                (scope != null && scope != AidenApprovalScope.ONCE && scope != AidenApprovalScope.ALWAYS))) {
+            _state.update { it.copy(actionError = ANSWER_ON_MAC) }
+            return false
+        }
+        if (released || (scope != null && scope != AidenApprovalScope.ONCE && button == null &&
+            !(scope == AidenApprovalScope.ALWAYS && decision == AidenApprovalDecision.ALLOW && allowedSupported && approval.alwaysCount != null))) return false
+        val chosenScope = scope?.takeIf { it == AidenApprovalScope.ALWAYS }
+        val generation = approvalGeneration
         val writes = approvalWrites
+        val answered = if (card != null && button != null) AidenBotAnsweredApproval(approval.waitId, card.title, button.answered) else null
         _state.update { current ->
             if (current.isRespondingToApproval) current else {
                 claimed = true
-                current.copy(isRespondingToApproval = true, actionError = null, session = current.session?.copy(approval = null))
+                current.copy(
+                    isRespondingToApproval = true,
+                    approvalSuccessNotice = null,
+                    actionError = null,
+                    answeredApproval = answered,
+                    session = current.session?.copy(approval = null)
+                )
             }
         }
         if (!claimed) return false
-        val action = "$RESPOND_APPROVAL:${approval.waitId}"
-        if (pendingApprovalDecision != action to decision) {
-            keys.complete(action)
-            pendingApprovalDecision = action to decision
-        }
+        val action = "$RESPOND_APPROVAL:${approval.waitId}:${decision.name}:${chosenScope?.name ?: "ONCE"}"
+        val key = approvalKeys.getOrPut(action) { UUID.randomUUID() }
         return try {
-            bounded { transport.respondToApproval(approval.waitId, decision, keys.key(action)) }
-            keys.complete(action)
-            pendingApprovalDecision = null
+            bounded { if (chosenScope == null) transport.respondToApproval(approval.waitId, decision, key) else transport.respondToApproval(approval.waitId, decision, chosenScope, key) }
+            if (generation != approvalGeneration || released) return false
+            approvalKeys.remove(action)
+            if (chosenScope == AidenApprovalScope.ALWAYS && approvalWrites == writes && answered == null) _state.update { it.copy(approvalSuccessNotice = "Always allow requested.") }
             true
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            keys.failed(action, error)
-            if (aidenBotMacAnswered(error)) pendingApprovalDecision = null
+            if (generation != approvalGeneration || released) {
+                // Superseded, but the answer still wasn't confirmed: its line goes.
+                _state.update { current -> current.copy(answeredApproval = current.answeredApproval?.takeUnless { it.waitId == approval.waitId }) }
+                return false
+            }
+            if (aidenBotMacAnswered(error)) approvalKeys.remove(action)
             when ((error as? AidenRemoteClientException.Server)?.body?.code) {
-                AidenRemoteErrorCode.APPROVAL_EXPIRED -> _state.update { it.copy(actionError = "That request expired.") }
+                AidenRemoteErrorCode.APPROVAL_EXPIRED -> _state.update { it.copy(actionError = "That request expired.", answeredApproval = null) }
                 // Settled elsewhere, on the Mac or another phone: nothing is waiting any more.
-                AidenRemoteErrorCode.APPROVAL_ALREADY_RESOLVED -> Unit
+                AidenRemoteErrorCode.APPROVAL_ALREADY_RESOLVED -> _state.update { it.copy(answeredApproval = null) }
                 else -> _state.update { current ->
                     val session = current.session
                     current.copy(
                         session = if (approvalWrites == writes && session?.approval == null) session?.copy(approval = approval) else session,
+                        // The answered line goes back to the card it came from.
+                        answeredApproval = current.answeredApproval?.takeUnless { it.waitId == approval.waitId },
                         actionError = SEND_FAILED
                     )
                 }
             }
             false
         } finally {
-            _state.update { it.copy(isRespondingToApproval = false) }
+            if (generation == approvalGeneration) _state.update { it.copy(isRespondingToApproval = false) }
         }
     }
 
     /**
-     * Revision 37: answers the hand-off once, Done (with an optional note the Bot reads) or Skip.
-     * The card goes at once and comes back with an error if the answer didn't reach the Mac,
-     * unless the Mac has since shown another (R18). A sign-in can only be skipped from a phone.
-     * An unanswered attempt keeps its key, so retrying the same answer replays the Mac's
-     * receipt; another answer gets a new key. A card answered elsewhere (`handoff_expired`)
-     * stays gone. A second tap while one is in flight sends nothing.
+     * A retry after an unknown outcome reuses its key for this wait and choice.
+     * A different choice sends a new request; the host decides which answer won.
+     * Expired cards stay gone, and feed replacements win over late failures.
      */
+    fun setPlansSupported(supported: Boolean) {
+        if (_state.value.plansSupported == supported) return
+        approvalGeneration++
+        _state.update { it.copy(isRespondingToApproval = false, approvalSuccessNotice = null) }
+        invalidatePlanResponses()
+        _state.update { it.copy(plansSupported = supported, session = if (supported) it.session else it.session?.copy(plan = null)) }
+    }
+    private fun invalidatePlanResponses() {
+        planGeneration += 1
+        planTokens.clear()
+        _state.update { it.copy(respondingPlanIds = emptySet(), planError = null) }
+    }
+    private fun planWritten(previous: AidenRemoteBotPlan?, next: AidenRemoteBotPlan?) {
+        if (previous == next) return
+        planWrites += 1
+        if (previous?.planId != next?.planId || previous?.status != next?.status) {
+            planKeys.clear()
+            _state.update { it.copy(planError = null) }
+        }
+    }
+    suspend fun respondToPlan(decision: AidenBotPlanDecision): Boolean {
+        val current = _state.value
+        val shown = current.session?.plan ?: return false
+        if (!current.plansSupported || !current.isConnected || released || shown.planId in current.respondingPlanIds || !shown.allows(decision)) return false
+        val action = "${shown.planId}:${decision.name}"
+        val key = planKeys.getOrPut(action) { UUID.randomUUID() }
+        val token = UUID.randomUUID()
+        planTokens[shown.planId] = token
+        _state.update { it.copy(respondingPlanIds = it.respondingPlanIds + shown.planId, planError = null) }
+        val generation = planGeneration
+        val writes = planWrites
+        return try {
+            val receipt = bounded { transport.respondPlan(botId, shown.planId, AidenBotPlanRespondRequest(decision), key) }
+            if (generation != planGeneration || released) return false
+            if (receipt.planId != shown.planId || receipt.status == AidenBotPlanStatus.PENDING) throw AidenRemoteClientException.InvalidResponse()
+            if (planWrites == writes) planKeys.remove(action)
+            true
+        } catch (error: CancellationException) { throw error
+        } catch (error: Exception) {
+            if (generation != planGeneration || released || planWrites != writes || _state.value.session?.plan != shown) return false
+            if (error is AidenRemoteClientException.Server && error.statusCode == 409 && error.body.code == AidenRemoteErrorCode.PLAN_EXPIRED) {
+                planKeys.clear()
+                _state.update { it.copy(session = it.session?.copy(plan = null), planError = null) }
+            } else {
+                if (error is AidenRemoteClientException.Server && error.statusCode < 500) planKeys.remove(action)
+                _state.update { it.copy(planError = "That answer wasn't sent. Please try again.") }
+            }
+            false
+        } finally {
+            if (planTokens[shown.planId] == token) {
+                planTokens.remove(shown.planId)
+                _state.update { it.copy(respondingPlanIds = it.respondingPlanIds - shown.planId) }
+            }
+        }
+    }
+
+    suspend fun answerAccessRequest(choice: AidenBotAccessRequestChoice): Boolean {
+        val current = _state.value
+        val shown = current.session?.accessRequest ?: return false
+        if (!current.hasLoaded || current.isAnsweringAccessRequest || choice !in shown.choices) return false
+        val action = "answerAccessRequest:${shown.waitId}:${choice.name}"
+        val request = AidenBotAccessAnswerRequest(choice)
+        val writes = accessRequestWrites
+        _state.update { it.copy(isAnsweringAccessRequest = true, actionError = null, accessSuccessNotice = null, session = it.session?.copy(accessRequest = null)) }
+        return try {
+            val receipt = bounded { transport.answerAccessRequest(botId, shown.waitId, request, keys.key(action)) }
+            keys.complete(action)
+            _state.update { state -> state.copy(
+                session = if (state.session?.accessRequest?.waitId == shown.waitId) state.session.copy(accessRequest = null) else state.session,
+                accessSuccessNotice = if (receipt.savedForFuture == true) "Folder approval recorded." else null
+            ) }
+            true
+        } catch (error: CancellationException) {
+            if (accessRequestWrites == writes) _state.update { it.copy(session = it.session?.copy(accessRequest = shown)) }
+            throw error
+        } catch (error: Exception) {
+            if (error is AidenRemoteClientException.Server && error.statusCode < 500) keys.complete(action)
+            val expired = (error as? AidenRemoteClientException.Server)?.body?.code == AidenRemoteErrorCode.ACCESS_REQUEST_EXPIRED
+            _state.update { state ->
+                val session = state.session
+                state.copy(
+                    session = when {
+                        expired && session?.accessRequest?.waitId == shown.waitId -> session.copy(accessRequest = null)
+                        !expired && accessRequestWrites == writes -> session?.copy(accessRequest = shown)
+                        else -> session
+                    },
+                    actionError = if (expired) "That card was already answered or closed." else "That answer wasn't sent. Please try again."
+                )
+            }
+            false
+        } finally {
+            _state.update { it.copy(isAnsweringAccessRequest = false) }
+        }
+    }
+
     suspend fun answerHandoff(outcome: AidenBotHandoffOutcome, note: String? = null): Boolean {
         val handoff = _state.value.session?.handoff ?: return false
         if (outcome == AidenBotHandoffOutcome.DONE && handoff.kind == AidenBotHandoffKind.SIGN_IN) return false
@@ -1862,6 +2219,139 @@ class AidenBotSessionController(
         }
     }
 
+    // --- Revision 61: settings changes, suggestions and learning receipts ---
+
+    /** Apply or Dismiss on a held settings card (pending); Undo on a receipt that offers it. */
+    suspend fun respondToSettingsChange(entryId: String, decision: AidenBotSettingsChangeDecision): Boolean =
+        answerUxEntry<AidenBotSettingsChangeEntry>(entryId, optimistic = { entry ->
+            when (decision) {
+                AidenBotSettingsChangeDecision.APPLY -> entry.takeIf { it.awaitsAnswer }?.copy(status = AidenBotSettingsChangeStatus.APPLIED)
+                AidenBotSettingsChangeDecision.DISMISS -> entry.takeIf { it.awaitsAnswer }?.copy(status = AidenBotSettingsChangeStatus.DISMISSED)
+                AidenBotSettingsChangeDecision.UNDO -> entry.takeIf { it.offersUndo }?.copy(status = AidenBotSettingsChangeStatus.RESTORED)
+            }
+        }) { entry ->
+            val result = transport.respondToSettingsChange(botId, entry.changeId, decision)
+            val settle: (AidenBotSettingsChangeEntry) -> AidenBotSettingsChangeEntry = { it.copy(status = result.status) }
+            settle
+        }
+
+    /** Add or Not now on a skill suggestion. A skill whose preview was cut is added on the Mac only. */
+    suspend fun respondToSkillProposal(entryId: String, decision: AidenBotSkillProposalDecision): Boolean =
+        answerUxEntry<AidenBotSkillProposalEntry>(entryId, optimistic = { entry ->
+            if (entry.status != AidenBotSkillProposalStatus.PENDING) null
+            else if (decision == AidenBotSkillProposalDecision.ADD && !entry.canAddHere) null
+            else entry.copy(status = if (decision == AidenBotSkillProposalDecision.ADD) AidenBotSkillProposalStatus.ADDED else AidenBotSkillProposalStatus.DISMISSED)
+        }) { entry ->
+            val result = transport.respondToSkillProposal(botId, entry.proposalId, decision)
+            val settle: (AidenBotSkillProposalEntry) -> AidenBotSkillProposalEntry = { it.copy(status = result.status) }
+            settle
+        }
+
+    /** Add (keep) or Not now on a lesson suggestion. */
+    suspend fun respondToLesson(entryId: String, decision: AidenBotLessonDecision): Boolean =
+        answerUxEntry<AidenBotLessonEntry>(entryId, optimistic = { entry ->
+            if (entry.kind != AidenBotLessonKind.PROPOSAL || entry.status != AidenBotLessonStatus.PENDING) null
+            else entry.copy(status = if (decision == AidenBotLessonDecision.KEEP) AidenBotLessonStatus.ACTIVE else AidenBotLessonStatus.DISMISSED)
+        }) { entry ->
+            val result = transport.respondToLesson(botId, entry.lessonId, decision)
+            val settle: (AidenBotLessonEntry) -> AidenBotLessonEntry = { it.copy(status = result.status) }
+            settle
+        }
+
+    /** Undo on a "Learned: …" line: the lesson is retired. */
+    suspend fun undoLearnedLesson(entryId: String): Boolean =
+        answerUxEntry<AidenBotLessonEntry>(entryId, optimistic = { entry ->
+            entry.takeIf { it.kind == AidenBotLessonKind.LEARNED && it.status == AidenBotLessonStatus.ACTIVE }
+                ?.copy(status = AidenBotLessonStatus.RETIRED)
+        }) { entry ->
+            val result = transport.removeLesson(botId, entry.lessonId)
+            val settle: (AidenBotLessonEntry) -> AidenBotLessonEntry = { it.copy(status = result.status) }
+            settle
+        }
+
+    /** Undo on "Tidied memory". The entry has no status, so this phone remembers it undid it. */
+    suspend fun undoMemoryTidy(entryId: String): Boolean {
+        val entry = _state.value.session?.entries?.firstOrNull { it.id == entryId } as? AidenBotMemoryTidyEntry ?: return false
+        val changeId = entry.changeId ?: return false
+        if (released || entryId in _state.value.undoneTidyIds || !claimUx(entryId)) return false
+        _state.update { it.copy(undoneTidyIds = it.undoneTidyIds + entryId) }
+        return try {
+            bounded { transport.undoLearning(botId, changeId) }
+            true
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            _state.update { it.copy(undoneTidyIds = it.undoneTidyIds - entryId) }
+            uxFailed(entryId, error)
+            false
+        } finally {
+            _state.update { it.copy(uxSending = it.uxSending - entryId) }
+        }
+    }
+
+    private fun claimUx(entryId: String): Boolean {
+        var claimed = false
+        _state.update { current ->
+            if (entryId in current.uxSending) current else {
+                claimed = true
+                current.copy(uxSending = current.uxSending + entryId, uxErrors = current.uxErrors - entryId)
+            }
+        }
+        return claimed
+    }
+
+    /**
+     * One revision-61 answer, optimistic: the entry takes [optimistic]'s status at once, then the
+     * Mac's. A refusal puts the entry back as it was (unless the Mac has written it since) with
+     * why; an entry the Mac no longer has (`404`) leaves the chat.
+     */
+    private suspend inline fun <reified T : AidenBotSessionEntry> answerUxEntry(
+        entryId: String,
+        optimistic: (T) -> T?,
+        crossinline send: suspend (T) -> (T) -> T
+    ): Boolean {
+        val original = _state.value.session?.entries?.firstOrNull { it.id == entryId } as? T ?: return false
+        val next = optimistic(original) ?: return false
+        if (released || !claimUx(entryId)) return false
+        replaceUxEntry(entryId) { if (it == original) next else it }
+        return try {
+            val settle = bounded { send(original) }
+            replaceUxEntry(entryId) { current -> (current as? T)?.let(settle) ?: current }
+            true
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            replaceUxEntry(entryId) { if (it == next) original else it }
+            uxFailed(entryId, error)
+            false
+        } finally {
+            _state.update { it.copy(uxSending = it.uxSending - entryId) }
+        }
+    }
+
+    private fun uxFailed(entryId: String, error: Exception) {
+        val server = error as? AidenRemoteClientException.Server
+        if (server?.statusCode == 404) {
+            // The card is gone on the Mac (answered there, or removed): it leaves this chat too.
+            _state.update { current ->
+                val session = current.session ?: return@update current
+                current.copy(session = session.copy(entries = session.entries.filterNot { it.id == entryId }))
+            }
+            return
+        }
+        // The Mac's own refusals (a stale change, a skill too long to review here) say why.
+        val message = server?.takeIf { it.statusCode == 400 || it.statusCode == 409 }?.body?.message?.takeIf { it.isNotBlank() }
+            ?: SEND_FAILED
+        _state.update { it.copy(uxErrors = it.uxErrors + (entryId to message)) }
+    }
+
+    private fun replaceUxEntry(entryId: String, change: (AidenBotSessionEntry) -> AidenBotSessionEntry) {
+        _state.update { current ->
+            val session = current.session ?: return@update current
+            current.copy(session = session.copy(entries = session.entries.map { if (it.id == entryId) change(it) else it }))
+        }
+    }
+
     private fun settleProposal(proposalId: String, result: AidenBotRoutineProposalRespondResult) {
         val status = when (result.status) {
             AidenBotRoutineProposalOutcome.ACCEPTED -> AidenBotRoutineProposalStatus.ACCEPTED
@@ -1885,6 +2375,7 @@ class AidenBotSessionController(
         copy(state = before.state, interrupted = before.interrupted, blocked = before.blocked, activity = before.activity)
 
     companion object {
+        const val RESUME_REFRESH_FAILED = "The earlier Resume was confirmed, but the current chat state could not be refreshed."
         const val RESUME = "resume"
         const val DISMISS = "dismiss"
         const val STOP = "stop"
@@ -1897,6 +2388,8 @@ class AidenBotSessionController(
         /** Tries a message gets on a connection that keeps failing before it says "Couldn't send". */
         const val MAX_CONNECTION_ATTEMPTS = 3
         const val SEND_FAILED = "Aiden couldn’t send that. Try again."
+        /** A typed card answer this phone can't send to a Bot's approval route. */
+        const val ANSWER_ON_MAC = "Answer this on your Mac."
         const val UNREACHABLE = "Aiden couldn’t reach your Mac. Try again."
         const val ANSWER_FAILED = "Aiden couldn’t send that answer. Try again."
         /** Revision 37 copy, shared with iOS and desktop. */

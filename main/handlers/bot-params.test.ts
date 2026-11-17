@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   parseBotAccessUpdateInput,
   parseBotApprovalDecision,
+  parseBotAllowedList,
+  parseBotAllowedRemove,
   parseBotChatCreate,
   parseBotCreate,
   parseBotCreateWithAccess,
@@ -11,6 +13,7 @@ import {
   parseBotSend,
   parseBotSessionAction,
   parseBotUpdate,
+  parseBotModelThinkingLevelsInput,
   parseBotWithdraw,
 } from "./bot-params.js";
 
@@ -140,6 +143,11 @@ test("Resume and Dismiss take an exact Bot id and a bounded request id", () => {
   assert.throws(() => parseBotSessionAction({ botId: "bot:1", requestId: "x".repeat(201) }, "resume"), /request id/u);
   assert.throws(() => parseBotSessionAction({ botId: "../x", requestId: "r" }, "resume"), /bot id/u);
   assert.throws(() => parseBotSessionAction({ botId: "bot:1", requestId: "r", extra: true }, "resume"), /fields/u);
+  assert.deepEqual(parseBotSessionAction({ botId: "bot:1", requestId: "consent", acknowledgeUnknownCost: true, expectedSubmissionId: "9007199254740993", expectedCostReceiptId: "cost_" + "a".repeat(64) }, "resume"), { botId: "bot:1", requestId: "consent", acknowledgeUnknownCost: true, expectedSubmissionId: "9007199254740993", expectedCostReceiptId: "cost_" + "a".repeat(64) });
+  assert.throws(() => parseBotSessionAction({ botId: "bot:1", requestId: "r", acknowledgeUnknownCost: false }, "resume"));
+  assert.throws(() => parseBotSessionAction({ botId: "bot:1", requestId: "r", acknowledgeUnknownCost: true, expectedSubmissionId: "10" }, "resume"));
+  assert.throws(() => parseBotSessionAction({ botId: "bot:1", requestId: "r", acknowledgeUnknownCost: true, expectedSubmissionId: "10", expectedCostReceiptId: "another receipt" }, "resume"));
+  assert.throws(() => parseBotSessionAction({ botId: "bot:1", requestId: "r", acknowledgeUnknownCost: true }, "dismiss"));
   assert.throws(() => parseBotSessionAction(null, "dismiss"), /fields/u);
 });
 
@@ -191,8 +199,25 @@ test("a Bot approval answer names its waitId and allow or deny, nothing else", (
   assert.throws(() => parseBotApprovalDecision({ waitId, decision: "always" }), /decision/u);
   assert.throws(() => parseBotApprovalDecision({ waitId: "a/b", decision: "allow" }), /approval id/u);
   assert.throws(() => parseBotApprovalDecision({ waitId: "x".repeat(65), decision: "allow" }), /approval id/u);
-  assert.throws(() => parseBotApprovalDecision({ waitId, decision: "allow", scope: "always" }), /fields/u);
+  assert.deepEqual(parseBotApprovalDecision({ waitId, decision: "allow", scope: "always" }), { waitId, decision: "allow", scope: "always" });
+  for (const fields of [{ decision: "deny", scope: "always" }, { decision: "allow", scope: "chat" }, { decision: "allow", scope: null }, { decision: "allow", extra: true }]) {
+    assert.throws(() => parseBotApprovalDecision({ waitId, ...fields }), /Invalid bot approval fields/u);
+  }
   assert.throws(() => parseBotApprovalDecision(null), /fields/u);
+});
+
+test("allowed-list requests select one Bot or all and removals name one bounded entry", () => {
+  assert.equal(parseBotAllowedList(undefined), undefined);
+  assert.equal(parseBotAllowedList({}), undefined);
+  assert.equal(parseBotAllowedList({ botId: "bot:ada" }), "bot:ada");
+  assert.deepEqual(parseBotAllowedRemove({ botId: "bot:ada", entryId: "folder_root_a" }), { botId: "bot:ada", entryId: "folder_root_a" });
+  for (const input of [null, [], "bot:ada", { botId: "../bot" }, { botId: "bot:ada", extra: true }]) {
+    assert.throws(() => parseBotAllowedList(input));
+  }
+  for (const entryId of ["", "../rule", "rule/x", "a\\b", "x".repeat(81), "rule\n", 42]) {
+    assert.throws(() => parseBotAllowedRemove({ botId: "bot:ada", entryId }), /entry id/u);
+  }
+  assert.throws(() => parseBotAllowedRemove({ botId: "bot:ada", entryId: "rule", target: "other" }), /fields/u);
 });
 
 test("a hand-off answer names its Bot, its waitId and Done or Skip, with a bounded note, and says which part is wrong", () => {
@@ -251,4 +276,28 @@ test("the own-wake-ups switch crosses IPC only as a boolean", () => {
   for (const selfWakeUps of ["off", 0, null]) {
     assert.throws(() => parseBotUpdate({ ...base, selfWakeUps }), /wake-up|Invalid/u);
   }
+});
+
+test("the Bot thinking level crosses IPC only as a known level", () => {
+  const base = { id: "bot-1", expectedRevision: "botrev:one", name: "Planner", instructions: "Plan.", avatar: { version: 1, shape: "hex", color: "sun" } };
+  assert.equal(parseBotUpdate({ ...base, thinkingLevel: "high" }).thinkingLevel, "high");
+  assert.equal(parseBotUpdate({ ...base, thinkingLevel: "off" }).thinkingLevel, "off");
+  assert.equal(parseBotUpdate(base).thinkingLevel, undefined);
+  for (const thinkingLevel of ["ultra", "", 3, null, ["high"]]) {
+    assert.throws(() => parseBotUpdate({ ...base, thinkingLevel }), /thinking level/u);
+  }
+});
+
+test("a model thinking-level lookup takes exactly one picker model", () => {
+  assert.deepEqual(parseBotModelThinkingLevelsInput({ botId: "bot-1", providerId: "prov", modelId: "model" }), { botId: "bot-1", providerId: "prov", modelId: "model" });
+  assert.deepEqual(parseBotModelThinkingLevelsInput({ providerId: "prov", modelId: "model" }), { providerId: "prov", modelId: "model" });
+  for (const input of [null, "model", { providerId: "prov" }, { providerId: "", modelId: "m" }, { providerId: "p", modelId: "m".repeat(257) }, { providerId: "p", modelId: "m", sourceId: "x" }]) {
+    assert.throws(() => parseBotModelThinkingLevelsInput(input), /Invalid/u);
+  }
+});
+
+test('messaging switch IPC rejects non-booleans',()=>{
+ const base={id:'bot-1',expectedRevision:'botrev:one',name:'Ada',instructions:'help',avatar:{version:1,shape:'hex',color:'sun'}};
+ assert.throws(()=>parseBotUpdate({...base,messagesOtherBots:'yes'}),/messaging/);
+ assert.equal(parseBotUpdate({...base,acceptsBotMessages:false}).acceptsBotMessages,false);
 });

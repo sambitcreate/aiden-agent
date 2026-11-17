@@ -67,7 +67,7 @@ const PHASES: Record<BotActivityPhase, { word: string; mark: ActivityMark }> = {
   tidying: { word: "Tidying up its notes", mark: "bounce" },
   stopping: { word: "Stopping", mark: "bounce" },
   resuming: { word: "Picking up where it left off", mark: "bounce" },
-  reconnecting: { word: "Reconnecting to your Mac", mark: "bounce" },
+  reconnecting: { word: "Reconnecting to your computer", mark: "bounce" },
 };
 
 /** The Bot tool set's fixed tools (`bot-tool-policy.ts`, `bot-file-tool-router.ts`). */
@@ -88,11 +88,13 @@ const TOOL_PHASES: ReadonlyMap<string, BotToolPhase> = new Map<string, BotToolPh
   ["browser", "app"],
   ["inspect_image", "photo"],
   ["subagent", "helper"],
+  ["message_bot", "helper"],
   ["bot_memory", "remembering"],
   ["routines", "routine"],
   ["routine_notes", "routine"],
   ["ask_user_question", "waiting"],
   ["hand_off", "waiting"],
+  ["request_access", "waiting"],
   ["sign_in", "waiting"],
 ]);
 
@@ -100,6 +102,7 @@ const TOOL_PHASES: ReadonlyMap<string, BotToolPhase> = new Map<string, BotToolPh
 const TOOL_STEP_LABELS: ReadonlyMap<string, string> = new Map<string, string>([
   ["codemode", "Ran a script"],
   ["hand_off", "Handed you a step"],
+  ["request_access", "Asked you for access"],
   ["sign_in", "Asked you to sign in"],
 ]);
 
@@ -222,6 +225,7 @@ export function botStepPhrase(kind: BotToolPhase, count: number, app?: string): 
 
 /** One finished call, past tense: its tool's own phrase ("Handed you a step"), else its phase's ("Read 1 file"). */
 export function botToolStepLabel(toolName: string, kind: BotToolPhase, app?: string): string {
+  if (toolName === "message_bot") return app ? `Messaged ${app}` : "Messaged a Bot";
   return TOOL_STEP_LABELS.get(toolName) ?? botStepPhrase(kind, 1, app);
 }
 
@@ -232,6 +236,8 @@ export function botStepInfinitive(kind: BotToolPhase, app?: string): string {
 
 const BOT_ELAPSED_AFTER_MS = 20_000;
 export const BOT_STILL_GOING_AFTER_MS = 120_000;
+/** No progress at all for this long: the status line says the turn is taking longer than usual. */
+export const BOT_TAKING_LONGER_AFTER_MS = 10 * 60_000;
 
 /** "18s", "1m 12s", "2m", "1h 2m". Never less than one second. */
 export function botDurationLabel(ms: number): string {

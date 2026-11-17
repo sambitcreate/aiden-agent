@@ -1,4 +1,7 @@
 import type { Provider } from "./types";
+import { localComputerNoun, type LocalComputerNoun } from "../shared/computer-noun";
+
+export type LocalRuntime = "lmstudio" | "ollama";
 
 export type OnboardingProviderChoice =
   | "openai-key"
@@ -21,9 +24,9 @@ export interface OnboardingDiscoveryResult {
   recommendedModel?: string;
 }
 
-const LOCAL_PROVIDER_IDS: Partial<Record<OnboardingProviderChoice, string>> = {
-  lmstudio: "custom:lmstudio",
-  ollama: "custom:ollama",
+const LOCAL_RUNTIMES: Partial<Record<OnboardingProviderChoice, LocalRuntime>> = {
+  lmstudio: "lmstudio",
+  ollama: "ollama",
 };
 
 function providerIntent(provider: Provider): OnboardingProviderDraft {
@@ -34,6 +37,24 @@ function providerIntent(provider: Provider): OnboardingProviderDraft {
     ...intentAndCache
   } = provider;
   return intentAndCache;
+}
+
+export function localProviderDraft(
+  runtime: LocalRuntime,
+  providers: readonly Provider[] = [],
+): OnboardingProviderDraft {
+  const id = `custom:${runtime}`;
+  const existing = providers.find((provider) => provider.id === id && provider.isBuiltin !== true);
+  if (existing) return providerIntent(existing);
+  return {
+    id,
+    kind: "openai",
+    label: runtime === "lmstudio" ? "LM Studio (local)" : "Ollama (local)",
+    baseUrl: runtime === "lmstudio" ? "http://127.0.0.1:1234/v1" : "http://127.0.0.1:11434/v1",
+    models: [],
+    needsKey: false,
+    deployment: "local",
+  };
 }
 
 /**
@@ -72,37 +93,11 @@ export function makeOnboardingProvider(
     };
   }
 
-  const localProviderId = LOCAL_PROVIDER_IDS[choice];
-  if (localProviderId) {
+  const localRuntime = LOCAL_RUNTIMES[choice];
+  if (localRuntime) {
     const trimmedUrl = baseUrl.trim();
-    const existing = currentProviders.find(
-      (provider) => provider.id === localProviderId && provider.isBuiltin !== true,
-    );
-    if (existing) {
-      const intent = providerIntent(existing);
-      return trimmedUrl ? { ...intent, baseUrl: trimmedUrl } : intent;
-    }
-    const canonicalDraft: OnboardingProviderDraft =
-      choice === "lmstudio"
-        ? {
-            id: localProviderId,
-            kind: "openai",
-            label: "LM Studio (local)",
-            baseUrl: "http://127.0.0.1:1234/v1",
-            models: [],
-            needsKey: false,
-            deployment: "local",
-          }
-        : {
-            id: localProviderId,
-            kind: "openai",
-            label: "Ollama (local)",
-            baseUrl: "http://127.0.0.1:11434/v1",
-            models: [],
-            needsKey: false,
-            deployment: "local",
-          };
-    return trimmedUrl ? { ...canonicalDraft, baseUrl: trimmedUrl } : canonicalDraft;
+    const draft = localProviderDraft(localRuntime, currentProviders);
+    return trimmedUrl ? { ...draft, baseUrl: trimmedUrl } : draft;
   }
 
   return {
@@ -140,25 +135,54 @@ export function discoveredDefaultModel(
 }
 
 export function onboardingModelDescription(platform: string): string {
-  const providers = platform === "darwin"
-    ? "30+ Pi providers, ChatGPT sign-in, Apple models, or custom endpoints"
-    : "30+ Pi providers, ChatGPT sign-in, or custom endpoints";
-  return `Choose from ${providers}. Enable local llama.cpp classification in a custom provider’s More options. Configured classifiers evaluate structured data after you approve sending it; provider charges may apply.`;
+  const providers =
+    platform === "darwin"
+      ? "30+ Pi providers, ChatGPT sign-in, Apple models, or custom endpoints"
+      : "30+ Pi providers, ChatGPT sign-in, or custom endpoints";
+  return `Choose from ${providers}. Enable local llama.cpp classification in a custom provider’s Advanced panel under Model options. Configured classifiers evaluate structured data after you approve sending it; provider charges may apply.`;
 }
 
 /** Platform filtering must preserve setup and privacy disclosures for available features. */
-export function visibleOnboardingFeatures<T extends { id: string; description: string }>(
+export function visibleOnboardingFeatures<
+  T extends { id: string; description: string | ((computer: LocalComputerNoun) => string) },
+>(
   features: readonly T[],
-  capabilities: { computerUse: boolean; bots: boolean; botComputers: boolean; platform: string },
-): T[] {
-  return features.filter((feature) =>
-    (capabilities.computerUse || feature.id !== "computerUse") &&
-    (capabilities.bots || feature.id !== "bots") &&
-    // A Bot's own macOS VM needs Apple silicon, and a Bot to give it to.
-    ((capabilities.botComputers && capabilities.bots) || feature.id !== "botComputers"),
-  ).map((feature) => feature.id === "models"
-    ? { ...feature, description: onboardingModelDescription(capabilities.platform) }
-    : feature.id === "commands" && capabilities.platform === "linux"
-    ? { ...feature, description: "Use Ctrl-K or / for app commands, and $ to attach a reusable skill." }
-    : feature);
+  capabilities: {
+    computerUse: boolean;
+    bots: boolean;
+    botComputers: boolean;
+    platform: string;
+    designMode?: boolean;
+  },
+): (T & { description: string })[] {
+  return features
+    .filter(
+      (feature) =>
+        (capabilities.computerUse || feature.id !== "computerUse") &&
+        // Only AIDEN_DESIGN_MODE=0 turns design mode off.
+        (capabilities.designMode !== false || feature.id !== "designMode") &&
+        (capabilities.bots || feature.id !== "bots") &&
+        (capabilities.bots || feature.id !== "botOpenWork") &&
+        (capabilities.bots || feature.id !== "botRoutineModels") &&
+        (capabilities.bots || feature.id !== "botPeers") &&
+        (capabilities.bots || feature.id !== "botWatches") &&
+        // A Bot's own macOS VM needs Apple silicon, and a Bot to give it to.
+        ((capabilities.botComputers && capabilities.bots) || feature.id !== "botComputers"),
+    )
+    .map((feature) =>
+      feature.id === "models"
+        ? { ...feature, description: onboardingModelDescription(capabilities.platform) }
+        : feature.id === "commands" && capabilities.platform === "linux"
+          ? {
+              ...feature,
+              description: "Use Ctrl-K or / for app commands, and $ to attach a reusable skill.",
+            }
+          : {
+              ...feature,
+              description:
+                typeof feature.description === "function"
+                  ? feature.description(localComputerNoun(capabilities.platform))
+                  : feature.description,
+            },
+    );
 }

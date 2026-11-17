@@ -262,7 +262,8 @@ fun AidenBotAdvancedSheet(
      */
     saveHost: AidenBotSaveHost? = null,
     onSaveSettled: (AidenBotDetail) -> Unit = {},
-    onSaveFailed: (String) -> Unit = {}
+    onSaveFailed: (String) -> Unit = {},
+    messagingCoordinator: sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator? = null
 ) {
     val palette = AidenTheme.palette
     val resources = LocalResources.current
@@ -403,6 +404,10 @@ fun AidenBotAdvancedSheet(
                                 usesFullAccess = current.usesFullAccess,
                                 onUsesFullAccessChange = { draft = current.copy(usesFullAccess = it) }
                             )
+                            if (current.usesFullAccess && messagingCoordinator?.installationStore?.activeInstallation?.offersBotUx == true) {
+                                // Revision 61: turn one tool off without picking everything else.
+                                AidenBotDisableToolMenu(cat) { tool -> draft = current.disabling(tool, cat) }
+                            }
                             AnimatedVisibility(visible = !current.usesFullAccess) {
                                 AidenBotCustomAccessSections(
                                     catalog = cat,
@@ -411,6 +416,14 @@ fun AidenBotAdvancedSheet(
                                 )
                             }
                         }
+                    }
+                }
+
+                if (messagingCoordinator != null) {
+                    AidenBotMessagingSection(messagingCoordinator, latestBot,
+                        locked = cat != null && current != null && current.changesAccess(latestBot, cat)) { saved ->
+                        latestBot = saved
+                        reporter.saved(saved)
                     }
                 }
 

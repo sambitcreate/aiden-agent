@@ -285,7 +285,7 @@ test("a host that does not send this Mac hand-offs shows the Mac-only line, and 
   const opened = remoteBotSessionView(parseAidenRemoteBotSession(legacy.session));
   assert.equal(opened.handoff, null);
   const notice = opened.snapshot.entries.find((entry) => entry.id.startsWith("handoff-notice:"));
-  assert.equal(notice?.type === "assistant" && notice.text, "Scout needs you on your Mac: Enter the 2FA code your bank sent you");
+  assert.equal(notice?.type === "assistant" && notice.text, "Scout needs you on your computer: Enter the 2FA code your bank sent you");
   const steps = applyAll(opened, legacy.events);
   const notices = (view: RemoteBotSessionView) => view.snapshot.entries.filter((entry) => entry.id.startsWith("handoff-notice:"));
   assert.equal(notices(steps[1]!).length, 0, "the line goes once the hand-off settles");
@@ -338,4 +338,24 @@ test("a burst of unreadable frames during a read becomes one follow-up read, and
   assert.equal(follower.getState().view?.snapshot.seq, 9);
   assert.equal(pending.length, 3);
   follower.stop();
+});
+
+test("paired desktops advance access request frames without exposing a phone card", () => {
+  const card = { waitId: "access-55", target: "folder" as const, label: "Reports", place: "~/Reports", why: "Summarize reports.", choices: ["not_now", "once"] as Array<"not_now" | "once"> };
+  const view = remoteBotSessionView(session({ accessRequest: card }));
+  assert.equal(view.snapshot.accessRequest, undefined);
+  const next = applyRemoteBotSessionEvent(view, event(5, { type: "access_request", payload: { accessRequest: card } }));
+  assert.equal(next?.snapshot.seq, 5);
+  assert.equal(next?.snapshot.accessRequest, undefined);
+  assert.deepEqual(next?.snapshot.entries, view.snapshot.entries);
+});
+
+test("paired desktops advance plan frames without exposing a phone plan card", () => {
+  const before = remoteBotSessionView(session());
+  const frame = event(5, { type: "plan", payload: { plan: parseAidenRemoteBotSession(contract.botPlans.session).plan! } });
+  const after = applyRemoteBotSessionEvent(before, frame);
+  assert.ok(after);
+  assert.equal(after.snapshot.seq, 5);
+  assert.deepEqual(after.snapshot, { ...before.snapshot, seq: 5 });
+  assert.equal(Object.prototype.hasOwnProperty.call(after.snapshot, "plan"), false);
 });

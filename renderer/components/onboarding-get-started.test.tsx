@@ -47,8 +47,9 @@ function mountStrip({
   ipcOverrides?: Record<string, (...args: unknown[]) => unknown>;
 } = {}) {
   const calls = installBotTestIpc({
+    "bots:presetBots": () => ({}),
     "bots:createFromPreset": async () => ({
-      bot: botFixture({ id: "bot-chief", name: "Chief of Staff" }),
+      bot: botFixture({ id: "bot-meal", name: "Meal Planner" }),
       created: true,
     }),
     ...ipcOverrides,
@@ -142,28 +143,30 @@ test("Explore capabilities opens the searchable, filterable Capability Studio di
   assert.ok(within(dialog).getByText("No capabilities match your search."));
 });
 
-test("Try a Bot opens StarterBotsDialog and starting a preset closes the dialog and opens the Bot chat", async () => {
+test("Try a Bot opens BotTemplatesDialog and creating or opening a template closes the dialog without returning focus to the trigger", async () => {
   const openedBots: string[] = [];
   const calls = mountStrip({
     botsCapability: true,
     onOpenBotChat: (botId) => openedBots.push(botId),
   });
 
-  fireEvent.click(screen.getByRole("button", { name: "Try a Bot" }));
-  const dialog = await screen.findByRole("dialog", { name: "Meet your first Bot" });
-  assert.ok(
-    within(dialog).getByText("Bots hand you the steps only you should do, and follow rules you set."),
-  );
+  const trigger = screen.getByRole("button", { name: "Try a Bot" });
+  trigger.focus();
+  fireEvent.click(trigger);
+  const dialog = await screen.findByRole("dialog", { name: "Templates" });
+  const templates = within(dialog).getByRole("list", { name: "Templates" });
+  fireEvent.click(within(templates).getByRole("button", { name: /^Meal Planner:/u }));
 
-  const starters = within(dialog).getByRole("list", { name: "Starter Bots" });
-  fireEvent.click(within(starters).getAllByRole("button", { name: "Start chat" })[0]!);
+  const detail = await screen.findByRole("dialog", { name: "Meal Planner" });
+  fireEvent.click(within(detail).getByRole("button", { name: "Create bot" }));
 
-  await waitFor(() => assert.deepEqual(openedBots, ["bot-chief"]));
+  await waitFor(() => assert.deepEqual(openedBots, ["bot-meal"]));
   assert.equal(calls.filter((call) => call.channel === "bots:createFromPreset").length, 1);
-  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Meet your first Bot" }), null));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Meal Planner" }), null));
+  assert.notEqual(document.activeElement, trigger, "trigger returnFocus must not steal focus from the Bot composer");
 });
 
-test("StarterBotsDialog deduplicates rapid Start chat clicks and stays open on failure so the user can retry", async () => {
+test("BotTemplatesDialog opened from Try a Bot deduplicates rapid Create bot clicks and stays open on failure so the user can retry", async () => {
   const openedBots: string[] = [];
   let shouldFail = true;
   const calls = mountStrip({
@@ -176,7 +179,7 @@ test("StarterBotsDialog deduplicates rapid Start chat clicks and stays open on f
           throw new Error("Bots are open in another Aiden window.");
         }
         return {
-          bot: botFixture({ id: "bot-chief", name: "Chief of Staff" }),
+          bot: botFixture({ id: "bot-meal", name: "Meal Planner" }),
           created: true,
         };
       },
@@ -184,27 +187,28 @@ test("StarterBotsDialog deduplicates rapid Start chat clicks and stays open on f
   });
 
   fireEvent.click(screen.getByRole("button", { name: "Try a Bot" }));
-  const dialog = await screen.findByRole("dialog", { name: "Meet your first Bot" });
-  const starters = within(dialog).getByRole("list", { name: "Starter Bots" });
-  const startButton = within(starters).getAllByRole("button", { name: "Start chat" })[0]!;
+  const templatesDialog = await screen.findByRole("dialog", { name: "Templates" });
+  fireEvent.click(within(templatesDialog).getByRole("button", { name: /^Meal Planner:/u }));
+  const detail = await screen.findByRole("dialog", { name: "Meal Planner" });
+  const createButton = within(detail).getByRole("button", { name: "Create bot" });
 
   // Rapid double-click while createFromPreset is in flight sends only one IPC call.
-  fireEvent.click(startButton);
-  fireEvent.click(startButton);
+  fireEvent.click(createButton);
+  fireEvent.click(createButton);
   await waitFor(() =>
     assert.equal(calls.filter((call) => call.channel === "bots:createFromPreset").length, 1),
   );
-  await waitFor(() => assert.equal(startButton.hasAttribute("disabled"), false));
-  assert.ok(screen.getByRole("dialog", { name: "Meet your first Bot" }));
+  await within(detail).findByText("Bots are open in another Aiden window.");
+  assert.ok(screen.getByRole("dialog", { name: "Meal Planner" }));
   assert.deepEqual(openedBots, []);
 
   // Retrying once the error clears creates the Bot and closes the dialog.
   shouldFail = false;
-  fireEvent.click(within(starters).getAllByRole("button", { name: "Start chat" })[0]!);
-  await waitFor(() => assert.deepEqual(openedBots, ["bot-chief"]));
+  fireEvent.click(within(detail).getByRole("button", { name: "Create bot" }));
+  await waitFor(() => assert.deepEqual(openedBots, ["bot-meal"]));
   assert.equal(calls.filter((call) => call.channel === "bots:createFromPreset").length, 2);
   await waitFor(() =>
-    assert.equal(screen.queryByRole("dialog", { name: "Meet your first Bot" }), null),
+    assert.equal(screen.queryByRole("dialog", { name: "Meal Planner" }), null),
   );
 });
 
@@ -324,6 +328,7 @@ test("ChatPane shows Get started only on empty new drafts after onboarding is co
                 value={{
                   openNewChatIn: async (workspaceId) => {
                     openedWorkspaceIds.push(workspaceId);
+                    return undefined;
                   },
                   openFolderForNewChat: async () => {},
                   cloneRepositoryForNewChat: async () => {},
