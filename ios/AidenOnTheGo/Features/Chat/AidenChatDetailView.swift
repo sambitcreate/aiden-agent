@@ -396,7 +396,9 @@ struct AidenChatDetailView: View {
         AidenChatPresentationStyle(chat: model.chat)
     }
 
-    var body: some View {
+    /// The chat and its own sheets; `body` adds the lifecycle. Split so the
+    /// type checker sees two shorter modifier chains.
+    private var chatWithSheets: some View {
         chatStack
         .background(palette.canvas.ignoresSafeArea())
         .onChange(of: effectiveAllowsMutations, initial: true) { _, allowed in
@@ -512,6 +514,10 @@ struct AidenChatDetailView: View {
             Button("Cancel", role: .cancel) {}
             Button("Save") { Task { await model.rename(to: renameTitle) } }
         }
+    }
+
+    var body: some View {
+        chatWithSheets
         .task(id: simulatorRefreshKey) {
             // Once when the chat opens, again after each return to the
             // foreground (chatLoadEpoch) and when the viewer closes. No polling.
@@ -555,6 +561,9 @@ struct AidenChatDetailView: View {
                 onChoose: performContinueInNewChat(workspaceID:)
             )
         }
+        .environment(\.aidenChatScreen, screen)
+        // `/server` can grant the slider after the catalog loaded.
+        .onChange(of: model.agentSlider != nil) { model.reconcileAgentSliderAvailability() }
         .aidenBotDeleteConfirmation(
             isPresented: $isConfirmingBotDelete,
             botName: botToolsModel?.bot?.name ?? model.chat.title
@@ -616,6 +625,8 @@ struct AidenChatDetailView: View {
             let hidden = { [model, composerSession] in
                 Task { await model.saveDraftNow() }
                 model.setViewPresent(false)
+                // A real leave closes the slider; a Duo fold keeps it open.
+                model.isAgentSliderPresented = false
                 model.readAloud.stop()
                 model.setHapticsActive(false)
                 model.setChatForegrounded(false)

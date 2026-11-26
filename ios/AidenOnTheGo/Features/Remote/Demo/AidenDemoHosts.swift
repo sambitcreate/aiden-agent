@@ -64,6 +64,8 @@ final class AidenDemoResponder: @unchecked Sendable {
         case stream(status: Int, body: @Sendable () -> Data)
         /// An answer that depends on the request, such as a search.
         case computed(status: Int, json: @Sendable (URL) -> Data)
+        /// An answer that reads the request's body, such as a turn.
+        case answered(status: Int, json: @Sendable (URL, Data) -> Data)
         case failure(URLError.Code)
     }
 
@@ -167,6 +169,19 @@ final class AidenDemoResponder: @unchecked Sendable {
         outcomes[Route(instanceId: instanceId, method: "GET", path: path)] = .stream(status: status, body: body)
     }
 
+    /// Answers `path` from the request's URL and body.
+    func reply(
+        instanceId: String,
+        method: String,
+        path: String,
+        status: Int,
+        answer: @escaping @Sendable (URL, Data) -> Data
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        outcomes[Route(instanceId: instanceId, method: method, path: path)] = .answered(status: status, json: answer)
+    }
+
     /// Fails every method on `path` with a transport error. `path: "*"` takes the
     /// whole machine offline and replaces its earlier answers.
     func fail(instanceId: String, path: String, code: URLError.Code) {
@@ -259,11 +274,11 @@ final class AidenDemoResponder: @unchecked Sendable {
         let method = request.httpMethod ?? "GET"
         let path = url.path.hasPrefix(Self.apiRoot) ? String(url.path.dropFirst(Self.apiRoot.count)) : url.path
         // Read once: a `URLProtocol` may only see the body as a stream.
-        let body = method == "POST" ? Self.bodyData(of: request) : nil
+        let body = Self.body(of: request)
 
         lock.lock()
         log[instanceId, default: []].append("\(method) \(path)")
-        if let body {
+        if method == "POST" {
             bodyLog[instanceId, default: [:]][path, default: []].append(body)
         }
         if let key = request.value(forHTTPHeaderField: "Idempotency-Key") {
@@ -277,7 +292,8 @@ final class AidenDemoResponder: @unchecked Sendable {
         }
         // The new chat takes a turn: the words sent come back as its first
         // message, and the run they start stays open (its events are held).
-        if !isProbe, method == "POST", path == "/chats/\(AidenDemoContent.newChatId)/turns",
+        // The Agent Slider scenario answers turns itself.
+        if !isProbe, !AidenDemoAgentSlider.isRequested, method == "POST", path == "/chats/\(AidenDemoContent.newChatId)/turns",
            let turn = Self.turnText(of: body) {
             lock.unlock()
             deliver(.success(Answer(response: Self.response(url: url, status: 202), data: AidenDemoContent.newChatTurnJSON(text: turn))))
@@ -291,7 +307,7 @@ final class AidenDemoResponder: @unchecked Sendable {
             // Weak, so a parked request never keeps the responder alive.
             parked[ticket] = { [weak self] in
                 guard let self else { return deliver(.failure(URLError(.cancelled))) }
-                deliver(self.resolve(instanceId: instanceId, method: method, path: path, url: url))
+                deliver(self.resolve(instanceId: instanceId, method: method, path: path, url: url, body: body))
             }
             lock.unlock()
             return { [weak self] in self?.unpark(ticket) }
@@ -300,11 +316,11 @@ final class AidenDemoResponder: @unchecked Sendable {
         lock.unlock()
         if let wait = delay?(), wait > 0 {
             DispatchQueue.global().asyncAfter(deadline: .now() + wait) { [self] in
-                deliver(resolve(instanceId: instanceId, method: method, path: path, url: url))
+                deliver(resolve(instanceId: instanceId, method: method, path: path, url: url, body: body))
             }
             return {}
         }
-        deliver(resolve(instanceId: instanceId, method: method, path: path, url: url))
+        deliver(resolve(instanceId: instanceId, method: method, path: path, url: url, body: body))
         return {}
     }
 
@@ -312,7 +328,8 @@ final class AidenDemoResponder: @unchecked Sendable {
         instanceId: String,
         method: String,
         path: String,
-        url: URL
+        url: URL,
+        body: Data
     ) -> Result<Answer, URLError> {
         if AidenDemoLongChat.isRequested, method == "GET", instanceId == "studio",
            path == "/chats/\(AidenDemoLongChat.chatId)/messages",
@@ -337,28 +354,32 @@ final class AidenDemoResponder: @unchecked Sendable {
             return .success(Answer(response: Self.response(url: url, status: status), data: body(), finishes: false))
         case .computed(let status, let json):
             return .success(Answer(response: Self.response(url: url, status: status), data: json(url)))
+        case .answered(let status, let json):
+            return .success(Answer(response: Self.response(url: url, status: status), data: json(url, body)))
         case nil:
             return .success(Answer(response: Self.response(url: url, status: 404), data: AidenDemoContent.notFound()))
         }
     }
 
-    /// A request's body, which a `URLProtocol` may only see as a stream.
-    private static func bodyData(of request: URLRequest) -> Data? {
+    /// A request's body. `URLProtocol` usually sees it as a stream.
+    private static func body(of request: URLRequest) -> Data {
         if let body = request.httpBody { return body }
-        guard let stream = request.httpBodyStream else { return nil }
+        guard let stream = request.httpBodyStream else { return Data() }
         stream.open()
         defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 {
-            data.append(buffer, count: count)
+        var body = Data()
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            body.append(buffer, count: count)
         }
-        return data
+        return body
     }
 
     /// The text of a `POST /chats/{id}/turns` body.
-    private static func turnText(of body: Data?) -> String? {
-        guard let body, let turn = try? JSONDecoder().decode(AidenTurnStart.self, from: body) else { return nil }
+    private static func turnText(of body: Data) -> String? {
+        guard let turn = try? JSONDecoder().decode(AidenTurnStart.self, from: body) else { return nil }
         return turn.text
     }
 
@@ -529,10 +550,16 @@ enum AidenDemoHosts {
             installation.serverCapabilities? += [.runsObserve, .runsControl]
             installation.serverFeatures.append(AidenServer.phoneRunControlFeature)
         }
+        if AidenDemoAgentSlider.isRequested {
+            // Revision 70: the Mac offers the Agent Slider and this phone holds it.
+            installation.deviceCapabilities.append(.chatAgentSlider)
+            installation.serverCapabilities?.append(.chatAgentSlider)
+        }
         if AidenDemoBotUX.isRequested {
             // Revision 61: the Mac offers the five opt-ins and this phone holds them.
-            installation.deviceCapabilities += AidenRemoteCapability.botUX + [.botMessaging, .botAllowed]
-            installation.serverCapabilities? += AidenRemoteCapability.botUX + [.botMessaging, .botAllowed]
+            // Revision 69: and the command's plain words on the card.
+            installation.deviceCapabilities += AidenRemoteCapability.botUX + [.botMessaging, .botAllowed, .approvalPlainWords]
+            installation.serverCapabilities? += AidenRemoteCapability.botUX + [.botMessaging, .botAllowed, .approvalPlainWords]
         }
         return installation
     }
@@ -752,7 +779,12 @@ enum AidenDemoHosts {
         // The Settings screen reads memory settings.
         responder.reply(instanceId: id, path: "/memory/settings", status: 200, json: AidenDemoContent.memorySettingsJSON())
         // The chat composer's model chip reads the catalog.
-        responder.reply(instanceId: id, path: "/models", status: 200, json: AidenDemoContent.modelsJSON())
+        responder.reply(
+            instanceId: id,
+            path: "/models",
+            status: 200,
+            json: AidenDemoAgentSlider.isRequested ? AidenDemoAgentSlider.modelsJSON() : AidenDemoContent.modelsJSON()
+        )
         // Opening a row reads the whole chat.
         for (index, row) in rows.enumerated() {
             guard let chatId = row["id"] as? String else { continue }
@@ -806,6 +838,16 @@ enum AidenDemoHosts {
         // A phone probes a run whose event stream dropped; the demo's run is
         // still going, so the probe finds it running instead of a missing path.
         responder.reply(instanceId: id, path: "/streams/\(AidenDemoContent.newChatStreamId)", status: 200, json: AidenDemoContent.newChatStreamStatusJSON())
+        if AidenDemoAgentSlider.isRequested {
+            // After the plain answers above, so these chats run turns. The new
+            // chat starts with no model, as one the Mac just made does.
+            var chats = rows.enumerated().compactMap { index, row -> AidenDemoAgentSlider.Chat? in
+                guard let chatId = row["id"] as? String else { return nil }
+                return AidenDemoAgentSlider.Chat(id: chatId, base: AidenDemoContent.chatJSON(row: row, index: index), isNew: false)
+            }
+            chats.append(AidenDemoAgentSlider.Chat(id: AidenDemoContent.newChatId, base: AidenDemoContent.newChatJSON(), isNew: true))
+            AidenDemoAgentSlider.register(instanceId: id, chats: chats, responder: responder)
+        }
         for (index, row) in rows.enumerated() {
             guard let chatId = row["id"] as? String else { continue }
             let forkId = "\(chatId)_fork"
@@ -866,7 +908,7 @@ enum AidenDemoHosts {
         var legacy = installation
         legacy.serverCapabilities = nil
         legacy.serverFeatures = []
-        legacy.deviceCapabilities.removeAll { $0 == .botRead || $0 == .botWrite }
+        legacy.deviceCapabilities.removeAll { $0 == .botRead || $0 == .botWrite || $0 == .chatAgentSlider }
         return legacy
     }
 
