@@ -108,6 +108,7 @@ func aidenResolvedBotDeepLink(
 struct AidenBotSkeletonBlock: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenLowPowerMode) private var lowPowerMode
+    @Environment(\.aidenTabPresence) private var tabPresence
     let width: CGFloat?
     let height: CGFloat
     let radius: CGFloat
@@ -119,7 +120,7 @@ struct AidenBotSkeletonBlock: View {
                 .fill(palette.raised)
                 .overlay {
                     if !reduceMotion && !lowPowerMode {
-                        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !tabPresence.isShowing)) { timeline in
                             let duration = 1.6
                             let elapsed = timeline.date.timeIntervalSinceReferenceDate
                                 .truncatingRemainder(dividingBy: duration)
@@ -519,7 +520,7 @@ struct AidenBotsHomeView: View {
         } message: {
             Text(deleteError ?? "Please try again.")
         }
-        .task(id: loadID) {
+        .aidenTabTask(id: loadID, warms: true) {
             await load()
         }
         .task(id: parkedAskScopes) {

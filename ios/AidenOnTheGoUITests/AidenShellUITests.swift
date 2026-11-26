@@ -605,7 +605,11 @@ final class AidenShellUITests: XCTestCase {
 
         let sheet = app.navigationBars["Running chats"]
         XCTAssertTrue(sheet.waitForExistence(timeout: 10), "No sheet of running chats")
-        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Plan the Q3 roadmap")).firstMatch
+        // The Inbox under the sheet lists another machine's chat of the same
+        // name; the sheet's row is the one that says it's working.
+        let row = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "Plan the Q3 roadmap", "Working")
+        ).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5), "The sheet did not list the chat")
         row.tap()
 

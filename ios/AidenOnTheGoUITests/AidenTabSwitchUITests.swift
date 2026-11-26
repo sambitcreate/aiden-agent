@@ -1,0 +1,74 @@
+import XCTest
+
+/// Switching tabs from the dock: every tab is there on the tap, with its rows,
+/// and the switch itself is timed.
+final class AidenTabSwitchUITests: XCTestCase {
+    private static let order = ["Bots", "Workspaces", "Inbox", "Chats"]
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private func launch() throws -> XCUIApplication {
+        let app = AidenStateMatrix.launch(
+            scenario: .full,
+            startingTab: "chats",
+            extraArguments: ["-AidenTabSwitchProbe", "YES"]
+        )
+        XCTAssertTrue(AidenStateMatrix.bottomTabs(in: app).waitForExistence(timeout: 10), "No tabs")
+        try XCTSkipUnless(AidenStateMatrix.dock(in: app).exists, "The dock is for compact width")
+        XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "Chats didn't open")
+        return app
+    }
+
+    /// The deck keeps the other tabs built under the one showing, so both
+    /// checks ask what can be touched: only the showing tab's can.
+    private func loadingPlaceholdersOnScreen(in app: XCUIApplication) -> [String] {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Loading"))
+            .allElementsBoundByIndex
+            .filter(\.isHittable)
+            .map(\.label)
+    }
+
+    private func showsRows(_ app: XCUIApplication) -> Bool {
+        let dock = AidenStateMatrix.dock(in: app).frame
+        let rows = app.cells.allElementsBoundByIndex + app.scrollViews.buttons.allElementsBoundByIndex
+        return rows.contains { $0.isHittable && $0.frame.maxY <= dock.minY }
+    }
+
+    /// Each tab shows its own screen and rows as soon as it's chosen, the
+    /// first time and every time after, with nothing still loading.
+    func testEachTabShowsItsRowsAsSoonAsItIsChosen() throws {
+        let app = try launch()
+        // Twice round: the first visit builds each tab, the second returns to it.
+        for _ in 0..<2 {
+            for title in Self.order {
+                AidenStateMatrix.dockTab(title, in: app).tap()
+                XCTAssertTrue(AidenStateMatrix.tabRoot(title, in: app).waitForExistence(timeout: 2), "\(title) didn't open")
+                XCTAssertTrue(AidenStateMatrix.dockTab(title, in: app).isSelected, "The dock didn't choose \(title)")
+                XCTAssertTrue(showsRows(app), "\(title) opened without its rows")
+                XCTAssertEqual(loadingPlaceholdersOnScreen(in: app), [], "\(title) opened still loading")
+            }
+        }
+    }
+
+    /// The wait between the tap and the frame that shows the new tab, once
+    /// every tab has been visited. Reported, not asserted: a simulator's
+    /// timing is the Mac's.
+    func testSwitchingBetweenVisitedTabsPerformance() throws {
+        let app = try launch()
+        for title in Self.order {
+            AidenStateMatrix.dockTab(title, in: app).tap()
+            XCTAssertTrue(AidenStateMatrix.tabRoot(title, in: app).waitForExistence(timeout: 5), "\(title) didn't open")
+        }
+        let metric = XCTOSSignpostMetric(subsystem: "sbtbiswas.AidenOnTheGo", category: "TabSwitch", name: "TabSwitch")
+        let options = XCTMeasureOptions()
+        options.iterationCount = 5
+        measure(metrics: [metric], options: options) {
+            for title in Self.order {
+                AidenStateMatrix.dockTab(title, in: app).tap()
+            }
+        }
+    }
+}

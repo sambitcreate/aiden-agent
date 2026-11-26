@@ -181,6 +181,8 @@ struct AidenBotSpriteSteps: Equatable {
 struct AidenBotSpriteSchedule: TimelineSchedule {
     let start: Date
     let steps: AidenBotSpriteSteps
+    /// A paused schedule draws the pose it's asked for and then stays put.
+    var isPaused = false
 
     func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
         // A millisecond past each edge, so the pose read at that date is the new step's.
@@ -188,6 +190,7 @@ struct AidenBotSpriteSchedule: TimelineSchedule {
         var first: Date? = startDate
         return AnyIterator {
             if let date = first { first = nil; return date }
+            guard !isPaused else { return nil }
             return times.next().map { start.addingTimeInterval($0 + 0.001) }
         }
     }

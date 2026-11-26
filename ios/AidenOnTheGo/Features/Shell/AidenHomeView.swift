@@ -202,12 +202,12 @@ struct AidenHomeHeader: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
         }
-        .task(id: readable) {
+        .aidenTabTask(id: readable) {
             feedModel.keep(only: shown)
             guard !shown.isEmpty else { return }
             await feedModel.keepReading(coordinator: coordinator, hiddenMachines: hidden)
         }
-        .onAppear {
+        .aidenOnTabShown {
             if previousVisit == nil, lastVisit > 0 { previousVisit = Date(timeIntervalSince1970: lastVisit) }
             lastVisit = Date.now.timeIntervalSince1970
         }

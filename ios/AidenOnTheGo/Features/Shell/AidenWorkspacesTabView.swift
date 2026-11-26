@@ -217,6 +217,7 @@ struct AidenWorkspaceRouteView: View {
 struct AidenConnectingHint: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.aidenTabPresence) private var tabPresence
     let installationName: String?
     @State private var dimmed = false
 
@@ -233,9 +234,17 @@ struct AidenConnectingHint: View {
         .foregroundStyle(palette.secondary)
         .frame(maxWidth: .infinity, minHeight: 28)
         .accessibilityElement(children: .combine)
-        .onAppear {
+        // The pulse runs only while its tab shows: a repeating animation in
+        // a tab kept built but hidden would never let the app come to rest.
+        .onChange(of: tabPresence.isShowing, initial: true) { _, isShowing in
             guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
+            if isShowing {
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
+            } else {
+                var still = Transaction()
+                still.disablesAnimations = true
+                withTransaction(still) { dimmed = false }
+            }
         }
     }
 }

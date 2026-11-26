@@ -7,6 +7,7 @@ import SwiftUI
 struct AidenWorkingIndicator: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenTabPresence) private var tabPresence
     var size: CGFloat = 12
     var tint: Color?
     var accessibilityLabel: String?
@@ -28,7 +29,7 @@ struct AidenWorkingIndicator: View {
     /// place while it turned.
     private var ring: some View {
         let lineWidth = Self.lineWidth(for: size)
-        return TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
+        return TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !tabPresence.isShowing)) { context in
             Circle()
                 .inset(by: lineWidth / 2)
                 .trim(from: 0, to: 0.75)

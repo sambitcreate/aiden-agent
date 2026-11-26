@@ -244,6 +244,7 @@ struct AidenAuroraView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.aidenTabPresence) private var tabPresence
     @State private var isVisible = false
 
     var body: some View {
@@ -251,7 +252,7 @@ struct AidenAuroraView: View {
             level: level,
             sceneActive: scenePhase == .active,
             lowPowerMode: lowPowerMode,
-            visible: isVisible,
+            visible: isVisible && tabPresence.isShowing,
             reduceMotion: aidenReduceMotion || systemReduceMotion,
             reduceTransparency: reduceTransparency,
             voiceOver: voiceOver

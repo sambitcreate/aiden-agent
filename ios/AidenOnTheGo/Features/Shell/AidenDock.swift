@@ -116,8 +116,9 @@ struct AidenDock: View, Equatable {
     /// clamp doesn't reach, so it stops where the clamp does (xxxLarge).
     private var iconSize: CGFloat { min(scaledIconSize, 27) }
 
-    /// The pill's slide and the name's fade, one spring for both.
-    static let selectionSpring = Animation.spring(response: 0.32, dampingFraction: 0.82)
+    /// The pill's slide and the name's fade, one spring for both: quick,
+    /// and settled without a bounce by the time the tab under it has come up.
+    static let selectionSpring = Animation.spring(response: 0.24, dampingFraction: 0.88)
 
     var body: some View {
         // Past a size where the chosen tab's name fits, the pill alone marks

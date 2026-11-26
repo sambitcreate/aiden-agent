@@ -469,7 +469,7 @@ struct AidenInboxTabRootView: View {
         }
         .overlay(alignment: .top) { noticeBanner }
         .animation(reduceMotion ? nil : .smooth(duration: 0.24, extraBounce: 0), value: store.notice)
-        .task {
+        .aidenTabTask(id: 0) {
             // Snoozes wake and Earlier ages out on this phone's clock.
             while !Task.isCancelled {
                 store.refreshClock()

@@ -373,43 +373,12 @@ struct AidenAppShellView: View {
     }
 
     private var shellContent: some View {
-        TabView(selection: Binding(get: { navigation.tab }, set: { navigation.tab = $0 })) {
-            Tab(AidenAppTab.chats.title, systemImage: "bubble.left.and.bubble.right", value: AidenAppTab.chats) {
-                splitTab(.chats, columns: chatsColumns, empty: .chats) { selection in
-                    chatsList(selection: selection)
-                }
-            }
-
-            Tab(AidenAppTab.bots.title, systemImage: AidenChromeSymbols.bots, value: AidenAppTab.bots) {
-                splitTab(.bots, columns: botsColumns, empty: .bots) { selection in
-                    botsList(selection: selection)
-                }
-            }
-
-            Tab(AidenAppTab.workspaces.title, systemImage: "folder", value: AidenAppTab.workspaces) {
-                splitTab(.workspaces, columns: workspacesColumns, empty: .workspaces) { selection in
-                    workspacesList(selection: selection)
-                }
-            }
-
-            Tab(AidenAppTab.inbox.title, systemImage: "tray", value: AidenAppTab.inbox) {
-                splitTab(.inbox, columns: inboxColumns, empty: .inbox) { selection in
-                    inboxList(selection: selection)
-                }
-            }
-            .badge(inboxStore.needsYouCount)
-            // An iPad's tab strip draws the badge without saying it.
-            .accessibilityValue(
-                Text(AidenAppTab.inbox.accessibilityCount(needsYou: inboxStore.needsYouCount) ?? ""),
-                isEnabled: inboxStore.needsYouCount > 0
-            )
+        // The selection is read where the tabs read it, never in this body:
+        // a tab change then redraws the tabs' own selection and the dock,
+        // not the shell and all four lists under it.
+        Group {
+            if tabChrome == .dock { tabDeck } else { systemTabs }
         }
-        // The system's own placement: an iPad opens on the tab strip, and the
-        // sidebar is a tap away. Asking for the sidebar by default
-        // (`defaultAdaptableTabBarPlacement(.sidebar)`) made SwiftUI write its
-        // sidebar state while drawing the first frame, which it reports as
-        // "Modifying state during view update".
-        .tabViewStyle(.sidebarAdaptable)
         .background {
             AidenWindowReader(window: window) { showsVerticalBar = $0 }
         }
@@ -441,12 +410,18 @@ struct AidenAppShellView: View {
         .id(navigation.besideList)
         // At compact width the tabs slide aside to show the drawer under them.
         .modifier(AidenDrawerPush(reveal: drawerReveal, isEnabled: drawerPushesContent))
-        .gesture(AidenDrawerEdgeSwipe(
-            isEnabled: opensDrawerFromEdge,
-            layoutDirection: layoutDirection,
-            onBegan: beginDrawerSwipe,
-            onChanged: trackDrawerSwipe,
-            onEnded: endDrawerSwipe
+        .modifier(DrawerEdge(
+            navigation: navigation,
+            isAllowed: allowsDrawerEdge,
+            swipe: { atRoot in
+                AidenDrawerEdgeSwipe(
+                    isEnabled: atRoot,
+                    layoutDirection: layoutDirection,
+                    onBegan: beginDrawerSwipe,
+                    onChanged: trackDrawerSwipe,
+                    onEnded: endDrawerSwipe
+                )
+            }
         ))
         // The drawer is modal: a clear full-screen presentation, so UIKit
         // takes everything under it (the tabs' hosts, bars, side rail and
@@ -519,10 +494,7 @@ struct AidenAppShellView: View {
             Text(coordinator.presentedError ?? "The operation could not be completed.")
         }
         .modifier(InboxObservers(shell: self))
-        .onChange(of: navigation.snapshot) { _, snapshot in
-            navigationStore.save(snapshot)
-            chatScreens.pathsChanged()
-        }
+        .modifier(NavigationSaving(navigation: navigation, store: navigationStore, chatScreens: chatScreens))
         // Opening or closing an iPhone Duo swaps each list tab's container
         // (`AidenListTab`). The chat screens hear first, so the views the
         // swap takes away don't count as the reader leaving; the containers
@@ -541,6 +513,113 @@ struct AidenAppShellView: View {
         }
         .task(id: archiveSyncID) {
             coordinator.setDeviceArchivedWorkspaceIDs(archiveSyncID.archivedIDs, for: archiveSyncID.instanceID)
+        }
+    }
+
+    /// The tabs at compact width, under Aiden's dock: each stays built at
+    /// its root, so choosing one uncovers it (`AidenTabDeck`).
+    private var tabDeck: some View {
+        AidenTabDeck(navigation: navigation) { tab in
+            switch tab {
+            case .chats:
+                splitTab(.chats, columns: chatsColumns, empty: .chats) { selection in
+                    chatsList(selection: selection)
+                }
+            case .bots:
+                splitTab(.bots, columns: botsColumns, empty: .bots) { selection in
+                    botsList(selection: selection)
+                }
+            case .workspaces:
+                splitTab(.workspaces, columns: workspacesColumns, empty: .workspaces) { selection in
+                    workspacesList(selection: selection)
+                }
+            case .inbox:
+                splitTab(.inbox, columns: inboxColumns, empty: .inbox) { selection in
+                    inboxList(selection: selection)
+                }
+            }
+        }
+    }
+
+    /// The system's sidebar-adaptable tab view, beside a list.
+    private var systemTabs: some View {
+        @Bindable var navigation = navigation
+        return TabView(selection: $navigation.tab) {
+            Tab(AidenAppTab.chats.title, systemImage: "bubble.left.and.bubble.right", value: AidenAppTab.chats) {
+                splitTab(.chats, columns: chatsColumns, empty: .chats) { selection in
+                    chatsList(selection: selection)
+                }
+            }
+
+            Tab(AidenAppTab.bots.title, systemImage: AidenChromeSymbols.bots, value: AidenAppTab.bots) {
+                splitTab(.bots, columns: botsColumns, empty: .bots) { selection in
+                    botsList(selection: selection)
+                }
+            }
+
+            Tab(AidenAppTab.workspaces.title, systemImage: "folder", value: AidenAppTab.workspaces) {
+                splitTab(.workspaces, columns: workspacesColumns, empty: .workspaces) { selection in
+                    workspacesList(selection: selection)
+                }
+            }
+
+            Tab(AidenAppTab.inbox.title, systemImage: "tray", value: AidenAppTab.inbox) {
+                splitTab(.inbox, columns: inboxColumns, empty: .inbox) { selection in
+                    inboxList(selection: selection)
+                }
+            }
+            .badge(inboxStore.needsYouCount)
+            // An iPad's tab strip draws the badge without saying it.
+            .accessibilityValue(
+                Text(AidenAppTab.inbox.accessibilityCount(needsYou: inboxStore.needsYouCount) ?? ""),
+                isEnabled: inboxStore.needsYouCount > 0
+            )
+        }
+        // The system's own placement: an iPad opens on the tab strip, and the
+        // sidebar is a tap away. Asking for the sidebar by default
+        // (`defaultAdaptableTabBarPlacement(.sidebar)`) made SwiftUI write its
+        // sidebar state while drawing the first frame, which it reports as
+        // "Modifying state during view update".
+        .tabViewStyle(.sidebarAdaptable)
+    }
+
+    /// The drawer's edge swipe, on while the showing tab is at its root. It
+    /// reads the tab and its path itself, apart from the shell's body.
+    private struct DrawerEdge: ViewModifier {
+        let navigation: AidenAppNavigation
+        let isAllowed: Bool
+        let swipe: (Bool) -> AidenDrawerEdgeSwipe
+
+        func body(content: Content) -> some View {
+            content.gesture(swipe(isAllowed && navigation.path(of: navigation.tab).isEmpty))
+        }
+    }
+
+    /// Saves where the person is as it changes. It reads the tab and paths
+    /// itself, apart from the shell's body.
+    private struct NavigationSaving: ViewModifier {
+        let navigation: AidenAppNavigation
+        let store: AidenAppNavigationStore
+        let chatScreens: AidenChatScreens
+
+        func body(content: Content) -> some View {
+            content.onChange(of: navigation.snapshot) { _, snapshot in
+                store.save(snapshot)
+                chatScreens.pathsChanged()
+            }
+        }
+    }
+
+    /// The dock under one screen. It reads the chosen tab and the Inbox's
+    /// count itself, so a tab change redraws the docks and not the lists
+    /// they sit under.
+    private struct DockBar: View {
+        let shell: AidenAppShellView
+        let route: AidenAppRoute?
+        let keyboardIsUp: Bool
+
+        var body: some View {
+            shell.dockBar(under: route, keyboardIsUp: keyboardIsUp)
         }
     }
 
@@ -612,7 +691,7 @@ struct AidenAppShellView: View {
             screen: { route, keepsTabs in
                 AnyView(screen(for: route, keepsTabs: keepsTabs))
             },
-            dock: { route in AnyView(dockBar(under: route)) }
+            dock: { route in AnyView(DockBar(shell: self, route: route, keyboardIsUp: keyboardIsUp)) }
         )
     }
 
@@ -799,7 +878,7 @@ struct AidenAppShellView: View {
     /// screen pushed over it, at compact width outside a conversation and
     /// while the keyboard is down.
     @ViewBuilder
-    private func dockBar(under route: AidenAppRoute?) -> some View {
+    private func dockBar(under route: AidenAppRoute?, keyboardIsUp: Bool) -> some View {
         if AidenTabChrome.showsDock(
             besideList: navigation.besideList,
             showsConversation: route?.isConversation == true,
@@ -815,6 +894,7 @@ struct AidenAppShellView: View {
                     isAtRoot: route == nil,
                     onSelect: { tab in
                         if tab != navigation.tab {
+                            AidenTabSwitchProbe.shared.began(to: tab.rawValue)
                             coordinator.haptics.play(.selection, scope: newWork.hapticScope)
                         }
                         navigation.selectFromDock(tab)
@@ -904,9 +984,10 @@ struct AidenAppShellView: View {
     /// An edge swipe opens the drawer only at a tab's root on a stack. On a
     /// pushed screen the same swipe is the stack's Back, and beside the list
     /// or in a side rail the edge belongs to the system's own columns.
-    private var opensDrawerFromEdge: Bool {
+    /// The showing tab being at its root is `DrawerEdge`'s to read, so a tab
+    /// change doesn't redraw the shell.
+    private var allowsDrawerEdge: Bool {
         !drawerCoverIsUp && !navigation.besideList && !showsVerticalBar
-            && navigation.path(of: navigation.tab).isEmpty
             // A sheet or alert up over the tab keeps the edge.
             && activeSheet == nil && !newWork.isChoosingWorkspace && !newWork.isNamingWorkspace
             && coordinator.presentedError == nil
@@ -1628,7 +1709,10 @@ private struct AidenListTab<List: View>: View {
     private var stack: some View {
         NavigationStack(path: Binding(
             get: { path },
-            set: { write($0, besideList: false) }
+            // Only the showing tab's stack is the person's to move. One
+            // the deck lets go of pops to nothing as it's taken down, and
+            // that mustn't empty the path it's built from next time.
+            set: { if navigation.tab == tab { write($0, besideList: false) } }
         )) {
             // The dock stands in for the system tab bar on a stack, on the
             // list and every screen pushed over it, with the running chats
@@ -1639,7 +1723,9 @@ private struct AidenListTab<List: View>: View {
             list(nil)
                 .environment(\.aidenListScroll, AidenListScrollKeeping(places: scrollPlaces, tab: tab))
                 .toolbar(.hidden, for: .tabBar)
+                .background { AidenTabDeckBacking() }
                 .safeAreaBar(edge: .bottom, spacing: 0) { dock(nil) }
+                .aidenTabDeckReach()
                 // A soft edge, as under the system bar: the closed iPhone
                 // Duo otherwise cuts the list hard across the screen.
                 .aidenComposerSoftScrollEdge()
