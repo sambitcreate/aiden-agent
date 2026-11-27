@@ -1,6 +1,7 @@
 #if DEBUG
 import SwiftUI
 import UIKit
+import os
 import XCTest
 @testable import AidenOnTheGo
 
@@ -1353,48 +1354,120 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertEqual(model.tasks.map(\.id), ["task-laptop"])
     }
 
-    func testAPickShowsNoOldUsageBeforeTheNewMachineAnswers() async throws {
-        await connectAll()
-        replyToUsage(on: "studio", requests: 1)
-        let model = AidenMachineUsageModel(coordinator: coordinator, preferences: preferences)
-        await model.load()
-        XCTAssertEqual(model.usage?.totals.requests, 1)
-
-        model.picker.pick("laptop")
-
-        XCTAssertNil(model.usage, "Another machine's numbers never show under this one's name")
-        XCTAssertTrue(model.providers.isEmpty)
-        XCTAssertFalse(model.loadFailed)
+    /// Its own memory, so no other test's figures show.
+    private func usageModel(memory: AidenUsageMemory? = nil) -> AidenUsageOverviewModel {
+        AidenUsageOverviewModel(coordinator: coordinator, preferences: preferences, memory: memory ?? AidenUsageMemory())
     }
 
-    func testUsageStartsOnTheDefaultAndReadsThePickedMachine() async throws {
+    private func usageRequests(on instanceId: String) -> Int {
+        responder.requests(instanceId: instanceId).filter { $0 == "GET /usage" }.count
+    }
+
+    func testAllComputersAddsUpWhatEachMachineReportsOfItself() async throws {
         await connectAll()
         replyToUsage(on: "studio", requests: 1)
         replyToUsage(on: "laptop", requests: 9)
-        let model = AidenMachineUsageModel(coordinator: coordinator, preferences: preferences)
+        replyToUsage(on: "mini", requests: 4)
+        let model = usageModel()
 
-        await model.load()
-        XCTAssertEqual(model.usage?.totals.requests, 1)
-
-        model.picker.pick("laptop")
+        XCTAssertEqual(model.scope, .all, "Usage opens on every computer")
         await model.load()
 
-        XCTAssertEqual(model.usage?.totals.requests, 9)
-        XCTAssertEqual(coordinator.defaultInstanceId, "studio")
+        XCTAssertEqual(model.overview.totalRequests, 14)
+        XCTAssertEqual(model.readings.map(\.phase), [.answered, .answered, .answered])
+        XCTAssertEqual(["studio", "laptop", "mini"].map(usageRequests(on:)), [1, 1, 1], "Each machine is asked once, for its own figures")
+    }
+
+    func testAPickShowsNoOtherMachinesUsageBeforeItAnswers() async throws {
+        await connectAll()
+        replyToUsage(on: "studio", requests: 1)
+        replyToUsage(on: "laptop", requests: 9)
+        let model = usageModel()
+        model.select(.machine("studio"))
+        await model.load()
+        XCTAssertEqual(model.overview.totalRequests, 1)
+        XCTAssertEqual(usageRequests(on: "laptop"), 0, "Only the picked machine is asked")
+
+        model.select(.machine("laptop"))
+
+        XCTAssertEqual(model.overview.totalRequests, 0, "Another machine's numbers never show under this one's name")
+        XCTAssertTrue(model.overview.isPlaceholder)
+
+        await model.load()
+        XCTAssertEqual(model.overview.totalRequests, 9)
     }
 
     func testAPickedMachineThatFailsShowsNoOtherMachinesUsage() async throws {
         await connectAll()
         replyToUsage(on: "studio", requests: 1)
         responder.reply(instanceId: "laptop", path: "/usage", status: 500, json: Data(#"{"error":{"code":"internal_error","message":"No.","requestId":"request_1","retryable":false}}"#.utf8))
-        let model = AidenMachineUsageModel(coordinator: coordinator, preferences: preferences)
+        let model = usageModel()
+        model.select(.machine("studio"))
         await model.load()
 
-        model.picker.pick("laptop")
+        model.select(.machine("laptop"))
         await model.load()
 
-        XCTAssertNil(model.usage)
-        XCTAssertTrue(model.loadFailed)
+        XCTAssertEqual(model.readings.map(\.phase), [.failed])
+        XCTAssertFalse(model.overview.hasFigures)
+        XCTAssertEqual(model.overview.totalRequests, 0)
+    }
+
+    func testAnOfflineMachineKeepsItsLastFiguresMarkedAsSaved() async throws {
+        await connectAll()
+        replyToUsage(on: "studio", requests: 1)
+        replyToUsage(on: "laptop", requests: 9)
+        replyToUsage(on: "mini", requests: 4)
+        let memory = AidenUsageMemory()
+        await usageModel(memory: memory).load()
+
+        try await takeOffline("laptop")
+        let model = usageModel(memory: memory)
+        await model.load()
+
+        let laptop = try XCTUnwrap(model.readings.first { $0.id == "laptop" })
+        XCTAssertEqual(laptop.phase, .offline)
+        XCTAssertTrue(laptop.showsSavedFigures)
+        XCTAssertEqual(model.overview.totalRequests, 14, "Its last figures still count")
+    }
+
+    func testAnOfflineMachineWithNoFiguresIsLeftOutNotCountedAsZero() async throws {
+        await connectAll()
+        replyToUsage(on: "studio", requests: 1)
+        replyToUsage(on: "mini", requests: 4)
+        try await takeOffline("laptop")
+        let model = usageModel()
+
+        await model.load()
+
+        let laptop = try XCTUnwrap(model.readings.first { $0.id == "laptop" })
+        XCTAssertFalse(laptop.isCounted)
+        XCTAssertEqual(laptop.statusText, "Offline · Not counted")
+        XCTAssertEqual(model.overview.totalRequests, 5)
+        XCTAssertFalse(model.overview.isPlaceholder)
+    }
+
+    func testAnOlderAnswerThatLandsLateNeverReplacesANewerOne() async throws {
+        await connectAll()
+        replyToUsage(on: "studio", requests: 9)
+        let arrivals = OSAllocatedUnfairLock(initialState: 0)
+        responder.delay(instanceId: "studio", path: "/usage") {
+            arrivals.withLock { count in
+                count += 1
+                return count == 1 ? 0.6 : 0
+            }
+        }
+        let model = usageModel()
+        model.select(.machine("studio"))
+
+        let older = Task { await model.load() }
+        await assertSettles { self.usageRequests(on: "studio") == 1 }
+        await model.load(refresh: true)
+        XCTAssertEqual(model.overview.totalRequests, 9)
+        replyToUsage(on: "studio", requests: 1)
+        await older.value
+
+        XCTAssertEqual(model.overview.totalRequests, 9, "The first request's late answer is dropped")
     }
 
     // MARK: The default machine
