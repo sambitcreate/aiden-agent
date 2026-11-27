@@ -110,6 +110,7 @@ final class AidenDemoResponder: @unchecked Sendable {
     private var keyLog: [String: [String]] = [:]
     /// Every POST body, by machine and path, oldest first.
     private var bodyLog: [String: [String: [Data]]] = [:]
+    private var patchLog: [String: [String: [Data]]] = [:]
     private let token = UUID().uuidString
 
     /// Pass this to clients. Its requests never leave the process.
@@ -255,6 +256,13 @@ final class AidenDemoResponder: @unchecked Sendable {
         return bodyLog[instanceId]?[path] ?? []
     }
 
+    /// Every body PATCHed to `path` on the machine, oldest first.
+    func patchBodies(instanceId: String, path: String) -> [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        return patchLog[instanceId]?[path] ?? []
+    }
+
     /// Every `Idempotency-Key` the machine was sent, oldest first.
     func idempotencyKeys(instanceId: String) -> [String] {
         lock.lock()
@@ -283,6 +291,8 @@ final class AidenDemoResponder: @unchecked Sendable {
         log[instanceId, default: []].append("\(method) \(path)")
         if method == "POST" {
             bodyLog[instanceId, default: [:]][path, default: []].append(body)
+        } else if method == "PATCH" {
+            patchLog[instanceId, default: [:]][path, default: []].append(body)
         }
         if let key = request.value(forHTTPHeaderField: "Idempotency-Key") {
             keyLog[instanceId, default: []].append(key)

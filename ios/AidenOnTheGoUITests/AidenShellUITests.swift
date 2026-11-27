@@ -1178,13 +1178,9 @@ final class AidenShellUITests: XCTestCase {
         let newChat = barButton("New chat", in: app)
         XCTAssertTrue(newChat.exists, "No New chat in the Inbox's bar")
         newChat.tap()
-        XCTAssertTrue(
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Existing Workspace")).firstMatch
-                .waitForExistence(timeout: 5)
-        )
+        XCTAssertTrue(app.buttons["newchat.start"].waitForExistence(timeout: 5), "New chat did not open")
         AidenStateMatrix.capture("tabs-compose", in: self)
-        AidenStateMatrix.tapOutsidePopover(in: app)
-        Thread.sleep(forTimeInterval: 0.5)
+        AidenStateMatrix.cancelNewChat(in: app)
 
         // A chat pushed from a workspace page, and its fork: neither shows the tab bar.
         AidenStateMatrix.openArea("Workspaces", in: app)
@@ -1309,23 +1305,16 @@ final class AidenShellUITests: XCTestCase {
             XCTAssertTrue(compose.waitForExistence(timeout: 10), "No compose button on \(area)")
             compose.tap()
             XCTAssertTrue(
-                app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Existing Workspace")).firstMatch
-                    .waitForExistence(timeout: 5),
+                AidenStateMatrix.newChatWorkspace("Aiden Agent", in: app).waitForExistence(timeout: 5),
                 "Compose on \(area) did not offer a workspace"
             )
-            AidenStateMatrix.tapOutsidePopover(in: app)
-            Thread.sleep(forTimeInterval: 0.5)
+            AidenStateMatrix.cancelNewChat(in: app)
         }
 
         // The whole flow, through to an open chat.
         AidenStateMatrix.openArea("Workspaces", in: app)
         app.navigationBars.buttons["New chat"].firstMatch.tap()
-        let existing = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Existing Workspace")).firstMatch
-        XCTAssertTrue(existing.waitForExistence(timeout: 5))
-        existing.tap()
-        let choice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Aiden Agent")).firstMatch
-        XCTAssertTrue(app.navigationBars["Choose workspace"].waitForExistence(timeout: 5), "No workspace picker")
-        choice.tap()
+        AidenStateMatrix.startNewChat(inWorkspace: "Aiden Agent", in: app)
         XCTAssertTrue(app.buttons["Send message"].firstMatch.waitForExistence(timeout: 10), "The new chat did not open")
         XCTAssertFalse(AidenStateMatrix.bottomTabs(in: app).isHittable, "The tab bar stayed over the new chat")
         app.terminate()
@@ -1714,8 +1703,7 @@ final class AidenShellUITests: XCTestCase {
         menuLaptop.tap()
         let pickedLaptop = expectation(for: NSPredicate(format: "value BEGINSWITH %@", "Laptop"), evaluatedWith: machine)
         wait(for: [pickedLaptop], timeout: 5)
-        AidenStateMatrix.tapOutsidePopover(in: app)
-        Thread.sleep(forTimeInterval: 0.5)
+        AidenStateMatrix.cancelNewChat(in: app)
 
         let laptop = app.buttons["Laptop"].firstMatch
         XCTAssertTrue(laptop.waitForExistence(timeout: 10), "The Workspaces strip has no chip for the machine")
@@ -1723,7 +1711,7 @@ final class AidenShellUITests: XCTestCase {
         compose.tap()
         XCTAssertTrue(machine.waitForExistence(timeout: 5), "Compose lost its picker under a filter")
         XCTAssertTrue((machine.value as? String)?.hasPrefix("Laptop") == true, "\(String(describing: machine.value))")
-        AidenStateMatrix.tapOutsidePopover(in: app)
+        AidenStateMatrix.cancelNewChat(in: app)
         app.terminate()
     }
 
@@ -1760,7 +1748,7 @@ final class AidenShellUITests: XCTestCase {
             (machine.value as? String)?.hasPrefix("Laptop") == true,
             "Compose didn't start on the hidden machine: \(String(describing: machine.value))"
         )
-        AidenStateMatrix.tapOutsidePopover(in: app)
+        AidenStateMatrix.cancelNewChat(in: app)
         app.terminate()
     }
 
