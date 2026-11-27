@@ -1,0 +1,115 @@
+import XCTest
+
+/// A workspace's page (its tiles, the access switch and its chats) and a
+/// settled run in one of those chats: the work folded into one line and the
+/// run's changes offered for review.
+final class AidenWorkspaceDetailRunUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    /// Opens the full demo's Aiden Agent workspace on the Studio Mac.
+    private func openWorkspace(appearance: AidenStateMatrix.Appearance = .light) throws -> XCUIApplication {
+        let app = AidenStateMatrix.launch(scenario: .full, appearance: appearance, startingTab: "workspaces")
+        XCTAssertTrue(AidenStateMatrix.bottomTabs(in: app).waitForExistence(timeout: 10), "No tabs")
+        try XCTSkipUnless(AidenStateMatrix.dock(in: app).exists, "The dock is for compact width")
+        XCTAssertTrue(app.navigationBars["Workspaces"].waitForExistence(timeout: 10), "Workspaces didn't open")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Aiden Agent")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "The list has no Aiden Agent workspace")
+        row.tap()
+        XCTAssertTrue(tile("Files", in: app).waitForExistence(timeout: 10), "The workspace page didn't open")
+        return app
+    }
+
+    private func tile(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+    }
+
+    func testTheWorkspacePageOffersItsToolsAndOpensThem() throws {
+        let app = try openWorkspace()
+        XCTAssertTrue(tile("Git", in: app).exists, "No Git tile")
+        XCTAssertTrue(tile("Artifacts", in: app).exists, "No Artifacts tile")
+        XCTAssertFalse(tile("Terminal", in: app).exists, "The page still offers a terminal")
+        XCTAssertEqual(tile("Git", in: app).value as? String, "2", "Git doesn't count the uncommitted files")
+
+        tile("Git", in: app).tap()
+        XCTAssertTrue(app.navigationBars["Git"].waitForExistence(timeout: 10), "Git didn't open")
+        app.navigationBars["Git"].buttons.firstMatch.tap()
+
+        XCTAssertTrue(tile("Artifacts", in: app).waitForExistence(timeout: 10))
+        tile("Artifacts", in: app).tap()
+        XCTAssertTrue(app.navigationBars["Artifacts"].waitForExistence(timeout: 10), "Artifacts didn't open")
+        XCTAssertTrue(app.staticTexts["Artifacts are coming"].exists, "Artifacts doesn't say they're coming")
+    }
+
+    func testChangingAccessAsksFirstAndKeepsTheChoice() throws {
+        let app = try openWorkspace()
+        let full = app.buttons["Full"].firstMatch
+        XCTAssertTrue(full.waitForExistence(timeout: 5), "No access switch")
+        XCTAssertFalse(full.isSelected, "The demo workspace starts on Ask")
+
+        full.tap()
+        let confirm = app.buttons["Change to Full access"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Access changed without asking")
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Ask"].firstMatch.isSelected, "Cancel didn't keep Ask")
+
+        full.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(
+            app.buttons["Full"].firstMatch.waitForSelection(timeout: 10),
+            "The saved access didn't show"
+        )
+        XCTAssertTrue(
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Aiden can use this workspace")).firstMatch.exists,
+            "The page doesn't say what Full access lets Aiden do"
+        )
+    }
+
+    func testASettledRunFoldsItsWorkAndOffersItsChanges() throws {
+        for appearance in [AidenStateMatrix.Appearance.light, .dark] {
+            let app = try openWorkspace(appearance: appearance)
+            AidenStateMatrix.capture("16-workspace-detail-\(appearance.rawValue)", in: self)
+
+            let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Draft release notes")).firstMatch
+            XCTAssertTrue(chat.waitForExistence(timeout: 10), "The workspace doesn't list its chat")
+            chat.tap()
+
+            let fold = app.buttons["aiden.run.fold"].firstMatch
+            XCTAssertTrue(fold.waitForExistence(timeout: 10), "The run's work isn't folded")
+            XCTAssertTrue(fold.label.hasPrefix("Worked 2m 14s"), "The fold doesn't say how long the run worked: \(fold.label)")
+            XCTAssertTrue(fold.label.hasSuffix("collapsed"))
+            XCTAssertTrue(
+                app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Uploads now retry")).firstMatch.exists,
+                "The answer isn't in view"
+            )
+            let footers = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Worked for"))
+            XCTAssertEqual(footers.count, 0, "The reply still repeats how long it worked")
+
+            let review = app.buttons["Review"].firstMatch
+            XCTAssertTrue(review.waitForExistence(timeout: 5), "The run's changes aren't offered")
+            AidenStateMatrix.capture("08-workspace-run-\(appearance.rawValue)", in: self)
+
+            fold.tap()
+            XCTAssertTrue(fold.label.hasSuffix("expanded"), "The fold didn't open")
+            AidenStateMatrix.capture("08-workspace-run-expanded-\(appearance.rawValue)", in: self)
+            fold.tap()
+            XCTAssertTrue(fold.label.hasSuffix("collapsed"), "The fold didn't close")
+
+            if !review.isHittable { app.swipeUp() }
+            review.tap()
+            XCTAssertTrue(app.navigationBars["Git"].waitForExistence(timeout: 10), "Review didn't open Git")
+            app.terminate()
+        }
+    }
+}
+
+private extension XCUIElement {
+    /// Waits for the element to be chosen, as a saved segment is once its save lands.
+    func waitForSelection(timeout: TimeInterval) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: self)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+}
