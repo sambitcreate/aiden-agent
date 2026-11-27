@@ -1,0 +1,281 @@
+#if DEBUG
+import SwiftUI
+import XCTest
+@testable import AidenOnTheGo
+
+/// The decisions the shared new-direction components make before they draw:
+/// which action the composer's button takes, how a press splits into a tap or
+/// a hold, what a search scope shows, and what the meter, change summary,
+/// task row, rename sheet and review screen accept. Plus the `fleet` demo
+/// scenario, read through the real client.
+@MainActor
+final class AidenFoundationComponentsTests: XCTestCase {
+    // MARK: Composer primary action
+
+    func testComposerActionPrefersRecordingThenTextThenStopThenTalk() {
+        typealias State = AidenComposerPrimaryActionState
+        // Listening ends the recording whatever else is true.
+        XCTAssertEqual(
+            State.resolve(hasText: true, canSend: true, isRunning: true, canStop: true, voiceAvailable: true, isRecording: true),
+            .recording
+        )
+        // Typing during a run sends (queues) rather than stopping it.
+        XCTAssertEqual(
+            State.resolve(hasText: true, canSend: true, isRunning: true, canStop: true, voiceAvailable: true, isRecording: false),
+            .send(isEnabled: true)
+        )
+        // Text that can't be sent yet keeps a disabled Send, not Talk.
+        XCTAssertEqual(
+            State.resolve(hasText: true, canSend: false, isRunning: false, canStop: false, voiceAvailable: true, isRecording: false),
+            .send(isEnabled: false)
+        )
+        XCTAssertEqual(
+            State.resolve(hasText: false, canSend: false, isRunning: true, canStop: false, voiceAvailable: true, isRecording: false),
+            .stop(isEnabled: false)
+        )
+        XCTAssertEqual(
+            State.resolve(hasText: false, canSend: false, isRunning: false, canStop: false, voiceAvailable: true, isRecording: false),
+            .talk(isEnabled: true)
+        )
+        // No text, no run, no microphone: a disabled Send holds the place.
+        let idle = State.resolve(hasText: false, canSend: false, isRunning: false, canStop: false, voiceAvailable: false, isRecording: false)
+        XCTAssertEqual(idle, .send(isEnabled: false))
+        XCTAssertFalse(idle.isEnabled)
+        XCTAssertFalse(idle.acceptsHold)
+        XCTAssertTrue(State.talk(isEnabled: true).acceptsHold)
+        XCTAssertFalse(State.stop(isEnabled: true).acceptsHold)
+    }
+
+    func testAShortPressIsOneTap() {
+        var tracker = AidenHoldToTalkTracker()
+        tracker.press()
+        XCTAssertNil(tracker.pressEnded())
+        XCTAssertEqual(tracker.activated(), .tap)
+        // A late timer after the release begins nothing.
+        XCTAssertNil(tracker.holdTimerFired())
+    }
+
+    func testAHoldEndsOnceWhenTheReleaseComesBeforeTheAction() {
+        var tracker = AidenHoldToTalkTracker()
+        tracker.press()
+        XCTAssertEqual(tracker.holdTimerFired(), .holdBegan)
+        XCTAssertNil(tracker.holdTimerFired(), "a second timer must not begin a second hold")
+        XCTAssertEqual(tracker.pressEnded(), .holdEnded)
+        XCTAssertNil(tracker.activated(), "the action after the release must not tap or end again")
+    }
+
+    func testAHoldEndsOnceWhenTheActionComesBeforeTheRelease() {
+        var tracker = AidenHoldToTalkTracker()
+        tracker.press()
+        XCTAssertEqual(tracker.holdTimerFired(), .holdBegan)
+        XCTAssertEqual(tracker.activated(), .holdEnded)
+        XCTAssertNil(tracker.pressEnded())
+    }
+
+    func testAHoldDraggedOffEndsOnReleaseAndTheNextPressStartsFresh() {
+        var tracker = AidenHoldToTalkTracker()
+        tracker.press()
+        _ = tracker.holdTimerFired()
+        // Sliding off reports only the release; no action follows.
+        XCTAssertEqual(tracker.pressEnded(), .holdEnded)
+        tracker.press()
+        XCTAssertNil(tracker.pressEnded())
+        XCTAssertEqual(tracker.activated(), .tap, "the spent flag of the last hold must not swallow this tap")
+    }
+
+    // MARK: Search scope
+
+    func testSearchScopesSplitResultsWithoutLosingOrder() {
+        let results: [(String, AidenSearchResultKind)] = [
+            ("Release chat", .chat), ("Relay", .bot), ("a message", .message),
+            ("Aiden Agent", .workspace), ("Uploader.swift", .file),
+        ]
+        func names(_ scope: AidenSearchScope) -> [String] { scope.filter(results) { $0.1 }.map(\.0) }
+        XCTAssertEqual(names(.all), results.map(\.0))
+        XCTAssertEqual(names(.chats), ["Release chat", "a message"])
+        XCTAssertEqual(names(.bots), ["Relay"])
+        XCTAssertEqual(names(.files), ["Aiden Agent", "Uploader.swift"])
+        // Every kind shows under some narrow scope, so none is reachable only from All.
+        for kind in AidenSearchResultKind.allCases {
+            XCTAssertTrue([AidenSearchScope.chats, .bots, .files].contains { $0.includes(kind) }, "\(kind)")
+        }
+    }
+
+    // MARK: Audio meter
+
+    func testMeterKeepsTheNewestLevelsClampedAndPadsTheFront() {
+        let heights = AidenAudioLevelMeter.barHeights(levels: [0.9, 2, -1, .nan, 0.5], count: 4, floor: 0.15)
+        // The oldest level falls off; over-range, negative and NaN become 1, floor and floor.
+        XCTAssertEqual(heights, [1, 0.15, 0.15, 0.5])
+        XCTAssertEqual(AidenAudioLevelMeter.barHeights(levels: [0.6], count: 3, floor: 0.15), [0.15, 0.15, 0.6])
+        XCTAssertEqual(AidenAudioLevelMeter.barHeights(levels: [0.6], count: 0), [])
+    }
+
+    func testStillMeterIsAnArchAtTheAverageLevel() {
+        let still = AidenAudioLevelMeter.stillHeights(levels: [0.8, 0.8, 0.8, 0.8, 0.8], count: 5, floor: 0.15)
+        XCTAssertEqual(still.count, 5)
+        XCTAssertEqual(still[2], 0.8, accuracy: 0.0001, "the middle bar is the mean")
+        XCTAssertEqual(still[0], still[4], accuracy: 0.0001)
+        XCTAssertLessThan(still[0], still[1])
+        XCTAssertLessThan(still[1], still[2])
+        // A silent meter still shows its floor everywhere.
+        XCTAssertTrue(AidenAudioLevelMeter.stillHeights(levels: [], count: 3, floor: 0.15).allSatisfy { $0 >= 0.15 })
+    }
+
+    // MARK: Run changes
+
+    func testRunChangesCountAPathOnceAndIgnoreNegativeCounts() {
+        let summary = AidenRunChangesSummary([
+            AidenRunChangedFile(path: "a.swift", additions: 10, deletions: 2),
+            AidenRunChangedFile(path: "a.swift", additions: 99, deletions: 99),
+            AidenRunChangedFile(path: "b.md", additions: -4, deletions: 3),
+        ])
+        XCTAssertEqual(summary.fileCount, 2)
+        XCTAssertEqual(summary.additions, 10)
+        XCTAssertEqual(summary.deletions, 5)
+        XCTAssertEqual(AidenRunChangesSummary([]).fileCount, 0)
+    }
+
+    // MARK: Scheduled task row
+
+    func testScheduledRowShowsRunningThenFailureThenItsSwitch() {
+        typealias Status = AidenScheduledTaskRow.Status
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: true, last: .error)), .running)
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .error)), .failed)
+        // A task that's off reads as off, even after a failure.
+        XCTAssertEqual(Status.resolve(task(enabled: false, running: false, last: .error)), .toggle(isOn: false))
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .success)), .toggle(isOn: true))
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: nil)), .toggle(isOn: true))
+    }
+
+    private func task(enabled: Bool, running: Bool, last: AidenScheduledTaskResult?) -> AidenScheduledTask {
+        let now = Date()
+        return AidenScheduledTask(
+            id: "task_1", revision: "rev_1", name: "Morning brief", enabled: enabled,
+            schedule: "0 8 * * *", timezone: "UTC", mode: .llm, permission: .readOnly,
+            workspaceId: nil, providerId: nil, modelId: nil, mcpServerIds: nil, scriptId: nil,
+            prompt: "Summarize my morning", notify: true, running: running,
+            nextRunAt: nil, lastRunAt: last == nil ? nil : now, lastResult: last,
+            createdAt: now, updatedAt: now
+        )
+    }
+
+    // MARK: Machine rename
+
+    func testMachineNameSavesOnlyATidyChangedNameThatFits() {
+        var draft = AidenMachineNameDraft(original: "Studio Mac")
+        XCTAssertFalse(draft.canSave, "nothing changed yet")
+        draft.text = "  Studio   Mac "
+        XCTAssertEqual(draft.normalized, "Studio Mac")
+        XCTAssertFalse(draft.canSave, "only spacing changed")
+        draft.text = "   "
+        XCTAssertFalse(draft.canSave, "an empty name")
+        draft.text = String(repeating: "a", count: AidenMachineNameDraft.maxLength + 1)
+        XCTAssertTrue(draft.isTooLong)
+        XCTAssertFalse(draft.canSave)
+        draft.text = "  Home\tStudio "
+        XCTAssertEqual(draft.normalized, "Home Studio")
+        XCTAssertTrue(draft.canSave)
+    }
+
+    // MARK: Git review
+
+    func testCommitNeedsAMessageAndAnIncludedFileThatIsStillListed() {
+        let files = [
+            AidenGitReviewFile(path: "a.swift", change: .modified, additions: 1, deletions: 0),
+            AidenGitReviewFile(path: "b.md", change: .added, additions: 3, deletions: 0),
+        ]
+        XCTAssertTrue(AidenGitReviewScreen.canCommit(message: "Fix upload", included: ["a.swift"], files: files))
+        XCTAssertFalse(AidenGitReviewScreen.canCommit(message: "  \n", included: ["a.swift"], files: files))
+        XCTAssertFalse(AidenGitReviewScreen.canCommit(message: "Fix upload", included: [], files: files))
+        // A file that left the list since it was ticked doesn't count.
+        XCTAssertFalse(AidenGitReviewScreen.canCommit(message: "Fix upload", included: ["gone.swift"], files: files))
+    }
+
+    // MARK: Bot tint
+
+    func testBotWashKeepsPageTextReadableInEveryThemeAndColour() {
+        for preset in AidenThemePresetID.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let palette = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+                for color in AidenBotAvatarColor.allCases {
+                    let wash = AidenBotTint.washHex(color, palette: palette, isDark: scheme == .dark)
+                    let label = "\(preset)/\(scheme)/\(color)"
+                    XCTAssertGreaterThanOrEqual(
+                        Color.contrastRatio(palette.foregroundHex, wash), AidenBotTint.minimumTextContrast, label
+                    )
+                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(palette.secondaryHex, wash), 3, label)
+                }
+            }
+        }
+    }
+
+    func testBotWashActuallyTintsTheDefaultTheme() throws {
+        let preset = try XCTUnwrap(AidenThemePresetID.allCases.first)
+        for scheme in [ColorScheme.light, .dark] {
+            let palette = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+            let washes = Set(AidenBotAvatarColor.allCases.map {
+                AidenBotTint.washHex($0, palette: palette, isDark: scheme == .dark).uppercased()
+            })
+            XCTAssertFalse(washes.contains(palette.canvasHex.uppercased()), "\(scheme): a colour fell back to the plain page")
+            XCTAssertEqual(washes.count, AidenBotAvatarColor.allCases.count, "\(scheme): two colours wash the same")
+        }
+    }
+
+    // MARK: Fleet scenario
+
+    func testFleetScenarioServesEveryBotAndLeavesSleepingComputersUnreachable() async throws {
+        let responder = AidenDemoResponder()
+        let coordinator = AidenDemoHosts.coordinator(.fleet, responder: responder)
+        let installations = coordinator.installationStore.installations
+        XCTAssertEqual(Set(installations.map(\.instanceId)), Set(AidenDemoFleet.computers.map(\.id)))
+
+        for installation in installations {
+            let computer = try XCTUnwrap(AidenDemoFleet.computers.first { $0.id == installation.instanceId })
+            let client = AidenRemoteClient(endpoint: installation.endpoint, credential: "demo-test-credential", session: responder.session)
+            guard computer.power == .online else {
+                do {
+                    _ = try await client.chatSummaries()
+                    XCTFail("\(computer.id) is \(computer.power) but answered")
+                } catch let error as URLError {
+                    XCTAssertEqual(error.code, .notConnectedToInternet, computer.id)
+                }
+                continue
+            }
+            let bots = try await client.bots().bots
+            if installation.instanceId == "studio" {
+                XCTAssertTrue(Set(AidenDemoFleet.extraBots.map(\.id)).isSubset(of: Set(bots.map(\.id))))
+                XCTAssertGreaterThanOrEqual(Set(bots.map { String(describing: $0.avatar) }).count, 5, "each Bot has its own look")
+                XCTAssertGreaterThanOrEqual(Set(bots.compactMap(\.sessionState)).count, 4, "the roster spans states")
+            } else {
+                XCTAssertEqual(bots.count, 2, "the laptop answers as in full")
+            }
+            for bot in bots {
+                let detail = try await client.bot(id: bot.id)
+                XCTAssertEqual(detail.id, bot.id)
+                let session = try await client.botSession(botId: bot.id)
+                XCTAssertEqual(session.botId, bot.id)
+                let memory = try await client.botMemory(botId: bot.id)
+                XCTAssertFalse(memory.memory.entries.isEmpty, bot.id)
+            }
+            // The full scenario's Inbox still has something waiting on the person.
+            let rows = try await client.chatSummaries().summaries
+            XCTAssertFalse(rows.isEmpty, computer.id)
+        }
+    }
+
+    func testFleetMemoryIdsAreStableAcrossLaunches() {
+        XCTAssertNotEqual(AidenDemoFleet.stableHex("bot_ledger\u{0}0"), AidenDemoFleet.stableHex("bot_quill\u{0}0"))
+        XCTAssertEqual(AidenDemoFleet.stableHex("").count, 16)
+        // FNV-1a's published offset basis: the empty string hashes to it.
+        XCTAssertEqual(AidenDemoFleet.stableHex(""), "cbf29ce484222325")
+    }
+
+    func testGalleryOpensTheNamedSectionAndFallsBackToKit() {
+        let flag = AidenComponentGalleryView.launchArgument
+        XCTAssertEqual(AidenComponentGalleryView.requestedSection(in: [flag, "git"]), .git)
+        XCTAssertEqual(AidenComponentGalleryView.requestedSection(in: [flag, "nope"]), .kit)
+        XCTAssertEqual(AidenComponentGalleryView.requestedSection(in: [flag]), .kit)
+    }
+}
+#endif
