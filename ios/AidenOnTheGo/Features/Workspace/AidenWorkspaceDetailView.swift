@@ -29,9 +29,9 @@ struct AidenWorkspaceDetailView: View {
         self.onOpenChat = onOpenChat
     }
 
-    @State private var isShowingSettings = false
-    /// What an open Settings sheet saves through, fixed when it opens.
-    @State private var settingsContext: AidenRemoteRequestContext?
+    /// What an open Settings sheet saves through, fixed when it opens. The
+    /// sheet is presented by this value, so its content always has one.
+    @State private var settingsSheet: SettingsSheet?
 
     var body: some View {
         AidenWorkspaceChatsView(
@@ -48,8 +48,8 @@ struct AidenWorkspaceDetailView: View {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button {
-                        settingsContext = Self.settingsContext(owner: owner, coordinator: coordinator)
-                        isShowingSettings = settingsContext != nil
+                        settingsSheet = Self.settingsContext(owner: owner, coordinator: coordinator)
+                            .map(SettingsSheet.init(context:))
                     } label: {
                         Label("Workspace Settings", systemImage: "gearshape")
                     }
@@ -59,32 +59,35 @@ struct AidenWorkspaceDetailView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingSettings) {
-            if let settingsContext {
-                AidenWorkspaceSettingsView(
-                    coordinator: coordinator,
-                    workspace: workspace,
-                    context: settingsContext,
-                    onRemoved: {
-                        isShowingSettings = false
-                        onRemoved()
-                    }
-                )
-            }
+        .sheet(item: $settingsSheet) { sheet in
+            AidenWorkspaceSettingsView(
+                coordinator: coordinator,
+                workspace: workspace,
+                context: sheet.context,
+                onRemoved: {
+                    settingsSheet = nil
+                    onRemoved()
+                }
+            )
         }
         // A sheet that opened for another machine, or that follows the default
         // (Git), closes rather than save somewhere new.
-        .onChange(of: owner) { _, _ in isShowingSettings = false }
+        .onChange(of: owner) { _, _ in settingsSheet = nil }
         .onChange(of: coordinator.defaultInstanceId) { old, _ in
-            guard let settingsContext else { return }
-            if settingsContext.instanceId == old {
-                isShowingSettings = false
+            if settingsSheet?.context.instanceId == old {
+                settingsSheet = nil
             }
         }
     }
 }
 
 extension AidenWorkspaceDetailView {
+    /// An open Settings sheet and the machine it saves on.
+    struct SettingsSheet: Identifiable {
+        let context: AidenRemoteRequestContext
+        var id: AidenRemoteRequestContext { context }
+    }
+
     /// Settings save on the workspace's own machine, through its owner context,
     /// and only while the coordinator still holds that machine's pairing.
     @MainActor
