@@ -43,7 +43,7 @@ Efforts are S (up to a day), M (a few days), L (a week or more) and XL (a projec
 | 02 | Dock recents: a popover of recents when the selected tab is tapped again (built 2026-11-26 on the custom dock, see Phase 2) | Running sheet and running accessory | 1A | UI + spike (TabView has no reselect callback) | M, high risk |
 | 03 | Drawer: Pinned, Recents, More, Settings, Search, Compose | No drawer; the Search and Settings tabs | 1A | UI + client model (device-local pins) | M |
 | 07 | Inbox: triage, with All / Needs you / Done | Inbox tab list | 1A | UI + client (Option A) or server (Option B) | L |
-| 13 | New chat sheet | Compose flow | 1B | UI-only | M |
+| 13 | New chat sheet (built 2026-11-27 on `claude/ios-home-chrome`, see Phase 1) | Compose flow | 1B | UI-only | M |
 | 05 / 20 | Agent slider: composer chip, track and Settings page | Model `Menu` with an effort submenu (`AidenChatComposer.swift:197-274`) | 1B | Server contract + UI on iOS and Android | L |
 | 09 | Live voice: a call relayed through the computer, no screen share | Dictation in the composer only | 1B | Server contract (Live voice relay) + client | XL |
 | 04 | Bot chat: intro header, status chip, suggestion cards, inline actions | Bot chat | 2A | UI + demo; memory text is a server contract | M |
@@ -178,6 +178,11 @@ The phases run in order. The screens inside each phase can run in parallel, one 
   - Add `AidenComposerConfig.home()`.
   - Add the New chat sheet, built from `AidenRadioListRow`, `AidenSummaryChip` and the machine line.
   - Built 2026-11-26 (PR #934): opening Home's composer shows where the chat will run, as a chip ("Studio Mac · Just chat"). It opens a Where it runs sheet: the computer (listed only when more than one is paired), Just chat or one of that computer's folders, and New worktree when the folder can have one. The choice is remembered per computer, and Send starts the chat there and sends the words in it.
+  - Built 2026-11-27 (local, `claude/ios-home-chrome`):
+    - Compose opens a New chat sheet (`AidenNewChatSheet`) in place of the old popover, at medium and large detents. It holds the computer line, then where the chat runs as `AidenRadioListRow` choices with no borders: Just chat when the computer has a Chats home, its three latest workspaces, **All workspaces** (pushed inside the sheet when there are more), New workspace (with a name field) and Scratch. The choice falls back to the default when the computer stops offering it.
+    - An `AidenSummaryChip` pair sits under the choices. The agent chip names the Agent Slider stop a new chat starts on, only where the computer offers the slider, with a skeleton while it loads. The permission chip shows the workspace's own permission; for a new or scratch workspace it is a menu, and the workspace is created with that permission (Settings → Defaults stays the starting value).
+    - A full-width **Start chat** capsule closes the sheet at once and starts the chat; a workspace that has gone says so instead.
+    - Home's composer uses `AidenComposerPrimaryAction` (`AidenComposerConfig.home()` sets `holdToTalk`). A tap still starts a voice chat, a hold dictates into the field with an `AidenAudioLevelMeter` beside the button, and letting go keeps the words in the field. Chat composers keep their own Voice and Stop controls for now.
 - **Aurora renderer and settings (4B steps 3-6).** See [Aurora](#aurora).
 - **Progress (2026-11-24, branch `claude/ios-home-aurora`).**
   - Step 1: `AidenAuroraState`, `AidenAmbientActivityModel`, the renderer and the Ambient background card.
