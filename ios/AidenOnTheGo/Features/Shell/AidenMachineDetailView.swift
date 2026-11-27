@@ -230,7 +230,8 @@ struct AidenMachineDetailView: View {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
-                    .navigationBarTitleDisplayMode(.inline)
+                    // Large, as the page it becomes: a bar pushed inline stays inline.
+                    .navigationBarTitleDisplayMode(.large)
             } else {
                 ContentUnavailableView(
                     "Computer not found",
@@ -249,7 +250,6 @@ struct AidenMachineDetailView: View {
     private func page(for row: AidenMachineRow) -> some View {
         AidenLargeTitlePage("\(row.name)") {
             statusLine(row)
-                .padding(.top, -AidenSpacing.l)
 
             AidenGroupedCard {
                 ForEach(AidenMachineDetailFacts.facts(for: row, openChats: inboxStore?.openChatCount(on: instanceId))) { fact in
@@ -275,11 +275,8 @@ struct AidenMachineDetailView: View {
             }
 
             keepAwakeSlot(row)
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { moreMenu(row) }
-        }
-        .aidenBottomActionBar {
+
+            // Last on the page, where a slip of the thumb won't reach it.
             Button {
                 showsForget = true
             } label: {
@@ -291,6 +288,9 @@ struct AidenMachineDetailView: View {
             }
             .buttonStyle(.plain)
             .disabled(model.isBusy)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { moreMenu(row) }
         }
         .sheet(isPresented: $editing) {
             AidenMachineEditSheet(

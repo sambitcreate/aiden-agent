@@ -2905,10 +2905,10 @@ final class AidenShellUITests: XCTestCase {
     /// the start of its label.
     private static let textPushedBelowTheScreen: [(screen: String, label: String)] = [
         ("machines", "Hiding a computer keeps it paired"), ("machines", "Pair a computer"),
-        ("machine editor", "A hidden computer stays paired"), ("machine editor", "Connection"),
-        ("machine editor", "Identity"), ("machine editor", "Reconnect"),
+        ("machine editor", "Connection"), ("machine editor", "Workspaces"),
+        ("machine editor", "Open chats"), ("machine editor", "Reconnect"),
         ("machine editor", "Hide from Inbox"), ("machine editor", "Its chats still show"),
-        ("machine editor", "Workspaces"), ("machine editor", "Open chats"),
+        ("machine editor", "Forget this computer"),
         ("settings", "Read Aloud is unavailable"),
         ("search", "Couldn’t search Bot conversations on "),
         ("inbox", "Updates"),
@@ -3066,6 +3066,8 @@ final class AidenShellUITests: XCTestCase {
             try audit("machines")
             studio.tap()
             XCTAssertTrue(app.buttons["Forget this computer"].firstMatch.waitForExistence(timeout: 10), "The computer page did not open")
+            // Forget is up before the push ends.
+            waitForThePushToSettle(leaving: "Computers", in: app)
             try audit("machine editor")
             goBack(in: app)
             goBack(in: app)
@@ -3338,6 +3340,14 @@ final class AidenShellUITests: XCTestCase {
         if !app.navigationBars["App settings"].waitForExistence(timeout: 3), entry.exists, entry.isHittable {
             entry.tap()
         }
+    }
+
+    /// Waits for a compact push to finish: the previous page's bar is gone,
+    /// and the new page has stopped sliding in.
+    private func waitForThePushToSettle(leaving title: String, in app: XCUIApplication) {
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars[title])
+        _ = XCTWaiter().wait(for: [gone], timeout: 5)
+        Thread.sleep(forTimeInterval: 0.5)
     }
 
     /// Picking a row from a list laid over the detail (an iPad in portrait)
