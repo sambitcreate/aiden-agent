@@ -65,9 +65,13 @@ final class AidenBotUXUITests: XCTestCase {
         }
         let create = app.buttons["New Bot"].firstMatch
         if create.waitForExistence(timeout: 5) { create.tap() }
-        XCTAssertTrue(app.textFields["Name your Bot"].firstMatch.waitForExistence(timeout: 10), "New Bot is not one field")
+        // Meet your Bot: the look first, then its name on the next card.
+        XCTAssertTrue(app.staticTexts["Meet your Bot"].firstMatch.waitForExistence(timeout: 10), "New Bot does not open on Meet your Bot")
+        shoot("meet-your-bot")
+        app.buttons["Continue"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["Name your Bot"].firstMatch.waitForExistence(timeout: 10), "The name card did not follow the look")
         shoot("new-bot-one-field")
-        app.navigationBars.buttons["Cancel"].firstMatch.tap()
+        app.buttons["Close"].firstMatch.tap()
 
         // Advanced: one messaging switch, Disable a Tool, no per-Bot chat activity page.
         bot.press(forDuration: 1.0)

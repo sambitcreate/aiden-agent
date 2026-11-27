@@ -822,6 +822,30 @@ final class AidenBotInstantEditTests: XCTestCase {
         AidenBotCreateFlow(store: AidenBotOutboxStore(root: root ?? createRoot(), now: now), now: now)
     }
 
+    func testTheLookPickedInMeetYourBotIsTheOneTheMacGets() async throws {
+        let mac = CreateMac()
+        let picked = AidenBotAvatarRecipe(shape: .hex, color: .sun)
+        XCTAssertNotEqual(picked, AidenBotEditorDraft.defaultAvatar, "the test needs a look other than the default")
+        let operations = try createOperations(mac)
+        let ask = AidenBotCreateInput(name: "Meal Planner", purpose: "", draft: nil, oneField: true, avatar: picked)
+        await createFlow().submit(ask, operations: operations) { _ in }
+        XCTAssertEqual(mac.creates.first?.request.avatar, .recipe(picked))
+        XCTAssertEqual(mac.creates.first?.request.name, "Meal Planner")
+    }
+
+    func testAnAskWithoutALookGetsTheDefaultOne() async throws {
+        let mac = CreateMac()
+        await createFlow().submit(input, operations: try createOperations(mac)) { _ in }
+        XCTAssertEqual(mac.creates.first?.request.avatar, .recipe(AidenBotEditorDraft.defaultAvatar))
+    }
+
+    func testAnAskKeptBeforeLooksStillReadsBack() throws {
+        let kept = Data(#"{"name":"Planner","purpose":"Plans my week","oneField":true}"#.utf8)
+        let ask = try JSONDecoder().decode(AidenBotCreateInput.self, from: kept)
+        XCTAssertNil(ask.avatar)
+        XCTAssertEqual(ask.name, "Planner")
+    }
+
     func testCreateShowsTheBotAtOnceAndOpensItOnceTheMacHasIt() async throws {
         let mac = CreateMac()
         mac.holds = true
