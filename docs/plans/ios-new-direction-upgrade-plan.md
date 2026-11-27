@@ -63,7 +63,7 @@ Efforts are S (up to a day), M (a few days), L (a week or more) and XL (a projec
 | 23 | Pair | Pairing screen | 3B | UI-only | S–M |
 | 19 | Settings | App settings | 4A | UI on the new kit | M |
 | 21 | Appearance | Appearance as a `.sheet` (`AidenAppSettingsView.swift:218-220`) | 4A | UI; accent and app icon need owner calls | M |
-| 24 | Usage: monthly hero, By Bot, and a computer dropdown (All computers or one) | Usage view | 4A | UI + client model (sums hosts on the phone); the month range and By Bot need a server contract | M + M–L |
+| 24 | Usage: monthly hero, By Bot, and a computer dropdown (All computers or one) (30-day layout built 2026-11-27, see Phase 3) | Usage view | 4A | UI + client model (sums hosts on the phone); the month range and By Bot need a server contract | M + M–L |
 | — | **Aurora** ambient background | Nothing | 4B | Client-only | M–L |
 
 The concepts for 05 and 20 are the same feature, so they are planned together. Neither has a live capture, and neither does 09.
@@ -94,7 +94,7 @@ The phases run in order. The screens inside each phase can run in parallel, one 
 | Workspace menu → Workspace Settings opens a blank sheet. The action sets two `@State`s at once, and `.sheet(isPresented:)` reads the old `nil`. Replace them with one `@State var settingsPresentation: AidenWorkspaceSettingsPresentation?` (an `Identifiable` wrapper around `AidenRemoteRequestContext`) and present it with `.sheet(item:)`. Add an XCUITest that opens the sheet, cancels and reopens it. | `AidenWorkspaceDetailView.swift:32-34,47-74` | 3A |
 | Fill `git` on the workspace projection. `projectAidenRemoteWorkspace` never sets it, even though OpenAPI already declares it (`openapi.json:11100`) and both clients already decode it. Fill it from the cached `GitService.info()` (`git.ts:2578`) through an injected `gitInfo` with a timeout, and wire the CLI server the same way. **No revision bump.** | `main/services/aiden-remote-workspaces.ts:102-125` | 3A |
 | Change the `memorychip` symbol to `sdcard`, to follow the Memory icon rule. | `AidenBotSuggestionCards.swift:308` | 4A / 2A |
-| Remove the decorative 0.5 pt stroke from the Usage view. | `AidenUsageView.swift:584-594` | 4A |
+| Remove the decorative 0.5 pt stroke from the Usage view. Done 2026-11-27: the rebuilt page uses grouped cards with no stroke. | `AidenUsageView.swift` | 4A |
 | Rename "Erase memory" to "Forget all" on iOS, Android and desktop in one PR, so the shared copy stays in step. | iOS, Android, desktop | 2B |
 | Fix the Android copy that drifted to "this Mac". Also add Bot demo fixtures. | Android | 2B |
 | Change the Bot chat placeholder to "Message {name}", and fix Title Case in Bot surfaces. | iOS | 2A |
@@ -222,6 +222,22 @@ The phases run in order. The screens inside each phase can run in parallel, one 
 | Devices (3B) | Computer (22) → Scheduled (18) → Pair (23) → Computers sheet (12) → Search (14) | 12 waits for the drawer. Drop the Bot computer row and the "Asleep" copy. |
 | Settings (4A) | Settings (19) → Appearance (21) as a pushed route → Notifications page (phone-local) → Usage restyle (24) | Accent override and app icon wait for owner answers. |
 | Inbox (1A) | Inbox (07) → dock recents (02) | The Phase 1 spike succeeded: the tab selection setter sees a reselect. Check on a device and the iPad sidebar first. |
+
+- **Usage (24), built 2026-11-27.** `AidenUsagePage` replaces the old dashboard. It has:
+  - a computer dropdown: All computers by default, then each paired computer, shown only when more than one is paired;
+  - one large figure, the tokens for the last 30 days (`AidenStatHero`);
+  - a 30-day heatmap (`AidenHeatmap`);
+  - the three most used models, by runs;
+  - under All computers, one row per computer that opens that computer's figures.
+
+  How the figures work:
+  - `AidenUsageOverviewModel` asks each reachable computer for its own `GET /usage` at the same time and adds the answers up on the phone.
+  - A pick shows only that computer's figures, never another's while it loads.
+  - Each computer's last answer is kept in memory while the app runs (`AidenUsageMemory`). A computer that is offline or didn't answer shows those figures marked as saved; with none it is left out and named in the card footer, never counted as zero.
+  - A late, older answer never replaces a newer one.
+  - Skeletons show until the first figures arrive.
+
+  Deferred to the Usage server batch: the "This month" range (open question 18) and spend By Bot. Also deferred: keeping the last figures across launches, and provider icons on the model rows.
 
 ### Phase 4: server contract batches
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **2026-11-27 — Usage across every computer.** Client-only; no Remote wire or revision change.
+  - Usage opens on **All computers**, which adds up what each paired computer reports about itself. A menu at the top picks one computer instead. The phone does the adding up, so no computer sees another's figures.
+  - The page shows one large figure (tokens in the last 30 days), a 30-day heatmap and the three most used models. Under All computers, a row for each computer opens its own figures.
+  - A computer that is offline or didn't answer keeps its last figures for as long as the app runs, marked as saved. One with no figures is left out and named under the card, never counted as zero.
+  - Outlines show while the first figures load. Pull to refresh asks every computer again.
+  - The old dashboard's streak, cost and breakdown cards are gone until the monthly view arrives.
+
 - **2026-11-27 — Three tabs, and the drawer slides out from the edge.** Client-only; no Remote wire or revision change.
   - The tabs are Chats, Bots and Workspaces. The Inbox is now a filter of Chats: an **All / Inbox** switch at the top of the list, with a dot on Inbox while chats need you. Chats remembers the filter you left it on, and the dock's Chats tab carries the dot and VoiceOver's count. Links, Catch Up, widgets and saved places that opened the Inbox open Chats on its Inbox filter. On an iPad the filter sits in the list's bar.
   - On an iPhone and a closed iPhone Duo the Inbox shares Home's header, so the computers count is no longer in its bar there; Computers stays in the drawer, and offline computers still show in the list.
