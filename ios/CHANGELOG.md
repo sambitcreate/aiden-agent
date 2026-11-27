@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **2026-11-27 — Remote revision 71 decoding (phone direction).** Decoding and client calls only; no new screens.
+  - On a Mac that lists them, the app asks for `bot:last-active` and `bot:memory-text`, each in a call of its own.
+  - `GET /bots` summaries then carry `lastActiveAt` and `lastTurnEnd` (`failed` or `stopped`; an unknown ending reads as none).
+  - `memory_update` entries carry the saved `text`, which is at most 500 characters.
+  - `GET /server` names its `host` (`darwin`, `linux` or other; `desktop` or `server`). A host the app can't read is ignored rather than failing the read.
+  - New client calls:
+    - keep-awake read and set (`GET`/`PATCH /server/keep-awake` with its own revision)
+    - spend by Bot for the current period (`GET /spending/bots?period=current`)
+    - a workspace's saved pages and one page's sandboxed document
+    - `range=month` usage
+  - `aiden serve` answers 404 for the workspace pages.
+  - Contract-test revision assertions now expect 71.
+
 - **2026-11-27 — Three tabs, and the drawer slides out from the edge.** Client-only; no Remote wire or revision change.
   - The tabs are Chats, Bots and Workspaces. The Inbox is now a filter of Chats: an **All / Inbox** switch at the top of the list, with a dot on Inbox while chats need you. Chats remembers the filter you left it on, and the dock's Chats tab carries the dot and VoiceOver's count. Links, Catch Up, widgets and saved places that opened the Inbox open Chats on its Inbox filter. On an iPad the filter sits in the list's bar.
   - On an iPhone and a closed iPhone Duo the Inbox shares Home's header, so the computers count is no longer in its bar there; Computers stays in the drawer, and offline computers still show in the list.

@@ -1392,7 +1392,14 @@ final class AidenBotSessionTests: XCTestCase {
         ]]) { $1 }))
         let memoryUpdate: [String: Any] = ["type": "memory_update", "id": "mu1", "createdAt": "2026-08-19T15:02:00.000Z"]
         XCTAssertTrue(decodes(AidenBotSession.self, base.merging(["entries": [memoryUpdate]]) { $1 }))
-        rejectsEntry("memory update extra key", memoryUpdate.merging(["text": "Prefers tea"]) { $1 })
+        rejectsEntry("memory update extra key", memoryUpdate.merging(["note": "Prefers tea"]) { $1 })
+        // Revision 71 (`bot:memory-text`): the saved text, bounded like one memory entry.
+        XCTAssertTrue(decodes(AidenBotSession.self, base.merging(["entries": [
+            memoryUpdate.merging(["text": String(repeating: "é", count: 500)]) { $1 },
+        ]]) { $1 }))
+        rejectsEntry("memory update text over one entry", memoryUpdate.merging(["text": String(repeating: "a", count: 501)]) { $1 })
+        rejectsEntry("empty memory update text", memoryUpdate.merging(["text": ""]) { $1 })
+        rejectsEntry("memory update text type", memoryUpdate.merging(["text": 7]) { $1 })
         rejectsEntry("memory update id grammar", memoryUpdate.merging(["id": "mu 1"]) { $1 })
         let card: [String: Any] = [
             "type": "connect_card", "id": "c1", "pluginId": "gmail", "name": "Gmail",
@@ -1589,7 +1596,7 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(decoded.kind, .unknownEntry(type: "poll_card"))
         XCTAssertEqual(decoded.wireType, "entry")
         var malformedKnown = frame
-        malformedKnown["payload"] = ["entry": ["type": "memory_update", "id": "x1", "text": "secret"]]
+        malformedKnown["payload"] = ["entry": ["type": "memory_update", "id": "x1", "note": "secret"]]
         XCTAssertFalse(decodes(AidenBotSessionEvent.self, malformedKnown), "known types still fail closed")
 
         let transport = FakeBotSessionTransport()
@@ -5965,7 +5972,7 @@ final class AidenBotAccessRequestsTests: XCTestCase {
     private func section() throws -> [String: Any] {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "contract", withExtension: "json"))
         let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        XCTAssertEqual(root["contractRevision"] as? Int, 70)
+        XCTAssertEqual(root["contractRevision"] as? Int, 71)
         return try XCTUnwrap(root["botAccessRequests"] as? [String: Any])
     }
     private func decode<T: Decodable>(_ type: T.Type, _ object: Any) throws -> T {

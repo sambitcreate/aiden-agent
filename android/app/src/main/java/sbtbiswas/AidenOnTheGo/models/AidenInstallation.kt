@@ -1,7 +1,16 @@
 package sbtbiswas.AidenOnTheGo.models
 
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.nullable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
@@ -31,6 +40,62 @@ enum class AidenDeviceType {
         }
 }
 
+/** Revision 71: `GET /server`'s `host`, what kind of computer this is. */
+@Serializable
+data class AidenServerHost(val platform: Platform, val kind: Kind) {
+    @Serializable
+    enum class Platform {
+        @SerialName("darwin") DARWIN,
+        @SerialName("linux") LINUX,
+        @SerialName("other") OTHER
+    }
+
+    @Serializable
+    enum class Kind {
+        /** The Aiden app on a Mac or Linux desktop. */
+        @SerialName("desktop") DESKTOP,
+        /** The headless `aiden serve`. */
+        @SerialName("server") SERVER
+    }
+
+    val isMac: Boolean get() = platform == Platform.DARWIN
+    val isHeadlessServer: Boolean get() = kind == Kind.SERVER
+}
+
+/**
+ * Reads `host` tolerantly: a platform this phone doesn't know is still a computer (`other`), and a
+ * host it can't read at all is null, so it never fails `/server`.
+ */
+object AidenServerHostSerializer : KSerializer<AidenServerHost?> {
+    @OptIn(ExperimentalSerializationApi::class)
+    override val descriptor: SerialDescriptor = AidenServerHost.serializer().descriptor.nullable
+
+    @OptIn(ExperimentalSerializationApi::class)
+    override fun serialize(encoder: Encoder, value: AidenServerHost?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeSerializableValue(AidenServerHost.serializer(), value)
+    }
+
+    override fun deserialize(decoder: Decoder): AidenServerHost? {
+        val element = (decoder as? JsonDecoder)?.decodeJsonElement()
+            ?: return decoder.decodeSerializableValue(AidenServerHost.serializer())
+        val fields = element as? JsonObject ?: return null
+        val platform = (fields["platform"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+        val kind = when ((fields["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content) {
+            "desktop" -> AidenServerHost.Kind.DESKTOP
+            "server" -> AidenServerHost.Kind.SERVER
+            else -> return null
+        }
+        return AidenServerHost(
+            platform = when (platform) {
+                "darwin" -> AidenServerHost.Platform.DARWIN
+                "linux" -> AidenServerHost.Platform.LINUX
+                else -> AidenServerHost.Platform.OTHER
+            },
+            kind = kind
+        )
+    }
+}
+
 @Serializable
 data class AidenServer(
     val protocolVersion: Int = AidenRemoteProtocol.VERSION,
@@ -43,7 +108,9 @@ data class AidenServer(
     val deviceName: String? = null,
     val connectionMode: AidenConnectionMode = AidenConnectionMode.LAN,
     val minimumClientVersion: String? = null,
-    @Serializable(with = InstantIso8601Serializer::class) val serverTime: Instant = Instant.now()
+    @Serializable(with = InstantIso8601Serializer::class) val serverTime: Instant = Instant.now(),
+    /** Revision 71: what kind of computer answers. A host this phone can't read is null. */
+    @Serializable(with = AidenServerHostSerializer::class) val host: AidenServerHost? = null
 ) {
     init {
         if (instanceId.isEmpty() || instanceId.length > AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH ||
