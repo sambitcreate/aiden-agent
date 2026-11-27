@@ -55,7 +55,11 @@ struct AidenSearchResultsView: View {
                         let machine = roster.searchMachineName(for: row.id.instanceId, else: details.machineName(for: row))
                             ?? String(localized: "Unknown computer")
                         Button { open(row.route) } label: {
-                            AidenSearchTitleRow(title: row.chatTitle, time: row.chatUpdatedAt.map { AidenSearchTime.text(for: $0, now: now) })
+                            AidenSearchTitleRow(
+                                title: row.chatTitle,
+                                time: row.chatUpdatedAt.map { AidenSearchTime.text(for: $0, now: now) },
+                                hasSeparator: positions[row.id]?.roundsBottom == false
+                            )
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(
@@ -75,7 +79,12 @@ struct AidenSearchResultsView: View {
                     ForEach(bots) { bot in
                         let machine = roster.searchMachineName(for: bot.id.instanceId, else: bot.machineName)
                         Button { open(bot.route) } label: {
-                            AidenSearchTitleRow(title: bot.name, time: AidenSearchTime.text(for: bot.updatedAt, now: now)) {
+                            AidenSearchTitleRow(
+                                title: bot.name,
+                                time: AidenSearchTime.text(for: bot.updatedAt, now: now),
+                                hasSeparator: positions[bot.id]?.roundsBottom == false,
+                                markWidth: 28
+                            ) {
                                 if let avatar = bot.avatar {
                                     AidenBotCanonicalAvatarView(
                                         coordinator: coordinator,
@@ -208,6 +217,10 @@ enum AidenSearchTime {
 private struct AidenSearchTitleRow<Mark: View>: View {
     let title: String
     let time: String?
+    /// An inset line under the row, between it and the next in its card.
+    var hasSeparator = false
+    /// How wide the leading mark is, so the line starts under the title.
+    var markWidth: CGFloat = 0
     @ViewBuilder var mark: () -> Mark
 
     @Environment(\.aidenPalette) private var palette
@@ -233,6 +246,13 @@ private struct AidenSearchTitleRow<Mark: View>: View {
         .padding(.vertical, min(verticalPadding, 18))
         .padding(.horizontal, AidenSpacing.l)
         .frame(minHeight: 44)
+        .overlay(alignment: .bottom) {
+            if hasSeparator {
+                Divider()
+                    .padding(.leading, AidenSpacing.l + (markWidth > 0 ? markWidth + AidenSpacing.m : 0))
+                    .padding(.trailing, AidenSpacing.l)
+            }
+        }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
@@ -240,8 +260,8 @@ private struct AidenSearchTitleRow<Mark: View>: View {
 }
 
 private extension AidenSearchTitleRow where Mark == EmptyView {
-    init(title: String, time: String?) {
-        self.init(title: title, time: time) { EmptyView() }
+    init(title: String, time: String?, hasSeparator: Bool) {
+        self.init(title: title, time: time, hasSeparator: hasSeparator) { EmptyView() }
     }
 }
 

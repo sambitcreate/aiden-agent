@@ -54,7 +54,9 @@ struct AidenSearchPage: View {
         .padding(.top, AidenSpacing.s)
         .frame(maxWidth: 640)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.sidebar.ignoresSafeArea())
+        // The canvas, as the list's headings and card ground are, so the
+        // headings sit on the page rather than on a band of their own.
+        .background(palette.canvas.ignoresSafeArea())
         .foregroundStyle(palette.foreground)
         // A new query or scope asks again; the model drops an older answer.
         .task(id: RunKey(query: model.trimmedQuery, scope: model.scope)) { await model.run() }
