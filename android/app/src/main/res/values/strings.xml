@@ -1382,4 +1382,17 @@
     <string name="git_hidden_body">The computer didn\'t share these files with this phone.</string>
     <string name="git_hidden_commit_unavailable">Commit is unavailable because these changes are hidden.</string>
     <string name="git_hidden_commit_unavailable_reason">Commit is unavailable because these changes are hidden. %1$s</string>
+    <!-- A settled run's folded work and the changes it made -->
+    <plurals name="run_fold_failed">
+        <item quantity="one">%1$d failed</item>
+        <item quantity="other">%1$d failed</item>
+    </plurals>
+    <plurals name="run_changes_title">
+        <item quantity="one">%1$d file changed</item>
+        <item quantity="other">%1$d files changed</item>
+    </plurals>
+    <string name="run_changes_more">and %1$d more</string>
+    <string name="run_changes_lines">%1$d lines added, %2$d removed</string>
+    <string name="run_changes_review">Review</string>
+    <string name="run_changes_commit">Commit</string>
 </resources>
