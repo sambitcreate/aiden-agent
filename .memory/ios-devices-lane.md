@@ -1,0 +1,14 @@
+# iOS Devices lane (3B): Computer, Scheduled, Pair (2026-11-27)
+
+Plan: `docs/plans/ios-new-direction-upgrade-plan.md` rows 22, 18, 23 and the Devices lane row. Built locally on `lane/devices-computer-scheduled-pair`, not merged.
+
+- Computer (22): `Features/Shell/AidenMachineDetailView.swift`. One status dot, one details card, rename through `Features/Shared/AidenMachineEditSheet.swift`, Forget is the only destructive action and the last thing in the scroll, not a pinned bar: pinned, it sat under the bottom bars' edge and failed the audit's contrast check. The keep-awake row has a slot but waits on its server contract.
+  - The loading state uses the large title too: a page pushed with an inline bar stays inline after it switches to large.
+  - The main audit waits for the Computers bar to leave before auditing this page (`waitForThePushToSettle`); auditing mid-push flags every text on the screen.
+- Scheduled (18): `Features/Remote/AidenScheduledTasksListView.swift` (`AidenScheduledListContent.resolve` decides placeholders, empty, no access or tasks). Rows are `AidenScheduledTaskRow` sorted by name (`model.tasksByName`). A switch is optimistic: `pendingEnabled[id]` shows the flip at once, `enabledSavesInFlight` keeps one save per task out, and flips made meanwhile send one more call only if the last choice still differs from the Mac. A refusal drops the pending value and shows the reason.
+  - Error-then-reload: `load()` clears `presentedError` when it succeeds, so every catch that reloads now reloads first and sets the reason after (setEnabled, save, remove, run, and two more).
+  - `AidenScheduledTasksModel` takes an injected `AidenScheduledRunNotifier`. Tests must pass one with a silent `AidenRunAlertCenter`: the shared notifier asks UNUserNotificationCenter for permission, which never answers on a fresh simulator and hangs `load()`.
+  - Demo: `task_test_sweep` has a failed last run; the studio Mac answers pause and resume.
+- Pair (23): `Features/Remote/AidenAddComputerLayout.swift` (`AidenPairingCamera`, `AidenAddComputerLayout.resolve`, `AidenNearbyComputerRow`) and `AidenPairingView.swift`. A focused field scrolls the fields above the keyboard (`ScrollViewReader`, anchor `pairing-manual-entry`). The camera leads (`AidenScanViewfinder`), then "Nearby on Wi-Fi", then "Enter address and code" in the bottom bar, which opens the fields; once the fields hold text, an error or a picked nearby address they stay open. The camera-permission alert is gone; denied shows a caption with Open Settings. `startCamera()` is async (`AVCaptureDevice.requestAccess`) with a stale guard. The scanner Coordinator still uses a DispatchQueue because AVFoundation's delegate needs one.
+  - The simulator has no camera, so screenshots and UI tests show the "no camera" caption.
+  - UI tests tap "Enter address and code" before typing; the confirm checkmark is gone and the bar button is "Connect".
