@@ -55,12 +55,21 @@ private struct AidenTypeModifier: ViewModifier {
 struct AidenLargeTitlePage<Content: View>: View {
     let title: LocalizedStringKey
     var subtitle: LocalizedStringKey?
+    /// `.inline` for a page pushed under a header of its own (a Bot profile's
+    /// Memory, a workspace's Git), where a second large title would repeat it.
+    var titleDisplayMode: NavigationBarItem.TitleDisplayMode = .large
     @ViewBuilder let content: () -> Content
     @Environment(\.aidenPalette) private var palette
 
-    init(_ title: LocalizedStringKey, subtitle: LocalizedStringKey? = nil, @ViewBuilder content: @escaping () -> Content) {
+    init(
+        _ title: LocalizedStringKey,
+        subtitle: LocalizedStringKey? = nil,
+        titleDisplayMode: NavigationBarItem.TitleDisplayMode = .large,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
         self.title = title
         self.subtitle = subtitle
+        self.titleDisplayMode = titleDisplayMode
         self.content = content
     }
 
@@ -84,7 +93,7 @@ struct AidenLargeTitlePage<Content: View>: View {
         .scrollContentBackground(.hidden)
         .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
         .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(titleDisplayMode)
     }
 }
 

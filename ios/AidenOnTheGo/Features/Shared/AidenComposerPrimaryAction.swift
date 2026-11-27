@@ -1,0 +1,235 @@
+import SwiftUI
+
+/// What the composer's one round button does right now. With text it sends;
+/// while a run goes and the field is empty it stops; with an empty field and
+/// a microphone it talks (tap to start, or hold and speak); while listening it
+/// ends the recording.
+enum AidenComposerPrimaryActionState: Equatable, Sendable {
+    case send(isEnabled: Bool)
+    case stop(isEnabled: Bool)
+    case talk(isEnabled: Bool)
+    case recording
+
+    static func resolve(
+        hasText: Bool,
+        canSend: Bool,
+        isRunning: Bool,
+        canStop: Bool,
+        voiceAvailable: Bool,
+        isRecording: Bool
+    ) -> Self {
+        if isRecording { return .recording }
+        // Text always wins: typing during a run queues the next message.
+        if hasText { return .send(isEnabled: canSend) }
+        if isRunning { return .stop(isEnabled: canStop) }
+        if voiceAvailable { return .talk(isEnabled: true) }
+        return .send(isEnabled: false)
+    }
+
+    /// Talk and recording read a press as a tap or a hold; send and stop only tap.
+    var acceptsHold: Bool {
+        switch self {
+        case let .talk(isEnabled): isEnabled
+        case .recording: true
+        case .send, .stop: false
+        }
+    }
+
+    var isEnabled: Bool {
+        switch self {
+        case let .send(isEnabled), let .stop(isEnabled), let .talk(isEnabled): isEnabled
+        case .recording: true
+        }
+    }
+}
+
+/// Tells a tap from a hold on the talk button. A press that lasts past the
+/// hold delay begins hold-to-talk, and letting go ends it; a shorter press is
+/// a tap. A SwiftUI button reports its release (`pressEnded`) and its action
+/// (`activated`) in no fixed order, and only the release when the finger
+/// slides off, so each hold ends exactly once whichever arrives first.
+struct AidenHoldToTalkTracker: Equatable, Sendable {
+    enum Event: Equatable, Sendable { case tap, holdBegan, holdEnded }
+
+    static let holdDelay: Duration = .milliseconds(300)
+
+    private(set) var isPressed = false
+    private(set) var isHolding = false
+    /// The release already ended a hold; the action that may follow is spent.
+    private var releaseEndedHold = false
+
+    mutating func press() {
+        isPressed = true
+        isHolding = false
+        releaseEndedHold = false
+    }
+
+    mutating func holdTimerFired() -> Event? {
+        guard isPressed, !isHolding else { return nil }
+        isHolding = true
+        return .holdBegan
+    }
+
+    mutating func pressEnded() -> Event? {
+        guard isPressed else { return nil }
+        isPressed = false
+        guard isHolding else { return nil }
+        isHolding = false
+        releaseEndedHold = true
+        return .holdEnded
+    }
+
+    mutating func activated() -> Event? {
+        if releaseEndedHold {
+            releaseEndedHold = false
+            return nil
+        }
+        if isHolding {
+            isHolding = false
+            isPressed = false
+            return .holdEnded
+        }
+        return .tap
+    }
+}
+
+/// The composer's round primary button: Send, Stop or Talk in one place, so
+/// the field never shifts as the state changes. It matches the existing
+/// `AidenComposerSendButton` and `AidenComposerStopButton` and sizes with them.
+struct AidenComposerPrimaryAction: View {
+    let state: AidenComposerPrimaryActionState
+    var onSend: () -> Void = {}
+    var onStop: () -> Void = {}
+    /// A tap on Talk (start listening) or on the recording button (stop).
+    var onTalkTap: () -> Void = {}
+    var onHoldBegan: () -> Void = {}
+    var onHoldEnded: () -> Void = {}
+
+    @AidenComposerActionSize private var actionSize
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @State private var tracker = AidenHoldToTalkTracker()
+    @State private var isPressed = false
+
+    var body: some View {
+        Button(action: activate) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .frame(width: actionSize, height: actionSize)
+        }
+        .buttonStyle(AidenComposerPrimaryActionStyle(state: state, isPressed: $isPressed))
+        .disabled(!state.isEnabled)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: state)
+        .onChange(of: isPressed) { _, pressed in
+            guard state.acceptsHold else { return }
+            if pressed { tracker.press() } else { deliver(tracker.pressEnded()) }
+        }
+        .task(id: isPressed) {
+            guard isPressed, state.acceptsHold else { return }
+            try? await Task.sleep(for: AidenHoldToTalkTracker.holdDelay)
+            guard !Task.isCancelled else { return }
+            deliver(tracker.holdTimerFired())
+        }
+        .accessibilityLabel(label)
+        .accessibilityHint(state == .talk(isEnabled: true) ? Text("Or hold and speak, then let go") : Text(""))
+    }
+
+    private var symbol: String {
+        switch state {
+        case .send: "arrow.up"
+        case .stop: "stop.fill"
+        case .talk: "waveform"
+        case .recording: "stop.fill"
+        }
+    }
+
+    private var label: Text {
+        switch state {
+        case .send: Text("Send")
+        case .stop: Text("Stop")
+        case .talk: Text("Talk")
+        case .recording: Text("Stop recording")
+        }
+    }
+
+    private func activate() {
+        switch state {
+        case .send: onSend()
+        case .stop: onStop()
+        case .talk, .recording: deliver(tracker.activated())
+        }
+    }
+
+    private func deliver(_ event: AidenHoldToTalkTracker.Event?) {
+        switch event {
+        case .tap: onTalkTap()
+        case .holdBegan: onHoldBegan()
+        case .holdEnded: onHoldEnded()
+        case nil: break
+        }
+    }
+}
+
+/// Paints the state's fill and reports the press, which the hold timer reads.
+private struct AidenComposerPrimaryActionStyle: ButtonStyle {
+    let state: AidenComposerPrimaryActionState
+    @Binding var isPressed: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        AidenComposerPrimaryActionBody(label: configuration.label, state: state, isPressed: configuration.isPressed)
+            .onChange(of: configuration.isPressed, initial: false) { _, pressed in isPressed = pressed }
+    }
+}
+
+private struct AidenComposerPrimaryActionBody<Label: View>: View {
+    let label: Label
+    let state: AidenComposerPrimaryActionState
+    let isPressed: Bool
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        label
+            .foregroundStyle(foreground)
+            .background(fill, in: Circle())
+            .contentShape(Circle())
+    }
+
+    private var foreground: Color {
+        guard isEnabled else { return palette.secondary }
+        return switch state {
+        case .stop: palette.danger
+        case .recording: Color(aidenHex: palette.solidFill(.danger).contentHex)
+        case .send, .talk: Color(aidenHex: palette.solidFill(.accent).contentHex)
+        }
+    }
+
+    private var fill: Color {
+        guard isEnabled else { return palette.foreground.opacity(colorScheme == .dark ? 0.18 : 0.12) }
+        switch state {
+        case .stop:
+            return palette.danger.opacity(isPressed ? 0.24 : 0.14)
+        case .recording:
+            let solid = palette.solidFill(.danger)
+            return Color(aidenHex: isPressed ? solid.pressedHex : solid.fillHex)
+        case .send, .talk:
+            let solid = palette.solidFill(.accent)
+            return Color(aidenHex: isPressed ? solid.pressedHex : solid.fillHex)
+        }
+    }
+}
+
+#Preview("Composer primary action") {
+    HStack(spacing: AidenSpacing.l) {
+        AidenComposerPrimaryAction(state: .send(isEnabled: true))
+        AidenComposerPrimaryAction(state: .send(isEnabled: false))
+        AidenComposerPrimaryAction(state: .stop(isEnabled: true))
+        AidenComposerPrimaryAction(state: .talk(isEnabled: true))
+        AidenComposerPrimaryAction(state: .recording)
+    }
+    .padding()
+}

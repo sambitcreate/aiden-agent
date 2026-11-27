@@ -257,25 +257,30 @@ struct AidenSwatchGrid<Item: Identifiable>: View {
 struct AidenStatHero<Accessory: View>: View {
     let value: String
     let caption: LocalizedStringKey
+    /// The figure hasn't arrived: it draws as a redacted placeholder of the
+    /// same size, so the page doesn't jump when it does.
+    var isPlaceholder = false
     @ViewBuilder let accessory: () -> Accessory
     @Environment(\.aidenPalette) private var palette
 
     /// `value` is a figure and draws as it is; `caption` is looked up.
-    init(value: String, caption: LocalizedStringKey, @ViewBuilder accessory: @escaping () -> Accessory) {
+    init(value: String, caption: LocalizedStringKey, isPlaceholder: Bool = false, @ViewBuilder accessory: @escaping () -> Accessory) {
         self.value = value
         self.caption = caption
+        self.isPlaceholder = isPlaceholder
         self.accessory = accessory
     }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: value)
+                Text(verbatim: isPlaceholder ? "00,000" : value)
                     .aidenType(.statHero)
                     .monospacedDigit()
                     .foregroundStyle(palette.foreground)
                     .minimumScaleFactor(0.6)
                     .lineLimit(1)
+                    .redacted(reason: isPlaceholder ? .placeholder : [])
                 Text(caption)
                     .aidenType(.statCaption)
                     .foregroundStyle(palette.secondary)
@@ -284,12 +289,13 @@ struct AidenStatHero<Accessory: View>: View {
             accessory()
         }
         .accessibilityElement(children: .combine)
+        .accessibilityValue(isPlaceholder ? Text("Loading") : Text(""))
     }
 }
 
 extension AidenStatHero where Accessory == EmptyView {
-    init(value: String, caption: LocalizedStringKey) {
-        self.init(value: value, caption: caption) { EmptyView() }
+    init(value: String, caption: LocalizedStringKey, isPlaceholder: Bool = false) {
+        self.init(value: value, caption: caption, isPlaceholder: isPlaceholder) { EmptyView() }
     }
 }
 
