@@ -98,7 +98,7 @@ data class AidenWorkspaceArtifactSummary(
 
     companion object {
         const val PAGE = "page"
-        const val MAX_TITLE_LENGTH = 80
+        const val MAX_TITLE_LENGTH = 120
         private val ID = Regex("^[A-Za-z0-9_-]{1,64}$")
 
         /** The only ids that go into the document route. */

@@ -1216,7 +1216,7 @@ struct AidenWorkspaceArtifactKind: RawRepresentable, Codable, Hashable, Sendable
 
 /// Revision 71: one saved page in a workspace, by name. Never a path.
 struct AidenWorkspaceArtifactSummary: Decodable, Equatable, Identifiable, Sendable {
-    static let maxTitleLength = 80
+    static let maxTitleLength = 120
 
     let id: String
     let title: String

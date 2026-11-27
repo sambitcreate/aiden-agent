@@ -95,6 +95,7 @@ enum AidenDemoFull {
         }
         registerSchedules(instanceId: id, host: host, responder: responder, now: now)
         registerGit(instanceId: id, responder: responder)
+        AidenDemoRevision71.register(instanceId: id, host: host, responder: responder, now: now)
     }
 
     // MARK: Bots
@@ -115,7 +116,10 @@ enum AidenDemoFull {
 
     private static func botList(base: Data, host: Host, now: Date) -> Data {
         var list = object(base)
-        list["bots"] = (list["bots"] as? [[String: Any]] ?? []) + [summary(host: host, now: now)]
+        list["bots"] = ((list["bots"] as? [[String: Any]] ?? []) + [summary(host: host, now: now)]).map { bot in
+            // Revision 71 recency, as a Mac sends it once the phone asked for it.
+            bot.merging(AidenDemoRevision71.recency(botId: bot["id"] as? String ?? "", host: host, now: now)) { $1 }
+        }
         return data(list)
     }
 
@@ -332,7 +336,9 @@ enum AidenDemoFull {
             let local = total / 3
             return Day(daysAgo: daysAgo, hosted: total - local, local: local, failed: daysAgo % 11 == 0 ? 1 : 0)
         }
-        let rangeDays = ["7d": 7, "30d": 30, "90d": 90, "1y": 365][range]
+        // `month` starts on the first of the current month, as on the Mac.
+        let monthDays = calendar.component(.day, from: today)
+        let rangeDays = ["7d": 7, "30d": 30, "90d": 90, "1y": 365, "month": monthDays][range]
         let oldest = history.map(\.daysAgo).max() ?? 0
         let span = rangeDays ?? (oldest + 1)
         let inRange = history.filter { $0.daysAgo < span }.sorted { $0.daysAgo > $1.daysAgo }

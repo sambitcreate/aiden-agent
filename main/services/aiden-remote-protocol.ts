@@ -10841,7 +10841,7 @@ export const AIDEN_REMOTE_WORKSPACE_ARTIFACT_KINDS = ["page"] as const;
 export type AidenRemoteWorkspaceArtifactKind = (typeof AIDEN_REMOTE_WORKSPACE_ARTIFACT_KINDS)[number];
 /** Revision 71: the most artifacts one list carries; a workspace holds far fewer. */
 export const AIDEN_REMOTE_WORKSPACE_ARTIFACT_LIST_MAX = 100;
-export const AIDEN_REMOTE_WORKSPACE_ARTIFACT_TITLE_MAX_CHARS = 80;
+export const AIDEN_REMOTE_WORKSPACE_ARTIFACT_TITLE_MAX_CHARS = 120;
 const AIDEN_REMOTE_WORKSPACE_ARTIFACT_ID = /^[A-Za-z0-9_-]{1,64}$/u;
 
 /** Revision 71: one saved page in a workspace. Never a path. */

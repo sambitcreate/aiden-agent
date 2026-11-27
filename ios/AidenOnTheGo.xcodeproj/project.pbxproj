@@ -57,10 +57,12 @@
 		D85700000000000000000003 /* AidenBotAllowed.swift in Sources */ = {isa = PBXBuildFile; fileRef = D85700000000000000000004 /* AidenBotAllowed.swift */; };
 		DE30000000000000000000A1 /* AidenDemoHosts.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE30000000000000000000A2 /* AidenDemoHosts.swift */; };
 		B6B000000000000000000009 /* AidenDemoBotUX.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6B100000000000000000009 /* AidenDemoBotUX.swift */; };
+		71D7E0000000000000000001 /* AidenDemoRevision71.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71D7E1000000000000000001 /* AidenDemoRevision71.swift */; };
 		FD1A00000000000000000004 /* AidenDemoFoundationRoutes.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD1A00000000000000000104 /* AidenDemoFoundationRoutes.swift */; };
 		A7D600000000000000000004 /* AidenDemoAgentSlider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D500000000000000000004 /* AidenDemoAgentSlider.swift */; };
 		B5C300000000000000000003 /* AidenPreviewFixtureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5C300000000000000000013 /* AidenPreviewFixtureView.swift */; };
 		DE30000000000000000000B1 /* AidenDemoHostsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE30000000000000000000B2 /* AidenDemoHostsTests.swift */; };
+		71D7E2000000000000000001 /* AidenDemoRevision71Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71D7E3000000000000000001 /* AidenDemoRevision71Tests.swift */; };
 		A0E200000000000000000003 /* AidenHostConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E200000000000000000013 /* AidenHostConnectionTests.swift */; };
 		A0E200000000000000000001 /* AidenHostConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E200000000000000000011 /* AidenHostConnection.swift */; };
 		A0E200000000000000000004 /* AidenHostRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E200000000000000000014 /* AidenHostRegistry.swift */; };
@@ -417,10 +419,12 @@
 		D85700000000000000000004 /* AidenBotAllowed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotAllowed.swift; sourceTree = "<group>"; };
 		DE30000000000000000000A2 /* AidenDemoHosts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenDemoHosts.swift; sourceTree = "<group>"; };
 		B6B100000000000000000009 /* AidenDemoBotUX.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenDemoBotUX.swift; sourceTree = "<group>"; };
+		71D7E1000000000000000001 /* AidenDemoRevision71.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenDemoRevision71.swift; sourceTree = "<group>"; };
 		FD1A00000000000000000104 /* AidenDemoFoundationRoutes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenDemoFoundationRoutes.swift; sourceTree = "<group>"; };
 		A7D500000000000000000004 /* AidenDemoAgentSlider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AidenDemoAgentSlider.swift"; sourceTree = "<group>"; };
 		B5C300000000000000000013 /* AidenPreviewFixtureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenPreviewFixtureView.swift; sourceTree = "<group>"; };
 		DE30000000000000000000B2 /* AidenDemoHostsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenDemoHostsTests.swift; sourceTree = "<group>"; };
+		71D7E3000000000000000001 /* AidenDemoRevision71Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenDemoRevision71Tests.swift; sourceTree = "<group>"; };
 		A0E200000000000000000013 /* AidenHostConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenHostConnectionTests.swift; sourceTree = "<group>"; };
 		A0E200000000000000000011 /* AidenHostConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenHostConnection.swift; sourceTree = "<group>"; };
 		A0E200000000000000000014 /* AidenHostRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenHostRegistry.swift; sourceTree = "<group>"; };
@@ -802,6 +806,7 @@
 				B5A7E0000000000000000013 /* AidenBotSpriteTests.swift */,
 				D85700000000000000000002 /* AidenBotAllowedTests.swift */,
 				DE30000000000000000000B2 /* AidenDemoHostsTests.swift */,
+				71D7E3000000000000000001 /* AidenDemoRevision71Tests.swift */,
 				A0E200000000000000000013 /* AidenHostConnectionTests.swift */,
 				A0E200000000000000000018 /* AidenHostConnectSchedulerTests.swift */,
 				A2E000000000000000000013 /* AidenAppShellTests.swift */,
@@ -1013,6 +1018,7 @@
 			children = (
 				DE30000000000000000000A2 /* AidenDemoHosts.swift */,
 				B6B100000000000000000009 /* AidenDemoBotUX.swift */,
+				71D7E1000000000000000001 /* AidenDemoRevision71.swift */,
 				FD1A00000000000000000104 /* AidenDemoFoundationRoutes.swift */,
 				A7D500000000000000000004 /* AidenDemoAgentSlider.swift */,
 				B5C300000000000000000013 /* AidenPreviewFixtureView.swift */,
@@ -1485,6 +1491,7 @@
 				B07A00000000000000000001 /* AidenBotChatToolsView.swift in Sources */,
 				DE30000000000000000000A1 /* AidenDemoHosts.swift in Sources */,
 				B6B000000000000000000009 /* AidenDemoBotUX.swift in Sources */,
+				71D7E0000000000000000001 /* AidenDemoRevision71.swift in Sources */,
 				FD1A00000000000000000004 /* AidenDemoFoundationRoutes.swift in Sources */,
 				A7D600000000000000000004 /* AidenDemoAgentSlider.swift in Sources */,
 				B5C300000000000000000003 /* AidenPreviewFixtureView.swift in Sources */,
@@ -1725,6 +1732,7 @@
 				B5A7E0000000000000000003 /* AidenBotSpriteTests.swift in Sources */,
 				D85700000000000000000001 /* AidenBotAllowedTests.swift in Sources */,
 				DE30000000000000000000B1 /* AidenDemoHostsTests.swift in Sources */,
+				71D7E2000000000000000001 /* AidenDemoRevision71Tests.swift in Sources */,
 				A0E200000000000000000003 /* AidenHostConnectionTests.swift in Sources */,
 				A0E200000000000000000008 /* AidenHostConnectSchedulerTests.swift in Sources */,
 				A2E000000000000000000003 /* AidenAppShellTests.swift in Sources */,

@@ -1643,7 +1643,9 @@ final class AidenRemoteClientTests: XCTestCase {
         pathLike["id"] = "../notes"
         XCTAssertThrowsError(try decodeJSON(AidenWorkspaceArtifactList.self, ["artifacts": [pathLike]]))
         var longTitle = pages[0]
-        longTitle["title"] = String(repeating: "t", count: 81)
+        longTitle["title"] = String(repeating: "t", count: 119) + "é"
+        XCTAssertEqual(try decodeJSON(AidenWorkspaceArtifactList.self, ["artifacts": [longTitle]]).artifacts.first?.title.count, 120)
+        longTitle["title"] = String(repeating: "t", count: 121)
         XCTAssertThrowsError(try decodeJSON(AidenWorkspaceArtifactList.self, ["artifacts": [longTitle]]))
         XCTAssertThrowsError(try decodeJSON(AidenWorkspaceArtifactList.self, ["artifacts": [pages[0], pages[0]]]))
 

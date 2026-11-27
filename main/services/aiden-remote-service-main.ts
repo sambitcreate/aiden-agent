@@ -1197,14 +1197,18 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             persistIdempotency: (snapshot) => operationStore.save(snapshot),
             onPushed: (result) => pullRequestBranchPushed(result.pullRequestRepository),
           });
-          const { keepAwakeStatus } = await import("./keep-awake/keep-awake-main.js");
+          const { applyKeepAwakeEnabled, keepAwakeStatus } = await import("./keep-awake/keep-awake-main.js");
           const schedules = new AidenRemoteScheduleService({
             application: scheduledTaskApplicationService,
             models,
             idempotency,
             persistIdempotency: (snapshot) => operationStore.save(snapshot),
             // Revision 71: the Scheduled tasks keep-awake switch on phones.
-            keepAwake: { supported: hostPlatformCapabilities().keepAwake, holding: () => keepAwakeStatus().holding },
+            keepAwake: {
+              supported: hostPlatformCapabilities().keepAwake,
+              holding: () => keepAwakeStatus().holding,
+              apply: applyKeepAwakeEnabled,
+            },
           });
           const hostRuns = new AidenRemoteHostRunService({
             registry: hostRunRegistry,

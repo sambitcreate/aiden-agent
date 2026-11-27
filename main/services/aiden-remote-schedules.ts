@@ -246,7 +246,11 @@ export class AidenRemoteScheduleService {
        * says whether a power-save hold is on right now. Absent (the headless
        * server): `GET|PATCH /server/keep-awake` are `not_found`.
        */
-      keepAwake?: { supported: boolean; holding?: () => boolean };
+      /**
+       * `apply` hands a saved switch to the keep-awake controller at once, so
+       * the PATCH answer's `active` is what the computer does after the change.
+       */
+      keepAwake?: { supported: boolean; holding?: () => boolean; apply?: (enabled: boolean) => void };
     },
   ) {
     this.idempotency = options.idempotency ?? new AidenIdempotencyLedger();
@@ -595,6 +599,7 @@ export class AidenRemoteScheduleService {
       const saved = await this.options.application.updateSettings(revision, { keepAwakeWhileWorking: record.enabled }, {
         revisionOf: remoteKeepAwakeRevision,
       });
+      keepAwake.apply?.(saved.value.keepAwakeWhileWorking);
       return keepAwakeView(saved.value, keepAwake);
     } catch (error) { mapError(error); }
   }

@@ -8110,10 +8110,19 @@ test("revision 71: keep-awake reads with schedule:read and changes only with sch
       return { value: settings };
     },
   };
+  // The real controller, with one run in progress: it holds exactly while the switch is on.
+  const { KeepAwakeController } = await import("./keep-awake/keep-awake-core.js");
+  const controller = new KeepAwakeController<number, number>({
+    blocker: { start: () => 1, stop: () => undefined },
+    clock: { now: () => 0, setTimeout: () => 0, clearTimeout: () => undefined },
+    idleSeconds: () => 0,
+    enabled: false,
+  });
+  controller.addInput({ read: () => ({ reasons: [{ kind: "chat", id: "chat_1" }] }) });
   const makeService = (supported: boolean) => new AidenRemoteScheduleService({
     application: application as never,
     models: {} as never,
-    keepAwake: { supported, holding: () => true },
+    keepAwake: { supported, holding: () => controller.status().holding, apply: (enabled: boolean) => controller.setEnabled(enabled) },
   } as never);
   const keepAwakeOf = (service: InstanceType<typeof AidenRemoteScheduleService>) => ({
     supportsKeepAwake: service.supportsKeepAwake,
@@ -8130,7 +8139,7 @@ test("revision 71: keep-awake reads with schedule:read and changes only with sch
   const app = await fixture({ capabilities: ["server:read", "schedule:read", "schedule:write"], keepAwake: keepAwakeOf(makeService(true)) });
   try {
     const read = parseAidenRemoteKeepAwakeStatus(await (await fetch(`${app.base}/server/keep-awake`, { headers })).json());
-    assert.deepEqual([read.supported, read.enabled, read.active], [true, false, true]);
+    assert.deepEqual([read.supported, read.enabled, read.active], [true, false, false]);
 
     assert.equal((await patch(app.base, read.revision, { enabled: true })).status, 409, "no foreground confirmation");
     assert.equal((await patch(app.base, read.revision, { enabled: "yes", confirmedForeground: true })).status, 400);
@@ -8142,10 +8151,13 @@ test("revision 71: keep-awake reads with schedule:read and changes only with sch
     assert.equal(turnedOn.status, 200);
     const on = parseAidenRemoteKeepAwakeStatus(await turnedOn.json());
     assert.equal(on.enabled, true);
+    assert.equal(on.active, true, "the answer shows the hold the switch starts, not the state before it");
     assert.notEqual(on.revision, read.revision);
     assert.deepEqual(writes, [{ keepAwakeWhileWorking: true }], "nothing else in the settings changes");
     // The old revision is stale now.
     assert.equal((await patch(app.base, read.revision, { enabled: false, confirmedForeground: true })).status, 409);
+    const off = parseAidenRemoteKeepAwakeStatus(await (await patch(app.base, on.revision, { enabled: false, confirmedForeground: true })).json());
+    assert.deepEqual([off.enabled, off.active], [false, false], "turning it off during a run lets go at once");
   } finally {
     await app.close();
   }
@@ -8176,6 +8188,7 @@ test("revision 71: keep-awake reads with schedule:read and changes only with sch
   } finally {
     await headless.close();
   }
+  controller.dispose();
 });
 
 test("revision 71: a workspace's saved pages list by name and open as sandboxed snapshots, never by path", async () => {
@@ -8190,12 +8203,16 @@ test("revision 71: a workspace's saved pages list by name and open as sandboxed 
     snapshot: { revision: 1, refreshedAt: updatedAt, sources: { metrics: { dataJson: '{"count":3}' } } },
     digest: "digest",
   });
+  const { MAX_HTML_ARTIFACT_TITLE_CHARS } = await import("../../renderer/shared/generative-ui.js");
+  const longTitle = "Quarterly revenue by region ".repeat(10).slice(0, MAX_HTML_ARTIFACT_TITLE_CHARS - 1) + "é";
   const listed: string[] = [];
   const rendered: Array<{ source: unknown; appearance: unknown }> = [];
   const views = [
     page("artifact_fixture_01", "Weekly metrics", Date.parse("2026-08-18T18:20:00.000Z")),
     page("artifact_fixture_02", "Release checklist", Date.parse("2026-08-19T14:00:00.000Z")),
     page("artifact/../escape", "Unsafe id", Date.parse("2026-08-20T00:00:00.000Z")),
+    // The longest title the desktop accepts for a saved page still reaches the phone.
+    page("artifact_fixture_03", longTitle, Date.parse("2026-08-17T09:00:00.000Z")),
   ];
   const service = (render: boolean) => new AidenRemoteWorkspaceArtifactService({
     list: async (workspaceId) => {
@@ -8220,6 +8237,7 @@ test("revision 71: a workspace's saved pages list by name and open as sandboxed 
     assert.deepEqual(list.artifacts, [
       { id: "artifact_fixture_02", title: "Release checklist", kind: "page", updatedAt: "2026-08-19T14:00:00.000Z" },
       { id: "artifact_fixture_01", title: "Weekly metrics", kind: "page", updatedAt: "2026-08-18T18:20:00.000Z" },
+      { id: "artifact_fixture_03", title: longTitle, kind: "page", updatedAt: "2026-08-17T09:00:00.000Z" },
     ]);
     assert.equal(JSON.stringify(body).includes("markup"), false, "only the summary leaves the host");
 
@@ -8242,6 +8260,7 @@ test("revision 71: a workspace's saved pages list by name and open as sandboxed 
     });
     assert.equal(again.status, 304);
 
+    assert.equal((await fetch(`${app.base}/workspaces/workspace-1/artifacts/artifact_fixture_03/document`, { headers })).status, 200);
     assert.equal((await fetch(`${app.base}/workspaces/workspace-1/artifacts/artifact_missing/document`, { headers })).status, 404);
     assert.equal((await fetch(`${app.base}/workspaces/workspace-1/artifacts/artifact_fixture_01/document?scheme=sepia`, { headers })).status, 400);
     // A workspace the device can't read names none of its pages.

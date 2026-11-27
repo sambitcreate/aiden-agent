@@ -244,7 +244,7 @@ class AidenRemotePhoneDirectionContractTest {
         )
         assertEquals("board", newer.artifacts.single().kind)
         assertTrue(newer.truncated)
-        for (bad in listOf(page.with("id", JsonPrimitive("../notes")), page.with("title", JsonPrimitive("t".repeat(81))))) {
+        for (bad in listOf(page.with("id", JsonPrimitive("../notes")), page.with("title", JsonPrimitive("t".repeat(121))))) {
             assertThrows(Exception::class.java) {
                 plain.decodeFromJsonElement(AidenWorkspaceArtifactList.serializer(), JsonObject(mapOf("artifacts" to JsonArray(listOf(bad)))))
             }
