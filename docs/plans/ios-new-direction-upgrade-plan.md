@@ -52,9 +52,9 @@ Efforts are S (up to a day), M (a few days), L (a week or more) and XL (a projec
 | 11 | Bot profile at a glance | Bot profile sheet with inline editing | 2B | UI; editing moves to an Edit page | L |
 | 25 | Bot memory | Memory page | 2B | Copy on three platforms + UI | S + M |
 | 26 | Delete Bot | System alert | 2B | UI + client model (optimistic delete) | M |
-| 15 | Workspaces: Active / Archived, "branch · N changes" | Workspaces list | 3A | Server fill (no revision) + UI | S + S/M |
+| 15 | Workspaces: Active / Archived, "branch · N changes" (UI built 2026-11-27: segmented Active and Archived, the row line from the list's own git fields, skeletons while the first list loads, search left to the drawer; the server fill is still open) | Workspaces list | 3A | Server fill (no revision) + UI | S + S/M |
 | 16 | Workspace detail: Files, Git and Artifacts tiles, mode picker, running row | Workspace detail, plus a **blank-sheet bug** | 3A | UI; Artifacts and mode Option B are server contracts | M + M |
-| 17 | Git review | Git screen with raw `.green` / `.red` / `.orange` (`:1541-1565`) | 3A | UI + demo routes | M |
+| 17 | Git review (built 2026-11-27: the branch as the title with +/− totals, a file card whose marks follow the commit scope, a filled message field, Commit pinned at the bottom, Push, Compare and branches under More, diffs in semantic fills, and demo routes for commit, push, compare, checkout, branch and worktree) | Git screen with raw `.green` / `.red` / `.orange` (`:1541-1565`) | 3A | UI + demo routes | M |
 | 08 | Workspace run: "Edited N files" card, headline with elapsed time | Run transcript with a duplicate "Worked for" footer | 3A | UI on iOS and Android, no server change | M + M |
 | 14 | Search with All / Chats / Bots scopes | Search tab | 3B | UI-only (Files search deferred) | S–M |
 | 18 | Scheduled tasks | Scheduled list | 3B | UI + demo route | S–M |
