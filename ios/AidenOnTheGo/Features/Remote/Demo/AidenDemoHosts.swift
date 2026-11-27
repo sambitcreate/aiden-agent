@@ -923,6 +923,9 @@ enum AidenDemoHosts {
                     baseBotDetail: AidenDemoContent.botDetailJSON()
                 )
             }
+            if let row = rows.first(where: { $0["id"] as? String == AidenDemoWorkspaceRun.chatId }) {
+                AidenDemoWorkspaceRun.register(instanceId: id, row: row, responder: responder)
+            }
         }
     }
 
