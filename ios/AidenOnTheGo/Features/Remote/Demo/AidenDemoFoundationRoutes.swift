@@ -73,6 +73,7 @@ enum AidenDemoFull {
         let frame = snapshotFrame(session: session)
         responder.stream(instanceId: id, path: "/bots/\(host.botId)/session/events") { frame }
         for botId in [scoutBotId, host.botId] {
+            responder.reply(instanceId: id, method: "DELETE", path: "/bots/\(botId)", status: 204, json: Data())
             responder.reply(instanceId: id, path: "/bots/\(botId)/memory", status: 200, json: data(memory(botId: botId, host: host, now: now)))
             responder.reply(instanceId: id, path: "/bots/\(botId)/routines", status: 200, json: data([
                 "routines": routines(host: host, now: now).filter { $0.botId == botId }.map { $0.object(host: host, now: now) },

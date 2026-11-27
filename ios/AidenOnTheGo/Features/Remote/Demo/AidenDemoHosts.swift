@@ -887,6 +887,8 @@ enum AidenDemoHosts {
             let botPath = "/bots/\(AidenDemoContent.botId)"
             responder.reply(instanceId: id, path: "/bots", status: 200, json: AidenDemoContent.botListJSON())
             responder.reply(instanceId: id, path: botPath, status: 200, json: AidenDemoContent.botDetailJSON())
+            // Delete takes the Bot off the Mac; the demo just agrees.
+            responder.reply(instanceId: id, method: "DELETE", path: botPath, status: 204, json: Data())
             responder.reply(instanceId: id, path: "\(botPath)/session", status: 200, json: AidenDemoContent.botSessionJSON())
             if AidenDemoBotUX.isRequested {
                 AidenDemoBotUX.register(instanceId: id, botId: AidenDemoContent.botId, responder: responder)

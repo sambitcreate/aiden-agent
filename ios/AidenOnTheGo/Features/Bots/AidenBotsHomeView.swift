@@ -306,7 +306,8 @@ struct AidenBotsHomeView: View {
     @State private var isCreatingConversation = false
     @State private var presentedSheet: AidenBotsHomeSheet?
     @State private var pendingDelete: AidenBotSummary?
-    @State private var deleteError: String?
+    /// Deletes apply at once (R15): a Bot on its way out is already off the list.
+    private var deleteQueue: AidenBotDeleteQueue { .shared }
     @State private var loadError: String?
     @State private var loadGeneration: UInt = 0
     @State private var presets: [AidenBotPreset] = []
@@ -326,7 +327,11 @@ struct AidenBotsHomeView: View {
         )
     }
 
-    private var allBots: [AidenBotSummary] { snapshot?.list?.bots ?? [] }
+    private var allBots: [AidenBotSummary] {
+        let bots = snapshot?.list?.bots ?? []
+        guard !deleteQueue.hidden.isEmpty else { return bots }
+        return bots.filter { !deleteQueue.hidden.contains(coordinator.botDeleteKey(botID: $0.id, machine: nil)) }
+    }
 
     private var normalizedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -512,13 +517,13 @@ struct AidenBotsHomeView: View {
         .alert(
             "Couldn’t Delete",
             isPresented: Binding(
-                get: { deleteError != nil },
-                set: { if !$0 { deleteError = nil } }
+                get: { deleteQueue.failure != nil },
+                set: { if !$0 { deleteQueue.failure = nil } }
             )
         ) {
-            Button("OK", role: .cancel) { deleteError = nil }
+            Button("OK", role: .cancel) { deleteQueue.failure = nil }
         } message: {
-            Text(deleteError ?? "Please try again.")
+            Text(deleteQueue.failure ?? "Please try again.")
         }
         .aidenTabTask(id: loadID, warms: true) {
             await load()
@@ -754,7 +759,8 @@ struct AidenBotsHomeView: View {
     }
 
     private func matchesQuery(_ row: AidenMachineBotRow) -> Bool {
-        normalizedQuery.isEmpty
+        guard !deleteQueue.hidden.contains(AidenBotDeleteQueue.Key(instanceId: row.id.instanceId, botID: row.bot.id)) else { return false }
+        return normalizedQuery.isEmpty
             || row.bot.name.localizedCaseInsensitiveContains(normalizedQuery)
             || row.bot.purpose.localizedCaseInsensitiveContains(normalizedQuery)
     }
@@ -990,14 +996,11 @@ struct AidenBotsHomeView: View {
     @MainActor
     private func delete(_ bot: AidenBotSummary) async {
         pendingDelete = nil
-        do {
+        let key = coordinator.botDeleteKey(botID: bot.id, machine: nil)
+        let deleted = await deleteQueue.delete(key, name: bot.name) { [coordinator] in
             try await AidenBotDeletion.deleteListed(botID: bot.id, coordinator: coordinator, machine: nil)
-            await load()
-        } catch is CancellationError {
-            return
-        } catch {
-            deleteError = "\(bot.name) wasn’t deleted. Please try again."
         }
+        if deleted { await load() }
     }
 
     @MainActor

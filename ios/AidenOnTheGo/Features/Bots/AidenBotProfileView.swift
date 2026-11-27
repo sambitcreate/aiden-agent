@@ -283,7 +283,7 @@ struct AidenBotProfileView: View {
             isPresented: $isConfirmingDelete,
             botName: detail?.name ?? initialSummary.name
         ) {
-            Task { await deleteBot() }
+            deleteBot()
         }
         .confirmationDialog("Remove photo?", isPresented: $isConfirmingPhotoRemoval, titleVisibility: .visible) {
             Button("Remove Photo", role: .destructive) {
@@ -891,26 +891,28 @@ struct AidenBotProfileView: View {
         }
     }
 
+    /// Deletes at once (R15): the page closes and the Bot leaves the list
+    /// while the delete goes to its Mac. A refusal brings the Bot back to the
+    /// list, which says so.
     @MainActor
-    private func deleteBot() async {
+    private func deleteBot() {
         guard canDelete, let detail else { return }
+        let botID = detail.id
+        let revision = detail.revision
         isDeleting = true
-        defer { isDeleting = false }
-        do {
-            try await AidenBotDeletion.delete(
-                botID: detail.id,
-                revision: detail.revision,
-                coordinator: coordinator,
-                machine: machine
-            )
-            onChanged()
-            onDeleted()
-            if showsDismissButton { dismiss() }
-        } catch is CancellationError {
-            return
-        } catch {
-            mutationError = "\(detail.name) wasn’t deleted. Please try again."
-        }
+        AidenBotDeleteQueue.shared.deleteInBackground(
+            coordinator.botDeleteKey(botID: botID, machine: machine),
+            name: detail.name,
+            operation: { [coordinator, machine] in
+                try await AidenBotDeletion.delete(botID: botID, revision: revision, coordinator: coordinator, machine: machine)
+            },
+            then: { [onChanged] _ in
+                isDeleting = false
+                onChanged()
+            }
+        )
+        onDeleted()
+        if showsDismissButton { dismiss() }
     }
 }
 
