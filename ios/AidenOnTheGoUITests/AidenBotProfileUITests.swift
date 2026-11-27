@@ -32,8 +32,7 @@ final class AidenBotProfileUITests: XCTestCase {
         let routine = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "Weekly review")).firstMatch
         XCTAssertTrue(revealed(routine, in: app), "No Weekly review routine")
         XCTAssertEqual(routine.value as? String, "0", "Weekly review should start off")
-        // The switch sits at the row's trailing edge.
-        routine.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        routine.tap()
         XCTAssertTrue(wait(for: "value == '1'", on: routine, timeout: 3), "The routine did not switch on")
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertEqual(routine.value as? String, "1", "The Mac's answer switched the routine back")

@@ -140,6 +140,7 @@ struct AidenBotProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var detail: AidenBotDetail?
     @State private var capturedContext: AidenRemoteRequestContext?
     @State private var isLoading = true
@@ -395,6 +396,16 @@ struct AidenBotProfileView: View {
         ScrollView {
             VStack(spacing: 0) {
                 header(detail)
+                    // The wash carries on above the header, behind the bar and
+                    // into any pull-down, and scrolls away with it.
+                    .background(alignment: .top) {
+                        Color(aidenHex: AidenBotTint.washHex(
+                            detail.avatar.semantic.recipe.color, palette: palette, isDark: colorScheme == .dark
+                        ))
+                        .frame(height: 800)
+                        .offset(y: -800)
+                        .accessibilityHidden(true)
+                    }
                 VStack(alignment: .leading, spacing: AidenSpacing.xxl) {
                     if let loadError {
                         Label(loadError, systemImage: "wifi.slash")
@@ -426,6 +437,7 @@ struct AidenBotProfileView: View {
             }
         }
         .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+        .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .refreshable {
             let expectedSession = sessionIdentity
             await load(for: expectedSession)
