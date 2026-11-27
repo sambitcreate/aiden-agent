@@ -1399,10 +1399,19 @@ final class AidenShellUITests: XCTestCase {
             haveAiden.tap()
 
             XCTAssertTrue(app.navigationBars["Add Computer"].waitForExistence(timeout: 10), "Add Computer screen did not open")
-            XCTAssertTrue(app.buttons["Scan QR code"].waitForExistence(timeout: 5), "Inline scan card missing")
-            XCTAssertTrue(app.textFields["Computer address"].exists, "Address input missing")
-            XCTAssertTrue(app.textFields["Setup code or pairing payload"].exists, "Code input missing")
+            XCTAssertTrue(
+                app.descendants(matching: .any)["pairing-viewfinder"].waitForExistence(timeout: 5),
+                "The camera viewfinder leads the page"
+            )
+            let enterByHand = app.buttons["Enter address and code"]
+            XCTAssertTrue(enterByHand.exists, "The way to type an address is missing")
+            XCTAssertFalse(app.textFields["Computer address"].exists, "The fields stay folded until asked for")
             capture("sim_\(appearance)_4_add_computer")
+            enterByHand.tap()
+            XCTAssertTrue(app.textFields["Computer address"].waitForExistence(timeout: 5), "Address input missing")
+            XCTAssertTrue(app.textFields["Setup code or pairing payload"].exists, "Code input missing")
+            XCTAssertTrue(app.buttons["Connect"].exists, "No way to send the address and code")
+            capture("sim_\(appearance)_5_add_computer_by_hand")
             app.terminate()
         }
     }
@@ -1430,7 +1439,9 @@ final class AidenShellUITests: XCTestCase {
 
         let navigation = app.navigationBars["Add Computer"]
         XCTAssertTrue(navigation.waitForExistence(timeout: 10))
+        app.buttons["Enter address and code"].tap()
         let address = app.textFields["Computer address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
         address.tap()
         address.typeText("http://mac.local")
         let code = app.textFields["Setup code or pairing payload"]
@@ -1444,7 +1455,7 @@ final class AidenShellUITests: XCTestCase {
         address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "http://mac.local".count))
         address.typeText("mac.local:49220")
         XCTAssertFalse(addressError.exists)
-        navigation.buttons["Add Computer"].tap()
+        app.buttons["Connect"].tap()
         XCTAssertTrue(app.staticTexts["Enter the 20-character setup code shown on your computer."].waitForExistence(timeout: 5))
         app.terminate()
     }
