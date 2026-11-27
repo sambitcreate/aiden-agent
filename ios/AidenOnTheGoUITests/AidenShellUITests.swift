@@ -624,7 +624,10 @@ final class AidenShellUITests: XCTestCase {
         let app = AidenStateMatrix.launch(scenario: .four)
         let catchUp = AidenStateMatrix.catchUpRow(in: app)
         XCTAssertTrue(catchUp.waitForExistence(timeout: 15), "No Catch Up row")
-        XCTAssertTrue(catchUp.label.contains("4 chats"), "The row said \(catchUp.label)")
+        // Each machine's chats land on their own, so the row can count one
+        // machine's chats a moment before the other's join it.
+        let countsAll = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "4 chats"), object: catchUp)
+        XCTAssertEqual(XCTWaiter.wait(for: [countsAll], timeout: 10), .completed, "The row said \(catchUp.label)")
         hideOverlaySidebar(in: app)
 
         catchUp.tap()
