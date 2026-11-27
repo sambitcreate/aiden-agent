@@ -102,7 +102,7 @@ struct AidenBotSessionChatView: View {
     @State private var isShowingProfile = false
     /// What the header avatar shows, spoken by the title capsule.
     @State private var settledAvatar: AidenBotAvatarState = .idle
-    /// The profile sheet opens straight to Memory (from "Memory updated").
+    /// The profile sheet opens straight to Memory (from "Saved to memory").
     @State private var profileOpensMemory = false
     @State private var isShowingAdvanced = false
     @State private var isConfirmingDelete = false
@@ -631,6 +631,29 @@ struct AidenBotSessionChatView: View {
         .accessibilityIdentifier("chat-avatar")
     }
 
+    /// The Bot speaks first: its face, name, where it runs and what it keeps.
+    private func introHeader(_ bot: AidenBotSummary, model: AidenBotSessionModel) -> some View {
+        AidenBotIntroHeader(
+            name: bot.name,
+            subtitle: AidenBotIntroCopy.subtitle(
+                machine: coordinator.machineName(of: openedOn),
+                remembers: isAdvertised(AidenBotHostFeature.memory)
+            ),
+            timestamp: AidenBotIntroCopy.startedAt(model.entries).map { AidenBotIntroCopy.timestamp($0, now: .now) }
+        ) { side in
+            AidenBotCanonicalAvatarView(
+                coordinator: coordinator,
+                machine: openedOn,
+                botID: bot.id,
+                avatar: bot.avatar,
+                name: bot.name,
+                size: side,
+                // The bar's avatar settles the state; this one plays the same.
+                state: settledAvatar == .idle ? nil : settledAvatar
+            )
+        }
+    }
+
     /// Never a spinner or a blocking error (R14): the last transcript, or
     /// skeleton bubbles, with the person's own messages drawn at once.
     @ViewBuilder
@@ -639,6 +662,7 @@ struct AidenBotSessionChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     AidenTranscriptRowStack(spacing: 12, bottomAnchorID: "bottom") {
+                        if let bot { introHeader(bot, model: model) }
                         if model.showsSkeleton {
                             AidenBotSessionSkeletonBubbles(still: isUnreachable)
                         }
@@ -1414,7 +1438,7 @@ struct AidenBotSessionChatView: View {
                 ? AidenBotSessionCopy.handoffNoNotePlaceholder
                 : AidenBotSessionCopy.handoffNotePlaceholder
         case .signIn: return AidenBotSessionCopy.signInPlaceholder
-        case nil: return "Message"
+        case nil: return AidenBotIntroCopy.composerPlaceholder(name: bot?.name)
         }
     }
 
@@ -1852,96 +1876,6 @@ struct AidenBotStatusLineView: View {
                 if let latest = model.statusLine(nowMs: Int(Date().timeIntervalSince1970 * 1_000))?.display.word {
                     announce(latest)
                 }
-            }
-        }
-    }
-}
-
-/// A centred, quiet "Memory updated" line. Tapping it opens Profile → Memory.
-struct AidenBotMemoryUpdatedCaption: View {
-    let onOpen: () -> Void
-
-    @Environment(\.aidenPalette) private var palette
-
-    var body: some View {
-        Button(action: onOpen) {
-            Label(AidenBotSessionCopy.memoryUpdated, systemImage: AidenBotMemorySymbol.name)
-                .font(.footnote)
-                .foregroundStyle(palette.secondary)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity)
-        .accessibilityHint("Opens what this Bot remembers")
-    }
-}
-
-/// "Add a routine?" with Add routine and Not now; after a decision it reads
-/// "Added ✓ · {label}" or "Not added".
-struct AidenBotRoutineProposalCardView: View {
-    let card: AidenBotRoutineProposalCard
-    let canRespond: Bool
-    let isBusy: Bool
-    let onRespond: (AidenBotRoutineProposalDecision) -> Void
-
-    @Environment(\.aidenPalette) private var palette
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "calendar.badge.clock")
-                .font(.title3)
-                .foregroundStyle(palette.foreground)
-                .frame(width: 40, height: 40)
-                .background(palette.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(AidenBotSessionCopy.proposalTitle)
-                    .font(.headline)
-                    .foregroundStyle(palette.foreground)
-                Text(AidenBotSessionCopy.proposalBody(name: card.name, label: card.label))
-                    .font(.subheadline)
-                    .foregroundStyle(palette.foreground)
-                Text(card.prompt)
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(2)
-                status
-                    .padding(.top, 4)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(14)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .accessibilityElement(children: .contain)
-    }
-
-    @ViewBuilder
-    private var status: some View {
-        switch card.status {
-        case .accepted:
-            Text(AidenBotSessionCopy.proposalAdded(label: card.label))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.success)
-        case .dismissed:
-            Text(AidenBotSessionCopy.notAdded)
-                .font(.subheadline)
-                .foregroundStyle(palette.secondary)
-        case .pending:
-            if canRespond {
-                HStack(spacing: 10) {
-                    Button(AidenBotSessionCopy.addRoutine) { onRespond(.accept) }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .aidenSolidFillTint()
-                    Button(AidenBotSessionCopy.notNow) { onRespond(.dismiss) }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                }
-                .disabled(isBusy)
-            } else {
-                Text(AidenBotSessionCopy.finishOnMacReadOnly)
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
             }
         }
     }

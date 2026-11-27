@@ -1616,7 +1616,7 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(rows.map(\.id), ["m1", "u1", "m2", "u3"])
         XCTAssertEqual(rows[1], .memoryUpdated(id: "u1"))
         XCTAssertEqual(rows[3], .memoryUpdated(id: "u3"))
-        XCTAssertEqual(AidenBotSessionCopy.memoryUpdated, "Memory updated")
+        XCTAssertEqual(AidenBotSessionCopy.memoryUpdated, "Saved to memory")
     }
 
     func testAcceptingAProposalShowsTheSettledCardFromTheResponse() async throws {
@@ -1631,7 +1631,11 @@ final class AidenBotSessionTests: XCTestCase {
         let card = try XCTUnwrap(card(model.entries.last))
         XCTAssertEqual(card.status, .accepted)
         XCTAssertEqual(card.routineId, "task_9")
-        XCTAssertEqual(AidenBotSessionCopy.proposalAdded(label: card.label), "Added ✓ · Every day at 9:00 AM")
+        XCTAssertEqual(
+            AidenBotRoutineProposalPresentation(card, canRespond: true),
+            .receipt(symbol: "calendar.badge.checkmark", text: "Daily check-in turned on · Every day at 9:00 AM"),
+            "the answered card becomes a receipt line naming the routine and when it runs"
+        )
         XCTAssertTrue(model.respondingProposals.isEmpty)
         let again = await model.respondToProposal(proposalID, decision: .accept)
         XCTAssertFalse(again, "a settled card has no actions")

@@ -340,15 +340,14 @@ enum AidenBotSessionCopy {
     static let issueStale = "This card changed. Pull to refresh and try again."
     static let issueNotSent = "That didn’t reach your computer. Please try again."
 
-    static let memoryUpdated = "Memory updated"
-    static let proposalTitle = "Add a routine?"
-    static let addRoutine = "Add routine"
+    /// The memory line; what was saved isn't on the wire yet.
+    static let memoryUpdated = "Saved to memory"
+    static let addRoutine = "Turn on"
     static let notNow = "Not now"
-    static let notAdded = "Not added"
     static let proposalFailed = "That didn’t reach your computer. Please try again."
 
-    static func proposalBody(name: String, label: String) -> String { "\(name) · \(label)" }
-    static func proposalAdded(label: String) -> String { "Added ✓ · \(label)" }
+    static func proposalAdded(name: String, label: String) -> String { "\(name) turned on · \(label)" }
+    static func proposalNotAdded(name: String) -> String { "\(name) not added" }
 }
 
 /// The status line's words and marks (spec §5). Kept in step with
@@ -1052,7 +1051,7 @@ actor AidenBotOutboxStore {
 }
 
 /// One row of the durable Bot transcript. Consecutive `memory_update` entries
-/// collapse into one quiet "Memory updated" caption.
+/// collapse into one quiet "Saved to memory" line.
 enum AidenBotTranscriptRow: Equatable, Identifiable {
     case entry(AidenBotSessionEntry)
     case memoryUpdated(id: String)
