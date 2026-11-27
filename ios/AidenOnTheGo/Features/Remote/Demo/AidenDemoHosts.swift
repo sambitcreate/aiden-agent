@@ -555,6 +555,9 @@ enum AidenDemoHosts {
             installation.serverCapabilities? += [.runsObserve, .runsControl]
             installation.serverFeatures.append(AidenServer.phoneRunControlFeature)
         }
+        if AidenDemoInboxPrompts.isRequested {
+            AidenDemoInboxPrompts.grant(&installation)
+        }
         if AidenDemoAgentSlider.isRequested {
             // Revision 70: the Mac offers the Agent Slider and this phone holds it.
             installation.deviceCapabilities.append(.chatAgentSlider)
@@ -772,12 +775,15 @@ enum AidenDemoHosts {
             responder.fail(instanceId: id, path: "*", code: .notConnectedToInternet)
             return
         }
-        let rows = AidenDemoContent.rows(
+        var rows = AidenDemoContent.rows(
             instanceId: id,
             count: machine.rowCount,
             patternStart: machine.patternStart,
             titleStart: machine.titleStart
         )
+        if AidenDemoInboxPrompts.isRequested {
+            rows = AidenDemoInboxPrompts.markingDone(rows)
+        }
         if AidenDemoRunOptions.connectsSlowly {
             _ = responder.hold(instanceId: id, path: "/workspaces")
         }
@@ -844,6 +850,10 @@ enum AidenDemoHosts {
             responder.delay(instanceId: id, path: current) { AidenDemoRunOptions.secondsUntilTheLateChatApproval() }
             responder.reply(instanceId: id, path: current, status: 200, json: AidenDemoContent.lateApprovalRunBody(chatId: chatId))
             _ = responder.hold(instanceId: id, path: "/runs/\(AidenDemoContent.lateApprovalRunId)/events")
+        }
+        if AidenDemoInboxPrompts.isRequested {
+            // Figma 07: each waiting chat's run asks its prompt, answered from the Inbox.
+            AidenDemoInboxPrompts.register(instanceId: id, rows: rows, responder: responder)
         }
         // Compose, and a fork of each chat.
         responder.reply(instanceId: id, method: "POST", path: "/chats", status: 201, json: AidenDemoContent.newChatJSON())
