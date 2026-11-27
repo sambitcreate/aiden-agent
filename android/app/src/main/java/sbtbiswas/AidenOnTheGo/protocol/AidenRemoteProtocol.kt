@@ -718,6 +718,14 @@ data class AidenRemoteCapability(val rawValue: String) {
          */
         val CHAT_AGENT_SLIDER = AidenRemoteCapability("chat:agent-slider")
 
+        /**
+         * Revision 72: a phone holding it can ask the computer to hold a Live voice call with the
+         * computer's own Google key (`/live`, `/live/sessions/...`). The Mac lists it in
+         * `serverCapabilities` only for phones, and only while Live is wired. This phone decodes
+         * the call shapes but has no call screen yet, so it doesn't ask for it.
+         */
+        val LIVE_VOICE = AidenRemoteCapability("live:voice")
+
         val V1_KNOWN = listOf(
             SERVER_READ, CHAT_READ, CHAT_WRITE, APPROVAL_RESPOND,
             WORKSPACE_READ, WORKSPACE_BROWSE, WORKSPACE_MANAGE,
