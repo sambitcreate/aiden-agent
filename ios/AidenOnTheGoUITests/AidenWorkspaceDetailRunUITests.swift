@@ -104,6 +104,16 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
 
             fold.tap()
             XCTAssertTrue(fold.label.hasSuffix("expanded"), "The fold didn't open")
+            // The steps open between the line and the answer, which moves down
+            // below the last of them once the opening settles.
+            let lastStep = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "swift test")).firstMatch
+            XCTAssertTrue(lastStep.waitForExistence(timeout: 5), "The steps didn't show")
+            let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Uploads now retry")).firstMatch
+            let below = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in answer.frame.minY >= lastStep.frame.maxY },
+                object: nil
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [below], timeout: 5), .completed, "The answer overlaps the opened steps")
             AidenStateMatrix.capture("08-workspace-run-expanded-\(appearance.rawValue)", in: self)
             fold.tap()
             XCTAssertTrue(fold.label.hasSuffix("collapsed"), "The fold didn't close")

@@ -39,8 +39,7 @@ enum AidenDemoWorkspaceRun {
             ("read_file", "Sources/Upload/UploadQueue.swift", nil, first, nil),
             ("read_file", "docs/release-notes.md", nil, first, nil),
             ("run_command", nil, "git log -5 --oneline", first, nil),
-            ("edit_file", "Sources/Upload/Uploader.swift", nil, second, (8, 3)),
-            ("edit_file", "Sources/Upload/Uploader.swift", nil, second, (4, 1)),
+            ("edit_file", "Sources/Upload/Uploader.swift", nil, second, (12, 4)),
             ("write_file", "docs/release-notes.md", nil, second, (18, 0)),
             ("run_command", nil, "swift test --filter UploaderTests", second, nil),
         ]
