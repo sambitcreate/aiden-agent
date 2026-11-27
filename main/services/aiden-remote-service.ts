@@ -195,6 +195,7 @@ export interface AidenRemoteServiceOptions {
         backgroundJobs?: AidenRemoteRouterDependencies["backgroundJobs"];
         usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
         readAloud?: AidenRemoteTtsService;
+        liveVoice?: AidenRemoteRouterDependencies["liveVoice"];
         speech?: Pick<AidenRemoteSpeechService, "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe">;
         botSessions?: AidenRemoteRouterDependencies["botSessions"];
         botWatches?: AidenRemoteRouterDependencies["botWatches"];
@@ -240,6 +241,7 @@ export interface AidenRemoteServiceOptions {
         backgroundJobs?: AidenRemoteRouterDependencies["backgroundJobs"];
         usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
         readAloud?: AidenRemoteTtsService;
+        liveVoice?: AidenRemoteRouterDependencies["liveVoice"];
         speech?: Pick<AidenRemoteSpeechService, "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe">;
         botSessions?: AidenRemoteRouterDependencies["botSessions"];
         botWatches?: AidenRemoteRouterDependencies["botWatches"];

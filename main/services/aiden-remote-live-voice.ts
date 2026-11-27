@@ -329,6 +329,11 @@ export class AidenRemoteLiveVoiceService {
     if (session) this.end(session, "revoked");
   }
 
+  /** Ends every call because the Remote server is stopping; later calls may still start. */
+  endAll(): void {
+    for (const session of [...this.sessions.values()]) this.end(session, "host_stopped");
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;

@@ -290,6 +290,15 @@ describe("AidenRemoteLiveVoiceService", () => {
     }
     assert.deepEqual(lastOf(longEvents.take()), { type: "ended", reason: "time_limit" });
 
+    const restarting = harness();
+    const caller = authority();
+    const before = await restarting.service.start(caller, {});
+    const beforeEvents = drain(restarting.service, caller, before.sessionId);
+    restarting.service.endAll();
+    assert.deepEqual(lastOf(beforeEvents.take()), { type: "ended", reason: "host_stopped" });
+    const after = await restarting.service.start(caller, {});
+    assert.notEqual(after.sessionId, before.sessionId, "a server restart ends calls but admits new ones");
+
     const host = harness();
     const guest = authority();
     const hostCall = await host.service.start(guest, {});

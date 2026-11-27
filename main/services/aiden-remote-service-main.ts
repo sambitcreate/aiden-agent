@@ -19,6 +19,8 @@ import { forkSummaryService } from "./fork-summary-service-main.js";
 import { workspaceMutationGate } from "./workspace-mutation-gate.js";
 import { workspaceFolderRemoteRefusal } from "./workspace-folder-presence.js";
 import { AidenRemoteTtsService } from "./aiden-remote-tts.js";
+import type { AidenRemoteLiveVoiceService } from "./aiden-remote-live-voice.js";
+import { createDesktopLiveVoiceService } from "./aiden-remote-live-voice-main.js";
 import { generativeUiArtifactStore } from "./generative-ui-artifact-store.js";
 import { buildVisualViewerDocument, type VisualViewerAppearance, type VisualViewerSource } from "./visual-viewer-document.js";
 import { loadVisualViewerBundle, loadVisualViewerLibraries, visualViewerInstalled } from "./visual-viewer-main.js";
@@ -465,6 +467,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     botAllowed?: AidenRemoteBotAllowList;
   }>();
   let activeReadAloud: AidenRemoteTtsService | undefined;
+  let activeLiveVoice: AidenRemoteLiveVoiceService | undefined;
   let activeStreams: AidenRemoteStreamService | undefined;
   let activeChats: AidenRemoteChatService | undefined;
   let activeProgress: AidenRemoteChatProgressService | undefined;
@@ -500,6 +503,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     botNotices: BotNoticeRevokePolicy = "required",
   ): Promise<boolean> => {
     activeReadAloud?.revokeDevice(deviceId);
+    activeLiveVoice?.revokeDevice(deviceId);
     activeProgress?.revokeDevice(deviceId);
     simulatorShareRelay.revokeDevice(deviceId);
     // Revocation drains host-wide subscriptions; it never cancels a run.
@@ -515,6 +519,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     // A stream or relay admitted between the first close and the revocation
     // fence is closed here.
     activeReadAloud?.revokeDevice(deviceId);
+    activeLiveVoice?.revokeDevice(deviceId);
     activeProgress?.revokeDevice(deviceId);
     simulatorShareRelay.revokeDevice(deviceId);
     activeHostFeed?.revokeDevice(deviceId);
@@ -1320,6 +1325,10 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           activeReadAloud?.close();
           const readAloud = new AidenRemoteTtsService(ttsService);
           activeReadAloud = readAloud;
+          // Revision 72: calls from a paired phone, held with this computer's Google key.
+          activeLiveVoice?.close();
+          const liveVoice = createDesktopLiveVoiceService() ?? undefined;
+          activeLiveVoice = liveVoice;
           return {
             instanceId,
             workspaceBrowser,
@@ -1353,6 +1362,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             usage: usageStore,
             speech,
             readAloud,
+            ...(liveVoice ? { liveVoice } : {}),
             ...await electronConnectorWatchRemotePorts({ bots: botsSupported }, async () =>
               (await import("./bot-routine-events/sources-main.js")).botConnectorWatches),
             ...(botsSupported
@@ -1378,7 +1388,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               : {}),
             hostFeed,
             hostRuns,
-            settle: () => { readAloud.suspend(); return streams.settlePersistence(); },
+            settle: () => { readAloud.suspend(); liveVoice?.endAll(); return streams.settlePersistence(); },
             workspaces: new AidenRemoteWorkspaceService({
               clone: workspaceIntakeService.clone,
               application: workspaceApplicationService,
