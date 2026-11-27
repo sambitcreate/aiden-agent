@@ -3067,7 +3067,7 @@ final class AidenShellUITests: XCTestCase {
             studio.tap()
             XCTAssertTrue(app.buttons["Forget this computer"].firstMatch.waitForExistence(timeout: 10), "The computer page did not open")
             // Forget is up before the push ends.
-            waitForThePushToSettle(leaving: "Computers", in: app)
+            waitForThePushToSettle(leaving: "Computers", landmark: app.buttons["Forget this computer"].firstMatch, in: app)
             try audit("machine editor")
             goBack(in: app)
             goBack(in: app)
@@ -3343,10 +3343,20 @@ final class AidenShellUITests: XCTestCase {
     }
 
     /// Waits for a compact push to finish: the previous page's bar is gone,
-    /// and the new page has stopped sliding in.
-    private func waitForThePushToSettle(leaving title: String, in app: XCUIApplication) {
+    /// and `landmark` on the new page has held still for three reads in a row.
+    /// An audit taken while the page still slides finds every text on it.
+    private func waitForThePushToSettle(leaving title: String, landmark: XCUIElement, in app: XCUIApplication) {
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars[title])
         _ = XCTWaiter().wait(for: [gone], timeout: 5)
+        let deadline = Date().addingTimeInterval(5)
+        var last = CGRect.null
+        var stillReads = 0
+        while stillReads < 3, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.25)
+            let frame = landmark.exists ? landmark.frame : .null
+            stillReads = !frame.isNull && frame == last ? stillReads + 1 : 0
+            last = frame
+        }
         Thread.sleep(forTimeInterval: 0.5)
     }
 
