@@ -149,6 +149,17 @@ final class AidenFoundationComponentsTests: XCTestCase {
         XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: nil)), .toggle(isOn: true))
     }
 
+    func testAFlippedSwitchShowsTheChosenValueUntilTheHostAgrees() {
+        typealias Status = AidenScheduledTaskRow.Status
+        // Turning a task off: the switch reads off straight away, not the old value.
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: nil), enabled: false), .toggle(isOn: false))
+        // Turning a failed task back on keeps it a switch while the save is out,
+        // so the person can flip it again.
+        XCTAssertEqual(Status.resolve(task(enabled: false, running: false, last: .error), enabled: true), .toggle(isOn: true))
+        // A run that starts meanwhile still says so.
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: true, last: nil), enabled: false), .running)
+    }
+
     private func task(enabled: Bool, running: Bool, last: AidenScheduledTaskResult?) -> AidenScheduledTask {
         let now = Date()
         return AidenScheduledTask(

@@ -130,7 +130,7 @@ final class AidenShellUITests: XCTestCase {
 
         openDrawer(in: app)
         drawerRow("Scheduled tasks", in: app).tap()
-        XCTAssertTrue(app.navigationBars["Scheduled tasks"].waitForExistence(timeout: 10), "Scheduled tasks did not open")
+        XCTAssertTrue(app.navigationBars["Scheduled"].waitForExistence(timeout: 10), "Scheduled tasks did not open")
         XCTAssertTrue(app.buttons["Close menu"].waitForNonExistence(timeout: 5), "Opening a page left the drawer up")
         goBack(in: app)
         XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "Back did not return to Chats")
@@ -1164,7 +1164,7 @@ final class AidenShellUITests: XCTestCase {
 
         openDrawer(in: app)
         drawerRow("Scheduled tasks", in: app).tap()
-        XCTAssertTrue(app.navigationBars["Scheduled tasks"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Scheduled"].waitForExistence(timeout: 10))
         AidenStateMatrix.capture("tabs-scheduled", in: self)
         goBack(in: app)
 
@@ -1269,7 +1269,7 @@ final class AidenShellUITests: XCTestCase {
         let app = AidenStateMatrix.launch(scenario: .busy)
         XCTAssertTrue(openInbox(in: app).waitForExistence(timeout: 10), "No chat rows in the inbox")
 
-        for (entry, title) in [("Settings", "App settings"), ("Scheduled tasks", "Scheduled tasks"), ("Usage", "Usage")] {
+        for (entry, title) in [("Settings", "App settings"), ("Scheduled tasks", "Scheduled"), ("Usage", "Usage")] {
             openDrawer(in: app)
             let item = drawerRow(entry, in: app)
             XCTAssertTrue(item.waitForExistence(timeout: 5), "No \(entry) in the drawer")

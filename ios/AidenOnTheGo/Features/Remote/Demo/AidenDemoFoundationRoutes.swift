@@ -468,6 +468,11 @@ enum AidenDemoFull {
                 run("task_inbox_triage", 2, ago: 4_200, .success, output: "Labelled one new issue."),
                 run("task_inbox_triage", 1, ago: 7_800, .silent),
             ]
+            // The nightly sweep's newest run failed, so its row says Failed.
+            runs["task_test_sweep"] = [
+                run("task_test_sweep", 2, ago: 9 * 3_600, .error, error: "Two UI tests timed out on the simulator."),
+                run("task_test_sweep", 1, ago: 33 * 3_600, .success, output: "All 412 tests passed."),
+            ]
         }
         return runs
     }
@@ -485,6 +490,16 @@ enum AidenDemoFull {
                 status: 200,
                 json: data(["runs": (runs[taskId] ?? []).map(\.object)])
             )
+            // Pause and Resume answer with the task in its new state, as the Mac does.
+            for (action, enabled) in [("pause", false), ("resume", true)] {
+                var changed = task
+                changed["enabled"] = enabled
+                changed["revision"] = "\(task["revision"] as? String ?? "rev_\(taskId)")_\(action)"
+                responder.reply(
+                    instanceId: id, method: "POST", path: "/scheduled-tasks/\(taskId)/\(action)",
+                    status: 202, json: data(changed)
+                )
+            }
         }
         let notify = Dictionary(uniqueKeysWithValues: tasks.compactMap { task in
             (task["id"] as? String).map { ($0, task["notify"] as? Bool ?? false) }
@@ -542,6 +557,15 @@ enum AidenDemoFull {
                 "nextRunAt": timestamp(now.addingTimeInterval(3_000)),
                 "createdAt": created, "updatedAt": updated,
             ], at: 1)
+            tasks.append([
+                "id": "task_test_sweep", "revision": "rev_test_sweep_4", "name": "Nightly test sweep",
+                "enabled": true, "schedule": "0 2 * * *", "timezone": zone, "mode": "llm",
+                "permission": "read-only", "notify": true, "running": false,
+                "workspaceId": gitWorkspaceId,
+                "prompt": "Run the full test suite and summarise any failures.",
+                "nextRunAt": timestamp(now.addingTimeInterval(15 * 3_600)),
+                "createdAt": created, "updatedAt": updated,
+            ])
         }
         // The last run is the newest stored run, as the Mac records it.
         return tasks.map { task in
