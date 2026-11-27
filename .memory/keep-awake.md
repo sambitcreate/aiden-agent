@@ -9,3 +9,8 @@
 - Setting: `AppSettings.keepAwakeWhileWorking` (only `false` stored; `scheduledSettingsPatch` writes `undefined` for on), surfaced as `ScheduledTaskSettings.keepAwakeWhileWorking`. `aiden-remote-schedules.ts` projects only the six phone fields, so phones never see or set it (no Remote revision).
 - UI: Settings → Scheduled tasks → "While you're away" group after "Background execution" (C2 adds "Let chats check back later" / `chatCheckBacks` to the same group). Live line from `schedule:keepAwakeStatus` + push `schedule:keep-awake-changed` via `useKeepAwakeStatus()`; row hidden when status says unsupported. Search words: awake, sleep, caffeinate, keep awake.
 - Tests: lane `test:keep-awake` (core, inputs, `renderer/shared/keep-awake.test.ts`, appended to `test:serial`); `scheduled-tasks-settings.test.tsx` in `test:settings-design`; search in `renderer/lib/settings-section.test.ts`; settings store in `scheduled-task-application-service.test.ts`; phone projection in `aiden-remote-schedules.test.ts`.
+
+## Phones (Remote revision 71, provisional, 2026-11-27)
+
+- `GET|PATCH /server/keep-awake` in `AidenRemoteScheduleService.keepAwake/updateKeepAwake`: own revision (`ka_` + hash of `keepAwakeWhileWorking` only, via `updateSettings(..., {revisionOf})`), so the scheduled-settings revision is untouched. PATCH needs `schedule:write`, `If-Match` and exactly `{enabled, confirmedForeground: true}`.
+- `supported` comes from `hostPlatformCapabilities().keepAwake`; `active` from `keepAwakeStatus().holding`. `aiden serve` doesn't wire it (404).

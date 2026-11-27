@@ -237,11 +237,11 @@ Android's navigation is organised around Bots and Workspaces (`AidenProductNavig
 |---|---|---|---|
 | Workspace git | Fill `git` in `projectAidenRemoteWorkspace` (desktop and CLI) | **None**: the field is already in the contract | 15, 16 |
 | Agent slider | `agentSlider` on `GET /models` (`aiden-remote-models.ts:44-61`); `thinkingLevel` in chat metadata (`aiden-remote-chats.ts:723-735`); `setChatModelSelection`; `inputSource: "voice"` | +1 | 05/20, 09 |
-| Bots | `memory_update.text`; `lastTurnEnd` and `lastActiveAt` on `GET /bots` | +1 | 04, 10, 11 |
-| Usage | `range=month` on usage; `GET /spending/bots?period=current` from the spending ledger, never the usage store (it has no Bot ids, `usage-store-core.ts:29-45`) | +1 | 24 |
-| Devices | `host.platform` and `host.kind` on `GET /server`; a remote "Keep this computer awake" switch | +1 | 12, 22 |
+| Bots | `memory_update.text`; `lastTurnEnd` and `lastActiveAt` on `GET /bots` | **71** (provisional), with Usage, Devices and Workspace artifacts: opt-ins `bot:memory-text` (with `bot:cards`) and `bot:last-active`. Host, CLI, iOS and Android decoding built 2026-11-27; no phone UI yet | 04, 10, 11 |
+| Usage | `range=month` on usage; `GET /spending/bots?period=current` from the spending ledger, never the usage store (it has no Bot ids, `usage-store-core.ts:29-45`) | **71** (provisional, same batch). Rows for every Bot that spent this month, limit or not (`limitUsd` null without one); `bot:read`; `aiden serve` answers 404. Built 2026-11-27 | 24 |
+| Devices | `host.platform` and `host.kind` on `GET /server`; a remote "Keep this computer awake" switch | **71** (provisional, same batch). `host` on every `GET /server`; `GET\|PATCH /server/keep-awake` with `schedule:read`/`schedule:write`, `If-Match` and `confirmedForeground`; `aiden serve` answers 404. Built 2026-11-27 | 12, 22 |
 | Live voice relay | A Live session started on the host for a chat; a stream that carries microphone and reply audio plus transcripts; a Live device grant; a feature token | +1 | 09 |
-| Workspace artifacts | `GET /workspaces/{id}/artifacts` and an artifact content route that returns self-contained HTML | +1 | 16 |
+| Workspace artifacts | `GET /workspaces/{id}/artifacts` and an artifact content route that returns self-contained HTML | **71** (provisional, same batch). Backed by the desktop's workspace artifact store; `.../artifacts/{artifactId}/document` is a read-only snapshot in the sandboxed visual viewer document; `workspace:read`; `aiden serve` answers 404. Built 2026-11-27 | 16 |
 | Optional | An inline-approval summary (07, Option B); a per-workspace approval mode (16, Option B); per-file commit (17); Files search (14); Wake-on-LAN (22) | Each +1 | Only if the owner asks |
 
 The owner dropped the Terminal tile on 2026-11-24, so there is no Terminal route.
