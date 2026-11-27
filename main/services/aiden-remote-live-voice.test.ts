@@ -92,6 +92,10 @@ function authority(deviceId = "device-a"): AidenRemoteLiveVoiceAuthority & { rev
   return { deviceId, current: () => current, revoke: () => { current = false; } };
 }
 
+function lastOf<T>(list: readonly T[]): T | undefined {
+  return list[list.length - 1];
+}
+
 function chunks(count: number): Uint8Array {
   return new Uint8Array(1_280 * count).map((_, index) => index % 251);
 }
@@ -231,7 +235,7 @@ describe("AidenRemoteLiveVoiceService", () => {
     const second = await h.service.start(who, {});
     assert.notEqual(first.sessionId, second.sessionId);
     assert.equal(h.protocols[0]!.stopped, "cancelled");
-    assert.deepEqual(firstEvents.take().at(-1), { type: "ended", reason: "replaced" });
+    assert.deepEqual(lastOf(firstEvents.take()), { type: "ended", reason: "replaced" });
     assert.equal(h.service.activeCount, 1);
     assert.throws(() => h.service.sendAudio(who, first.sessionId, chunks(1)), { code: "stream_gone" });
   });
@@ -273,7 +277,7 @@ describe("AidenRemoteLiveVoiceService", () => {
     const idleCall = await idle.service.start(quiet, {});
     const idleEvents = drain(idle.service, quiet, idleCall.sessionId);
     idle.advance(5_100);
-    assert.deepEqual(idleEvents.take().at(-1), { type: "ended", reason: "idle" });
+    assert.deepEqual(lastOf(idleEvents.take()), { type: "ended", reason: "idle" });
 
     const long = harness({ maxDurationMs: 10_000, idleMs: 60_000 });
     const talker = authority();
@@ -284,14 +288,14 @@ describe("AidenRemoteLiveVoiceService", () => {
       if (long.service.activeCount) long.service.sendAudio(talker, longCall.sessionId, chunks(1));
       long.advance(1_000);
     }
-    assert.deepEqual(longEvents.take().at(-1), { type: "ended", reason: "time_limit" });
+    assert.deepEqual(lastOf(longEvents.take()), { type: "ended", reason: "time_limit" });
 
     const host = harness();
     const guest = authority();
     const hostCall = await host.service.start(guest, {});
     const hostEvents = drain(host.service, guest, hostCall.sessionId);
     host.service.close();
-    assert.deepEqual(hostEvents.take().at(-1), { type: "ended", reason: "host_stopped" });
+    assert.deepEqual(lastOf(hostEvents.take()), { type: "ended", reason: "host_stopped" });
     await assert.rejects(host.service.start(guest, {}), { code: "server_interrupted" });
   });
 
@@ -329,7 +333,7 @@ describe("AidenRemoteLiveVoiceService", () => {
     const { sessionId } = await h.service.start(who, {});
     const reader = drain(h.service, who, sessionId);
     await h.settle();
-    const ended = reader.take().at(-1);
+    const ended = lastOf(reader.take());
     assert.deepEqual(ended, { type: "ended", reason: "failed", message: "The Google API key on your computer is not valid for Live." });
 
     const failing = harness();
@@ -338,7 +342,7 @@ describe("AidenRemoteLiveVoiceService", () => {
     await failing.settle();
     const failingReader = drain(failing.service, caller, call.sessionId);
     failing.protocols[0]!.emit({ type: "error", code: "transport_error", message: "socket text with secrets" } as GeminiLiveProtocolEvent);
-    const failed = failingReader.take().at(-1);
+    const failed = lastOf(failingReader.take());
     assert.equal(failed?.type, "ended");
     assert.ok(failed?.type === "ended" && !String(failed.message).includes("secrets"));
   });

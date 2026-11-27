@@ -8999,7 +8999,7 @@ function parseLiveVoiceFixture(value: unknown): AidenRemoteLiveVoiceFixture {
   if (!status.available || statusUnavailable.available) throw new Error("Live voice fixture needs one available and one unavailable status.");
   if (!Array.isArray(section.events) || section.events.length === 0) throw new Error("Live voice fixture events must be a list.");
   const events = section.events.map((event) => parseAidenRemoteLiveVoiceEvent(event));
-  if (events[0]?.type !== "ready" || events.at(-1)?.type !== "ended") throw new Error("Live voice fixture events run from ready to ended.");
+  if (events[0]?.type !== "ready" || events[events.length - 1]?.type !== "ended") throw new Error("Live voice fixture events run from ready to ended.");
   return {
     capability: AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES[0],
     status,

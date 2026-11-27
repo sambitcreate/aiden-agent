@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import type { ServerResponse } from "node:http";
+import { openCursorSse, sseFrame, type CursorSseHandle } from "./aiden-remote-sse.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import {
   AIDEN_REMOTE_LIVE_VOICE_CHUNK_BYTES,
@@ -302,6 +304,24 @@ export class AidenRemoteLiveVoiceService {
         if (session.wake === wake) session.wake = null;
       },
     };
+  }
+
+  /**
+   * Serves a call's events over SSE: one `data` frame per event, finishing
+   * after `ended`. The connection drops when the device loses its pairing.
+   */
+  serveEvents(authority: AidenRemoteLiveVoiceAuthority, sessionId: string, response: ServerResponse): void {
+    let handle: CursorSseHandle | null = null;
+    const subscription = this.subscribe(authority, sessionId, () => handle?.wake());
+    handle = openCursorSse(response, {
+      pull: () => {
+        if (!authority.current()) return { abort: true };
+        const { events, end } = subscription.pull();
+        return { frames: events.map((event) => sseFrame(undefined, event.type, event)), end };
+      },
+      onClose: () => subscription.close(),
+    });
+    if (!handle.closed) handle.wake();
   }
 
   revokeDevice(deviceId: string): void {
