@@ -1,0 +1,308 @@
+import SwiftUI
+
+/// A Needs you row that waits on an approval or a question, as a card that
+/// answers it in place (Figma 07). The prompt is read while the row shows;
+/// until then the card holds its shape with skeleton bars. A run with nothing
+/// this phone can answer falls back to the plain row.
+struct AidenInboxPromptRow<Plain: View>: View {
+    let row: AidenUnifiedInboxRow
+    let summary: AidenChatSummary
+    let loader: AidenPendingPromptLoader
+    let open: () -> Void
+    @ViewBuilder let plain: () -> Plain
+
+    private var key: String { AidenPendingPromptLoader.key(for: summary) }
+
+    var body: some View {
+        Group {
+            if loader.showsCard(for: row.id) {
+                AidenInboxPromptCard(
+                    title: summary.title,
+                    asksApproval: summary.displayRowState == .needsApproval,
+                    since: row.placementSortAt ?? summary.updatedAt,
+                    entry: loader.entry(for: row.id) ?? .loading,
+                    failure: loader.failures[row.id],
+                    open: open,
+                    choose: { loader.answer(row.id, choice: $0) },
+                    reply: { loader.reply(row.id, with: $0) }
+                )
+                .accessibilityIdentifier("aiden.inbox-prompt.\(row.id.objectId)")
+                .aidenListScrollRow(row.id)
+                .listRowInsets(EdgeInsets(
+                    top: AidenSpacing.xs,
+                    leading: AidenListRowBackground.cardInset,
+                    bottom: AidenSpacing.xs,
+                    trailing: AidenListRowBackground.cardInset
+                ))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            } else {
+                plain()
+            }
+        }
+        .onAppear { loader.appear(row.id, key: key) }
+        .onDisappear { loader.disappear(row.id) }
+        .onChange(of: key) { _, next in loader.appear(row.id, key: next) }
+    }
+}
+
+private extension AidenUnifiedInboxRow {
+    var placementSortAt: Date? {
+        if case .chat(_, let placement) = content { return placement.sortAt }
+        return nil
+    }
+}
+
+struct AidenInboxPromptCard: View {
+    let title: String
+    /// The row's own state, which names the card before its prompt is read.
+    let asksApproval: Bool
+    let since: Date
+    let entry: AidenPendingPromptLoader.Entry
+    let failure: String?
+    let open: () -> Void
+    let choose: (AidenPendingPromptChoice) -> Void
+    let reply: (AidenPendingQuestionReply) -> Void
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var markSize: CGFloat = 28
+
+    private var isApproval: Bool {
+        switch entry.prompt {
+        case .approval: true
+        case .question: false
+        case nil: asksApproval
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.m) {
+            Button(action: open) {
+                VStack(alignment: .leading, spacing: AidenSpacing.m) {
+                    header
+                    headline
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Opens the chat")
+            answers(for: entry)
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(palette.dangerText)
+                    .accessibilityIdentifier("aiden.inbox-prompt.failure")
+            }
+        }
+        .padding(AidenSpacing.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: entry)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: failure)
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: AidenSpacing.s) {
+            Image(systemName: isApproval ? "hand.raised.fill" : "questionmark.bubble.fill")
+                .font(.system(size: markSize * 0.5, weight: .semibold))
+                .foregroundStyle(isApproval ? palette.warningText : palette.accent)
+                .frame(width: markSize, height: markSize)
+                .background((isApproval ? palette.warning : palette.accent).opacity(0.14), in: Circle())
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.foreground)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+            Spacer(minLength: AidenSpacing.s)
+            AidenStatusChip(isApproval ? "Approval" : "Question", tone: isApproval ? .warning : .accent)
+                .fixedSize()
+            Text(Self.age(of: since, now: Date()))
+                .font(.footnote)
+                .foregroundStyle(palette.secondary)
+                .monospacedDigit()
+                .fixedSize()
+                .accessibilityLabel(since.formatted(.relative(presentation: .named)))
+        }
+    }
+
+    @ViewBuilder
+    private var headline: some View {
+        switch entry {
+        case .loaded(let prompt), .answering(let prompt, _):
+            Text(prompt.headline)
+                .font(.body)
+                .foregroundStyle(palette.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+        case .loading:
+            VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                AidenInboxPromptSkeletonBar(width: 240, height: 14)
+                AidenInboxPromptSkeletonBar(width: 168, height: 14)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(isApproval ? "Loading the approval" : "Loading the question")
+        case .answered, .unavailable:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func answers(for entry: AidenPendingPromptLoader.Entry) -> some View {
+        switch entry {
+        case .loading:
+            HStack(spacing: AidenSpacing.s) {
+                ForEach(0..<3, id: \.self) { _ in
+                    AidenInboxPromptSkeletonBar(width: nil, height: 36)
+                }
+            }
+            .accessibilityHidden(true)
+        case .loaded(.approval(let prompt)):
+            approval(prompt)
+        case .loaded(.question(let prompt)):
+            question(prompt)
+        case .answering(_, let line), .answered(let line):
+            Label(line, systemImage: "checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.success)
+                .accessibilityIdentifier("aiden.inbox-prompt.answered")
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+        case .unavailable:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func approval(_ prompt: AidenPendingApprovalPrompt) -> some View {
+        if let command = prompt.command {
+            HStack(alignment: .firstTextBaseline, spacing: AidenSpacing.s) {
+                Image(systemName: "apple.terminal")
+                    .font(.footnote)
+                    .foregroundStyle(palette.secondary)
+                    .accessibilityHidden(true)
+                Text(command)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(palette.foreground)
+                    .lineLimit(4)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, AidenSpacing.m)
+            .padding(.vertical, AidenSpacing.s + 2)
+            .background(palette.canvas, in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Command: \(command)")
+            .accessibilityIdentifier("aiden.inbox-prompt.command")
+        }
+        if let note = prompt.note {
+            Text(note)
+                .font(.footnote)
+                .foregroundStyle(palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if !prompt.choices.isEmpty {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: AidenSpacing.s))
+                : AnyLayout(HStackLayout(spacing: AidenSpacing.s))
+            layout {
+                ForEach(prompt.choices) { choice in
+                    Button(choice.label) { choose(choice) }
+                        .buttonStyle(AidenCapsuleButtonStyle(
+                            kind: choice.id == prompt.primaryChoiceID ? .primary : .soft,
+                            fullWidth: true
+                        ))
+                        .accessibilityHint(choice.detail.map { Text($0) } ?? Text(""))
+                        .accessibilityIdentifier("aiden.inbox-prompt.choice.\(choice.id)")
+                }
+                if !prompt.moreChoices.isEmpty {
+                    Menu {
+                        ForEach(prompt.moreChoices) { choice in
+                            Button { choose(choice) } label: {
+                                if let detail = choice.detail {
+                                    Text(choice.label)
+                                    Text(detail)
+                                } else {
+                                    Text(choice.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .accessibilityLabel("More answers")
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+                    .fixedSize()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func question(_ prompt: AidenPendingQuestionPrompt) -> some View {
+        if !prompt.replies.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: AidenSpacing.s) { replyButtons(prompt) }
+                VStack(alignment: .leading, spacing: AidenSpacing.s) { replyButtons(prompt) }
+            }
+        } else if prompt.canRespond {
+            Button("Reply in chat", action: open)
+                .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+        } else {
+            Text("Answer this on your computer.")
+                .font(.footnote)
+                .foregroundStyle(palette.secondary)
+        }
+    }
+
+    private func replyButtons(_ prompt: AidenPendingQuestionPrompt) -> some View {
+        ForEach(prompt.replies) { option in
+            Button { reply(option) } label: {
+                HStack(spacing: AidenSpacing.xs) {
+                    Text(option.text)
+                    if option.isRecommended {
+                        Image(systemName: "star.fill")
+                            .font(.caption2)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+            .fixedSize()
+            .accessibilityLabel(option.text)
+            .accessibilityValue(option.isRecommended ? Text("Recommended") : Text(""))
+            .accessibilityIdentifier("aiden.inbox-prompt.reply.\(option.id)")
+        }
+    }
+
+    /// A short age for the card's corner: "now", "2m", "1h", "3d".
+    static func age(of date: Date, now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        switch seconds {
+        case ..<60: return String(localized: "now")
+        case ..<3600: return String(localized: "\(Int(seconds / 60))m")
+        case ..<86_400: return String(localized: "\(Int(seconds / 3600))h")
+        default: return String(localized: "\(Int(seconds / 86_400))d")
+        }
+    }
+}
+
+/// A still placeholder bar for a card that is reading its prompt. The card
+/// sits on the raised fill, so the bar takes the canvas fill to show against it.
+private struct AidenInboxPromptSkeletonBar: View {
+    let width: CGFloat?
+    let height: CGFloat
+
+    @Environment(\.aidenPalette) private var palette
+
+    var body: some View {
+        Capsule(style: .continuous)
+            .fill(palette.canvas)
+            .frame(maxWidth: width ?? .infinity)
+            .frame(width: width, height: height)
+            .accessibilityHidden(true)
+    }
+}

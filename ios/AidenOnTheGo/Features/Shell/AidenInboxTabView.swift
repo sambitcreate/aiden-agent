@@ -48,6 +48,12 @@ struct AidenInboxTabView: View {
     /// The route the detail beside the list shows, so its row reads as chosen.
     /// Nil on a stack, where the list is never beside a chat.
     var selection: AidenAppRoute? = nil
+    /// All, Needs you or Done over the list (Figma 07). Nil lists everything
+    /// with no segments.
+    var segment: Binding<AidenInboxSegment>? = nil
+    /// Reads and answers the prompts Needs you rows wait on, as cards in
+    /// place. Nil keeps those rows plain.
+    var prompts: AidenPendingPromptLoader? = nil
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
@@ -57,24 +63,35 @@ struct AidenInboxTabView: View {
 
     private var catchUpCount: Int { AidenCatchUpQueue(rows: inbox.needsYou).count }
 
+    private var shownSegment: AidenInboxSegment { segment?.wrappedValue ?? .all }
+
+    /// The segments show over a list that has, or may yet have, rows.
+    private var showsSegments: Bool {
+        switch state {
+        case .rows, .loading, .caughtUp: true
+        case .noChats, .offline, .failed, .allHidden: false
+        }
+    }
+
     var body: some View {
         List {
             machineRows
+            if let segment, showsSegments { segmentRow(segment) }
             if refreshFailed { refreshErrorRow }
-            if runningHome == .inboxRow, !inbox.running.isEmpty { runningRow }
-            if catchUpCount > 0 { catchUpRow }
+            if shownSegment == .all, runningHome == .inboxRow, !inbox.running.isEmpty { runningRow }
+            if shownSegment != .done, catchUpCount > 0 { catchUpRow }
             if state == .loading {
                 AidenChatListSkeleton(rowCount: 6, accessibilityText: "Loading Inbox")
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(palette.canvas)
             }
-            section(.needsYou, rows: inbox.needsYou)
-            section(.updates, rows: inbox.updates)
-            section(.earlier, rows: inbox.earlier) {
-                if inbox.earlierOverflow > 0 { showMoreRow }
+            ForEach(inbox.sections(for: shownSegment)) { part in
+                section(part) {
+                    if part.kind == .earlier, inbox.earlierOverflow > 0 { showMoreRow }
+                }
             }
-            if moreChats != .none { moreChatsRow }
+            if shownSegment != .needsYou, moreChats != .none { moreChatsRow }
         }
         .listStyle(.plain)
         .listSectionSpacing(AidenSpacing.l)
@@ -117,25 +134,60 @@ struct AidenInboxTabView: View {
 
     @ViewBuilder
     private func section(
-        _ section: AidenInboxSection,
-        rows: [AidenUnifiedInboxRow],
+        _ part: AidenInboxListSection,
         @ViewBuilder footer: () -> some View = { EmptyView() }
     ) -> some View {
+        let rows = part.rows
         if !rows.isEmpty {
             // Each section is one card. The row keeps its own identity, which
-            // is what scroll restore scrolls to.
-            let positions = AidenListCardPosition.positions(rows.map(\.id))
+            // is what scroll restore scrolls to. A prompt card stands on its
+            // own, so the rows around it close the card up without it.
+            let section = part.inboxSection ?? .earlier
+            let cardRows = rows.filter { !showsPromptCard($0, in: part) }
+            let positions = AidenListCardPosition.positions(cardRows.map(\.id))
             Section {
                 ForEach(rows) { row in
-                    listRow(row, in: section, card: positions[row.id] ?? .middle)
+                    if let prompts, part.kind == .needsYou, let summary = AidenPendingPromptLoader.asks(row) {
+                        AidenInboxPromptRow(row: row, summary: summary, loader: prompts, open: { onOpen(row.route) }) {
+                            listRow(row, in: section, card: positions[row.id] ?? .only)
+                        }
+                    } else {
+                        listRow(row, in: section, card: positions[row.id] ?? .middle)
+                    }
                 }
                 footer()
             } header: {
-                AidenInboxSectionHeader(section: section, count: rows.count, palette: palette)
-                    .textCase(nil)
+                Group {
+                    if let inboxSection = part.inboxSection {
+                        AidenInboxSectionHeader(section: inboxSection, count: rows.count, palette: palette)
+                    } else {
+                        AidenListSectionHeader(title: part.title, count: rows.count)
+                    }
+                }
+                .textCase(nil)
             }
             .listSectionSeparator(.hidden)
         }
+    }
+
+    private func showsPromptCard(_ row: AidenUnifiedInboxRow, in part: AidenInboxListSection) -> Bool {
+        guard let prompts, part.kind == .needsYou, AidenPendingPromptLoader.asks(row) != nil else { return false }
+        return prompts.showsCard(for: row.id)
+    }
+
+    private func segmentRow(_ segment: Binding<AidenInboxSegment>) -> some View {
+        let count = inbox.needsYouCount
+        return AidenPillSegmentedControl(
+            selection: segment,
+            options: AidenInboxSegment.allCases,
+            accessibilityLabel: "Show"
+        ) { option in
+            "\(option.title(needsYouCount: count))"
+        }
+        .accessibilityIdentifier("aiden.inbox-segments")
+        .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: AidenSpacing.l, bottom: AidenSpacing.s, trailing: AidenSpacing.l))
+        .listRowSeparator(.hidden)
+        .listRowBackground(palette.canvas)
     }
 
     @ViewBuilder
@@ -359,6 +411,22 @@ struct AidenInboxTabView: View {
             AidenNoComputersEmptyView(surface: .inbox, onAddComputer: onAddComputer)
         } else {
             switch state {
+            case .rows where shownSegment == .needsYou, .caughtUp where shownSegment == .needsYou:
+                if inbox.needsYou.isEmpty {
+                    ContentUnavailableView(
+                        "Nothing needs you",
+                        systemImage: "checkmark.circle",
+                        description: Text("Approvals and questions show up here.")
+                    )
+                }
+            case .rows where shownSegment == .done, .caughtUp where shownSegment == .done:
+                if inbox.done.isEmpty {
+                    ContentUnavailableView(
+                        "Nothing marked Done",
+                        systemImage: "tray",
+                        description: Text("Chats you mark Done stay here for a while.")
+                    )
+                }
             case .rows where runningHome.leavesListEmpty(inbox):
                 ContentUnavailableView(
                     "Nothing needs you yet",
@@ -433,6 +501,9 @@ struct AidenInboxTabRootView: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
     /// The banner VoiceOver last heard, so one shown again isn't announced twice.
     @State private var announcedNoticeID: UUID?
+    @State private var segment = AidenInboxSegment.all
+    /// Made when the list first shows, so a tab never shown reads nothing.
+    @State private var prompts: AidenPendingPromptLoader?
 
     var body: some View {
         AidenInboxTabView(
@@ -457,8 +528,15 @@ struct AidenInboxTabRootView: View {
             onReconnect: { store.reconnect($0) },
             onCatchUp: onCatchUp,
             onShowRunning: onShowRunning,
-            selection: selection
+            selection: selection,
+            segment: $segment,
+            prompts: prompts
         )
+        .onAppear {
+            if prompts == nil { prompts = AidenPendingPromptLoader(source: .live(store)) }
+        }
+        .onDisappear { prompts?.stopReading() }
+        .onChange(of: store.inbox.needsYou.map(\.id)) { _, ids in prompts?.retain(Set(ids)) }
         .navigationTitle("Inbox")
         .toolbar {
             if showsMachineStatus {
