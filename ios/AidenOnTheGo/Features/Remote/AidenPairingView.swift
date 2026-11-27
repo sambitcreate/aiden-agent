@@ -670,26 +670,43 @@ struct AidenPairingView: View {
         )
     }
 
+    /// The address and code section, which the page scrolls to while typing.
+    private static let manualEntryAnchor = "pairing-manual-entry"
+
     /// Add Computer: the camera first, then computers on this Wi-Fi, then
     /// the address and code, folded behind one button until asked for.
     private func addComputerPage(isRoot: Bool) -> some View {
         let layout = addComputerLayout
-        return AidenLargeTitlePage("Add Computer") {
-            viewfinderSection(layout)
+        return ScrollViewReader { proxy in
+            AidenLargeTitlePage("Add Computer") {
+                viewfinderSection(layout)
 
-            if !discovery.agents.isEmpty {
-                AidenSettingsSection("Nearby on Wi-Fi") {
-                    ForEach(discovery.agents) { agent in
-                        AidenNearbyComputerRow(agent: agent, isSelected: selectedAgentID == agent.id) {
-                            use(agent)
+                if !discovery.agents.isEmpty {
+                    AidenSettingsSection("Nearby on Wi-Fi") {
+                        ForEach(discovery.agents) { agent in
+                            AidenNearbyComputerRow(agent: agent, isSelected: selectedAgentID == agent.id) {
+                                use(agent)
+                            }
                         }
                     }
                 }
-            }
 
-            if layout.showsManualEntry {
-                manualEntrySection
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                if layout.showsManualEntry {
+                    manualEntrySection
+                        .id(Self.manualEntryAnchor)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+            }
+            .task(id: focusedField) {
+                // Typing brings up the keyboard over the lower half of the page;
+                // once it is up, lift both fields and their footer above it so
+                // the second field can be reached without scrolling by hand.
+                guard focusedField != nil else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, focusedField != nil else { return }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                    proxy.scrollTo(Self.manualEntryAnchor, anchor: .bottom)
+                }
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: layout.showsManualEntry)
