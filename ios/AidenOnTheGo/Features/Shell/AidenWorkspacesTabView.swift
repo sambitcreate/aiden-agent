@@ -161,6 +161,8 @@ enum AidenWorkspaceRoute {
 struct AidenWorkspaceRouteView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     let id: AidenHostObjectID
+    /// The machine's chat summaries, which say which of the workspace's chats run.
+    var chatSummaries: [AidenChatSummary] = []
     let onRemoved: () -> Void
     let onChatUpdated: @MainActor (AidenChat) -> Void
     let onChatRemoved: @MainActor (String) -> Void
@@ -192,6 +194,7 @@ struct AidenWorkspaceRouteView: View {
                 coordinator: coordinator,
                 workspace: workspace,
                 owner: owner,
+                chatRowStates: AidenWorkspaceChatRowStates.states(summaries: chatSummaries, workspaceId: workspace.id),
                 onRemoved: onRemoved,
                 onChatUpdated: onChatUpdated,
                 onChatRemoved: onChatRemoved,

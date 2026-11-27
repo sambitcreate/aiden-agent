@@ -1,21 +1,29 @@
 import SwiftUI
 
+/// A workspace's page: its name over the branch it is on, the Files, Git and
+/// Artifacts tiles, the one access switch, and the workspace's chats with the
+/// ones that are running marked.
 struct AidenWorkspaceChatsView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     @Environment(\.aidenPalette) private var palette
     let workspace: AidenWorkspace
     /// The workspace's machine, whose chats these are.
     let owner: AidenRemoteRequestContext
+    /// What each chat is doing, by chat id, from the Inbox. A chat left out is idle.
+    let rowStates: [String: AidenChatRowState]
     let onChatUpdated: @MainActor (AidenChat) -> Void
     let onChatRemoved: @MainActor (String) -> Void
-    /// Opens a chat this list just made, over the workspace. A row opens
+    /// Opens a chat this page just made, over the workspace. A row opens
     /// its chat as a route on the stack, the same way.
     let onOpenChat: @MainActor (AidenHostObjectID) -> Void
     @State private var model: AidenWorkspaceChatsModel
+    @State private var access: AidenWorkspaceAccessModel
+    @State private var openTool: AidenWorkspaceTool?
     @State private var renameChat: AidenChat?
     @State private var renameTitle = ""
     @State private var deleteChat: AidenChat?
-    /// Set once the list has been on screen, so coming back to it reads the
+    @State private var hapticScope = UUID()
+    /// Set once the page has been on screen, so coming back to it reads the
     /// chats again: a chat opened from here may have been renamed or forked.
     @State private var hasAppeared = false
 
@@ -23,6 +31,7 @@ struct AidenWorkspaceChatsView: View {
         coordinator: AidenRemoteCoordinator,
         workspace: AidenWorkspace,
         owner: AidenRemoteRequestContext,
+        rowStates: [String: AidenChatRowState] = [:],
         onChatUpdated: @escaping @MainActor (AidenChat) -> Void = { _ in },
         onChatRemoved: @escaping @MainActor (String) -> Void = { _ in },
         onOpenChat: @escaping @MainActor (AidenHostObjectID) -> Void
@@ -30,6 +39,7 @@ struct AidenWorkspaceChatsView: View {
         self.coordinator = coordinator
         self.workspace = workspace
         self.owner = owner
+        self.rowStates = rowStates
         self.onChatUpdated = onChatUpdated
         self.onChatRemoved = onChatRemoved
         self.onOpenChat = onOpenChat
@@ -40,83 +50,48 @@ struct AidenWorkspaceChatsView: View {
             onChatUpdated: onChatUpdated,
             onChatRemoved: onChatRemoved
         ))
+        _access = State(initialValue: AidenWorkspaceAccessModel(saved: workspace.permission))
+    }
+
+    private var branch: String? {
+        workspace.git?.branch ?? workspace.branchName
     }
 
     var body: some View {
-        List {
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(workspace.name).font(.title2.bold())
-                    Label(workspace.permission.detail, systemImage: "checkmark.shield")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        AidenLargeTitlePage("\(workspace.name)", subtitle: branch.map { "\($0)" }) {
+            VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                AidenBotActionTiles(tiles)
+                    .disabled(!workspace.hasFolder)
+                    .opacity(workspace.hasFolder ? 1 : 0.45)
+                if !workspace.hasFolder {
+                    Text("This workspace has no folder.")
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, AidenSpacing.xl)
-                .listRowInsets(EdgeInsets())
-                .listRowSeparator(.hidden)
-                .listRowBackground(palette.canvas)
             }
 
-            Section {
-                if model.chats.isEmpty, !model.isLoading {
-                    ContentUnavailableView(
-                        "No Chats",
-                        systemImage: "bubble.left.and.bubble.right",
-                        description: Text("Start a chat in this workspace to control Aiden Agent.")
-                    )
-                    .listRowBackground(Color.clear)
-                } else {
-                    let positions = AidenListCardPosition.positions(model.chats.map(\.id))
-                    ForEach(model.chats) { chat in
-                        // Opened by the shell rather than a value link: a chat
-                        // another tab holds leaves it first, and doing that
-                        // while the stack writes its own path collapsed the
-                        // split to its list on a closed iPhone Duo.
-                        Button { onOpenChat(chatID(chat.id)) } label: {
-                            AidenListRowLayout(isStacked: false, hasSummary: true) {
-                                AidenListRowGlyph(systemName: "bubble.left")
-                            } title: {
-                                AidenForkableChatTitle(title: chat.displayTitle, isFork: chat.forkedFrom != nil)
-                                    .font(.body)
-                                    .foregroundStyle(palette.foreground)
-                            } summary: {
-                                AidenRelativeTimestampView(date: chat.updatedAt)
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.secondary)
-                            } trailing: {
-                                EmptyView()
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .aidenListCardRow(positions[chat.id])
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) { deleteChat = chat } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                            Button { beginRename(chat) } label: {
-                                Label("Rename", systemImage: "pencil")
-                            }
-                            .tint(palette.fillAccent)
-                        }
-                        .contextMenu {
-                            Button { beginRename(chat) } label: { Label("Rename", systemImage: "pencil") }
-                            Button(role: .destructive) { deleteChat = chat } label: { Label("Delete", systemImage: "trash") }
-                        }
-                    }
-                }
-            } header: {
-                AidenListSectionHeader(title: String(localized: "Chats"))
+            AidenWorkspaceAccessSection(access: access, isEnabled: canChangeAccess) { permission in
+                await save(permission)
+            }
+
+            AidenSettingsSection("Chats") {
+                chatRows
             }
         }
-        .listStyle(.plain)
-        .listSectionSpacing(AidenSpacing.l)
-        .scrollContentBackground(.hidden)
-        .background(palette.canvas)
-        .overlay { if model.isLoading && model.chats.isEmpty { ProgressView() } }
         .refreshable { await model.load() }
         // An owned workspace's chats don't follow the selection.
         .task(id: owner.instanceId) { await model.load() }
+        .navigationDestination(item: $openTool) { tool in
+            switch tool {
+            case .files:
+                AidenWorkspaceFilesView(coordinator: coordinator, workspace: workspace, owner: owner)
+            case .git:
+                AidenWorkspaceGitView(coordinator: coordinator, workspace: workspace, context: owner)
+            case .artifacts:
+                AidenWorkspaceArtifactsComingView()
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -166,10 +141,70 @@ struct AidenWorkspaceChatsView: View {
         }
         .onAppear {
             model.setHapticsActive(true)
+            coordinator.haptics.activate(scope: hapticScope)
             if hasAppeared { Task { await model.load() } }
             hasAppeared = true
         }
-        .onDisappear { model.setHapticsActive(false) }
+        .onDisappear {
+            model.setHapticsActive(false)
+            coordinator.haptics.deactivate(scope: hapticScope)
+        }
+    }
+
+    private var tiles: [AidenBotActionTile] {
+        [
+            AidenBotActionTile(id: "files", symbol: "folder", title: "Files") { openTool = .files },
+            AidenBotActionTile(id: "git", symbol: "arrow.triangle.branch", title: "Git",
+                               badge: workspace.git?.uncommitted.flatMap { $0 > 0 ? "\($0)" : nil }) { openTool = .git },
+            AidenBotActionTile(id: "artifacts", symbol: "square.on.square", title: "Artifacts") { openTool = .artifacts },
+        ]
+    }
+
+    private var canChangeAccess: Bool {
+        coordinator.holds(owner) && !coordinator.isMutating
+    }
+
+    @ViewBuilder private var chatRows: some View {
+        if model.chats.isEmpty, model.isLoading {
+            ForEach(0..<3, id: \.self) { index in
+                AidenSkeletonRow(titleWidth: [0.6, 0.45, 0.52][index], showsSubtitle: false)
+            }
+        } else if model.chats.isEmpty {
+            AidenSettingsRow(
+                icon: "bubble.left.and.bubble.right",
+                title: "No chats yet",
+                subtitle: "Start a chat in this workspace to control Aiden Agent."
+            )
+        } else {
+            ForEach(model.chats) { chat in
+                AidenWorkspaceChatRow(chat: chat, state: rowStates[chat.id]) {
+                    // Opened by the shell rather than a value link: a chat
+                    // another tab holds leaves it first.
+                    onOpenChat(chatID(chat.id))
+                }
+                .contextMenu {
+                    Button { beginRename(chat) } label: { Label("Rename", systemImage: "pencil") }
+                    Button(role: .destructive) { deleteChat = chat } label: { Label("Delete", systemImage: "trash") }
+                }
+            }
+        }
+    }
+
+    /// Saves a confirmed access change on the workspace's own machine.
+    private func save(_ permission: AidenWorkspacePermission) async -> Bool {
+        let outcome = await coordinator.updateWorkspaceOutcome(workspace, permission: permission, on: owner)
+        if case .success = outcome {
+            coordinator.haptics.play(
+                .success,
+                scope: hapticScope,
+                dedupeKey: "workspace-access:\(workspace.id):\(workspace.revision)"
+            )
+            return true
+        }
+        if outcome.isDefinitiveFailure {
+            coordinator.haptics.play(.error, scope: hapticScope)
+        }
+        return false
     }
 
     /// One of this workspace's chats, on its machine.
@@ -180,5 +215,97 @@ struct AidenWorkspaceChatsView: View {
     private func beginRename(_ chat: AidenChat) {
         renameTitle = chat.displayTitle
         renameChat = chat
+    }
+}
+
+/// The pages a workspace's tiles open.
+enum AidenWorkspaceTool: String, Hashable, Identifiable {
+    case files, git, artifacts
+    var id: String { rawValue }
+}
+
+/// A chat on the workspace page: the working dot while it runs, a soft
+/// "Needs you" chip while it waits on the person, else how long ago it changed.
+private struct AidenWorkspaceChatRow: View {
+    let chat: AidenChat
+    let state: AidenChatRowState?
+    let action: () -> Void
+
+    @Environment(\.aidenPalette) private var palette
+
+    var body: some View {
+        AidenSettingsRow(icon: "bubble.left", title: "\(chat.displayTitle)", action: action) {
+            switch AidenWorkspaceChatRowStates.mark(for: state) {
+            case .working:
+                AidenListRowMark(mark: .working)
+            case .needsYou:
+                AidenStatusChip("Needs you", tone: .warning)
+            case .time:
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Text(AidenInboxDuration.text(since: chat.updatedAt, now: context.date))
+                        .aidenType(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.secondary)
+                }
+            }
+        }
+        .accessibilityValue(Text(state.map { $0 == .idle ? "" : $0.accessibilityLabel } ?? ""))
+    }
+}
+
+/// The access switch and what the chosen access lets Aiden do.
+private struct AidenWorkspaceAccessSection: View {
+    let access: AidenWorkspaceAccessModel
+    let isEnabled: Bool
+    let save: (AidenWorkspacePermission) async -> Bool
+
+    @Environment(\.aidenPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            AidenSectionCaption("Access")
+            AidenPillSegmentedControl(
+                selection: Binding(get: { access.displayed }, set: { access.request($0) }),
+                options: AidenWorkspaceAccessModel.options,
+                accessibilityLabel: "Access"
+            ) { "\($0.shortTitle)" }
+            .disabled(!isEnabled || access.isSaving)
+            Text(access.displayed.detail)
+                .aidenType(.footnote)
+                .foregroundStyle(palette.secondary)
+                .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentTransition(.opacity)
+        }
+        .confirmationDialog(
+            access.pending.map { "Change access to \($0.title)?" } ?? "",
+            isPresented: Binding(get: { access.pending != nil }, set: { if !$0 { access.cancel() } }),
+            titleVisibility: .visible,
+            presenting: access.pending
+        ) { permission in
+            Button("Change to \(permission.title)") {
+                Task { await access.confirm(update: save) }
+            }
+            Button("Cancel", role: .cancel) { access.cancel() }
+        } message: { permission in
+            Text(permission.detail)
+        }
+    }
+}
+
+/// Artifacts on a workspace arrive in a later release.
+private struct AidenWorkspaceArtifactsComingView: View {
+    @Environment(\.aidenPalette) private var palette
+
+    var body: some View {
+        ContentUnavailableView(
+            "Artifacts are coming",
+            systemImage: "square.on.square",
+            description: Text("Pages and files Aiden makes in this workspace will gather here.")
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+        .navigationTitle("Artifacts")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -5,6 +5,8 @@ struct AidenWorkspaceDetailView: View {
     let workspace: AidenWorkspace
     /// The workspace's own machine, which its chats and Settings read and write.
     let owner: AidenRemoteRequestContext
+    /// What each of the workspace's chats is doing, from the Inbox.
+    let chatRowStates: [String: AidenChatRowState]
     let onRemoved: () -> Void
     let onChatUpdated: @MainActor (AidenChat) -> Void
     let onChatRemoved: @MainActor (String) -> Void
@@ -15,6 +17,7 @@ struct AidenWorkspaceDetailView: View {
         coordinator: AidenRemoteCoordinator,
         workspace: AidenWorkspace,
         owner: AidenRemoteRequestContext,
+        chatRowStates: [String: AidenChatRowState] = [:],
         onRemoved: @escaping () -> Void,
         onChatUpdated: @escaping @MainActor (AidenChat) -> Void = { _ in },
         onChatRemoved: @escaping @MainActor (String) -> Void = { _ in },
@@ -23,33 +26,32 @@ struct AidenWorkspaceDetailView: View {
         self.coordinator = coordinator
         self.workspace = workspace
         self.owner = owner
+        self.chatRowStates = chatRowStates
         self.onRemoved = onRemoved
         self.onChatUpdated = onChatUpdated
         self.onChatRemoved = onChatRemoved
         self.onOpenChat = onOpenChat
     }
 
-    @State private var isShowingSettings = false
-    /// What an open Settings sheet saves through, fixed when it opens.
-    @State private var settingsContext: AidenRemoteRequestContext?
+    /// An open Settings sheet and what it saves through, fixed when it opens.
+    @State private var settings: AidenWorkspaceSettingsPresentation?
 
     var body: some View {
         AidenWorkspaceChatsView(
             coordinator: coordinator,
             workspace: workspace,
             owner: owner,
+            rowStates: chatRowStates,
             onChatUpdated: onChatUpdated,
             onChatRemoved: onChatRemoved,
             onOpenChat: onOpenChat
         )
-        .navigationTitle(workspace.name)
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button {
-                        settingsContext = Self.settingsContext(owner: owner, coordinator: coordinator)
-                        isShowingSettings = settingsContext != nil
+                        settings = Self.settingsContext(owner: owner, coordinator: coordinator)
+                            .map(AidenWorkspaceSettingsPresentation.init(context:))
                     } label: {
                         Label("Workspace Settings", systemImage: "gearshape")
                     }
@@ -59,26 +61,25 @@ struct AidenWorkspaceDetailView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingSettings) {
-            if let settingsContext {
-                AidenWorkspaceSettingsView(
-                    coordinator: coordinator,
-                    workspace: workspace,
-                    context: settingsContext,
-                    onRemoved: {
-                        isShowingSettings = false
-                        onRemoved()
-                    }
-                )
-            }
+        // Presented by item, so the sheet always has the context it opened with
+        // and never draws empty.
+        .sheet(item: $settings) { presentation in
+            AidenWorkspaceSettingsView(
+                coordinator: coordinator,
+                workspace: workspace,
+                context: presentation.context,
+                onRemoved: {
+                    settings = nil
+                    onRemoved()
+                }
+            )
         }
         // A sheet that opened for another machine, or that follows the default
         // (Git), closes rather than save somewhere new.
-        .onChange(of: owner) { _, _ in isShowingSettings = false }
+        .onChange(of: owner) { _, _ in settings = nil }
         .onChange(of: coordinator.defaultInstanceId) { old, _ in
-            guard let settingsContext else { return }
-            if settingsContext.instanceId == old {
-                isShowingSettings = false
+            if settings?.context.instanceId == old {
+                settings = nil
             }
         }
     }
@@ -94,4 +95,10 @@ extension AidenWorkspaceDetailView {
     ) -> AidenRemoteRequestContext? {
         coordinator.holds(owner) ? owner : nil
     }
+}
+
+/// An open Workspace Settings sheet, with the context it saves through.
+struct AidenWorkspaceSettingsPresentation: Identifiable {
+    let id = UUID()
+    let context: AidenRemoteRequestContext
 }

@@ -1208,6 +1208,7 @@ struct AidenAppShellView: View {
             AidenWorkspaceRouteView(
                 coordinator: coordinator,
                 id: id,
+                chatSummaries: inboxStore.homeModel(for: id.instanceId)?.chats ?? [],
                 onRemoved: { navigation.leave(route) },
                 onChatUpdated: { inboxStore.homeModel(for: id.instanceId)?.accept($0) },
                 onChatRemoved: { inboxStore.homeModel(for: id.instanceId)?.removeChat(id: $0) },
