@@ -661,48 +661,54 @@ struct AidenBotSessionChatView: View {
         if let model {
             ScrollViewReader { proxy in
                 ScrollView {
-                    AidenTranscriptRowStack(spacing: 12, bottomAnchorID: "bottom") {
+                    // The intro sits above the lazy rows, not among them: a lazy
+                    // stack only estimates an unbuilt row's height, and a tall
+                    // first row would keep the content size, and the return to
+                    // the reading place, from ever settling.
+                    VStack(alignment: .leading, spacing: 12) {
                         if let bot { introHeader(bot, model: model) }
-                        if model.showsSkeleton {
-                            AidenBotSessionSkeletonBubbles(still: isUnreachable)
+                        AidenTranscriptRowStack(spacing: 12, bottomAnchorID: "bottom") {
+                            if model.showsSkeleton {
+                                AidenBotSessionSkeletonBubbles(still: isUnreachable)
+                            }
+                            ForEach(AidenBotTranscriptRow.rows(for: model.entries)) { row in
+                                rowView(row, model: model)
+                                    .id(row.id)
+                                    .onGeometryChange(for: CGRect.self) {
+                                        $0.frame(in: .named(AidenTranscriptRowSpace.name))
+                                    } action: { frame in
+                                        rowFrameChanged(frame, for: row.id, proxy: proxy)
+                                    }
+                                    .onDisappear { rowFrameChanged(nil, for: row.id, proxy: proxy) }
+                            }
+                            AidenBotSessionPartialRow(model: model) { partial in
+                                assistantBubble(partial, interrupted: false, isStreaming: true)
+                            }
+                            ForEach(model.queued, id: \.submissionId) { message in
+                                queuedBubble(message)
+                            }
+                            ForEach(model.outgoing) { message in
+                                outgoingBubble(message, model: model)
+                            }
+                            ForEach(model.openIssues.filter { issue in
+                                issue.isAvailable(accessRequests: ownerConnection?.installation.hasNegotiatedAccess(to: .botAccessRequests) == true)
+                            }) { issue in
+                                // Revision 42: a "Needs you" card from the host.
+                                AidenBotIssueCardView(
+                                    issue: issue,
+                                    canAct: canWrite && model.canActOnIssue,
+                                    isBusy: model.actingIssue?.id == issue.id,
+                                    onAct: { action in Task { await model.actOnIssue(issue, action: action) } }
+                                )
+                                .id("issue:\(issue.id)")
+                            }
+                            if let approval = model.approval {
+                                approvalCard(approval, model: model)
+                            } else if let answered = model.approvalAnsweredButton {
+                                AidenApprovalAnsweredLine(button: answered)
+                            }
+                            AidenBotStatusLineView(model: model)
                         }
-                        ForEach(AidenBotTranscriptRow.rows(for: model.entries)) { row in
-                            rowView(row, model: model)
-                                .id(row.id)
-                                .onGeometryChange(for: CGRect.self) {
-                                    $0.frame(in: .named(AidenTranscriptRowSpace.name))
-                                } action: { frame in
-                                    rowFrameChanged(frame, for: row.id, proxy: proxy)
-                                }
-                                .onDisappear { rowFrameChanged(nil, for: row.id, proxy: proxy) }
-                        }
-                        AidenBotSessionPartialRow(model: model) { partial in
-                            assistantBubble(partial, interrupted: false, isStreaming: true)
-                        }
-                        ForEach(model.queued, id: \.submissionId) { message in
-                            queuedBubble(message)
-                        }
-                        ForEach(model.outgoing) { message in
-                            outgoingBubble(message, model: model)
-                        }
-                        ForEach(model.openIssues.filter { issue in
-                            issue.isAvailable(accessRequests: ownerConnection?.installation.hasNegotiatedAccess(to: .botAccessRequests) == true)
-                        }) { issue in
-                            // Revision 42: a "Needs you" card from the host.
-                            AidenBotIssueCardView(
-                                issue: issue,
-                                canAct: canWrite && model.canActOnIssue,
-                                isBusy: model.actingIssue?.id == issue.id,
-                                onAct: { action in Task { await model.actOnIssue(issue, action: action) } }
-                            )
-                            .id("issue:\(issue.id)")
-                        }
-                        if let approval = model.approval {
-                            approvalCard(approval, model: model)
-                        } else if let answered = model.approvalAnsweredButton {
-                            AidenApprovalAnsweredLine(button: answered)
-                        }
-                        AidenBotStatusLineView(model: model)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
