@@ -275,8 +275,8 @@ final class AidenShellIATests: XCTestCase {
         navigation.open(.chat(id("c1")))
         XCTAssertEqual(navigation.tab, .chats)
 
-        navigation.selectFromDock(.inbox)
-        XCTAssertEqual(navigation.tab, .inbox)
+        navigation.selectFromDock(.bots)
+        XCTAssertEqual(navigation.tab, .bots)
         XCTAssertEqual(navigation.chatsPath, [.chat(id("c1"))], "Leaving Chats dropped its open chat")
 
         navigation.selectFromDock(.chats)
@@ -289,22 +289,42 @@ final class AidenShellIATests: XCTestCase {
         XCTAssertFalse(navigation.showsConversation)
     }
 
-    /// The Inbox's dot says nothing to VoiceOver, so the tab tells how many
+    /// The Inbox is a filter of Chats, not a tab of its own: the dock has
+    /// three tabs, and leaving Chats on its Inbox filter comes back to the Inbox.
+    func testTheInboxIsAChatsFilterTheDockComesBackTo() {
+        XCTAssertEqual(AidenAppTab.barTabs, [.chats, .bots, .workspaces])
+        XCTAssertEqual(AidenAppTab.inbox.barTab, .chats)
+
+        let navigation = AidenAppNavigation()
+        navigation.selectChatsFilter(.inbox)
+        XCTAssertEqual(navigation.tab, .inbox)
+
+        navigation.selectFromDock(.bots)
+        XCTAssertEqual(navigation.tab, .bots)
+        navigation.selectFromDock(.chats)
+        XCTAssertEqual(navigation.tab, .inbox, "Coming back to Chats left its Inbox filter")
+
+        navigation.selectChatsFilter(.chats)
+        navigation.selectFromDock(.workspaces)
+        navigation.selectFromDock(.chats)
+        XCTAssertEqual(navigation.tab, .chats, "Coming back to Chats switched to the Inbox")
+    }
+
+    /// The Chats tab's dot says nothing to VoiceOver, so the tab tells how many
     /// chats wait on the person; no other tab, and no count of none, adds a value.
-    func testTheInboxTabTellsVoiceOverHowManyChatsNeedThePerson() {
-        XCTAssertNil(AidenAppTab.inbox.accessibilityCount(needsYou: 0))
-        XCTAssertEqual(AidenAppTab.inbox.accessibilityCount(needsYou: 1), "1 chat needs you")
-        XCTAssertEqual(AidenAppTab.inbox.accessibilityCount(needsYou: 4), "4 chats need you")
-        for tab in AidenAppTab.allCases where tab != .inbox {
-            XCTAssertNil(tab.accessibilityCount(needsYou: 4), "\(tab) read the Inbox's count")
-        }
+    func testTheChatsTabTellsVoiceOverHowManyChatsNeedThePerson() {
+        XCTAssertNil(AidenAppTab.chats.accessibilityCount(needsYou: 0))
+        XCTAssertEqual(AidenAppTab.chats.accessibilityCount(needsYou: 1), "1 chat needs you")
+        XCTAssertEqual(AidenAppTab.chats.accessibilityCount(needsYou: 4), "4 chats need you")
+        XCTAssertNil(AidenAppTab.bots.accessibilityCount(needsYou: 4), "Bots read the Inbox's count")
+        XCTAssertNil(AidenAppTab.workspaces.accessibilityCount(needsYou: 4), "Workspaces read the Inbox's count")
 
         // In the dock the count rides in the tab's name, since a tab's value
         // is whether it's chosen.
-        let dock = AidenDock(selection: .chats, needsYouCount: 3, onSelect: { _ in })
-        XCTAssertEqual(dock.accessibilityName(of: .inbox), "Inbox, 3 chats need you")
+        let dock = AidenDock(selection: .bots, needsYouCount: 3, onSelect: { _ in })
+        XCTAssertEqual(dock.accessibilityName(of: .chats), "Chats, 3 chats need you")
         XCTAssertEqual(dock.accessibilityName(of: .bots), "Bots")
-        XCTAssertEqual(AidenDock(selection: .inbox, needsYouCount: 0, onSelect: { _ in }).accessibilityName(of: .inbox), "Inbox")
+        XCTAssertEqual(AidenDock(selection: .chats, needsYouCount: 0, onSelect: { _ in }).accessibilityName(of: .chats), "Chats")
     }
 
     /// A notification's chat opens beside Chats' list. With a page pushed over

@@ -5,11 +5,21 @@ import Observation
 /// The shell's four tabs, in bar order. Search and Settings live in the
 /// drawer (`AidenDrawerView`), not on the bar. A saved tab this build doesn't
 /// know, such as v2's `search`, reads as Chats.
+/// A list area and its own stack. The bar shows three: Chats, Bots and
+/// Workspaces. `inbox` is the Chats tab's Inbox filter: it keeps its own
+/// list and stack, so switching the filter is instant and Catch Up keeps
+/// its place, but it's reached from the Chats tab, never from the bar.
 enum AidenAppTab: String, Codable, CaseIterable, Hashable {
     case chats, bots, workspaces, inbox
 
     /// The tabs drawn as a list beside a detail at regular width: all four.
     static let listTabs: [AidenAppTab] = allCases
+
+    /// The tabs the bar shows, in order.
+    static let barTabs: [AidenAppTab] = [.chats, .bots, .workspaces]
+
+    /// The bar tab this area sits under: the Inbox filter is the Chats tab.
+    var barTab: AidenAppTab { self == .inbox ? .chats : self }
 
     /// True for a route this tab's list has a row for. Beside the list such a
     /// route becomes the selection rather than going on top: the Chats tab's
@@ -384,7 +394,12 @@ struct AidenSplitNavigationPath: Equatable {
 /// Which tab is showing and what each tab has pushed.
 @MainActor @Observable
 final class AidenAppNavigation {
-    var tab: AidenAppTab
+    var tab: AidenAppTab {
+        didSet { if tab.barTab == .chats { chatsFilter = tab } }
+    }
+    /// The Chats tab's filter the person last chose, `.chats` (All) or
+    /// `.inbox`. Coming back to Chats from another tab returns to it.
+    private(set) var chatsFilter: AidenAppTab = .chats
     var chatsPath: [AidenAppRoute]
     var inboxPath: [AidenAppRoute] {
         didSet { endCatchUpIfLeft() }
@@ -437,6 +452,7 @@ final class AidenAppNavigation {
 
     init(restoring snapshot: AidenAppNavigationSnapshot, installations: [AidenInstallation]) {
         tab = snapshot.tab
+        if snapshot.tab.barTab == .chats { chatsFilter = snapshot.tab }
         // One conversation, one screen, as `setPath` keeps it: the tab that
         // was showing keeps a conversation two tabs held, then the first.
         var paths: [AidenAppTab: [AidenAppRoute]] = [
@@ -616,15 +632,23 @@ final class AidenAppNavigation {
         }
     }
 
-    /// A tap on the compact dock. Like the system tab bar, choosing another tab
-    /// keeps where each tab was, and choosing the tab already open returns it
-    /// to its root.
+    /// A tap on the bar. Like the system tab bar, choosing another tab keeps
+    /// where each tab was, and choosing the tab already open returns it to its
+    /// root. Chats comes back on the filter last chosen, All or Inbox.
     func selectFromDock(_ tab: AidenAppTab) {
-        if tab == self.tab {
-            selectTabRoot(tab)
+        let tab = tab.barTab
+        if tab == self.tab.barTab {
+            selectTabRoot(self.tab)
         } else {
-            self.tab = tab
+            self.tab = tab == .chats ? chatsFilter : tab
         }
+    }
+
+    /// The Chats tab's All / Inbox filter. Each keeps its own stack, so a
+    /// chat open under one is still there when the person switches back.
+    func selectChatsFilter(_ filter: AidenAppTab) {
+        guard filter.barTab == .chats, filter != tab else { return }
+        tab = filter
     }
 
     /// A chat the person just started (Compose, or the drawer's New chat).

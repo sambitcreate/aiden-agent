@@ -97,7 +97,7 @@ enum AidenStateMatrix {
 
     /// What shows once the first screen is up.
     static func firstScreen(in app: XCUIApplication) -> XCUIElement {
-        tab("Inbox", in: app)
+        tab("Chats", in: app)
     }
 
     /// Chats' root: Home's own header at compact width, where the navigation
@@ -109,10 +109,30 @@ enum AidenStateMatrix {
         )).firstMatch
     }
 
-    /// What shows at a tab's root: Home's header for Chats, else the tab's
-    /// navigation bar.
+    /// What shows at a tab's root: for Chats and its Inbox, the chosen
+    /// segment of the Chats tab's filter, or beside the list that list's
+    /// navigation bar; else the tab's navigation bar.
     static func tabRoot(_ title: String, in app: XCUIApplication) -> XCUIElement {
-        title == "Chats" ? homeRoot(in: app) : app.navigationBars[title]
+        guard let filter = chatsFilterIdentifier(title) else { return app.navigationBars[title] }
+        return app.descendants(matching: .any).matching(NSPredicate(
+            format: "(identifier == %@ AND selected == true) OR (elementType == %d AND identifier == %@)",
+            filter, XCUIElement.ElementType.navigationBar.rawValue, title
+        )).firstMatch
+    }
+
+    /// The Chats tab shows all chats or, filtered, its Inbox: the chats that
+    /// need the person and what's new. Neither is a tab of its own.
+    static func chatsFilterIdentifier(_ title: String) -> String? {
+        switch title {
+        case "Chats": "aiden.chatsFilter.chats"
+        case "Inbox": "aiden.chatsFilter.inbox"
+        default: nil
+        }
+    }
+
+    /// A segment of the Chats tab's All / Inbox filter.
+    static func chatsFilter(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons[chatsFilterIdentifier(title) ?? title].firstMatch
     }
 
     /// The compact-width dock Aiden draws in place of the system tab bar.
@@ -252,12 +272,20 @@ enum AidenStateMatrix {
     /// Switches to a tab, or returns the chosen one to its list. With the
     /// chosen tab's list already showing it does nothing: a tap there opens
     /// the dock's recents instead.
+    /// Opens a tab at its root. Chats and Inbox open the Chats tab, then
+    /// choose that segment of its filter.
     static func openArea(_ title: String, in app: XCUIApplication) {
         closeDrawer(in: app)
-        let tab = tab(title, in: app)
+        let isChats = chatsFilterIdentifier(title) != nil
+        let tabTitle = isChats ? "Chats" : title
+        let tab = tab(tabTitle, in: app)
         guard tab.waitForExistence(timeout: 10) else { return }
-        if tab.identifier.hasPrefix("aiden.dock."), tab.isSelected, tabRoot(title, in: app).exists { return }
-        tab.tap()
+        // A second tap on the chosen dock tab at its root opens its recents.
+        let atRoot = isChats ? homeRoot(in: app).exists : tabRoot(title, in: app).exists
+        if !(tab.identifier.hasPrefix("aiden.dock.") && tab.isSelected && atRoot) { tab.tap() }
+        guard isChats else { return }
+        let filter = chatsFilter(title, in: app)
+        if filter.waitForExistence(timeout: 10), !filter.isSelected { filter.tap() }
     }
 
     /// The recents the dock's chosen tab opens when it's tapped again.

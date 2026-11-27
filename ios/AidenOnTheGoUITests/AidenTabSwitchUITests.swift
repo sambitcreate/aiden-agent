@@ -1,7 +1,7 @@
 import XCTest
 
-/// Switching tabs from the dock: every tab is there on the tap, with its rows,
-/// and the switch itself is timed.
+/// Switching tabs from the dock, and the Chats tab's All / Inbox filter:
+/// every one is there on the tap, with its rows, and the switch is timed.
 final class AidenTabSwitchUITests: XCTestCase {
     private static let order = ["Bots", "Workspaces", "Inbox", "Chats"]
 
@@ -37,6 +37,18 @@ final class AidenTabSwitchUITests: XCTestCase {
         return rows.contains { $0.isHittable && $0.frame.maxY <= dock.minY }
     }
 
+    /// Chooses a tab from the dock. Chats and Inbox are the Chats tab's two
+    /// filters, chosen in its header.
+    private func choose(_ title: String, in app: XCUIApplication) {
+        guard AidenStateMatrix.chatsFilterIdentifier(title) != nil else {
+            return AidenStateMatrix.dockTab(title, in: app).tap()
+        }
+        let chats = AidenStateMatrix.dockTab("Chats", in: app)
+        if !chats.isSelected { chats.tap() }
+        let filter = AidenStateMatrix.chatsFilter(title, in: app)
+        if filter.waitForExistence(timeout: 2), !filter.isSelected { filter.tap() }
+    }
+
     /// Each tab shows its own screen and rows as soon as it's chosen, the
     /// first time and every time after, with nothing still loading.
     func testEachTabShowsItsRowsAsSoonAsItIsChosen() throws {
@@ -44,9 +56,10 @@ final class AidenTabSwitchUITests: XCTestCase {
         // Twice round: the first visit builds each tab, the second returns to it.
         for _ in 0..<2 {
             for title in Self.order {
-                AidenStateMatrix.dockTab(title, in: app).tap()
+                choose(title, in: app)
                 XCTAssertTrue(AidenStateMatrix.tabRoot(title, in: app).waitForExistence(timeout: 2), "\(title) didn't open")
-                XCTAssertTrue(AidenStateMatrix.dockTab(title, in: app).isSelected, "The dock didn't choose \(title)")
+                let barTitle = title == "Inbox" ? "Chats" : title
+                XCTAssertTrue(AidenStateMatrix.dockTab(barTitle, in: app).isSelected, "The dock didn't choose \(barTitle)")
                 XCTAssertTrue(showsRows(app), "\(title) opened without its rows")
                 XCTAssertEqual(loadingPlaceholdersOnScreen(in: app), [], "\(title) opened still loading")
             }
@@ -59,7 +72,7 @@ final class AidenTabSwitchUITests: XCTestCase {
     func testSwitchingBetweenVisitedTabsPerformance() throws {
         let app = try launch()
         for title in Self.order {
-            AidenStateMatrix.dockTab(title, in: app).tap()
+            choose(title, in: app)
             XCTAssertTrue(AidenStateMatrix.tabRoot(title, in: app).waitForExistence(timeout: 5), "\(title) didn't open")
         }
         let metric = XCTOSSignpostMetric(subsystem: "sbtbiswas.AidenOnTheGo", category: "TabSwitch", name: "TabSwitch")
@@ -67,7 +80,7 @@ final class AidenTabSwitchUITests: XCTestCase {
         options.iterationCount = 5
         measure(metrics: [metric], options: options) {
             for title in Self.order {
-                AidenStateMatrix.dockTab(title, in: app).tap()
+                choose(title, in: app)
             }
         }
     }

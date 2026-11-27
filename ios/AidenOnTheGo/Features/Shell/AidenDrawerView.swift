@@ -415,15 +415,19 @@ final class AidenDrawerReveal {
 }
 
 /// Moves the screen aside for the drawer at compact width: it slides toward
-/// the trailing edge by the drawer's width, its corners rounded like the
-/// concept's card, and the shell records the window's width for both. Off
+/// the trailing edge by the drawer's width, its corners following the
+/// display's own, and the shell records the window's width for both. Off
 /// (beside the list, or Reduce Motion) it stays in place.
 struct AidenDrawerPush: ViewModifier {
     let reveal: AidenDrawerReveal
     let isEnabled: Bool
     @Environment(\.aidenReduceMotion) private var reduceMotion
 
-    static let cornerRadius: CGFloat = 40
+    /// The pushed screen's outline: concentric with the window, so its
+    /// corners are the display's and its leading edge reads as the iPhone's
+    /// own edge sliding aside. The fixed minimum stands in where the system
+    /// has no display shape to follow.
+    static let screenShape = ConcentricRectangle(corners: .concentric(minimum: .fixed(40)), isUniform: true)
 
     func body(content: Content) -> some View {
         let progress = isEnabled ? reveal.progress : 0
@@ -440,9 +444,11 @@ struct AidenDrawerPush: ViewModifier {
             // Rounded only while it's moved; at rest nothing is clipped, so
             // what draws into the safe area keeps doing so.
             .mask {
-                RoundedRectangle(cornerRadius: offset > 0 ? Self.cornerRadius : 0, style: .continuous)
-                    .padding(offset > 0 ? 0 : -400)
-                    .ignoresSafeArea()
+                if offset > 0 {
+                    Self.screenShape.ignoresSafeArea()
+                } else {
+                    Rectangle().padding(-400).ignoresSafeArea()
+                }
             }
             .offset(x: offset)
     }
@@ -492,28 +498,32 @@ struct AidenDrawerOverlay<Drawer: View>: View {
                         .ignoresSafeArea()
                         .accessibilityHidden(true)
                 }
-                drawer()
-                    .frame(width: width)
-                    .frame(maxHeight: .infinity)
-                    .offset(x: drawerOffset(progress: progress, width: width))
-                    .opacity(reduceMotion ? progress : 1)
-                    .mask(alignment: .leading) {
-                        Rectangle()
-                            .frame(width: max(0, revealed))
+                ZStack(alignment: .leading) {
+                    if slides {
+                        // The drawer's ground runs on under the pushed
+                        // screen's rounded corners, so the edge between them
+                        // is the screen's own curve.
+                        palette.sidebar
                             .ignoresSafeArea()
+                            .accessibilityHidden(true)
                     }
+                    drawer()
+                        .frame(width: width)
+                        .frame(maxHeight: .infinity)
+                        .offset(x: drawerOffset(progress: progress, width: width))
+                        .opacity(reduceMotion ? progress : 1)
+                }
+                .mask(alignment: .leading) { revealedArea(revealed) }
                 if slides {
-                    // The pushed screen's shadow across the drawer's edge.
-                    LinearGradient(
-                        colors: [.clear, .black.opacity(0.10)],
-                        startPoint: .leading, endPoint: .trailing
-                    )
-                    .frame(width: 18)
-                    .offset(x: revealed - 18)
-                    .opacity(progress)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                    // A hairline around the pushed screen, as the edge of a
+                    // card lying over the drawer.
+                    AidenDrawerPush.screenShape
+                        .stroke(AidenSettingsTokens.separator(palette), lineWidth: 1)
+                        .ignoresSafeArea()
+                        .offset(x: revealed)
+                        .opacity(progress)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
                 closeTarget
                     .frame(width: max(0, container - revealed))
@@ -536,6 +546,31 @@ struct AidenDrawerOverlay<Drawer: View>: View {
             reveal.settle(open: true, reduceMotion: reduceMotion)
         }
     }
+
+    /// Where the drawer shows: the window up to `revealed`, and when the
+    /// screen slides aside, the corners its rounded leading edge leaves
+    /// open too, so the drawer's edge follows the screen's curve.
+    @ViewBuilder
+    private func revealedArea(_ revealed: CGFloat) -> some View {
+        if slides {
+            ZStack(alignment: .leading) {
+                Rectangle()
+                    .frame(width: max(0, revealed + Self.cornerAllowance))
+                AidenDrawerPush.screenShape
+                    .offset(x: revealed)
+                    .blendMode(.destinationOut)
+            }
+            .compositingGroup()
+            .ignoresSafeArea()
+        } else {
+            Rectangle()
+                .frame(width: max(0, revealed))
+                .ignoresSafeArea()
+        }
+    }
+
+    /// Wider than any display's corner radius.
+    private static var cornerAllowance: CGFloat { 96 }
 
     /// The pushed screen's slice, or the scrim: a tap puts the drawer away.
     private var closeTarget: some View {

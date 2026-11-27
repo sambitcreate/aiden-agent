@@ -544,12 +544,30 @@ struct AidenAppShellView: View {
     /// The system's sidebar-adaptable tab view, beside a list.
     private var systemTabs: some View {
         @Bindable var navigation = navigation
-        return TabView(selection: $navigation.tab) {
+        // Three tabs, as on the dock: the Inbox is the Chats tab's filter, so
+        // choosing Chats returns to the filter last chosen.
+        let barSelection = Binding(
+            get: { navigation.tab.barTab },
+            set: { if $0 != navigation.tab.barTab { navigation.selectFromDock($0) } }
+        )
+        return TabView(selection: barSelection) {
             Tab(AidenAppTab.chats.title, systemImage: "bubble.left.and.bubble.right", value: AidenAppTab.chats) {
-                splitTab(.chats, columns: chatsColumns, empty: .chats) { selection in
-                    chatsList(selection: selection)
+                if navigation.tab == .inbox {
+                    splitTab(.inbox, columns: inboxColumns, empty: .inbox) { selection in
+                        inboxList(selection: selection)
+                    }
+                } else {
+                    splitTab(.chats, columns: chatsColumns, empty: .chats) { selection in
+                        chatsList(selection: selection)
+                    }
                 }
             }
+            .badge(inboxStore.needsYouCount)
+            // An iPad's tab strip draws the badge without saying it.
+            .accessibilityValue(
+                Text(AidenAppTab.chats.accessibilityCount(needsYou: inboxStore.needsYouCount) ?? ""),
+                isEnabled: inboxStore.needsYouCount > 0
+            )
 
             Tab(AidenAppTab.bots.title, systemImage: AidenChromeSymbols.bots, value: AidenAppTab.bots) {
                 splitTab(.bots, columns: botsColumns, empty: .bots) { selection in
@@ -562,18 +580,6 @@ struct AidenAppShellView: View {
                     workspacesList(selection: selection)
                 }
             }
-
-            Tab(AidenAppTab.inbox.title, systemImage: "tray", value: AidenAppTab.inbox) {
-                splitTab(.inbox, columns: inboxColumns, empty: .inbox) { selection in
-                    inboxList(selection: selection)
-                }
-            }
-            .badge(inboxStore.needsYouCount)
-            // An iPad's tab strip draws the badge without saying it.
-            .accessibilityValue(
-                Text(AidenAppTab.inbox.accessibilityCount(needsYou: inboxStore.needsYouCount) ?? ""),
-                isEnabled: inboxStore.needsYouCount > 0
-            )
         }
         // The system's own placement: an iPad opens on the tab strip, and the
         // sidebar is a tap away. Asking for the sidebar by default
@@ -684,8 +690,8 @@ struct AidenAppShellView: View {
             list: { selection in
                 list(selection)
                     .toolbar {
-                        // Home's header carries its own at compact width.
-                        if tab != .chats || tabChrome == .system { menuToolbarItem(on: tab) }
+                        // The Chats tab's header carries its own at compact width.
+                        if tab.barTab != .chats || tabChrome == .system { menuToolbarItem(on: tab) }
                     }
             },
             screen: { route, keepsTabs in
@@ -723,12 +729,24 @@ struct AidenAppShellView: View {
             selection: selection,
             // In a side rail the system lays the outgoing chip over the
             // incoming chat while it pushes, so it goes with the list.
-            showsMachineStatus: !showsVerticalBar || navigation.besideList || navigation.inboxPath.isEmpty
+            // At compact width the Inbox shares Home's header, and the
+            // offline computers are rows in the list.
+            showsMachineStatus: tabChrome == .system
+                && (!showsVerticalBar || navigation.besideList || navigation.inboxPath.isEmpty)
         )
         .safeAreaInset(edge: .top, spacing: 0) {
             AidenConnectionNotice(coordinator: coordinator)
         }
-        .toolbar { composeToolbar }
+        .safeAreaBar(edge: .top, spacing: 0) {
+            if tabChrome == .dock { chatsHeaderBar(on: .inbox) }
+        }
+        .toolbar(tabChrome == .dock ? .hidden : .automatic, for: .navigationBar)
+        .toolbar {
+            if tabChrome == .system {
+                chatsFilterToolbarItem
+                composeToolbar
+            }
+        }
     }
 
     /// Home's "See all": Catch Up when something waits on the person (the
@@ -788,7 +806,7 @@ struct AidenAppShellView: View {
         // Above the connection notice: at compact width Home draws its own
         // header and hides the navigation bar, keeping the title for Back.
         .safeAreaBar(edge: .top, spacing: 0) {
-            if tabChrome == .dock { homeHeaderBar }
+            if tabChrome == .dock { chatsHeaderBar(on: .chats) }
         }
         .toolbar(tabChrome == .dock ? .hidden : .automatic, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -801,7 +819,10 @@ struct AidenAppShellView: View {
         .environment(\.aidenAmbientActivity, ambient.activity)
         .environment(\.aidenAmbientMicLevel, ambient.micLevel)
         .toolbar {
-            if tabChrome == .system { composeToolbar }
+            if tabChrome == .system {
+                chatsFilterToolbarItem
+                composeToolbar
+            }
         }
     }
 
@@ -893,7 +914,7 @@ struct AidenAppShellView: View {
                     needsYouCount: inboxStore.needsYouCount,
                     isAtRoot: route == nil,
                     onSelect: { tab in
-                        if tab != navigation.tab {
+                        if tab != navigation.tab.barTab {
                             AidenTabSwitchProbe.shared.began(to: tab.rawValue)
                             coordinator.haptics.play(.selection, scope: newWork.hapticScope)
                         }
@@ -926,17 +947,20 @@ struct AidenAppShellView: View {
         }
     }
 
-    /// Home's own header at compact width (concept 01): the menu and compose
-    /// as round glass buttons over the greeting, in place of the navigation
-    /// bar. VoiceOver returns to this menu button as it does to a tab's.
-    private var homeHeaderBar: some View {
+    /// The Chats tab's own header at compact width (concept 01), over Home
+    /// and the Inbox alike: the menu and compose as round glass buttons, and
+    /// the All / Inbox filter between them, in place of the navigation bar.
+    /// VoiceOver returns to this menu button as it does to a tab's.
+    private func chatsHeaderBar(on filter: AidenAppTab) -> some View {
         HStack(spacing: AidenSpacing.m) {
             Button(action: openDrawer) {
                 Label("Open menu", systemImage: "line.3.horizontal")
             }
-            .accessibilityFocused($focusedMenuButton, equals: AidenAppTab.chats)
+            .accessibilityFocused($focusedMenuButton, equals: filter)
             .accessibilityShowsLargeContentViewer()
             .accessibilityIdentifier("aiden.home.menu")
+            Spacer(minLength: 0)
+            chatsFilterPicker(showing: filter)
             Spacer(minLength: 0)
             composeButton
                 .accessibilityShowsLargeContentViewer()
@@ -945,6 +969,24 @@ struct AidenAppShellView: View {
         .padding(.horizontal, AidenSpacing.l)
         .padding(.top, AidenSpacing.xs)
         .padding(.bottom, AidenSpacing.s)
+    }
+
+    /// The Chats tab's All / Inbox filter. Each side keeps its own list and
+    /// stack, so switching shows the other at once.
+    private func chatsFilterPicker(showing filter: AidenAppTab) -> some View {
+        AidenChatsFilterPicker(selection: filter, needsYouCount: inboxStore.needsYouCount) { chosen in
+            guard chosen != navigation.tab else { return }
+            coordinator.haptics.play(.selection, scope: newWork.hapticScope)
+            navigation.selectChatsFilter(chosen)
+        }
+    }
+
+    /// The filter in the bar's middle beside the list (iPad).
+    @ToolbarContentBuilder
+    private var chatsFilterToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            chatsFilterPicker(showing: navigation.tab)
+        }
     }
 
     /// Compose, or Add Computer with none paired. Settings, Scheduled and

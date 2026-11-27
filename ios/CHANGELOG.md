@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **2026-11-27 — Three tabs, and the drawer slides out from the edge.** Client-only; no Remote wire or revision change.
+  - The tabs are Chats, Bots and Workspaces. The Inbox is now a filter of Chats: an **All / Inbox** switch at the top of the list, with a dot on Inbox while chats need you. Chats remembers the filter you left it on, and the dock's Chats tab carries the dot and VoiceOver's count. Links, Catch Up, widgets and saved places that opened the Inbox open Chats on its Inbox filter. On an iPad the filter sits in the list's bar.
+  - On an iPhone and a closed iPhone Duo the Inbox shares Home's header, so the computers count is no longer in its bar there; Computers stays in the drawer, and offline computers still show in the list.
+  - Opening the drawer slides the screen aside with its corners rounded to the display's, a hairline edge and the drawer's colour behind them, in place of the straight shadowed edge.
+
 - **2026-11-27 — Search only in the drawer.** Client-only; no Remote wire or revision change.
   - Bots and Workspaces no longer have their own search button at the bottom, matching the design. Search lives in the drawer on every tab. Archived workspaces keep their search.
 

@@ -73,9 +73,11 @@ struct AidenDockHost: View {
         }
     }
 
+    /// A tap on the chosen tab opens its recents: on Chats, those of the
+    /// filter showing, All or Inbox.
     private func tapped(_ tab: AidenAppTab) {
-        if tab == selection, isAtRoot {
-            open = recents(tab)
+        if tab == selection.barTab, isAtRoot {
+            open = recents(selection)
         } else {
             onSelect(tab)
         }
@@ -150,7 +152,7 @@ private struct AidenDockRecentsCover: View {
                     needsYouCount: needsYouCount,
                     chosenTabHint: String(localized: "Tap again to close recents."),
                     onSelect: { tab in
-                        if tab == list.tab { close() } else { onSelect(tab) }
+                        if tab == list.tab.barTab { close() } else { onSelect(tab) }
                     }
                 )
                 .frame(width: dock.width, height: dock.height)

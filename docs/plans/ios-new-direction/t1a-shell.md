@@ -10,6 +10,8 @@ The concept has two screens that both map to today's **Inbox** tab:
 
 Today the Inbox tab is both things at once. It is the app's root (`Tab("Inbox"…)` at `Features/Shell/AidenAppShellView.swift:285`), and it lists Needs you, Updates, Earlier and Running (`Features/Shell/AidenInboxTabView.swift:60-139`).
 
+**Superseded 2026-11-27 (owner): three dock tabs, Chats · Bots · Workspaces.** The Inbox is an All / Inbox filter of the Chats tab, keeping its own stack and triage sections; the Chats tab carries the dot. The four-tab reasoning below is kept as history.
+
 **Proposed IA: four dock tabs, Chats · Bots · Workspaces · Inbox.** This follows the concept's order. There is no Search tab and no Settings tab.
 
 | Concept surface | New home | Today's source |

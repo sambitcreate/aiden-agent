@@ -70,11 +70,11 @@ extension AidenAppTab {
         }
     }
 
-    /// What VoiceOver adds to the Inbox's name: how many chats wait on the
-    /// person, since the badge or dot that shows it says nothing. Nil with
-    /// none waiting, and for every other tab.
+    /// What VoiceOver adds to the Chats tab's name and its Inbox filter's: how
+    /// many chats wait on the person, since the dot or count that shows it
+    /// says nothing. Nil with none waiting, and for Bots and Workspaces.
     func accessibilityCount(needsYou count: Int) -> String? {
-        guard self == .inbox, count > 0 else { return nil }
+        guard barTab == .chats, count > 0 else { return nil }
         return count == 1
             ? String(localized: "1 chat needs you")
             : String(localized: "\(count) chats need you")
@@ -83,7 +83,7 @@ extension AidenAppTab {
 
 /// The compact-width tab dock (concept 02): bare line icons spread along the
 /// bottom edge, the chosen one in a neutral pill with its name beside the
-/// icon, and a dot on the Inbox while chats wait. It sits in each screen's
+/// icon, and a dot on Chats while chats wait in its Inbox. It sits in each screen's
 /// bottom bar, so the content above keeps clear of it and scrolls under the
 /// bar's soft edge.
 ///
@@ -139,17 +139,17 @@ struct AidenDock: View, Equatable {
 
     private func row(namesChosenTab: Bool) -> some View {
         HStack(spacing: 0) {
-            ForEach(AidenAppTab.allCases, id: \.self) { tab in
-                if tab != AidenAppTab.allCases.first {
+            ForEach(AidenAppTab.barTabs, id: \.self) { tab in
+                if tab != AidenAppTab.barTabs.first {
                     Spacer(minLength: 0)
                 }
-                item(tab, showsName: namesChosenTab && tab == selection, namesChosenTab: namesChosenTab)
+                item(tab, showsName: namesChosenTab && tab == selection.barTab, namesChosenTab: namesChosenTab)
             }
         }
     }
 
     private func item(_ tab: AidenAppTab, showsName: Bool, namesChosenTab: Bool) -> some View {
-        let isSelected = tab == selection
+        let isSelected = tab == selection.barTab
         return Button {
             onSelect(tab)
         } label: {
@@ -158,7 +158,7 @@ struct AidenDock: View, Equatable {
                     .font(.system(size: iconSize, weight: .medium))
                     .frame(width: iconSize + 2, height: iconSize + 2)
                     .overlay(alignment: .topTrailing) {
-                        if tab == .inbox, needsYouCount > 0 {
+                        if tab == .chats, needsYouCount > 0 {
                             Circle()
                                 .fill(palette.danger)
                                 .frame(width: 8, height: 8)
@@ -188,8 +188,8 @@ struct AidenDock: View, Equatable {
             .contentShape(Capsule())
         }
         .buttonStyle(AidenDockItemButtonStyle())
-        // In a tab bar the tab's value is whether it's chosen, so the Inbox's
-        // count rides in its name ("Inbox, 3 chats need you"); Voice Control
+        // In a tab bar the tab's value is whether it's chosen, so the Chats
+        // tab's count rides in its name ("Chats, 3 chats need you"); Voice Control
         // still answers to the bare name.
         .accessibilityLabel(Text(accessibilityName(of: tab)))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -243,5 +243,70 @@ struct AidenChromeIconButtonStyle: ButtonStyle {
             .aidenChromeGlass(isInteractive: true, in: Circle())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
             .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
+    }
+}
+
+/// The Chats tab's All / Inbox filter: a glass capsule at the top of both
+/// lists, the chosen side in the dock's neutral pill. Inbox carries the same
+/// dot as the dock while chats wait on the person.
+///
+/// VoiceOver reads each side as a tab, chosen or not, with the Inbox's count
+/// in its name, as the dock reads Chats.
+struct AidenChatsFilterPicker: View {
+    let selection: AidenAppTab
+    let needsYouCount: Int
+    let onSelect: (AidenAppTab) -> Void
+
+    @Environment(\.aidenPalette) private var palette
+
+    var body: some View {
+        HStack(spacing: 0) {
+            segment(.chats, title: String(localized: "All"))
+            segment(.inbox, title: AidenAppTab.inbox.title)
+        }
+        .padding(2)
+        .aidenChromeGlass(isInteractive: true, in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isTabBar)
+        .accessibilityIdentifier("aiden.chatsFilter")
+    }
+
+    private func segment(_ filter: AidenAppTab, title: String) -> some View {
+        let isSelected = filter == selection
+        return Button {
+            onSelect(filter)
+        } label: {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+                if filter == .inbox, needsYouCount > 0 {
+                    Circle()
+                        .fill(palette.danger)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
+            .padding(.horizontal, AidenSpacing.l)
+            .frame(minHeight: AidenSettingsTokens.minimumHitSize - 4)
+            .background {
+                if isSelected {
+                    Capsule().fill(AidenListRowBackground.selectedFill(palette))
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(AidenDockItemButtonStyle())
+        .accessibilityLabel(Text(accessibilityName(of: filter, title: title)))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityInputLabels([Text(title)])
+        .accessibilityIdentifier("aiden.chatsFilter.\(filter.rawValue)")
+    }
+
+    private func accessibilityName(of filter: AidenAppTab, title: String) -> String {
+        guard filter == .inbox, let count = filter.accessibilityCount(needsYou: needsYouCount) else { return title }
+        return "\(title), \(count)"
     }
 }
