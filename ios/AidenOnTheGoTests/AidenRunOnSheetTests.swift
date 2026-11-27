@@ -121,6 +121,8 @@ final class AidenRunOnSheetTests: XCTestCase {
         XCTAssertEqual(demo["build"], AidenRunOnHint(kind: .server, power: .asleep))
         XCTAssertEqual(demo["relay-computer"], AidenRunOnHint(kind: .botComputer, power: .off))
         XCTAssertEqual(demo["studio"]?.power, nil)
+        // `four` has a Build Box Mac under the same id; it is no server.
+        XCTAssertEqual(AidenRunOnResolver.launchHints(arguments: ["AidenOnTheGo", "-AidenDemoScenario", "four"]), [:])
     }
 
     func testAComputersSpokenLabelCarriesItsStatus() {

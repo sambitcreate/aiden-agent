@@ -172,7 +172,9 @@ enum AidenRunOnResolver {
     /// The demo fleet's computers, by instance id. Empty outside a demo launch.
     static func launchHints(arguments: [String] = ProcessInfo.processInfo.arguments) -> [String: AidenRunOnHint] {
         #if DEBUG
-        guard AidenDemoScenario.requested(in: arguments) != nil else { return [:] }
+        // Only the fleet has a server and a Bot computer; other demos reuse
+        // its ids (a "build" Mac in `four`) for plain Macs.
+        guard AidenDemoScenario.requested(in: arguments) == .fleet else { return [:] }
         return Dictionary(uniqueKeysWithValues: AidenDemoFleet.computers.map { computer in
             let kind: AidenRunOnComputer.Kind = switch computer.kind {
             case .mac: .mac
