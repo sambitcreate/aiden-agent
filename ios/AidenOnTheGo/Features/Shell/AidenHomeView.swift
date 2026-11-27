@@ -1099,26 +1099,3 @@ struct AidenHomeEnvironmentSheet: View {
     }
 }
 
-/// Settings → Appearance → Home: what Home calls the person. Kept on this
-/// device only.
-struct AidenHomeNameSection: View {
-    @AppStorage(AidenHomeName.defaultsKey) private var name = ""
-
-    var body: some View {
-        Section {
-            TextField("Your name", text: $name)
-                .textContentType(.givenName)
-                .submitLabel(.done)
-                .onChange(of: name) { _, value in
-                    if value.count > AidenHomeName.maximumLength {
-                        name = String(value.prefix(AidenHomeName.maximumLength))
-                    }
-                }
-                .accessibilityIdentifier("settings.home.name")
-        } header: {
-            Text("Home")
-        } footer: {
-            Text("Home greets you by this name. It stays on this iPhone. Leave it empty for a plain greeting.")
-        }
-    }
-}

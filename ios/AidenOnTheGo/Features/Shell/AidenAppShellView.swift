@@ -1219,6 +1219,8 @@ struct AidenAppShellView: View {
             AidenMachineDetailView(instanceId: instanceId, coordinator: coordinator, preferences: .shared)
         case .settings:
             AidenAppSettingsView(coordinator: coordinator, appearance: appearance)
+        case .appearance:
+            AidenAppearancePage(appearance: appearance)
         case .scheduled:
             AidenScheduledTasksView(coordinator: coordinator)
         case .usage:

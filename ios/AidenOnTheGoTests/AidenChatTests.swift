@@ -14155,15 +14155,14 @@ final class AidenAppearanceTests: XCTestCase {
         XCTAssertEqual(restored.darkPreset, .dusk)
     }
 
-    /// Every theme has a light and a dark look; its tile shows the one the mode gives it,
+    /// Every theme has a light and a dark look; its swatch shows the one the mode gives it,
     /// so Graphite, Dusk and Midnight read light in Light mode and the rest read dark in Dark.
     @MainActor
     func testThemeTilesPreviewTheLookTheModeGivesEveryTheme() throws {
-        /// WCAG relative luminance of the drawn tile, sampled inside its top-left, clear of
-        /// the rounded corner, the "Aa" and the selection badge.
+        /// WCAG relative luminance of the drawn swatch, sampled at its centre: the canvas
+        /// dot inside the accent disc.
         func drawnLuminance(_ preset: AidenThemePresetID, mode: AidenAppearanceMode, phone: ColorScheme) throws -> Double {
-            let swatch = AidenThemeTileSwatch(preset: preset, mode: mode, selected: false)
-                .frame(width: 120)
+            let swatch = AidenThemeSwatch(preset: preset, mode: mode, size: 40)
                 .environment(\.colorScheme, phone)
             let renderer = ImageRenderer(content: swatch)
             renderer.scale = 1
@@ -14174,7 +14173,7 @@ final class AidenAppearanceTests: XCTestCase {
                 space: CGColorSpace(name: CGColorSpace.sRGB)!,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ))
-            let (x, y) = (image.width / 5, image.height / 6)
+            let (x, y) = (image.width / 2, image.height / 2)
             context.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
             func channel(_ value: UInt8) -> Double {
                 let unit = Double(value) / 255

@@ -73,7 +73,7 @@ final class AidenAppShellTests: XCTestCase {
     /// The drawer's pages have no tab of their own: each goes on top of the
     /// tab that's showing, so Back returns to where the drawer was opened.
     func testDrawerPagesOpenOnTheTabThatIsShowing() {
-        let pages: [AidenAppRoute] = [.machines, .machine(instanceId: "studio"), .settings, .scheduled, .usage]
+        let pages: [AidenAppRoute] = [.machines, .machine(instanceId: "studio"), .settings, .appearance, .scheduled, .usage]
         for tab in AidenAppTab.allCases {
             let navigation = AidenAppNavigation()
             navigation.tab = tab

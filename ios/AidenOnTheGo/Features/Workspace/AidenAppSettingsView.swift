@@ -1,34 +1,47 @@
 import SwiftUI
 
+/// Settings: the Agent Slider on top, then the rows people open most
+/// (Computers, Appearance, Providers, Memory, Voice input), the defaults
+/// this iPhone sends to its computers, what this iPhone does on its own, and
+/// About. Rows that open a page end in a chevron; switches change at once.
 struct AidenAppSettingsView: View {
     @Environment(AidenHapticCenter.self) private var haptics
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var coordinator: AidenRemoteCoordinator
     @Bindable var appearance: AidenAppearanceStore
 
-    @State private var isShowingAppearance = false
-    @Environment(\.scenePhase) private var scenePhase
     @State private var readAloudStatus: AidenReadAloudStatus?
-    @State private var readAloudError: String?
-    // TODO: mobile configuration is deferred; only the desktop may enable TTS.
-    private func loadReadAloudStatus() async {
-        let context = try? coordinator.requestContext()
-        guard let context else { readAloudStatus = nil; return }
-        do {
-            let value = try await coordinator.remoteClient(for: context).readAloudStatus()
-            guard coordinator.isCurrent(context) else { return }
-            readAloudStatus = value; readAloudError = nil
-        } catch {
-            guard coordinator.isCurrent(context) else { return }
-            readAloudStatus = nil; readAloudError = "Read Aloud is unavailable. Update Aiden Agent on your computer."
-        }
-    }
+    @State private var readAloudFailed = false
+    @State private var readAloudRefresh = 0
+    @State private var readAloudInstanceId: String?
     @State private var memorySettings: AidenMemorySettings?
     @State private var memoryError: String?
-    @State private var isSavingMemory = false
+    /// The switch's new value while the computer saves it; the row shows it at once.
+    @State private var memoryWrite: MemoryWrite?
+    @State private var sliderCatalog: AidenModelCatalog?
+    @State private var sliderFailed = false
     @AppStorage(AidenWorkspaceDefaultApplication.permissionKey) private var defaultWorkspacePermissionRaw = AidenWorkspacePermission.ask.rawValue
     @AppStorage(AidenVoiceInputMode.defaultsKey) private var voiceInputModeRaw = AidenVoiceInputMode.onDevice.rawValue
     @AppStorage(AidenToolActivityPreference.defaultsKey) private var showToolActivity = false
+
+    private struct MemoryWrite: Equatable {
+        let id = UUID()
+        let enabled: Bool
+        let previous: AidenMemorySettings
+    }
+
+    private struct ReadAloudKey: Hashable {
+        let instanceId: String?
+        let isActive: Bool
+        let refresh: Int
+    }
+
+    private struct SliderKey: Hashable {
+        let instanceId: String?
+        let offered: Bool
+    }
 
     /// Revision 61 (`approvals:settings`): the Mac's approval mode and rules.
     private var offersApprovalSettings: Bool {
@@ -46,195 +59,303 @@ struct AidenAppSettingsView: View {
         coordinator.installationStore.activeInstallation?.offersBotUX == true
     }
 
-    private func loadMemorySettings() async {
+    private var voiceInputMode: AidenVoiceInputMode {
+        AidenVoiceInputMode(rawValue: voiceInputModeRaw) ?? .onDevice
+    }
+
+    var body: some View {
+        AidenLargeTitlePage("Settings") {
+            if offersAgentSlider {
+                AidenGroupedCard { agentSliderRow }
+            }
+            mainCard
+            if let memoryError {
+                Text(memoryError)
+                    .aidenType(.footnote)
+                    .foregroundStyle(palette.dangerText)
+                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                    .padding(.top, -AidenSpacing.l)
+            }
+            computersSection
+            iPhoneSection
+            aboutCard
+        }
+        .task(id: SliderKey(instanceId: coordinator.server?.instanceId, offered: offersAgentSlider)) {
+            await loadAgentSlider()
+        }
+        .task { await loadMemorySettings() }
+        .task(id: memoryWrite?.id) { await saveMemory() }
+        .task(id: ReadAloudKey(
+            instanceId: coordinator.server?.instanceId,
+            isActive: scenePhase == .active,
+            refresh: readAloudRefresh
+        )) {
+            await loadReadAloudStatus()
+        }
+    }
+
+    // MARK: Cards
+
+    private var agentSliderRow: some View {
+        let value = AidenSettingsSummary.agentSliderValue(catalog: sliderCatalog, failed: sliderFailed)
+        return NavigationLink {
+            AidenAgentSliderSettingsView(coordinator: coordinator)
+        } label: {
+            AidenSettingsRow(
+                icon: "slider.horizontal.below.rectangle",
+                title: "Agent Slider",
+                accessory: value.text.map { .valueChevron("\($0)") } ?? .chevron
+            ) {
+                if value == .loading { AidenSettingsValueSkeleton() }
+            }
+        }
+        .buttonStyle(AidenSettingsRowButtonStyle())
+        .accessibilityIdentifier("aiden.settings.agentSlider")
+    }
+
+    private var mainCard: some View {
+        AidenGroupedCard {
+            AidenNavigationRow(
+                route: .machines,
+                icon: "desktopcomputer",
+                title: "Computers",
+                value: "\(machinesValue)"
+            )
+            AidenNavigationRow(
+                route: .appearance,
+                icon: "circle.lefthalf.filled",
+                title: "Appearance",
+                value: "\(appearance.mode.title)"
+            )
+            .accessibilityIdentifier("settings.appearance")
+            AidenSettingsLinkRow(icon: "server.rack", title: "Providers") {
+                AidenProvidersView(coordinator: coordinator)
+            }
+            memoryRow
+            AidenSettingsMenuRow(
+                icon: "mic",
+                title: "Voice input",
+                selection: $voiceInputModeRaw,
+                options: AidenVoiceInputMode.allCases.map(\.rawValue),
+                label: { AidenSettingsSummary.voiceInputValue(AidenVoiceInputMode(rawValue: $0) ?? .onDevice) }
+            )
+            .accessibilityHint(voiceInputMode == .pairedMac
+                ? "Audio goes to your paired computer over Aiden's encrypted connection and isn't kept."
+                : "Apple's on-device speech recognition. Audio stays on this iPhone.")
+            if voiceInputMode == .pairedMac {
+                AidenSettingsLinkRow(icon: "waveform", title: "Computer speech model") {
+                    AidenMacTranscriptionSettingsView(coordinator: coordinator)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var memoryRow: some View {
+        let hint = Text("Memory on your paired computer. Off stops recall, saving and indexing, and keeps the facts it already has.")
+        if let settings = memorySettings {
+            AidenSettingsRow(
+                icon: "sdcard",
+                title: "Memory",
+                accessory: .toggle(Binding(
+                    get: { memoryWrite?.enabled ?? settings.enabled },
+                    set: { enabled in
+                        guard memoryWrite == nil else { return }
+                        memoryWrite = MemoryWrite(enabled: enabled, previous: settings)
+                    }
+                ))
+            )
+            .accessibilityHint(hint)
+        } else if memoryError != nil {
+            AidenSettingsRow(icon: "sdcard", title: "Memory", accessory: .value("Unavailable"))
+        } else {
+            AidenSettingsRow(icon: "sdcard", title: "Memory", accessory: .loadingToggle)
+        }
+    }
+
+    private var computersSection: some View {
+        AidenSettingsSection(
+            "Your computers",
+            footer: "Defaults for new work. Each workspace keeps its own options in its ••• menu."
+        ) {
+            if AidenNewWorkPicker.defaultMachineChoices(coordinator: coordinator).count > 1 {
+                AidenDefaultMachineMenuRow(coordinator: coordinator)
+            }
+            AidenSettingsMenuRow(
+                icon: "lock.shield",
+                title: "New workspace permission",
+                selection: $defaultWorkspacePermissionRaw,
+                options: AidenWorkspacePermission.allCases.map(\.rawValue),
+                label: { AidenWorkspacePermission(rawValue: $0)?.title ?? $0 }
+            )
+            if offersApprovalSettings, let client = try? coordinator.remoteClient() {
+                AidenSettingsLinkRow(icon: "checkmark.shield", title: "Approvals") {
+                    AidenApprovalSettingsView(model: AidenApprovalSettingsModel(transport: client))
+                }
+            }
+            AidenSettingsRow(
+                icon: "speaker.wave.2",
+                title: "Read Aloud",
+                accessory: .value("\(readAloudValue)"),
+                action: { readAloudRefresh += 1 }
+            )
+            .accessibilityHint(Text(AidenReadAloudStatus.setupGuidance))
+        }
+    }
+
+    private var iPhoneSection: some View {
+        AidenSettingsSection("This iPhone") {
+            AidenSettingsLinkRow(icon: "bell", title: "Notifications") {
+                AidenNotificationSettingsView()
+            }
+            if offersBotUX {
+                AidenSettingsRow(
+                    icon: "list.bullet.rectangle",
+                    title: "Show tool activity",
+                    accessory: .toggle($showToolActivity)
+                )
+                .accessibilityHint("Shows what a Bot is doing while it works. Off, its status reads Thinking.")
+            }
+            AidenSettingsRow(
+                icon: "hand.tap",
+                title: "Interaction haptics",
+                accessory: .toggle(Binding(get: { haptics.isEnabled }, set: { haptics.isEnabled = $0 })),
+                disabledReason: haptics.supportsHaptics ? nil : "Not available on this device."
+            )
+        }
+    }
+
+    private var aboutCard: some View {
+        AidenGroupedCard {
+            AidenSettingsRow(icon: "hand.raised", title: "Privacy policy", action: { openURL(AppConfig.privacyPolicyURL) })
+                .accessibilityAddTraits(.isLink)
+            AidenSettingsRow(icon: "questionmark.circle", title: "Support", action: { openURL(AppConfig.supportURL) })
+                .accessibilityAddTraits(.isLink)
+            AidenSettingsRow(icon: "doc.text", title: "License", accessory: .value("MIT"))
+            if let version = AidenSettingsSummary.versionValue(info: Bundle.main.infoDictionary) {
+                AidenSettingsRow(icon: "info.circle", title: "Version", accessory: .value("\(version)"))
+            }
+        }
+    }
+
+    // MARK: Values
+
+    /// "3 of 4 online", read from the connections, so it never writes anything.
+    private var machinesValue: String {
+        AidenSettingsSummary.machinesValue(coordinator.hosts.ordered.map {
+            (isRevoked: $0.isRevoked, isConnected: $0.connectionState == .connected)
+        })
+    }
+
+    private var readAloudValue: String {
+        if readAloudStatus?.ready == true { return String(localized: "Ready") }
+        if readAloudFailed { return String(localized: "Unavailable") }
+        return String(localized: "Set up on computer")
+    }
+
+    // MARK: Loading
+
+    private func loadAgentSlider() async {
+        guard offersAgentSlider, let context = try? coordinator.requestContext() else {
+            sliderCatalog = nil
+            sliderFailed = offersAgentSlider
+            return
+        }
+        // Another computer's slider starts from the skeleton.
+        sliderCatalog = nil
+        sliderFailed = false
         do {
-            memorySettings = try await coordinator.remoteClient().memorySettings()
+            let catalog = try await coordinator.remoteClient(for: context).modelCatalog()
+            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
+            sliderCatalog = catalog
+        } catch {
+            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
+            sliderFailed = true
+        }
+    }
+
+    private func loadMemorySettings() async {
+        guard let context = try? coordinator.requestContext() else {
+            memoryError = String(localized: "Connect to your paired computer to change memory.")
+            return
+        }
+        do {
+            let settings = try await coordinator.remoteClient(for: context).memorySettings()
+            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
+            memorySettings = settings
             memoryError = nil
         } catch {
+            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
             memoryError = error.localizedDescription
         }
     }
 
-    private func updateMemory(_ enabled: Bool) {
-        guard let current = memorySettings, !isSavingMemory else { return }
-        isSavingMemory = true
-        memorySettings = AidenMemorySettings(enabled: enabled, revision: current.revision)
-        Task {
-            do {
-                memorySettings = try await coordinator.remoteClient().updateMemorySettings(
-                    revision: current.revision,
-                    enabled: enabled
-                )
-                memoryError = nil
-            } catch {
-                memorySettings = current
-                memoryError = error.localizedDescription
-            }
-            isSavingMemory = false
+    /// Saves the switch the row already shows; a refusal puts it back.
+    private func saveMemory() async {
+        guard let write = memoryWrite else { return }
+        defer { if memoryWrite?.id == write.id { memoryWrite = nil } }
+        guard let context = try? coordinator.requestContext() else {
+            memoryError = String(localized: "Connect to your paired computer to change memory.")
+            return
+        }
+        do {
+            let saved = try await coordinator.remoteClient(for: context)
+                .updateMemorySettings(revision: write.previous.revision, enabled: write.enabled)
+            guard coordinator.isCurrent(context) else { return }
+            memorySettings = saved
+            memoryError = nil
+        } catch {
+            guard coordinator.isCurrent(context) else { return }
+            memorySettings = write.previous
+            memoryError = error.localizedDescription
         }
     }
 
-    /// "3 of 4 online", read from the connections, so it never writes anything.
-    private var machinesSummary: String {
-        let connections = coordinator.hosts.ordered
-        let online = connections.filter { !$0.isRevoked && $0.connectionState == .connected }.count
-        return String(localized: "\(online) of \(connections.count) online")
+    // TODO: mobile configuration is deferred; only the desktop may enable TTS.
+    private func loadReadAloudStatus() async {
+        guard scenePhase == .active else { return }
+        let instanceId = coordinator.server?.instanceId
+        if readAloudInstanceId != instanceId {
+            readAloudStatus = nil
+            readAloudFailed = false
+            readAloudInstanceId = instanceId
+        }
+        guard let context = try? coordinator.requestContext() else { readAloudStatus = nil; return }
+        do {
+            let value = try await coordinator.remoteClient(for: context).readAloudStatus()
+            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
+            readAloudStatus = value
+            readAloudFailed = false
+        } catch {
+            guard coordinator.isCurrent(context), !Task.isCancelled else { return }
+            readAloudStatus = nil
+            readAloudFailed = true
+        }
     }
+}
+
+/// Settings → Your computers → Default computer: where new work starts.
+/// Shown only with more than one computer to choose from.
+private struct AidenDefaultMachineMenuRow: View {
+    let coordinator: AidenRemoteCoordinator
 
     var body: some View {
-        Form {
-            Section("Aiden Agent") {
-                NavigationLink(value: AidenAppRoute.machines) {
-                    LabeledContent {
-                        Text(machinesSummary)
-                    } label: {
-                        Label("Computers", systemImage: "desktopcomputer")
+        let machines = AidenNewWorkPicker.defaultMachineChoices(coordinator: coordinator)
+        AidenSettingsMenuRow(
+            icon: "star",
+            title: "Default computer",
+            selection: Binding(
+                get: { coordinator.defaultInstanceId ?? "" },
+                set: { id in
+                    if case .busy = coordinator.setDefaultMachine(id) {
+                        coordinator.presentedError = String(localized: "Another change is still running. Try again in a moment.")
                     }
                 }
-                AidenDefaultMachineRow(coordinator: coordinator)
-            }
-
-            Section {
-                Button {
-                    isShowingAppearance = true
-                } label: {
-                    Label("Appearance", systemImage: "circle.lefthalf.filled")
-                }
-                Picker("New workspace permission", selection: $defaultWorkspacePermissionRaw) {
-                    ForEach(AidenWorkspacePermission.allCases, id: \.self) { permission in
-                        Text(permission.title).tag(permission.rawValue)
-                    }
-                }
-                .aidenPickerThatWrapsWhenLarge()
-            } header: {
-                Text("Global defaults")
-            } footer: {
-                Text("These are app-wide defaults. Permission, files, Git, and other workspace-specific options remain in each workspace’s ••• menu.")
-            }
-
-            Section {
-                NavigationLink { AidenNotificationSettingsView() } label: {
-                    Label("Notifications", systemImage: "bell")
-                }
-            } footer: { Text("What this iPhone tells you about chats, and what shows on the Lock Screen.") }
-
-            Section {
-                NavigationLink { AidenProvidersView(coordinator: coordinator) } label: {
-                    Label("Providers", systemImage: "server.rack")
-                }
-                if offersAgentSlider {
-                    NavigationLink { AidenAgentSliderSettingsView(coordinator: coordinator) } label: {
-                        Label("Agent Slider", systemImage: "slider.horizontal.below.rectangle")
-                    }
-                    .accessibilityIdentifier("aiden.settings.agentSlider")
-                }
-            } footer: { Text("Manage model connections on your paired computer.") }
-
-            if offersApprovalSettings, let client = try? coordinator.remoteClient() {
-                Section {
-                    NavigationLink {
-                        AidenApprovalSettingsView(model: AidenApprovalSettingsModel(transport: client))
-                    } label: {
-                        Label("Approvals", systemImage: "checkmark.shield")
-                    }
-                } footer: { Text("When Aiden asks before acting, and the rules it follows on your paired computer.") }
-            }
-
-            if offersBotUX {
-                Section {
-                    Toggle("Show tool activity", isOn: $showToolActivity)
-                        .aidenSwitchStyle()
-                } header: {
-                    Text("Chat")
-                } footer: {
-                    Text("Shows what a Bot is doing while it works. Off, its status line reads “Thinking”. This applies to this iPhone only.")
-                }
-            }
-
-            Section {
-                Toggle(
-                    "Use memory",
-                    isOn: Binding(
-                        get: { memorySettings?.enabled ?? true },
-                        set: { updateMemory($0) }
-                    )
-                )
-                    .aidenSwitchStyle()
-                .disabled(memorySettings == nil || isSavingMemory)
-                if let memoryError {
-                    Text(memoryError).foregroundStyle(palette.dangerText)
-                }
-            } header: {
-                Text("Memory")
-            } footer: {
-                Text("This controls memory on your paired computer. Turning it off stops recall, saving, and indexing without deleting existing approved facts. Workspace overrides are in each workspace’s ••• menu.")
-            }
-
-            Section {
-                Text(readAloudStatus?.ready == true ? "Ready on your computer" : "Set up on your computer")
-                if let readAloudError { Text(readAloudError).foregroundStyle(.secondary) }
-                Button("Refresh status") { Task { await loadReadAloudStatus() } }
-            } header: { Text("Read Aloud") } footer: {
-                Text(AidenReadAloudStatus.setupGuidance + " Audio is retained only for this session; replay does not generate it again.")
-            }
-
-            Section {
-                Picker("Transcription", selection: $voiceInputModeRaw) {
-                    ForEach(AidenVoiceInputMode.allCases) { mode in
-                        Text(mode.title).tag(mode.rawValue)
-                    }
-                }
-                .aidenPickerThatWrapsWhenLarge()
-                if voiceInputModeRaw == AidenVoiceInputMode.pairedMac.rawValue {
-                    NavigationLink {
-                        AidenMacTranscriptionSettingsView(coordinator: coordinator)
-                    } label: {
-                        Label("Computer speech model", systemImage: "desktopcomputer")
-                    }
-                }
-            } header: {
-                Text("Voice input")
-            } footer: {
-                Text(
-                    voiceInputModeRaw == AidenVoiceInputMode.pairedMac.rawValue
-                        ? "Microphone audio is sent over Aiden's encrypted pinned connection, processed on-device by your paired computer, and not retained. Text appears after you stop recording."
-                        : "Uses Apple's on-device Speech framework. Microphone audio stays on this device."
-                )
-            }
-
-            Section {
-                Toggle("Interaction haptics", isOn: Binding(
-                    get: { haptics.isEnabled },
-                    set: { haptics.isEnabled = $0 }
-                ))
-                    .aidenSwitchStyle()
-                .disabled(!haptics.supportsHaptics)
-            } header: {
-                Text("Feedback")
-            } footer: {
-                Text(haptics.supportsHaptics
-                    ? "Adds subtle feedback to important actions and confirmed outcomes. Standard controls keep their system feedback."
-                    : "Interaction haptics are not available on this device.")
-            }
-
-            Section("About") {
-                Link(destination: AppConfig.privacyPolicyURL) {
-                    Label("Privacy policy", systemImage: "hand.raised")
-                }
-                Link(destination: AppConfig.supportURL) {
-                    Label("Support", systemImage: "questionmark.circle")
-                }
-                LabeledContent("License", value: "MIT")
-            }
-        }
-        .navigationTitle("App settings")
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await loadMemorySettings(); await loadReadAloudStatus() }
-        .task(id: scenePhase) { if scenePhase == .active { await loadReadAloudStatus() } }
-        .task(id: coordinator.server?.instanceId) { readAloudStatus = nil; await loadReadAloudStatus() }
-        .sheet(isPresented: $isShowingAppearance) {
-            AidenAppearanceSettingsView(appearance: appearance)
-        }
+            ),
+            options: machines.map(\.id),
+            label: { id in machines.first { $0.id == id }?.label.name ?? String(localized: "None") }
+        )
+        .accessibilityHint("New work starts here. You can pick another computer each time.")
     }
 }
 
