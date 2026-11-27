@@ -236,9 +236,15 @@ enum AidenStateMatrix {
         app.buttons["aiden.catch-up"].firstMatch
     }
 
-    /// The drawer's search field. Only the drawer has one.
+    /// Search's field, on the page the drawer's search entry opens. Only
+    /// that page has one.
     static func drawerSearchField(in app: XCUIApplication) -> XCUIElement {
         app.textFields["Search chats and Bots"].firstMatch
+    }
+
+    /// The drawer's search entry, which opens the Search page.
+    static func drawerSearchEntry(in app: XCUIApplication) -> XCUIElement {
+        app.buttons["aiden.drawer.search"].firstMatch
     }
 
     /// Opens the drawer from the showing tab's menu button, which sits in the
@@ -263,6 +269,12 @@ enum AidenStateMatrix {
 
     /// Closes the drawer if it's open.
     static func closeDrawer(in app: XCUIApplication) {
+        // The Search page lies over the drawer; Back returns to it.
+        let back = app.buttons["aiden.search.back"].firstMatch
+        if back.exists, back.isHittable {
+            back.tap()
+            _ = back.waitForNonExistence(timeout: 3)
+        }
         let close = app.buttons["Close menu"].firstMatch
         guard close.exists else { return }
         close.tap()
