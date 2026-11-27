@@ -1211,10 +1211,20 @@ struct AidenWorkspaceGitView: View {
     @State private var worktreeBranch = ""
     @State private var worktreeName = ""
     @State private var isShowingNewWorktree = false
+    /// Opened from a run's Commit: the commit sheet comes up once the first
+    /// review lands and can be committed, never before it.
+    let opensCommitWhenReady: Bool
+    @State private var hasOfferedCommit = false
 
-    init(coordinator: AidenRemoteCoordinator, workspace: AidenWorkspace, context: AidenRemoteRequestContext) {
+    init(
+        coordinator: AidenRemoteCoordinator,
+        workspace: AidenWorkspace,
+        context: AidenRemoteRequestContext,
+        opensCommitWhenReady: Bool = false
+    ) {
         self.coordinator = coordinator
         self.workspace = workspace
+        self.opensCommitWhenReady = opensCommitWhenReady
         target = AidenWorkspaceGitTarget(coordinator: coordinator, context: context)
         _model = State(initialValue: AidenWorkspaceGitModel(haptics: coordinator.haptics))
     }
@@ -1338,7 +1348,13 @@ struct AidenWorkspaceGitView: View {
         .navigationTitle("Git")
         .overlay { if model.isLoading && model.review == nil { ProgressView("Loading Git…") } }
         .refreshable { await refresh() }
-        .task { await refresh() }
+        .task {
+            await refresh()
+            if opensCommitWhenReady, !hasOfferedCommit, model.canCommitReviewedChanges {
+                hasOfferedCommit = true
+                isShowingCommit = true
+            }
+        }
         .onAppear { model.setHapticsActive(true) }
         .onDisappear { model.setHapticsActive(false) }
         .toolbar {

@@ -61,6 +61,9 @@ struct AidenSettledMessageRows: View, Equatable {
     var onVisualPrompt: ((String) -> Void)? = nil
     /// The Mac announces `chat-browser-recordings-v1` (revision 46).
     var browserRecordingsAvailable = false
+    /// Review and Commit for the files the latest run edited, in a workspace
+    /// chat with a folder; nil hides the card. Compared by what it offers.
+    var runChangesActions: AidenRunChangesActions? = nil
     /// Hears where each row is, by row ID, in the content's space
     /// (`AidenTranscriptRowSpace`), and
     /// nil when it leaves, so the chat can keep the reader's place
@@ -70,6 +73,8 @@ struct AidenSettledMessageRows: View, Equatable {
     var onRowFrame: ((String, CGRect?) -> Void)? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
+        (lhs.runChangesActions == nil) == (rhs.runChangesActions == nil) &&
+        (lhs.runChangesActions?.onCommit == nil) == (rhs.runChangesActions?.onCommit == nil) &&
         (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil) &&
         lhs.visualViewerAvailable == rhs.visualViewerAvailable &&
         lhs.browserRecordingsAvailable == rhs.browserRecordingsAvailable &&
@@ -96,6 +101,8 @@ struct AidenSettledMessageRows: View, Equatable {
             AidenChatForkEligibility.actions(for: chat.messages, supportsSummary: $0.supportsSummary)
         } ?? [:]
         let forkSummary = chat.forkedFrom?.summary
+        let runChanges = runChangesActions == nil || presentationStyle == .botMessages
+            ? nil : AidenRunChanges.latest(in: chat.messages)
         ForEach(AidenTranscriptRowIdentity.rows(for: chat.messages, renderIDs: renderIDs)) { row in
             let index = row.index
             let message = chat.messages[index]
@@ -107,6 +114,15 @@ struct AidenSettledMessageRows: View, Equatable {
             // The summary sits in model context right after the last copied message.
             if let forkSummary, forkSummary.afterMessageId == message.id {
                 forkSummaryCard(forkSummary)
+            }
+            if let runChanges, let runChangesActions, runChanges.messageId == message.id {
+                AidenRunChangesCard(
+                    files: runChanges.changes.files,
+                    onReview: runChangesActions.onReview,
+                    onCommit: runChangesActions.onCommit
+                )
+                .accessibilityIdentifier("aiden.run.changes")
+                .transition(.opacity)
             }
         }
     }
@@ -260,6 +276,7 @@ struct AidenMessageView: View, Equatable {
                     copyText: AidenMessageActionContent.copyText(for: message, presentationStyle: presentationStyle),
                     readAloudAction: readAloudAction,
                     readAloudActive: readAloudActive,
+                    showsWorkedFor: !foldsRun,
                     onTouch: { onTouchFooter?() }
                 )
                 .transition(.opacity)
@@ -337,7 +354,7 @@ struct AidenMessageView: View, Equatable {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(message.role == .user ? "You" : "Aiden")
         // The footer's time and "Worked for", which VoiceOver hears without the tap.
-        .accessibilityValue(showsFooter ? AidenMessageFooterAccessibility.value(for: message) : "")
+        .accessibilityValue(showsFooter ? AidenMessageFooterAccessibility.value(for: message, includesWorkedFor: !foldsRun) : "")
     }
 
     private var accessibilityMessageActions: [AidenMessageAccessibilityAction] {
@@ -378,6 +395,13 @@ struct AidenMessageView: View, Equatable {
         )
     }
 
+    /// The reply's work folds into one line that already says how long it
+    /// took, so the footer leaves "Worked for" out.
+    private var foldsRun: Bool {
+        guard let rows = messageChronologicalRows else { return false }
+        return AidenRunFold.make(rows: rows, workedSeconds: nil, scope: "") != nil
+    }
+
     private var messageContent: some View {
         VStack(
             alignment: message.role == .user ? .trailing : .leading,
@@ -399,7 +423,9 @@ struct AidenMessageView: View, Equatable {
                             onArrivalRevealed: onImageArrivalRevealed
                         ))
                     },
-                    groupScope: message.timeline?.generationId ?? message.id
+                    groupScope: message.timeline?.generationId ?? message.id,
+                    foldsRun: true,
+                    workedSeconds: AidenTurnElapsed.completedSeconds(for: message)
                 )
             } else {
             if message.role == .assistant, let reasoning = message.reasoning, !reasoning.isEmpty {

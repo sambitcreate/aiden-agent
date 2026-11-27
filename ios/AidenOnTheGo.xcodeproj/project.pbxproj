@@ -148,9 +148,11 @@
 		DE7A119C7F55C6907C86AE78 /* AidenWorkspaceAccessModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE7A1155D35BE3C150DD15CF /* AidenWorkspaceAccessModel.swift */; };
 		A8C200000000000000000011 /* AidenWorkspaceDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000011 /* AidenWorkspaceDetailView.swift */; };
 		A8C200000000000000000012 /* AidenWorkspaceDirectoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */; };
+		DE7A11154FD022F59A274618 /* AidenRunSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE7A11D8183BA17289721F52 /* AidenRunSummary.swift */; };
 		A0D700000000000000000001 /* AidenChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D700000000000000000011 /* AidenChat.swift */; };
 		A1B0C0DE0000000000000001 /* AidenInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B0C0DE0000000000000011 /* AidenInbox.swift */; };
 		A1B0C0DE0000000000000002 /* AidenInboxViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B0C0DE0000000000000012 /* AidenInboxViews.swift */; };
+		DE7A11E09CF71951189B6973 /* AidenRunSummaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE7A1107026D328C4169D58C /* AidenRunSummaryTests.swift */; };
 		DE7A1141D2B5FAE696294B78 /* AidenWorkspaceHomeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE7A11E71112811F6610DEB8 /* AidenWorkspaceHomeTests.swift */; };
 		A1B0C0DE0000000000000003 /* AidenInboxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B0C0DE0000000000000013 /* AidenInboxTests.swift */; };
 		A0DC00000000000000000001 /* AidenChatProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0DC00000000000000000011 /* AidenChatProgress.swift */; };
@@ -294,6 +296,7 @@
 		A7C20000000000000000000B /* AidenChatViewModel+ForeignRuns.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7C10000000000000000000B /* AidenChatViewModel+ForeignRuns.swift */; };
 		A7C20000000000000000000D /* AidenChatCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7C10000000000000000000D /* AidenChatCards.swift */; };
 		B6B000000000000000000002 /* AidenTypedApprovalCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6B100000000000000000002 /* AidenTypedApprovalCard.swift */; };
+		DE7A11DD212A57C9FD05F00F /* AidenRunViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE7A11C71AC3C927B9C89294 /* AidenRunViews.swift */; };
 		A7C20000000000000000000E /* AidenChronologicalTranscript.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7C10000000000000000000E /* AidenChronologicalTranscript.swift */; };
 		A7C20000000000000000000F /* AidenChatComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7C10000000000000000000F /* AidenChatComposer.swift */; };
 		A7C200000000000000000010 /* AidenChatRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7C100000000000000000010 /* AidenChatRows.swift */; };
@@ -536,10 +539,12 @@
 		DE7A1155D35BE3C150DD15CF /* AidenWorkspaceAccessModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceAccessModel.swift; sourceTree = "<group>"; };
 		A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceDirectoryView.swift; sourceTree = "<group>"; };
 		A0D700000000000000000011 /* AidenChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChat.swift; sourceTree = "<group>"; };
+		DE7A11D8183BA17289721F52 /* AidenRunSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenRunSummary.swift; sourceTree = "<group>"; };
 		A1B0C0DE0000000000000011 /* AidenInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenInbox.swift; sourceTree = "<group>"; };
 		A1B0C0DE0000000000000012 /* AidenInboxViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenInboxViews.swift; sourceTree = "<group>"; };
 		A1B0C0DE0000000000000013 /* AidenInboxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenInboxTests.swift; sourceTree = "<group>"; };
 		DE7A11E71112811F6610DEB8 /* AidenWorkspaceHomeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceHomeTests.swift; sourceTree = "<group>"; };
+		DE7A1107026D328C4169D58C /* AidenRunSummaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenRunSummaryTests.swift; sourceTree = "<group>"; };
 		A0DC00000000000000000011 /* AidenChatProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChatProgress.swift; sourceTree = "<group>"; };
 		A0D700000000000000000012 /* AidenSSEParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSSEParser.swift; sourceTree = "<group>"; };
 		4E7A00000000000000000011 /* AidenNetworkPath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenNetworkPath.swift; sourceTree = "<group>"; };
@@ -655,6 +660,7 @@
 		A7C10000000000000000000D /* AidenChatCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChatCards.swift; sourceTree = "<group>"; };
 		B6B100000000000000000002 /* AidenTypedApprovalCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenTypedApprovalCard.swift; sourceTree = "<group>"; };
 		A7C10000000000000000000E /* AidenChronologicalTranscript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChronologicalTranscript.swift; sourceTree = "<group>"; };
+		DE7A11C71AC3C927B9C89294 /* AidenRunViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenRunViews.swift; sourceTree = "<group>"; };
 		A7C10000000000000000000F /* AidenChatComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChatComposer.swift; sourceTree = "<group>"; };
 		A7C100000000000000000010 /* AidenChatRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChatRows.swift; sourceTree = "<group>"; };
 		A7C100000000000000000011 /* AidenActivityFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenActivityFeed.swift; sourceTree = "<group>"; };
@@ -905,6 +911,7 @@
 				A0F500000000000000000043 /* AidenChatTitleBarTests.swift */,
 				A1B0C0DE0000000000000013 /* AidenInboxTests.swift */,
 				DE7A11E71112811F6610DEB8 /* AidenWorkspaceHomeTests.swift */,
+				DE7A1107026D328C4169D58C /* AidenRunSummaryTests.swift */,
 				A0F300000000000000000012 /* AidenVisualViewerTests.swift */,
 				B5C300000000000000000012 /* AidenSandboxedHTMLTests.swift */,
 				A0F700000000000000000012 /* AidenSpendingTests.swift */,
@@ -970,6 +977,7 @@
 				A0D900000000000000000011 /* AidenWorkspaceEnvironment.swift */,
 				A0D600000000000000000012 /* AidenInstallation.swift */,
 				A0D700000000000000000011 /* AidenChat.swift */,
+				DE7A11D8183BA17289721F52 /* AidenRunSummary.swift */,
 				A1B0C0DE0000000000000011 /* AidenInbox.swift */,
 				A0DC00000000000000000011 /* AidenChatProgress.swift */,
 				A0E100000000000000000011 /* AidenHostObjectID.swift */,
@@ -1236,6 +1244,7 @@
 				A7C10000000000000000000D /* AidenChatCards.swift */,
 				B6B100000000000000000002 /* AidenTypedApprovalCard.swift */,
 				A7C10000000000000000000E /* AidenChronologicalTranscript.swift */,
+				DE7A11C71AC3C927B9C89294 /* AidenRunViews.swift */,
 				A7C10000000000000000000F /* AidenChatComposer.swift */,
 				A7C100000000000000000010 /* AidenChatRows.swift */,
 				A7C100000000000000000011 /* AidenActivityFeed.swift */,
@@ -1670,6 +1679,7 @@
 				A7C20000000000000000000D /* AidenChatCards.swift in Sources */,
 				B6B000000000000000000002 /* AidenTypedApprovalCard.swift in Sources */,
 				A7C20000000000000000000E /* AidenChronologicalTranscript.swift in Sources */,
+				DE7A11DD212A57C9FD05F00F /* AidenRunViews.swift in Sources */,
 				A7C20000000000000000000F /* AidenChatComposer.swift in Sources */,
 				A7C200000000000000000010 /* AidenChatRows.swift in Sources */,
 				A7C200000000000000000011 /* AidenActivityFeed.swift in Sources */,
@@ -1718,6 +1728,7 @@
 				DE7A119C7F55C6907C86AE78 /* AidenWorkspaceAccessModel.swift in Sources */,
 				A8C200000000000000000012 /* AidenWorkspaceDirectoryView.swift in Sources */,
 				A0D700000000000000000001 /* AidenChat.swift in Sources */,
+				DE7A11154FD022F59A274618 /* AidenRunSummary.swift in Sources */,
 				A1B0C0DE0000000000000001 /* AidenInbox.swift in Sources */,
 				A1B0C0DE0000000000000002 /* AidenInboxViews.swift in Sources */,
 				A0DC00000000000000000001 /* AidenChatProgress.swift in Sources */,
@@ -1869,6 +1880,7 @@
 				A0F500000000000000000042 /* AidenChatTitleBarTests.swift in Sources */,
 				A1B0C0DE0000000000000003 /* AidenInboxTests.swift in Sources */,
 				DE7A1141D2B5FAE696294B78 /* AidenWorkspaceHomeTests.swift in Sources */,
+				DE7A11E09CF71951189B6973 /* AidenRunSummaryTests.swift in Sources */,
 				A0F300000000000000000002 /* AidenVisualViewerTests.swift in Sources */,
 				B5C300000000000000000002 /* AidenSandboxedHTMLTests.swift in Sources */,
 				A0F700000000000000000002 /* AidenSpendingTests.swift in Sources */,
