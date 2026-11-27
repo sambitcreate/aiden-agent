@@ -284,7 +284,7 @@ private struct AidenWorkspaceAccessSection: View {
             presenting: access.pending
         ) { permission in
             Button("Change to \(permission.title)") {
-                Task { await access.confirm(update: save) }
+                Task { await access.confirm(permission, update: save) }
             }
             Button("Cancel", role: .cancel) { access.cancel() }
         } message: { permission in

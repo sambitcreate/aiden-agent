@@ -25,6 +25,16 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
     }
 
+    /// Closes a confirmation without choosing: its Cancel where the dialog
+    /// shows one, else a tap outside it, as a popover-style dialog closes.
+    private func dismissDialog(in app: XCUIApplication) {
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.exists { cancel.tap(); return }
+        let outside = app.otherElements["PopoverDismissRegion"].firstMatch
+        if outside.exists { outside.tap(); return }
+        AidenStateMatrix.window(of: app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+    }
+
     func testTheWorkspacePageOffersItsToolsAndOpensThem() throws {
         let app = try openWorkspace()
         XCTAssertTrue(tile("Git", in: app).exists, "No Git tile")
@@ -51,8 +61,8 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
         full.tap()
         let confirm = app.buttons["Change to Full access"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Access changed without asking")
-        app.buttons["Cancel"].firstMatch.tap()
-        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        dismissDialog(in: app)
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5), "The confirmation didn't close")
         XCTAssertTrue(app.buttons["Ask"].firstMatch.isSelected, "Cancel didn't keep Ask")
 
         full.tap()

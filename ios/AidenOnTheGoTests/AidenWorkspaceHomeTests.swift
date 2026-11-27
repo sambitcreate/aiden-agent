@@ -79,7 +79,7 @@ final class AidenWorkspaceHomeTests: XCTestCase {
         access.request(.full)
         var shownWhileSaving: AidenWorkspacePermission?
         var sent: AidenWorkspacePermission?
-        let accepted = await access.confirm { permission in
+        let accepted = await access.confirm(.full) { permission in
             sent = permission
             shownWhileSaving = access.displayed
             XCTAssertTrue(access.isSaving)
@@ -96,7 +96,7 @@ final class AidenWorkspaceHomeTests: XCTestCase {
     func testARefusedChoiceFallsBack() async {
         let access = AidenWorkspaceAccessModel(saved: .ask)
         access.request(.none)
-        let accepted = await access.confirm { _ in false }
+        let accepted = await access.confirm(.none) { _ in false }
         XCTAssertEqual(accepted, false)
         XCTAssertEqual(access.displayed, .ask)
         XCTAssertEqual(access.saved, .ask)
@@ -105,7 +105,7 @@ final class AidenWorkspaceHomeTests: XCTestCase {
     func testAChoiceMadeWhileSavingIsIgnored() async {
         let access = AidenWorkspaceAccessModel(saved: .ask)
         access.request(.full)
-        await access.confirm { _ in
+        await access.confirm(.full) { _ in
             access.request(.none)
             XCTAssertNil(access.pending, "The switch never runs ahead of the Mac")
             return true
@@ -113,11 +113,25 @@ final class AidenWorkspaceHomeTests: XCTestCase {
         XCTAssertEqual(access.displayed, .full)
     }
 
-    func testConfirmWithNothingWaitingSavesNothing() async {
+    func testConfirmingTheSavedChoiceSavesNothing() async {
         let access = AidenWorkspaceAccessModel(saved: .ask)
         var calls = 0
-        let result = await access.confirm { _ in calls += 1; return true }
+        let result = await access.confirm(.ask) { _ in calls += 1; return true }
         XCTAssertNil(result)
         XCTAssertEqual(calls, 0)
+    }
+
+    /// The dialog clears its pending choice as it closes, before its confirm
+    /// button's action runs; the presented choice must still save.
+    func testAChoiceConfirmedAsTheDialogClosesStillSaves() async {
+        let access = AidenWorkspaceAccessModel(saved: .ask)
+        access.request(.full)
+        access.cancel()
+        var sent: AidenWorkspacePermission?
+        let accepted = await access.confirm(.full) { permission in sent = permission; return true }
+        XCTAssertEqual(accepted, true)
+        XCTAssertEqual(sent, .full)
+        XCTAssertEqual(access.displayed, .full)
+        XCTAssertNil(access.pending)
     }
 }

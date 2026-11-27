@@ -37,12 +37,19 @@ final class AidenWorkspaceAccessModel {
         pending = nil
     }
 
-    /// Saves the confirmed choice through `update`, which answers whether the
-    /// Mac took it. Returns that answer, or nil when nothing was waiting.
+    /// Saves `choice`, the one the confirmation dialog presented, through
+    /// `update`, which answers whether the Mac took it. The dialog passes its
+    /// choice in because it closes (and clears `pending`) before its button's
+    /// action runs. Returns that answer, or nil when nothing was saved: the
+    /// choice is already saved, or another one is still saving.
     @discardableResult
-    func confirm(update: (AidenWorkspacePermission) async -> Bool) async -> Bool? {
-        guard let target = pending, saving == nil else { return nil }
+    func confirm(
+        _ choice: AidenWorkspacePermission,
+        update: (AidenWorkspacePermission) async -> Bool
+    ) async -> Bool? {
         pending = nil
+        guard saving == nil, choice != saved else { return nil }
+        let target = choice
         saving = target
         let accepted = await update(target)
         saving = nil

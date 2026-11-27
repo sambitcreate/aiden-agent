@@ -48,7 +48,7 @@ enum AidenDemoWorkspaceRun {
         let steps: [[String: Any]] = calls.enumerated().map { index, call in
             let start = startedAt + 4_000 + Double(index) * span
             var step: [String: Any] = [
-                "id": "run-step-\(index + 1)", "order": index, "kind": "tool", "toolCallId": "run-call-\(index + 1)",
+                "id": "tool-\(index + 1)", "order": index, "kind": "tool", "toolCallId": "call-\(index + 1)",
                 "toolName": call.tool, "label": call.tool, "status": "completed",
                 "startedAt": start, "updatedAt": start + span - 500, "finishedAt": start + span - 500,
                 "durationMs": span - 500, "contentOffset": call.offset,
