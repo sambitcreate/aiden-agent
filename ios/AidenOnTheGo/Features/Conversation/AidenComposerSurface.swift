@@ -9,6 +9,9 @@ struct AidenComposerConfig: Equatable {
     var showsMic: Bool
     var showsAttachments: Bool
     var maxLines: Int
+    /// One round button for Send and Talk: tap Talk for the mic's own action,
+    /// or hold it to dictate into the field, with the level meter beside it.
+    var holdToTalk = false
 
     /// `model` names the chat's model; nil when the chat has no model to show.
     static func chat(model: String?) -> Self {
@@ -33,14 +36,16 @@ struct AidenComposerConfig: Equatable {
     }
 
     /// Home's composer starts a new chat: no model to show yet and nothing to
-    /// attach to, and the mic starts a voice chat.
+    /// attach to. Tapping Talk starts a voice chat; holding it dictates into
+    /// the field, and the words stay there when it's let go.
     static func home() -> Self {
         Self(
             placeholder: "Ask anything",
             showsModelChip: false,
             showsMic: true,
             showsAttachments: false,
-            maxLines: 5
+            maxLines: 5,
+            holdToTalk: true
         )
     }
 }
@@ -245,11 +250,11 @@ struct AidenComposerSurface<
                 VStack(alignment: .leading, spacing: AidenSpacing.xs) {
                     HStack(spacing: AidenSpacing.xs) {
                         attachment
-                        mic
+                        if !usesPrimaryAction { mic }
                     }
                     HStack(spacing: AidenSpacing.xs) {
                         Spacer(minLength: 0)
-                        runControls
+                        if usesPrimaryAction { holdToTalkActions } else { runControls }
                     }
                 }
             }
@@ -294,8 +299,12 @@ struct AidenComposerSurface<
 
     @ViewBuilder
     private var actions: some View {
-        mic
-        runControls
+        if usesPrimaryAction {
+            holdToTalkActions
+        } else {
+            mic
+            runControls
+        }
     }
 
     @ViewBuilder
@@ -349,6 +358,50 @@ struct AidenComposerSurface<
     private func send() {
         session.stopVoice()
         onSend()
+    }
+
+    // MARK: Hold to talk
+
+    /// A run's Stop keeps the usual controls.
+    private var usesPrimaryAction: Bool { config.holdToTalk && onStop == nil }
+
+    @ViewBuilder
+    private var holdToTalkActions: some View {
+        if session.isRecording {
+            AidenAudioLevelMeter(levels: session.audioLevels, maxHeight: 20)
+                .padding(.horizontal, AidenSpacing.xs)
+                .transition(reduceMotion ? .identity : .opacity)
+        }
+        AidenComposerPrimaryAction(
+            state: .resolve(
+                hasText: session.hasContent,
+                canSend: controls.canSend ?? session.hasContent,
+                isRunning: false,
+                canStop: false,
+                // Talk stays put while the mic starts, so a hold isn't cut short.
+                voiceAvailable: config.showsMic && controls.offersMic && controls.micIsEnabled,
+                isRecording: session.isRecording
+            ),
+            onSend: send,
+            onTalkTap: talkTapped,
+            onHoldBegan: { Task { await session.beginHoldToTalk() } },
+            onHoldEnded: { Task { await session.endHoldToTalk() } },
+            sendLabel: controls.sendLabel
+        )
+    }
+
+    /// A tap while recording ends it and keeps the words; otherwise it's the
+    /// mic's own action (Home's voice chat), once the mic is free.
+    private func talkTapped() {
+        if session.isRecording {
+            Task { await session.toggleVoice() }
+        } else if session.isVoiceBusy {
+            return
+        } else if let onToggleVoice {
+            onToggleVoice()
+        } else {
+            Task { await session.toggleVoice() }
+        }
     }
 }
 

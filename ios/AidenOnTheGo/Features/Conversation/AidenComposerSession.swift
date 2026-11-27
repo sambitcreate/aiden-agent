@@ -14,6 +14,12 @@ protocol AidenComposerVoiceCapture: AnyObject {
         macTranscriber: @escaping (Data) async throws -> String
     ) async
     func cancelDiscardingRecording()
+    /// The microphone's recent levels, oldest first, each 0...1.
+    var audioLevels: [Float] { get }
+}
+
+extension AidenComposerVoiceCapture {
+    var audioLevels: [Float] { [] }
 }
 
 extension ComposerVoiceInputController: AidenComposerVoiceCapture {}
@@ -159,6 +165,9 @@ final class AidenComposerSession {
     /// Also true while asking for the mic and while finishing a transcript.
     var isVoiceBusy: Bool { voice.isBusy }
     var voiceErrorMessage: String? { voice.errorMessage }
+    var audioLevels: [Float] { voice.audioLevels }
+    /// The talk button is held down: dictation runs until it's let go.
+    private(set) var isHoldingToTalk = false
     var isPreparingAttachments: Bool { attachmentOwner?.isPreparingAttachments ?? false }
 
     /// The mic control: starts dictating into `text`, or ends the recording and
@@ -175,9 +184,26 @@ final class AidenComposerSession {
         )
     }
 
+    /// Hold-to-talk: dictates into `text` while the button is held. Letting go
+    /// before the microphone is ready still ends the recording once it is.
+    func beginHoldToTalk() async {
+        guard !isHoldingToTalk, !voice.isBusy else { return }
+        isHoldingToTalk = true
+        await toggleVoice()
+        if !isHoldingToTalk, voice.isListening { await toggleVoice() }
+    }
+
+    /// Letting go: ends the recording and keeps the words in the field.
+    func endHoldToTalk() async {
+        guard isHoldingToTalk else { return }
+        isHoldingToTalk = false
+        if voice.isListening { await toggleVoice() }
+    }
+
     /// Ends the recording now and ignores anything still on its way, so a late
     /// transcript can't land in a draft that was sent or left.
     func stopVoice() {
+        isHoldingToTalk = false
         voice.cancelDiscardingRecording()
     }
 
