@@ -1075,8 +1075,11 @@ export interface Profile {
   name: string;
 }
 
-/** Date windows available in the private, device-local usage profile. */
-export type UsageDateRange = "7d" | "30d" | "90d" | "1y" | "all";
+/**
+ * Date windows available in the private, device-local usage profile. `month`
+ * is the host-local calendar month so far (Aiden Remote contract revision 71).
+ */
+export type UsageDateRange = "7d" | "30d" | "90d" | "1y" | "all" | "month";
 
 /** Token counts reported by a model provider. Reasoning is a subset of output. */
 export interface UsageTokenBreakdown {
