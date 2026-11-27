@@ -186,7 +186,8 @@ struct AidenAppSettingsView: View {
                 title: "New workspace permission",
                 selection: $defaultWorkspacePermissionRaw,
                 options: AidenWorkspacePermission.allCases.map(\.rawValue),
-                label: { AidenWorkspacePermission(rawValue: $0)?.title ?? $0 }
+                label: { AidenWorkspacePermission(rawValue: $0)?.title ?? $0 },
+                valueBelowTitle: true
             )
             if offersApprovalSettings, let client = try? coordinator.remoteClient() {
                 AidenSettingsLinkRow(icon: "checkmark.shield", title: "Approvals") {

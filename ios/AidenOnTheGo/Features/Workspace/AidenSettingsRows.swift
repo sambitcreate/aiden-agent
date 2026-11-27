@@ -39,13 +39,16 @@ struct AidenSettingsLinkRow<Destination: View>: View {
 
 /// A row whose value is one of a few choices: tapping it opens the system
 /// menu of them, with the chosen one checked. The value wraps under the
-/// title at the accessibility sizes, as any row's does.
+/// title at the accessibility sizes, as any row's does; a row whose long
+/// title leaves its value no room sets `valueBelowTitle` to show it there at
+/// every size rather than truncate it.
 struct AidenSettingsMenuRow<Value: Hashable>: View {
     var icon: String?
     let title: LocalizedStringKey
     @Binding var selection: Value
     let options: [Value]
     let label: (Value) -> String
+    var valueBelowTitle = false
     @Environment(\.aidenPalette) private var palette
 
     var body: some View {
@@ -58,16 +61,22 @@ struct AidenSettingsMenuRow<Value: Hashable>: View {
                 Text(title)
             }
         } label: {
-            AidenSettingsRow(icon: icon, title: title, accessory: .value("\(label(selection))")) {
-                Image(systemName: "chevron.up.chevron.down")
-                    .aidenType(.footnote)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(AidenSettingsTokens.chevron(palette))
-                    .accessibilityHidden(true)
+            if valueBelowTitle {
+                AidenSettingsRow(icon: icon, title: title, subtitle: "\(label(selection))", accessory: .none) { menuIndicator }
+            } else {
+                AidenSettingsRow(icon: icon, title: title, accessory: .value("\(label(selection))")) { menuIndicator }
             }
         }
         .buttonStyle(AidenSettingsRowButtonStyle())
         .modifier(AidenWrappedRowInset(hasIcon: icon != nil))
+    }
+
+    private var menuIndicator: some View {
+        Image(systemName: "chevron.up.chevron.down")
+            .aidenType(.footnote)
+            .fontWeight(.semibold)
+            .foregroundStyle(AidenSettingsTokens.chevron(palette))
+            .accessibilityHidden(true)
     }
 }
 

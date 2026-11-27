@@ -2825,16 +2825,18 @@ final class AidenShellUITests: XCTestCase {
             // them below the bottom of the screen, and the audit reads text it can
             // no longer see as text that stopped growing. All are system text
             // styles: Form headers, footers and rows, and a footnote. In a regular
-            // width the machine editor's lower sections and Settings' Read Aloud
-            // footer go the same way: none of them is on the screen at AX5 (the
-            // regular-width run record in option-a-accessibility.md). The editor's
+            // width the machine editor's lower sections go the same way: none of
+            // them is on the screen at AX5 (the regular-width run record in
+            // option-a-accessibility.md). The editor's
             // Hide from Inbox footer, the section above them, is reported in some
             // runs and not others on iOS 27, and in every iOS 26.5 run.
             // The Inbox's Updates heading sits just above the running accessory
             // at the default size, so the Needs you rows push it under the
-            // accessory as they grow.
-            reason: "Text the larger sizes push below the screen (Computers footer and Pair a computer, the computer editor's lower sections, Settings' Read Aloud note, Search's unsearched note, the Inbox's Updates heading)",
-            ceiling: ["machines": 2, "search": 1, "inbox": 1],
+            // accessory as they grow. Settings' This iPhone heading does the
+            // same under the rows above it since Settings moved onto grouped
+            // cards (it took the place of the Read Aloud note, now a row value).
+            reason: "Text the larger sizes push below the screen (Computers footer and Pair a computer, the computer editor's lower sections, Settings' This iPhone heading, Search's unsearched note, the Inbox's Updates heading)",
+            ceiling: ["machines": 2, "search": 1, "inbox": 1, "settings": 1],
             ceilingInRegularWidth: ["machines": 2, "machine editor": 5, "settings": 1, "search": 1],
             matches: { finding in
                 finding.type == .dynamicType
@@ -2896,7 +2898,7 @@ final class AidenShellUITests: XCTestCase {
         ("machines", "Hiding a computer keeps it paired"), ("machines", "Pair a computer"),
         ("machine editor", "A hidden computer stays paired"), ("machine editor", "Connection"),
         ("machine editor", "Identity"), ("machine editor", "Reconnect"),
-        ("settings", "Read Aloud is unavailable"),
+        ("settings", "This iPhone"),
         ("search", "Couldn’t search Bot conversations on "),
         ("inbox", "Updates"),
     ]
