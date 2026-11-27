@@ -147,6 +147,8 @@
 		A8C200000000000000000010 /* AidenWorkspaceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000010 /* AidenWorkspaceSettingsView.swift */; };
 		A8C200000000000000000011 /* AidenWorkspaceDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000011 /* AidenWorkspaceDetailView.swift */; };
 		A8C200000000000000000012 /* AidenWorkspaceDirectoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */; };
+		C15A17000000000000000006 /* AidenWorkspaceGitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15A17000000000000000005 /* AidenWorkspaceGitView.swift */; };
+		C15A17000000000000000004 /* AidenGitCommitScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15A17000000000000000003 /* AidenGitCommitScope.swift */; };
 		C15A17000000000000000002 /* AidenWorkspacesListModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15A17000000000000000001 /* AidenWorkspacesListModel.swift */; };
 		A0D700000000000000000001 /* AidenChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D700000000000000000011 /* AidenChat.swift */; };
 		A1B0C0DE0000000000000001 /* AidenInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B0C0DE0000000000000011 /* AidenInbox.swift */; };
@@ -328,6 +330,7 @@
 		FB1D00000000000000000015 /* AidenBotCanUseCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000016 /* AidenBotCanUseCard.swift */; };
 		FB1D00000000000000000017 /* AidenRunChangesCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000018 /* AidenRunChangesCard.swift */; };
 		FB1D00000000000000000019 /* AidenGitReviewScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D0000000000000000001A /* AidenGitReviewScreen.swift */; };
+		C15A17000000000000000008 /* AidenGitDiffText.swift in Sources */ = {isa = PBXBuildFile; fileRef = C15A17000000000000000007 /* AidenGitDiffText.swift */; };
 		FB1D0000000000000000001B /* AidenSearchScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D0000000000000000001C /* AidenSearchScope.swift */; };
 		FB1D0000000000000000001D /* AidenScheduledTaskRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D0000000000000000001E /* AidenScheduledTaskRow.swift */; };
 		FB1D0000000000000000001F /* AidenMachineEditSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000020 /* AidenMachineEditSheet.swift */; };
@@ -533,6 +536,8 @@
 		A8C100000000000000000010 /* AidenWorkspaceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceSettingsView.swift; sourceTree = "<group>"; };
 		A8C100000000000000000011 /* AidenWorkspaceDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceDetailView.swift; sourceTree = "<group>"; };
 		A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceDirectoryView.swift; sourceTree = "<group>"; };
+		C15A17000000000000000005 /* AidenWorkspaceGitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspaceGitView.swift; sourceTree = "<group>"; };
+		C15A17000000000000000003 /* AidenGitCommitScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenGitCommitScope.swift; sourceTree = "<group>"; };
 		C15A17000000000000000001 /* AidenWorkspacesListModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenWorkspacesListModel.swift; sourceTree = "<group>"; };
 		A0D700000000000000000011 /* AidenChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenChat.swift; sourceTree = "<group>"; };
 		A1B0C0DE0000000000000011 /* AidenInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenInbox.swift; sourceTree = "<group>"; };
@@ -722,6 +727,7 @@
 		FB1D00000000000000000016 /* AidenBotCanUseCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotCanUseCard.swift; sourceTree = "<group>"; };
 		FB1D00000000000000000018 /* AidenRunChangesCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenRunChangesCard.swift; sourceTree = "<group>"; };
 		FB1D0000000000000000001A /* AidenGitReviewScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenGitReviewScreen.swift; sourceTree = "<group>"; };
+		C15A17000000000000000007 /* AidenGitDiffText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenGitDiffText.swift; sourceTree = "<group>"; };
 		FB1D0000000000000000001C /* AidenSearchScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSearchScope.swift; sourceTree = "<group>"; };
 		FB1D0000000000000000001E /* AidenScheduledTaskRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenScheduledTaskRow.swift; sourceTree = "<group>"; };
 		FB1D00000000000000000020 /* AidenMachineEditSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenMachineEditSheet.swift; sourceTree = "<group>"; };
@@ -1171,6 +1177,7 @@
 				FB1D00000000000000000016 /* AidenBotCanUseCard.swift */,
 				FB1D00000000000000000018 /* AidenRunChangesCard.swift */,
 				FB1D0000000000000000001A /* AidenGitReviewScreen.swift */,
+				C15A17000000000000000007 /* AidenGitDiffText.swift */,
 				FB1D0000000000000000001C /* AidenSearchScope.swift */,
 				FB1D0000000000000000001E /* AidenScheduledTaskRow.swift */,
 				FB1D00000000000000000020 /* AidenMachineEditSheet.swift */,
@@ -1261,6 +1268,8 @@
 				A8C100000000000000000010 /* AidenWorkspaceSettingsView.swift */,
 				A8C100000000000000000011 /* AidenWorkspaceDetailView.swift */,
 				A8C100000000000000000012 /* AidenWorkspaceDirectoryView.swift */,
+				C15A17000000000000000005 /* AidenWorkspaceGitView.swift */,
+				C15A17000000000000000003 /* AidenGitCommitScope.swift */,
 				C15A17000000000000000001 /* AidenWorkspacesListModel.swift */,
 			);
 			path = Workspace;
@@ -1629,6 +1638,7 @@
 				FB1D00000000000000000015 /* AidenBotCanUseCard.swift in Sources */,
 				FB1D00000000000000000017 /* AidenRunChangesCard.swift in Sources */,
 				FB1D00000000000000000019 /* AidenGitReviewScreen.swift in Sources */,
+				C15A17000000000000000008 /* AidenGitDiffText.swift in Sources */,
 				FB1D0000000000000000001B /* AidenSearchScope.swift in Sources */,
 				FB1D0000000000000000001D /* AidenScheduledTaskRow.swift in Sources */,
 				FB1D0000000000000000001F /* AidenMachineEditSheet.swift in Sources */,
@@ -1713,6 +1723,8 @@
 				A8C200000000000000000010 /* AidenWorkspaceSettingsView.swift in Sources */,
 				A8C200000000000000000011 /* AidenWorkspaceDetailView.swift in Sources */,
 				A8C200000000000000000012 /* AidenWorkspaceDirectoryView.swift in Sources */,
+				C15A17000000000000000006 /* AidenWorkspaceGitView.swift in Sources */,
+				C15A17000000000000000004 /* AidenGitCommitScope.swift in Sources */,
 				C15A17000000000000000002 /* AidenWorkspacesListModel.swift in Sources */,
 				A0D700000000000000000001 /* AidenChat.swift in Sources */,
 				A1B0C0DE0000000000000001 /* AidenInbox.swift in Sources */,

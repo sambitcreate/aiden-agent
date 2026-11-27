@@ -626,23 +626,142 @@ enum AidenDemoFull {
                 ],
             ],
         ]))
-        // The request body names the file, which a responder can't read, so
-        // every diff shows the first changed file. A diff has no capability.
-        responder.reply(instanceId: id, method: "POST", path: "\(root)/diff", status: 200, json: envelope("diff_01", [
-            "kind": "diff", "displayPath": "Sources/Upload/Uploader.swift", "truncated": false,
-            "diff": """
-            @@ -40,7 +40,15 @@ final class Uploader {
-            -        try await send(chunk)
-            +        for attempt in 1...3 {
-            +            do {
-            +                try await send(chunk)
-            +                return
-            +            } catch where attempt < 3 {
-            +                try await Task.sleep(for: .seconds(attempt))
-            +            }
-            +        }
-            """,
-        ], capability: false))
+        // A diff answers for the file the request names; an id it doesn't
+        // know shows the first changed file. A diff has no capability.
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/diff", status: 200) { _, body in
+            let fixture = gitDiffFixture(for: object(body)["fileId"] as? String)
+            return envelope("diff_01", [
+                "kind": "diff", "displayPath": fixture.path, "truncated": false, "diff": fixture.diff,
+            ], capability: false)
+        }
+        // Mutations succeed and leave the fixture as it was, so the review
+        // reads the same after a commit, as a Mac would after a refresh that
+        // raced the commit.
+        func mutation(_ operation: String, _ message: String, branch: String? = "feature/mobile", extra: [String: Any] = [:]) -> Data {
+            var result: [String: Any] = ["kind": "mutation", "message": message]
+            if let branch { result["branch"] = branch }
+            result.merge(extra) { _, new in new }
+            return data(["operationId": "op_\(operation)", "status": "succeeded", "result": result])
+        }
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/commit", status: 200, json: mutation(
+            "commit_01", "Committed 2 files on feature/mobile.", extra: ["commitId": "4f9c2e1"]
+        ))
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/push", status: 200, json: mutation(
+            "push_02", "Pushed feature/mobile to origin."
+        ))
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/checkout", status: 200) { _, body in
+            let branch = object(body)["branch"] as? String ?? "feature/mobile"
+            return mutation("checkout_01", "Checked out \(branch).", branch: branch)
+        }
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/branches", status: 200) { _, body in
+            let branch = object(body)["name"] as? String ?? "feature/new"
+            return mutation("branch_01", "Created and checked out \(branch).", branch: branch)
+        }
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/worktrees", status: 200) { _, body in
+            let branch = object(body)["branch"] as? String ?? "feature/new"
+            return mutation("worktree_01", "Created a managed worktree on \(branch).", branch: branch, extra: ["workspaceId": worktreeWorkspaceId])
+        }
+        // A comparison's snapshot is its own id. Every base compares against
+        // main's history: the branch adds a retry policy on top of the review.
+        let comparison = "cmp_demo_01"
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/compare", status: 200) { _, body in
+            let base = (object(body)["baseRef"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "main"
+            return data([
+                "operationId": "op_compare_01", "status": "snapshot", "snapshotId": comparison,
+                "result": [
+                    "kind": "comparison", "comparisonId": comparison, "base": base, "head": "feature/mobile",
+                    "files": gitDiffFixtures.map { fixture in
+                        [
+                            "id": fileId(fixture.path), "displayPath": fixture.path, "status": fixture.status,
+                            "additions": fixture.additions, "deletions": fixture.deletions,
+                        ] as [String: Any]
+                    },
+                ],
+            ])
+        }
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/comparison-diff", status: 200) { _, body in
+            let fixture = gitDiffFixture(for: object(body)["fileId"] as? String)
+            return data([
+                "operationId": "op_comparison_diff_01", "status": "snapshot", "snapshotId": comparison,
+                "result": ["kind": "diff", "displayPath": fixture.path, "truncated": false, "diff": fixture.diff],
+            ])
+        }
+    }
+
+    private struct GitDiffFixture {
+        let path: String
+        let status: String
+        let additions: Int
+        let deletions: Int
+        let diff: String
+    }
+
+    /// The branch's changed files with their diffs. The first two are the
+    /// review's working changes; the last is already committed on the branch.
+    private static let gitDiffFixtures = [
+        GitDiffFixture(path: "Sources/Upload/Uploader.swift", status: "modified", additions: 12, deletions: 4, diff: """
+        @@ -38,9 +38,17 @@ final class Uploader {
+             func upload(_ chunk: Chunk) async throws {
+        -        try await send(chunk)
+        -        progress.advance(by: chunk.count)
+        -        log.debug("sent \\(chunk.id)")
+        -        await store.markSent(chunk)
+        +        for attempt in 1...3 {
+        +            do {
+        +                try await send(chunk)
+        +                progress.advance(by: chunk.count)
+        +                await store.markSent(chunk)
+        +                return
+        +            } catch where attempt < 3 {
+        +                log.debug("retrying \\(chunk.id)")
+        +                try await Task.sleep(for: .seconds(attempt))
+        +            }
+        +        }
+        +        throw UploadError.gaveUp
+             }
+        """),
+        GitDiffFixture(path: "docs/release-notes.md", status: "added", additions: 18, deletions: 0, diff: """
+        @@ -0,0 +1,18 @@
+        +# Release notes
+        +
+        +## Upload retry
+        +
+        +Uploads that drop on a weak connection now try again
+        +up to three times before they stop.
+        +
+        +- Each retry waits a little longer than the last.
+        +- Progress keeps counting from where it stopped.
+        +- A chunk that was sent is never sent twice.
+        +
+        +## Known issues
+        +
+        +- A cancelled upload still waits for its last retry.
+        +- Retries don't yet respect Low Data Mode.
+        +
+        +See the upload guide for the settings that
+        +change how long a retry waits.
+        """),
+        GitDiffFixture(path: "Sources/Upload/RetryPolicy.swift", status: "added", additions: 14, deletions: 0, diff: """
+        @@ -0,0 +1,14 @@
+        +import Foundation
+        +
+        +/// How long an upload waits before it tries a chunk again.
+        +struct RetryPolicy: Sendable {
+        +    var attempts = 3
+        +    var base: Duration = .seconds(1)
+        +
+        +    func delay(after attempt: Int) -> Duration {
+        +        base * attempt
+        +    }
+        +
+        +    static let standard = RetryPolicy()
+        +}
+        +
+        """),
+    ]
+
+    private static func gitDiffFixture(for fileId: String?) -> GitDiffFixture {
+        gitDiffFixtures.first { Self.fileId($0.path) == fileId } ?? gitDiffFixtures[0]
     }
 
     // MARK: Helpers
