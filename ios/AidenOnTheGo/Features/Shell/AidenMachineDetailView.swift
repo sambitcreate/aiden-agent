@@ -136,32 +136,80 @@ struct AidenMachineSymbolTileFace: View {
     }
 }
 
+// MARK: Machine page facts
+
+extension AidenMachineStatus {
+    /// The dot beside the status word. The word says the same thing, so the
+    /// colour is never the only signal.
+    var tone: AidenStatusTone {
+        switch self {
+        case .online: .success
+        case .connecting: .warning
+        case .offline: .neutral
+        case .needsPairing, .revoked: .danger
+        }
+    }
+}
+
+/// One line of a computer's details card.
+struct AidenMachineFact: Equatable, Identifiable {
+    let title: String
+    let value: String
+    var id: String { title }
+}
+
+/// What a computer's page says about it, worked out from its row so the page
+/// only lays it out.
+enum AidenMachineDetailFacts {
+    /// The line under the name: its status, and when it was last reached if it
+    /// isn't online now.
+    static func statusLine(for row: AidenMachineRow, now: Date = Date()) -> String {
+        switch row.status {
+        case .online, .connecting:
+            row.status.title
+        case .offline, .needsPairing, .revoked:
+            "\(row.status.title) · \(AidenInstallationPresentation.lastConnection(row.lastConnectedAt, now: now))"
+        }
+    }
+
+    /// Connection, workspaces and, once the Inbox has counted them, open chats.
+    static func facts(for row: AidenMachineRow, openChats: Int?) -> [AidenMachineFact] {
+        var facts = [
+            AidenMachineFact(title: String(localized: "Connection"), value: row.transport),
+            AidenMachineFact(title: String(localized: "Workspaces"), value: row.workspaceCount.formatted()),
+        ]
+        if let openChats {
+            facts.append(AidenMachineFact(title: String(localized: "Open chats"), value: openChats.formatted()))
+        }
+        return facts
+    }
+
+    /// The name to save from the edit sheet: nil when it is the computer's own,
+    /// so a later rename on the computer still shows here.
+    static func nameOverride(saving name: String, for row: AidenMachineRow) -> String? {
+        name == row.ownName ? nil : name
+    }
+}
+
 // MARK: Machine page
 
-/// One machine: its name, symbol and colour, whether it shows in the Inbox, its
-/// connection, and forgetting it. Edits save as they are made.
+/// One computer: its status, how it's reached, whether it shows in the Inbox,
+/// and Forget, the only destructive action, at the bottom. The name, symbol
+/// and colour change in the edit sheet behind the ••• menu.
 struct AidenMachineDetailView: View {
     let instanceId: String
     let coordinator: AidenRemoteCoordinator
     let preferences: AidenMachinePreferencesStore
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.aidenPalette) private var palette
     /// Nil where nothing put an Inbox store in the environment, such as a preview.
     @Environment(AidenUnifiedInboxStore.self) private var inboxStore: AidenUnifiedInboxStore?
     @State private var model: AidenMachinesModel
-    @State private var draftName = ""
-    @State private var loadedName = false
+    @State private var editing = false
     @State private var showsForget = false
     @State private var failure: String?
     @State private var hapticScope = UUID()
-    @FocusState private var nameIsFocused: Bool
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .body) private var scaledTileSize: CGFloat = 44
-    @ScaledMetric(relativeTo: .body) private var scaledHeaderChipSize: CGFloat = 56
-
-    // Tiles and the header symbol grow with text but stop short of filling the screen.
-    private var tileSize: CGFloat { min(scaledTileSize, 64) }
-    private var headerChipSize: CGFloat { min(scaledHeaderChipSize, 72) }
 
     init(
         instanceId: String,
@@ -177,173 +225,93 @@ struct AidenMachineDetailView: View {
     var body: some View {
         Group {
             if let row = model.row(instanceId) {
-                form(for: row)
+                page(for: row)
             } else if model.isLoading(instanceId) {
                 ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
+                    .navigationBarTitleDisplayMode(.inline)
             } else {
                 ContentUnavailableView(
                     "Computer not found",
                     systemImage: "desktopcomputer",
                     description: Text("This computer is no longer paired.")
                 )
+                .navigationTitle("Computer")
+                .navigationBarTitleDisplayMode(.inline)
             }
         }
-        .navigationTitle(model.row(instanceId)?.name ?? String(localized: "Computer"))
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: model.machineIDs) {
-            model.register()
-            if !loadedName, let row = model.row(instanceId) {
-                draftName = row.name == row.ownName ? "" : row.name
-                loadedName = true
-            }
-        }
+        .task(id: model.machineIDs) { model.register() }
         .onAppear { model.activateHaptics(scope: hapticScope) }
-        .onDisappear {
-            commitName()
-            model.deactivateHaptics(scope: hapticScope)
-        }
+        .onDisappear { model.deactivateHaptics(scope: hapticScope) }
     }
 
-    private func form(for row: AidenMachineRow) -> some View {
-        Form {
-            Section {
-                let header = Group {
-                    AidenMachineChipImage(symbol: row.symbol, color: row.color, size: headerChipSize)
-                    Text(row.name)
-                        .font(.title3.weight(.semibold))
-                        .lineLimit(3)
-                        .truncationMode(.tail)
-                }
-                // At the largest text sizes the name goes under the symbol instead of beside it.
-                (dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: AidenSpacing.m))
-                    : AnyLayout(HStackLayout(spacing: AidenSpacing.l))) {
-                    header
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(row.accessibilityLabel)
-                .listRowBackground(Color.clear)
-            }
+    private func page(for row: AidenMachineRow) -> some View {
+        AidenLargeTitlePage("\(row.name)") {
+            statusLine(row)
+                .padding(.top, -AidenSpacing.l)
 
-            Section {
-                TextField("Name", text: $draftName, prompt: Text(row.ownName))
-                    .accessibilityIdentifier("aiden.machine-name")
-                    .focused($nameIsFocused)
-                    .submitLabel(.done)
-                    .textInputAutocapitalization(.words)
-                    .autocorrectionDisabled()
-                    .onChange(of: draftName) { _, newValue in
-                        if newValue.count > AidenMachinesModel.maxNameLength {
-                            draftName = String(newValue.prefix(AidenMachinesModel.maxNameLength))
-                        }
-                    }
-                    .onChange(of: nameIsFocused) { _, focused in
-                        if !focused { commitName() }
-                    }
-                    .onSubmit { commitName() }
-            } header: {
-                Text("Name")
-            } footer: {
-                Text("Leave it blank to use the computer's own name, \(row.ownName). The name only changes on this phone.")
-            }
-
-            Section("Symbol") {
-                AidenTileGrid(minimumWidth: tileSize + AidenSpacing.s, spacing: AidenSpacing.s) {
-                    ForEach(AidenMachineSymbol.allCases, id: \.self) { symbol in
-                        symbolTile(symbol, row: row)
-                    }
+            AidenGroupedCard {
+                ForEach(AidenMachineDetailFacts.facts(for: row, openChats: inboxStore?.openChatCount(on: instanceId))) { fact in
+                    AidenSettingsRow(title: "\(fact.title)", accessory: .value("\(fact.value)"))
                 }
-                .padding(.vertical, AidenSpacing.xs)
-            }
-
-            Section("Colour") {
-                AidenTileGrid(minimumWidth: tileSize + AidenSpacing.s, spacing: AidenSpacing.s) {
-                    ForEach(AidenMachineColor.allCases, id: \.self) { color in
-                        colourTile(color, row: row)
-                    }
-                }
-                .padding(.vertical, AidenSpacing.xs)
-            }
-
-            Section {
-                Toggle("Hide from Inbox", isOn: Binding(
-                    get: { row.isHidden },
-                    set: { model.setHidden(instanceId, $0) }
-                ))
-                    .aidenSwitchStyle()
-            } footer: {
-                Text("A hidden computer stays paired. Its chats leave the Inbox, and you can still open the computer from Computers.")
-            }
-
-            Section("Connection") {
-                LabeledContent("Status") {
-                    HStack(spacing: AidenSpacing.xs) {
-                        Image(systemName: row.status.systemImage)
-                            .imageScale(.small)
-                            .accessibilityHidden(true)
-                        Text(row.status.title)
-                    }
-                }
-                LabeledContent("Connection", value: row.transport)
-                if row.status != .online {
-                    LabeledContent("Last connected", value: AidenInstallationPresentation.lastConnection(row.lastConnectedAt))
-                }
-                if row.workspaceCount > 0 {
-                    LabeledContent("Workspaces", value: row.workspaceCount.formatted())
-                }
-                if let openChats = inboxStore?.openChatCount(on: instanceId) {
-                    LabeledContent("Open chats", value: openChats.formatted())
-                }
-                LabeledContent("Identity", value: String(row.id.suffix(4)).lowercased())
                 if row.offersReconnect {
-                    Button {
-                        Task { await model.reconnect(instanceId) }
-                    } label: {
-                        HStack {
-                            Label("Reconnect", systemImage: "arrow.clockwise")
-                            if row.isReconnecting {
-                                Spacer()
-                                ProgressView()
-                            }
+                    AidenSettingsRow(title: "Reconnect", action: { Task { await model.reconnect(instanceId) } }) {
+                        if row.isReconnecting {
+                            ProgressView()
+                                .controlSize(.small)
+                                .accessibilityLabel("Reconnecting")
                         }
                     }
                     .disabled(!row.canReconnect)
                 }
-                if row.isSelected {
-                    Label("This is the default computer", systemImage: "checkmark")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Button {
-                        Task { await switchToMachine() }
-                    } label: {
-                        Label("Make this the default computer", systemImage: "arrow.left.arrow.right")
-                    }
-                    .disabled(model.isBusy || coordinator.connectionState == .connecting)
-                }
             }
 
-            Section {
-                Button(role: .destructive) {
-                    commitName()
-                    showsForget = true
-                } label: {
-                    Label("Forget this computer", systemImage: "trash")
-                        .foregroundStyle(.red)
-                }
-                .disabled(model.isBusy)
+            AidenSettingsSection(footer: "Its chats still show in Chats; approvals and questions from it skip the Inbox.") {
+                AidenSettingsRow(title: "Hide from Inbox", accessory: .toggle(Binding(
+                    get: { row.isHidden },
+                    set: { model.setHidden(instanceId, $0) }
+                )))
             }
+
+            keepAwakeSlot(row)
         }
-        .confirmationDialog(
-            String(localized: "Forget \(row.name)?"),
-            isPresented: $showsForget,
-            titleVisibility: .visible
-        ) {
-            Button("Forget computer", role: .destructive) {
-                Task { await forget() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { moreMenu(row) }
+        }
+        .aidenBottomActionBar {
+            Button {
+                showsForget = true
+            } label: {
+                Text("Forget this computer")
+                    .aidenType(.rowTitle)
+                    .foregroundStyle(palette.dangerText)
+                    .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
+                    .contentShape(Rectangle())
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(model.forgetMessage(for: instanceId))
+            .buttonStyle(.plain)
+            .disabled(model.isBusy)
+        }
+        .sheet(isPresented: $editing) {
+            AidenMachineEditSheet(
+                name: row.name,
+                ownName: row.ownName,
+                look: AidenMachineLook(symbol: row.symbol, color: row.color),
+                onSave: { name, look in save(name: name, look: look, for: row) },
+                onCancel: { editing = false }
+            )
+        }
+        .aidenConfirmOverlay(isPresented: showsForget, onDismiss: { showsForget = false }) {
+            AidenConfirmCard(
+                title: "Forget \(row.name)?",
+                message: "\(model.forgetMessage(for: instanceId))",
+                confirmTitle: "Forget",
+                onCancel: { showsForget = false },
+                onConfirm: {
+                    showsForget = false
+                    Task { await forget() }
+                }
+            )
         }
         .alert(
             "Could not complete that",
@@ -355,56 +323,58 @@ struct AidenMachineDetailView: View {
         }
     }
 
-    // MARK: Tiles
-
-    private func symbolTile(_ symbol: AidenMachineSymbol, row: AidenMachineRow) -> some View {
-        let selected = row.symbol == symbol
-        return Button {
-            model.setSymbol(instanceId, symbol)
-        } label: {
-            AidenMachineSymbolTileFace(symbol: symbol, color: row.color, isSelected: selected, tileSize: tileSize)
+    /// One dot and one word, read as one phrase.
+    private func statusLine(_ row: AidenMachineRow) -> some View {
+        HStack(spacing: AidenSpacing.s) {
+            Circle()
+                .fill(Color(aidenHex: row.status.tone.fillHex(palette)))
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            Text(AidenMachineDetailFacts.statusLine(for: row))
+                .aidenType(.footnote)
+                .foregroundStyle(palette.secondary)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(symbol.title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+        .accessibilityElement(children: .combine)
     }
 
-    private func colourTile(_ color: AidenMachineColor, row: AidenMachineRow) -> some View {
-        let selected = row.color == color
-        return Button {
-            model.setColor(instanceId, color)
+    private func moreMenu(_ row: AidenMachineRow) -> some View {
+        Menu {
+            Button { editing = true } label: { Label("Edit", systemImage: "pencil") }
+            if row.isSelected {
+                Label("Default computer", systemImage: "checkmark")
+            } else {
+                Button {
+                    Task { await switchToMachine() }
+                } label: {
+                    Label("Make default", systemImage: "arrow.left.arrow.right")
+                }
+                .disabled(model.isBusy || coordinator.connectionState == .connecting)
+            }
         } label: {
-            ZStack {
-                Circle().fill(color.color)
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(.body.weight(.bold))
-                        .foregroundStyle(color.glyphColor)
-                }
-            }
-            .frame(width: tileSize, height: tileSize)
-            .overlay {
-                if selected {
-                    Circle().strokeBorder(Color.primary, lineWidth: 2).padding(-AidenSpacing.xs)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: tileSize + AidenSpacing.s)
-            .contentShape(Rectangle())
+            Image(systemName: "ellipsis")
+                .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(color.title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel("More")
+    }
+
+    /// Where the computer's keep-awake row goes once the server reports it.
+    /// Empty until then, so the page needs no other change to gain it.
+    @ViewBuilder
+    private func keepAwakeSlot(_ row: AidenMachineRow) -> some View {
+        EmptyView()
     }
 
     // MARK: Actions
 
-    private func commitName() {
-        guard loadedName, model.row(instanceId) != nil else { return }
-        let normalized = AidenMachinesModel.normalizedName(draftName)
-        let current = preferences.preferences(for: instanceId).nameOverride
-        draftName = normalized ?? ""
-        guard normalized != current else { return }
-        model.setName(instanceId, normalized)
+    private func save(name: String, look: AidenMachineLook?, for row: AidenMachineRow) {
+        editing = false
+        model.setName(instanceId, AidenMachineDetailFacts.nameOverride(saving: name, for: row))
+        if let look {
+            if look.symbol != row.symbol { model.setSymbol(instanceId, look.symbol) }
+            if look.color != row.color { model.setColor(instanceId, look.color) }
+        }
     }
 
     private func switchToMachine() async {

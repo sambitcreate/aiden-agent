@@ -100,7 +100,7 @@ struct AidenMachineRow: Identifiable, Equatable {
 final class AidenMachinesModel {
     /// Longest name kept. Longer text is clipped, so a row never has to wrap
     /// without end.
-    static let maxNameLength = 40
+    static let maxNameLength = AidenMachineEditDraft.maxLength
 
     @ObservationIgnored private let coordinator: AidenRemoteCoordinator
     @ObservationIgnored private let preferences: AidenMachinePreferencesStore

@@ -1238,16 +1238,11 @@ final class AidenShellUITests: XCTestCase {
         let laptop = offline.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Laptop")).firstMatch
         XCTAssertTrue(laptop.waitForExistence(timeout: 10), "No offline machine to select")
         laptop.tap()
-        let change = offline.buttons["Make this the default computer"].firstMatch
-        // Far down a lazy form: it isn't built until it's scrolled to.
-        for _ in 0..<6 where !change.waitForExistence(timeout: 1) { offline.swipeUp() }
-        XCTAssertTrue(change.exists, "No way to select the offline machine")
-        // In a closed iPhone Duo's short window it is built under the dock,
-        // where a tap would open the running accessory's chat instead.
-        for _ in 0..<4 where isUnderTheBottomBars(change, in: offline) {
-            dragResults(in: offline, from: 0.6, to: 0.4)
-        }
-        XCTAssertFalse(isUnderTheBottomBars(change, in: offline), "The default-computer button is still under the dock")
+        let more = offline.navigationBars.buttons["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "The computer page has no More menu")
+        more.tap()
+        let change = offline.buttons["Make default"].firstMatch
+        XCTAssertTrue(change.waitForExistence(timeout: 5), "No way to select the offline machine")
         change.tap()
         let failure = offline.alerts.buttons["OK"].firstMatch
         if failure.waitForExistence(timeout: 5) { failure.tap() }
@@ -2034,10 +2029,15 @@ final class AidenShellUITests: XCTestCase {
         let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Studio Mac,")).firstMatch
         XCTAssertTrue(studio.waitForExistence(timeout: 10), "Machines doesn't list the machine")
         studio.tap()
+        let more = app.navigationBars.buttons["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "The computer page has no More menu")
+        more.tap()
+        app.buttons["Edit"].firstMatch.tap()
         let name = app.textFields["aiden.machine-name"].firstMatch
-        XCTAssertTrue(name.waitForExistence(timeout: 10), "The machine editor did not open")
+        XCTAssertTrue(name.waitForExistence(timeout: 10), "The edit sheet did not open")
         name.tap()
-        name.typeText("Desk\n")
+        name.typeText("Desk")
+        app.navigationBars["Edit Computer"].buttons["Save"].tap()
         XCTAssertTrue(app.navigationBars["Desk"].waitForExistence(timeout: 5), "The name didn't save")
         goBack(in: app)
         goBack(in: app)
@@ -2896,6 +2896,8 @@ final class AidenShellUITests: XCTestCase {
         ("machines", "Hiding a computer keeps it paired"), ("machines", "Pair a computer"),
         ("machine editor", "A hidden computer stays paired"), ("machine editor", "Connection"),
         ("machine editor", "Identity"), ("machine editor", "Reconnect"),
+        ("machine editor", "Hide from Inbox"), ("machine editor", "Its chats still show"),
+        ("machine editor", "Workspaces"), ("machine editor", "Open chats"),
         ("settings", "Read Aloud is unavailable"),
         ("search", "Couldn’t search Bot conversations on "),
         ("inbox", "Updates"),
@@ -3052,7 +3054,7 @@ final class AidenShellUITests: XCTestCase {
             waitForTheListToMoveAside(from: app.buttons["aiden.machine-status"].firstMatch, in: app)
             try audit("machines")
             studio.tap()
-            XCTAssertTrue(app.textFields["aiden.machine-name"].firstMatch.waitForExistence(timeout: 10), "The machine editor did not open")
+            XCTAssertTrue(app.buttons["Forget this computer"].firstMatch.waitForExistence(timeout: 10), "The computer page did not open")
             try audit("machine editor")
             goBack(in: app)
             goBack(in: app)
@@ -3165,7 +3167,7 @@ final class AidenShellUITests: XCTestCase {
             XCTAssertTrue(studio.waitForExistence(timeout: 10))
             tagged("machines")
             studio.tap()
-            XCTAssertTrue(app.textFields["aiden.machine-name"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Forget this computer"].firstMatch.waitForExistence(timeout: 10))
             tagged("machine-editor")
             goBack(in: app)
             goBack(in: app)
