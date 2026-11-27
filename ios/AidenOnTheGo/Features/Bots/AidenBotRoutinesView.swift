@@ -121,7 +121,7 @@ enum AidenBotRoutinesCopy {
 }
 
 /// Profile → Routines: each routine's name, the host's schedule label, and an
-/// enabled toggle, plus "Add routine". A Bot with no routines on a Mac that
+/// enabled switch that flips at once, plus "Add routine". A Bot with no routines on a Mac that
 /// serves `bot-proactive-v1` also offers "Try a daily check-in".
 struct AidenBotRoutinesSection: View {
     @Bindable var coordinator: AidenRemoteCoordinator
@@ -141,39 +141,33 @@ struct AidenBotRoutinesSection: View {
     @State private var errorMessage: String?
     @State private var suggestion: AidenBotRoutineSuggestion?
 
+    @Environment(\.aidenUIFontSize) private var uiFontSize
+    @ScaledMetric(relativeTo: .body) private var iconPercent: CGFloat = 100
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Routines")
-                .font(.subheadline)
-                .foregroundStyle(palette.secondary)
-                .padding(.horizontal, 16)
-            VStack(spacing: 0) {
-                ForEach(routines) { routine in
-                    row(routine)
-                    Divider().padding(.leading, 16)
-                }
-                if routines.isEmpty, let suggestion {
-                    suggestionRow(suggestion)
-                    Divider().padding(.leading, 16)
-                }
-                Button {
-                    editing = .new
-                } label: {
-                    Label("Add routine", systemImage: "plus")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(palette.accent)
-                .disabled(!canWrite || !isLoaded)
+        AidenSettingsSection("Routines", footer: errorMessage.map { "\($0)" }) {
+            if !isLoaded, routines.isEmpty {
+                AidenSkeletonRow(showsSubtitle: true)
             }
-            .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.footnote)
-                    .foregroundStyle(palette.danger)
-                    .padding(.horizontal, 16)
+            ForEach(routines) { routine in
+                row(routine)
+            }
+            if routines.isEmpty, let suggestion {
+                AidenSettingsRow(
+                    icon: "calendar.badge.clock",
+                    title: "\(AidenBotRoutinesCopy.tryDailyCheckIn)",
+                    subtitle: "\(suggestion.label)",
+                    accessory: .chevron,
+                    disabledReason: nil,
+                    action: canWrite ? { editing = .suggestion(suggestion) } : nil
+                )
+            }
+            if isLoaded {
+                AidenSettingsRow(
+                    icon: "plus",
+                    title: "Add routine",
+                    action: canWrite ? { editing = .new } : nil
+                )
             }
         }
         .task(id: botID) { await load() }
@@ -204,67 +198,48 @@ struct AidenBotRoutinesSection: View {
         }
     }
 
+    /// The row opens the routine; its switch turns it on or off in place.
     private func row(_ routine: AidenBotRoutine) -> some View {
-        HStack(spacing: 12) {
-            Button {
-                editing = .existing(routine)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(routine.name)
-                        .foregroundStyle(palette.foreground)
-                    Text(routine.label)
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+        let isOn = Binding(
+            get: { pendingEnabled[routine.id] ?? routine.enabled },
+            set: { enabled in
+                // Flipped in the setter itself, so the switch never bounces for a frame.
+                guard pendingEnabled[routine.id] == nil else { return }
+                pendingEnabled[routine.id] = enabled
+                Task { await setEnabled(routine, enabled) }
             }
-            .buttonStyle(.plain)
-            .disabled(!canWrite)
-            if coordinator.botServer(on: machine)?.supportsBotRoutineModels == true {
-                Button("Model", systemImage: "slider.horizontal.3") { modelRoutine = routine }
-                    .labelStyle(.iconOnly).accessibilityLabel("Model for \(routine.name)")
-            }
-            Toggle(routine.name, isOn: Binding(
-                get: { pendingEnabled[routine.id] ?? routine.enabled },
-                set: { enabled in
-                    // Flipped in the setter itself, so the toggle never bounces for a frame.
-                    guard pendingEnabled[routine.id] == nil else { return }
-                    pendingEnabled[routine.id] = enabled
-                    Task { await setEnabled(routine, enabled) }
-                }
-            ))
+        )
+        let offersModel = coordinator.botServer(on: machine)?.supportsBotRoutineModels == true
+        return HStack(spacing: 0) {
+            AidenSettingsRow(
+                icon: AidenBotProfileGlance.routineSymbol(routine.schedule),
+                title: "\(routine.name)",
+                subtitle: "\(routine.label)",
+                action: canWrite ? { editing = .existing(routine) } : nil
+            )
+            Toggle(routine.name, isOn: isOn)
                 .aidenSwitchStyle()
-            .labelsHidden()
-            .disabled(!canWrite || pendingEnabled[routine.id] != nil)
+                .labelsHidden()
+                .disabled(!canWrite || pendingEnabled[routine.id] != nil)
+                .padding(.trailing, AidenSettingsTokens.rowHPadding)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
-
-    private func suggestionRow(_ suggestion: AidenBotRoutineSuggestion) -> some View {
-        Button {
-            editing = .suggestion(suggestion)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "calendar.badge.clock")
-                    .foregroundStyle(palette.secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(AidenBotRoutinesCopy.tryDailyCheckIn)
-                        .foregroundStyle(palette.foreground)
-                    Text(suggestion.label)
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                }
-                Spacer()
+        .contextMenu {
+            if canWrite {
+                Button("Edit", systemImage: "pencil") { editing = .existing(routine) }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
+            if offersModel {
+                Button("Model", systemImage: "slider.horizontal.3") { modelRoutine = routine }
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(!canWrite)
+        .accessibilityActions {
+            if offersModel {
+                Button("Model for \(routine.name)") { modelRoutine = routine }
+            }
+        }
+        // The row and its switch together are the card's row.
+        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(
+            iconColumn: AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
+        ))
     }
 
     @MainActor
@@ -306,7 +281,7 @@ struct AidenBotRoutinesSection: View {
                 revision: routine.revision,
                 request: request
             )
-            guard let index = routines.firstIndex(where: { $0.id == updated.id }) else { return }
+            guard coordinator.holds(context), let index = routines.firstIndex(where: { $0.id == updated.id }) else { return }
             routines[index] = updated
         } catch is CancellationError {
             return

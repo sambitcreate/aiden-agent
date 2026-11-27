@@ -446,7 +446,11 @@ struct AidenBotsHomeView: View {
                     coordinator: coordinator,
                     machine: nil,
                     initialSummary: bot,
-                    onChanged: { Task { await load() } }
+                    onChanged: { Task { await load() } },
+                    onChat: {
+                        presentedSheet = nil
+                        openExisting(botID: bot.id)
+                    }
                 )
             case let .memory(bot):
                 AidenBotProfileView(
