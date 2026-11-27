@@ -123,9 +123,9 @@ struct AidenGitReviewScreen: View {
         AidenLargeTitlePage("\(branch)") {
             VStack(alignment: .leading, spacing: AidenSpacing.m) {
                 if let totals = Self.totals(of: chosen) {
+                    // Under the title, on its leading edge.
                     AidenLineCounts(additions: totals.additions, deletions: totals.deletions)
                         .aidenType(.rowValue)
-                        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                         .contentTransition(.numericText())
                 }
                 filesCard
