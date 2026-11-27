@@ -223,7 +223,7 @@ struct AidenBotProfileView: View {
                 }
                 .navigationDestination(isPresented: $isShowingMemory) {
                     if let memoryModel {
-                        AidenBotMemoryView(model: memoryModel, canWrite: canWrite)
+                        AidenBotMemoryView(model: memoryModel, canWrite: canWrite, avatar: detail?.avatar.semantic)
                     }
                 }
         }
