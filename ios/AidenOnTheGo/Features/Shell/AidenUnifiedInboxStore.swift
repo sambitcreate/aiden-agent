@@ -313,6 +313,10 @@ final class AidenUnifiedInboxStore {
         return (machine.model, connection)
     }
 
+    /// The machine that owns a row, for an Inbox card reading or answering its
+    /// prompt. Nil when the row is from an older pairing.
+    func promptHost(for id: AidenHostObjectID) -> AidenHostConnection? { owner(of: id)?.1 }
+
     // MARK: Reading on demand
 
     /// Older chats, from every listed machine that has them, each at its own pace.
