@@ -348,6 +348,15 @@
 		A0F800000000000000000002 /* AidenBackgroundJobsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0F800000000000000000012 /* AidenBackgroundJobsTests.swift */; };
 		A0F900000000000000000001 /* AidenNewWorktree.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0F900000000000000000011 /* AidenNewWorktree.swift */; };
 		A0F900000000000000000002 /* AidenNewWorktreeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0F900000000000000000012 /* AidenNewWorktreeTests.swift */; };
+		4C1E7A000000000000000201 /* AidenLiveVoiceContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1E7A000000000000000101 /* AidenLiveVoiceContract.swift */; };
+		4C1E7A000000000000000202 /* AidenLiveVoiceCallModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1E7A000000000000000102 /* AidenLiveVoiceCallModel.swift */; };
+		4C1E7A000000000000000203 /* AidenLiveVoiceAudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1E7A000000000000000103 /* AidenLiveVoiceAudioEngine.swift */; };
+		4C1E7A000000000000000204 /* AidenLiveVoiceCallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1E7A000000000000000104 /* AidenLiveVoiceCallView.swift */; };
+		4C1E7A000000000000000205 /* AidenLiveVoiceEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1E7A000000000000000105 /* AidenLiveVoiceEntry.swift */; };
+		4C1E7A000000000000000206 /* AidenDemoLiveVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1E7A000000000000000106 /* AidenDemoLiveVoice.swift */; };
+		4C1E7A000000000000000207 /* AidenLiveVoiceContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1E7A000000000000000107 /* AidenLiveVoiceContractTests.swift */; };
+		4C1E7A000000000000000208 /* AidenLiveVoiceCallModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1E7A000000000000000108 /* AidenLiveVoiceCallModelTests.swift */; };
+		4C1E7A000000000000000209 /* AidenLiveVoiceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1E7A000000000000000109 /* AidenLiveVoiceUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -729,6 +738,15 @@
 		FB1D00000000000000000028 /* AidenDemoFleet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenDemoFleet.swift; sourceTree = "<group>"; };
 		FB1D0000000000000000002A /* AidenComponentGalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenComponentGalleryView.swift; sourceTree = "<group>"; };
 		FB1D0000000000000000002C /* AidenFoundationComponentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenFoundationComponentsTests.swift; sourceTree = "<group>"; };
+		4C1E7A000000000000000101 /* AidenLiveVoiceContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenLiveVoiceContract.swift; sourceTree = "<group>"; };
+		4C1E7A000000000000000102 /* AidenLiveVoiceCallModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenLiveVoiceCallModel.swift; sourceTree = "<group>"; };
+		4C1E7A000000000000000103 /* AidenLiveVoiceAudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenLiveVoiceAudioEngine.swift; sourceTree = "<group>"; };
+		4C1E7A000000000000000104 /* AidenLiveVoiceCallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenLiveVoiceCallView.swift; sourceTree = "<group>"; };
+		4C1E7A000000000000000105 /* AidenLiveVoiceEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenLiveVoiceEntry.swift; sourceTree = "<group>"; };
+		4C1E7A000000000000000106 /* AidenDemoLiveVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenDemoLiveVoice.swift; sourceTree = "<group>"; };
+		4C1E7A000000000000000107 /* AidenLiveVoiceContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenLiveVoiceContractTests.swift; sourceTree = "<group>"; };
+		4C1E7A000000000000000108 /* AidenLiveVoiceCallModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenLiveVoiceCallModelTests.swift; sourceTree = "<group>"; };
+		4C1E7A000000000000000109 /* AidenLiveVoiceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenLiveVoiceUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -831,6 +849,7 @@
 				B5C300000000000000000016 /* AidenWorkspaceHTMLUITests.swift */,
 				B6B100000000000000000010 /* AidenBotUXUITests.swift */,
 				A7D500000000000000000007 /* AidenAgentSliderUITests.swift */,
+				4C1E7A000000000000000109 /* AidenLiveVoiceUITests.swift */,
 				DE30000000000000000000C4 /* AidenStateMatrix.swift */,
 			);
 			path = AidenOnTheGoUITests;
@@ -839,6 +858,8 @@
 		1A2B3C4D5E6F700000000034 /* AidenOnTheGoTests */ = {
 			isa = PBXGroup;
 			children = (
+				4C1E7A000000000000000107 /* AidenLiveVoiceContractTests.swift */,
+				4C1E7A000000000000000108 /* AidenLiveVoiceCallModelTests.swift */,
 				B0D500000000000000000011 /* AidenBotHomeProfileTests.swift */,
 				B0E800000000000000000011 /* AidenBotSessionTests.swift */,
 				C85600000000000000000002 /* AidenBotPlanTests.swift */,
@@ -935,6 +956,7 @@
 			isa = PBXGroup;
 			children = (
 				A0D000000000000000000011 /* AidenRemoteContract.swift */,
+				4C1E7A000000000000000101 /* AidenLiveVoiceContract.swift */,
 				F5A100000000000000000101 /* AidenRemoteFailureClassification.swift */,
 				A0D000000000000000000012 /* AidenServerTrust.swift */,
 				A0D600000000000000000011 /* AidenRemoteClient.swift */,
@@ -996,6 +1018,7 @@
 				1A2B3C4D5E6F7000000000C7 /* Workspace */,
 				1A2B3C4D5E6F7000000000F7 /* Settings */,
 				3F91D2A54B9A4F66A2C01020 /* Tasks */,
+				4C1E7A000000000000000100 /* LiveVoice */,
 			);
 			path = Features;
 			sourceTree = "<group>";
@@ -1060,6 +1083,7 @@
 				B6B100000000000000000009 /* AidenDemoBotUX.swift */,
 				FD1A00000000000000000104 /* AidenDemoFoundationRoutes.swift */,
 				A7D500000000000000000004 /* AidenDemoAgentSlider.swift */,
+				4C1E7A000000000000000106 /* AidenDemoLiveVoice.swift */,
 				B5C300000000000000000013 /* AidenPreviewFixtureView.swift */,
 				FB1D00000000000000000028 /* AidenDemoFleet.swift */,
 				FB1D0000000000000000002A /* AidenComponentGalleryView.swift */,
@@ -1350,6 +1374,17 @@
 			path = Tasks;
 			sourceTree = "<group>";
 		};
+		4C1E7A000000000000000100 /* LiveVoice */ = {
+			isa = PBXGroup;
+			children = (
+				4C1E7A000000000000000102 /* AidenLiveVoiceCallModel.swift */,
+				4C1E7A000000000000000103 /* AidenLiveVoiceAudioEngine.swift */,
+				4C1E7A000000000000000104 /* AidenLiveVoiceCallView.swift */,
+				4C1E7A000000000000000105 /* AidenLiveVoiceEntry.swift */,
+			);
+			path = LiveVoice;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -1546,6 +1581,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4C1E7A000000000000000201 /* AidenLiveVoiceContract.swift in Sources */,
+				4C1E7A000000000000000202 /* AidenLiveVoiceCallModel.swift in Sources */,
+				4C1E7A000000000000000203 /* AidenLiveVoiceAudioEngine.swift in Sources */,
+				4C1E7A000000000000000204 /* AidenLiveVoiceCallView.swift in Sources */,
+				4C1E7A000000000000000205 /* AidenLiveVoiceEntry.swift in Sources */,
+				4C1E7A000000000000000206 /* AidenDemoLiveVoice.swift in Sources */,
 				B07C00000000000000000001 /* AidenBotGeneratedAvatarLifecycle.swift in Sources */,
 				B07B00000000000000000001 /* AidenBotImagePlaygroundView.swift in Sources */,
 				B07A00000000000000000001 /* AidenBotChatToolsView.swift in Sources */,
@@ -1785,6 +1826,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4C1E7A000000000000000209 /* AidenLiveVoiceUITests.swift in Sources */,
 				DE30000000000000000000C1 /* AidenShellUITests.swift in Sources */,
 				A2D0C00000000000000000B7 /* AidenDockRecentsUITests.swift in Sources */,
 				A2D0C00000000000000000C3 /* AidenTabSwitchUITests.swift in Sources */,
@@ -1800,6 +1842,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4C1E7A000000000000000207 /* AidenLiveVoiceContractTests.swift in Sources */,
+				4C1E7A000000000000000208 /* AidenLiveVoiceCallModelTests.swift in Sources */,
 				B07C00000000000000000002 /* AidenBotGeneratedAvatarTests.swift in Sources */,
 				B07B00000000000000000002 /* AidenBotImagePlaygroundTests.swift in Sources */,
 				B07500000000000000000003 /* AidenBotCacheTests.swift in Sources */,

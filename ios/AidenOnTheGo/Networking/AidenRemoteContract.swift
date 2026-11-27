@@ -708,6 +708,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "bot:routine-models"),
         Self(rawValue: "bot:peers"),
         Self(rawValue: "approval:plain-words"),
+        Self(rawValue: "live:voice"),
     ] + botUX
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`

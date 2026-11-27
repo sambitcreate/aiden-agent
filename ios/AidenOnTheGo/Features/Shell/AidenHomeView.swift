@@ -226,13 +226,18 @@ struct AidenHomeHeader: View {
     private func greeting(away: Bool) -> some View {
         TimelineView(.everyMinute) { context in
             VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                Text(AidenGreeting.make(date: context.date, name: AidenHomeName.resolve(host: nil, local: localName)))
-                    .aidenType(.statHero)
-                    .foregroundStyle(palette.foreground)
-                    // With the nav bar's title gone at Home, the greeting is
-                    // the screen's heading for the rotor.
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("home.greeting")
+                HStack(spacing: AidenSpacing.m) {
+                    Text(AidenGreeting.make(date: context.date, name: AidenHomeName.resolve(host: nil, local: localName)))
+                        .aidenType(.statHero)
+                        .foregroundStyle(palette.foreground)
+                        // With the nav bar's title gone at Home, the greeting is
+                        // the screen's heading for the rotor.
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("home.greeting")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // Revision 72: a Live call, while a computer offers one.
+                    AidenLiveVoiceHomeButton(coordinator: coordinator)
+                }
                 if away {
                     Text("Your Bots worked while you were away")
                         .aidenType(.rowValue)

@@ -560,6 +560,11 @@ enum AidenDemoHosts {
             installation.deviceCapabilities.append(.chatAgentSlider)
             installation.serverCapabilities?.append(.chatAgentSlider)
         }
+        if AidenDemoLiveVoice.isRequested {
+            // Revision 72: the Mac holds Live calls for this phone.
+            installation.deviceCapabilities.append(.liveVoice)
+            installation.serverCapabilities?.append(.liveVoice)
+        }
         if AidenDemoBotUX.isRequested {
             // Revision 61: the Mac offers the five opt-ins and this phone holds them.
             // Revision 69: and the command's plain words on the card.
