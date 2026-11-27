@@ -49,7 +49,7 @@ Efforts are S (up to a day), M (a few days), L (a week or more) and XL (a projec
 | 04 | Bot chat: intro header, status chip, suggestion cards, inline actions | Bot chat | 2A | UI + demo; memory text is a server contract | M |
 | 06 | Meet your Bot: a hatch flow of look, then name, then computer | New Bot form | 2A | UI-only (`POST /bots` already takes `avatar`) | M |
 | 10 | Bots gallery grid and templates | Bots list | 2A | UI; "Done" tiles need a server contract | M (M+ with Done) |
-| 11 | Bot profile at a glance | Bot profile sheet with inline editing | 2B | UI; editing moves to an Edit page | L |
+| 11 | Bot profile at a glance | Built 2026-11-27 on `lane/bots-profile`, local only: a pushed page (see [Phase 3](#phase-3-screen-lanes-parallel)) | 2B | UI; editing moves to an Edit page. "active N ago" waits for the server's last-active field (Phase 5) | L |
 | 25 | Bot memory | Memory page | 2B | Copy on three platforms + UI | S + M |
 | 26 | Delete Bot | System alert | 2B | UI + client model (optimistic delete) | M |
 | 15 | Workspaces: Active / Archived, "branch · N changes" | Workspaces list | 3A | Server fill (no revision) + UI | S + S/M |
@@ -150,7 +150,7 @@ The phases run in order. The screens inside each phase can run in parallel, one 
   - A new `fleet` demo scenario (`-AidenDemoScenario fleet`, `Features/Remote/Demo/AidenDemoFleet.swift`) is `full`'s two Macs plus a build server that is asleep and a Bot computer that is off, both paired but unreachable, and four more Bots on the studio Mac (Ledger idle, Quill degraded and needing a model, Echo interrupted, Atlas unavailable), each with its own shape, colour, detail, session, memory and empty routines. The protocol has no word for sleep, so `AidenDemoFleet.computers` says which computer is a Mac, a server or a Bot computer and whether it is online, asleep or off. Fleet memory ids and revisions are built the way `full`'s are, from a SHA-256, so they decode and stay the same on every launch.
   - A DEBUG gallery (`-AidenComponentGallery <bots|chat|inbox|workspace|git|devices|voice|kit>`, `Features/Remote/Demo/AidenComponentGalleryView.swift`) shows every wave-1 component with fixture data, one section per lane, with a menu to switch sections; an unknown or missing section opens Kit.
   - `AidenFoundationComponentsTests` covers the composer's state and hold tracker, search scopes, the level meter, run-change totals, the scheduled-task row's status, machine-name drafts, the commit gate, the Bot wash's text contrast in every theme, the fleet scenario through the real `AidenRemoteClient`, and the gallery's section argument.
-  - Not built yet: `AidenBotMemorySummaryCard` (Bots lane) and `AidenAgentSlider*`, `AidenGitFileRow` and `AidenDiffText` (their lanes build them on the wave-1 pieces). `AidenBotReceiptLine` can move to `AidenInlineActionRow` when the Bots lane next touches it.
+  - Not built yet: `AidenBotMemorySummaryCard` (Bots lane; built with screen 11 in `Features/Bots/AidenBotProfileSections.swift`) and `AidenAgentSlider*`, `AidenGitFileRow` and `AidenDiffText` (their lanes build them on the wave-1 pieces). `AidenBotReceiptLine` can move to `AidenInlineActionRow` when the Bots lane next touches it.
 
 ### Phase 2: Home, composer and Aurora
 
@@ -222,6 +222,19 @@ The phases run in order. The screens inside each phase can run in parallel, one 
 | Devices (3B) | Computer (22) → Scheduled (18) → Pair (23) → Computers sheet (12) → Search (14) | 12 waits for the drawer. Drop the Bot computer row and the "Asleep" copy. |
 | Settings (4A) | Settings (19) → Appearance (21) as a pushed route → Notifications page (phone-local) → Usage restyle (24) | Accent override and app icon wait for owner answers. |
 | Inbox (1A) | Inbox (07) → dock recents (02) | The Phase 1 spike succeeded: the tab selection setter sees a reselect. Check on a device and the iPad sidebar first. |
+
+- **Bot profile (11), built 2026-11-27 on `lane/bots-profile` (local commits, not pushed).**
+  - The profile is pushed from the Bot chat instead of opening as a sheet. The Bot's tint washes the top of the page in `AidenBotProfileHeader`, under the name and a line such as "Runs on Studio Mac". A paused or working Bot leads that line with "Paused" or "Working".
+  - Chat, Voice and Pause are `AidenBotActionTiles`. Chat goes back to the chat. Voice goes back and starts dictation, and appears only when the chat could start it. Pause and Resume show at once and settle when the Mac answers; they appear only when the Mac serves `bot:handoffs`.
+  - Routines sit in a kit section, each with a switch that flips in place, optimistically. A tap on the row edits the routine, and Add routine is the last row.
+  - Memory shows up to three remembered things as chips, what the Bot knows about the person first, then a Manage memory row with how many more there are. It uses the SD-card symbol.
+  - Can use (`AidenBotCanUseCard`) lists what the Bot may reach, worked out from its access and the Mac's catalog: everything offered for full access, or only what was chosen for custom access. Every item reads Allowed, because per-tool "Asks first" comes from approval rules this page does not read. Until the catalog arrives it shows skeleton rows, and a Mac without a catalog gets the access summary instead.
+  - Allowed without asking, Open work, Bot peers, Routine models and Watches move into a More card.
+  - Photo, name, subtitle, character and instructions move to ••• → Edit Bot. The ••• menu holds Edit Bot, Advanced, Pause or Resume, and Delete.
+  - "active N ago" is left out until the Mac sends a last-active time (Phase 5).
+  - The Bots tab's row menu still opens the profile as a sheet, where Chat opens the Bot's chat.
+  - Demo: the full scenario serves each Bot's catalog and routines whose switches stick, plus a switched-off weekly routine for Scout. `-AidenDemoBotPause` adds a Mac that takes Pause and Resume.
+  - Tests: `AidenBotProfileGlanceTests`.
 
 ### Phase 4: server contract batches
 
