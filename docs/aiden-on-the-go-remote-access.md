@@ -180,6 +180,14 @@ The Mac processes that recording locally. Aiden does not persist the recording o
 
 If the selected local speech model is not installed, the mobile settings can ask the paired Mac to set it up. Aiden downloads only that model's fixed, hash-pinned file: a release archive from the k2-fsa GitHub release host, or, for Parakeet on Metal on an Apple silicon Mac, one GGUF file from a fixed Hugging Face revision. It caps the download at 800 MiB, verifies its exact size and SHA-256, unpacks or moves it into staging, validates the required model files, and stores it in Aiden Agent's device-local model directory. The phone cannot provide a model URL or Mac destination. Model setup requires Aiden Agent to remain running and online.
 
+## Live calls from the phone
+
+On iPhone, Home shows a waveform **Live** button next to the greeting while a connected Mac offers Live calls (contract revision 72, `live:voice`, provisional). Tap it to start a spoken call with Aiden. The phone streams your voice to the Mac and plays the reply, with captions on screen. **Camera** sends one still to the call when the Mac allows it, and **Mute** and **End** work as on any call.
+
+- **The Mac holds the call.** The call uses the Mac's own Google API key, Live model and voice. The phone never sees the key and can't choose a model. A Google sign-in isn't used for Live; the phone says when the Mac needs an API key instead.
+- **Only when you tap.** Nothing is recorded or sent until you start a call. A call ends when you end it, close the screen or leave the app, after 15 minutes, or after a minute without audio. A phone call or Siri pauses it.
+- **Turned off.** Turning off Aiden Live in the Mac's Settings, or a build without Live, hides the button. A paired desktop can't start a call. `aiden serve` doesn't offer Live calls, and Android doesn't have the call screen yet.
+
 ## Notifications
 
 Aiden On The Go for iPhone alerts you when a chat run needs you while you're away from it: one Time Sensitive notification when it first waits for an approval or a question, and one when it finishes or fails. These are local notifications, so they fire only while the app still holds the run's connection; there is no cloud push yet. When you leave the app while a run is going, it asks iOS for a little more time (usually about half a minute) so a run that finishes then still alerts and its Live Activity reads Done. A longer run's card shows the last status it had.

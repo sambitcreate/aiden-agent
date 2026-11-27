@@ -70,6 +70,7 @@ Initial capability IDs:
 | `bot:needs-you` | Opt-in, no authority of its own (contract revision 68). Delivers `needsYou: true` on `GET /bots` summaries for a Bot the person owes an answer (an approval, a question, a hand-off, an access request, a pending plan or an open issue); nonholders receive the summary without the key. Negotiable post-pairing by any device type through `POST /device/capabilities` while the host lists it in `serverCapabilities` (`404 not_found` on a host that cannot tell), never issued by pairing. There is no `/server` feature token for it. A host before revision 68 refuses the name, so devices ask for it in a call of their own. See "Bots that need you on phones, revision 68". |
 | `approval:plain-words` | Opt-in, no authority of its own, contract revision 69. Adds the command's plain words (`explanation`) and Aiden's own tags (`tags`) to a typed shell `card`, so it needs `approval:cards` too: the host sends them only to a device holding both. Offered wherever `approval:cards` is (desktop and `aiden serve`), negotiated through `POST /device/capabilities` in a call of its own (`404 not_found` where approval cards are not wired), never issued at pairing, no `/server` feature token. See "Plain-words command approvals, revision 69". |
 | `chat:agent-slider` | Opt-in, no authority of its own (contract revision 70). A holder's turn that sends `saveSelection: true` with both `providerId` and `modelId`, in a non-Bot chat on a host with a readable slider, saves its provider, model and fitted `thinkingLevel` (or no level) as the chat's own, in the same write as its user message. A holder's level is fitted to the model instead of refused. Nonholders' turns leave the chat's level alone. Negotiable post-pairing by any device type through `POST /device/capabilities` while the host lists it in `serverCapabilities` (the desktop only; `aiden serve` doesn't offer it), never issued by pairing. There is no `/server` feature token for it. A host before revision 69 refuses the name, so devices ask for it in a call of their own. See "Agent Slider, revision 69". |
+| `live:voice` | Opt-in, contract revision 72 (provisional). Opens the `/live` routes so a phone can hold a Live voice call that the computer runs with its own Google API key. Offered in `serverCapabilities` only to a phone, and only while the host has Live wired; a paired desktop is refused with `403 capability_denied`. Negotiated in a `POST /device/capabilities` call of its own, never issued by pairing, no feature token, and not served by `aiden serve`. See "Live voice on phones, revision 72". |
 | `chat:new-worktree` | Opt-in (contract revision 53, provisional). Opens `POST /chats/{chatId}/worktree`, which also needs `chat:write` and `git:write`. The opt-in only says the device can show the step; making the worktree is a Git write. Negotiable post-pairing by any device type through `POST /device/capabilities` while the host lists it in `serverCapabilities` (the host lists it only where it can make worktrees), never issued by pairing. There is no `/server` feature token for it. A host before revision 53 refuses the name, so devices ask for it in a call of their own. See "New worktree from a phone, revision 53". |
 | `tasks:read` | Read the bounded chat task-progress projection and receive `task_update` events. Granted only after explicit client negotiation at pairing or post-pairing. |
 | `agents:read` | Read the bounded delegated-agent roster projection and receive `agents_update` events. Granted only after explicit client negotiation at pairing or post-pairing. |
@@ -1612,3 +1613,32 @@ Android decodes the slider, the chat's level and the fixture. It does not ask fo
 - `turnRequest`, with `saveSelection`;
 - `chat`.
 
+## Live voice on phones, revision 72 (`live:voice`, provisional)
+
+Revision 72 was claimed on 2026-11-27, when `main` was at 70 and revision 71 was claimed by another branch. Recheck it against `main` when its PR merges; the host keeps it in one constant (`AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION`). It lets a paired phone hold a spoken Live call that the computer runs: the phone streams microphone audio and the occasional camera still, and gets the spoken reply and live captions back. The computer holds the Live session with its own Google API key, its approved Live model and its chosen voice. The phone never sees the key and never names a model or voice.
+
+**Negotiation.** The desktop host lists `live:voice` in `serverCapabilities` to phones, and only while its Live relay is wired (this build has an approved Live model). A device asks for it with `POST /device/capabilities {accepts: ["live:voice"]}` in a call of its own, because a host before revision 72 refuses the unknown name with `400 invalid_request`. Without the opt-in every `/live` route is `403 capability_denied`; on a host without the relay they are `404 not_found`; a paired desktop is always refused. `aiden serve` neither offers nor serves it.
+
+**Nothing starts by itself.** Reading `GET /live`, listing devices, startup and background work open no Live session and reach no network. A session opens only for `POST /live/sessions`, which the phone sends only when the person taps to start a call.
+
+**Routes.**
+- `GET /live` → `{available: true, camera, maxDurationSeconds}` or `{available: false, reason, message}`. `reason` is `disabled`, `missing_google_credential`, `google_oauth_unsupported`, `google_api_key_invalid` or `unavailable`; `message` is at most 240 characters of fixed host text. The credential check is a local read, never a network call.
+- `POST /live/sessions` with an empty JSON body → `201 {sessionId, input: {encoding: "pcm_s16le", sampleRate: 16000, channels: 1, chunkMs: 40, maxBytesPerPost: 12800}, output: {encoding: "pcm_s16le", sampleRate: 24000, channels: 1}, camera, maxDurationSeconds}`. `sessionId` is `live_` plus 16–64 base64url characters. A second call from the same device ends the first with `replaced`. Past four calls on the computer it answers `429 rate_limited` with `retryAfterSeconds`. A refused start is `403 capability_denied` with the unavailable message, or `503` with one of a fixed set of start-failure sentences, never the provider's own text.
+- `POST /live/sessions/{sessionId}/audio` with `application/octet-stream`: whole 40 ms chunks (1,280 bytes) of 16 kHz mono 16-bit little-endian PCM, at most ten per post (12,800 bytes) → `204`. A post that splits a chunk is `400`, a larger one `413`, any other type `415`.
+- `POST /live/sessions/{sessionId}/frames` with `image/jpeg`: one JPEG still of at most 1,000,000 bytes → `204`, or `403` when this computer keeps the camera off for Live.
+- `GET /live/sessions/{sessionId}/events`: an SSE stream of the call's events, with no `id:` and no replay. Only the device that started the call may read it; a new reader takes over from the last one.
+- `DELETE /live/sessions/{sessionId}` → `204`, idempotent.
+
+A call that has ended answers its audio, frames and events routes with `410 stream_gone`.
+
+**Events.** Each SSE frame is `event: <type>` plus one `data:` JSON object whose `type` matches:
+- `ready`: the session is open; the phone starts sending audio.
+- `audio` `{data}`: base64 24 kHz mono 16-bit PCM, at most 96,000 bytes.
+- `caption` `{line, role, text, final}`: `role` is `user` or `model`; `line` (1 or more) names the caption line the text replaces, and `text` is at most 2,000 characters.
+- `interrupted`: the person spoke over the reply; the phone drops queued playback.
+- `turn_complete`.
+- `ended` `{reason, message?}`: `reason` is `user`, `replaced`, `time_limit`, `idle` (no audio for 60 seconds), `revoked`, `host_stopped` or `failed`. The stream closes after it.
+
+Clients refuse an event, status or session outside these shapes rather than guessing; an event that names a model or voice, or an audio format other than the ones above, is refused.
+
+**Fixture.** `liveVoice` in `fixtures/contract.json` carries `capability`, an available and an unavailable `status`, a `start` response, and `events` from `ready` to `ended`.

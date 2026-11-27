@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **2026-11-27 — Live calls through your computer (Remote revision 72, provisional).**
+  - While a connected computer offers `live:voice`, Home shows a waveform **Live** button beside the greeting. The app asks for the opt-in in a call of its own, only when the computer lists it.
+  - Tapping the button opens a full-screen call. The Bot avatar's rings follow the speech level, and the last two caption lines show what you and Aiden said. **Camera** sends one still when the computer allows it, and **Mute** and **End** are there too. When the computer ends the call, the screen says why and offers **Call again**.
+  - The microphone opens only for a call you started, and audio goes to your computer in 40 ms chunks, at most ten per post with one post in flight. The reply plays with voice processing, and speaking over it stops the playback.
+  - A phone call or Siri pauses the call, and leaving the app ends it. The microphone and camera prompts now mention Live calls.
+  - With `-AidenDemoLiveVoice`, the demo Macs offer calls with simulated levels and captions, and the microphone stays closed.
+
 - **2026-11-27 — Three tabs, and the drawer slides out from the edge.** Client-only; no Remote wire or revision change.
   - The tabs are Chats, Bots and Workspaces. The Inbox is now a filter of Chats: an **All / Inbox** switch at the top of the list, with a dot on Inbox while chats need you. Chats remembers the filter you left it on, and the dock's Chats tab carries the dot and VoiceOver's count. Links, Catch Up, widgets and saved places that opened the Inbox open Chats on its Inbox filter. On an iPad the filter sits in the list's bar.
   - On an iPhone and a closed iPhone Duo the Inbox shares Home's header, so the computers count is no longer in its bar there; Computers stays in the drawer, and offline computers still show in the list.
