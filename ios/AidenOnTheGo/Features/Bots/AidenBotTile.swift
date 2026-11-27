@@ -83,7 +83,7 @@ struct AidenBotTile<Avatar: View>: View {
                     .frame(width: side, height: side)
                     .accessibilityHidden(true)
                 Spacer(minLength: 0)
-                AidenStatusChip(LocalizedStringKey(status.label), tone: status.tone, symbol: status.symbol, isDimmed: status == .idle)
+                AidenStatusChip(LocalizedStringKey(status.label), tone: status.tone, symbol: status.symbol)
             }
             Spacer(minLength: AidenSpacing.l)
             Text(row.bot.name)
@@ -101,7 +101,8 @@ struct AidenBotTile<Avatar: View>: View {
         .background {
             let shape = RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
             shape.fill(Color(aidenHex: AidenBotTint.washHex(
-                row.bot.avatar.semantic.recipe.color, palette: palette, isDark: colorScheme == .dark
+                row.bot.avatar.semantic.recipe.color, palette: palette, isDark: colorScheme == .dark,
+                secondaryContrast: AidenBotTint.minimumTextContrast
             )))
             if isSelected {
                 shape.fill(palette.foreground.opacity(0.08))

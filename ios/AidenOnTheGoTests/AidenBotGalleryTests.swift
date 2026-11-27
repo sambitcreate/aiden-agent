@@ -130,6 +130,25 @@ final class AidenBotGalleryTests: XCTestCase {
         XCTAssertEqual(AidenBotGalleryLayout.columnCount(isAccessibilitySize: true), 1)
     }
 
+    /// A tile's summary is small secondary text on the Bot's wash, so the
+    /// wash it asks for keeps that text at 4.5:1 too, wherever the plain page does.
+    func testTileWashKeepsTheSummaryReadableInEveryThemeAndColour() {
+        for preset in AidenThemePresetID.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let palette = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+                guard Color.contrastRatio(palette.secondaryHex, palette.canvasHex) >= 4.5 else { continue }
+                for color in AidenBotAvatarColor.allCases {
+                    let wash = AidenBotTint.washHex(
+                        color, palette: palette, isDark: scheme == .dark, secondaryContrast: 4.5
+                    )
+                    let label = "\(preset)/\(scheme)/\(color)"
+                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(palette.secondaryHex, wash), 4.5, label)
+                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(palette.foregroundHex, wash), 4.5, label)
+                }
+            }
+        }
+    }
+
     // MARK: Demo
 
     #if DEBUG
