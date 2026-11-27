@@ -307,18 +307,22 @@ struct AidenComposerSurface<
         }
     }
 
+    /// Send turns into Stop in place while a run goes, so the button never
+    /// moves under the thumb (`AidenComposerPrimaryAction`).
     @ViewBuilder
     private var runControls: some View {
-        if let onStop {
+        if onStop != nil {
             busyControl
-            AidenComposerStopButton(label: controls.stopLabel, isEnabled: controls.canStop, action: onStop)
-        } else {
-            AidenComposerSendButton(
-                label: controls.sendLabel,
-                isEnabled: controls.canSend ?? session.hasContent,
-                action: send
-            )
         }
+        AidenComposerPrimaryAction(
+            state: onStop == nil
+                ? .send(isEnabled: controls.canSend ?? session.hasContent)
+                : .stop(isEnabled: controls.canStop),
+            onSend: send,
+            onStop: { onStop?() },
+            sendLabel: controls.sendLabel,
+            stopLabel: controls.stopLabel
+        )
     }
 
     private var micButton: some View {

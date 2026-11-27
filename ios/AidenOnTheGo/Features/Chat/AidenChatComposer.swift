@@ -79,7 +79,10 @@ struct AidenComposerView: View {
         var config = AidenComposerConfig.chat(
             model: model.showsComposerModelControl ? model.selectedModelDisplayLabel : nil
         )
-        config.placeholder = placeholder
+        // While a run goes, what's typed steers it or waits as the next turn.
+        config.placeholder = model.isStreaming && model.showsRunInputOptions
+            ? String(localized: "Steer or add a follow-up")
+            : placeholder
         return config
     }
 
