@@ -631,26 +631,17 @@ struct AidenBotSessionChatView: View {
         .accessibilityIdentifier("chat-avatar")
     }
 
-    /// The Bot speaks first: its face, name, where it runs and what it keeps.
-    private func introHeader(_ bot: AidenBotSummary, model: AidenBotSessionModel) -> some View {
-        AidenBotIntroHeader(
-            name: bot.name,
-            subtitle: AidenBotIntroCopy.subtitle(
-                machine: coordinator.machineName(of: openedOn),
-                remembers: isAdvertised(AidenBotHostFeature.memory)
-            ),
-            timestamp: AidenBotIntroCopy.startedAt(model.entries).map { AidenBotIntroCopy.timestamp($0, now: .now) }
-        ) { side in
-            AidenBotCanonicalAvatarView(
-                coordinator: coordinator,
-                machine: openedOn,
-                botID: bot.id,
-                avatar: bot.avatar,
-                name: bot.name,
-                size: side
-                // Still: the bar's avatar plays the live state. A second
-                // looping sprite would only keep the screen busy.
-            )
+    /// Under the bar's face and name: where the Bot runs, what it keeps, and
+    /// when the conversation began. Nothing when none of that is known.
+    @ViewBuilder
+    private func introHeader(model: AidenBotSessionModel) -> some View {
+        let subtitle = AidenBotIntroCopy.subtitle(
+            machine: coordinator.machineName(of: openedOn),
+            remembers: isAdvertised(AidenBotHostFeature.memory)
+        )
+        let startedAt = model.conversationStartedAt
+        if subtitle != nil || startedAt != nil {
+            AidenBotIntroHeader(subtitle: subtitle, startedAt: startedAt)
         }
     }
 
@@ -666,7 +657,7 @@ struct AidenBotSessionChatView: View {
                     // first row would keep the content size, and the return to
                     // the reading place, from ever settling.
                     VStack(alignment: .leading, spacing: 12) {
-                        if let bot { introHeader(bot, model: model) }
+                        if bot != nil { introHeader(model: model) }
                         AidenTranscriptRowStack(spacing: 12, bottomAnchorID: "bottom") {
                             if model.showsSkeleton {
                                 AidenBotSessionSkeletonBubbles(still: isUnreachable)

@@ -78,12 +78,6 @@ final class AidenBotGalleryTests: XCTestCase {
         XCTAssertEqual(AidenBotIntroCopy.composerPlaceholder(name: nil), "Message")
     }
 
-    func testIntroAvatarStaysWithinItsBoundsAtEveryTextSize() {
-        XCTAssertEqual(AidenBotIntroHeader<EmptyView>.avatarSide(scaled: 40), 56)
-        XCTAssertEqual(AidenBotIntroHeader<EmptyView>.avatarSide(scaled: 72), 72)
-        XCTAssertEqual(AidenBotIntroHeader<EmptyView>.avatarSide(scaled: 200), 112)
-    }
-
     // MARK: Routine suggestions
 
     private func proposal(_ status: AidenBotRoutineProposalStatus) throws -> AidenBotRoutineProposalCard {
@@ -125,28 +119,44 @@ final class AidenBotGalleryTests: XCTestCase {
         XCTAssertNil(AidenBotGalleryCopy.subtitle(botCount: 0, machines: ["Studio Mac"]), "an empty gallery has no count")
     }
 
-    func testGalleryFallsToOneColumnAtAccessibilitySizes() {
-        XCTAssertEqual(AidenBotGalleryLayout.columnCount(isAccessibilitySize: false), 2)
-        XCTAssertEqual(AidenBotGalleryLayout.columnCount(isAccessibilitySize: true), 1)
-    }
-
-    /// A tile's summary is small secondary text on the Bot's wash, so the
-    /// wash it asks for keeps that text at 4.5:1 too, wherever the plain page does.
-    func testTileWashKeepsTheSummaryReadableInEveryThemeAndColour() {
+    /// Every tile reads as its Bot's: in every theme the wash is a visible
+    /// tint of the page, never the plain page, and every Bot's differs. The
+    /// tile's small text adapts to that wash instead: its summary, a neutral
+    /// chip and a Needs you chip all keep 4.5:1 on what they sit on.
+    func testTileWashTintsEveryThemeAndKeepsItsTextReadable() {
         for preset in AidenThemePresetID.allCases {
             for scheme in [ColorScheme.light, .dark] {
-                let palette = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
-                guard Color.contrastRatio(palette.secondaryHex, palette.canvasHex) >= 4.5 else { continue }
+                let page = AidenThemeCatalog.palette(preset: preset, scheme: scheme)
+                var washes: Set<String> = []
                 for color in AidenBotAvatarColor.allCases {
-                    let wash = AidenBotTint.washHex(
-                        color, palette: palette, isDark: scheme == .dark, secondaryContrast: 4.5
-                    )
+                    let tile = AidenBotTileColors(color, palette: page, isDark: scheme == .dark)
                     let label = "\(preset)/\(scheme)/\(color)"
-                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(palette.secondaryHex, wash), 4.5, label)
-                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(palette.foregroundHex, wash), 4.5, label)
+                    washes.insert(tile.washHex.uppercased())
+                    XCTAssertGreaterThanOrEqual(
+                        Self.channelDistance(tile.washHex, page.canvasHex), 12, "\(label): the wash is barely there"
+                    )
+                    let wash = tile.washHex
+                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(page.foregroundHex, wash), 4.5, "\(label) name")
+                    XCTAssertGreaterThanOrEqual(Color.contrastRatio(tile.palette.secondaryHex, wash), 4.5, "\(label) summary")
+                    for tone in [AidenStatusTone.neutral, .warning] {
+                        let chip = Color.mixHex(wash, tone.fillHex(tile.palette), fraction: AidenPalette.statusChipFillOpacity)
+                        XCTAssertGreaterThanOrEqual(
+                            Color.contrastRatio(tone.textHex(tile.palette), chip), 4.5, "\(label) \(tone) chip"
+                        )
+                    }
                 }
+                XCTAssertEqual(washes.count, AidenBotAvatarColor.allCases.count, "\(preset)/\(scheme): two Bots wash the same")
             }
         }
+    }
+
+    /// The largest difference between two colours in any one sRGB channel.
+    private static func channelDistance(_ first: String, _ second: String) -> Int {
+        func channels(_ hex: String) -> [Int] {
+            let value = Int(hex.dropFirst(), radix: 16) ?? 0
+            return [(value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF]
+        }
+        return zip(channels(first), channels(second)).map { abs($0 - $1) }.max() ?? 0
     }
 
     // MARK: Demo

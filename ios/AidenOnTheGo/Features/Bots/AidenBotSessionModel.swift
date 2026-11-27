@@ -596,6 +596,8 @@ final class AidenBotSessionCache {
     static let capacity = 16
 
     private var transcripts: [AidenBotSessionKey: [AidenBotSessionEntry]] = [:]
+    /// Chats whose stored transcript starts after the conversation did.
+    private var startsLate: Set<AidenBotSessionKey> = []
     private var order: [AidenBotSessionKey] = []
     private var outboxes: [AidenBotSessionKey: [AidenBotOutgoingMessage]] = [:]
     /// The model that writes each chat's outbox; an older one left open never overwrites it.
@@ -603,11 +605,19 @@ final class AidenBotSessionCache {
 
     func transcript(for key: AidenBotSessionKey) -> [AidenBotSessionEntry]? { transcripts[key] }
 
-    func store(_ transcript: [AidenBotSessionEntry], for key: AidenBotSessionKey) {
+    /// Whether the Mac holds messages older than the stored transcript.
+    func transcriptHasOlder(for key: AidenBotSessionKey) -> Bool { startsLate.contains(key) }
+
+    func store(_ transcript: [AidenBotSessionEntry], for key: AidenBotSessionKey, hasOlder: Bool = false) {
         transcripts[key] = transcript
+        if hasOlder { startsLate.insert(key) } else { startsLate.remove(key) }
         order.removeAll { $0 == key }
         order.append(key)
-        while order.count > Self.capacity { transcripts[order.removeFirst()] = nil }
+        while order.count > Self.capacity {
+            let evicted = order.removeFirst()
+            transcripts[evicted] = nil
+            startsLate.remove(evicted)
+        }
     }
 
     /// The chat's unsent messages, now written by `owner` only.
@@ -1283,6 +1293,15 @@ final class AidenBotSessionModel {
     @ObservationIgnored private let speech: (any AidenMacSpeechTransport)?
 
     private(set) var entries: [AidenBotSessionEntry] = []
+    /// The Mac holds messages older than `entries`: its snapshot said so, or
+    /// the rolling window has since dropped the oldest.
+    private(set) var hasOlderEntries = false
+    /// When the conversation began: its first dated message, while `entries`
+    /// still reaches back to it. Nil once older messages are out of view, so
+    /// the chat never names a later message's time as the start.
+    var conversationStartedAt: Date? {
+        hasOlderEntries ? nil : AidenBotIntroCopy.startedAt(entries)
+    }
     /// The streamed answer so far, as the Mac last sent it.
     private(set) var partial: String? {
         didSet { if partial != oldValue { pacePartialReveal() } }
@@ -1484,6 +1503,7 @@ final class AidenBotSessionModel {
         self.now = now
         if let cacheKey {
             entries = cache.transcript(for: cacheKey) ?? []
+            hasOlderEntries = cache.transcriptHasOlder(for: cacheKey)
             let now = now()
             outbox = cache.adoptOutbox(for: cacheKey, owner: ObjectIdentifier(self)).map { Self.adopted($0, now: now) }
         }
@@ -1832,6 +1852,7 @@ final class AidenBotSessionModel {
                 entries.append(entry)
                 if entries.count > AidenBotSessionWire.maxEntries {
                     entries.removeFirst(entries.count - AidenBotSessionWire.maxEntries)
+                    hasOlderEntries = true
                 }
                 // A new assistant answer replaces the streamed partial. Other
                 // entries leave it alone; the host clears it with `partial ""`.
@@ -1956,6 +1977,7 @@ final class AidenBotSessionModel {
         epoch = session.epoch
         seq = session.seq
         entries = session.entries
+        hasOlderEntries = session.hasOlder
         partial = session.partial.flatMap { $0.isEmpty ? nil : $0 }
         // A snapshot is the state to show now, not new text to reveal.
         revealPartialNow()
@@ -2083,7 +2105,7 @@ final class AidenBotSessionModel {
 
     private func storeTranscript() {
         guard let cacheKey, isOwnerLive() else { return }
-        cache.store(entries, for: cacheKey)
+        cache.store(entries, for: cacheKey, hasOlder: hasOlderEntries)
     }
 
     // MARK: The outbox

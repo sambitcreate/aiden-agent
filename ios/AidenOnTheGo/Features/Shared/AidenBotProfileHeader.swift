@@ -11,18 +11,13 @@ enum AidenBotTint {
     /// The wash's colour: the page canvas with some of the Bot's colour mixed
     /// in. A colour strong enough to pull the text under 4.5:1 is mixed in
     /// more lightly, so the name and line on it always read.
-    /// `secondaryContrast` is the least the secondary colour keeps: 3:1 for the
-    /// header's large line, 4.5:1 where small secondary text sits on the wash
-    /// (a Bots gallery tile's summary).
-    static func washHex(
-        _ color: AidenBotAvatarColor, palette: AidenPalette, isDark: Bool, secondaryContrast: Double = 3
-    ) -> String {
+    static func washHex(_ color: AidenBotAvatarColor, palette: AidenPalette, isDark: Bool) -> String {
         let tint = String(format: "#%06X", color.rgb)
         var strength = isDark ? darkStrength : lightStrength
         while strength > 0 {
             let mixed = Color.mixHex(palette.canvasHex, tint, fraction: strength)
             if Color.contrastRatio(palette.foregroundHex, mixed) >= minimumTextContrast
-                && Color.contrastRatio(palette.secondaryHex, mixed) >= secondaryContrast {
+                && Color.contrastRatio(palette.secondaryHex, mixed) >= 3 {
                 return mixed
             }
             strength -= 0.02

@@ -49,68 +49,62 @@ enum AidenBotIntroCopy {
     }
 }
 
-/// The Bot speaks first: its face, large, over its name in a pill, what it
-/// can do, and when the conversation began. It is the transcript's first
-/// row, so it scrolls away with the oldest messages while the bar keeps the
-/// small avatar and name.
-struct AidenBotIntroHeader<Avatar: View>: View {
-    let name: String
+/// The line under the bar's face and name at the top of a Bot's chat: where
+/// the Bot runs and what it keeps, then when the conversation began. The bar
+/// already shows who the Bot is, so this row never repeats the face or name.
+/// It is the transcript's first row and scrolls away with the oldest messages.
+struct AidenBotIntroHeader: View {
     var subtitle: String?
-    var timestamp: String?
-    /// The Bot's face at the side it is given.
-    @ViewBuilder let avatar: (CGFloat) -> Avatar
+    var startedAt: Date?
 
     @Environment(\.aidenPalette) private var palette
-    @ScaledMetric(relativeTo: .largeTitle) private var avatarSize: CGFloat = 72
-
-    /// The sprite's size, capped so the largest text sizes still leave room for the chat.
-    static func avatarSide(scaled: CGFloat) -> CGFloat { min(max(scaled, 56), 112) }
 
     var body: some View {
-        VStack(spacing: AidenSpacing.s) {
-            let side = Self.avatarSide(scaled: avatarSize)
-            avatar(side)
-                .frame(width: side, height: side)
-                .padding(.bottom, AidenSpacing.xs)
-                .accessibilityHidden(true)
-            Text(name)
-                .aidenType(.rowTitle)
-                .fontWeight(.semibold)
-                .foregroundStyle(palette.foreground)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, AidenSpacing.l)
-                .padding(.vertical, AidenSpacing.s)
-                .background(palette.raised, in: Capsule())
+        VStack(spacing: AidenSpacing.xs) {
             if let subtitle {
                 Text(subtitle)
                     .aidenType(.footnote)
                     .foregroundStyle(palette.secondary)
                     .multilineTextAlignment(.center)
             }
-            if let timestamp {
-                Text(timestamp)
-                    .aidenType(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .padding(.top, AidenSpacing.l)
+            if let startedAt {
+                // Redrawn as each day begins, so "Today" turns into "Yesterday"
+                // without anything else touching the chat.
+                TimelineView(AidenDayChangeSchedule()) { context in
+                    Text(AidenBotIntroCopy.timestamp(startedAt, now: context.date))
+                        .aidenType(.footnote)
+                        .foregroundStyle(palette.secondary)
+                }
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, AidenSpacing.l)
+        .padding(.horizontal, AidenSpacing.l)
+        .padding(.top, AidenSpacing.xs)
         .padding(.bottom, AidenSpacing.s)
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("bot-intro-header")
+    }
+}
+
+/// Fires at the start of each new day in the person's calendar.
+struct AidenDayChangeSchedule: TimelineSchedule {
+    var calendar: Calendar = .current
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        var next: Date? = startDate
+        let calendar = calendar
+        return AnyIterator {
+            guard let current = next else { return nil }
+            next = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: current))
+            return current
+        }
     }
 }
 
 #Preview("Intro") {
     AidenBotIntroHeader(
-        name: "Meal Planner",
         subtitle: AidenBotIntroCopy.subtitle(machine: "Studio Mac", remembers: true),
-        timestamp: "Today 9:41 AM"
-    ) { _ in
-        Circle().fill(.quaternary)
-    }
+        startedAt: .now
+    )
     .padding()
 }

@@ -62,6 +62,45 @@ extension AidenBotHomeRow {
     }
 }
 
+/// A Bot tile's colours. The wash is the Bot's colour over the page, as
+/// strong as the profile header's, so every tile reads as that Bot's. The
+/// tile's small text then adapts to the wash rather than the wash fading out
+/// for it: the summary's secondary colour moves toward the foreground just
+/// far enough for 4.5:1, and the chip's status colours are worked out with the
+/// wash as their ground.
+struct AidenBotTileColors: Equatable {
+    let washHex: String
+    /// The page's palette with the wash as its canvas and raised surface.
+    let palette: AidenPalette
+
+    init(_ color: AidenBotAvatarColor, palette page: AidenPalette, isDark: Bool) {
+        let wash = AidenBotTint.washHex(color, palette: page, isDark: isDark)
+        washHex = wash
+        palette = AidenPalette(
+            canvasHex: wash,
+            sidebarHex: page.sidebarHex,
+            raisedHex: wash,
+            foregroundHex: page.foregroundHex,
+            secondaryHex: Self.readable(page.secondaryHex, toward: page.foregroundHex, on: wash),
+            accentHex: page.accentHex,
+            successHex: page.successHex,
+            warningHex: page.warningHex,
+            dangerHex: page.dangerHex,
+            activityHex: page.activityHex
+        )
+    }
+
+    /// `hex` moved toward `target` one percent at a time until it keeps 4.5:1
+    /// on `ground`. A hex that already passes does not move.
+    static func readable(_ hex: String, toward target: String, on ground: String) -> String {
+        for step in 0...100 {
+            let moved = Color.mixHex(hex, target, fraction: Double(step) / 100)
+            if Color.contrastRatio(moved, ground) >= AidenBotTint.minimumTextContrast { return moved }
+        }
+        return target
+    }
+}
+
 /// One Bot on the Bots gallery: its sprite and chip on a wash of its own
 /// colour, its name, and two lines of what it last said.
 struct AidenBotTile<Avatar: View>: View {
@@ -77,6 +116,9 @@ struct AidenBotTile<Avatar: View>: View {
     var body: some View {
         let status = row.tileStatus
         let side = min(avatarSize, 72)
+        let colors = AidenBotTileColors(
+            row.bot.avatar.semantic.recipe.color, palette: palette, isDark: colorScheme == .dark
+        )
         VStack(alignment: .leading, spacing: AidenSpacing.xs) {
             HStack(alignment: .top, spacing: AidenSpacing.s) {
                 avatar(side)
@@ -84,6 +126,7 @@ struct AidenBotTile<Avatar: View>: View {
                     .accessibilityHidden(true)
                 Spacer(minLength: 0)
                 AidenStatusChip(LocalizedStringKey(status.label), tone: status.tone, symbol: status.symbol)
+                    .environment(\.aidenPalette, colors.palette)
             }
             Spacer(minLength: AidenSpacing.l)
             Text(row.bot.name)
@@ -93,17 +136,14 @@ struct AidenBotTile<Avatar: View>: View {
                 .lineLimit(2)
             Text(row.tileSummary)
                 .aidenType(.footnote)
-                .foregroundStyle(palette.secondary)
+                .foregroundStyle(colors.palette.secondary)
                 .lineLimit(2, reservesSpace: true)
         }
         .padding(AidenSpacing.l)
         .frame(maxWidth: .infinity, minHeight: 156, alignment: .topLeading)
         .background {
             let shape = RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
-            shape.fill(Color(aidenHex: AidenBotTint.washHex(
-                row.bot.avatar.semantic.recipe.color, palette: palette, isDark: colorScheme == .dark,
-                secondaryContrast: AidenBotTint.minimumTextContrast
-            )))
+            shape.fill(Color(aidenHex: colors.washHex))
             if isSelected {
                 shape.fill(palette.foreground.opacity(0.08))
             }
@@ -188,12 +228,10 @@ struct AidenBotTemplateList: View {
 
 /// Two columns of tiles, one at the largest text sizes.
 enum AidenBotGalleryLayout {
-    static func columnCount(isAccessibilitySize: Bool) -> Int { isAccessibilitySize ? 1 : 2 }
-
     static func columns(isAccessibilitySize: Bool) -> [GridItem] {
         Array(
             repeating: GridItem(.flexible(), spacing: AidenSpacing.m, alignment: .top),
-            count: columnCount(isAccessibilitySize: isAccessibilitySize)
+            count: isAccessibilitySize ? 1 : 2
         )
     }
 }
