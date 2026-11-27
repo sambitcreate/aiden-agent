@@ -2744,10 +2744,11 @@ final class AidenShellUITests: XCTestCase {
             // counts: text wholly on the screen, and controls and graphics
             // anywhere, must pass. On a phone the lists scroll under the dock to
             // the window's edge, so the last row Settings or the computer editor
-            // shows runs past it too, and on a closed iPhone Duo's short window
-            // so does the Inbox's.
+            // shows runs past it too, and so does the Inbox's: under the Chats
+            // tab's shared header its list starts higher, so the edge runs
+            // through the last row's title and its time.
             reason: "A list row's text the window's bottom edge cuts",
-            ceiling: ["inbox": 1, "settings": 1, "machine editor": 1],
+            ceiling: ["inbox": 2, "settings": 1, "machine editor": 1],
             ceilingInRegularWidth: ["inbox": 1],
             matches: { finding in
                 guard finding.type == .contrast, finding.elementType == .staticText,
@@ -2879,8 +2880,9 @@ final class AidenShellUITests: XCTestCase {
             // iOS 27 in the final review's fix: the Connected machine row (M4) is
             // gone, so one more Read Aloud row sits under the tab bar. On a
             // closed iPhone Duo's short window the computer editor's colour
-            // row sits under the dock's soft edge.
-            reason: "Contrast of text in or under glass (navigation bar, tab bar, bottom accessory, search field, Bot connection hint)",
+            // row sits under the dock's soft edge. The Chats tab's All / Inbox
+            // filter is a glass capsule like the dock, so its names count here.
+            reason: "Contrast of text in or under glass (navigation bar, tab bar, bottom accessory, search field, Bot connection hint, Chats filter)",
             ceiling: ["inbox": 8, "search": 1, "bots": 1, "bot": 2, "machines": 1, "machine editor": 1, "settings": 4],
             ceilingOnIOS26: ["inbox": 12, "search": 1, "bot": 2, "machine editor": 2, "settings": 6],
             ceilingInRegularWidth: ["inbox": 1, "bot": 2],
@@ -2949,6 +2951,7 @@ final class AidenShellUITests: XCTestCase {
                     : nil
                 let bars = ([navigationBar] + bottomBars + [
                     app.searchFields.firstMatch, app.otherElements["aiden.connection-hint"].firstMatch,
+                    app.descendants(matching: .any)["aiden.chatsFilter"].firstMatch,
                 ]).filter(\.exists).map(\.frame) + [tabStrip, dock].compactMap { $0 }
                 let band = Self.scrollEdgeBand
                 let fadedEdges = band == 0 ? [] : (navigationBar.exists
