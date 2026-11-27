@@ -184,20 +184,21 @@ enum AidenDemoBotUX {
             ["target": ["kind": "connector", "serverId": "calendar"], "label": "Calendar", "group": "Connected apps",
              "description": "Every tool of this app"],
         ]]))
+        func chip(_ plugin: String, _ name: String) -> [String: Any] { ["pluginId": plugin, "name": name, "iconId": plugin] }
         // The Mac's four built-in presets (`renderer/shared/bot-presets.ts`);
         // the Bot open in the demo was made from Chief of Staff, so its row opens it.
         responder.reply(instanceId: id, path: "/bot-presets", status: 200, json: data(["presets": [
             [
                 "id": "chief-of-staff", "name": "Chief of Staff", "subtitle": "Keeps your week on track",
                 "avatar": ["version": 1, "shape": "hex", "color": "periwinkle"],
-                "suggestedConnections": ["gmail", "google-calendar", "notion"],
+                "suggestedConnections": [chip("gmail", "Gmail"), chip("google-calendar", "Google Calendar"), chip("notion", "Notion")],
                 "suggestedRoutine": ["name": "Morning brief", "label": "Weekdays at 8:00 AM"],
                 "version": 1, "instructions": "You help me stay on top of my week.",
                 "sample": ["Today: design review at 10, Priya’s draft is due at 3."], "existingBotId": botId,
             ],
             [
                 "id": "meal-planner", "name": "Meal Planner", "subtitle": "Plans meals and shopping lists",
-                "avatar": ["version": 1, "shape": "drop", "color": "peach"], "suggestedConnections": ["notion"],
+                "avatar": ["version": 1, "shape": "drop", "color": "peach"], "suggestedConnections": [chip("notion", "Notion")],
                 "suggestedRoutine": ["name": "Weekly meal plan", "label": "Every Sunday at 9:00 AM"],
                 "version": 2, "instructions": "You plan meals for me for the week.",
                 "sample": ["Mon: lemon chicken with rice. Tue: leftovers in wraps."],
@@ -205,14 +206,14 @@ enum AidenDemoBotUX {
             [
                 "id": "inbox-helper", "name": "Inbox Helper", "subtitle": "Sorts email and drafts replies",
                 "avatar": ["version": 1, "shape": "cloud", "color": "sky"],
-                "suggestedConnections": ["gmail", "outlook-email"],
+                "suggestedConnections": [chip("gmail", "Gmail"), chip("outlook-email", "Outlook")],
                 "suggestedRoutine": ["name": "Inbox wrap-up", "label": "Weekdays at 5:00 PM"],
                 "version": 1, "instructions": "You help me get through my email.",
                 "sample": ["Needs a reply (3): the landlord, Sam, the dentist."],
             ],
             [
                 "id": "researcher", "name": "Researcher", "subtitle": "Digs into topics and sums them up",
-                "avatar": ["version": 1, "shape": "orb", "color": "mint"], "suggestedConnections": ["notion", "composio"],
+                "avatar": ["version": 1, "shape": "orb", "color": "mint"], "suggestedConnections": [chip("notion", "Notion"), chip("composio", "Composio")],
                 "version": 1, "instructions": "You research topics for me.",
                 "sample": ["Short answer: yes, heat pumps save money in mild winters."],
             ],

@@ -129,4 +129,44 @@ final class AidenBotGalleryTests: XCTestCase {
         XCTAssertEqual(AidenBotGalleryLayout.columnCount(isAccessibilitySize: false), 2)
         XCTAssertEqual(AidenBotGalleryLayout.columnCount(isAccessibilitySize: true), 1)
     }
+
+    // MARK: Demo
+
+    #if DEBUG
+    /// The Bot UX demo answers with what a real Mac sends: its four presets,
+    /// one already made into the demo Bot, and a chat whose suggestion and
+    /// memory line decode with the real models and can be answered.
+    @MainActor
+    func testBotUXDemoServesThePresetsAndASuggestionThePhoneCanAnswer() async throws {
+        let responder = AidenDemoResponder()
+        let coordinator = AidenDemoHosts.coordinator(.one, responder: responder)
+        let installation = try XCTUnwrap(coordinator.installationStore.installations.first)
+        let client = AidenRemoteClient(endpoint: installation.endpoint, credential: "demo-test-credential", session: responder.session)
+        let listed = try await client.bots()
+        let botId = try XCTUnwrap(listed.bots.first?.id, "the demo Mac has a Bot")
+        AidenDemoBotUX.register(instanceId: installation.instanceId, botId: botId, responder: responder)
+
+        let presets = try await client.botPresets()
+        XCTAssertEqual(presets.map(\.name), ["Chief of Staff", "Meal Planner", "Inbox Helper", "Researcher"])
+        XCTAssertEqual(presets.first { $0.template?.existingBotId == botId }?.id, "chief-of-staff")
+
+        let entries = try AidenDemoBotUX.entries(now: Date()).map {
+            try AidenRemoteJSONDecoder.decode(AidenBotSessionEntry.self, from: JSONSerialization.data(withJSONObject: $0))
+        }
+        let proposal = try XCTUnwrap(entries.lazy.compactMap { entry -> AidenBotRoutineProposalCard? in
+            if case let .routineProposal(card) = entry { return card }
+            return nil
+        }.first)
+        XCTAssertEqual(AidenBotRoutineProposalPresentation(proposal, canRespond: true), .offer)
+        XCTAssertTrue(entries.contains { if case .memoryUpdate = $0 { return true } else { return false } })
+
+        let answer = try await client.respondToBotRoutineProposal(
+            botId: botId,
+            proposalId: proposal.proposalId,
+            request: AidenBotRoutineProposalRespondRequest(decision: .accept),
+            idempotencyKey: UUID()
+        )
+        XCTAssertEqual(answer.status, AidenBotRoutineProposalStatus.accepted)
+    }
+    #endif
 }
