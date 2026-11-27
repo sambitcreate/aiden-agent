@@ -127,6 +127,8 @@ Shell-level hooks for Aurora (Aurora rendering itself is 4B's job):
 
 ## 2. Inbox (concept 07)
 
+**Status (2026-11-27): built with Option A** on `lane/inbox-approvals`. I2 (segments), I3 (approval cards, buttons from the run's card with Deny / Always / Allow once inline and the rest under More) and I4 (one single-choice question gets up to four quick replies; anything else shows its question and opens the chat) are done, client-only, as in §2.5 steps 1-5, 7 and 8. Answers are optimistic with rollback. Still open: I5 date headers, I6 sprites on Bot rows, step 6's toolbar, and Android. See the upgrade plan's Phase 3 Inbox entry.
+
 ### 2.1 Entry point and views
 - Inbox tab (`AidenAppShellView.swift:285`) → `inboxList(selection:)` (`:483-506`) → `AidenInboxTabView` (`AidenInboxTabView.swift:60-116`).
 - Rows: `AidenInboxRowView` (`Features/Remote/AidenInboxViews.swift:268`), `AidenInboxListRow` (`:584`) and `AidenInboxBotRowView` (`AidenInboxTabView.swift:538`).

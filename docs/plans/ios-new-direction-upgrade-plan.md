@@ -42,7 +42,7 @@ Efforts are S (up to a day), M (a few days), L (a week or more) and XL (a projec
 | 01 | Home: greeting, Bot sprites, "From your Bots" digest, composer | Chats list root (`AidenAppShellView.swift:283-442`) | 1A | UI + client model | M |
 | 02 | Dock recents: a popover of recents when the selected tab is tapped again (built 2026-11-26 on the custom dock, see Phase 2) | Running sheet and running accessory | 1A | UI + spike (TabView has no reselect callback) | M, high risk |
 | 03 | Drawer: Pinned, Recents, More, Settings, Search, Compose | No drawer; the Search and Settings tabs | 1A | UI + client model (device-local pins) | M |
-| 07 | Inbox: triage, with All / Needs you / Done | Inbox tab list | 1A | UI + client (Option A) or server (Option B) | L |
+| 07 | Inbox: triage, with All / Needs you / Done (built 2026-11-27 with Option A, see Phase 3) | Inbox filter of the Chats tab | 1A | UI + client (Option A) or server (Option B) | L |
 | 13 | New chat sheet | Compose flow | 1B | UI-only | M |
 | 05 / 20 | Agent slider: composer chip, track and Settings page | Model `Menu` with an effort submenu (`AidenChatComposer.swift:197-274`) | 1B | Server contract + UI on iOS and Android | L |
 | 09 | Live voice: a call relayed through the computer, no screen share | Dictation in the composer only | 1B | Server contract (Live voice relay) + client | XL |
@@ -222,6 +222,13 @@ The phases run in order. The screens inside each phase can run in parallel, one 
 | Devices (3B) | Computer (22) → Scheduled (18) → Pair (23) → Computers sheet (12) → Search (14) | 12 waits for the drawer. Drop the Bot computer row and the "Asleep" copy. |
 | Settings (4A) | Settings (19) → Appearance (21) as a pushed route → Notifications page (phone-local) → Usage restyle (24) | Accent override and app icon wait for owner answers. |
 | Inbox (1A) | Inbox (07) → dock recents (02) | The Phase 1 spike succeeded: the tab selection setter sees a reselect. Check on a device and the iPad sidebar first. |
+
+- **Inbox (07), built 2026-11-27 (client-only, Option A).** The Inbox filter of the Chats tab has All / Needs you · N / Done segments above its list (`AidenInboxSegment`). All is the Inbox as it was; Needs you is only what waits on the person; Done lists the chats marked Done, newest first, until a reply after Done brings one back.
+  - A chat that needs approval or input shows as a card (`AidenInboxPromptCard`). While it is on screen the phone reads that chat's current run (`AidenPendingPromptLoader`, at most three reads at once, a stale read ignored, cancelled when the card leaves), and the card shows the run's own words: the exact command in a filled box with Deny, the broadest other allow ("Always", which is `AidenApprovalScope.always`, remembered per workspace by the Mac) and Allow once, or a question with up to four quick replies when it is one single-choice question. Any other allow the Mac offers sits under More; a card the phone may only read, or can't allow (a Mac-only card, a scheduled task without the schedule grant), says why.
+  - Answers are optimistic: the card shows the answer at once and puts the prompt back with "Your answer wasn't sent. Try again." when the Mac refuses it. When another device answered first, the card says so and stays answered.
+  - Without `runs:observe` on that Mac the row stays the plain row. Before a read lands the card shows skeleton bars where its answers go. Nothing is read for a chat off screen.
+  - Demo: `-AidenDemoInboxPrompts` gives every needs-approval chat the `npm run test:remote` card and every needs-input chat the seat question, and marks one earlier chat Done; `-AidenDemoInboxPromptsFail` makes every answer fail. Tests: `AidenPendingPromptTests`, `AidenPendingPromptLoaderTests`, `AidenInboxSegmentTests` and `AidenInboxPromptsUITests`.
+  - Not done here: the concept's Bot sprites on cards (rows are chats, which have no Bot), date-bucketed "Earlier today" headers (I5) and Android.
 
 ### Phase 4: server contract batches
 
