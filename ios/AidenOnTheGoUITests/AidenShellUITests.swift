@@ -73,6 +73,7 @@ final class AidenShellUITests: XCTestCase {
             XCTAssertTrue(AidenStateMatrix.tabRoot(title, in: app).waitForExistence(timeout: 10))
             XCTAssertFalse(app.searchFields.firstMatch.exists, "\(title) has a search field")
             XCTAssertFalse(AidenStateMatrix.drawerSearchField(in: app).exists, "\(title) has a search field")
+            XCTAssertFalse(app.buttons["Search"].exists, "\(title) has a search button")
         }
 
         openDrawer(in: app)

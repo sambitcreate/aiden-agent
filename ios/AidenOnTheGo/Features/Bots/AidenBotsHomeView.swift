@@ -537,11 +537,7 @@ struct AidenBotsHomeView: View {
         homeScroll
             .aidenKeepsListScroll()
             .navigationTitle("Bots")
-            .searchable(text: $query, prompt: "Search Bots")
-            .searchToolbarBehavior(.minimize)
             .toolbar {
-                DefaultToolbarItem(kind: .search, placement: .primaryAction)
-                ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItem(placement: .primaryAction) {
                     if offersTemplates {
                         Menu {

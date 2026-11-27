@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **2026-11-27 — Search only in the drawer.** Client-only; no Remote wire or revision change.
+  - Bots and Workspaces no longer have their own search button at the bottom, matching the design. Search lives in the drawer on every tab. Archived workspaces keep their search.
+
 - **2026-11-26 — Faster dock tab switches.** Client-only; no Remote wire or revision change.
   - On an iPhone and a closed iPhone Duo, Chats, Bots, Workspaces and Inbox stay built once visited, so choosing a tab uncovers it instead of rebuilding it. Tabs not yet visited are built ahead while the page is still, so a first visit is as quick as a return.
   - The chosen tab fades in over 0.16 s and the dock's pill springs over more quickly; Reduce Motion cuts.

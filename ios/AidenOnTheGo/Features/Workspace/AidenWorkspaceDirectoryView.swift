@@ -174,8 +174,6 @@ struct AidenWorkspacesDirectoryView: View {
         .background { palette.canvas.ignoresSafeArea() }
         .navigationTitle("Workspaces")
         .navigationBarTitleDisplayMode(.automatic)
-        .searchable(text: $searchText, prompt: "Search workspaces")
-        .searchToolbarBehavior(.minimize)
         .refreshable {
             if let machines = tabChrome.machines {
                 await machines.refresh()
@@ -186,8 +184,6 @@ struct AidenWorkspacesDirectoryView: View {
         .onAppear { coordinator.haptics.activate(scope: hapticScope) }
         .onDisappear { coordinator.haptics.deactivate(scope: hapticScope) }
         .toolbar {
-            DefaultToolbarItem(kind: .search, placement: .primaryAction)
-            ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) { addWorkspaceMenu }
             ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
