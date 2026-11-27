@@ -1,15 +1,18 @@
 import SwiftUI
 
-/// What a search found: loaded chats, matched on the phone, and Bot
-/// conversations, which each connected machine matches itself. The drawer
-/// shows it in place of its sections while its search field holds a query;
-/// the field and the search's `.task` are the drawer's.
+/// What a search found, by title only: loaded chats, matched on the phone,
+/// and Bots, matched by name on the phone or by what was said in their chat
+/// on each connected machine. The search page (`AidenSearchPage`) shows it
+/// under its field and scope bar; the field and the search's `.task` are
+/// the page's.
 struct AidenSearchResultsView: View {
     /// The shell's, so the query and what it found outlive a fold, which
     /// builds this view again.
     let model: AidenSearchModel
     let inboxStore: AidenUnifiedInboxStore
-    /// The drawer's search field. Dragging the results lets go of it.
+    /// Draws a Bot's avatar as the Bots list does, photo included.
+    let coordinator: AidenRemoteCoordinator
+    /// The page's search field. Dragging the results lets go of it.
     var searchIsFocused: FocusState<Bool>.Binding
     let onOpen: (AidenAppRoute) -> Void
 
@@ -17,7 +20,7 @@ struct AidenSearchResultsView: View {
 
     var body: some View {
         let chats = model.chats
-        let bots = model.bots
+        let bots = model.botResults
         let unsearched = unsearchedNote(model.unsearchedMachines)
         if chats.isEmpty && bots.isEmpty {
             emptyResults(note: unsearched)
@@ -40,24 +43,26 @@ struct AidenSearchResultsView: View {
 
     // MARK: Results
 
-    private func results(chats: [AidenUnifiedInboxRow], bots: [AidenSearchBotHit], note: String?) -> some View {
+    private func results(chats: [AidenUnifiedInboxRow], bots: [AidenSearchBotResult], note: String?) -> some View {
         let details = model.chatDetails()
         let roster = inboxStore.roster
+        let now = Date()
         return List {
             if !chats.isEmpty {
                 let positions = AidenListCardPosition.positions(chats.map(\.id))
                 Section {
                     ForEach(chats) { row in
+                        let machine = roster.searchMachineName(for: row.id.instanceId, else: details.machineName(for: row))
+                            ?? String(localized: "Unknown computer")
                         Button { open(row.route) } label: {
-                            AidenChatListRowView(
-                                title: row.chatTitle,
-                                isOnline: row.isOnline,
-                                machineName: roster.searchMachineName(for: row.id.instanceId, else: details.machineName(for: row)),
-                                workspaceName: details.workspaceName(for: row),
-                                chip: roster.searchChip(for: row.id.instanceId)
-                            )
+                            AidenSearchTitleRow(title: row.chatTitle, time: row.chatUpdatedAt.map { AidenSearchTime.text(for: $0, now: now) })
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(
+                            row.isOnline
+                                ? String(localized: "\(row.chatTitle), chat on \(machine)")
+                                : String(localized: "\(row.chatTitle), chat on \(machine), offline")
+                        )
                         .aidenListCardRow(positions[row.id])
                     }
                 } header: {
@@ -67,16 +72,33 @@ struct AidenSearchResultsView: View {
             if !bots.isEmpty {
                 let positions = AidenListCardPosition.positions(bots.map(\.id))
                 Section {
-                    ForEach(bots) { hit in
-                        Button { open(hit.route) } label: {
-                            AidenSearchBotRowView(
-                                hit: hit,
-                                machineName: roster.searchMachineName(for: hit.id.instanceId, else: hit.machineName),
-                                chip: roster.searchChip(for: hit.id.instanceId)
-                            )
+                    ForEach(bots) { bot in
+                        let machine = roster.searchMachineName(for: bot.id.instanceId, else: bot.machineName)
+                        Button { open(bot.route) } label: {
+                            AidenSearchTitleRow(title: bot.name, time: AidenSearchTime.text(for: bot.updatedAt, now: now)) {
+                                if let avatar = bot.avatar {
+                                    AidenBotCanonicalAvatarView(
+                                        coordinator: coordinator,
+                                        machine: bot.id.instanceId,
+                                        botID: bot.id.objectId,
+                                        avatar: avatar,
+                                        name: bot.name,
+                                        size: 28
+                                    )
+                                } else {
+                                    Image(systemName: AidenChromeSymbols.bots)
+                                        .foregroundStyle(palette.secondary)
+                                }
+                            }
                         }
                         .buttonStyle(.plain)
-                        .aidenListCardRow(positions[hit.id])
+                        .accessibilityLabel(
+                            bot.matchedConversation
+                                ? String(localized: "\(bot.name), Bot conversation on \(machine)")
+                                : String(localized: "\(bot.name), Bot on \(machine)")
+                        )
+                        .accessibilityValue(bot.preview ?? "")
+                        .aidenListCardRow(positions[bot.id])
                     }
                 } header: {
                     AidenListSectionHeader(title: String(localized: "Bots"))
@@ -95,7 +117,7 @@ struct AidenSearchResultsView: View {
                     }
                 }
                 .listRowSeparator(.hidden)
-                .listRowBackground(palette.canvas)
+                .listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain)
@@ -116,7 +138,7 @@ struct AidenSearchResultsView: View {
                     ContentUnavailableView(
                         "No results",
                         systemImage: "magnifyingglass",
-                        description: Text("Search covers the chats Aiden has loaded and Bot conversations on connected computers. A chat that hasn’t loaded yet won’t appear here.")
+                        description: Text(emptyDescription)
                     )
                 }
                 if let note {
@@ -127,6 +149,18 @@ struct AidenSearchResultsView: View {
                         .padding(.horizontal, AidenSpacing.xxl)
                 }
             }
+        }
+    }
+
+    /// What the chosen scope covers, so "No results" isn't read as "nothing anywhere".
+    private var emptyDescription: String {
+        switch model.scope {
+        case .chats:
+            String(localized: "Chats searches the titles of the chats Aiden has loaded. A chat that hasn’t loaded yet won’t appear here.")
+        case .bots:
+            String(localized: "Bots searches Bot names and Bot conversations on connected computers.")
+        case .all, .files:
+            String(localized: "Search covers the chats Aiden has loaded and Bot conversations on connected computers. A chat that hasn’t loaded yet won’t appear here.")
         }
     }
 
@@ -142,6 +176,72 @@ struct AidenSearchResultsView: View {
             inboxStore.homeModel(for: id.instanceId)?.markViewed(chatID: id.objectId)
         }
         onOpen(route)
+    }
+}
+
+/// When a result last changed, as the concept writes it: "2h" today, the
+/// weekday this week, then the date ("Oct 30").
+enum AidenSearchTime {
+    static func text(for date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let seconds = now.timeIntervalSince(date)
+        if seconds < 24 * 60 * 60 {
+            return AidenInboxDuration.text(since: date, now: now)
+        }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        var style: Date.FormatStyle
+        if days < 7 {
+            style = Date.FormatStyle().weekday(.abbreviated)
+        } else if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+            style = Date.FormatStyle().month(.abbreviated).day()
+        } else {
+            style = Date.FormatStyle().month(.abbreviated).day().year()
+        }
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+        if let locale = calendar.locale { style.locale = locale }
+        return date.formatted(style)
+    }
+}
+
+/// One search result: an optional mark, the title, and when it last
+/// changed. Titles only, as the concept shows them.
+private struct AidenSearchTitleRow<Mark: View>: View {
+    let title: String
+    let time: String?
+    @ViewBuilder var mark: () -> Mark
+
+    @Environment(\.aidenPalette) private var palette
+    @ScaledMetric(relativeTo: .body) private var verticalPadding: CGFloat = 13
+
+    var body: some View {
+        HStack(spacing: AidenSpacing.m) {
+            mark()
+            Text(title)
+                .font(.body)
+                .foregroundStyle(palette.foreground)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let time {
+                Text(time)
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .padding(.vertical, min(verticalPadding, 18))
+        .padding(.horizontal, AidenSpacing.l)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+private extension AidenSearchTitleRow where Mark == EmptyView {
+    init(title: String, time: String?) {
+        self.init(title: title, time: time) { EmptyView() }
     }
 }
 
@@ -198,48 +298,10 @@ private extension AidenUnifiedInboxRow {
         guard case .chat(let summary, _) = content else { return "" }
         return summary.title
     }
-}
 
-/// A Bot conversation found on some machine.
-private struct AidenSearchBotRowView: View {
-    let hit: AidenSearchBotHit
-    let machineName: String
-    let chip: AidenMachineLabel?
-
-    @Environment(\.aidenPalette) private var palette
-
-    var body: some View {
-        AidenListRowLayout(isStacked: false, hasSummary: true) {
-            AidenListRowGlyph(systemName: AidenChromeSymbols.bots)
-        } title: {
-            Text(hit.title)
-                .font(.body)
-                .foregroundStyle(palette.foreground)
-                .multilineTextAlignment(.leading)
-        } summary: {
-            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                if let preview = hit.preview {
-                    Text(preview)
-                        .font(.subheadline)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(3)
-                        .multilineTextAlignment(.leading)
-                }
-                HStack(spacing: AidenSpacing.xs) {
-                    if let chip { AidenMachineChip(label: chip) }
-                    Text("Bot conversation · \(machineName)")
-                        .font(.subheadline)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(1)
-                }
-            }
-        } trailing: {
-            EmptyView()
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(String(localized: "\(hit.title), Bot conversation on \(machineName)"))
-        .accessibilityValue(hit.preview ?? "")
+    var chatUpdatedAt: Date? {
+        guard case .chat(let summary, _) = content else { return nil }
+        return summary.updatedAt
     }
 }
 

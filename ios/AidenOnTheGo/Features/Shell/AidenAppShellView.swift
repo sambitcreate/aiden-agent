@@ -152,10 +152,14 @@ struct AidenAppShellView: View {
     private enum ShellSheet: Identifiable {
         case runningChats
         case pairing(showsDesktopCheck: Bool)
+        /// Run on (concept 12): every computer, which one new work starts on,
+        /// and pairing another.
+        case runOn
 
         var id: String {
             switch self {
             case .runningChats: "running-chats"
+            case .runOn: "run-on"
             case .pairing(let showsDesktopCheck): "pairing-\(showsDesktopCheck)"
             }
         }
@@ -169,9 +173,10 @@ struct AidenAppShellView: View {
     /// What Home's ambient background shows, read from the inbox.
     @State private var ambient = AidenAmbientActivityModel()
     @State private var activeSheet: ShellSheet?
-    /// Add Computer from the drawer: pairing is the shell's sheet, presented
-    /// once the drawer's cover has gone, not in the same update.
-    @State private var pairsAfterDrawer = false
+    /// A sheet the drawer asked for (Add Computer, Computers): it is the
+    /// shell's, presented once the drawer's cover has gone, not in the same
+    /// update.
+    @State private var sheetAfterDrawer: ShellSheet?
     /// Each list tab's split columns.
     @State private var chatsColumns = AidenSplitColumns()
     @State private var inboxColumns = AidenSplitColumns()
@@ -431,9 +436,11 @@ struct AidenAppShellView: View {
         .fullScreenCover(
             isPresented: Binding(get: { drawerCoverIsUp }, set: { if !$0 { closeDrawer() } }),
             onDismiss: {
-                guard pairsAfterDrawer else { return }
-                pairsAfterDrawer = false
-                openAddComputer()
+                // Search is the drawer's page; it goes with the drawer.
+                built.search.isPresented = false
+                guard let sheet = sheetAfterDrawer else { return }
+                sheetAfterDrawer = nil
+                activeSheet = sheet
             }
         ) {
             drawerOverlay
@@ -479,6 +486,16 @@ struct AidenAppShellView: View {
                     showsDesktopCheck: showsDesktopCheck,
                     onClose: { activeSheet = nil },
                     onPaired: { activeSheet = nil }
+                )
+            case .runOn:
+                AidenRunOnSheet(
+                    coordinator: coordinator,
+                    inboxStore: inboxStore,
+                    onClose: { activeSheet = nil },
+                    onManage: {
+                        activeSheet = nil
+                        navigation.open(.machines)
+                    }
                 )
             }
         }
@@ -720,7 +737,7 @@ struct AidenAppShellView: View {
             onAddComputer: openAddComputer,
             onOpen: openRow,
             onDelete: deleteChat,
-            onOpenMachines: { navigation.open(.machines) },
+            onOpenMachines: { activeSheet = .runOn },
             onCatchUp: {
                 markViewed(navigation.startCatchUp(in: catchUpQueue))
                 hideOverlaidList(on: .inbox)
@@ -1059,12 +1076,16 @@ struct AidenAppShellView: View {
                     // list that its pick put away comes back over it.
                     if navigation.besideList { chatsColumns.visibility = .all }
                 },
+                onOpenComputers: {
+                    sheetAfterDrawer = .runOn
+                    closeDrawer(refocusingMenu: false)
+                },
                 onClose: closeDrawer
             ) {
                 if hasNoComputers {
                     // Pairing is the shell's sheet, so the drawer goes first.
                     Button {
-                        pairsAfterDrawer = true
+                        sheetAfterDrawer = .pairing(showsDesktopCheck: hasNoComputers)
                         closeDrawer(refocusingMenu: false)
                     } label: {
                         Label("Add Computer", systemImage: "plus")
@@ -1076,6 +1097,27 @@ struct AidenAppShellView: View {
             // The compose's workspace choice is a sheet, so it's presented
             // over the drawer while the drawer is up.
             .aidenNewWorkPresentation(newWork, coordinator: coordinator, ownsHaptics: false)
+        }
+        .overlay { searchPage }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: built.search.isPresented)
+    }
+
+    /// Search, over the whole drawer cover while it's up. Opening a result
+    /// puts the page and the drawer away together.
+    @ViewBuilder private var searchPage: some View {
+        if built.search.isPresented {
+            AidenSearchPage(
+                model: built.search,
+                inboxStore: inboxStore,
+                coordinator: coordinator,
+                onOpen: { route in
+                    built.search.isPresented = false
+                    closeDrawer(refocusingMenu: false)
+                    navigation.open(route)
+                },
+                onBack: { built.search.isPresented = false }
+            )
+            .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
         }
     }
 
