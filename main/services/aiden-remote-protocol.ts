@@ -1,6 +1,14 @@
 import { parseChatInputSource } from "../../renderer/shared/chat-input-source.js";
 import { BOT_STARTER_INSTRUCTIONS } from "../../renderer/shared/bot-presets.js";
 import {
+  parseAidenRemoteLiveVoiceEvent,
+  parseAidenRemoteLiveVoiceStartResponse,
+  parseAidenRemoteLiveVoiceStatus,
+  type AidenRemoteLiveVoiceEvent,
+  type AidenRemoteLiveVoiceStartResponse,
+  type AidenRemoteLiveVoiceStatus,
+} from "./aiden-remote-live-voice-protocol.js";
+import {
   AIDEN_REMOTE_BOT_SETTINGS_CHANGE_ENTRY_TYPES,
   AIDEN_REMOTE_BOT_SUGGESTION_ENTRY_TYPES,
   parseAidenRemoteApprovalCard,
@@ -436,7 +444,19 @@ export const AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CONTRACT_REVISION = 69 as const;
  * unknown keys stay valid.
  */
 export const AIDEN_REMOTE_AGENT_SLIDER_CONTRACT_REVISION = 70 as const;
-export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_SLIDER_CONTRACT_REVISION;
+/**
+ * Revision 72 (provisional; re-claim at merge by changing only this constant):
+ * Live voice on a paired phone. A phone holding the negotiable `live:voice`
+ * opt-in may read `GET /live`, start a call with `POST /live/sessions`, post
+ * microphone audio and camera stills to it, read its `ready`, `audio`,
+ * `caption`, `interrupted`, `turn_complete` and `ended` events, and end it
+ * with `DELETE /live/sessions/{sessionId}`. The computer holds the Live session
+ * with its own Google credential; the phone never sees the key or names a
+ * model. Hosts advertise the opt-in in `serverCapabilities` only while Live is
+ * wired; the server-feature budget is full, so no feature token is added.
+ */
+export const AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION = 72 as const;
+export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
@@ -792,6 +812,13 @@ export const AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES = ["approval:plain-w
 export const AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES = ["chat:agent-slider"] as const;
 
 /**
+ * Revision 72: Live voice calls held by the computer. It opens the `/live`
+ * routes to a phone (never a paired desktop), and only while the host has Live
+ * wired; it widens no other grant, and a call starts only when the person taps.
+ */
+export const AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES = ["live:voice"] as const;
+
+/**
  * Every opt-in a paired device may persist. Each changes what a device is
  * shown; `chat:jobs` also opens its two routes, which still need the chat
  * grant (`chat:read`, `chat:write`); `attachments:raw` opens a second body
@@ -813,6 +840,7 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES,
   ...AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
+  ...AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -848,6 +876,7 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES,
   ...AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
+  ...AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability =
@@ -887,6 +916,7 @@ export const AIDEN_REMOTE_CAPABILITIES = [
   ...AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES,
   ...AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
+  ...AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteCapability = (typeof AIDEN_REMOTE_CAPABILITIES)[number];
@@ -2561,6 +2591,8 @@ export interface AidenRemoteContractFixture {
   streamRecovery?: AidenRemoteStreamRecoveryFixture;
   /** Revision 70 (`chat:agent-slider`): a `/models` slider, the turn a stop sends, and the chat it leaves. */
   agentSlider?: AidenRemoteAgentSliderFixture;
+  /** Revision 72 (`live:voice`): Live status both ways, a started call, and the events a call sends. */
+  liveVoice?: AidenRemoteLiveVoiceFixture;
   taskProgress: AidenRemoteChatTaskProgress;
   agentRoster: AidenRemoteChatAgentRoster;
   agentInterrupt: AidenRemoteChatAgentInterruptFixture;
@@ -8787,6 +8819,13 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     }
     agentSlider = parseAgentSliderFixture(value.agentSlider);
   }
+  let liveVoice: AidenRemoteLiveVoiceFixture | undefined;
+  if (value.liveVoice !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION) {
+      throw new Error(`Live voice fixtures require contract revision ${AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION}.`);
+    }
+    liveVoice = parseLiveVoiceFixture(value.liveVoice);
+  }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {
     if (contractRevision < AIDEN_REMOTE_VOICE_INPUT_CONTRACT_REVISION) {
@@ -8940,6 +8979,33 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     ...(continueInNewChat ? { continueInNewChat } : {}),
     ...(streamRecovery ? { streamRecovery } : {}),
     ...(agentSlider ? { agentSlider } : {}),
+    ...(liveVoice ? { liveVoice } : {}),
+  };
+}
+
+export interface AidenRemoteLiveVoiceFixture {
+  capability: (typeof AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES)[number];
+  status: AidenRemoteLiveVoiceStatus;
+  statusUnavailable: AidenRemoteLiveVoiceStatus;
+  start: AidenRemoteLiveVoiceStartResponse;
+  events: AidenRemoteLiveVoiceEvent[];
+}
+
+function parseLiveVoiceFixture(value: unknown): AidenRemoteLiveVoiceFixture {
+  const section = requiredFixtureRecord(value, "Live voice fixture", ["capability", "status", "statusUnavailable", "start", "events"]);
+  if (section.capability !== AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES[0]) throw new Error("Live voice fixture must name live:voice.");
+  const status = parseAidenRemoteLiveVoiceStatus(section.status);
+  const statusUnavailable = parseAidenRemoteLiveVoiceStatus(section.statusUnavailable);
+  if (!status.available || statusUnavailable.available) throw new Error("Live voice fixture needs one available and one unavailable status.");
+  if (!Array.isArray(section.events) || section.events.length === 0) throw new Error("Live voice fixture events must be a list.");
+  const events = section.events.map((event) => parseAidenRemoteLiveVoiceEvent(event));
+  if (events[0]?.type !== "ready" || events.at(-1)?.type !== "ended") throw new Error("Live voice fixture events run from ready to ended.");
+  return {
+    capability: AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES[0],
+    status,
+    statusUnavailable,
+    start: parseAidenRemoteLiveVoiceStartResponse(section.start),
+    events,
   };
 }
 
