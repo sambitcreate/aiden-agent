@@ -1,0 +1,158 @@
+import Foundation
+import XCTest
+@testable import AidenOnTheGo
+
+/// The Bot profile's glance, from what a Mac sends: the line under the name,
+/// the tiles, the memory chips and what the Bot can use.
+final class AidenBotProfileGlanceTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let locale = Locale(identifier: "en_US")
+
+    private func decode<T: Decodable>(_ type: T.Type, _ value: Any) throws -> T {
+        try AidenRemoteJSONDecoder.decode(type, from: JSONSerialization.data(withJSONObject: value))
+    }
+
+    // MARK: Header
+
+    func testHeaderNamesTheMacAndLeavesOutLastActiveUntilTheMacReportsIt() {
+        let line = AidenBotProfileGlance.headerLine(
+            machineName: "Studio Mac", sessionState: .idle, paused: false, lastActive: nil, now: now, locale: locale
+        )
+        XCTAssertEqual(line, "Runs on Studio Mac")
+    }
+
+    func testHeaderAddsHowLongAgoTheBotWasActiveWhenKnown() throws {
+        let line = try XCTUnwrap(AidenBotProfileGlance.headerLine(
+            machineName: "Studio Mac", sessionState: .idle, paused: false,
+            lastActive: now.addingTimeInterval(-4 * 60), now: now, locale: locale
+        ))
+        XCTAssertTrue(line.hasPrefix("Runs on Studio Mac · active "), line)
+        XCTAssertTrue(line.contains("4"), line)
+    }
+
+    func testAWorkingBotSaysSoInsteadOfWhenItWasLastActive() {
+        let line = AidenBotProfileGlance.headerLine(
+            machineName: "Studio Mac", sessionState: .running, paused: false,
+            lastActive: now.addingTimeInterval(-600), now: now, locale: locale
+        )
+        XCTAssertEqual(line, "Working · Runs on Studio Mac")
+    }
+
+    func testAPausedBotLeadsWithPausedEvenBeforeTheMacAgrees() {
+        // The page shows a Pause tap at once; the Mac's state still says idle.
+        let line = AidenBotProfileGlance.headerLine(
+            machineName: nil, sessionState: .idle, paused: true, lastActive: nil, now: now, locale: locale
+        )
+        XCTAssertEqual(line, "Paused")
+    }
+
+    func testNoMacNameAndNothingToSayGivesNoLine() {
+        XCTAssertNil(AidenBotProfileGlance.headerLine(
+            machineName: "  ", sessionState: nil, paused: false, lastActive: nil, now: now, locale: locale
+        ))
+    }
+
+    // MARK: Tiles
+
+    func testChatIsAlwaysOfferedAndPauseTurnsIntoResume() {
+        XCTAssertEqual(AidenBotProfileGlance.actions(offersVoice: false, canPause: false, paused: false), [.chat])
+        XCTAssertEqual(AidenBotProfileGlance.actions(offersVoice: true, canPause: true, paused: false), [.chat, .voice, .pause])
+        XCTAssertEqual(AidenBotProfileGlance.actions(offersVoice: false, canPause: true, paused: true), [.chat, .resume])
+    }
+
+    // MARK: Memory
+
+    private func memory(user: [String], notes: [String], readable: Bool = true) throws -> AidenBotMemory {
+        func group(_ texts: [String], start: Int) -> [String: Any] {
+            [
+                "entries": texts.enumerated().map { ["id": String(format: "%016x", start + $0.offset), "text": $0.element] },
+                "usedChars": texts.reduce(0) { $0 + $1.count }, "limitChars": 2_000, "overBudget": false,
+            ]
+        }
+        return try decode(AidenBotMemory.self, [
+            "botId": "bot_scout", "revision": "00000000000000aa", "readable": readable,
+            "memory": group(notes, start: 100), "user": group(user, start: 1), "updatedAt": NSNull(),
+        ])
+    }
+
+    func testChipsPutWhatTheBotKnowsAboutThePersonFirstAndCountTheRest() throws {
+        let glance = AidenBotProfileGlance.memoryChips(try memory(
+            user: ["Vegetarian", "Cooks for two"],
+            notes: ["Shops on Saturdays", "No mushrooms", "Likes Thai"]
+        ))
+        XCTAssertEqual(glance.chips.map(\.text), ["Vegetarian", "Cooks for two", "Shops on Saturdays"])
+        XCTAssertEqual(glance.more, 2)
+    }
+
+    func testUnreadableOrMissingMemoryShowsNoChips() throws {
+        let unreadable = AidenBotProfileGlance.memoryChips(try memory(user: ["Vegetarian"], notes: [], readable: false))
+        XCTAssertTrue(unreadable.chips.isEmpty)
+        XCTAssertEqual(unreadable.more, 0)
+        XCTAssertTrue(AidenBotProfileGlance.memoryChips(nil).chips.isEmpty)
+    }
+
+    // MARK: Can use
+
+    private func catalog(shell: Bool = true, skillsEnabled: Bool = true) throws -> AidenBotCapabilityCatalog {
+        func option(_ id: String, _ label: String, available: Bool = true) -> [String: Any] {
+            ["id": id, "label": label, "available": available]
+        }
+        return try decode(AidenBotCapabilityCatalog.self, [
+            "revision": "catalog_1",
+            "providers": [],
+            "fileScopes": [
+                ["id": "scope_home", "label": "Its own folder", "available": true, "kind": "bot_home"],
+                ["id": "scope_full", "label": "Your whole Mac", "available": false, "kind": "full_mac"],
+            ],
+            "shellAvailable": shell,
+            "connections": [option("conn_reminders", "Reminders"), option("conn_mail", "Mail", available: false)],
+            "skills": [option("skill_notes", "Notes")],
+            "skillsEnabled": skillsEnabled,
+            "otherCapabilities": [option("cap_web", "Web search")],
+        ])
+    }
+
+    private func access(custom: [String: Any]? = nil) throws -> AidenBotAccessView {
+        var value: [String: Any] = [
+            "botId": "bot_scout", "accessMode": custom == nil ? "full" : "custom",
+            "revision": "policy_1", "policyEpoch": "epoch_1", "summary": "Can use what you chose.",
+        ]
+        if let custom { value["custom"] = custom }
+        return try decode(AidenBotAccessView.self, value)
+    }
+
+    func testFullAccessListsEverythingTheMacOffersAndNothingUnavailable() throws {
+        let items = AidenBotProfileGlance.canUseItems(access: try access(), catalog: try catalog())
+        XCTAssertEqual(items.map(\.title), ["Reminders", "Web search", "Notes", "Shell", "Its own folder"])
+        XCTAssertTrue(items.allSatisfy { $0.access == .allowed })
+        XCTAssertEqual(items.first?.symbol, "checklist")
+    }
+
+    func testCustomAccessListsOnlyWhatWasChosen() throws {
+        let items = AidenBotProfileGlance.canUseItems(
+            access: try access(custom: [
+                "fileScopeIds": [], "shellEnabled": false, "connectionIds": ["conn_reminders"],
+                "skillIds": [], "otherCapabilityIds": ["cap_web"], "providerId": "provider_1", "modelId": "model_1",
+            ]),
+            catalog: try catalog()
+        )
+        XCTAssertEqual(items.map(\.id), ["conn_reminders", "cap_web"])
+    }
+
+    func testSkillsAndShellStayOffWhenTheMacTurnedThemOff() throws {
+        let items = AidenBotProfileGlance.canUseItems(access: try access(), catalog: try catalog(shell: false, skillsEnabled: false))
+        XCTAssertFalse(items.contains { $0.id == "shell" || $0.id == "skill_notes" })
+    }
+
+    // MARK: Routines
+
+    func testARoutineSymbolFollowsHowOftenItRuns() {
+        XCTAssertEqual(AidenBotProfileGlance.routineSymbol(.daily(time: "08:00")), "sun.max")
+        XCTAssertEqual(AidenBotProfileGlance.routineSymbol(.daily(time: "18:30")), "clock")
+        XCTAssertNotEqual(
+            AidenBotProfileGlance.routineSymbol(.weekdays(time: "09:00")),
+            AidenBotProfileGlance.routineSymbol(.daily(time: "09:00"))
+        )
+        XCTAssertEqual(AidenBotProfileGlance.routineSymbol(nil), "clock")
+    }
+}
