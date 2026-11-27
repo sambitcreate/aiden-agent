@@ -538,6 +538,7 @@
         "main/services/aiden-remote-revocation.test.ts",
         "main/services/aiden-remote-sealed-envelope.test.ts",
         "main/services/aiden-remote-router.test.ts",
+        "main/services/aiden-remote-live-voice.test.ts",
         "main/services/aiden-remote-schedules.test.ts",
         "main/services/aiden-remote-service.test.ts",
         "main/services/aiden-remote-simulators.test.ts",
