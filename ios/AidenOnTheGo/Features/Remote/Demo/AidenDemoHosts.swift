@@ -20,6 +20,9 @@ enum AidenDemoScenario: String, CaseIterable {
     /// Two machines that answer for every screen: two Bots (one running), an
     /// archived workspace, usage, scheduled tasks, Bot memory and git.
     case full
+    /// `full`'s two Macs plus an asleep server, a Bot computer that is off,
+    /// and four more Bots (`AidenDemoFleet`).
+    case fleet
 
     static let launchArgument = "-AidenDemoScenario"
 
@@ -518,6 +521,8 @@ enum AidenDemoHosts {
         /// serves: its own Bot, routine, usage and tasks. Nil for the
         /// standard answers only.
         var full: AidenDemoFull.Host?
+        /// Whether `AidenDemoFleet`'s extra Bots are here too.
+        var hasFleetBots = false
     }
 
     /// A paired machine as the app stores it after pairing and a first `/server`:
@@ -630,6 +635,15 @@ enum AidenDemoHosts {
             var fullLaptop = laptop
             fullLaptop.full = .laptop
             machines = [fullStudio, fullLaptop]
+        case .fleet:
+            var fullStudio = studio
+            fullStudio.full = .studio
+            fullStudio.hasFleetBots = true
+            var fullLaptop = laptop
+            fullLaptop.full = .laptop
+            machines = [fullStudio, fullLaptop] + AidenDemoFleet.computers
+                .filter { $0.power != .online }
+                .map { machine($0.id, $0.name, rows: 0, online: false) }
         }
         if AidenDemoRunOptions.defaultMachineIsOffline, !machines.isEmpty { machines[0].isOnline = false }
         return makeCoordinator(machines, responder: responder, haptics: haptics, machinePreferences: machinePreferences)
@@ -900,6 +914,15 @@ enum AidenDemoHosts {
                 baseWorkspaces: AidenDemoContent.workspacesJSON(),
                 baseConversations: { AidenDemoContent.botConversationsJSON(for: $0) }
             )
+            if machine.hasFleetBots {
+                AidenDemoFleet.register(
+                    instanceId: id,
+                    host: host,
+                    responder: responder,
+                    baseBotList: AidenDemoContent.botListJSON(),
+                    baseBotDetail: AidenDemoContent.botDetailJSON()
+                )
+            }
         }
     }
 

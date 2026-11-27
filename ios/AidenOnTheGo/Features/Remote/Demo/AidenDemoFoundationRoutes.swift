@@ -113,7 +113,7 @@ enum AidenDemoFull {
         ]
     }
 
-    private static func botList(base: Data, host: Host, now: Date) -> Data {
+    static func botList(base: Data, host: Host, now: Date) -> Data {
         var list = object(base)
         list["bots"] = (list["bots"] as? [[String: Any]] ?? []) + [summary(host: host, now: now)]
         return data(list)
