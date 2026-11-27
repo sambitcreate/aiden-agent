@@ -634,30 +634,30 @@ enum AidenDemoFull {
                 "kind": "diff", "displayPath": fixture.path, "truncated": false, "diff": fixture.diff,
             ], capability: false)
         }
-        // Mutations succeed and leave the fixture as it was, so the review
-        // reads the same after a commit, as a Mac would after a refresh that
-        // raced the commit.
+        // Mutations are accepted (202, as a real Mac answers them), succeed
+        // and leave the fixture as it was, so the review reads the same after
+        // a commit, as a Mac would after a refresh that raced the commit.
         func mutation(_ operation: String, _ message: String, branch: String? = "feature/mobile", extra: [String: Any] = [:]) -> Data {
             var result: [String: Any] = ["kind": "mutation", "message": message]
             if let branch { result["branch"] = branch }
             result.merge(extra) { _, new in new }
             return data(["operationId": "op_\(operation)", "status": "succeeded", "result": result])
         }
-        responder.reply(instanceId: id, method: "POST", path: "\(root)/commit", status: 200, json: mutation(
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/commit", status: 202, json: mutation(
             "commit_01", "Committed 2 files on feature/mobile.", extra: ["commitId": "4f9c2e1"]
         ))
-        responder.reply(instanceId: id, method: "POST", path: "\(root)/push", status: 200, json: mutation(
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/push", status: 202, json: mutation(
             "push_02", "Pushed feature/mobile to origin."
         ))
-        responder.reply(instanceId: id, method: "POST", path: "\(root)/checkout", status: 200) { _, body in
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/checkout", status: 202) { _, body in
             let branch = object(body)["branch"] as? String ?? "feature/mobile"
             return mutation("checkout_01", "Checked out \(branch).", branch: branch)
         }
-        responder.reply(instanceId: id, method: "POST", path: "\(root)/branches", status: 200) { _, body in
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/branches", status: 202) { _, body in
             let branch = object(body)["name"] as? String ?? "feature/new"
             return mutation("branch_01", "Created and checked out \(branch).", branch: branch)
         }
-        responder.reply(instanceId: id, method: "POST", path: "\(root)/worktrees", status: 200) { _, body in
+        responder.reply(instanceId: id, method: "POST", path: "\(root)/worktrees", status: 202) { _, body in
             let branch = object(body)["branch"] as? String ?? "feature/new"
             return mutation("worktree_01", "Created a managed worktree on \(branch).", branch: branch, extra: ["workspaceId": worktreeWorkspaceId])
         }
