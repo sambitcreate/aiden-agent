@@ -326,6 +326,7 @@
 		FB1D00000000000000000007 /* AidenBotProfileHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000008 /* AidenBotProfileHeader.swift */; };
 		FB1D00000000000000000009 /* AidenBotLookPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D0000000000000000000A /* AidenBotLookPicker.swift */; };
 		FB1D0000000000000000000B /* AidenConfirmCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D0000000000000000000C /* AidenConfirmCard.swift */; };
+		BC7C0FE2A1D94B3C5E6F7081 /* AidenConfirmCover.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC7C0FE2A1D94B3C5E6F7082 /* AidenConfirmCover.swift */; };
 		FB1D0000000000000000000D /* AidenRadioListRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D0000000000000000000E /* AidenRadioListRow.swift */; };
 		FB1D0000000000000000000F /* AidenSummaryChip.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000010 /* AidenSummaryChip.swift */; };
 		FB1D00000000000000000011 /* AidenComposerPrimaryAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000012 /* AidenComposerPrimaryAction.swift */; };
@@ -725,6 +726,7 @@
 		FB1D00000000000000000008 /* AidenBotProfileHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotProfileHeader.swift; sourceTree = "<group>"; };
 		FB1D0000000000000000000A /* AidenBotLookPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenBotLookPicker.swift; sourceTree = "<group>"; };
 		FB1D0000000000000000000C /* AidenConfirmCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenConfirmCard.swift; sourceTree = "<group>"; };
+		BC7C0FE2A1D94B3C5E6F7082 /* AidenConfirmCover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenConfirmCover.swift; sourceTree = "<group>"; };
 		FB1D0000000000000000000E /* AidenRadioListRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenRadioListRow.swift; sourceTree = "<group>"; };
 		FB1D00000000000000000010 /* AidenSummaryChip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSummaryChip.swift; sourceTree = "<group>"; };
 		FB1D00000000000000000012 /* AidenComposerPrimaryAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenComposerPrimaryAction.swift; sourceTree = "<group>"; };
@@ -1180,6 +1182,7 @@
 				FB1D00000000000000000008 /* AidenBotProfileHeader.swift */,
 				FB1D0000000000000000000A /* AidenBotLookPicker.swift */,
 				FB1D0000000000000000000C /* AidenConfirmCard.swift */,
+				BC7C0FE2A1D94B3C5E6F7082 /* AidenConfirmCover.swift */,
 				FB1D0000000000000000000E /* AidenRadioListRow.swift */,
 				FB1D00000000000000000010 /* AidenSummaryChip.swift */,
 				FB1D00000000000000000012 /* AidenComposerPrimaryAction.swift */,
@@ -1641,6 +1644,7 @@
 				FB1D00000000000000000007 /* AidenBotProfileHeader.swift in Sources */,
 				FB1D00000000000000000009 /* AidenBotLookPicker.swift in Sources */,
 				FB1D0000000000000000000B /* AidenConfirmCard.swift in Sources */,
+				BC7C0FE2A1D94B3C5E6F7081 /* AidenConfirmCover.swift in Sources */,
 				FB1D0000000000000000000D /* AidenRadioListRow.swift in Sources */,
 				FB1D0000000000000000000F /* AidenSummaryChip.swift in Sources */,
 				FB1D00000000000000000011 /* AidenComposerPrimaryAction.swift in Sources */,

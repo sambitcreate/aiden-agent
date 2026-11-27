@@ -32,7 +32,7 @@ struct AidenBotMemoryView: View {
             .sheet(item: $editing) { target in
                 AidenBotMemoryEditSheet(model: model, target: target.target, entry: target.entry)
             }
-            .aidenConfirmOverlay(isPresented: isConfirmingErase, onDismiss: { isConfirmingErase = false }) {
+            .aidenConfirmCover(isPresented: isConfirmingErase, onDismiss: { isConfirmingErase = false }) {
                 AidenConfirmCard(
                     title: "\(AidenBotMemoryCopy.eraseConfirmation(botName: model.botName))",
                     message: "\(AidenBotMemoryCopy.cantBeUndone)",
@@ -92,22 +92,15 @@ struct AidenBotMemoryView: View {
         }
     }
 
-    /// The Bot small, by name, over what its memory is for.
+    /// Whose memory this is: the Bot small, by name, under the title.
     private var header: some View {
-        VStack(alignment: .leading, spacing: AidenSpacing.s) {
-            HStack(spacing: AidenSpacing.s) {
-                if let avatar {
-                    AidenBotSemanticAvatarView(avatar: avatar, name: model.botName, size: min(spriteSize, 44), isDecorative: true)
-                }
-                Text(verbatim: model.botName)
-                    .aidenType(.rowTitle)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(palette.foreground)
+        HStack(spacing: AidenSpacing.s) {
+            if let avatar {
+                AidenBotSemanticAvatarView(avatar: avatar, name: model.botName, size: min(spriteSize, 44), isDecorative: true)
             }
-            Text(AidenBotMemoryCopy.description(botName: model.botName))
-                .aidenType(.footnote)
+            Text(verbatim: model.botName)
+                .aidenType(.rowValue)
                 .foregroundStyle(palette.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -129,6 +122,7 @@ struct AidenBotMemoryView: View {
         }
     }
 
+    /// Plain danger text at the foot of the page, not another card.
     private var eraseButton: some View {
         Button(role: .destructive) {
             isConfirmingErase = true
@@ -136,10 +130,13 @@ struct AidenBotMemoryView: View {
             Text(AidenBotMemoryCopy.eraseMemory)
                 .aidenType(.rowTitle)
                 .foregroundStyle(canWrite ? palette.danger : palette.secondary)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .disabled(!canWrite)
-        .listRowBackground(AidenSettingsTokens.cardFill(palette))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
     }
 
     private func group(_ target: AidenBotMemoryTarget, in memory: AidenBotMemory) -> some View {
@@ -169,7 +166,8 @@ struct AidenBotMemoryView: View {
             .padding(.vertical, AidenSpacing.xs)
             .listRowBackground(AidenSettingsTokens.cardFill(palette))
             .listRowSeparatorTint(AidenSettingsTokens.separator(palette))
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            // A full swipe would erase a memory with no way back; Delete takes a tap.
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if canWrite {
                     Button(AidenBotMemoryCopy.delete, systemImage: "trash", role: .destructive) {
                         Task { await model.delete(target: target, entryId: entry.id) }

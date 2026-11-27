@@ -1,8 +1,8 @@
 import XCTest
 
 /// Meet your Bot (06), Bot memory (25) and Delete Bot (26) on the full demo:
-/// two Macs, so the hatch asks where the Bot lives, Bots with memory, and a
-/// delete the demo Mac accepts.
+/// two Macs, so the hatch asks where the Bot lives, Bots with memory, and
+/// deletes the demo Mac accepts, from the Bots list and from a Bot's chat.
 final class AidenBotLifecycleUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -80,12 +80,34 @@ final class AidenBotLifecycleUITests: XCTestCase {
         let confirm = app.buttons["Delete Bot"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "No confirm card")
         XCTAssertTrue(app.staticTexts["Delete Relay?"].firstMatch.exists, "The card does not name the Bot")
+        XCTAssertFalse(newBot.isHittable, "The bars stay tappable under the card")
         shoot("26-delete-bot")
         confirm.tap()
         let gone = NSPredicate(format: "exists == false")
         expectation(for: gone, evaluatedWith: relay)
         waitForExpectations(timeout: 5)
         XCTAssertTrue(scout.exists, "Only the deleted Bot leaves")
+        XCTAssertTrue(newBot.isHittable, "The card's cover stayed up after the delete")
         shoot("26-delete-bot-after")
+
+        // 26 from the Bot's own chat: the chat closes at once onto a list without it.
+        scout.tap()
+        let more = app.buttons["More for Scout"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 15), "Scout's chat did not open")
+        more.tap()
+        let deleteFromChat = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(deleteFromChat.waitForExistence(timeout: 5), "No Delete in the chat's sheet")
+        deleteFromChat.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "No confirm card in the chat")
+        XCTAssertTrue(app.staticTexts["Delete Scout?"].firstMatch.exists, "The chat's card does not name the Bot")
+        XCTAssertFalse(more.isHittable, "The chat's bar stays tappable under the card")
+        shoot("26-delete-bot-chat")
+        confirm.tap()
+        XCTAssertTrue(newBot.waitForExistence(timeout: 10), "The chat did not close onto the Bots list")
+        expectation(for: gone, evaluatedWith: scout)
+        waitForExpectations(timeout: 5)
+        let hittable = NSPredicate(format: "hittable == true")
+        expectation(for: hittable, evaluatedWith: newBot)
+        waitForExpectations(timeout: 5)
     }
 }

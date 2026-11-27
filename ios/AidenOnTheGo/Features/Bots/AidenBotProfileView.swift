@@ -892,17 +892,18 @@ struct AidenBotProfileView: View {
     }
 
     /// Deletes at once (R15): the page closes and the Bot leaves the list
-    /// while the delete goes to its Mac. A refusal brings the Bot back to the
-    /// list, which says so.
+    /// while the delete goes to its Mac. A refusal brings the Bot back and
+    /// the app-wide alert says so, wherever the person has landed.
     @MainActor
     private func deleteBot() {
         guard canDelete, let detail else { return }
         let botID = detail.id
         let revision = detail.revision
         isDeleting = true
-        AidenBotDeleteQueue.shared.deleteInBackground(
-            coordinator.botDeleteKey(botID: botID, machine: machine),
+        coordinator.deleteBotInBackground(
+            botID: botID,
             name: detail.name,
+            machine: machine,
             operation: { [coordinator, machine] in
                 try await AidenBotDeletion.delete(botID: botID, revision: revision, coordinator: coordinator, machine: machine)
             },

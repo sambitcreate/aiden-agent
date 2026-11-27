@@ -131,36 +131,55 @@ final class AidenBotHatchTests: XCTestCase {
 @MainActor
 final class AidenBotDeleteQueueTests: XCTestCase {
     private let key = AidenBotDeleteQueue.Key(instanceId: "mac_a", botID: "bot_travel")
+    private let refusal = "Travel Desk wasn’t deleted. Please try again."
 
     private struct Refused: Error {}
 
-    func testTheBotIsHiddenBeforeTheMacAnswersAndStaysGoneOnceItAgrees() async {
-        let queue = AidenBotDeleteQueue()
-        var hiddenWhileSending: Bool?
-        let deleted = await queue.delete(key, name: "Travel Desk") {
-            hiddenWhileSending = queue.isHidden("bot_travel", on: "mac_a")
+    private func bots(_ ids: String...) throws -> [AidenBotSummary] {
+        try ids.map { id in
+            let object: [String: Any] = [
+                "id": id, "name": "Bot \(id)", "purpose": "",
+                "avatar": ["semantic": ["version": 1, "shape": "orb", "color": "rose"]],
+                "health": "ready",
+                "createdAt": "2026-11-01T09:00:00.000Z",
+                "updatedAt": "2026-11-01T10:00:00.000Z",
+                "revision": "bot_revision_\(id)",
+            ]
+            return try AidenRemoteJSONDecoder.decode(
+                AidenBotSummary.self,
+                from: JSONSerialization.data(withJSONObject: object)
+            )
         }
-        XCTAssertEqual(hiddenWhileSending, true, "the row leaves before the Mac answers")
-        XCTAssertTrue(deleted)
-        XCTAssertTrue(queue.isHidden("bot_travel", on: "mac_a"))
-        XCTAssertNil(queue.failure)
+    }
+
+    private func visibleIDs(_ queue: AidenBotDeleteQueue, on instanceId: String) throws -> [String] {
+        queue.visible(try bots("bot_travel", "bot_scout"), on: instanceId).map(\.id)
+    }
+
+    func testTheBotLeavesTheListBeforeTheMacAnswersAndStaysGoneOnceItAgrees() async throws {
+        let queue = AidenBotDeleteQueue()
+        var listWhileSending: [String]?
+        let outcome = await queue.delete(key, name: "Travel Desk") {
+            listWhileSending = try self.visibleIDs(queue, on: "mac_a")
+        }
+        XCTAssertEqual(listWhileSending, ["bot_scout"], "the row leaves before the Mac answers")
+        XCTAssertEqual(outcome, .deleted)
+        XCTAssertEqual(try visibleIDs(queue, on: "mac_a"), ["bot_scout"])
         XCTAssertFalse(queue.isDeleting(key))
     }
 
-    func testARefusedDeleteBringsTheBotBackAndSaysSo() async {
+    func testARefusedDeleteBringsTheBotBackAndSaysSo() async throws {
         let queue = AidenBotDeleteQueue()
-        let deleted = await queue.delete(key, name: " Travel Desk ") { throw Refused() }
-        XCTAssertFalse(deleted)
-        XCTAssertFalse(queue.isHidden("bot_travel", on: "mac_a"), "nothing is lost: the Bot shows again")
-        XCTAssertEqual(queue.failure, "Travel Desk wasn’t deleted. Please try again.")
+        let outcome = await queue.delete(key, name: " Travel Desk ") { throw Refused() }
+        XCTAssertEqual(outcome, .refused(message: refusal))
+        XCTAssertEqual(try visibleIDs(queue, on: "mac_a"), ["bot_travel", "bot_scout"], "nothing is lost: the Bot shows again")
     }
 
-    func testACancelledDeleteBringsTheBotBackQuietly() async {
+    func testACancelledDeleteBringsTheBotBackQuietly() async throws {
         let queue = AidenBotDeleteQueue()
-        let deleted = await queue.delete(key, name: "Travel Desk") { throw CancellationError() }
-        XCTAssertFalse(deleted)
-        XCTAssertFalse(queue.isHidden("bot_travel", on: "mac_a"))
-        XCTAssertNil(queue.failure)
+        let outcome = await queue.delete(key, name: "Travel Desk") { throw CancellationError() }
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(try visibleIDs(queue, on: "mac_a"), ["bot_travel", "bot_scout"])
     }
 
     func testASecondDeleteOfTheSameBotWhileTheFirstIsOnItsWayDoesNothing() async {
@@ -176,27 +195,82 @@ final class AidenBotDeleteQueueTests: XCTestCase {
         while release == nil { await Task.yield() }
         XCTAssertTrue(queue.isDeleting(key))
         let second = await queue.delete(key, name: "Travel Desk") { calls += 1 }
-        XCTAssertFalse(second)
+        XCTAssertEqual(second, .alreadyDeleting)
         release?.resume()
-        let firstResult = await first.value
-        XCTAssertTrue(firstResult)
+        let firstOutcome = await first.value
+        XCTAssertEqual(firstOutcome, .deleted)
         XCTAssertEqual(calls, 1, "the Mac is asked once")
     }
 
-    func testTheSameBotIdOnAnotherMacIsAnotherBot() async {
+    func testTheSameBotIdOnAnotherMacIsAnotherBot() async throws {
         let queue = AidenBotDeleteQueue()
         await queue.delete(key, name: "Travel Desk") {}
-        XCTAssertFalse(queue.isHidden("bot_travel", on: "mac_b"))
-        XCTAssertTrue(queue.isHidden("bot_travel", on: nil), "without a machine, any Mac's delete counts")
+        XCTAssertEqual(try visibleIDs(queue, on: "mac_b"), ["bot_travel", "bot_scout"])
     }
 
-    func testADeleteStartedForAClosingPageReportsWhenItEnds() async {
+    func testADeleteStartedForAClosingPageReportsARefusalWhenItEnds() async throws {
         let queue = AidenBotDeleteQueue()
-        let outcome = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            queue.deleteInBackground(key, name: "Travel Desk", operation: { throw Refused() }) { done.resume(returning: $0) }
+        var reported: [String] = []
+        let outcome = await withCheckedContinuation { (done: CheckedContinuation<AidenBotDeleteQueue.Outcome, Never>) in
+            queue.deleteInBackground(
+                key,
+                name: "Travel Desk",
+                operation: { throw Refused() },
+                report: { reported.append($0) }
+            ) { done.resume(returning: $0) }
         }
-        XCTAssertFalse(outcome)
-        XCTAssertFalse(queue.isHidden("bot_travel", on: "mac_a"))
-        XCTAssertNotNil(queue.failure)
+        XCTAssertEqual(outcome, .refused(message: refusal))
+        XCTAssertEqual(reported, [refusal])
+        XCTAssertEqual(try visibleIDs(queue, on: "mac_a"), ["bot_travel", "bot_scout"])
     }
+
+    // MARK: From a page that closes at once
+
+    #if DEBUG
+
+    private func coordinator() -> AidenRemoteCoordinator {
+        AidenDemoHosts.coordinator(installations: [], responder: AidenDemoResponder())
+    }
+
+    private func backgroundDelete(
+        on coordinator: AidenRemoteCoordinator,
+        queue: AidenBotDeleteQueue,
+        operation: @escaping @MainActor () async throws -> Void
+    ) async -> AidenBotDeleteQueue.Outcome {
+        await withCheckedContinuation { done in
+            coordinator.deleteBotInBackground(
+                botID: "bot_travel",
+                name: "Travel Desk",
+                machine: "mac_a",
+                queue: queue,
+                operation: operation
+            ) { done.resume(returning: $0) }
+        }
+    }
+
+    func testARefusalAfterTheChatClosedShowsInTheAppWideAlert() async throws {
+        let coordinator = coordinator()
+        let queue = AidenBotDeleteQueue()
+        let outcome = await backgroundDelete(on: coordinator, queue: queue) { throw Refused() }
+        XCTAssertEqual(outcome, .refused(message: refusal))
+        XCTAssertEqual(coordinator.presentedError, refusal)
+        XCTAssertEqual(try visibleIDs(queue, on: "mac_a"), ["bot_travel", "bot_scout"])
+    }
+
+    func testAnAgreedDeleteFromAClosingPageSaysNothing() async throws {
+        let coordinator = coordinator()
+        let queue = AidenBotDeleteQueue()
+        let outcome = await backgroundDelete(on: coordinator, queue: queue) {}
+        XCTAssertEqual(outcome, .deleted)
+        XCTAssertNil(coordinator.presentedError)
+        XCTAssertEqual(try visibleIDs(queue, on: "mac_a"), ["bot_scout"])
+    }
+
+    func testARefusalLeavesAMessageAlreadyShowing() async {
+        let coordinator = coordinator()
+        coordinator.presentedError = "This iPhone is no longer paired."
+        _ = await backgroundDelete(on: coordinator, queue: AidenBotDeleteQueue()) { throw Refused() }
+        XCTAssertEqual(coordinator.presentedError, "This iPhone is no longer paired.")
+    }
+    #endif
 }

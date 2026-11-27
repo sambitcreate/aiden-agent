@@ -577,6 +577,9 @@ struct AidenBotCreateView: View {
     @State private var picker: AidenNewWorkPicker
     /// The machine the models on screen came from.
     @State private var catalogTarget: AidenNewWorkTarget?
+    /// Meet your Bot or the older form, settled by the first computer the
+    /// sheet opens on, so picking another one never swaps the flow mid-way.
+    @State private var showsHatchDecision: Bool?
     @FocusState private var nameIsFocused: Bool
 
     /// `pinnedTo` is a failed Bot's machine: its Try Again goes nowhere else.
@@ -623,6 +626,13 @@ struct AidenBotCreateView: View {
         installation?.hasNegotiatedAccess(to: .botTemplates) == true
     }
 
+    private var showsHatch: Bool { showsHatchDecision ?? isOneField }
+
+    /// Meet your Bot offers only computers that take a one-field Bot.
+    private func canHostHatch(_ instanceId: String) -> Bool {
+        coordinator.hosts.connection(for: instanceId)?.installation.hasNegotiatedAccess(to: .botTemplates) == true
+    }
+
     private var input: AidenBotCreateInput {
         if isOneField {
             return AidenBotCreateInput(name: name, purpose: "", draft: nil, oneField: true, avatar: avatar)
@@ -645,6 +655,8 @@ struct AidenBotCreateView: View {
                   access: nil
               )) != nil else { return false }
         if isOneField { return true }
+        // Meet your Bot sends a one-field Bot, which this computer can't take.
+        if showsHatch { return false }
         if let catalog, let draft {
             var named = draft
             named.name = name
@@ -657,11 +669,12 @@ struct AidenBotCreateView: View {
 
     var body: some View {
         Group {
-            if isOneField {
+            if showsHatch {
                 AidenBotHatchView(
                     name: $name,
                     avatar: $avatar,
                     picker: picker,
+                    canHost: canHostHatch,
                     catalog: catalog,
                     catalogError: loadError,
                     needsModel: allowsModellessCreate,
@@ -688,6 +701,10 @@ struct AidenBotCreateView: View {
             }
             prefill()
             await load()
+        }
+        .onChange(of: installation?.id, initial: true) {
+            // Settled once the first computer is known, and never again.
+            if showsHatchDecision == nil, installation != nil { showsHatchDecision = isOneField }
         }
         .onChange(of: isConnected) { _, connected in
             if connected, catalog == nil || loadError != nil { Task { await load() } }

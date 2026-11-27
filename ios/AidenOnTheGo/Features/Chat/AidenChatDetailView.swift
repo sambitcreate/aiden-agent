@@ -1401,23 +1401,23 @@ struct AidenChatDetailView: View {
         }
     }
 
+    /// Deletes at once (R15): the chat closes and the Bot leaves the Bots
+    /// list while the delete goes to its Mac. A refusal brings the Bot back
+    /// and the app-wide alert says so, since this chat is gone by then.
     private func deleteBotFromChat() {
         guard let coordinator, let bot = botToolsModel?.bot else { return }
-        Task {
-            do {
-                try await AidenBotDeletion.delete(
-                    botID: bot.id,
-                    revision: bot.revision,
-                    coordinator: coordinator,
-                    machine: pinnedOwner
-                )
-                dismissChat()
-            } catch is CancellationError {
-                return
-            } catch {
-                model.presentedError = "\(bot.name) wasn’t deleted. Please try again."
+        let botID = bot.id
+        let revision = bot.revision
+        let machine = pinnedOwner
+        coordinator.deleteBotInBackground(
+            botID: botID,
+            name: bot.name,
+            machine: machine,
+            operation: { [coordinator] in
+                try await AidenBotDeletion.delete(botID: botID, revision: revision, coordinator: coordinator, machine: machine)
             }
-        }
+        )
+        dismissChat()
     }
 
     private func openBotFiles(

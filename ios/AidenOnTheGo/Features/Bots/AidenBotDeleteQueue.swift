@@ -3,8 +3,9 @@ import Observation
 
 /// Deletes Bots the moment the person confirms (R15): the Bot leaves the
 /// list at once and the delete goes to its Mac after. When the Mac refuses,
-/// the Bot comes back where it was and the person is told; nothing is lost,
-/// because nothing was removed on this phone before the Mac agreed.
+/// the Bot comes back where it was and the person is told wherever they are;
+/// nothing is lost, because nothing was removed on this phone before the Mac
+/// agreed.
 @MainActor
 @Observable
 final class AidenBotDeleteQueue {
@@ -14,62 +15,77 @@ final class AidenBotDeleteQueue {
         let botID: String
     }
 
-    /// Shared by the Bots list and every Profile, so a Bot deleted from its
-    /// Profile is already gone from the list the Profile closes onto.
+    /// How a delete ended.
+    enum Outcome: Equatable, Sendable {
+        /// The Mac deleted it (or it was already gone).
+        case deleted
+        /// The same Bot was already on its way out; nothing more was sent.
+        case alreadyDeleting
+        /// The page that asked went away first; the Bot shows again quietly.
+        case cancelled
+        /// The Mac refused: the Bot shows again, and this says so.
+        case refused(message: String)
+    }
+
+    /// Shared by the Bots list, every Profile and every Bot chat, so a Bot
+    /// deleted anywhere is already gone from the list the page closes onto.
     static let shared = AidenBotDeleteQueue()
 
-    /// Bots on their way out (or gone): the list leaves them out.
+    /// Bots on their way out (or gone): lists leave them out.
     private(set) var hidden: Set<Key> = []
-    /// A delete the Mac refused, for the list to say so.
-    var failure: String?
 
     @ObservationIgnored private var inFlight: Set<Key> = []
 
     init() {}
 
-    func isHidden(_ botID: String, on instanceId: String?) -> Bool {
-        guard let instanceId else { return hidden.contains { $0.botID == botID } }
-        return hidden.contains(Key(instanceId: instanceId, botID: botID))
-    }
-
     func isDeleting(_ key: Key) -> Bool { inFlight.contains(key) }
 
-    /// Hides the Bot now and runs `operation`, the delete on its Mac. Returns
-    /// true once the Mac deleted it. A second delete of a Bot already on its
-    /// way out does nothing and returns false. On failure the Bot shows again
-    /// and `failure` names it; a cancelled delete just shows it again.
+    /// `bots` on `instanceId` without those on their way out: what a Bots
+    /// list shows.
+    func visible(_ bots: [AidenBotSummary], on instanceId: String) -> [AidenBotSummary] {
+        guard !hidden.isEmpty else { return bots }
+        return bots.filter { !hidden.contains(Key(instanceId: instanceId, botID: $0.id)) }
+    }
+
+    /// Hides the Bot now and runs `operation`, the delete on its Mac. A
+    /// second delete of a Bot already on its way out does nothing. On a
+    /// refusal or a cancel the Bot shows again.
     @discardableResult
     func delete(
         _ key: Key,
         name: String,
         operation: @escaping @MainActor () async throws -> Void
-    ) async -> Bool {
-        guard !inFlight.contains(key) else { return false }
+    ) async -> Outcome {
+        guard !inFlight.contains(key) else { return .alreadyDeleting }
         inFlight.insert(key)
         hidden.insert(key)
         defer { inFlight.remove(key) }
         do {
             try await operation()
-            return true
+            return .deleted
         } catch is CancellationError {
             hidden.remove(key)
-            return false
+            return .cancelled
         } catch {
             hidden.remove(key)
-            failure = AidenBotDeleteQueue.failureMessage(botName: name)
-            return false
+            return .refused(message: AidenBotDeleteQueue.failureMessage(botName: name))
         }
     }
 
     /// Starts `delete` without waiting on it, for a page that closes at once.
+    /// The page is gone by the time the Mac answers, so a refusal goes to
+    /// `report`, which shows it where the person is now.
     func deleteInBackground(
         _ key: Key,
         name: String,
         operation: @escaping @MainActor () async throws -> Void,
-        then completion: @escaping @MainActor (Bool) -> Void = { _ in }
+        report: @escaping @MainActor (String) -> Void,
+        then completion: @escaping @MainActor (Outcome) -> Void = { _ in }
     ) {
         Task { @MainActor in
-            completion(await delete(key, name: name, operation: operation))
+            let outcome = await delete(key, name: name, operation: operation)
+            if case let .refused(message) = outcome { report(message) }
+            completion(outcome)
         }
     }
 
@@ -79,10 +95,39 @@ final class AidenBotDeleteQueue {
     }
 }
 
+@MainActor
 extension AidenRemoteCoordinator {
+    /// The machine a delete queue key names for `machine` (nil: the selected one).
+    func botDeleteInstanceId(machine: String?) -> String {
+        machine ?? (try? botContext(on: nil).instanceId) ?? defaultInstanceId ?? ""
+    }
+
     /// The delete queue's key for a Bot on `machine` (nil: the selected one).
     func botDeleteKey(botID: String, machine: String?) -> AidenBotDeleteQueue.Key {
-        let instanceId = machine ?? (try? botContext(on: nil).instanceId) ?? defaultInstanceId ?? ""
-        return AidenBotDeleteQueue.Key(instanceId: instanceId, botID: botID)
+        AidenBotDeleteQueue.Key(instanceId: botDeleteInstanceId(machine: machine), botID: botID)
+    }
+
+    /// Deletes a Bot for a page that closes at once (a Profile, a Bot chat).
+    /// The app-wide alert says so if the Mac refuses, since the page that
+    /// asked is gone; a message already showing (a revoked pairing) stays.
+    /// `queue` is the shared one unless a test passes its own.
+    func deleteBotInBackground(
+        botID: String,
+        name: String,
+        machine: String?,
+        queue: AidenBotDeleteQueue? = nil,
+        operation: @escaping @MainActor () async throws -> Void,
+        then completion: @escaping @MainActor (AidenBotDeleteQueue.Outcome) -> Void = { _ in }
+    ) {
+        (queue ?? .shared).deleteInBackground(
+            botDeleteKey(botID: botID, machine: machine),
+            name: name,
+            operation: operation,
+            report: { [weak self] message in
+                guard let self, self.presentedError == nil else { return }
+                self.presentedError = message
+            },
+            then: completion
+        )
     }
 }

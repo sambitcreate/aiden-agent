@@ -270,7 +270,7 @@ private struct AidenBotDeleteConfirmationModifier: ViewModifier {
             .onChange(of: botName, initial: true) { _, name in
                 if !name.isEmpty { shownName = name }
             }
-            .aidenConfirmOverlay(isPresented: isPresented, onDismiss: { isPresented = false }) {
+            .aidenConfirmCover(isPresented: isPresented, onDismiss: { isPresented = false }) {
                 AidenConfirmCard(
                     title: "\(copy.title)",
                     message: "\(copy.message)",

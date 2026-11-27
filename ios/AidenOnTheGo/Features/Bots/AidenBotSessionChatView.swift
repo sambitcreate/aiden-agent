@@ -106,8 +106,6 @@ struct AidenBotSessionChatView: View {
     @State private var profileOpensMemory = false
     @State private var isShowingAdvanced = false
     @State private var isConfirmingDelete = false
-    @State private var isDeleting = false
-    @State private var deleteErrorMessage: String?
     /// An Advanced Save that didn't reach the Mac after Advanced closed (R15).
     @State private var advancedSaveError: String?
     /// The Bot's conversation tools, loaded once it has a conversation; Files
@@ -463,14 +461,14 @@ struct AidenBotSessionChatView: View {
         }
     }
 
-    /// A failed delete, then unsent messages that couldn't be restored (shown
-    /// even before the first snapshot), then the chat's own error once loaded.
+    /// A failed Advanced save, then unsent messages that couldn't be restored
+    /// (shown even before the first snapshot), then the chat's own error once
+    /// loaded. A refused delete is the app-wide alert's: the chat has closed.
     private var alertMessage: String? {
-        deleteErrorMessage ?? advancedSaveError ?? model?.restoreNotice ?? (model?.hasLoaded == true ? model?.errorMessage : nil)
+        advancedSaveError ?? model?.restoreNotice ?? (model?.hasLoaded == true ? model?.errorMessage : nil)
     }
 
     private func clearErrors() {
-        deleteErrorMessage = nil
         advancedSaveError = nil
         model?.restoreNotice = nil
         // Before the first snapshot the chat's error is the connection hint, not this alert.
@@ -506,7 +504,7 @@ struct AidenBotSessionChatView: View {
             hasMemory: isAdvertised(AidenBotHostFeature.memory),
             hasAdvanced: true,
             canDelete: tools.canDelete,
-            isDeleting: isDeleting
+            isDeleting: false
         )
     }
 
@@ -531,20 +529,19 @@ struct AidenBotSessionChatView: View {
         }
     }
 
+    /// Deletes at once (R15): the chat closes and the Bot leaves the list
+    /// while the delete goes to its Mac. A refusal brings the Bot back and
+    /// the app-wide alert says so.
     private func deleteBot() {
         let name = bot?.name ?? "This Bot"
-        isDeleting = true
-        Task {
-            defer { isDeleting = false }
-            do {
-                try await tools.delete()
-                dismiss()
-            } catch is CancellationError {
-                return
-            } catch {
-                deleteErrorMessage = "\(name) wasn’t deleted. Please try again."
-            }
-        }
+        let tools = tools
+        coordinator.deleteBotInBackground(
+            botID: botID,
+            name: name,
+            machine: openedOn,
+            operation: { try await tools.delete() }
+        )
+        dismiss()
     }
 
     @MainActor

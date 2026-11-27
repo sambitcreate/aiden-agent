@@ -8,6 +8,10 @@ struct AidenBotHatchView: View {
     @Binding var name: String
     @Binding var avatar: AidenBotAvatarRecipe
     let picker: AidenNewWorkPicker
+    /// Whether a computer can take a Bot made here. One that can't stays on
+    /// the computer card, greyed out, so picking never swaps this flow for
+    /// the older form.
+    var canHost: (String) -> Bool = { _ in true }
     /// The computer's tools, or nil while they load.
     let catalog: AidenBotCapabilityCatalog?
     let catalogError: String?
@@ -141,9 +145,9 @@ struct AidenBotHatchView: View {
         movesForward = forward
         withAnimation(stepAnimation) {
             if forward {
-                flow.advance(showsComputer: showsComputer)
+                _ = flow.advance(showsComputer: showsComputer)
             } else {
-                flow.back(showsComputer: showsComputer)
+                _ = flow.back(showsComputer: showsComputer)
             }
         }
     }
@@ -222,7 +226,7 @@ struct AidenBotHatchView: View {
                         subtitle: machine.detail.map { "\($0)" },
                         statusTone: machine.isOffline ? .neutral : nil,
                         isSelected: picker.target?.instanceId == machine.id,
-                        isEnabled: machine.canBePicked
+                        isEnabled: machine.canBePicked && canHost(machine.id)
                     ) {
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
                             _ = picker.pick(machine.id)

@@ -308,6 +308,8 @@ struct AidenBotsHomeView: View {
     @State private var pendingDelete: AidenBotSummary?
     /// Deletes apply at once (R15): a Bot on its way out is already off the list.
     private var deleteQueue: AidenBotDeleteQueue { .shared }
+    /// A delete from this list the Mac refused, said here.
+    @State private var deleteFailure: String?
     @State private var loadError: String?
     @State private var loadGeneration: UInt = 0
     @State private var presets: [AidenBotPreset] = []
@@ -330,7 +332,7 @@ struct AidenBotsHomeView: View {
     private var allBots: [AidenBotSummary] {
         let bots = snapshot?.list?.bots ?? []
         guard !deleteQueue.hidden.isEmpty else { return bots }
-        return bots.filter { !deleteQueue.hidden.contains(coordinator.botDeleteKey(botID: $0.id, machine: nil)) }
+        return deleteQueue.visible(bots, on: coordinator.botDeleteInstanceId(machine: nil))
     }
 
     private var normalizedQuery: String {
@@ -517,13 +519,13 @@ struct AidenBotsHomeView: View {
         .alert(
             "Couldn’t Delete",
             isPresented: Binding(
-                get: { deleteQueue.failure != nil },
-                set: { if !$0 { deleteQueue.failure = nil } }
+                get: { deleteFailure != nil },
+                set: { if !$0 { deleteFailure = nil } }
             )
         ) {
-            Button("OK", role: .cancel) { deleteQueue.failure = nil }
+            Button("OK", role: .cancel) { deleteFailure = nil }
         } message: {
-            Text(deleteQueue.failure ?? "Please try again.")
+            Text(deleteFailure ?? "Please try again.")
         }
         .aidenTabTask(id: loadID, warms: true) {
             await load()
@@ -997,10 +999,14 @@ struct AidenBotsHomeView: View {
     private func delete(_ bot: AidenBotSummary) async {
         pendingDelete = nil
         let key = coordinator.botDeleteKey(botID: bot.id, machine: nil)
-        let deleted = await deleteQueue.delete(key, name: bot.name) { [coordinator] in
+        let outcome = await deleteQueue.delete(key, name: bot.name) { [coordinator] in
             try await AidenBotDeletion.deleteListed(botID: bot.id, coordinator: coordinator, machine: nil)
         }
-        if deleted { await load() }
+        switch outcome {
+        case .deleted: await load()
+        case let .refused(message): deleteFailure = message
+        case .alreadyDeleting, .cancelled: break
+        }
     }
 
     @MainActor
