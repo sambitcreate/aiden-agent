@@ -1,0 +1,87 @@
+import XCTest
+
+/// Figma 07 on a phone (`-AidenDemoInboxPrompts`): the Inbox answers a run's
+/// approval and question in place, its segments narrow the list, and an answer
+/// the Mac refuses puts the prompt back.
+final class AidenInboxPromptsUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)[identifier].firstMatch
+    }
+
+    private func launch(failing: Bool = false) -> XCUIApplication {
+        var arguments = ["-AidenDemoInboxPrompts"]
+        if failing { arguments.append("-AidenDemoInboxPromptsFail") }
+        let app = AidenStateMatrix.launch(scenario: .busy, extraArguments: arguments)
+        AidenStateMatrix.openArea("Inbox", in: app)
+        return app
+    }
+
+    private func segment(_ prefix: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+    }
+
+    func testAnApprovalAndAQuestionAreAnsweredFromTheInbox() {
+        let app = launch()
+        let command = element("aiden.inbox-prompt.command", in: app)
+        XCTAssertTrue(command.waitForExistence(timeout: 15), "No approval card shows its command")
+        XCTAssertTrue(command.label.contains("npm run test:remote"), "The command read \(command.label)")
+        XCTAssertTrue(element("aiden.inbox-prompt.choice.deny:once", in: app).exists, "The card can't deny")
+        XCTAssertTrue(element("aiden.inbox-prompt.choice.allow:always", in: app).exists, "The card can't allow always")
+        AidenStateMatrix.capture("inbox-prompts", in: self)
+
+        let allowOnce = element("aiden.inbox-prompt.choice.allow:once", in: app)
+        XCTAssertTrue(allowOnce.exists, "The card can't allow once")
+        allowOnce.tap()
+        let answered = element("aiden.inbox-prompt.answered", in: app)
+        XCTAssertTrue(answered.waitForExistence(timeout: 5), "The card didn't collapse to its answer")
+        XCTAssertTrue(allowOnce.waitForNonExistence(timeout: 5), "The answered card still offers Allow once")
+
+        let window = element("aiden.inbox-prompt.reply.Window", in: app)
+        if !window.exists { app.swipeUp() }
+        XCTAssertTrue(window.waitForExistence(timeout: 10), "The question has no quick replies")
+        window.tap()
+        XCTAssertTrue(window.waitForNonExistence(timeout: 5), "The answered question still offers its replies")
+        let reply = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Window")).firstMatch
+        XCTAssertTrue(reply.exists, "The card doesn't say what was answered")
+        AidenStateMatrix.capture("inbox-answered", in: self)
+    }
+
+    func testTheSegmentsNarrowTheInbox() {
+        let app = launch()
+        let needsYou = segment("Needs you", in: app)
+        XCTAssertTrue(needsYou.waitForExistence(timeout: 15), "The Inbox has no Needs you segment")
+        XCTAssertTrue(element("aiden.inbox-prompt.command", in: app).waitForExistence(timeout: 15))
+        XCTAssertTrue(needsYou.label.contains("·"), "Needs you doesn't carry its count: \(needsYou.label)")
+
+        needsYou.tap()
+        let read = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Draft release notes")).firstMatch
+        XCTAssertTrue(read.waitForNonExistence(timeout: 5), "Needs you still lists a chat with news only")
+        XCTAssertTrue(element("aiden.inbox-prompt.command", in: app).exists, "Needs you lost the approval")
+
+        segment("Done", in: app).tap()
+        XCTAssertTrue(element("aiden.inbox-prompt.command", in: app).waitForNonExistence(timeout: 5), "Done lists a chat that waits on the person")
+        let done = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Compare two caching strategies")).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "Done doesn't list the chat marked Done")
+        AidenStateMatrix.capture("inbox-done", in: self)
+
+        segment("All", in: app).tap()
+        XCTAssertTrue(element("aiden.inbox-prompt.command", in: app).waitForExistence(timeout: 5), "All lost the approval")
+    }
+
+    func testAnAnswerTheMacRefusesPutsThePromptBack() {
+        let app = launch(failing: true)
+        let allowOnce = element("aiden.inbox-prompt.choice.allow:once", in: app)
+        XCTAssertTrue(allowOnce.waitForExistence(timeout: 15), "No approval card")
+        allowOnce.tap()
+        XCTAssertTrue(element("aiden.inbox-prompt.answered", in: app).waitForExistence(timeout: 2), "The answer didn't show at once")
+
+        let failure = element("aiden.inbox-prompt.failure", in: app)
+        XCTAssertTrue(failure.waitForExistence(timeout: 10), "The refused answer said nothing")
+        XCTAssertTrue(allowOnce.waitForExistence(timeout: 5), "The refused answer didn't put the choices back")
+        AidenStateMatrix.capture("inbox-rollback", in: self)
+    }
+}

@@ -1,0 +1,214 @@
+import XCTest
+@testable import AidenOnTheGo
+
+/// The prompt an Inbox card answers in place (Figma 07), read from a run's
+/// frames as the Mac sends them.
+final class AidenPendingPromptTests: XCTestCase {
+    private let full = AidenPendingPromptAccess(canObserve: true, canRespondToApprovals: true, canWriteSchedules: true, canRespondToQuestions: true)
+    private let readOnly = AidenPendingPromptAccess(canObserve: true, canRespondToApprovals: false, canWriteSchedules: false, canRespondToQuestions: false)
+
+    struct WrongEvent: Error {}
+
+    static func event(runId: String = "run-1", type: String, payload: [String: Any]) throws -> AidenRemoteRunEvent {
+        let frame: [String: Any] = [
+            "protocolVersion": 1, "streamId": runId, "sequence": 3, "timestamp": "2026-11-27T00:00:00Z",
+            "type": type, "terminal": false, "payload": payload,
+        ]
+        return try AidenRemoteJSONDecoder.decode(AidenRemoteRunEvent.self, from: JSONSerialization.data(withJSONObject: frame))
+    }
+
+    private func approval(_ payload: [String: Any]) throws -> AidenRemoteRunApproval {
+        guard case .approvalRequired(let approval) = try Self.event(type: "approval_required", payload: payload).kind else {
+            throw WrongEvent()
+        }
+        return approval
+    }
+
+    private func question(_ payload: [String: Any]) throws -> AidenRemoteRunQuestion {
+        guard case .questionRequired(let question) = try Self.event(type: "question_required", payload: payload).kind else {
+            throw WrongEvent()
+        }
+        return question
+    }
+
+    private func plainApproval(scopes: [String], canAllow: Bool = true, toolName: String = "run_command") -> [String: Any] {
+        ["approvalId": "approval-1", "summary": "Run npm test", "toolCallId": "call-1",
+         "toolName": toolName, "canAllow": canAllow, "scopes": scopes]
+    }
+
+    private func questionPayload(options: [String], multiSelect: Bool = false, count: Int = 1) -> [String: Any] {
+        let one: [String: Any] = [
+            "question": "Window or aisle?", "header": "Seat", "multiSelect": multiSelect,
+            "options": options.map { ["label": $0, "description": "Pick \($0)"] },
+        ]
+        return ["promptId": "prompt-1", "toolCallId": "call-1", "questions": Array(repeating: one, count: count)]
+    }
+
+    // MARK: Approvals
+
+    func testTheDemoCardShowsTheCommandAndOffersDenyAlwaysAndAllowOnceInThatOrder() throws {
+        let prompt = AidenPendingPrompt.approvalPrompt(
+            try approval(AidenDemoInboxPrompts.approvalPayload(approvalId: "approval-1")),
+            runId: "run-1",
+            access: full
+        )
+        XCTAssertEqual(prompt.command, AidenDemoInboxPrompts.command)
+        XCTAssertEqual(prompt.choices.map(\.label), ["Deny", "Always", "Allow once"])
+        XCTAssertEqual(prompt.choices.map(\.decision), [.deny, .allow, .allow])
+        XCTAssertEqual(prompt.choices.map(\.scope), [nil, .always, nil])
+        XCTAssertEqual(prompt.primaryChoiceID, prompt.choices.last?.id, "Allow once isn't the filled answer")
+        XCTAssertEqual(prompt.choices[1].answered, "Always allowed in this workspace")
+        XCTAssertNotNil(prompt.choices[1].detail, "Always doesn't say what it remembers")
+        XCTAssertTrue(prompt.moreChoices.isEmpty)
+        XCTAssertNil(prompt.note)
+        XCTAssertEqual(prompt.runId, "run-1")
+        XCTAssertEqual(prompt.approvalId, "approval-1")
+    }
+
+    func testWithoutACardTheBroadestAllowStaysOnTheCardAndTheRestGoBehindMore() throws {
+        let prompt = AidenPendingPrompt.approvalPrompt(
+            try approval(plainApproval(scopes: ["once", "chat", "always"])),
+            runId: "run-1",
+            access: full
+        )
+        XCTAssertEqual(prompt.choices.map(\.scope), [nil, .always, nil])
+        XCTAssertEqual(prompt.choices.first?.decision, .deny)
+        XCTAssertEqual(prompt.moreChoices.map(\.scope), [.chat])
+        XCTAssertNil(prompt.command, "A summary without a command body isn't shown as one")
+        XCTAssertEqual(prompt.headline, "Run npm test")
+    }
+
+    func testAOneTimeOnlyApprovalOffersDenyAndAllowOnce() throws {
+        let prompt = AidenPendingPrompt.approvalPrompt(try approval(plainApproval(scopes: ["once"])), runId: "run-1", access: full)
+        XCTAssertEqual(prompt.choices.map(\.decision), [.deny, .allow])
+        XCTAssertEqual(prompt.choices.map(\.scope), [nil, nil])
+    }
+
+    func testAnApprovalThePhoneCantAllowOffersOnlyDenyAndSaysWhy() throws {
+        let prompt = AidenPendingPrompt.approvalPrompt(
+            try approval(plainApproval(scopes: ["once", "always"], canAllow: false)),
+            runId: "run-1",
+            access: full
+        )
+        XCTAssertEqual(prompt.choices.map(\.decision), [.deny])
+        XCTAssertNil(prompt.primaryChoiceID)
+        XCTAssertNotNil(prompt.note)
+    }
+
+    func testAScheduledTaskWithoutTheScheduleGrantCantBeAllowed() throws {
+        let access = AidenPendingPromptAccess(canObserve: true, canRespondToApprovals: true, canWriteSchedules: false, canRespondToQuestions: true)
+        let prompt = AidenPendingPrompt.approvalPrompt(
+            try approval(plainApproval(scopes: ["once"], toolName: "schedule_task")),
+            runId: "run-1",
+            access: access
+        )
+        XCTAssertEqual(prompt.choices.map(\.decision), [.deny])
+        XCTAssertNotNil(prompt.note)
+    }
+
+    func testAPhoneThatMayOnlyReadTheRunOffersNoAnswers() throws {
+        let prompt = AidenPendingPrompt.approvalPrompt(
+            try approval(AidenDemoInboxPrompts.approvalPayload(approvalId: "approval-1")),
+            runId: "run-1",
+            access: readOnly
+        )
+        XCTAssertTrue(prompt.choices.isEmpty)
+        XCTAssertTrue(prompt.moreChoices.isEmpty)
+        XCTAssertEqual(prompt.command, AidenDemoInboxPrompts.command, "The command still shows")
+        XCTAssertNotNil(prompt.note)
+    }
+
+    func testARunWithBothPromptsOpenShowsItsApprovalFirst() throws {
+        let made = AidenPendingPrompt.make(
+            runId: "run-1",
+            approvals: [try approval(plainApproval(scopes: ["once"]))],
+            questions: [try question(questionPayload(options: ["Window", "Aisle"]))],
+            access: full
+        )
+        guard case .approval = made else { return XCTFail("Got \(String(describing: made))") }
+        XCTAssertNil(AidenPendingPrompt.make(runId: "run-1", approvals: [], questions: [], access: full))
+    }
+
+    // MARK: Questions
+
+    func testOneSingleChoiceQuestionGetsAQuickReplyPerOption() throws {
+        let prompt = AidenPendingPrompt.questionPrompt(
+            try question(AidenDemoInboxPrompts.questionPayload(promptId: "prompt-1")),
+            runId: "run-1",
+            access: full
+        )
+        XCTAssertEqual(prompt.question, AidenDemoInboxPrompts.question)
+        XCTAssertEqual(prompt.replies.map(\.text), AidenDemoInboxPrompts.replies)
+        XCTAssertTrue(prompt.canRespond)
+        XCTAssertEqual(AidenPendingPrompt.question(prompt).headline, AidenDemoInboxPrompts.question)
+    }
+
+    func testARecommendedOptionIsMarkedAndAnswersWithItsOwnLabel() throws {
+        let prompt = AidenPendingPrompt.questionPrompt(
+            try question(questionPayload(options: ["Window (Recommended)", "Aisle"])),
+            runId: "run-1",
+            access: full
+        )
+        let first = try XCTUnwrap(prompt.replies.first)
+        XCTAssertEqual(first.text, "Window")
+        XCTAssertTrue(first.isRecommended)
+        XCTAssertEqual(first.answer, "Window (Recommended)")
+        XCTAssertFalse(prompt.replies[1].isRecommended)
+    }
+
+    func testQuestionsAQuickReplyCantAnswerAreAnsweredInTheChat() throws {
+        let cases: [(String, [String: Any])] = [
+            ("multi-select", questionPayload(options: ["A", "B"], multiSelect: true)),
+            ("two questions", questionPayload(options: ["A", "B"], count: 2)),
+            ("five options", questionPayload(options: ["A", "B", "C", "D", "E"])),
+        ]
+        for (name, payload) in cases {
+            let prompt = AidenPendingPrompt.questionPrompt(try question(payload), runId: "run-1", access: full)
+            XCTAssertTrue(prompt.replies.isEmpty, name)
+            XCTAssertTrue(prompt.canRespond, name)
+        }
+    }
+
+    func testAPhoneThatMayNotAnswerQuestionsGetsNoReplies() throws {
+        let prompt = AidenPendingPrompt.questionPrompt(
+            try question(questionPayload(options: ["Window", "Aisle"])),
+            runId: "run-1",
+            access: readOnly
+        )
+        XCTAssertTrue(prompt.replies.isEmpty)
+        XCTAssertFalse(prompt.canRespond)
+    }
+
+    func testAQuickReplySendsItsOptionAsTheOnlyAnswer() throws {
+        let reply = AidenPendingQuestionReply(text: "Window", answer: "Window (Recommended)", isRecommended: true)
+        let body = try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(AidenPendingPrompt.request(for: reply))
+        ) as? [String: Any]
+        XCTAssertEqual(body?["cancelled"] as? Bool, false)
+        let answers = try XCTUnwrap(body?["answers"] as? [[String: Any]])
+        XCTAssertEqual(answers.count, 1)
+        XCTAssertEqual(answers.first?["questionIndex"] as? Int, 0)
+        let sent = try XCTUnwrap(answers.first.flatMap { Self.strings(in: $0) })
+        XCTAssertTrue(sent.contains("Window (Recommended)"), "The answer sent was \(sent)")
+    }
+
+    private static func strings(in object: Any) -> [String] {
+        switch object {
+        case let string as String: [string]
+        case let array as [Any]: array.flatMap(strings(in:))
+        case let dictionary as [String: Any]: dictionary.values.flatMap(strings(in:))
+        default: []
+        }
+    }
+
+    // MARK: Card age
+
+    func testTheCardsAgeReadsInTheLargestWholeUnit() {
+        let now = Date(timeIntervalSince1970: 1_787_100_000)
+        XCTAssertEqual(AidenInboxPromptCard.age(of: now.addingTimeInterval(-20), now: now), "now")
+        XCTAssertEqual(AidenInboxPromptCard.age(of: now.addingTimeInterval(-150), now: now), "2m")
+        XCTAssertEqual(AidenInboxPromptCard.age(of: now.addingTimeInterval(-3 * 3600 - 59), now: now), "3h")
+        XCTAssertEqual(AidenInboxPromptCard.age(of: now.addingTimeInterval(-2 * 86_400), now: now), "2d")
+        XCTAssertEqual(AidenInboxPromptCard.age(of: now.addingTimeInterval(30), now: now), "now", "A clock ahead isn't a negative age")
+    }
+}
