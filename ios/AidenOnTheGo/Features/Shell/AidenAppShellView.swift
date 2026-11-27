@@ -177,6 +177,9 @@ struct AidenAppShellView: View {
     /// shell's, presented once the drawer's cover has gone, not in the same
     /// update.
     @State private var sheetAfterDrawer: ShellSheet?
+    /// A page a sheet asked for (Run on's Manage computers): pushed once the
+    /// sheet has gone, so the push doesn't land under a closing sheet.
+    @State private var routeAfterSheet: AidenAppRoute?
     /// Each list tab's split columns.
     @State private var chatsColumns = AidenSplitColumns()
     @State private var inboxColumns = AidenSplitColumns()
@@ -473,7 +476,11 @@ struct AidenAppShellView: View {
         }
         // While the cover is up the drawer presents the flow; the shell can't.
         .aidenNewWorkPresentation(newWork, coordinator: coordinator, isActive: !drawerCoverIsUp)
-        .sheet(item: $activeSheet) { sheet in
+        .sheet(item: $activeSheet, onDismiss: {
+            guard let route = routeAfterSheet else { return }
+            routeAfterSheet = nil
+            navigation.open(route)
+        }) { sheet in
             switch sheet {
             case .runningChats:
                 AidenRunningChatsSheet(store: inboxStore) { route in
@@ -493,8 +500,8 @@ struct AidenAppShellView: View {
                     inboxStore: inboxStore,
                     onClose: { activeSheet = nil },
                     onManage: {
+                        routeAfterSheet = .machines
                         activeSheet = nil
-                        navigation.open(.machines)
                     }
                 )
             }
@@ -1098,6 +1105,8 @@ struct AidenAppShellView: View {
             // over the drawer while the drawer is up.
             .aidenNewWorkPresentation(newWork, coordinator: coordinator, ownsHaptics: false)
         }
+        // Search covers the drawer: what's under it is out of reach to VoiceOver too.
+        .accessibilityHidden(built.search.isPresented)
         .overlay { searchPage }
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: built.search.isPresented)
     }
