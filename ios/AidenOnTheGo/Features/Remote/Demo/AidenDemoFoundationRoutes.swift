@@ -664,7 +664,9 @@ enum AidenDemoFull {
     }
 
     /// The first 16 lowercase hex digits of the text's SHA-256.
-    private static func hex16(_ text: String) -> String {
+    /// The first 16 lowercase hex characters of a SHA-256, as the Mac builds
+    /// memory ids and revisions, so they are the same on every launch.
+    static func hex16(_ text: String) -> String {
         sha256(text).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 

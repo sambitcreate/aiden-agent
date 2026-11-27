@@ -107,7 +107,8 @@ final class AidenFoundationComponentsTests: XCTestCase {
         let heights = AidenAudioLevelMeter.barHeights(levels: [0.9, 2, -1, .nan, 0.5], count: 4, floor: 0.15)
         // The oldest level falls off; over-range, negative and NaN become 1, floor and floor.
         XCTAssertEqual(heights, [1, 0.15, 0.15, 0.5])
-        XCTAssertEqual(AidenAudioLevelMeter.barHeights(levels: [0.6], count: 3, floor: 0.15), [0.15, 0.15, 0.6])
+        let padded = AidenAudioLevelMeter.barHeights(levels: [0.5], count: 3, floor: 0.15)
+        XCTAssertEqual(padded, [0.15, 0.15, 0.5], "a short history pads the oldest bars")
         XCTAssertEqual(AidenAudioLevelMeter.barHeights(levels: [0.6], count: 0), [])
     }
 
@@ -251,12 +252,18 @@ final class AidenFoundationComponentsTests: XCTestCase {
                 XCTAssertEqual(bots.count, 2, "the laptop answers as in full")
             }
             for bot in bots {
-                let detail = try await client.bot(id: bot.id)
-                XCTAssertEqual(detail.id, bot.id)
-                let session = try await client.botSession(botId: bot.id)
-                XCTAssertEqual(session.botId, bot.id)
-                let memory = try await client.botMemory(botId: bot.id)
-                XCTAssertFalse(memory.memory.entries.isEmpty, bot.id)
+                do {
+                    let detail = try await client.bot(id: bot.id)
+                    XCTAssertEqual(detail.id, bot.id)
+                } catch { XCTFail("detail \(bot.id): \(error)") }
+                do {
+                    let session = try await client.botSession(botId: bot.id)
+                    XCTAssertEqual(session.botId, bot.id)
+                } catch { XCTFail("session \(bot.id): \(error)") }
+                do {
+                    let memory = try await client.botMemory(botId: bot.id)
+                    XCTAssertFalse(memory.memory.entries.isEmpty, bot.id)
+                } catch { XCTFail("memory \(bot.id): \(error)") }
             }
             // The full scenario's Inbox still has something waiting on the person.
             let rows = try await client.chatSummaries().summaries
@@ -264,11 +271,20 @@ final class AidenFoundationComponentsTests: XCTestCase {
         }
     }
 
-    func testFleetMemoryIdsAreStableAcrossLaunches() {
-        XCTAssertNotEqual(AidenDemoFleet.stableHex("bot_ledger\u{0}0"), AidenDemoFleet.stableHex("bot_quill\u{0}0"))
-        XCTAssertEqual(AidenDemoFleet.stableHex("").count, 16)
-        // FNV-1a's published offset basis: the empty string hashes to it.
-        XCTAssertEqual(AidenDemoFleet.stableHex(""), "cbf29ce484222325")
+    func testFleetMemoryIsTheSameOnEveryLaunch() async throws {
+        // Two launches build their routes separately; a memory edit names the
+        // revision and entry it read, so both must agree.
+        var reads: [AidenBotMemory] = []
+        for _ in 0..<2 {
+            let responder = AidenDemoResponder()
+            let coordinator = AidenDemoHosts.coordinator(.fleet, responder: responder)
+            let studio = try XCTUnwrap(coordinator.installationStore.installations.first { $0.instanceId == "studio" })
+            let client = AidenRemoteClient(endpoint: studio.endpoint, credential: "demo-test-credential", session: responder.session)
+            reads.append(try await client.botMemory(botId: "bot_ledger"))
+        }
+        XCTAssertEqual(reads[0].revision, reads[1].revision)
+        XCTAssertEqual(reads[0].memory.entries.map(\.id), reads[1].memory.entries.map(\.id))
+        XCTAssertFalse(reads[0].memory.entries.isEmpty)
     }
 
     func testGalleryOpensTheNamedSectionAndFallsBackToKit() {

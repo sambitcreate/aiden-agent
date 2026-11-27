@@ -165,12 +165,10 @@ enum AidenDemoFleet {
 
     private static func memory(_ bot: ExtraBot, now: Date) -> [String: Any] {
         let note = "\(bot.name) checks in at nine each morning."
-        func group(_ texts: [String], limit: Int) -> [String: Any] {
+        func group(_ target: String, _ texts: [String], limit: Int) -> [String: Any] {
             let used = texts.joined(separator: "\n§\n").utf16.count
             return [
-                "entries": texts.enumerated().map { index, text in
-                    ["id": stableHex("\(bot.id)\u{0}\(index)\u{0}\(text)"), "text": text]
-                },
+                "entries": texts.map { ["id": AidenDemoFull.hex16("\(target)\u{0}\($0)"), "text": $0] },
                 "usedChars": used,
                 "limitChars": limit,
                 "overBudget": used > limit,
@@ -178,23 +176,12 @@ enum AidenDemoFleet {
         }
         return [
             "botId": bot.id,
-            "revision": "memory_revision_\(bot.id)",
+            "revision": AidenDemoFull.hex16(note + bot.id),
             "readable": true,
-            "memory": group([note], limit: 4_400),
-            "user": group([], limit: 2_750),
+            "memory": group("memory", [note], limit: 4_400),
+            "user": group("user", [], limit: 2_750),
             "updatedAt": timestamp(now.addingTimeInterval(-86_400)),
         ]
-    }
-
-    /// Sixteen hex digits that are the same on every launch (FNV-1a), as a
-    /// memory entry's id must be.
-    static func stableHex(_ text: String) -> String {
-        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in text.utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 0x0000_0100_0000_01b3
-        }
-        return String(format: "%016llx", hash)
     }
 
     private static func object(_ json: Data) -> [String: Any] {
