@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **2026-11-27 — Settings regrouped, and Appearance is its own page.** Client-only; no Remote wire or revision change.
+  - Settings has a large "Settings" title. The Agent Slider row comes first, showing the home stop's name (a soft bar while the computer answers). One card follows with Computers ("2 of 2 online"), Appearance, Providers, Memory and Voice input. Below it, Your computers holds the default computer, new workspace permission, Approvals and Read Aloud; This iPhone holds Notifications, Show tool activity and haptics. Privacy policy, Support, License and Version come last. Memory's switch moves at once and turns back if the computer refuses.
+  - Appearance is pushed over Settings with Back instead of opening as a sheet. It has a pill control for System, Light and Dark, and the ten themes in a labelled grid: each swatch is the theme's accent with a dot of its canvas in the look the mode gives, and the chosen theme shows a check. A Lock Screen excerpts switch sets whether the Live Activity shows the end of a reply; it is the same setting as Notifications → Show reply text on Lock Screen. The ambient background and the name Home greets you by follow below.
+
 - **2026-11-27 — Three tabs, and the drawer slides out from the edge.** Client-only; no Remote wire or revision change.
   - The tabs are Chats, Bots and Workspaces. The Inbox is now a filter of Chats: an **All / Inbox** switch at the top of the list, with a dot on Inbox while chats need you. Chats remembers the filter you left it on, and the dock's Chats tab carries the dot and VoiceOver's count. Links, Catch Up, widgets and saved places that opened the Inbox open Chats on its Inbox filter. On an iPad the filter sits in the list's bar.
   - On an iPhone and a closed iPhone Duo the Inbox shares Home's header, so the computers count is no longer in its bar there; Computers stays in the drawer, and offline computers still show in the list.
