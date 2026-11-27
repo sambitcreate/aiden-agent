@@ -647,9 +647,9 @@ struct AidenBotSessionChatView: View {
                 botID: bot.id,
                 avatar: bot.avatar,
                 name: bot.name,
-                size: side,
-                // The bar's avatar settles the state; this one plays the same.
-                state: settledAvatar == .idle ? nil : settledAvatar
+                size: side
+                // Still: the bar's avatar plays the live state. A second
+                // looping sprite would only keep the screen busy.
             )
         }
     }
