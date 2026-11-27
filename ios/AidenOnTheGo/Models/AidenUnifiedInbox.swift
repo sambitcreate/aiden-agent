@@ -102,6 +102,9 @@ struct AidenUnifiedInbox: Equatable {
     /// these; the lists do not.
     var running: [AidenUnifiedInboxRow] = []
     var earlierOverflow = 0
+    /// Chats marked Done with nothing newer since, newest first, capped at
+    /// `AidenInbox.earlierLimit`. Only the Inbox's Done segment lists them.
+    var done: [AidenUnifiedInboxRow] = []
     /// Rows that need the person on online, visible machines. Ignores the
     /// machine filter and the search text.
     var needsYouCount = 0
@@ -128,6 +131,7 @@ struct AidenUnifiedInbox: Equatable {
         var updates: [Entry] = []
         var earlier: [Entry] = []
         var running: [Entry] = []
+        var done: [Entry] = []
         var seenHosts = Set<HostKey>()
         var seenRows = Set<AidenHostObjectID>()
 
@@ -169,32 +173,41 @@ struct AidenUnifiedInbox: Equatable {
 
             func entries(_ rows: [AidenInboxProjection.Row], isPinned: Bool = false) -> [Entry] {
                 rows.compactMap { row in
-                    let id = AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: row.id)
-                    guard seenRows.insert(id).inserted else { return nil }
-                    return Entry(
-                        row: AidenUnifiedInboxRow(
-                            id: id,
-                            content: .chat(row.summary, row.placement),
-                            isOnline: snapshot.isOnline,
-                            isPinned: isPinned,
-                            workspaceName: snapshot.workspaceNames[row.summary.workspaceId],
-                            offer: AidenInbox.rowOffer(
-                                for: row.summary,
-                                isOpen: row.id == openChatID,
-                                now: now,
-                                supportsReadState: snapshot.supportsReadState,
-                                supportsTriage: snapshot.supportsTriage
-                            )
-                        ),
-                        tier: row.placement.tier,
-                        sortAt: row.placement.sortAt
-                    )
+                    entry(row.summary, placement: row.placement, isPinned: isPinned)
                 }
+            }
+            func entry(_ summary: AidenChatSummary, placement: AidenInboxPlacement, isPinned: Bool = false) -> Entry? {
+                let id = AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: summary.id)
+                guard seenRows.insert(id).inserted else { return nil }
+                return Entry(
+                    row: AidenUnifiedInboxRow(
+                        id: id,
+                        content: .chat(summary, placement),
+                        isOnline: snapshot.isOnline,
+                        isPinned: isPinned,
+                        workspaceName: snapshot.workspaceNames[summary.workspaceId],
+                        offer: AidenInbox.rowOffer(
+                            for: summary,
+                            isOpen: summary.id == openChatID,
+                            now: now,
+                            supportsReadState: snapshot.supportsReadState,
+                            supportsTriage: snapshot.supportsTriage
+                        )
+                    ),
+                    tier: placement.tier,
+                    sortAt: placement.sortAt
+                )
             }
             needsYou += entries(projection.needsYou)
             pinned += entries(projection.pinned, isPinned: true)
             updates += entries(projection.updates)
             earlier += entries(projection.earlier)
+            // After every listed section, so a chat that's listed isn't Done too.
+            done += snapshot.chats.compactMap { summary in
+                guard let doneAt = Self.doneAt(summary, now: now),
+                      !searching || Self.matches(summary, searchText) else { return nil }
+                return entry(summary, placement: .hidden(doneAt))
+            }
             if snapshot.isOnline {
                 running += entries(projection.working)
             } else {
@@ -241,10 +254,12 @@ struct AidenUnifiedInbox: Equatable {
         updates.sort(by: Self.newestFirst)
         earlier.sort(by: Self.newestFirst)
         running.sort(by: Self.oldestFirst)
+        done.sort(by: Self.newestFirst)
 
         inbox.needsYou = needsYou.map(\.row)
         inbox.updates = (pinned + updates).map(\.row)
         inbox.running = running.map(\.row)
+        inbox.done = Array(done.prefix(AidenInbox.earlierLimit)).map(\.row)
         let earlierRows = earlier.map(\.row)
         if searching || showAllEarlier {
             inbox.earlier = earlierRows
@@ -254,6 +269,18 @@ struct AidenUnifiedInbox: Equatable {
             inbox.earlierOverflow = capped.overflow
         }
         return inbox
+    }
+
+    /// When a chat was marked Done, while that holds: it is idle and nothing
+    /// newer has arrived since. Nil for any other chat.
+    static func doneAt(_ summary: AidenChatSummary, now: Date) -> Date? {
+        guard summary.displayRowState == .idle, let doneAt = summary.inbox.doneAt,
+              AidenInbox.triageHold(AidenInbox.Signals(summary: summary, isOpen: false), now: now).done else { return nil }
+        return doneAt
+    }
+
+    private static func matches(_ summary: AidenChatSummary, _ searchText: String) -> Bool {
+        summary.title.localizedCaseInsensitiveContains(searchText.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// One Bot per id, the first listed.
