@@ -47,11 +47,11 @@ Efforts are S (up to a day), M (a few days), L (a week or more) and XL (a projec
 | 05 / 20 | Agent slider: composer chip, track and Settings page | Model `Menu` with an effort submenu (`AidenChatComposer.swift:197-274`) | 1B | Server contract + UI on iOS and Android | L |
 | 09 | Live voice: a call relayed through the computer, no screen share | Dictation in the composer only | 1B | Server contract (Live voice relay) + client | XL |
 | 04 | Bot chat: intro header, status chip, suggestion cards, inline actions | Bot chat | 2A | UI + demo; memory text is a server contract | M |
-| 06 | Meet your Bot: a hatch flow of look, then name, then computer | New Bot form | 2A | UI-only (`POST /bots` already takes `avatar`) | M |
+| 06 | Meet your Bot: a hatch flow of look, then name, then computer (built on iOS 2026-11-27: `AidenBotHatchView` and `AidenBotHatchFlow`, one card per step for look, name, computer when there is a choice, and what it can use; the picked look goes out as the `POST /bots` avatar) | New Bot form | 2A | UI-only (`POST /bots` already takes `avatar`) | M |
 | 10 | Bots gallery grid and templates | Bots list | 2A | UI; "Done" tiles need a server contract | M (M+ with Done) |
 | 11 | Bot profile at a glance | Bot profile sheet with inline editing | 2B | UI; editing moves to an Edit page | L |
-| 25 | Bot memory | Memory page | 2B | Copy on three platforms + UI | S + M |
-| 26 | Delete Bot | System alert | 2B | UI + client model (optimistic delete) | M |
+| 25 | Bot memory (built on iOS 2026-11-27: `AidenBotMemoryPageView`, a large title over the Bot's sprite, captions with "N of M characters", plain rows that swipe to delete or edit, and Erase memory behind `AidenConfirmCard`) | Memory page | 2B | Copy on three platforms + UI | S + M |
+| 26 | Delete Bot (built on iOS 2026-11-27: `AidenConfirmCard` replaces the alert, and `AidenBotDeleteQueue` hides the Bot at once and brings it back with a message when its Mac refuses) | System alert | 2B | UI + client model (optimistic delete) | M |
 | 15 | Workspaces: Active / Archived, "branch · N changes" | Workspaces list | 3A | Server fill (no revision) + UI | S + S/M |
 | 16 | Workspace detail: Files, Git and Artifacts tiles, mode picker, running row | Workspace detail, plus a **blank-sheet bug** | 3A | UI; Artifacts and mode Option B are server contracts | M + M |
 | 17 | Git review | Git screen with raw `.green` / `.red` / `.orange` (`:1541-1565`) | 3A | UI + demo routes | M |
