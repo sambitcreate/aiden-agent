@@ -20,8 +20,9 @@ final class AidenInboxPromptsUITests: XCTestCase {
         return app
     }
 
+    /// One of the Inbox's own segments. The Chats filter above it has an All too.
     private func segment(_ prefix: String, in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+        element("aiden.inbox-segments", in: app).buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
     }
 
     func testAnApprovalAndAQuestionAreAnsweredFromTheInbox() {
