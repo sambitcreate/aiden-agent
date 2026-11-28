@@ -402,6 +402,8 @@ struct AidenComposerSurface<
         if session.isRecording {
             AidenAudioLevelMeter(levels: session.audioLevels, maxHeight: 20)
                 .padding(.horizontal, AidenSpacing.xs)
+                // As tall as Talk, so a bottom-aligned row centres it on Stop.
+                .frame(height: actionSize)
                 .transition(reduceMotion ? .identity : .opacity)
         } else if config.showsMic, controls.offersMic {
             dictateButton
