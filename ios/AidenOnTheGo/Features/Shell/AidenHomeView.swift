@@ -226,18 +226,13 @@ struct AidenHomeHeader: View {
     private func greeting(away: Bool) -> some View {
         TimelineView(.everyMinute) { context in
             VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                HStack(spacing: AidenSpacing.m) {
-                    Text(AidenGreeting.make(date: context.date, name: AidenHomeName.resolve(host: nil, local: localName)))
-                        .aidenType(.statHero)
-                        .foregroundStyle(palette.foreground)
-                        // With the nav bar's title gone at Home, the greeting is
-                        // the screen's heading for the rotor.
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("home.greeting")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    // Revision 72: a Live call, while a computer offers one.
-                    AidenLiveVoiceHomeButton(coordinator: coordinator)
-                }
+                Text(AidenGreeting.make(date: context.date, name: AidenHomeName.resolve(host: nil, local: localName)))
+                    .aidenType(.statHero)
+                    .foregroundStyle(palette.foreground)
+                    // With the nav bar's title gone at Home, the greeting is
+                    // the screen's heading for the rotor.
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("home.greeting")
                 if away {
                     Text("Your Bots worked while you were away")
                         .aidenType(.rowValue)
@@ -755,15 +750,20 @@ final class AidenHomeComposerModel {
 struct AidenHomeComposerSlot: View {
     let flow: AidenNewWorkChatFlow
     let model: AidenHomeComposerModel
+    /// Revision 72: with it, an empty field offers a Live call in Send's place
+    /// while a connected computer offers one.
+    var liveVoice: AidenRemoteCoordinator? = nil
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     /// The keyboard is up: the person has opened the composer.
     @State private var isComposing = false
     @State private var showsEnvironment = false
+    @State private var live = AidenLiveVoiceLauncher()
 
     var body: some View {
         let picker = flow.homePicker
+        let liveTarget = liveVoice.flatMap { AidenLiveVoiceTarget.first(in: $0) }
         AidenComposerSurface(
             session: model.session,
             config: .home(),
@@ -774,17 +774,25 @@ struct AidenHomeComposerSlot: View {
                 sendLabel: String(localized: "Start chat"),
                 micIsEnabled: hasMachine,
                 micLabel: String(localized: "New voice chat"),
-                micHint: String(localized: "Starts a chat you talk to.")
+                micHint: String(localized: "Starts a chat you talk to."),
+                idleAction: liveTarget.map(AidenLiveVoiceLauncher.idleAction(for:))
             ),
             onSend: { model.send(using: flow) },
             onStop: nil,
             onToggleVoice: { AidenForegroundIntentRouter.shared.submit(homeAction: .newChatVoice) },
+            onIdleAction: liveTarget.flatMap { target in
+                liveVoice.map { coordinator in { live.open(target, coordinator: coordinator) } }
+            },
             accessory: { accessory(picker) }
         )
         // A container of its own, so the status and notice keep their own
         // identifiers instead of taking this one.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.composer")
+        .aidenLiveVoiceCover(live)
+        .task(id: liveTarget) {
+            if let liveVoice { live.openDemoOnLaunch(liveTarget, coordinator: liveVoice) }
+        }
         .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: showsChips(picker))
         .onChange(of: model.session.text) { model.textChanged() }
         .onAppear { model.aim(picker) }

@@ -1,7 +1,7 @@
 import XCTest
 
-/// Contract revision 72 on a phone (`-AidenDemoLiveVoice`): Home's Live
-/// button opens a call with the demo Mac, the captions run, Mute holds, and
+/// Contract revision 72 on a phone (`-AidenDemoLiveVoice`): the Live button in
+/// Send's place in Home's empty composer opens a call with the demo Mac, the captions run, Mute holds, and
 /// End closes it. Without the flag the Mac offers no Live calls and Home has
 /// no button. The demo call opens no microphone and reaches no network.
 final class AidenLiveVoiceUITests: XCTestCase {
@@ -57,6 +57,47 @@ final class AidenLiveVoiceUITests: XCTestCase {
         XCTAssertTrue(why.waitForExistence(timeout: 10), "The second call didn't end at its limit")
         app.buttons["live.ended.close"].firstMatch.tap()
         XCTAssertTrue(live.waitForExistence(timeout: 5), "Close didn't return to Home")
+    }
+
+    func testTypingInHomesComposerTurnsLiveBackIntoSend() {
+        let app = AidenStateMatrix.launch(scenario: .full, startingTab: "chats", extraArguments: ["-AidenDemoLiveVoice"])
+        let live = app.buttons["home.live"].firstMatch
+        XCTAssertTrue(live.waitForExistence(timeout: 15), "Home has no Live button")
+        let field = app.descendants(matching: .any).matching(NSPredicate(
+            format: "elementType == %d OR elementType == %d",
+            XCUIElement.ElementType.textField.rawValue,
+            XCUIElement.ElementType.textView.rawValue
+        )).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "Home's composer has no field")
+        field.tap()
+        field.typeText("Hi")
+        XCTAssertTrue(live.waitForNonExistence(timeout: 5), "Live stayed in Send's place with text in the field")
+    }
+
+    func testALongReplyAtTheLargestTextSizeKeepsTheCallControlsOnScreen() {
+        let app = AidenStateMatrix.launch(
+            scenario: .full,
+            appearance: .dark,
+            contentSize: .accessibilityExtraExtraExtraLarge,
+            startingTab: "chats",
+            extraArguments: ["-AidenDemoLiveVoice", "-AidenDemoLiveVoiceLongReply"]
+        )
+        let live = app.buttons["home.live"].firstMatch
+        XCTAssertTrue(live.waitForExistence(timeout: 15), "Home has no Live button")
+        live.tap()
+
+        let status = app.descendants(matching: .any)["live.status"].firstMatch
+        XCTAssertTrue(waitForLabel(of: status, containing: "Listening"), "The call read \(status.label)")
+        let captions = app.descendants(matching: .any)["live.captions"].firstMatch
+        XCTAssertTrue(captions.waitForExistence(timeout: 5), "No caption card")
+        let end = app.buttons["live.end"].firstMatch
+        let mute = app.buttons["live.mute"].firstMatch
+        XCTAssertTrue(end.isHittable, "End was pushed off screen by a long caption")
+        XCTAssertTrue(mute.isHittable, "Mute was pushed off screen by a long caption")
+        XCTAssertLessThanOrEqual(end.frame.maxY, app.windows.firstMatch.frame.maxY)
+        shoot("long-reply-ax")
+        end.tap()
+        XCTAssertTrue(live.waitForExistence(timeout: 5), "End didn't return to Home")
     }
 
     func testHomeHasNoLiveButtonWhenTheComputerOffersNoCalls() {

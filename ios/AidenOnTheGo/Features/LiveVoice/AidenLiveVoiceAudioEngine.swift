@@ -11,6 +11,10 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
     private var player: AVAudioPlayerNode?
     private var continuation: AsyncStream<AidenLiveVoiceAudioSignal>.Continuation?
     private var watchers: [Task<Void, Never>] = []
+    /// Bumped by every start and stop, so a start that was waiting on the
+    /// permission prompt while another start or a stop came along builds
+    /// nothing: only the newest start ever owns the microphone.
+    private var generation = 0
     private let playbackFormat = AVAudioFormat(
         standardFormatWithSampleRate: Double(AidenLiveVoiceWire.outputSampleRate),
         channels: 1
@@ -18,9 +22,12 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
 
     func start() async throws -> AsyncStream<AidenLiveVoiceAudioSignal> {
         stop()
+        let mine = generation
         let granted = await withCheckedContinuation { continuation in
             AVAudioApplication.requestRecordPermission { continuation.resume(returning: $0) }
         }
+        // Superseded while asking: the newer start or the stop owns the audio now.
+        guard mine == generation else { throw AidenLiveVoiceAudioError.unavailable }
         guard granted else { throw AidenLiveVoiceAudioError.microphoneDenied }
 
         let session = AVAudioSession.sharedInstance()
@@ -86,6 +93,7 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
     }
 
     func stop() {
+        generation += 1
         watchers.forEach { $0.cancel() }
         watchers = []
         player?.stop()

@@ -3,10 +3,10 @@
 ## Unreleased
 
 - **2026-11-27 — Live calls through your computer (Remote revision 72, provisional).**
-  - While a connected computer offers `live:voice`, Home shows a waveform **Live** button beside the greeting. The app asks for the opt-in in a call of its own, only when the computer lists it.
-  - Tapping the button opens a full-screen call. The Bot avatar's rings follow the speech level, and the last two caption lines show what you and Aiden said. **Camera** sends one still when the computer allows it, and **Mute** and **End** are there too. When the computer ends the call, the screen says why and offers **Call again**.
+  - While a connected computer offers `live:voice`, Home's composer shows a waveform **Live** button in Send's place while the field is empty, as in the design; typing turns it back into Send. The app asks for the opt-in in a call of its own, only when the computer lists it.
+  - Tapping the button opens a full-screen call. The call is with Aiden, not a Bot: Aiden's avatar rings follow the speech level, and the last two caption lines show what you and Aiden said. A long caption scrolls inside its card, so the controls stay on screen at every text size. **Camera** sends one still when the computer allows it, and **Mute** and **End** are there too. When the computer ends the call, the screen says why and offers **Call again**.
   - The microphone opens only for a call you started, and audio goes to your computer in 40 ms chunks, at most ten per post with one post in flight. The reply plays with voice processing, and speaking over it stops the playback.
-  - A phone call or Siri pauses the call, and leaving the app ends it. The microphone and camera prompts now mention Live calls.
+  - A phone call or Siri pauses the call, and leaving the app ends it. A muted or paused call sends silence, so the computer doesn't end it as idle, and VoiceOver announces when the call pauses, resumes or ends. The microphone and camera prompts now mention Live calls.
   - With `-AidenDemoLiveVoice`, the demo Macs offer calls with simulated levels and captions, and the microphone stays closed.
 
 - **2026-11-27 — Three tabs, and the drawer slides out from the edge.** Client-only; no Remote wire or revision change.

@@ -11,28 +11,33 @@ struct AidenLiveVoiceCallView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showsAbout = false
     @State private var showsCamera = false
+    /// The screen's height inside the safe area, which sizes the avatar and
+    /// caps the captions so the controls always stay on screen.
+    @State private var height: CGFloat = 0
 
     var body: some View {
         VStack(spacing: AidenSpacing.l) {
             topBar
-            Spacer(minLength: 0)
-            AidenLiveVoiceAvatarRings(level: model.level, state: avatarState)
-            VStack(spacing: AidenSpacing.xs) {
-                Text("Aiden")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(palette.foreground)
-                    .accessibilityAddTraits(.isHeader)
-                statusRow
+            // The middle gives way, never the bar or the controls: when even a
+            // smaller avatar and capped captions don't fit (the largest text
+            // sizes, or the ended message), it scrolls, newest at the bottom.
+            ViewThatFits(in: .vertical) {
+                middle
+                ScrollView {
+                    middle
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .defaultScrollAnchor(.bottom)
             }
-            Spacer(minLength: 0)
-            AidenLiveVoiceCaptionCard(captions: model.captions)
             controls
         }
         .padding(.horizontal, AidenSpacing.l)
         .padding(.bottom, AidenSpacing.l)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .background(palette.canvas.ignoresSafeArea())
         .task {
             if model.phase == .idle { model.start() }
@@ -41,8 +46,19 @@ struct AidenLiveVoiceCallView: View {
             if phase == .background { model.endForBackground() }
         }
         .onChange(of: model.phase) { _, phase in
-            // The person's own hang-up closes the screen; anything else stays to say why.
-            if phase == .ended(message: nil) { dismiss() }
+            // The person's own hang-up closes the screen; anything else stays to say why,
+            // and says it aloud too, since the call's audio has just gone quiet.
+            switch phase {
+            case .ended(message: nil): dismiss()
+            case .ended(message: let message?): AccessibilityNotification.Announcement(message).post()
+            default: break
+            }
+        }
+        .onChange(of: model.isPausedBySystem) { _, paused in
+            guard model.phase.isLive else { return }
+            AccessibilityNotification.Announcement(
+                paused ? String(localized: "Call paused while another call uses audio") : String(localized: "Call resumed")
+            ).post()
         }
         .onDisappear { model.end() }
         .sheet(isPresented: $showsCamera) {
@@ -55,6 +71,36 @@ struct AidenLiveVoiceCallView: View {
         // A container, so the screen's id doesn't replace its controls' own.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.call")
+    }
+
+    private var middle: some View {
+        VStack(spacing: AidenSpacing.l) {
+            Spacer(minLength: 0)
+            AidenLiveVoiceAvatarRings(level: model.level, state: avatarState, size: avatarSize)
+            VStack(spacing: AidenSpacing.xs) {
+                Text("Aiden")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(palette.foreground)
+                    .accessibilityAddTraits(.isHeader)
+                statusRow
+            }
+            Spacer(minLength: 0)
+            AidenLiveVoiceCaptionCard(captions: model.captions, maxHeight: captionMaxHeight)
+        }
+    }
+
+    /// The concept's 280 points where there's room; less on a short screen,
+    /// and less again at accessibility text sizes, which give the words room.
+    private var avatarSize: CGFloat {
+        let largest: CGFloat = dynamicTypeSize.isAccessibilitySize ? 150 : 280
+        guard height > 0 else { return largest }
+        return min(largest, max(120, height * 0.36))
+    }
+
+    /// A long reply scrolls inside the card rather than pushing the controls away.
+    private var captionMaxHeight: CGFloat {
+        guard height > 0 else { return 200 }
+        return max(120, height * (dynamicTypeSize.isAccessibilitySize ? 0.34 : 0.28))
     }
 
     private var topBar: some View {
@@ -206,17 +252,15 @@ struct AidenLiveVoiceCallView: View {
 struct AidenLiveVoiceAvatarRings: View {
     let level: Float
     let state: AidenBotAvatarState?
+    let size: CGFloat
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let still = reduceMotion || systemReduceMotion
         let swell = still ? 0 : CGFloat(level)
-        // Large text gives the captions room; the avatar steps down to fit.
-        let size: CGFloat = dynamicTypeSize.isAccessibilitySize ? 180 : 280
         ZStack {
             Circle()
                 .fill(palette.foreground.opacity(0.05))
@@ -238,38 +282,53 @@ struct AidenLiveVoiceAvatarRings: View {
     }
 }
 
-/// The running captions: what the person said, then Aiden's reply.
+/// The running captions: what the person said, then Aiden's reply. The card
+/// hugs short lines; a long reply scrolls inside it, kept on its newest words.
 struct AidenLiveVoiceCaptionCard: View {
     let captions: [AidenLiveVoiceCallModel.Caption]
+    let maxHeight: CGFloat
 
     @Environment(\.aidenPalette) private var palette
+    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         let shown = Array(captions.suffix(2))
         if !shown.isEmpty {
-            VStack(alignment: .leading, spacing: AidenSpacing.s) {
-                ForEach(shown) { caption in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(caption.role == .user ? "You" : "Aiden")
-                            .aidenType(.sectionCaption)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(palette.secondary)
-                        Text(caption.text)
-                            .aidenType(caption.role == .user ? .rowValue : .rowTitle)
-                            .foregroundStyle(caption.role == .user ? palette.secondary : palette.foreground)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .combine)
-                }
+            ScrollView {
+                lines(shown)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }
-            .padding(AidenSpacing.l)
+            .scrollBounceBehavior(.basedOnSize)
+            .defaultScrollAnchor(.bottom)
+            .frame(height: contentHeight > 0 ? min(contentHeight, maxHeight) : nil)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Captions")
             .accessibilityIdentifier("live.captions")
         }
+    }
+
+    private func lines(_ shown: [AidenLiveVoiceCallModel.Caption]) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            ForEach(shown) { caption in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(caption.role == .user ? "You" : "Aiden")
+                        .aidenType(.sectionCaption)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(palette.secondary)
+                    Text(caption.text)
+                        .aidenType(caption.role == .user ? .rowValue : .rowTitle)
+                        .foregroundStyle(caption.role == .user ? palette.secondary : palette.foreground)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(AidenSpacing.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

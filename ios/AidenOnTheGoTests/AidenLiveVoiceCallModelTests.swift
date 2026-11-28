@@ -136,10 +136,16 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
     }
 
     /// A call that's connected and has said it's ready.
-    private func readyCall(computer: Computer? = nil, microphone: Microphone? = nil) async -> AidenLiveVoiceCallModel {
+    private func readyCall(
+        computer: Computer? = nil,
+        microphone: Microphone? = nil,
+        keepAliveInterval: Duration = .seconds(60)
+    ) async -> AidenLiveVoiceCallModel {
         let computer = computer ?? Computer()
         let microphone = microphone ?? Microphone()
-        let model = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: microphone)
+        let model = AidenLiveVoiceCallModel(
+            machineName: "Studio Mac", transport: computer, audio: microphone, keepAliveInterval: keepAliveInterval
+        )
         model.start()
         XCTAssertEqual(model.phase, .connecting)
         await eventually("the microphone to open") { microphone.isOpen && computer.state.withLock { $0.starts } == 1 }
@@ -177,7 +183,7 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         model.end()
     }
 
-    func testMutedAudioNeverLeavesThePhone() async {
+    func testMutedAudioReachesTheComputerOnlyAsSilence() async {
         let computer = Computer()
         let microphone = Microphone()
         let model = await readyCall(computer: computer, microphone: microphone)
@@ -188,11 +194,42 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         // Each muted chunk shows as silence on the meter once it's been heard.
         await eventually("the muted chunks to be heard") { model.levels.count == 8 }
         XCTAssertEqual(Set(model.levels), [0])
+        // The words stay on the phone, but the call keeps sending, so the
+        // computer never takes a muted call for an idle one.
+        await eventually("the muted stretch to be posted") { computer.posted.count == 8 * Self.chunk }
+        XCTAssertEqual(computer.posted, Data(count: 8 * Self.chunk))
         model.toggleMute()
         for marker in UInt8(9)...12 { microphone.hear(marker) }
 
-        await eventually("the unmuted audio to be posted") { computer.posted.count == 4 * Self.chunk }
-        XCTAssertEqual(computer.posted, (UInt8(9)...12).reduce(into: Data()) { $0.append(Data(repeating: $1, count: Self.chunk)) })
+        await eventually("the unmuted audio to be posted") { computer.posted.count == 12 * Self.chunk }
+        XCTAssertEqual(
+            computer.posted.suffix(4 * Self.chunk),
+            (UInt8(9)...12).reduce(into: Data()) { $0.append(Data(repeating: $1, count: Self.chunk)) }
+        )
+        model.end()
+    }
+
+    func testAHeldCallWithAQuietMicrophoneStillReachesTheComputer() async {
+        let computer = Computer()
+        let microphone = Microphone()
+        let model = await readyCall(computer: computer, microphone: microphone, keepAliveInterval: .milliseconds(20))
+
+        // Live and unmuted with nothing heard: nothing is invented.
+        try? await Task.sleep(for: .milliseconds(80))
+        XCTAssertTrue(computer.posted.isEmpty)
+
+        // iOS stops the microphone while a phone call has the audio.
+        microphone.signal(.interruption(began: true))
+        await eventually("the pause") { model.isPausedBySystem }
+        await eventually("silence to reach the computer") { computer.posted.count >= 4 * Self.chunk }
+        XCTAssertEqual(computer.posted, Data(count: computer.posted.count), "a held call sends only silence")
+        XCTAssertTrue(model.phase.isLive)
+
+        microphone.signal(.interruption(began: false))
+        await eventually("the resume") { !model.isPausedBySystem }
+        model.toggleMute()
+        let beforeMute = computer.state.withLock { $0.posts.count }
+        await eventually("a muted call to keep reaching the computer") { computer.state.withLock { $0.posts.count } > beforeMute }
         model.end()
     }
 
@@ -378,12 +415,17 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         microphone.signal(.interruption(began: true))
         await eventually("the pause") { model.isPausedBySystem }
         XCTAssertEqual(microphone.flushes, 1)
-        for marker in UInt8(1)...6 { microphone.hear(marker) }
+        // One whole post's worth each side of the pause.
+        for marker in UInt8(1)...4 { microphone.hear(marker) }
         microphone.signal(.interruption(began: false))
         await eventually("the resume") { !model.isPausedBySystem }
-        for marker in UInt8(7)...10 { microphone.hear(marker) }
-        await eventually("the audio after the pause") { computer.posted.count == 4 * Self.chunk }
-        XCTAssertEqual(computer.posted.first, 7, "nothing heard during the pause is sent")
+        for marker in UInt8(5)...8 { microphone.hear(marker) }
+        await eventually("the audio after the pause") { computer.posted.count == 8 * Self.chunk }
+        XCTAssertEqual(computer.posted.prefix(4 * Self.chunk), Data(count: 4 * Self.chunk), "what's heard during the pause goes as silence")
+        XCTAssertEqual(
+            computer.posted.suffix(4 * Self.chunk),
+            (UInt8(5)...8).reduce(into: Data()) { $0.append(Data(repeating: $1, count: Self.chunk)) }
+        )
         model.end()
     }
 }

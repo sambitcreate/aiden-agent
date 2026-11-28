@@ -78,6 +78,10 @@ final class AidenLiveVoiceCallModel {
     static let pendingLimit = 64_000
     /// Chunks gathered before a post, so a call doesn't post every 40 ms.
     static let chunksPerPost = 4
+    /// How often a held call (muted, or paused by the system) checks that
+    /// something reached the computer. The computer ends a call that sends
+    /// nothing for a minute, so a hold sends silence well inside that.
+    nonisolated static let defaultKeepAliveInterval: Duration = .seconds(15)
 
     let machineName: String
     private(set) var phase: Phase = .idle
@@ -98,13 +102,22 @@ final class AidenLiveVoiceCallModel {
     @ObservationIgnored private var isSending = false
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var sendTask: Task<Void, Never>?
+    @ObservationIgnored private let keepAliveInterval: Duration
+    /// Audio was queued since the last keep-alive check.
+    @ObservationIgnored private var queuedSinceCheck = false
     /// The best-effort hang-up sent to the computer, kept so a test can wait on it.
     @ObservationIgnored private(set) var hangUp: Task<Void, Never>?
 
-    init(machineName: String, transport: any AidenLiveVoiceTransport, audio: any AidenLiveVoiceAudioIO) {
+    init(
+        machineName: String,
+        transport: any AidenLiveVoiceTransport,
+        audio: any AidenLiveVoiceAudioIO,
+        keepAliveInterval: Duration = AidenLiveVoiceCallModel.defaultKeepAliveInterval
+    ) {
         self.machineName = machineName
         self.transport = transport
         self.audio = audio
+        self.keepAliveInterval = keepAliveInterval
     }
 
     /// The level the avatar rings follow: the newest one.
@@ -182,6 +195,13 @@ final class AidenLiveVoiceCallModel {
         self.session = session
         offersCamera = session.camera
         tasks.append(Task { [weak self] in await self?.listen(signals, id) })
+        tasks.append(Task { [weak self, keepAliveInterval] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: keepAliveInterval)
+                guard let self, id == self.callID, !Task.isCancelled else { return }
+                self.keepAlive()
+            }
+        })
         await readEvents(session, id)
     }
 
@@ -226,8 +246,11 @@ final class AidenLiveVoiceCallModel {
             guard id == callID else { return }
             switch signal {
             case let .input(pcm, level):
-                guard !isMuted, !isPausedBySystem else {
+                if isMuted || isPausedBySystem {
+                    // Held audio goes as silence: the words stay on the phone,
+                    // and the computer still hears that the call is there.
                     if phase != .speaking { record(0) }
+                    enqueue(Data(count: pcm.count))
                     continue
                 }
                 if phase != .speaking { record(level) }
@@ -242,7 +265,17 @@ final class AidenLiveVoiceCallModel {
         }
     }
 
+    /// A held call whose microphone has gone quiet (iOS stops it while a
+    /// phone call or Siri has the audio) sends one post of silence, so the
+    /// computer doesn't end it as idle.
+    private func keepAlive() {
+        defer { queuedSinceCheck = false }
+        guard isMuted || isPausedBySystem, !queuedSinceCheck, let session else { return }
+        enqueue(Data(count: session.chunkBytes * Self.chunksPerPost))
+    }
+
     private func enqueue(_ pcm: Data) {
+        queuedSinceCheck = true
         pending.append(pcm)
         if pending.count > Self.pendingLimit {
             // Whole samples only: both sizes are even, so the cut is too.
@@ -314,6 +347,7 @@ final class AidenLiveVoiceCallModel {
         isReady = false
         isSending = false
         pending = Data()
+        queuedSinceCheck = false
         levels = []
         isPausedBySystem = false
         phase = .ended(message: message)
