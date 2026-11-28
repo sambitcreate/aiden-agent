@@ -19,15 +19,32 @@ final class AidenWorkspacesListGitTests: XCTestCase {
         XCTAssertEqual(AidenWorkspaceRowDetail.text(branch: "  \n", uncommitted: 4, fallback: "Ask"), "Ask")
     }
 
-    func testOnlyTheActiveListWaitsOnTheComputerWithSkeletons() {
+    func testTheListWaitsOnTheComputerWithSkeletonsOnlyWhileRowsAreOnTheirWay() {
         typealias Placeholder = AidenWorkspacesListPlaceholder
         XCTAssertEqual(
             Placeholder.resolve(scope: .active, connectionState: .connecting, hasLoadedWorkspaces: false, rowCount: 0),
             .loading
         )
-        // Archive state lives on the phone, so it never shows a skeleton.
+        // Nothing archived on this phone: Archived is empty however the
+        // computer is doing.
         XCTAssertEqual(
             Placeholder.resolve(scope: .archived, connectionState: .connecting, hasLoadedWorkspaces: false, rowCount: 0),
+            .empty(.archived)
+        )
+        // Archived ids on the phone name rows the computer's list still has
+        // to bring, so Archived waits for it too.
+        XCTAssertEqual(
+            Placeholder.resolve(
+                scope: .archived, connectionState: .connecting, hasLoadedWorkspaces: false, rowCount: 0,
+                hasArchivedWorkspaces: true
+            ),
+            .loading
+        )
+        XCTAssertEqual(
+            Placeholder.resolve(
+                scope: .archived, connectionState: .connected, hasLoadedWorkspaces: true, rowCount: 0,
+                hasArchivedWorkspaces: true
+            ),
             .empty(.archived)
         )
         // A reconnect after the first list keeps the list's own empty state.
@@ -43,6 +60,21 @@ final class AidenWorkspacesListGitTests: XCTestCase {
             Placeholder.resolve(scope: .active, connectionState: .connecting, hasLoadedWorkspaces: false, rowCount: 2),
             .none
         )
+    }
+
+    func testSeveralMachinesShowSkeletonsWhileAnyIsStillBringingItsList() {
+        typealias Placeholder = AidenWorkspacesListPlaceholder
+        let studioConnecting = Placeholder.HostLoad(connectionState: .connecting, hasLoadedWorkspaces: false)
+        let laptopConnecting = Placeholder.HostLoad(connectionState: .connecting, hasLoadedWorkspaces: false)
+        let studioEmpty = Placeholder.HostLoad(connectionState: .connected, hasLoadedWorkspaces: false)
+        let laptopOffline = Placeholder.HostLoad(connectionState: .offline(message: "Asleep"), hasLoadedWorkspaces: false)
+        // A cold launch with two Macs: skeletons, not "No Workspaces".
+        XCTAssertEqual(Placeholder.resolve(scope: .active, hosts: [studioConnecting, laptopConnecting], rowCount: 0), .loading)
+        // One answered with nothing while the other is still connecting.
+        XCTAssertEqual(Placeholder.resolve(scope: .active, hosts: [studioEmpty, laptopConnecting], rowCount: 0), .loading)
+        // Every machine has answered or can't: the list is empty.
+        XCTAssertEqual(Placeholder.resolve(scope: .active, hosts: [studioEmpty, laptopOffline], rowCount: 0), .empty(.active))
+        XCTAssertEqual(Placeholder.resolve(scope: .active, hosts: [studioConnecting, laptopOffline], rowCount: 3), .none)
     }
 
     // MARK: Commit scope
@@ -125,11 +157,132 @@ final class AidenWorkspacesListGitTests: XCTestCase {
         XCTAssertEqual(lines[2].body, "--- a/notes.md")
     }
 
+    /// Plain `diff -u` output of several files has no "diff --git" lines;
+    /// the second file's headers still read as headers once the first
+    /// file's hunk has used up the lines it declared.
+    func testASecondFileWithoutAGitSeparatorStartsWithHeaders() {
+        let diff = """
+        --- a/one.txt
+        +++ b/one.txt
+        @@ -1,2 +1,2 @@
+         kept
+        -old
+        +new
+        --- a/two.txt
+        +++ b/two.txt
+        @@ -1 +1,2 @@
+         first
+        +second
+        """
+        let lines = AidenGitDiffLine.parse(diff)
+        XCTAssertEqual(
+            lines.map(\.kind),
+            [.header, .header, .hunk, .context, .removed, .added, .header, .header, .hunk, .context, .added]
+        )
+    }
+
     func testDiffWithoutHeadersStillSortsItsLines() {
         let lines = AidenGitDiffLine.parse("+added\n-removed\n kept")
         XCTAssertEqual(lines.map(\.kind), [.added, .removed, .context])
         XCTAssertEqual(lines.map(\.body), ["added", "removed", "kept"])
         XCTAssertTrue(AidenGitDiffLine.parse("").isEmpty)
+    }
+
+    // MARK: Git model
+
+    private struct DemoGit {
+        let responder: AidenDemoResponder
+        let instanceId: String
+        let client: AidenRemoteClient
+        let root = "/workspaces/\(AidenDemoFull.gitWorkspaceId)/git"
+        let workspace = AidenDemoFull.gitWorkspaceId
+    }
+
+    private func demoGit() throws -> DemoGit {
+        let responder = AidenDemoResponder()
+        let coordinator = AidenDemoHosts.coordinator(.full, responder: responder)
+        let installation = try XCTUnwrap(coordinator.installationStore.installations.first)
+        let client = AidenRemoteClient(endpoint: installation.endpoint, credential: "demo-test-credential", session: responder.session)
+        return DemoGit(responder: responder, instanceId: installation.id, client: client)
+    }
+
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("Timed out: \(what)") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// Tapping one file and then another shows the second file's diff
+    /// whichever answer arrives last, and a diff that lands after its sheet
+    /// was closed never opens.
+    func testOnlyTheNewestDiffRequestIsShown() async throws {
+        let git = try demoGit()
+        let model = AidenWorkspaceGitModel()
+        await model.refresh(client: git.client, workspaceId: git.workspace, isCurrent: { true })
+        let files = try XCTUnwrap(model.review?.files)
+        XCTAssertEqual(files.count, 2)
+        func asked() -> Int { git.responder.requests(instanceId: git.instanceId).filter { $0 == "POST \(git.root)/diff" }.count }
+
+        // The first file's answer is parked behind its own hold, the second
+        // file's behind a newer one, so the first answer lands last.
+        let releaseFirst = git.responder.hold(instanceId: git.instanceId, path: "\(git.root)/diff")
+        let first = Task { await model.diff(client: git.client, workspaceId: git.workspace, file: files[0], isCurrent: { true }) }
+        try await waitUntil("the first diff asks") { asked() == 1 }
+        let releaseSecond = git.responder.hold(instanceId: git.instanceId, path: "\(git.root)/diff")
+        let second = Task { await model.diff(client: git.client, workspaceId: git.workspace, file: files[1], isCurrent: { true }) }
+        try await waitUntil("the second diff asks") { asked() == 2 }
+        releaseSecond()
+        await second.value
+        XCTAssertEqual(model.selectedDiff?.displayPath, files[1].displayPath)
+        releaseFirst()
+        await first.value
+        XCTAssertEqual(model.selectedDiff?.displayPath, files[1].displayPath, "An older tap's late diff replaced the newer one")
+
+        model.dismissDiff()
+        let closing = git.responder.hold(instanceId: git.instanceId, path: "\(git.root)/diff")
+        let late = Task { await model.diff(client: git.client, workspaceId: git.workspace, file: files[0], isCurrent: { true }) }
+        try await waitUntil("the late diff asks") { asked() == 3 }
+        model.dismissDiff()
+        closing()
+        await late.value
+        XCTAssertNil(model.selectedDiff, "A diff that arrived after its sheet closed opened anyway")
+    }
+
+    /// A commit the computer made counts as made even when the refresh after
+    /// it fails, so the page can clear the message it committed.
+    func testACommitReportsSuccessEvenWhenTheRefreshAfterItFails() async throws {
+        let git = try demoGit()
+        let model = AidenWorkspaceGitModel()
+        await model.refresh(client: git.client, workspaceId: git.workspace, isCurrent: { true })
+        XCTAssertTrue(model.canCommitReviewedChanges)
+
+        git.responder.fail(instanceId: git.instanceId, path: "\(git.root)/review", code: .notConnectedToInternet)
+        let committed = await model.commit(
+            client: git.client, workspaceId: git.workspace, message: "Retry uploads", stagedOnly: false, isCurrent: { true }
+        )
+        XCTAssertTrue(committed)
+        XCTAssertNotNil(model.errorMessage, "The failed refresh said nothing")
+        XCTAssertFalse(model.canRetryPendingMutation, "A finished commit was kept for a retry")
+    }
+
+    /// A review that couldn't be read keeps saying so after its alert is
+    /// dismissed, and the next successful read clears it.
+    func testAReviewThatFailedToLoadIsUnavailableUntilARetryWorks() async throws {
+        let git = try demoGit()
+        let model = AidenWorkspaceGitModel()
+        git.responder.fail(instanceId: git.instanceId, path: "\(git.root)/review", code: .notConnectedToInternet)
+        await model.refresh(client: git.client, workspaceId: git.workspace, isCurrent: { true })
+        XCTAssertNil(model.review)
+        XCTAssertNotNil(model.loadFailure)
+        model.errorMessage = nil
+        XCTAssertNotNil(model.loadFailure, "Dismissing the alert forgot that the review never arrived")
+
+        let fresh = try demoGit()
+        await model.refresh(client: fresh.client, workspaceId: fresh.workspace, isCurrent: { true })
+        XCTAssertNotNil(model.review)
+        XCTAssertNil(model.loadFailure)
     }
 
     // MARK: Demo Git

@@ -30,15 +30,56 @@ struct AidenGitDiffLine: Equatable, Sendable {
     static func parse(_ diff: String) -> [AidenGitDiffLine] {
         var lines = diff.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         if lines.last == "" { lines.removeLast() }
-        var inHunk = false
+        var hunk: HunkBudget?
         return lines.map { line in
-            let kind = classify(line, inHunk: inHunk)
+            let kind = classify(line, inHunk: hunk != nil)
             switch kind {
-            case .hunk: inHunk = true
-            case .header: inHunk = false
-            default: break
+            case .hunk: hunk = HunkBudget(header: line)
+            case .header: hunk = nil
+            default:
+                // A hunk ends once its declared lines are used up, so the
+                // next file's "---" and "+++" read as headers even without a
+                // "diff --git" line between files.
+                hunk?.consume(kind, isMarker: line.hasPrefix("\\"))
+                if hunk?.isSpent == true { hunk = nil }
             }
             return AidenGitDiffLine(kind: kind, raw: line)
+        }
+    }
+
+    /// The old and new line counts a hunk header declares. A header without
+    /// readable counts never runs out, so its hunk lasts to the next header.
+    private struct HunkBudget {
+        var old: Int?
+        var new: Int?
+
+        init(header: String) {
+            // "@@ -a[,b] +c[,d] @@": a missing count means one line.
+            let fields = header.split(separator: " ")
+            func count(_ prefix: Character) -> Int? {
+                guard let field = fields.first(where: { $0.first == prefix && $0.count > 1 }) else { return nil }
+                let parts = field.dropFirst().split(separator: ",", omittingEmptySubsequences: false)
+                guard parts.count <= 2, Int(parts[0]) != nil else { return nil }
+                return parts.count == 2 ? Int(parts[1]) : 1
+            }
+            old = count("-")
+            new = count("+")
+            if old == nil || new == nil { old = nil; new = nil }
+        }
+
+        mutating func consume(_ kind: Kind, isMarker: Bool) {
+            guard !isMarker, let oldCount = old, let newCount = new else { return }
+            switch kind {
+            case .removed: old = oldCount - 1
+            case .added: new = newCount - 1
+            case .context: old = oldCount - 1; new = newCount - 1
+            case .header, .hunk: break
+            }
+        }
+
+        var isSpent: Bool {
+            guard let old, let new else { return false }
+            return old <= 0 && new <= 0
         }
     }
 

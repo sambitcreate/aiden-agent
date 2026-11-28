@@ -50,16 +50,50 @@ enum AidenWorkspacesListPlaceholder: Equatable, Sendable {
     /// The scope has nothing in it.
     case empty(AidenWorkspacesListScope)
 
+    /// One machine the list draws from: whether it is still connecting and
+    /// whether its first workspace list has arrived.
+    struct HostLoad: Equatable, Sendable {
+        let connectionState: AidenRemoteConnectionState
+        let hasLoadedWorkspaces: Bool
+
+        /// Connecting with nothing loaded yet, so an empty list says nothing.
+        var isWaiting: Bool { connectionState == .connecting && !hasLoadedWorkspaces }
+    }
+
     static func resolve(
         scope: AidenWorkspacesListScope,
         connectionState: AidenRemoteConnectionState,
         hasLoadedWorkspaces: Bool,
-        rowCount: Int
+        rowCount: Int,
+        hasArchivedWorkspaces: Bool = false
+    ) -> AidenWorkspacesListPlaceholder {
+        resolve(
+            scope: scope,
+            hosts: [HostLoad(connectionState: connectionState, hasLoadedWorkspaces: hasLoadedWorkspaces)],
+            rowCount: rowCount,
+            hasArchivedWorkspaces: hasArchivedWorkspaces
+        )
+    }
+
+    /// With several machines the list waits while any of them is still on
+    /// its way, so a cold launch shows skeletons rather than "No Workspaces".
+    static func resolve(
+        scope: AidenWorkspacesListScope,
+        hosts: [HostLoad],
+        rowCount: Int,
+        hasArchivedWorkspaces: Bool = false
     ) -> AidenWorkspacesListPlaceholder {
         if rowCount > 0 { return .none }
-        // Archive state is on this device, so only the active half waits on
-        // the computer.
-        if scope == .active, connectionState == .connecting, !hasLoadedWorkspaces { return .loading }
+        let isWaiting = hosts.contains(where: \.isWaiting)
+        switch scope {
+        case .active:
+            if isWaiting { return .loading }
+        case .archived:
+            // Which workspaces are archived is this device's, but the rows
+            // themselves come from the computer's list: with archived ids
+            // and no list yet, they are on their way, not missing.
+            if isWaiting, hasArchivedWorkspaces { return .loading }
+        }
         return .empty(scope)
     }
 }

@@ -47,10 +47,16 @@ struct AidenWorkspaceGitView: View {
         return model.lastMessage
     }
 
+    /// A review that never arrived says why on the page, with a retry, so
+    /// its failure needs no alert as well.
+    private var unavailableReason: String? {
+        model.review == nil ? model.loadFailure : nil
+    }
+
     var body: some View {
         confirmations
             .alert("Git", isPresented: Binding(
-                get: { model.errorMessage != nil },
+                get: { model.errorMessage != nil && unavailableReason == nil },
                 set: { if !$0 { model.errorMessage = nil } }
             )) {
                 Button("OK", role: .cancel) { model.errorMessage = nil }
@@ -63,10 +69,12 @@ struct AidenWorkspaceGitView: View {
             files: files.map(AidenGitReviewFile.init),
             included: scope.includedIds(in: files),
             message: $commitMessage,
-            isLoading: model.isLoading && model.review == nil,
+            isLoading: model.review == nil && model.loadFailure == nil,
             isCommitting: isCommitting,
             canCommitSnapshot: model.canCommitReviewedChanges && target.isConnected,
             hiddenChanges: model.hiddenChangeCount,
+            unavailableReason: unavailableReason,
+            onRetry: { Task { await refresh() } },
             notice: notice,
             onOpenFile: { file in openDiff(fileId: file.id, comparisonMode: false) },
             onCommit: { isConfirmingCommit = true }
@@ -81,9 +89,14 @@ struct AidenWorkspaceGitView: View {
         }
         .sheet(item: Binding(
             get: { isShowingComparison ? nil : model.selectedDiff },
-            set: { model.selectedDiff = $0 }
+            set: { if $0 == nil { model.dismissDiff() } }
         )) { diff in diffSheet(diff) }
         .sheet(isPresented: $isShowingComparison) { comparisonSheet }
+        // A comparison diff still on its way when Compare closes must not
+        // open over the review as if it were a working-tree diff.
+        .onChange(of: isShowingComparison) { _, isShowing in
+            if !isShowing { model.dismissDiff() }
+        }
     }
 
     private var moreMenu: some View {
@@ -293,7 +306,7 @@ struct AidenWorkspaceGitView: View {
             }
             .sheet(item: Binding(
                 get: { isShowingComparison ? model.selectedDiff : nil },
-                set: { model.selectedDiff = $0 }
+                set: { if $0 == nil { model.dismissDiff() } }
             )) { diff in diffSheet(diff) }
         }
     }
@@ -305,7 +318,7 @@ struct AidenWorkspaceGitView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { model.selectedDiff = nil }
+                        Button("Done") { model.dismissDiff() }
                     }
                 }
         }
@@ -335,14 +348,18 @@ struct AidenWorkspaceGitView: View {
         isCommitting = true
         defer { isCommitting = false }
         await withRemoteContext { client, context in
-            await model.commit(
+            let committed = await model.commit(
                 client: client,
                 workspaceId: workspace.id,
                 message: message,
                 stagedOnly: stagedOnly,
                 isCurrent: { coordinator.holds(context) }
             )
-            guard coordinator.holds(context), model.errorMessage == nil, !model.canRetryPendingMutation else { return }
+            // Clear only the message that was committed: a refresh that failed
+            // afterwards doesn't undo the commit, and words typed while it ran
+            // are a new message.
+            guard committed, coordinator.holds(context),
+                  commitMessage.trimmingCharacters(in: .whitespacesAndNewlines) == message else { return }
             commitMessage = ""
         }
     }

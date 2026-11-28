@@ -860,14 +860,20 @@ final class AidenWorkspaceGitModel {
     var commitCapability: AidenGitCapability?
     var branches: AidenGitBranches?
     var branchesSnapshotId: String?
-    var worktrees: [AidenGitWorktree] = []
     var comparison: AidenGitComparison?
     var selectedDiff: AidenGitDiff?
     var pushCapability: AidenGitPushCapability?
     var pushSnapshotId: String?
     var isLoading = false
     var errorMessage: String?
+    /// Why the last read of the review failed, kept after its alert is
+    /// dismissed so a review that never arrived never reads as a clean tree.
+    /// Nil while a read is under way and once one succeeds.
+    var loadFailure: String?
     var lastMessage: String?
+    /// Bumped by every diff request and by `dismissDiff`, so only the newest
+    /// request's answer is shown and none arrives after its sheet closed.
+    private var diffGeneration = 0
     private var pendingMutation: AidenPendingGitMutation?
     private let haptics: any AidenHapticEmitting
     private let hapticScope = UUID()
@@ -912,7 +918,9 @@ final class AidenWorkspaceGitModel {
     /// Reads Git on the target's machine, once it's connected.
     func refresh(on target: AidenWorkspaceGitTarget, workspaceId: String) async {
         guard target.isConnected else {
-            errorMessage = String(localized: "Connect to Aiden Agent to use Git.")
+            let message = String(localized: "Connect to Aiden Agent to use Git.")
+            errorMessage = message
+            loadFailure = message
             return
         }
         guard let client = target.client() else { return }
@@ -927,6 +935,7 @@ final class AidenWorkspaceGitModel {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
+        loadFailure = nil
         defer { isLoading = false }
         do {
             let reviewResult = try await client.gitReview(workspaceId: workspaceId)
@@ -942,12 +951,12 @@ final class AidenWorkspaceGitModel {
                 branches = value
                 branchesSnapshotId = branchResult.snapshotId
             }
-            let worktreeResult = try await client.gitWorktrees(workspaceId: workspaceId)
-            guard isCurrent() else { return }
-            if case .worktrees(let value) = worktreeResult.result { worktrees = value.worktrees }
+        } catch let error where aidenIsCancellation(error) {
+            return
         } catch {
             guard isCurrent() else { return }
             errorMessage = error.localizedDescription
+            loadFailure = error.localizedDescription
         }
     }
 
@@ -958,6 +967,8 @@ final class AidenWorkspaceGitModel {
         comparisonMode: Bool = false,
         isCurrent: @MainActor () -> Bool
     ) async {
+        diffGeneration += 1
+        let generation = diffGeneration
         do {
             let result = comparisonMode
                 ? try await client.gitComparisonDiff(
@@ -970,25 +981,34 @@ final class AidenWorkspaceGitModel {
                     snapshotId: reviewSnapshotId ?? "",
                     fileId: file.id
                 )
-            guard isCurrent() else { return }
+            guard isCurrent(), generation == diffGeneration else { return }
             if case .diff(let value) = result.result { selectedDiff = value }
         } catch {
-            guard isCurrent() else { return }
+            guard isCurrent(), generation == diffGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
-    func commit(client: AidenRemoteClient, workspaceId: String, message: String, stagedOnly: Bool, isCurrent: @escaping @MainActor () -> Bool) async {
-        guard canCommitReviewedChanges else { return }
+    /// Closes the shown diff and drops any diff still on its way.
+    func dismissDiff() {
+        diffGeneration += 1
+        selectedDiff = nil
+    }
+
+    /// True once the computer has made the commit, whether or not the
+    /// refresh after it worked.
+    @discardableResult
+    func commit(client: AidenRemoteClient, workspaceId: String, message: String, stagedOnly: Bool, isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
+        guard canCommitReviewedChanges else { return false }
         let operation = AidenPendingGitMutation.commit(
             UUID(),
             snapshot: reviewSnapshotId ?? "",
             message: message,
             stagedOnly: stagedOnly
         )
-        if await execute(operation, client: client, workspaceId: workspaceId, isCurrent: isCurrent) {
-            await refresh(client: client, workspaceId: workspaceId, isCurrent: isCurrent)
-        }
+        guard await execute(operation, client: client, workspaceId: workspaceId, isCurrent: isCurrent) else { return false }
+        await refresh(client: client, workspaceId: workspaceId, isCurrent: isCurrent)
+        return true
     }
 
     func checkout(client: AidenRemoteClient, workspaceId: String, branch: String, isCurrent: @escaping @MainActor () -> Bool) async {

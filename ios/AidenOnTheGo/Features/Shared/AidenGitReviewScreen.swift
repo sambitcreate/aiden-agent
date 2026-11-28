@@ -63,6 +63,10 @@ struct AidenGitReviewScreen: View {
     /// Changes the computer counted but didn't share, shown in place of
     /// "Nothing to commit" so a hidden change never reads as a clean tree.
     var hiddenChanges: Int?
+    /// Why the review couldn't be read, shown in place of the files so an
+    /// unknown tree never reads as a clean one.
+    var unavailableReason: String?
+    var onRetry: (() -> Void)?
     /// A line under the files: why some aren't included, or why Commit waits.
     var notice: String?
     /// With a toggle each file's mark is a checkbox; without one the marks
@@ -82,6 +86,8 @@ struct AidenGitReviewScreen: View {
         isCommitting: Bool = false,
         canCommitSnapshot: Bool = true,
         hiddenChanges: Int? = nil,
+        unavailableReason: String? = nil,
+        onRetry: (() -> Void)? = nil,
         notice: String? = nil,
         onToggleFile: ((AidenGitReviewFile) -> Void)? = nil,
         onOpenFile: ((AidenGitReviewFile) -> Void)? = nil,
@@ -95,6 +101,8 @@ struct AidenGitReviewScreen: View {
         self.isCommitting = isCommitting
         self.canCommitSnapshot = canCommitSnapshot
         self.hiddenChanges = hiddenChanges
+        self.unavailableReason = unavailableReason
+        self.onRetry = onRetry
         self.notice = notice
         self.onToggleFile = onToggleFile
         self.onOpenFile = onOpenFile
@@ -169,6 +177,15 @@ struct AidenGitReviewScreen: View {
                     .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                     .padding(.vertical, AidenSpacing.m)
                     .accessibilityHidden(true)
+            } else if files.isEmpty, let unavailableReason {
+                AidenSettingsRow(
+                    icon: "exclamationmark.triangle",
+                    title: "Changes unavailable",
+                    subtitle: "\(unavailableReason)",
+                    accessory: onRetry == nil ? .none : .value("Try Again"),
+                    action: onRetry
+                )
+                .accessibilityIdentifier("git-review-unavailable")
             } else if files.isEmpty, let hiddenChanges {
                 AidenSettingsRow(
                     icon: "eye.slash",
@@ -235,9 +252,14 @@ struct AidenGitFileRow: View {
         .aidenSeparatorInset(AidenSettingsTokens.rowHPadding + AidenSettingsTokens.minimumHitSize - AidenSpacing.xs)
     }
 
+    /// A checkbox only when it toggles; otherwise a plain check or dash, so a
+    /// mark the person can't change never looks like a control.
     @ViewBuilder
     private var mark: some View {
-        let symbol = Image(systemName: isIncluded ? "checkmark.square.fill" : "square")
+        let name = onToggle == nil
+            ? (isIncluded ? "checkmark" : "minus")
+            : (isIncluded ? "checkmark.square.fill" : "square")
+        let symbol = Image(systemName: name)
             .aidenType(.rowTitle)
             .foregroundStyle(isIncluded ? palette.foreground : palette.secondary)
             .frame(width: AidenSettingsTokens.minimumHitSize, height: AidenSettingsTokens.minimumHitSize)

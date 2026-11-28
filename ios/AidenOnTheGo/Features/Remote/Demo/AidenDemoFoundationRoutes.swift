@@ -591,7 +591,7 @@ enum AidenDemoFull {
         let snapshot = "snap_demo_01"
         // Review, branches and push-capability carry the snapshot's capability,
         // as the Mac sends them; here everything is allowed.
-        func envelope(_ operation: String, _ result: [String: Any], capability: Bool = true) -> Data {
+        @Sendable func envelope(_ operation: String, _ result: [String: Any], capability: Bool = true) -> Data {
             var body: [String: Any] = ["operationId": "op_\(operation)", "status": "snapshot", "snapshotId": snapshot, "result": result]
             if capability { body["capability"] = ["allowed": true] }
             return data(body)
@@ -637,7 +637,7 @@ enum AidenDemoFull {
         // Mutations are accepted (202, as a real Mac answers them), succeed
         // and leave the fixture as it was, so the review reads the same after
         // a commit, as a Mac would after a refresh that raced the commit.
-        func mutation(_ operation: String, _ message: String, branch: String? = "feature/mobile", extra: [String: Any] = [:]) -> Data {
+        @Sendable func mutation(_ operation: String, _ message: String, branch: String? = "feature/mobile", extra: [String: Any] = [:]) -> Data {
             var result: [String: Any] = ["kind": "mutation", "message": message]
             if let branch { result["branch"] = branch }
             result.merge(extra) { _, new in new }

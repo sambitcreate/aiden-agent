@@ -100,12 +100,13 @@ final class AidenWorkspacesGitUITests: XCTestCase {
                 "Workspaces didn't load"
             )
             AidenStateMatrix.capture("15-workspaces-\(appearance.rawValue)", in: self)
-            if appearance == .light {
-                app.segmentedControls["workspaces-scope"].buttons["Archived"].tap()
-                XCTAssertTrue(element(containing: "Prototype", in: app).waitForExistence(timeout: 5))
-                AidenStateMatrix.capture("15-workspaces-archived", in: self)
-                app.segmentedControls["workspaces-scope"].buttons["Active"].tap()
-            }
+            app.segmentedControls["workspaces-scope"].buttons["Archived"].tap()
+            XCTAssertTrue(element(containing: "Prototype", in: app).waitForExistence(timeout: 5))
+            AidenStateMatrix.capture(
+                appearance == .light ? "15-workspaces-archived" : "15-workspaces-archived-dark",
+                in: self
+            )
+            app.segmentedControls["workspaces-scope"].buttons["Active"].tap()
             openGit(in: app)
             XCTAssertTrue(
                 app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Uploader.swift")).firstMatch

@@ -39,7 +39,22 @@ struct AidenWorkspacesDirectoryView: View {
             scope: scope,
             connectionState: coordinator.connectionState,
             hasLoadedWorkspaces: !coordinator.workspaces.isEmpty,
-            rowCount: scope == .active ? activeWorkspaces.count : archivedWorkspaces.count
+            rowCount: scope == .active ? activeWorkspaces.count : archivedWorkspaces.count,
+            hasArchivedWorkspaces: !archivedWorkspaceIDs.isEmpty
+        )
+    }
+
+    /// Skeletons while any shown machine is still bringing its first list,
+    /// the empty state once every one has answered.
+    private func placeholder(for machines: AidenWorkspacesTabMachines) -> AidenWorkspacesListPlaceholder {
+        AidenWorkspacesListPlaceholder.resolve(
+            scope: .active,
+            hosts: machines.sections.compactMap { section in
+                coordinator.hosts.connection(for: section.instanceId).map { connection in
+                    .init(connectionState: connection.connectionState, hasLoadedWorkspaces: !connection.workspaces.isEmpty)
+                }
+            },
+            rowCount: machines.sections.reduce(0) { $0 + $1.rows.count }
         )
     }
 
@@ -52,9 +67,7 @@ struct AidenWorkspacesDirectoryView: View {
             .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: 0, bottom: AidenSpacing.xs, trailing: 0))
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
-        if machines.sections.allSatisfy(\.rows.isEmpty) {
-            placeholderRows(.empty(.active))
-        }
+        placeholderRows(placeholder(for: machines))
         ForEach(machines.sections) { section in
             if !section.rows.isEmpty {
                 Section {
@@ -145,18 +158,23 @@ struct AidenWorkspacesDirectoryView: View {
                     }
                 }
             case .archived:
-                Section {
-                    placeholderRows(placeholder)
-                    ForEach(archivedWorkspaces) { workspace in
-                        interactiveRow(workspace, isArchived: true, card: .only)
-                    }
-                } footer: {
-                    Text("Archived workspaces and their chats are hidden only on this device.")
-                        .font(.footnote)
-                        .foregroundStyle(palette.secondary)
-                        .padding(.horizontal, AidenSpacing.s)
+                placeholderRows(placeholder)
+                ForEach(archivedWorkspaces) { workspace in
+                    interactiveRow(workspace, isArchived: true, card: .only)
                 }
-                .listRowSeparator(.hidden)
+                // A row on the canvas rather than a section footer, which a
+                // plain list draws on its own opaque band.
+                Text("Archived workspaces and their chats are hidden only on this device.")
+                    .font(.footnote)
+                    .foregroundStyle(palette.secondary)
+                    .listRowInsets(EdgeInsets(
+                        top: 0,
+                        leading: AidenListRowBackground.cardInset + AidenSpacing.s,
+                        bottom: 0,
+                        trailing: AidenListRowBackground.cardInset + AidenSpacing.s
+                    ))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
         }
         .listRowSpacing(AidenSpacing.s)
