@@ -10,6 +10,9 @@ struct AidenPendingPromptSource {
     var events: @MainActor (AidenHostObjectID) throws -> AsyncThrowingStream<AidenRemoteRunEvent, Error>
     var respondToApproval: @MainActor (AidenHostObjectID, AidenPendingApprovalPrompt, AidenPendingPromptChoice) async throws -> Void
     var respondToQuestion: @MainActor (AidenHostObjectID, AidenPendingQuestionPrompt, AidenPendingQuestionReply, UUID) async throws -> Void
+    /// The machine took an answer on `id` (or someone else's came first):
+    /// the row's machine is read again so the row moves on.
+    var answered: @MainActor (AidenHostObjectID) -> Void = { _ in }
 }
 
 extension AidenPendingPromptSource {
@@ -41,7 +44,8 @@ extension AidenPendingPromptSource {
                     request: AidenPendingPrompt.request(for: reply),
                     idempotencyKey: key
                 )
-            }
+            },
+            answered: { id in store.refreshMachine(of: id) }
         )
     }
 }
@@ -51,10 +55,12 @@ extension AidenPendingPromptSource {
 /// on screen, and answered in place.
 ///
 /// Reads start when a card appears and stop when it goes; at most
-/// `maxConcurrentReads` run at once and the rest wait their turn. Each read
-/// closes once it has the prompt. A newer read, or an answer, retires an
-/// older one, so a late reply never lands over newer state. An answer shows
-/// at once and comes back if the machine doesn't take it.
+/// `maxConcurrentReads` run at once and the rest wait their turn. A read
+/// follows the run until it goes quiet, so a prompt the replay shows as
+/// resolved never lands, and closes once it knows what is still open. A newer
+/// read, or an answer, retires an older one, so a late reply never lands over
+/// newer state. An answer shows at once and comes back if the machine
+/// doesn't take it.
 @MainActor
 @Observable
 final class AidenPendingPromptLoader {
@@ -84,6 +90,7 @@ final class AidenPendingPromptLoader {
 
     @ObservationIgnored private let source: AidenPendingPromptSource
     @ObservationIgnored private let readTimeout: Duration
+    @ObservationIgnored private let settleDelay: Duration
     @ObservationIgnored private var reads: [AidenHostObjectID: Task<Void, Never>] = [:]
     @ObservationIgnored private var waiting: [AidenHostObjectID] = []
     @ObservationIgnored private var keys: [AidenHostObjectID: String] = [:]
@@ -92,9 +99,12 @@ final class AidenPendingPromptLoader {
     /// A newer version of a row seen while its answer was out, read once it lands.
     @ObservationIgnored private var deferredKeys: [AidenHostObjectID: String] = [:]
 
-    init(source: AidenPendingPromptSource, readTimeout: Duration = .seconds(8)) {
+    /// `settleDelay` is how long a run must go quiet before what it has said
+    /// so far counts as its open prompt.
+    init(source: AidenPendingPromptSource, readTimeout: Duration = .seconds(8), settleDelay: Duration = .milliseconds(250)) {
         self.source = source
         self.readTimeout = readTimeout
+        self.settleDelay = settleDelay
     }
 
     /// The version of a row the card was read for: a new turn, prompt or state
@@ -104,6 +114,21 @@ final class AidenPendingPromptLoader {
     }
 
     func entry(for id: AidenHostObjectID) -> Entry? { entries[id] }
+
+    /// Rows answered from their card, sent or confirmed. The Inbox counts them
+    /// as handled until the machine's next list catches up.
+    var answeredIDs: Set<AidenHostObjectID> {
+        Set(entries.compactMap { id, entry in
+            switch entry {
+            case .answering, .answered: id
+            case .loading, .loaded, .unavailable: nil
+            }
+        })
+    }
+
+    /// Whether this phone may read runs on `id`'s machine right now. A card
+    /// whose machine was briefly out of reach reads again once this turns true.
+    func canRead(_ id: AidenHostObjectID) -> Bool { source.access(id).canObserve }
 
     /// Whether a card shows for `id` at all: not once its run turned out to
     /// have nothing to answer here, nor on a machine this phone can't read runs on.
@@ -135,7 +160,11 @@ final class AidenPendingPromptLoader {
         if keys[id] == key, reads[id] != nil || waiting.contains(id) { return }
         keys[id] = key
         cancelRead(id)
-        if entries[id]?.prompt == nil { entries[id] = .loading }
+        // A prompt or an answer already on the card stays while it reads again.
+        switch entries[id] {
+        case nil, .unavailable, .loading: entries[id] = .loading
+        case .loaded, .answering, .answered: break
+        }
         waiting.append(id)
         startWaitingReads()
     }
@@ -189,19 +218,27 @@ final class AidenPendingPromptLoader {
         tokens[id] = token
         let access = source.access(id)
         guard access.canObserve else {
-            settle(id, token: token, with: .unavailable)
+            // The machine is out of reach for now, not empty: the row shows
+            // plain, and reads again when it comes back or shows again.
+            tokens[id] = nil
+            keys[id] = nil
+            if entries[id] == .loading { entries[id] = nil }
+            startWaitingReads()
             return
         }
         let stream: AsyncThrowingStream<AidenRemoteRunEvent, Error>
         do {
             stream = try source.events(id)
         } catch {
+            // The next appearance tries again.
+            keys[id] = nil
             settle(id, token: token, with: .unavailable)
             return
         }
         let timeout = readTimeout
+        let settleDelay = settleDelay
         reads[id] = Task { [weak self] in
-            let outcome = await Self.firstPrompt(in: stream, access: access, timeout: timeout)
+            let outcome = await Self.openPrompt(in: stream, access: access, timeout: timeout, settleDelay: settleDelay)
             guard let self, !Task.isCancelled else { return }
             switch outcome {
             case .cancelled:
@@ -218,6 +255,12 @@ final class AidenPendingPromptLoader {
         guard tokens[id] == token else { return }
         tokens[id] = nil
         reads[id] = nil
+        // A card this phone answered keeps saying so when the run has
+        // nothing left open; the row leaves once its machine's list says so.
+        if entry == .unavailable, case .answered = entries[id] {
+            startWaitingReads()
+            return
+        }
         entries[id] = entry
         startWaitingReads()
     }
@@ -230,46 +273,46 @@ final class AidenPendingPromptLoader {
         case cancelled
     }
 
-    /// Reads a run until it names its open prompt. A checkpoint snapshot says
-    /// it outright; otherwise the first approval or question still open wins.
-    /// The run ending, an error, or the timeout means there's nothing to show.
-    nonisolated static func firstPrompt(
+    /// Reads a run until it goes quiet, then names what is still open. The
+    /// host replays a run from its start or a checkpoint, so a prompt can be
+    /// asked and answered before the replay catches up: a resolution removes
+    /// it, and only what is open once the run stops talking for `settleDelay`
+    /// counts. The run ending means nothing is open. A run that never goes
+    /// quiet names what it has open at `timeout`; one that said nothing, or
+    /// failed, has nothing to show.
+    nonisolated static func openPrompt(
         in stream: AsyncThrowingStream<AidenRemoteRunEvent, Error>,
         access: AidenPendingPromptAccess,
-        timeout: Duration
+        timeout: Duration,
+        settleDelay: Duration
     ) async -> ReadOutcome {
-        await withTaskGroup(of: ReadOutcome.self) { group in
+        let heard = AidenOpenRunPromptsHeard()
+        return await withTaskGroup(of: ReadOutcome.self) { group in
             group.addTask {
                 do {
                     for try await event in stream {
-                        switch event.kind {
-                        case .snapshot(let snapshot):
-                            return .prompt(AidenPendingPrompt.make(
-                                runId: snapshot.runId, approvals: snapshot.approvals,
-                                questions: snapshot.questions, access: access
-                            ))
-                        case .approvalRequired(let approval):
-                            return .prompt(.approval(AidenPendingPrompt.approvalPrompt(approval, runId: event.runId, access: access)))
-                        case .questionRequired(let question):
-                            return .prompt(.question(AidenPendingPrompt.questionPrompt(question, runId: event.runId, access: access)))
-                        case .ended:
+                        if await heard.apply(event) {
                             return .prompt(nil)
-                        case .started, .content, .approvalResolved, .questionResolved:
-                            continue
                         }
                     }
-                    return Task.isCancelled ? .cancelled : .nothing
+                    if Task.isCancelled { return .cancelled }
+                    return await heard.outcome(access: access)
                 } catch {
                     return Task.isCancelled || aidenIsCancellation(error) ? .cancelled : .nothing
                 }
             }
             group.addTask {
-                do {
-                    try await Task.sleep(for: timeout)
-                    return .nothing
-                } catch {
-                    return .cancelled
+                var last = 0
+                while true {
+                    do { try await Task.sleep(for: settleDelay) } catch { return .cancelled }
+                    let count = await heard.count
+                    if count > 0, count == last { return await heard.outcome(access: access) }
+                    last = count
                 }
+            }
+            group.addTask {
+                do { try await Task.sleep(for: timeout) } catch { return .cancelled }
+                return await heard.outcome(access: access)
             }
             let first = await group.next() ?? .cancelled
             group.cancelAll()
@@ -306,25 +349,36 @@ final class AidenPendingPromptLoader {
         request: @escaping @MainActor () async throws -> Void
     ) {
         // An answer retires any read in flight: its result would be older.
+        // The version that read was for is read again once the answer lands.
+        if reads[id] != nil || waiting.contains(id), let key = keys[id] {
+            deferredKeys[id] = deferredKeys[id] ?? key
+            keys[id] = nil
+        }
         cancelRead(id)
         failures[id] = nil
         entries[id] = .answering(prompt, line: line)
         answers[id] = Task { [weak self] in
+            let outcome: Result<Void, Error>
             do {
                 try await request()
-                guard let self else { return }
-                self.answers[id] = nil
-                guard case .answering = self.entries[id] else { return }
-                self.entries[id] = .answered(line)
-                self.readDeferred(id)
+                outcome = .success(())
             } catch {
-                guard let self else { return }
-                self.answers[id] = nil
-                guard case .answering = self.entries[id] else { return }
+                outcome = .failure(error)
+            }
+            guard let self else { return }
+            self.answers[id] = nil
+            // Whatever happened, a version seen meanwhile is read now.
+            defer { self.readDeferred(id) }
+            guard case .answering = self.entries[id] else { return }
+            switch outcome {
+            case .success:
+                self.entries[id] = .answered(line)
+                self.source.answered(id)
+            case .failure(let error):
                 if let loser = AidenForeignRunResolution.loser(from: error) {
                     // Someone answered first: the card says so, and stays answered.
                     self.entries[id] = .answered(loser.notice)
-                    self.readDeferred(id)
+                    self.source.answered(id)
                     return
                 }
                 self.entries[id] = .loaded(prompt)
@@ -334,7 +388,6 @@ final class AidenPendingPromptLoader {
                     case .question: String(localized: "Your reply wasn’t sent. Try again.")
                     }
                 }
-                self.readDeferred(id)
             }
         }
         startWaitingReads()
@@ -344,5 +397,53 @@ final class AidenPendingPromptLoader {
     private func readDeferred(_ id: AidenHostObjectID) {
         guard let key = deferredKeys.removeValue(forKey: id) else { return }
         appear(id, key: key)
+    }
+}
+
+/// What a run has said so far: how many events, and which prompts are still
+/// open after the resolutions among them.
+private actor AidenOpenRunPromptsHeard {
+    private(set) var count = 0
+    private var runId: String?
+    private var approvals: [AidenRemoteRunApproval] = []
+    private var questions: [AidenRemoteRunQuestion] = []
+
+    /// Takes one event; true once the run has ended, so nothing is open.
+    func apply(_ event: AidenRemoteRunEvent) -> Bool {
+        count += 1
+        if runId != event.runId {
+            runId = event.runId
+            approvals = []
+            questions = []
+        }
+        switch event.kind {
+        case .snapshot(let snapshot):
+            runId = snapshot.runId
+            approvals = snapshot.approvals
+            questions = snapshot.questions
+        case .approvalRequired(let approval):
+            approvals.removeAll { $0.approvalId == approval.approvalId }
+            approvals.append(approval)
+        case .approvalResolved(let approvalId, _):
+            approvals.removeAll { $0.approvalId == approvalId }
+        case .questionRequired(let question):
+            questions.removeAll { $0.promptId == question.promptId }
+            questions.append(question)
+        case .questionResolved(let promptId, _):
+            questions.removeAll { $0.promptId == promptId }
+        case .ended:
+            approvals = []
+            questions = []
+            return true
+        case .started, .content:
+            break
+        }
+        return false
+    }
+
+    /// The open prompt once the run said something; nothing to show otherwise.
+    func outcome(access: AidenPendingPromptAccess) -> AidenPendingPromptLoader.ReadOutcome {
+        guard count > 0, let runId else { return .nothing }
+        return .prompt(AidenPendingPrompt.make(runId: runId, approvals: approvals, questions: questions, access: access))
     }
 }

@@ -207,14 +207,42 @@ final class AidenPendingPromptTests: XCTestCase {
         }
     }
 
-    // MARK: Card age
+    // MARK: Card age and announcements
 
-    func testTheCardsAgeReadsInTheLargestWholeUnit() {
+    func testTheCardCountsItsWaitFromWhenTheRowStartedWaitingAsThePlainRowDoes() {
         let now = Date(timeIntervalSince1970: 1_787_100_000)
-        XCTAssertEqual(AidenInboxPromptCard.age(of: now.addingTimeInterval(-20), now: now), "now")
-        XCTAssertEqual(AidenInboxPromptCard.age(of: now.addingTimeInterval(-150), now: now), "2m")
-        XCTAssertEqual(AidenInboxPromptCard.age(of: now.addingTimeInterval(-3 * 3600 - 59), now: now), "3h")
-        XCTAssertEqual(AidenInboxPromptCard.age(of: now.addingTimeInterval(-2 * 86_400), now: now), "2d")
-        XCTAssertEqual(AidenInboxPromptCard.age(of: now.addingTimeInterval(30), now: now), "now", "A clock ahead isn't a negative age")
+        let waiting = AidenChatSummary(
+            id: "chat-1", workspaceId: "default", title: "Chat", titlePending: false,
+            createdAt: now.addingTimeInterval(-4 * 3600), updatedAt: now.addingTimeInterval(-30),
+            revision: "rev-1", activity: .active, rowState: .needsApproval, unread: false,
+            inbox: AidenChatInboxSignals(attentionSince: now.addingTimeInterval(-2 * 3600))
+        )
+        // A newer update to the row doesn't restart how long it has waited.
+        XCTAssertEqual(AidenInboxDuration.text(since: AidenInboxPromptCard.waitingSince(waiting), now: now), "2h")
+
+        var replied = waiting
+        replied.inbox = AidenChatInboxSignals(lastAssistantAt: now.addingTimeInterval(-5 * 60))
+        XCTAssertEqual(AidenInboxDuration.text(since: AidenInboxPromptCard.waitingSince(replied), now: now), "5m")
+    }
+
+    func testVoiceOverHearsAnAnswerOnceAndSomeoneElsesAnswerWhenItWins() throws {
+        let prompt = try XCTUnwrap(AidenPendingPrompt.make(
+            runId: "run-1",
+            approvals: [approval(plainApproval(scopes: ["once"]))],
+            questions: [],
+            access: AidenPendingPromptAccess(canObserve: true, canRespondToApprovals: true, canWriteSchedules: true, canRespondToQuestions: true)
+        ))
+        typealias Entry = AidenPendingPromptLoader.Entry
+        XCTAssertEqual(AidenInboxPromptCard.announcement(from: .loaded(prompt), to: .answering(prompt, line: "Allowed once")), "Allowed once")
+        XCTAssertNil(
+            AidenInboxPromptCard.announcement(from: .answering(prompt, line: "Allowed once"), to: .answered("Allowed once")),
+            "The same answer was read out twice"
+        )
+        XCTAssertEqual(
+            AidenInboxPromptCard.announcement(from: .answering(prompt, line: "Allowed once"), to: .answered("Denied on the Mac")),
+            "Denied on the Mac"
+        )
+        XCTAssertNil(AidenInboxPromptCard.announcement(from: .loading, to: .loaded(prompt)), "A prompt being read is not news")
+        XCTAssertNil(AidenInboxPromptCard.announcement(from: .answering(prompt, line: "Allowed once"), to: .loaded(prompt)))
     }
 }

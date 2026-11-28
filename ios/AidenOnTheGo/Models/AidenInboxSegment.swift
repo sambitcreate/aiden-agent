@@ -64,4 +64,17 @@ extension AidenUnifiedInbox {
         }
         return sections.filter { !$0.rows.isEmpty }
     }
+
+    /// The segments this Inbox offers: Done only while a listed machine takes it.
+    var segments: [AidenInboxSegment] {
+        AidenInboxSegment.allCases.filter { $0 != .done || supportsTriage }
+    }
+
+    /// `needsYouCount` without the rows already answered from their card, which
+    /// stop needing the person before their machine's next list says so.
+    func needsYouCount(excluding answered: Set<AidenHostObjectID>) -> Int {
+        guard !answered.isEmpty else { return needsYouCount }
+        let handled = needsYou.lazy.filter { answered.contains($0.id) }.count
+        return max(0, needsYouCount - handled)
+    }
 }

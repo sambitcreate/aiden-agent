@@ -12,10 +12,19 @@ final class AidenInboxPromptsUITests: XCTestCase {
         app.descendants(matching: .any)[identifier].firstMatch
     }
 
-    private func launch(failing: Bool = false) -> XCUIApplication {
+    private func launch(
+        failing: Bool = false,
+        appearance: AidenStateMatrix.Appearance = .light,
+        contentSize: AidenStateMatrix.ContentSize = .large
+    ) -> XCUIApplication {
         var arguments = ["-AidenDemoInboxPrompts"]
         if failing { arguments.append("-AidenDemoInboxPromptsFail") }
-        let app = AidenStateMatrix.launch(scenario: .busy, extraArguments: arguments)
+        let app = AidenStateMatrix.launch(
+            scenario: .busy,
+            appearance: appearance,
+            contentSize: contentSize,
+            extraArguments: arguments
+        )
         AidenStateMatrix.openArea("Inbox", in: app)
         return app
     }
@@ -72,6 +81,43 @@ final class AidenInboxPromptsUITests: XCTestCase {
 
         segment("All", in: app).tap()
         XCTAssertTrue(element("aiden.inbox-prompt.command", in: app).waitForExistence(timeout: 5), "All lost the approval")
+    }
+
+    /// The cards pass the system accessibility audit in both appearances, with
+    /// their choices showing and once answered. Only issues on a card count:
+    /// the rest of the Inbox is the shell audit's to judge.
+    func testThePromptCardsPassTheAccessibilityAudit() throws {
+        for appearance in AidenStateMatrix.Appearance.allCases {
+            let app = launch(appearance: appearance, contentSize: .system)
+            let allowOnce = element("aiden.inbox-prompt.choice.allow:once", in: app)
+            XCTAssertTrue(allowOnce.waitForExistence(timeout: 15), "No approval card in \(appearance)")
+            var issues = try cardIssues(in: app)
+
+            allowOnce.tap()
+            XCTAssertTrue(element("aiden.inbox-prompt.answered", in: app).waitForExistence(timeout: 5))
+            issues += try cardIssues(in: app)
+            XCTAssertTrue(issues.isEmpty, "Prompt cards fail the audit in \(appearance):\n" + issues.joined(separator: "\n"))
+            app.terminate()
+        }
+    }
+
+    /// Audit issues on an element inside an on-screen prompt card.
+    private func cardIssues(in app: XCUIApplication) throws -> [String] {
+        let cards = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "aiden.inbox-prompt."))
+            .allElementsBoundByIndex
+            .map(\.frame)
+            .filter { !$0.isEmpty }
+        XCTAssertFalse(cards.isEmpty, "No prompt card on screen to audit")
+        var issues: [String] = []
+        try app.performAccessibilityAudit { issue in
+            guard let element = issue.element else { return true }
+            let frame = element.frame
+            guard cards.contains(where: { $0.intersects(frame) }) else { return true }
+            issues.append("\(issue.compactDescription) on \(element.elementType.rawValue) '\(element.label)' at \(frame)")
+            return true
+        }
+        return issues
     }
 
     func testAnAnswerTheMacRefusesPutsThePromptBack() {

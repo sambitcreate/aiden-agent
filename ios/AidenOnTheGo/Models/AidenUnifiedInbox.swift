@@ -108,6 +108,8 @@ struct AidenUnifiedInbox: Equatable {
     /// Rows that need the person on online, visible machines. Ignores the
     /// machine filter and the search text.
     var needsYouCount = 0
+    /// A listed machine takes Done, so the Done segment has something to list.
+    var supportsTriage = false
 
     /// A machine that is blocked, or hidden from the Inbox, contributes
     /// nothing, whatever the filter says. A duplicate snapshot of one
@@ -171,6 +173,7 @@ struct AidenUnifiedInbox: Equatable {
                 inbox.needsYouCount += botsNeedingYou.count
             }
             guard listed else { continue }
+            if snapshot.supportsTriage { inbox.supportsTriage = true }
 
             func entries(_ rows: [AidenInboxProjection.Row], isPinned: Bool = false) -> [Entry] {
                 rows.compactMap { row in

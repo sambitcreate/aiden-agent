@@ -61,9 +61,20 @@ struct AidenInboxTabView: View {
     @State private var snoozeCandidate: AidenHostObjectID?
     @State private var deleteCandidate: AidenHostObjectID?
 
-    private var catchUpCount: Int { AidenCatchUpQueue(rows: inbox.needsYou).count }
+    /// Rows answered from their card: they stop counting as needing the
+    /// person before their machine's next list catches up.
+    private var answered: Set<AidenHostObjectID> { prompts?.answeredIDs ?? [] }
 
-    private var shownSegment: AidenInboxSegment { segment?.wrappedValue ?? .all }
+    private var catchUpCount: Int {
+        let handled = answered
+        return AidenCatchUpQueue(rows: handled.isEmpty ? inbox.needsYou : inbox.needsYou.filter { !handled.contains($0.id) }).count
+    }
+
+    /// Done is offered only while a listed machine takes it.
+    private var shownSegment: AidenInboxSegment {
+        let chosen = segment?.wrappedValue ?? .all
+        return inbox.segments.contains(chosen) ? chosen : .all
+    }
 
     /// The segments show over a list that has, or may yet have, rows.
     private var showsSegments: Bool {
@@ -159,7 +170,12 @@ struct AidenInboxTabView: View {
             } header: {
                 Group {
                     if let inboxSection = part.inboxSection {
-                        AidenInboxSectionHeader(section: inboxSection, count: rows.count, palette: palette)
+                        let handled = part.kind == .needsYou ? answered : []
+                        AidenInboxSectionHeader(
+                            section: inboxSection,
+                            count: rows.count - rows.lazy.filter { handled.contains($0.id) }.count,
+                            palette: palette
+                        )
                     } else {
                         AidenListSectionHeader(title: part.title, count: rows.count)
                     }
@@ -176,10 +192,11 @@ struct AidenInboxTabView: View {
     }
 
     private func segmentRow(_ segment: Binding<AidenInboxSegment>) -> some View {
-        let count = inbox.needsYouCount
+        let count = inbox.needsYouCount(excluding: answered)
+        let shown = shownSegment
         return AidenPillSegmentedControl(
-            selection: segment,
-            options: AidenInboxSegment.allCases,
+            selection: Binding(get: { shown }, set: { segment.wrappedValue = $0 }),
+            options: inbox.segments,
             accessibilityLabel: "Show"
         ) { option in
             "\(option.title(needsYouCount: count))"
@@ -537,6 +554,7 @@ struct AidenInboxTabRootView: View {
         }
         .onDisappear { prompts?.stopReading() }
         .onChange(of: store.inbox.needsYou.map(\.id)) { _, ids in prompts?.retain(Set(ids)) }
+        .onChange(of: prompts?.answeredIDs ?? []) { _, ids in store.setAnsweredPrompts(ids) }
         .navigationTitle("Inbox")
         .toolbar {
             if showsMachineStatus {

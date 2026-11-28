@@ -19,7 +19,7 @@ struct AidenInboxPromptRow<Plain: View>: View {
                 AidenInboxPromptCard(
                     title: summary.title,
                     asksApproval: summary.displayRowState == .needsApproval,
-                    since: row.placementSortAt ?? summary.updatedAt,
+                    since: AidenInboxPromptCard.waitingSince(summary),
                     entry: loader.entry(for: row.id) ?? .loading,
                     failure: loader.failures[row.id],
                     open: open,
@@ -43,13 +43,10 @@ struct AidenInboxPromptRow<Plain: View>: View {
         .onAppear { loader.appear(row.id, key: key) }
         .onDisappear { loader.disappear(row.id) }
         .onChange(of: key) { _, next in loader.appear(row.id, key: next) }
-    }
-}
-
-private extension AidenUnifiedInboxRow {
-    var placementSortAt: Date? {
-        if case .chat(_, let placement) = content { return placement.sortAt }
-        return nil
+        // A machine that was out of reach came back: read the card now.
+        .onChange(of: loader.canRead(row.id)) { _, canRead in
+            if canRead { loader.appear(row.id, key: key) }
+        }
     }
 }
 
@@ -67,7 +64,10 @@ struct AidenInboxPromptCard: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .body) private var markSize: CGFloat = 28
+    @ScaledMetric(relativeTo: .body) private var scaledMarkSize: CGFloat = 28
+
+    /// The mark grows with the text, up to a size that leaves the title room.
+    private var markSize: CGFloat { min(scaledMarkSize, 40) }
 
     private var isApproval: Bool {
         switch entry.prompt {
@@ -104,30 +104,73 @@ struct AidenInboxPromptCard: View {
         .accessibilityElement(children: .contain)
         .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: entry)
         .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0), value: failure)
+        // The answer and a refusal change the card in place, where VoiceOver
+        // isn't looking, so it hears them.
+        .onChange(of: entry) { old, new in
+            if let line = Self.announcement(from: old, to: new) {
+                AccessibilityNotification.Announcement(line).post()
+            }
+        }
+        .onChange(of: failure) { _, new in
+            if let new { AccessibilityNotification.Announcement(new).post() }
+        }
     }
 
+    @ViewBuilder
     private var header: some View {
-        HStack(alignment: .center, spacing: AidenSpacing.s) {
-            Image(systemName: isApproval ? "hand.raised.fill" : "questionmark.bubble.fill")
-                .font(.system(size: markSize * 0.5, weight: .semibold))
-                .foregroundStyle(isApproval ? palette.warningText : palette.accent)
-                .frame(width: markSize, height: markSize)
-                .background((isApproval ? palette.warning : palette.accent).opacity(0.14), in: Circle())
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.foreground)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-            Spacer(minLength: AidenSpacing.s)
-            AidenStatusChip(isApproval ? "Approval" : "Question", tone: isApproval ? .warning : .accent)
-                .fixedSize()
-            Text(Self.age(of: since, now: Date()))
-                .font(.footnote)
-                .foregroundStyle(palette.secondary)
-                .monospacedDigit()
-                .fixedSize()
-                .accessibilityLabel(since.formatted(.relative(presentation: .named)))
+        if dynamicTypeSize.isAccessibilitySize {
+            // Large text: the title takes the line, the chip and age go under it.
+            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                HStack(alignment: .center, spacing: AidenSpacing.s) {
+                    mark
+                    titleText
+                }
+                HStack(spacing: AidenSpacing.s) {
+                    chip
+                    ageText
+                }
+            }
+        } else {
+            HStack(alignment: .center, spacing: AidenSpacing.s) {
+                mark
+                titleText
+                Spacer(minLength: AidenSpacing.s)
+                chip
+                ageText
+            }
         }
+    }
+
+    private var mark: some View {
+        Image(systemName: isApproval ? "hand.raised.fill" : "questionmark.bubble.fill")
+            .font(.system(size: markSize * 0.5, weight: .semibold))
+            .foregroundStyle(palette.warningText)
+            .frame(width: markSize, height: markSize)
+            .background(palette.warning.opacity(0.14), in: Circle())
+            .accessibilityHidden(true)
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(palette.foreground)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
+    }
+
+    /// Both kinds wait on the person, as the plain row's chip says.
+    private var chip: some View {
+        AidenStatusChip(isApproval ? "Approval" : "Question", tone: .warning)
+            .fixedSize()
+    }
+
+    private var ageText: some View {
+        Text(AidenInboxDuration.text(since: since, now: Date()))
+            .font(.footnote)
+            .foregroundStyle(palette.secondary)
+            .monospacedDigit()
+            .fixedSize()
+            .accessibilityLabel(since.formatted(.relative(presentation: .named)))
     }
 
     @ViewBuilder
@@ -140,8 +183,8 @@ struct AidenInboxPromptCard: View {
                 .fixedSize(horizontal: false, vertical: true)
         case .loading:
             VStack(alignment: .leading, spacing: AidenSpacing.s) {
-                AidenInboxPromptSkeletonBar(width: 240, height: 14)
-                AidenInboxPromptSkeletonBar(width: 168, height: 14)
+                AidenInboxPromptSkeletonBar(width: 240, height: 12)
+                AidenInboxPromptSkeletonBar(width: 168, height: 12)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(isApproval ? "Loading the approval" : "Loading the question")
@@ -165,9 +208,13 @@ struct AidenInboxPromptCard: View {
         case .loaded(.question(let prompt)):
             question(prompt)
         case .answering(_, let line), .answered(let line):
-            Label(line, systemImage: "checkmark.circle.fill")
+            // The fill colour marks the glyph; the words take the text-safe tone.
+            Label {
+                Text(line).foregroundStyle(Color(aidenHex: palette.successTextHex))
+            } icon: {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.success)
+            }
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.success)
                 .accessibilityIdentifier("aiden.inbox-prompt.answered")
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
         case .unavailable:
@@ -244,9 +291,13 @@ struct AidenInboxPromptCard: View {
     @ViewBuilder
     private func question(_ prompt: AidenPendingQuestionPrompt) -> some View {
         if !prompt.replies.isEmpty {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: AidenSpacing.s) { replyButtons(prompt) }
-                VStack(alignment: .leading, spacing: AidenSpacing.s) { replyButtons(prompt) }
+            if dynamicTypeSize.isAccessibilitySize {
+                stackedReplies(prompt)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: AidenSpacing.s) { replyButtons(prompt, wraps: false) }
+                    stackedReplies(prompt)
+                }
             }
         } else if prompt.canRespond {
             Button("Reply in chat", action: open)
@@ -258,11 +309,19 @@ struct AidenInboxPromptCard: View {
         }
     }
 
-    private func replyButtons(_ prompt: AidenPendingQuestionPrompt) -> some View {
+    /// One reply to a line, each as wide as the card, so a long reply wraps
+    /// instead of running past the edge.
+    private func stackedReplies(_ prompt: AidenPendingQuestionPrompt) -> some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.s) { replyButtons(prompt, wraps: true) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func replyButtons(_ prompt: AidenPendingQuestionPrompt, wraps: Bool) -> some View {
         ForEach(prompt.replies) { option in
             Button { reply(option) } label: {
                 HStack(spacing: AidenSpacing.xs) {
                     Text(option.text)
+                        .lineLimit(wraps ? nil : 1)
                     if option.isRecommended {
                         Image(systemName: "star.fill")
                             .font(.caption2)
@@ -270,39 +329,65 @@ struct AidenInboxPromptCard: View {
                     }
                 }
             }
-            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
-            .fixedSize()
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: wraps))
+            .fixedSize(horizontal: !wraps, vertical: true)
             .accessibilityLabel(option.text)
             .accessibilityValue(option.isRecommended ? Text("Recommended") : Text(""))
             .accessibilityIdentifier("aiden.inbox-prompt.reply.\(option.id)")
         }
     }
 
-    /// A short age for the card's corner: "now", "2m", "1h", "3d".
-    static func age(of date: Date, now: Date) -> String {
-        let seconds = max(0, now.timeIntervalSince(date))
-        switch seconds {
-        case ..<60: return String(localized: "now")
-        case ..<3600: return String(localized: "\(Int(seconds / 60))m")
-        case ..<86_400: return String(localized: "\(Int(seconds / 3600))h")
-        default: return String(localized: "\(Int(seconds / 86_400))d")
+    /// How long the row has waited on the person: the same start the plain
+    /// row counts from, so a card and its row never disagree.
+    static func waitingSince(_ summary: AidenChatSummary) -> Date {
+        summary.inbox.attentionSince ?? summary.inbox.lastAssistantAt ?? summary.updatedAt
+    }
+
+    /// What VoiceOver hears when the card changes under it: the answer as it
+    /// goes out, or whoever else answered first. Nil for any other change.
+    static func announcement(
+        from old: AidenPendingPromptLoader.Entry,
+        to new: AidenPendingPromptLoader.Entry
+    ) -> String? {
+        switch (old, new) {
+        case (.answering(_, let sent), .answered(let line)):
+            // The words were heard when it went out; only someone else's are news.
+            return sent == line ? nil : line
+        case (.answering, _), (.answered, _):
+            return nil
+        case (_, .answering(_, let line)), (_, .answered(let line)):
+            return line
+        default:
+            return nil
         }
     }
 }
 
-/// A still placeholder bar for a card that is reading its prompt. The card
-/// sits on the raised fill, so the bar takes the canvas fill to show against it.
+/// A placeholder bar for a card that is reading its prompt, in the shared
+/// skeleton's fill and pulse. Under Reduce Motion or Low Power it holds still.
 private struct AidenInboxPromptSkeletonBar: View {
     let width: CGFloat?
     let height: CGFloat
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.aidenLowPowerMode) private var lowPowerMode
+    @State private var dimmed = false
 
     var body: some View {
+        let still = reduceMotion || lowPowerMode
         Capsule(style: .continuous)
-            .fill(palette.canvas)
+            .fill(palette.foreground.opacity(0.08))
             .frame(maxWidth: width ?? .infinity)
             .frame(width: width, height: height)
+            .opacity(still ? 1 : (dimmed ? 0.55 : 1))
+            .task(id: still) {
+                guard !still else {
+                    dimmed = false
+                    return
+                }
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
+            }
             .accessibilityHidden(true)
     }
 }

@@ -44,7 +44,7 @@ final class AidenInboxSegmentTests: XCTestCase {
         ))
     }
 
-    private func make(_ chats: [AidenChatSummary], searchText: String = "") -> AidenUnifiedInbox {
+    private func make(_ chats: [AidenChatSummary], searchText: String = "", supportsTriage: Bool = true) -> AidenUnifiedInbox {
         AidenUnifiedInbox.make(
             snapshots: [AidenHostInboxSnapshot(
                 instanceId: "mac-a",
@@ -53,7 +53,8 @@ final class AidenInboxSegmentTests: XCTestCase {
                 workspaceNames: ["default": "Project"],
                 isOnline: true,
                 isBlocked: false,
-                fetchedAt: now
+                fetchedAt: now,
+                supportsTriage: supportsTriage
             )],
             filter: .all,
             hiddenMachines: [],
@@ -110,6 +111,23 @@ final class AidenInboxSegmentTests: XCTestCase {
         XCTAssertEqual(layout(inbox, .all), ["earlier:recent"])
         XCTAssertTrue(inbox.sections(for: .needsYou).isEmpty)
         XCTAssertTrue(inbox.sections(for: .done).isEmpty)
+    }
+
+    func testDoneIsOfferedOnlyWhileAListedMachineTakesIt() {
+        XCTAssertEqual(make([chat("recent")], supportsTriage: true).segments, [.all, .needsYou, .done])
+        XCTAssertEqual(
+            make([chat("recent")], supportsTriage: false).segments, [.all, .needsYou],
+            "An older Mac can't mark anything Done, so Done would always be empty"
+        )
+    }
+
+    func testRowsAnsweredFromTheirCardStopCountingAsNeedingThePerson() {
+        let inbox = make([approval("ask-1"), approval("ask-2"), chat("recent")])
+        XCTAssertEqual(inbox.needsYouCount, 2)
+        let answered = AidenHostObjectID(instanceId: "mac-a", deviceId: "phone", objectId: "ask-1")
+        XCTAssertEqual(inbox.needsYouCount(excluding: [answered]), 1)
+        let elsewhere = AidenHostObjectID(instanceId: "mac-b", deviceId: "phone", objectId: "ask-2")
+        XCTAssertEqual(inbox.needsYouCount(excluding: [elsewhere]), 2, "A row this Inbox doesn't list took one off")
     }
 
     func testNeedsYouCarriesItsCountOnlyWhileItHasOne() {

@@ -16,6 +16,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         private(set) var terminated: [AidenHostObjectID] = []
         private(set) var approvals: [(AidenHostObjectID, AidenPendingPromptChoice)] = []
         private(set) var replies: [(AidenHostObjectID, AidenPendingQuestionReply)] = []
+        /// Rows whose answer the loader reported as taken, in order.
+        private(set) var refreshed: [AidenHostObjectID] = []
         private var pending: [CheckedContinuation<Void, Error>] = []
 
         init(access: AidenPendingPromptAccess) { self.access = access }
@@ -62,7 +64,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
                 respondToQuestion: { [unowned self] id, _, reply, _ in
                     recordReply(id, reply)
                     try await waitForAnswer()
-                }
+                },
+                answered: { [unowned self] id in refreshed.append(id) }
             )
         }
     }
@@ -81,6 +84,14 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
 
     private func questionEvent() throws -> AidenRemoteRunEvent {
         try AidenPendingPromptTests.event(type: "question_required", payload: AidenDemoInboxPrompts.questionPayload(promptId: "prompt-1"))
+    }
+
+    private func approvalResolvedEvent(_ approvalId: String) throws -> AidenRemoteRunEvent {
+        try AidenPendingPromptTests.event(type: "approval_resolved", payload: ["approvalId": approvalId, "decision": "allow"])
+    }
+
+    private func questionResolvedEvent() throws -> AidenRemoteRunEvent {
+        try AidenPendingPromptTests.event(type: "question_resolved", payload: ["promptId": "prompt-1", "outcome": "answered"])
     }
 
     private func endedEvent() throws -> AidenRemoteRunEvent {
@@ -135,14 +146,56 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         await eventually("the read to close") { machine.terminated.contains(row) }
     }
 
-    func testAMachineThatDoesntLetThePhoneReadRunsKeepsThePlainRow() {
+    func testAMachineThatDoesntLetThePhoneReadRunsKeepsThePlainRowUntilItDoes() async throws {
         let machine = Machine(access: .none)
         let loader = AidenPendingPromptLoader(source: machine.source)
         let row = id("chat-1")
         XCTAssertFalse(loader.showsCard(for: row))
+        XCTAssertFalse(loader.canRead(row))
         loader.appear(row, key: "v1")
-        XCTAssertEqual(loader.entry(for: row), .unavailable)
+        XCTAssertFalse(loader.showsCard(for: row), "A card showed on a machine it can't read")
         XCTAssertEqual(machine.readCount, 0, "It read a run it may not")
+
+        // The machine comes back within the same version of the row: the
+        // card reads then, not only once the row changes.
+        machine.access = full
+        XCTAssertTrue(loader.canRead(row))
+        loader.appear(row, key: "v1")
+        XCTAssertEqual(machine.readCount, 1, "A machine that came back was never read")
+        machine.send(try approvalEvent(), to: row)
+        await eventually("the approval") { loader.entry(for: row)?.prompt != nil }
+    }
+
+    func testAPromptTheReplayShowsAsResolvedNeverLands() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
+        let row = id("chat-1")
+        loader.appear(row, key: "v1")
+        // The host replays the run: an approval already answered, then the
+        // one still open.
+        machine.send(try approvalEvent("approval-answered"), to: row)
+        machine.send(try approvalResolvedEvent("approval-answered"), to: row)
+        machine.send(try approvalEvent("approval-open"), to: row)
+        await eventually("the open approval") { loader.entry(for: row)?.prompt != nil }
+        XCTAssertEqual(try loadedApproval(loader, row).approvalId, "approval-open")
+    }
+
+    func testARunWhoseOnlyPromptWasAlreadyAnsweredKeepsThePlainRow() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
+        let approval = id("approval"), question = id("question")
+        loader.appear(approval, key: "v1")
+        loader.appear(question, key: "v1")
+        machine.send(try approvalEvent(), to: approval)
+        machine.send(try approvalResolvedEvent("approval-1"), to: approval)
+        machine.send(try questionEvent(), to: question)
+        machine.send(try questionResolvedEvent(), to: question)
+
+        await eventually("both to settle") {
+            loader.entry(for: approval) == .unavailable && loader.entry(for: question) == .unavailable
+        }
+        XCTAssertFalse(loader.showsCard(for: approval), "A card offered an approval already answered")
+        XCTAssertFalse(loader.showsCard(for: question), "A card offered a question already answered")
     }
 
     func testARunThatEndsOrSaysNothingInTimeFallsBackToThePlainRow() async throws {
@@ -255,9 +308,12 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(20))
         XCTAssertEqual(machine.approvals.count, 1)
 
+        XCTAssertEqual(loader.answeredIDs, [row], "The row still counted as needing the person while its answer was out")
         machine.settleAnswer()
         await eventually("the answer to land") { loader.entry(for: row) == .answered("Always allowed in this workspace") }
         XCTAssertNil(loader.failures[row])
+        XCTAssertEqual(loader.answeredIDs, [row])
+        XCTAssertEqual(machine.refreshed, [row], "The row's machine wasn't read again once the answer landed")
     }
 
     func testAnAnswerTheMachineRefusesPutsThePromptBackWithWhy() async throws {
@@ -276,6 +332,8 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
 
         await eventually("the rollback") { loader.entry(for: row) == before }
         XCTAssertNotNil(loader.failures[row], "The card came back without saying why")
+        XCTAssertTrue(loader.answeredIDs.isEmpty, "A refused answer still counted as handled")
+        XCTAssertTrue(machine.refreshed.isEmpty)
 
         // Trying again clears the old failure while it's out.
         loader.answer(row, choice: once)
@@ -359,5 +417,75 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         machine.send(try approvalEvent("approval-2", runId: "run-2"), to: row)
         await eventually("the next approval") { loader.entry(for: row)?.prompt != nil }
         XCTAssertEqual(try loadedApproval(loader, row).approvalId, "approval-2")
+    }
+
+    func testAnAnswerTappedWhileTheRowIsBeingReadAgainReadsThatVersionOnceItLands() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
+        let row = id("chat-1")
+        loader.appear(row, key: "v1")
+        machine.send(try approvalEvent(), to: row)
+        await eventually("the approval") { loader.entry(for: row)?.prompt != nil }
+
+        // The row changes and its read goes out; the person answers the card
+        // still on screen before that read comes back.
+        loader.appear(row, key: "v2")
+        XCTAssertEqual(machine.readCount, 2)
+        loader.answer(row, choice: try XCTUnwrap(try loadedApproval(loader, row).choices.last))
+        await eventually("the answer to go out") { machine.answersOut == 1 }
+        machine.settleAnswer()
+        await eventually("v2 to be read again") { machine.readCount == 3 }
+
+        machine.send(try approvalEvent("approval-2", runId: "run-2"), to: row)
+        await eventually("the next approval") { loader.entry(for: row)?.prompt != nil }
+        XCTAssertEqual(try loadedApproval(loader, row).approvalId, "approval-2")
+    }
+
+    func testARowThatChangesWhileARetiredAnswerIsOutIsStillReadOnceItLands() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
+        let row = id("chat-1")
+        loader.appear(row, key: "v1")
+        machine.send(try approvalEvent(), to: row)
+        await eventually("the approval") { loader.entry(for: row)?.prompt != nil }
+        loader.answer(row, choice: try XCTUnwrap(try loadedApproval(loader, row).choices.last))
+        await eventually("the answer to go out") { machine.answersOut == 1 }
+
+        // The row leaves and comes back while the answer is out, so the card
+        // no longer waits on it; a newer version is seen meanwhile.
+        loader.retain([])
+        loader.appear(row, key: "v2")
+        loader.appear(row, key: "v3")
+        machine.settleAnswer()
+        await eventually("the newest version's read") { machine.readCount == 2 }
+        machine.send(try approvalEvent("approval-2", runId: "run-2"), to: row)
+        await eventually("the card to leave its skeleton") { loader.entry(for: row)?.prompt != nil }
+    }
+
+    func testAnAnsweredCardKeepsSayingSoWhenTheRunHasNothingLeftOpen() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
+        let row = id("chat-1")
+        loader.appear(row, key: "v1")
+        machine.send(try approvalEvent(), to: row)
+        await eventually("the approval") { loader.entry(for: row)?.prompt != nil }
+        loader.answer(row, choice: try XCTUnwrap(try loadedApproval(loader, row).choices.last))
+        await eventually("the answer to go out") { machine.answersOut == 1 }
+        machine.settleAnswer()
+        await eventually("the answer to land") {
+            if case .answered = loader.entry(for: row) { return true }
+            return false
+        }
+        let answered = loader.entry(for: row)
+
+        // The answer moves the row on; its new version reads a run with
+        // nothing open, and the card keeps its answer until the row leaves.
+        loader.appear(row, key: "v2")
+        XCTAssertEqual(loader.entry(for: row), answered, "The answer flashed back to a skeleton")
+        machine.send(try approvalEvent(), to: row)
+        machine.send(try approvalResolvedEvent("approval-1"), to: row)
+        await eventually("the read to close") { machine.terminated.contains(row) }
+        XCTAssertEqual(loader.entry(for: row), answered)
+        XCTAssertEqual(loader.answeredIDs, [row])
     }
 }
