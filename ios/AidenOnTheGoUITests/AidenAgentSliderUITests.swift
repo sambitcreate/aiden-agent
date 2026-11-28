@@ -89,7 +89,7 @@ final class AidenAgentSliderUITests: XCTestCase {
         XCTAssertTrue(compose.waitForExistence(timeout: 10), "No New chat button")
         compose.tap()
         // The sheet names the stop a new chat starts on.
-        let agent = app.buttons["newchat.agent"]
+        let agent = app.descendants(matching: .any)["newchat.agent"].firstMatch
         XCTAssertTrue(agent.waitForExistence(timeout: 10), "New chat doesn't show the agent")
         XCTAssertTrue(agent.label.contains("Balanced"), "The agent chip read \(agent.label)")
         AidenStateMatrix.startNewChat(inWorkspace: "Aiden Agent", in: app)

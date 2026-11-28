@@ -126,7 +126,6 @@ struct AidenNewChatSheet: View {
                     AidenNewWorkMachinePicker(picker: flow.picker)
                         .padding(.horizontal, AidenSettingsTokens.rowHPadding)
                     destinationCard(choices, chosen: chosen)
-                    summaryChips(choices, chosen: chosen)
                 }
                 .padding(.horizontal, AidenSpacing.l)
                 .padding(.top, AidenSpacing.s)
@@ -144,10 +143,15 @@ struct AidenNewChatSheet: View {
                 }
             }
             .aidenBottomActionBar {
-                Button("Start chat") { start(chosen) }
-                    .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
-                    .disabled(!flow.canStart || !choices.canStart(chosen, workspaceName: workspaceName))
-                    .accessibilityIdentifier("newchat.start")
+                // The agent and permission sit with Start chat, so they show
+                // at either height of the sheet.
+                VStack(alignment: .leading, spacing: AidenSpacing.s) {
+                    summaryChips(choices, chosen: chosen)
+                    Button("Start chat") { start(chosen) }
+                        .buttonStyle(AidenCapsuleButtonStyle(kind: .primary, fullWidth: true))
+                        .disabled(!flow.canStart || !choices.canStart(chosen, workspaceName: workspaceName))
+                        .accessibilityIdentifier("newchat.start")
+                }
             }
             .navigationDestination(isPresented: $isShowingAllWorkspaces) {
                 allWorkspacesList(choices, chosen: chosen)
