@@ -2055,12 +2055,13 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
     /// A cold launch with two Macs both still connecting: under All neither
     /// has a section yet, and the list holds skeletons, not "No Workspaces".
     func testTheWorkspacesTabWaitsWithSkeletonsUnderAllWhileEveryMachineConnects() async throws {
+        // A cold launch: neither machine has brought a list yet.
         let coordinator = coordinator("studio", "laptop")
-        await coordinator.start()
         let store = makeStore(coordinator)
         await startAndSettle(store, machines: 2)
         let studio = try connection("studio", in: coordinator)
         let laptop = try connection("laptop", in: coordinator)
+        XCTAssertTrue(studio.workspaces.isEmpty && laptop.workspaces.isEmpty, "A machine already had its list")
         let releaseStudio = responder.hold(instanceId: "studio", path: "/server")
         let releaseLaptop = responder.hold(instanceId: "laptop", path: "/server")
         let connects = [studio, laptop].map { host in Task { await host.connect(over: .probe) } }
