@@ -1769,8 +1769,12 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(laptopRow.waitForExistence(timeout: 10), "Machines doesn't list the laptop")
         laptopRow.tap()
         let hide = app.switches["Hide from Inbox"].firstMatch
-        for _ in 0..<6 where !hide.isHittable { app.swipeUp() }
         XCTAssertTrue(hide.waitForExistence(timeout: 5), "The machine page has no Hide from Inbox")
+        // Hittable isn't enough: the row can sit on the screen's bottom edge
+        // with its knob below it, so scroll until the whole row is clear.
+        let bottom = app.windows.firstMatch.frame.maxY - 60
+        for _ in 0..<6 where hide.frame.maxY > bottom { app.swipeUp() }
+        XCTAssertLessThanOrEqual(hide.frame.maxY, bottom, "Hide from Inbox stayed under the screen's edge")
         // The switch's element runs the row's width; its knob is at the
         // trailing end, and the label beside it doesn't toggle it.
         hide.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
