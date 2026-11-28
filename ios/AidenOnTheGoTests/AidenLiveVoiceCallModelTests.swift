@@ -353,9 +353,9 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
         let computer = Computer()
         let body = try AidenRemoteJSONDecoder.decode(
             AidenRemoteErrorEnvelope.Body.self,
-            from: Data(#"{"code":"live_unavailable","message":"Add a Google API key on your computer to make Live calls.","requestId":"req-503","retryable":false}"#.utf8)
+            from: Data(#"{"code":"capability_denied","message":"Add a Google API key on your computer to make Live calls.","requestId":"req-403","retryable":false}"#.utf8)
         )
-        computer.state.withLock { $0.startError = AidenRemoteClientError.server(statusCode: 503, body: body) }
+        computer.state.withLock { $0.startError = AidenRemoteClientError.server(statusCode: 403, body: body) }
         let microphone = Microphone()
         let model = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: microphone)
         model.start()
