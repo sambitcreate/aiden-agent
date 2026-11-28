@@ -1068,50 +1068,17 @@ struct AidenAppShellView: View {
 
     private var drawerOverlay: some View {
         AidenDrawerOverlay(reveal: drawerReveal, pushesContent: drawerPushesContent, close: closeDrawer) {
-            AidenDrawerView(
-                search: built.search,
-                coordinator: coordinator,
-                inboxStore: inboxStore,
-                pins: .shared,
-                usageUnavailable: usageUnavailable,
-                onOpen: { route in
-                    // VoiceOver follows the page it opens, not the menu button.
-                    closeDrawer(refocusingMenu: false)
-                    navigation.open(route)
-                },
-                onShowAllChats: {
-                    closeDrawer(refocusingMenu: false)
-                    navigation.showAllChats()
-                    // Beside the list the open chat stays, so an overlaid
-                    // list that its pick put away comes back over it.
-                    if navigation.besideList { chatsColumns.visibility = .all }
-                },
-                onOpenComputers: {
-                    sheetAfterDrawer = .runOn
-                    closeDrawer(refocusingMenu: false)
-                },
-                onClose: closeDrawer
-            ) {
-                if hasNoComputers {
-                    // Pairing is the shell's sheet, so the drawer goes first.
-                    Button {
-                        sheetAfterDrawer = .pairing(showsDesktopCheck: hasNoComputers)
-                        closeDrawer(refocusingMenu: false)
-                    } label: {
-                        Label("Add Computer", systemImage: "plus")
-                    }
-                } else {
-                    AidenNewWorkComposeButton(flow: newWork)
-                }
+            // Once Search covers it, the drawer isn't built at all: its list
+            // is UIKit's, and neither hiding nor fading it keeps its rows out
+            // of VoiceOver and the accessibility audit.
+            if drawerIsUnderSearch {
+                Color.clear
+            } else {
+                drawerContent
             }
-            // The compose's workspace choice is a sheet, so it's presented
-            // over the drawer while the drawer is up.
-            .aidenNewWorkPresentation(newWork, coordinator: coordinator, ownsHaptics: false)
         }
-        // Search covers the drawer: once it has, what's under it is neither
-        // drawn nor in reach of VoiceOver or the accessibility audit. The
-        // drawer's list is UIKit's, which a hidden modifier alone doesn't reach.
-        .opacity(drawerIsUnderSearch ? 0 : 1)
+        // Search covers the drawer, which stops taking touches or VoiceOver
+        // focus as the page slides in.
         .accessibilityHidden(built.search.isPresented)
         .allowsHitTesting(!built.search.isPresented)
         .overlay { searchPage }
@@ -1127,6 +1094,48 @@ struct AidenAppShellView: View {
             guard !Task.isCancelled, built.search.isPresented else { return }
             drawerIsUnderSearch = true
         }
+    }
+
+    private var drawerContent: some View {
+        AidenDrawerView(
+            search: built.search,
+            coordinator: coordinator,
+            inboxStore: inboxStore,
+            pins: .shared,
+            usageUnavailable: usageUnavailable,
+            onOpen: { route in
+                // VoiceOver follows the page it opens, not the menu button.
+                closeDrawer(refocusingMenu: false)
+                navigation.open(route)
+            },
+            onShowAllChats: {
+                closeDrawer(refocusingMenu: false)
+                navigation.showAllChats()
+                // Beside the list the open chat stays, so an overlaid
+                // list that its pick put away comes back over it.
+                if navigation.besideList { chatsColumns.visibility = .all }
+            },
+            onOpenComputers: {
+                sheetAfterDrawer = .runOn
+                closeDrawer(refocusingMenu: false)
+            },
+            onClose: closeDrawer
+        ) {
+            if hasNoComputers {
+                // Pairing is the shell's sheet, so the drawer goes first.
+                Button {
+                    sheetAfterDrawer = .pairing(showsDesktopCheck: hasNoComputers)
+                    closeDrawer(refocusingMenu: false)
+                } label: {
+                    Label("Add Computer", systemImage: "plus")
+                }
+            } else {
+                AidenNewWorkComposeButton(flow: newWork)
+            }
+        }
+        // The compose's workspace choice is a sheet, so it's presented
+        // over the drawer while the drawer is up.
+        .aidenNewWorkPresentation(newWork, coordinator: coordinator, ownsHaptics: false)
     }
 
     /// Search, over the whole drawer cover while it's up. Opening a result
