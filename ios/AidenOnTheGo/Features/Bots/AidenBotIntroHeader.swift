@@ -79,7 +79,9 @@ struct AidenBotIntroHeader: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, AidenSpacing.l)
-        .padding(.top, AidenSpacing.xs)
+        // Clear of the title bar's soft scroll edge, which fades what sits
+        // just under the name capsule: at rest the line reads at full strength.
+        .padding(.top, AidenSpacing.xxxl)
         .padding(.bottom, AidenSpacing.s)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("bot-intro-header")

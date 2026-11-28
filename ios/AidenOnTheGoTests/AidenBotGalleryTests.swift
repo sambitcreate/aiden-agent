@@ -123,6 +123,30 @@ final class AidenBotGalleryTests: XCTestCase {
     /// tint of the page, never the plain page, and every Bot's differs. The
     /// tile's small text adapts to that wash instead: its summary, a neutral
     /// chip and a Needs you chip all keep 4.5:1 on what they sit on.
+    func testTemplatesShowOnceForTheActiveMachineUnderAllOrWhenItIsChosen() {
+        let listed = ["studio", "laptop", "mini"]
+        XCTAssertTrue(
+            AidenBotTemplatePlacement.shows(filter: .all, listedMachines: listed, activeMachine: "studio"),
+            "under All the active machine's templates show after every machine"
+        )
+        XCTAssertTrue(AidenBotTemplatePlacement.shows(filter: .machine("studio"), listedMachines: listed, activeMachine: "studio"))
+        XCTAssertFalse(
+            AidenBotTemplatePlacement.shows(filter: .machine("laptop"), listedMachines: listed, activeMachine: "studio"),
+            "another machine chosen: its Bots, not the active machine's templates"
+        )
+        XCTAssertFalse(
+            AidenBotTemplatePlacement.shows(filter: .all, listedMachines: ["laptop"], activeMachine: "studio"),
+            "a machine the list doesn't show offers no templates"
+        )
+        XCTAssertFalse(AidenBotTemplatePlacement.shows(filter: .all, listedMachines: listed, activeMachine: nil))
+    }
+
+    func testTemplateHeadingNamesItsMachineOnlyWhenGiven() {
+        XCTAssertEqual(AidenBotGalleryCopy.templateCaption(machine: "Studio Mac"), "Start from a template on Studio Mac")
+        XCTAssertEqual(AidenBotGalleryCopy.templateCaption(machine: nil), "Start from a template")
+        XCTAssertEqual(AidenBotGalleryCopy.templateCaption(machine: " "), "Start from a template")
+    }
+
     func testTileWashTintsEveryThemeAndKeepsItsTextReadable() {
         for preset in AidenThemePresetID.allCases {
             for scheme in [ColorScheme.light, .dark] {

@@ -206,10 +206,12 @@ struct AidenBotTemplateList: View {
     let presets: [AidenBotPreset]
     let isBusy: Bool
     let canCreate: Bool
+    /// The machine the templates come from, named when other machines' Bots show too.
+    var machine: String? = nil
     let onUse: (AidenBotPreset) -> Void
 
     var body: some View {
-        AidenSettingsSection("Start from a template") {
+        AidenSettingsSection(LocalizedStringKey(AidenBotGalleryCopy.templateCaption(machine: machine))) {
             ForEach(presets) { preset in
                 let exists = preset.template?.existingBotId != nil
                 AidenAvatarValueRow(
@@ -226,6 +228,19 @@ struct AidenBotTemplateList: View {
     }
 }
 
+/// Where a Bots home that lists machines shows the templates. They come from
+/// the active machine and make a Bot there, so they show once: after every
+/// machine under All, or under that machine when it's the one chosen.
+enum AidenBotTemplatePlacement {
+    static func shows(filter: AidenMachineFilter, listedMachines: [String], activeMachine: String?) -> Bool {
+        guard let activeMachine else { return false }
+        switch filter {
+        case .all: return listedMachines.contains(activeMachine)
+        case .machine(let shown): return shown == activeMachine
+        }
+    }
+}
+
 /// Two columns of tiles, one at the largest text sizes.
 enum AidenBotGalleryLayout {
     static func columns(isAccessibilitySize: Bool) -> [GridItem] {
@@ -238,6 +253,12 @@ enum AidenBotGalleryLayout {
 
 /// The line under the Bots title.
 enum AidenBotGalleryCopy {
+    /// The templates' heading, which names their machine when others show too.
+    static func templateCaption(machine: String?) -> String {
+        let name = machine?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "Start from a template" : "Start from a template on \(name)"
+    }
+
     /// "3 Bots on Studio Mac", "1 Bot on Studio Mac", "5 Bots on 2 computers".
     /// Nil before there are Bots to count.
     static func subtitle(botCount: Int, machines: [String]) -> String? {

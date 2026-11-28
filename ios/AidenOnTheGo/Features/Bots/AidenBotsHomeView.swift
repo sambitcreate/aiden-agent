@@ -707,13 +707,17 @@ struct AidenBotsHomeView: View {
     }
 
     /// The Mac's templates under the tiles, while nobody is searching.
+    private var templateList: some View { templateList(machine: nil) }
+
+    /// `machine` names the templates' machine when other machines' Bots show too.
     @ViewBuilder
-    private var templateList: some View {
+    private func templateList(machine: String?) -> some View {
         if !presets.isEmpty, normalizedQuery.isEmpty, coordinator.connectionState == .connected {
             AidenBotTemplateList(
                 presets: presets,
                 isBusy: isStartingPreset,
                 canCreate: canCreateBot && canOpenNewBot,
+                machine: machine,
                 onUse: { preset in Task { await startChat(with: preset) } }
             )
             .padding(.horizontal, AidenSpacing.l)
@@ -804,15 +808,22 @@ struct AidenBotsHomeView: View {
                     .contextMenu { AidenDrawerPinButton(pin: AidenDrawerPin(kind: .bot, id: row.id)) }
                 }
             }
-            // The templates come from the selected machine, so they show under it alone.
-            if case .machine(let shown) = machines.filter.wrappedValue,
-               shown == section.instanceId,
-               shown == coordinator.installationStore.activeInstallation?.id {
-                templateList
-            }
             // Each machine's own switch, so one that's off can be turned back on.
             AidenMachineBotMessagingRow(messaging: AidenMachineBotMessaging(coordinator: coordinator, instanceId: section.instanceId))
                 .padding(.top, AidenSpacing.s)
+        }
+        // The active machine's templates, once: after every machine under All
+        // (named, since other machines' Bots show too), under it when it's the
+        // one chosen, and under the empty state when there are no Bots yet.
+        let active = coordinator.installationStore.activeInstallation?.id
+        if AidenBotTemplatePlacement.shows(
+            filter: machines.filter.wrappedValue,
+            listedMachines: machines.sections.map(\.instanceId),
+            activeMachine: active
+        ) {
+            templateList(machine: machines.filter.wrappedValue == .all
+                ? active.flatMap { machines.roster.labels[$0]?.name ?? coordinator.machineName(of: $0) }
+                : nil)
         }
     }
 
