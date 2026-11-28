@@ -52,6 +52,8 @@ struct AidenLiveVoiceCallView: View {
             }
             .ignoresSafeArea()
         }
+        // A container, so the screen's id doesn't replace its controls' own.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.call")
     }
 
