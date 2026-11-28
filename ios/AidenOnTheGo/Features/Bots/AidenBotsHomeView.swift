@@ -458,7 +458,11 @@ struct AidenBotsHomeView: View {
                     machine: nil,
                     initialSummary: bot,
                     onChanged: { Task { await load() } },
-                    opensMemory: true
+                    opensMemory: true,
+                    onChat: {
+                        presentedSheet = nil
+                        openExisting(botID: bot.id)
+                    }
                 )
             case let .advanced(bot):
                 AidenBotProfileView(
@@ -466,7 +470,11 @@ struct AidenBotsHomeView: View {
                     machine: nil,
                     initialSummary: bot,
                     onChanged: { Task { await load() } },
-                    opensAdvanced: true
+                    opensAdvanced: true,
+                    onChat: {
+                        presentedSheet = nil
+                        openExisting(botID: bot.id)
+                    }
                 )
             }
         }

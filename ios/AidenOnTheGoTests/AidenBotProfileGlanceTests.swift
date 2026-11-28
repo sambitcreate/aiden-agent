@@ -124,8 +124,8 @@ final class AidenBotProfileGlanceTests: XCTestCase {
     func testFullAccessListsEverythingTheMacOffersAndNothingUnavailable() throws {
         let items = AidenBotProfileGlance.canUseItems(access: try access(), catalog: try catalog())
         XCTAssertEqual(items.map(\.title), ["Reminders", "Web search", "Notes", "Shell", "Its own folder"])
-        XCTAssertTrue(items.allSatisfy { $0.access == .allowed })
-        XCTAssertEqual(items.first?.symbol, "checklist")
+        // The page doesn't read the Mac's approval rules, so it claims no access.
+        XCTAssertTrue(items.allSatisfy { $0.access == nil })
     }
 
     func testCustomAccessListsOnlyWhatWasChosen() throws {
@@ -147,12 +147,27 @@ final class AidenBotProfileGlanceTests: XCTestCase {
     // MARK: Routines
 
     func testARoutineSymbolFollowsHowOftenItRuns() {
-        XCTAssertEqual(AidenBotProfileGlance.routineSymbol(.daily(time: "08:00")), "sun.max")
-        XCTAssertEqual(AidenBotProfileGlance.routineSymbol(.daily(time: "18:30")), "clock")
+        let morning = AidenBotProfileGlance.routineSymbol(.daily(time: "08:00"))
+        let evening = AidenBotProfileGlance.routineSymbol(.daily(time: "18:30"))
+        XCTAssertNotEqual(morning, evening, "A morning routine looks like an evening one")
+        XCTAssertEqual(
+            AidenBotProfileGlance.routineSymbol(.daily(time: "07:15")), morning,
+            "Two morning routines look different"
+        )
         XCTAssertNotEqual(
             AidenBotProfileGlance.routineSymbol(.weekdays(time: "09:00")),
             AidenBotProfileGlance.routineSymbol(.daily(time: "09:00"))
         )
-        XCTAssertEqual(AidenBotProfileGlance.routineSymbol(nil), "clock")
+    }
+
+    func testAKnownConnectionGetsItsOwnSymbolAndAnUnknownOneTheGenericPiece() {
+        let reminders = AidenBotProfileGlance.symbol(forLabel: "Reminders", id: "conn_reminders")
+        let mail = AidenBotProfileGlance.symbol(forLabel: "Mail", id: "conn_mail")
+        let unknown = AidenBotProfileGlance.symbol(forLabel: "Frobnicator", id: "conn_x")
+        let otherUnknown = AidenBotProfileGlance.symbol(forLabel: "Widget Pro", id: "conn_y")
+        XCTAssertEqual(unknown, otherUnknown, "Unknown connections should share the generic symbol")
+        XCTAssertNotEqual(reminders, unknown)
+        XCTAssertNotEqual(mail, unknown)
+        XCTAssertNotEqual(reminders, mail)
     }
 }

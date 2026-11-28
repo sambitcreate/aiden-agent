@@ -129,13 +129,19 @@ struct AidenBotRoutinesSection: View {
     let machine: String?
     let botID: String
     let canWrite: Bool
+    /// Bumped by the profile (pull to refresh, a connection coming up) to
+    /// read the routines again.
+    var reloadToken = 0
+
+    /// Where the first read stands: the skeleton shows only while it runs.
+    enum Phase: Equatable { case loading, loaded, failed }
 
     @Environment(\.aidenPalette) private var palette
     @State private var routines: [AidenBotRoutine] = []
     /// Switches flipped before the Mac answered, by routine id; the row shows
     /// this value, and it is dropped once the answer (or a failure) lands.
     @State private var pendingEnabled: [String: Bool] = [:]
-    @State private var isLoaded = false
+    @State private var phase: Phase = .loading
     @State private var editing: AidenBotRoutineEditorTarget?
     @State private var modelRoutine: AidenBotRoutine?
     @State private var errorMessage: String?
@@ -146,7 +152,7 @@ struct AidenBotRoutinesSection: View {
 
     var body: some View {
         AidenSettingsSection("Routines", footer: errorMessage.map { "\($0)" }) {
-            if !isLoaded, routines.isEmpty {
+            if phase == .loading, routines.isEmpty {
                 AidenSkeletonRow(showsSubtitle: true)
             }
             ForEach(routines) { routine in
@@ -162,15 +168,24 @@ struct AidenBotRoutinesSection: View {
                     action: canWrite ? { editing = .suggestion(suggestion) } : nil
                 )
             }
-            if isLoaded {
+            switch phase {
+            case .loaded:
                 AidenSettingsRow(
                     icon: "plus",
                     title: "Add routine",
                     action: canWrite ? { editing = .new } : nil
                 )
+            case .failed where routines.isEmpty:
+                AidenSettingsRow(
+                    icon: "arrow.clockwise",
+                    title: "Try again",
+                    action: { Task { await load() } }
+                )
+            case .loading, .failed:
+                EmptyView()
             }
         }
-        .task(id: botID) { await load() }
+        .task(id: AidenBotRoutinesLoadKey(botID: botID, reloadToken: reloadToken)) { await load() }
         .sheet(item: $modelRoutine) { routine in
             AidenBotRoutineModelsView(coordinator: coordinator, machine: machine, botID: botID, routineID: routine.id)
         }
@@ -244,13 +259,19 @@ struct AidenBotRoutinesSection: View {
 
     @MainActor
     private func load() async {
+        // Saved routines stay on screen while a read runs; only a cold one shimmers.
+        if phase == .failed, routines.isEmpty { phase = .loading }
         guard let context = try? coordinator.botContext(on: machine),
-              let client = try? coordinator.remoteClient(for: context) else { return }
+              let client = try? coordinator.remoteClient(for: context) else {
+            phase = .failed
+            errorMessage = "Connect to your computer to see routines."
+            return
+        }
         do {
             let loaded = try await client.botRoutines(botId: botID)
-            guard coordinator.holds(context) else { return }
+            guard coordinator.holds(context), !Task.isCancelled else { return }
             routines = loaded
-            isLoaded = true
+            phase = .loaded
             errorMessage = nil
             suggestion = await aidenBotRoutineSuggestion(
                 routines: loaded,
@@ -261,6 +282,9 @@ struct AidenBotRoutinesSection: View {
             return
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
+            guard coordinator.holds(context), !Task.isCancelled else { return }
+            // Routines already shown stay usable; with none, Try again reads them once more.
+            if phase != .loaded { phase = .failed }
             errorMessage = "Routines couldn’t be loaded."
         }
     }
@@ -291,6 +315,12 @@ struct AidenBotRoutinesSection: View {
             errorMessage = failure.needsReload ? failure.message : "That change wasn’t saved. Please try again."
         }
     }
+}
+
+/// What re-reads the routines: another Bot, or the profile asking again.
+private struct AidenBotRoutinesLoadKey: Hashable {
+    let botID: String
+    let reloadToken: Int
 }
 
 /// The suggestion to offer: only for a Bot with no routines, only when the

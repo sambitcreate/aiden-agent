@@ -226,15 +226,16 @@ The phases run in order. The screens inside each phase can run in parallel, one 
 - **Bot profile (11), built 2026-11-27 on `lane/bots-profile` (local commits, not pushed).**
   - The profile is pushed from the Bot chat instead of opening as a sheet. The Bot's tint washes the top of the page in `AidenBotProfileHeader`, under the name and a line such as "Runs on Studio Mac". A paused or working Bot leads that line with "Paused" or "Working".
   - Chat, Voice and Pause are `AidenBotActionTiles`. Chat goes back to the chat. Voice goes back and starts dictation, and appears only when the chat could start it. Pause and Resume show at once and settle when the Mac answers; they appear only when the Mac serves `bot:handoffs`.
-  - Routines sit in a kit section, each with a switch that flips in place, optimistically. A tap on the row edits the routine, and Add routine is the last row.
-  - Memory shows up to three remembered things as chips, what the Bot knows about the person first, then a Manage memory row with how many more there are. It uses the SD-card symbol.
-  - Can use (`AidenBotCanUseCard`) lists what the Bot may reach, worked out from its access and the Mac's catalog: everything offered for full access, or only what was chosen for custom access. Every item reads Allowed, because per-tool "Asks first" comes from approval rules this page does not read. Until the catalog arrives it shows skeleton rows, and a Mac without a catalog gets the access summary instead.
+  - Routines sit in a kit section, each with a switch that flips in place, optimistically. A tap on the row edits the routine, and Add routine is the last row. A first read that fails shows a Try again row instead of shimmering, and a pull to refresh or a connection coming back reads the routines again.
+  - Memory shows up to three remembered things as chips, what the Bot knows about the person first, then a Manage memory row with how many more there are. The SD-card symbol leads its caption and its row.
+  - Can use (`AidenBotCanUseCard`) lists what the Bot may reach, worked out from its access and the Mac's catalog: everything offered for full access, or only what was chosen for custom access. Items show their names alone, with no Allowed or "Asks first", because that comes from approval rules this page does not read. Until the catalog arrives it shows skeleton rows (the saved catalog shows at once, offline too), and a Mac without a catalog gets the access summary instead.
   - Allowed without asking, Open work, Bot peers, Routine models and Watches move into a More card.
-  - Photo, name, subtitle, character and instructions move to ••• → Edit Bot. The ••• menu holds Edit Bot, Advanced, Pause or Resume, and Delete.
+  - Photo, name, subtitle, character and instructions move to ••• → Edit Bot. Leaving the name or subtitle field (Done, the other field, or Back) saves it. The ••• menu holds Edit Bot, Advanced, Pause or Resume, and Delete.
+  - The bar is clear over the header's wash and takes its background back once the header scrolls away. While the first read runs, the skeleton has the page's shape: the face and name, three tiles and card shells.
   - "active N ago" is left out until the Mac sends a last-active time (Phase 5).
-  - The Bots tab's row menu still opens the profile as a sheet, where Chat opens the Bot's chat.
-  - Demo: the full scenario serves each Bot's catalog and routines whose switches stick, plus a switched-off weekly routine for Scout. `-AidenDemoBotPause` adds a Mac that takes Pause and Resume.
-  - Tests: `AidenBotProfileGlanceTests`.
+  - The Bots tab's row menu still opens the profile as a sheet, where Chat opens the Bot's chat, also from its Memory and Advanced pages.
+  - Demo: the full scenario serves each Bot's catalog and routines whose switches stick, plus a switched-off weekly routine for Scout. `-AidenDemoBotPause` adds a Mac that takes Pause and Resume and keeps a new name or subtitle for Scout.
+  - Tests: `AidenBotProfileGlanceTests`, and `AidenBotProfileUITests` (the walk, a rename that reaches the Mac, and the light and dark captures).
 
 ### Phase 4: server contract batches
 

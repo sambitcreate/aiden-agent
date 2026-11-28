@@ -54,6 +54,38 @@ final class AidenBotProfileUITests: XCTestCase {
         app.terminate()
     }
 
+    func testARenameInEditBotReachesTheMacAndTheHeader() {
+        let app = openScoutsProfile(.light)
+        app.buttons["More"].firstMatch.tap()
+        let edit = app.buttons["Edit Bot"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5), "No Edit Bot in •••")
+        edit.tap()
+
+        // Done on the keyboard saves the name.
+        let name = app.textFields["Name"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5), "Edit Bot has no name field")
+        replaceText(in: name, with: "Ranger")
+        name.typeText("\n")
+
+        // Back with the keyboard still up saves the subtitle.
+        let subtitle = app.textFields["Subtitle"].firstMatch
+        replaceText(in: subtitle, with: "Keeps the trail notes")
+        goBack(in: app)
+
+        XCTAssertTrue(app.buttons["Chat"].firstMatch.waitForExistence(timeout: 5), "The profile did not come back")
+        XCTAssertTrue(headerNamed("Ranger", in: app).waitForExistence(timeout: 5), "The header kept the old name")
+
+        // A fresh read of the Mac keeps both, so they were saved there.
+        app.swipeDown()
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertTrue(headerNamed("Ranger", in: app).exists, "The Mac did not keep the new name")
+        app.buttons["More"].firstMatch.tap()
+        app.buttons["Edit Bot"].firstMatch.tap()
+        XCTAssertTrue(subtitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(subtitle.value as? String, "Keeps the trail notes", "The Mac did not keep the new subtitle")
+        app.terminate()
+    }
+
     func testCaptureTheProfileLight() { capture(.light) }
     func testCaptureTheProfileDark() { capture(.dark) }
 
@@ -87,6 +119,21 @@ final class AidenBotProfileUITests: XCTestCase {
         header.tap()
         XCTAssertTrue(app.buttons["Chat"].firstMatch.waitForExistence(timeout: 15), "The profile did not open")
         return app
+    }
+
+    private func headerNamed(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+    }
+
+    /// Clears a text field and types `text` into it.
+    private func replaceText(in field: XCUIElement, with text: String) {
+        // The text is centred, so a tap at the far end puts the caret after it.
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        let current = field.value as? String ?? ""
+        if !current.isEmpty {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        field.typeText(text)
     }
 
     private func paused(in app: XCUIApplication) -> XCUIElement {

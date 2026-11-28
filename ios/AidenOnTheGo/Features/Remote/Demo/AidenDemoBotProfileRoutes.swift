@@ -4,7 +4,8 @@ import Synchronization
 
 /// The Bot profile's answers on a `full` demo machine: what each Bot can use,
 /// routines whose switches stay where they were flipped, and, with
-/// `-AidenDemoBotPause`, a Mac that takes Pause and Resume. `-AidenDemoBotUX`
+/// `-AidenDemoBotPause`, a Mac that takes Pause and Resume and keeps a new
+/// name or subtitle for Scout. `-AidenDemoBotUX`
 /// serves its own catalog instead, so this stays out of its way.
 enum AidenDemoBotProfile {
     /// The Mac offers `bot:handoffs`, so the profile shows Pause.
@@ -49,13 +50,23 @@ enum AidenDemoBotProfile {
         }
         guard pauses else { return }
         let path = "/bots/\(scoutBotId)"
-        responder.reply(instanceId: id, path: path, status: 200) { _ in
+        // Scout as the person left it: renamed, paused, or both.
+        let current: @Sendable () -> Data = {
             var detail = object(scoutDetail)
+            for (key, value) in store.identity { detail[key] = value }
             if store.isPaused {
                 detail["paused"] = true
                 detail["sessionState"] = "paused"
             }
             return data(detail)
+        }
+        responder.reply(instanceId: id, path: path, status: 200) { _ in current() }
+        responder.reply(instanceId: id, method: "PATCH", path: path, status: 200) { _, body in
+            let change = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+            for key in ["name", "purpose"] {
+                if let value = change[key] as? String { store.setIdentity(value, for: key) }
+            }
+            return current()
         }
         responder.reply(instanceId: id, method: "POST", path: "\(path)/pause", status: 200) { _, _ in
             store.setPaused(true)
@@ -71,9 +82,18 @@ enum AidenDemoBotProfile {
 
     /// What the person changed on this demo Mac since launch.
     private final class Store: Sendable {
-        private let state = Mutex<(enabled: [String: Bool], revisions: [String: Int], paused: Bool)>(([:], [:], false))
+        private let state = Mutex<(
+            enabled: [String: Bool], revisions: [String: Int], paused: Bool, identity: [String: String]
+        )>(([:], [:], false, [:]))
 
         var isPaused: Bool { state.withLock { $0.paused } }
+
+        /// Scout's name and subtitle as last saved, by detail key.
+        var identity: [String: String] { state.withLock { $0.identity } }
+
+        func setIdentity(_ value: String, for key: String) {
+            state.withLock { $0.identity[key] = value }
+        }
 
         func setPaused(_ paused: Bool) {
             state.withLock { $0.paused = paused }

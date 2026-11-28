@@ -1,24 +1,6 @@
 import PhotosUI
 import SwiftUI
 
-private struct AidenBotProfileSkeletonView: View {
-    let reduceMotion: Bool
-
-    var body: some View {
-        VStack(spacing: 18) {
-            AidenBotSkeletonBlock(width: 112, height: 112, radius: 56, reduceMotion: reduceMotion)
-            AidenBotSkeletonBlock(width: nil, height: 110, radius: 20, reduceMotion: reduceMotion)
-            AidenBotSkeletonBlock(width: nil, height: 210, radius: 20, reduceMotion: reduceMotion)
-            AidenBotSkeletonBlock(width: nil, height: 56, radius: 20, reduceMotion: reduceMotion)
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Loading Bot")
-    }
-}
-
 /// Saves Profile's identity edits (R15). Each edit already shows on the page; it
 /// goes to the Mac after the ones before it, on the newest revision, waiting
 /// briefly for a connection. A lost answer is settled by re-reading the Bot, so
@@ -108,11 +90,6 @@ extension AidenBotIdentityPatch {
     }
 }
 
-private enum AidenBotProfileField: Hashable {
-    case name
-    case subtitle
-}
-
 /// A Bot's profile, pushed from its chat: its face on a wash of its colour,
 /// Chat, Voice and Pause one tap away, its routines (switched in place), a
 /// glance at its memory and what it can use. Photo, name, subtitle,
@@ -177,7 +154,17 @@ struct AidenBotProfileView: View {
     /// A Pause or Resume the page already shows, until a read of the Bot
     /// after the Mac's answer takes over.
     @State private var pausedOverride: Bool?
-    @FocusState private var focusedField: AidenBotProfileField?
+    /// The Edit Bot field being typed in; a read of the Bot leaves its text alone.
+    @State private var editingField: AidenBotProfileField?
+    /// Name or subtitle text on its way to the Mac, so leaving a field twice
+    /// (a focus change, then the page closing) sends it once.
+    @State private var sendingIdentity: [AidenBotProfileField: String] = [:]
+    /// Bumped by a pull to refresh or a connection coming back, so the
+    /// routines card reads again too.
+    @State private var routinesReloadToken = 0
+    /// The header has scrolled up under the bar, which then shows its background.
+    @State private var headerScrolledAway = false
+    @State private var headerHeight: CGFloat = 0
 
     private var botID: String { initialSummary.id }
 
@@ -230,21 +217,20 @@ struct AidenBotProfileView: View {
         .onChange(of: coordinator.botConnectionState(on: machine) == .connected) { _, connected in
             guard connected, detail != nil else { return }
             let expectedSession = sessionIdentity
+            routinesReloadToken &+= 1
             Task { await load(for: expectedSession) }
         }
         .task(id: avatarModel?.sessionIdentity) {
             await avatarModel?.sessionDidChangeAndRefresh()
         }
+        // Another pairing's Bot isn't this one: a sheet closes, a pushed page goes back.
         .onChange(of: sessionIdentity.pairing) { oldValue, newValue in
-            if showsDismissButton, capturedContext != nil, oldValue != newValue { dismiss() }
+            if capturedContext != nil, oldValue != newValue { dismiss() }
         }
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             photoItem = nil
             Task { await ingestPhoto(item) }
-        }
-        .onChange(of: focusedField) { oldValue, _ in
-            if let oldValue { Task { await commit(oldValue) } }
         }
         .confirmationDialog(
             "Create with Apple Intelligence",
@@ -396,6 +382,7 @@ struct AidenBotProfileView: View {
         ScrollView {
             VStack(spacing: 0) {
                 header(detail)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                     // The wash carries on above the header, behind the bar and
                     // into any pull-down, and scrolls away with it.
                     .background(alignment: .top) {
@@ -415,7 +402,13 @@ struct AidenBotProfileView: View {
                     }
                     AidenBotActionTiles(tiles)
                     if AidenBotHostFeature.isAdvertised(AidenBotHostFeature.routines, by: coordinator.botFeatures(on: machine)) {
-                        AidenBotRoutinesSection(coordinator: coordinator, machine: machine, botID: detail.id, canWrite: canWrite)
+                        AidenBotRoutinesSection(
+                            coordinator: coordinator,
+                            machine: machine,
+                            botID: detail.id,
+                            canWrite: canWrite,
+                            reloadToken: routinesReloadToken
+                        )
                     }
                     if let memoryModel {
                         AidenBotMemorySummaryCard(model: memoryModel) { isShowingMemory = true }
@@ -436,10 +429,19 @@ struct AidenBotProfileView: View {
                 .frame(maxWidth: .infinity)
             }
         }
+        // Over the header the bar is clear, on its wash; once the header has
+        // scrolled away the bar takes its background back, so rows never
+        // run under bare buttons.
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            headerHeight > 0 && geometry.contentOffset.y + geometry.contentInsets.top > headerHeight - 44
+        } action: { _, scrolledAway in
+            headerScrolledAway = scrolledAway
+        }
         .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
-        .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+        .toolbarBackgroundVisibility(headerScrolledAway ? .visible : .hidden, for: .navigationBar)
         .refreshable {
             let expectedSession = sessionIdentity
+            routinesReloadToken &+= 1
             await load(for: expectedSession)
         }
     }
@@ -529,8 +531,15 @@ struct AidenBotProfileView: View {
                 avatarHeader(detail)
                     .frame(maxWidth: .infinity)
                     .padding(.bottom, 12)
-                identityCard
-                    .padding(.bottom, 16)
+                AidenBotIdentityFields(
+                    name: $nameText,
+                    subtitle: $subtitleText,
+                    editing: $editingField,
+                    isEnabled: canWrite
+                ) { field in
+                    Task { await commit(field) }
+                }
+                .padding(.bottom, 16)
 
                 sectionLabel("Character")
                 if let character {
@@ -555,8 +564,6 @@ struct AidenBotProfileView: View {
         .background(palette.canvas.ignoresSafeArea())
         .navigationTitle("Edit Bot")
         .navigationBarTitleDisplayMode(.inline)
-        // Leaving the page ends an edit in progress, which saves it.
-        .onDisappear { focusedField = nil }
     }
 
     private func sectionLabel(_ title: String) -> some View {
@@ -647,32 +654,6 @@ struct AidenBotProfileView: View {
         }
     }
 
-    private var identityCard: some View {
-        VStack(spacing: 0) {
-            TextField("Name", text: $nameText)
-                .font(.title2.weight(.semibold))
-                .multilineTextAlignment(.center)
-                .focused($focusedField, equals: .name)
-                .submitLabel(.done)
-                .onSubmit { focusedField = nil }
-                .padding(.vertical, 16)
-                .padding(.horizontal, 16)
-                .accessibilityLabel("Name")
-            Divider().padding(.leading, 16)
-            TextField("What it helps with", text: $subtitleText)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(palette.secondary)
-                .focused($focusedField, equals: .subtitle)
-                .submitLabel(.done)
-                .onSubmit { focusedField = nil }
-                .padding(.vertical, 14)
-                .padding(.horizontal, 16)
-                .accessibilityLabel("Subtitle")
-        }
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .disabled(!canWrite)
-    }
-
     private func instructionsRow(_ detail: AidenBotDetail) -> some View {
         NavigationLink {
             AidenBotInstructionsEditorView(initialText: detail.instructions, canSave: canWrite) { text in
@@ -717,6 +698,8 @@ struct AidenBotProfileView: View {
         memoryModel = nil
         isShowingMemory = false
         isShowingEdit = false
+        editingField = nil
+        sendingIdentity = [:]
         catalog = nil
         pausedOverride = nil
         avatarModel?.clearForDismissal()
@@ -728,8 +711,8 @@ struct AidenBotProfileView: View {
         saver?.adopt(loaded)
         detail = loaded
         if !isChangingPause { pausedOverride = nil }
-        if focusedField != .name { nameText = loaded.name }
-        if focusedField != .subtitle { subtitleText = loaded.purpose }
+        if editingField != .name { nameText = loaded.name }
+        if editingField != .subtitle { subtitleText = loaded.purpose }
         character = AidenBotCharacterDraft(avatar: loaded.avatar.semantic)
         memoryModel?.rename(loaded.name)
     }
@@ -781,6 +764,8 @@ struct AidenBotProfileView: View {
                let cachedDetail = cached.details.first(where: { $0.id == botID }),
                isCurrentLoad(generation, session: expectedSession, context: context) {
                 apply(cachedDetail)
+                // What it can use shows from the same save, even if the Mac can't be reached.
+                if catalog == nil { catalog = cached.catalog(forBotID: botID) }
                 // The saved details are editable at once; edits wait for the Mac (R15).
                 capturedContext = context
                 prepareSaver(context: context)
@@ -875,20 +860,23 @@ struct AidenBotProfileView: View {
     @MainActor
     private func commit(_ field: AidenBotProfileField) async {
         guard let detail else { return }
+        let next: String
         let patch: AidenBotIdentityPatch?
         switch field {
         case .name:
-            let next = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+            next = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !next.isEmpty else {
                 nameText = detail.name
                 return
             }
             patch = next == detail.name ? nil : try? AidenBotIdentityPatch(name: next)
         case .subtitle:
-            let next = subtitleText.trimmingCharacters(in: .whitespacesAndNewlines)
+            next = subtitleText.trimmingCharacters(in: .whitespacesAndNewlines)
             patch = next == detail.purpose ? nil : try? AidenBotIdentityPatch(purpose: next)
         }
-        guard let patch else { return }
+        guard let patch, sendingIdentity[field] != next else { return }
+        sendingIdentity[field] = next
+        defer { if sendingIdentity[field] == next { sendingIdentity[field] = nil } }
         _ = await saveIdentity(patch)
     }
 
@@ -936,8 +924,8 @@ struct AidenBotProfileView: View {
             guard coordinator.holds(context) else { return false }
             let restored = authoritative ?? before
             detail = restored
-            if focusedField != .name { nameText = restored.name }
-            if focusedField != .subtitle { subtitleText = restored.purpose }
+            if editingField != .name { nameText = restored.name }
+            if editingField != .subtitle { subtitleText = restored.purpose }
             character = AidenBotCharacterDraft(avatar: restored.avatar.semantic)
             mutationError = AidenBotIdentitySaver.failedMessage
             return false

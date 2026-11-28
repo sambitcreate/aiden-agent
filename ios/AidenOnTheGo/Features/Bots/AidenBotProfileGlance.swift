@@ -92,8 +92,9 @@ enum AidenBotProfileGlance {
 
     /// What the Bot may reach, by name, from its access and the Mac's catalog.
     /// Full access lists everything the Mac offers; custom access only what
-    /// was chosen. Each is allowed: per-tool "Asks first" comes from the
-    /// Mac's approval rules, which this page doesn't read.
+    /// was chosen. Whether each one asks first comes from the Mac's approval
+    /// rules, which this page doesn't read, so items carry no access and the
+    /// card shows names alone rather than claim "Allowed".
     static func canUseItems(access: AidenBotAccessView, catalog: AidenBotCapabilityCatalog) -> [AidenBotCapabilityItem] {
         let custom = access.accessMode == .custom ? access.custom : nil
         if access.accessMode == .custom, custom == nil { return [] }
@@ -112,16 +113,16 @@ enum AidenBotProfileGlance {
             }
         }
         if catalog.shellAvailable, custom?.shellEnabled ?? true {
-            items.append(AidenBotCapabilityItem(id: "shell", symbol: "terminal", title: String(localized: "Shell"), access: .allowed))
+            items.append(AidenBotCapabilityItem(id: "shell", symbol: "terminal", title: String(localized: "Shell"), access: nil))
         }
         for scope in catalog.fileScopes where scope.available && chosen(scope.id, in: custom?.fileScopeIds) {
-            items.append(AidenBotCapabilityItem(id: scope.id, symbol: fileScopeSymbol(scope.kind), title: scope.label, access: .allowed))
+            items.append(AidenBotCapabilityItem(id: scope.id, symbol: fileScopeSymbol(scope.kind), title: scope.label, access: nil))
         }
         return items
     }
 
     private static func item(id: String, label: String) -> AidenBotCapabilityItem {
-        AidenBotCapabilityItem(id: id, symbol: symbol(forLabel: label, id: id), title: label, access: .allowed)
+        AidenBotCapabilityItem(id: id, symbol: symbol(forLabel: label, id: id), title: label, access: nil)
     }
 
     /// A symbol for a connection, skill or capability, from the words in its
