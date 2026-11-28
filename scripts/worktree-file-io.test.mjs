@@ -568,10 +568,12 @@ test("list omits .git entries of any type case-insensitively and editor rejects 
   if (process.platform !== "darwin") return;
   const source = await directory(t);
   const sub = path.join(source, "sub");
+  const links = path.join(source, "links");
   await mkdir(sub);
+  await mkdir(links);
   await writeFile(path.join(source, ".git"), "gitdir: /private/host/worktree\n");
   await writeFile(path.join(sub, ".GIT"), "gitdir: /private/host/sub\n");
-  await symlink(path.join(source, ".gitignore"), path.join(sub, ".Git"));
+  await symlink(path.join(source, ".gitignore"), path.join(links, ".Git"));
   await writeFile(path.join(source, ".gitignore"), "dist/\n");
   await writeFile(path.join(source, ".gitattributes"), "* text=auto\n");
 
@@ -588,9 +590,13 @@ test("list omits .git entries of any type case-insensitively and editor rejects 
   const subListing = await runWithCheckpoints(["list", ...rootId, "sub", ...subId.slice(1)], async () => {});
   assert.equal(subListing, "c\n");
 
+  const linksId = await identity(links);
+  const linksListing = await runWithCheckpoints(["list", ...rootId, "links", ...linksId.slice(1)], async () => {});
+  assert.equal(linksListing, "c\n");
+
   const gitFileId = await identity(path.join(source, ".git"));
   const expectedGitHash = createHash("sha256").update("gitdir: /private/host/worktree\n").digest("hex");
-  for (const relative of [".git", "sub/.GIT", ".git/config"]) {
+  for (const relative of [".git", "sub/.GIT", "links/.Git", ".git/config"]) {
     const readRes = await runEditor(["read", ...rootId, relative, ...gitFileId.slice(1)]);
     assert.notEqual(readRes.code, 0, relative);
     assert.equal(readRes.stdout.length, 0, relative);
