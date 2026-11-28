@@ -41,15 +41,24 @@ struct AidenScanViewfinder<Content: View>: View {
     var isScanning = true
     /// The code was read: the brackets close in and turn to the success tint.
     var didRecognize = false
+    /// What VoiceOver reads while no code has been read, when the caller's
+    /// camera state calls for something other than the default instruction.
+    var accessibilityText: Text?
     @ViewBuilder let content: () -> Content
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @State private var sweep = false
 
-    init(isScanning: Bool = true, didRecognize: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+    init(
+        isScanning: Bool = true,
+        didRecognize: Bool = false,
+        accessibilityText: Text? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
         self.isScanning = isScanning
         self.didRecognize = didRecognize
+        self.accessibilityText = accessibilityText
         self.content = content
     }
 
@@ -91,7 +100,11 @@ struct AidenScanViewfinder<Content: View>: View {
             withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) { sweep = true }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(didRecognize ? Text("Code found") : Text("Camera viewfinder. Point it at the pairing code on your computer."))
+        .accessibilityLabel(
+            didRecognize
+                ? Text("Code found")
+                : accessibilityText ?? Text("Camera viewfinder. Point it at the pairing code on your computer.")
+        )
     }
 }
 

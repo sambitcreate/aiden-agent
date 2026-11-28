@@ -255,7 +255,7 @@ struct AidenMachineDetailView: View {
                 ForEach(AidenMachineDetailFacts.facts(for: row, openChats: inboxStore?.openChatCount(on: instanceId))) { fact in
                     AidenSettingsRow(title: "\(fact.title)", accessory: .value("\(fact.value)"))
                 }
-                if row.offersReconnect {
+                if row.offersReconnectNow {
                     AidenSettingsRow(title: "Reconnect", action: { Task { await model.reconnect(instanceId) } }) {
                         if row.isReconnecting {
                             ProgressView()
@@ -334,7 +334,7 @@ struct AidenMachineDetailView: View {
                 .aidenType(.footnote)
                 .foregroundStyle(palette.secondary)
         }
-        .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+        // Shares the large title's leading edge, as the page's content does.
         .accessibilityElement(children: .combine)
     }
 

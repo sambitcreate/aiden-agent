@@ -85,7 +85,7 @@ struct AidenScheduledTasksView: View {
                             task: task,
                             icon: nil,
                             enabled: model.pendingEnabled[task.id],
-                            canToggle: canChange,
+                            canToggle: canChange && !model.isMutating,
                             onOpen: { openTaskID = task.id },
                             onToggle: { value in Task { await model.setEnabled(task, value) } }
                         )

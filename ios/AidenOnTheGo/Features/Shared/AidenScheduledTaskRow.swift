@@ -1,26 +1,25 @@
 import SwiftUI
 
 /// A scheduled task as a row of the Scheduled list: its name and, at the
-/// trailing edge, its switch, or "Running" or "Failed" in words. Tapping the
+/// trailing edge, its switch, with "Failed" beside it when the last run
+/// failed, or "Running" in words while a run is out. Tapping the
 /// name opens it; the switch is its own control beside that button, never
 /// nested inside it. The switch moves as soon as it's flipped: the caller
 /// saves in the background and passes the wanted value back as `enabled`.
 struct AidenScheduledTaskRow: View {
     /// What the trailing edge shows.
     enum Status: Equatable, Sendable {
-        case toggle(isOn: Bool)
+        /// The task's switch; `lastRunFailed` puts "Failed" beside it.
+        case toggle(isOn: Bool, lastRunFailed: Bool = false)
         case running
-        case failed
 
-        /// Running wins. A switch the person just flipped stays a switch at
-        /// the value they chose until the save settles. Otherwise a task
-        /// that's on and whose last run failed says so, and everything else
-        /// is its switch.
+        /// Running wins. Every other task keeps its switch, so it can always
+        /// be paused or resumed from the list, at the value the person just
+        /// chose while that save settles. A failed last run is said beside
+        /// the switch, never in its place.
         static func resolve(_ task: AidenScheduledTask, enabled pending: Bool? = nil) -> Status {
             if task.running { return .running }
-            if let pending { return .toggle(isOn: pending) }
-            if task.enabled, task.lastResult == .error { return .failed }
-            return .toggle(isOn: task.enabled)
+            return .toggle(isOn: pending ?? task.enabled, lastRunFailed: task.lastResult == .error)
         }
     }
 
@@ -111,31 +110,34 @@ struct AidenScheduledTaskRow: View {
 
     @ViewBuilder private var trailing: some View {
         switch status {
-        case let .toggle(isOn):
-            Toggle(isOn: Binding(get: { isOn }, set: onToggle)) {
-                Text(verbatim: name)
+        case let .toggle(isOn, lastRunFailed):
+            HStack(spacing: AidenSpacing.m) {
+                if lastRunFailed {
+                    Text("Failed")
+                        .aidenType(.rowValue)
+                        .foregroundStyle(palette.dangerText)
+                        .accessibilityHidden(true)
+                }
+                Toggle(isOn: Binding(get: { isOn }, set: onToggle)) {
+                    Text(verbatim: name)
+                }
+                .labelsHidden()
+                .aidenSwitchStyle()
+                .disabled(!canToggle)
             }
-            .labelsHidden()
-            .aidenSwitchStyle()
-            .disabled(!canToggle)
         case .running:
             Text("Running")
                 .aidenType(.rowValue)
-                .foregroundStyle(palette.secondary)
-                .accessibilityHidden(true)
-        case .failed:
-            Text("Failed")
-                .aidenType(.rowValue)
-                .foregroundStyle(palette.dangerText)
+                .foregroundStyle(palette.foreground)
                 .accessibilityHidden(true)
         }
     }
 
     private var accessibilityStatus: Text {
         switch status {
+        case .toggle(_, lastRunFailed: true): Text("Last run failed")
         case .toggle: Text("")
         case .running: Text("Running")
-        case .failed: Text("Last run failed")
         }
     }
 }
@@ -144,7 +146,7 @@ struct AidenScheduledTaskRow: View {
     AidenGroupedCard {
         AidenScheduledTaskRow(name: "Morning briefing", icon: nil, status: .toggle(isOn: true), onOpen: {}, onToggle: { _ in })
         AidenScheduledTaskRow(name: "Triage crash reports", icon: nil, status: .running, onOpen: {}, onToggle: { _ in })
-        AidenScheduledTaskRow(name: "Nightly test sweep", icon: nil, status: .failed, onOpen: {}, onToggle: { _ in })
+        AidenScheduledTaskRow(name: "Nightly test sweep", icon: nil, status: .toggle(isOn: false, lastRunFailed: true), onOpen: {}, onToggle: { _ in })
         AidenScheduledTaskRow(name: "Weekly report", detail: "Off", status: .toggle(isOn: false), onOpen: {}, onToggle: { _ in })
     }
     .padding()

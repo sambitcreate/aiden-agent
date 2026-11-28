@@ -185,6 +185,17 @@ final class AidenMachineDetailTests: XCTestCase {
         XCTAssertEqual(serverRequests("mini"), 1)
     }
 
+    func testReconnectIsOfferedOnlyWhileAMachineIsNotOnline() async throws {
+        let (model, _, _) = makeModel(.four)
+        await model.reconnect("mini")
+        await model.reconnect("build")
+
+        XCTAssertEqual(model.row("mini")?.status, .online)
+        XCTAssertEqual(model.row("mini")?.offersReconnectNow, false, "an online machine has nothing to reconnect")
+        XCTAssertEqual(model.row("build")?.status, .offline)
+        XCTAssertEqual(model.row("build")?.offersReconnectNow, true)
+    }
+
     func testSwitchingToAMachineSelectsIt() async throws {
         let (model, coordinator, _) = makeModel(.four)
 

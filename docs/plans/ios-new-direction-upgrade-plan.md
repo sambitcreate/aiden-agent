@@ -57,7 +57,7 @@ Efforts are S (up to a day), M (a few days), L (a week or more) and XL (a projec
 | 17 | Git review | Git screen with raw `.green` / `.red` / `.orange` (`:1541-1565`) | 3A | UI + demo routes | M |
 | 08 | Workspace run: "Edited N files" card, headline with elapsed time | Run transcript with a duplicate "Worked for" footer | 3A | UI on iOS and Android, no server change | M + M |
 | 14 | Search with All / Chats / Bots scopes | Search tab | 3B | UI-only (Files search deferred) | S–M |
-| 18 | Scheduled tasks (built 2026-11-27: one card of names and switches that flip at once and save in the background; "Running" or "Failed" in place of the switch) | Scheduled list | 3B | UI + demo route | S–M |
+| 18 | Scheduled tasks (built 2026-11-27: one card of names and switches that flip at once and save in the background; "Running" in place of the switch, "Failed" beside it) | Scheduled list | 3B | UI + demo route | S–M |
 | 12 | Computers ("Run on") sheet | Machine picker | 3B | UI; the platform label needs a server contract | M + M |
 | 22 | Computer detail (built 2026-11-27: a one-dot status, one details card, rename through `AidenMachineEditSheet`, Forget as the only destructive action; the keep-awake row has its slot but waits on the contract) | Machine detail | 3B | UI; the keep-awake switch needs a server contract | S–M (+M) |
 | 23 | Pair (built 2026-11-27: the camera first in `AidenScanViewfinder`, then computers nearby on Wi-Fi, then "Enter address and code", which opens the fields) | Pairing screen | 3B | UI-only | S–M |

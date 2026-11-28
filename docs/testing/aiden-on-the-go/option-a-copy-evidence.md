@@ -146,6 +146,8 @@ Sentence case on the three screens Task 33 tokenised. "Read Aloud" stays as the 
 | `Features/Workspace/AidenUsageView.swift` | Usage Unavailable, Usage Couldn't Load, Try Again, Your Activity | Usage unavailable, Usage couldn't load, Try again, Your activity |
 | `Features/Remote/AidenScheduledTasksView.swift` | Scheduled Tasks (title and alert), Schedule Access Required (2), No Scheduled Tasks, Create Manually, Run Now (2), Run History, Task Removed, Connector List Required, Refresh Scheduled Tasks…, Preview Next Runs, Unattended Access, Schedule Write Access Required (3), New Task, Edit Task, Final Review, Review Task, Task Settings | Same words in sentence case |
 
+Later (2026-11-27, Devices lane): the Scheduled list moved to `Features/Remote/AidenScheduledTasksListView.swift`, its title is now "Scheduled", "Create manually" became a + button labelled "New scheduled task", and Settings is the "Schedule settings" row. The rest of the row above still holds.
+
 Three "desktop" strings sat next to new "machine" copy in the same section, so they changed too (review M3). The wider "desktop" wording is parked for its own decision list.
 
 | Where | Before | After |

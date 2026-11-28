@@ -179,7 +179,7 @@ private struct AidenGalleryWorkspace: View {
                     onOpen: {}, onToggle: { tasks["brief"] = $0 }
                 )
                 AidenScheduledTaskRow(name: "Back up notes", detail: "Running now", status: .running, onOpen: {}, onToggle: { _ in })
-                AidenScheduledTaskRow(name: "Triage new issues", detail: "Last run failed 2h ago", status: .failed, onOpen: {}, onToggle: { _ in })
+                AidenScheduledTaskRow(name: "Triage new issues", detail: "Last run failed 2h ago", status: .toggle(isOn: false, lastRunFailed: true), onOpen: {}, onToggle: { _ in })
                 AidenScheduledTaskRow(
                     name: "Weekly report", detail: "Off",
                     status: .toggle(isOn: tasks["report"] ?? false),

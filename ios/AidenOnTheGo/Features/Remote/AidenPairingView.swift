@@ -348,6 +348,12 @@ struct AidenPairingView: View {
     @State private var inputError: AidenPairingInputError?
     @State private var camera: AidenPairingCamera = .starting
     @State private var scanComplete = false
+    /// The last QR whose pairing failed. The camera passes over it while it
+    /// stays in frame, so a bad or used code is not retried on every frame;
+    /// a different code is read as usual.
+    @State private var failedQRPayload: String?
+    /// A field to focus once it is on screen; see `focusField(_:)`.
+    @State private var pendingFocus: Field?
     /// The person pressed "Enter address and code".
     @State private var openedManualEntry = false
     @State private var pairingTask: Task<Void, Never>?
@@ -395,6 +401,8 @@ struct AidenPairingView: View {
             pairingTask = nil
             camera = .starting
             scanComplete = false
+            failedQRPayload = nil
+            pendingFocus = nil
             openedManualEntry = false
             discovery.stop()
             addressInput = ""
@@ -697,6 +705,14 @@ struct AidenPairingView: View {
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
+            .task(id: pendingFocus) {
+                // The field may only now be unfolding; focus it once it is laid out.
+                guard let field = pendingFocus else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                focusedField = field
+                pendingFocus = nil
+            }
             .task(id: focusedField) {
                 // Typing brings up the keyboard over the lower half of the page;
                 // once it is up, lift both fields and their footer above it so
@@ -765,11 +781,16 @@ struct AidenPairingView: View {
     /// The square viewfinder over the live camera, and the line under it.
     private func viewfinderSection(_ layout: AidenAddComputerLayout) -> some View {
         VStack(spacing: AidenSpacing.l) {
-            AidenScanViewfinder(isScanning: layout.viewfinderScans, didRecognize: scanComplete) {
+            AidenScanViewfinder(
+                isScanning: layout.viewfinderScans,
+                didRecognize: scanComplete,
+                accessibilityText: Text(viewfinderAccessibilityLabel(layout.caption))
+            ) {
                 ZStack {
                     AidenScanViewfinderPlaceholder()
                     if layout.viewfinderScans, !scanComplete {
                         AidenInlineQRScannerView(
+                            ignoredPayload: failedQRPayload,
                             onCode: { payload in handleScannedQRPayload(payload) },
                             onUnavailable: { camera = .unavailable }
                         )
@@ -810,6 +831,16 @@ struct AidenPairingView: View {
         case .connecting: "Connecting…"
         case .cameraOff: "Camera access is off for Aiden. Turn it on in Settings, or enter the address and code."
         case .noCamera: "This device has no camera. Enter the address and code instead."
+        }
+    }
+
+    /// What VoiceOver reads for the viewfinder, which follows the camera's state.
+    private func viewfinderAccessibilityLabel(_ caption: AidenAddComputerLayout.Caption) -> LocalizedStringKey {
+        switch caption {
+        case .pointAtCode: "Camera viewfinder. Point it at the pairing code on your computer."
+        case .connecting: "Camera viewfinder. Connecting."
+        case .cameraOff: "Camera access is off. Turn it on in Settings, or enter the address and code instead."
+        case .noCamera: "Camera not available. Enter the address and code instead."
         }
     }
 
@@ -869,10 +900,13 @@ struct AidenPairingView: View {
                 }
             }
 
-            Text(
-                inlineError
-                    ?? String(localized: "From Connections in Aiden on your computer, or `aiden serve`. Your provider keys stay on your computer.")
-            )
+            Group {
+                if let inlineError {
+                    Text(inlineError)
+                } else {
+                    Text("From Connections in Aiden on your computer, or `aiden serve`. Your provider keys stay on your computer.")
+                }
+            }
             .aidenType(.footnote)
             .foregroundStyle(inlineError != nil ? palette.dangerText : palette.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -902,11 +936,10 @@ struct AidenPairingView: View {
     }
 
     /// Focuses a field that may only now be unfolding, once it is on screen.
+    /// The page's `.task(id: pendingFocus)` does the focusing, so it is
+    /// dropped if the page goes away first.
     private func focusField(_ field: Field) {
-        Task { @MainActor in
-            await Task.yield()
-            focusedField = field
-        }
+        pendingFocus = field
     }
 
     /// Starts the camera as the page opens. A device with no camera, such as
@@ -931,10 +964,10 @@ struct AidenPairingView: View {
     }
 
     private func handleScannedQRPayload(_ payload: String) {
-        guard !scanComplete else { return }
+        guard !scanComplete, payload != failedQRPayload else { return }
         scanComplete = true
         inlineError = nil
-        startPairing {
+        startPairing(qrPayload: payload) {
             await coordinator.pair(qrPayload: payload)
         }
     }
@@ -963,7 +996,10 @@ struct AidenPairingView: View {
         }
     }
 
+    /// - Parameter qrPayload: the scanned code this attempt pairs with, which
+    ///   the camera passes over if the attempt fails.
     private func startPairing(
+        qrPayload: String? = nil,
         operation: @escaping @MainActor () async -> AidenPairingAttemptResult
     ) {
         guard pairingTask == nil else { return }
@@ -984,6 +1020,7 @@ struct AidenPairingView: View {
                 codeInput = ""
                 selectedAgentID = nil
                 inlineError = nil
+                failedQRPayload = nil
                 onPaired?()
             } else if result == .failed {
                 coordinator.haptics.play(
@@ -993,6 +1030,7 @@ struct AidenPairingView: View {
                 )
                 inlineError = coordinator.presentedError ?? AidenPairingAlertCopy.fallbackMessage
                 coordinator.presentedError = nil
+                if let qrPayload { failedQRPayload = qrPayload }
                 scanComplete = false
             }
             pairingTask = nil
@@ -1022,11 +1060,16 @@ enum AidenPairingScanWindow {
 }
 
 private struct AidenInlineQRScannerView: UIViewRepresentable {
+    /// A code the scanner reads past without delivering, such as one whose
+    /// pairing just failed and is still in frame.
+    var ignoredPayload: String?
     let onCode: (String) -> Void
     let onUnavailable: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onCode: onCode, onUnavailable: onUnavailable)
+        let coordinator = Coordinator(onCode: onCode, onUnavailable: onUnavailable)
+        coordinator.ignoredPayload = ignoredPayload
+        return coordinator
     }
 
     func makeUIView(context: Context) -> PreviewUIView {
@@ -1038,6 +1081,7 @@ private struct AidenInlineQRScannerView: UIViewRepresentable {
     func updateUIView(_ uiView: PreviewUIView, context: Context) {
         context.coordinator.onCode = onCode
         context.coordinator.onUnavailable = onUnavailable
+        context.coordinator.ignoredPayload = ignoredPayload
     }
 
     static func dismantleUIView(_ uiView: PreviewUIView, coordinator: Coordinator) {
@@ -1058,6 +1102,7 @@ private struct AidenInlineQRScannerView: UIViewRepresentable {
     final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
         var onCode: (String) -> Void
         var onUnavailable: () -> Void
+        var ignoredPayload: String?
         private let session = AVCaptureSession()
         private let queue = DispatchQueue(label: "aiden.inline-qr-scanner")
         // Capture output is owned by the session queue. Preview geometry lives on the main queue.
@@ -1160,6 +1205,7 @@ private struct AidenInlineQRScannerView: UIViewRepresentable {
             for case let object as AVMetadataMachineReadableCodeObject in metadataObjects where object.type == .qr {
                 // A queued frame can arrive after layout changes. Check against the current cutout.
                 guard let value = object.stringValue,
+                      value != ignoredPayload,
                       let transformed = preview.previewLayer.transformedMetadataObject(for: object),
                       AidenPairingScanWindow.containsCode(
                           center: CGPoint(x: transformed.bounds.midX, y: transformed.bounds.midY),

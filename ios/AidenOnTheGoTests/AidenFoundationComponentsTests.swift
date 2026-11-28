@@ -139,12 +139,13 @@ final class AidenFoundationComponentsTests: XCTestCase {
 
     // MARK: Scheduled task row
 
-    func testScheduledRowShowsRunningThenFailureThenItsSwitch() {
+    func testScheduledRowShowsRunningElseItsSwitchWithAnyFailureBesideIt() {
         typealias Status = AidenScheduledTaskRow.Status
         XCTAssertEqual(Status.resolve(task(enabled: true, running: true, last: .error)), .running)
-        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .error)), .failed)
-        // A task that's off reads as off, even after a failure.
-        XCTAssertEqual(Status.resolve(task(enabled: false, running: false, last: .error)), .toggle(isOn: false))
+        // A failed last run never takes the switch away, on or off, so the
+        // task can still be paused or resumed from the list.
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .error)), .toggle(isOn: true, lastRunFailed: true))
+        XCTAssertEqual(Status.resolve(task(enabled: false, running: false, last: .error)), .toggle(isOn: false, lastRunFailed: true))
         XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .success)), .toggle(isOn: true))
         XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: nil)), .toggle(isOn: true))
     }
@@ -155,7 +156,10 @@ final class AidenFoundationComponentsTests: XCTestCase {
         XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: nil), enabled: false), .toggle(isOn: false))
         // Turning a failed task back on keeps it a switch while the save is out,
         // so the person can flip it again.
-        XCTAssertEqual(Status.resolve(task(enabled: false, running: false, last: .error), enabled: true), .toggle(isOn: true))
+        XCTAssertEqual(
+            Status.resolve(task(enabled: false, running: false, last: .error), enabled: true),
+            .toggle(isOn: true, lastRunFailed: true)
+        )
         // A run that starts meanwhile still says so.
         XCTAssertEqual(Status.resolve(task(enabled: true, running: true, last: nil), enabled: false), .running)
     }

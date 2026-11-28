@@ -401,16 +401,23 @@ final class AidenScheduledTasksModel {
         await setEnabled(task, !isEnabled(task))
     }
 
-    /// The switch moves at once and the Mac catches up in the background. Flips
-    /// made while a save is out are folded in: when it lands, one more save goes
-    /// out only if the last value chosen differs from what the Mac now has. A
-    /// failure puts the switch back and reloads. This never waits on, or
-    /// blocks, the page's other changes.
+    /// The switch moves at once, with its tick, and the Mac catches up in the
+    /// background. Flips made while a save is out are folded in: when it
+    /// lands, one more save goes out only if the last value chosen differs
+    /// from what the Mac now has. If the Mac answers with a value other than
+    /// the one sent, the phone stops asking and reloads rather than sending
+    /// again. A failure puts the switch back and reloads. A flip waits for
+    /// none of the page's other changes but is not taken while one of them
+    /// (an edit, a delete, a run) is out, since both would use the same
+    /// revision.
     func setEnabled(_ task: AidenScheduledTask, _ enabled: Bool) async {
-        guard isConnected, let context = try? requestContext() else { return }
+        guard isConnected, !isMutating, let context = try? requestContext() else { return }
         guard access(for: context).canRead, access(for: context).canWrite else {
             presentedError = AidenScheduledTaskAccessError.writeRequired.localizedDescription
             return
+        }
+        if isEnabled(task) != enabled {
+            coordinator.haptics.play(.selection, scope: hapticScope)
         }
         pendingEnabled[task.id] = enabled
         // A save already out for this task picks the new value up when it lands.
@@ -429,11 +436,12 @@ final class AidenScheduledTasksModel {
                     return
                 }
                 upsert(updated)
-                coordinator.haptics.play(
-                    .selection,
-                    scope: hapticScope,
-                    dedupeKey: "scheduled-enabled:\(updated.id):\(updated.revision)"
-                )
+                guard updated.enabled == wanted else {
+                    // The Mac kept another value; take its word instead of asking again.
+                    finishEnabledSave(task.id)
+                    await load()
+                    return
+                }
             } catch let error where aidenIsCancellation(error) {
                 finishEnabledSave(task.id)
                 return
