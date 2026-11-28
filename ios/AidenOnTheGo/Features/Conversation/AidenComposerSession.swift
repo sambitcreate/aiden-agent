@@ -106,6 +106,10 @@ final class AidenComposerSession {
     var attachmentOwner: (any AidenComposerAttachmentOwner)?
     /// A Bot's screen is there before its model is, so this can arrive late.
     var draftOwner: (any AidenComposerDraftOwner)?
+    /// Turns a recording into words on the paired computer when no draft
+    /// owner does: Home, whose words aren't a chat's yet, transcribes on the
+    /// computer it's aimed at.
+    @ObservationIgnored var macTranscriber: ((Data) async throws -> String)?
     @ObservationIgnored private let voice: any AidenComposerVoiceCapture
     private var localText: String
     private let localAttachments: [AidenAttachmentReference]
@@ -166,19 +170,28 @@ final class AidenComposerSession {
     var isVoiceBusy: Bool { voice.isBusy }
     var voiceErrorMessage: String? { voice.errorMessage }
     var audioLevels: [Float] { voice.audioLevels }
-    /// The talk button is held down: dictation runs until it's let go.
-    private(set) var isHoldingToTalk = false
+    /// The talk button is held down and its recording is still running. A
+    /// recording that ended by itself (an interruption, the length limit) ends
+    /// the hold with it, so nothing waits on a release that may never come.
+    var isHoldingToTalk: Bool { holdIsDown && voice.isBusy }
+    private var holdIsDown = false
     var isPreparingAttachments: Bool { attachmentOwner?.isPreparingAttachments ?? false }
 
     /// The mic control: starts dictating into `text`, or ends the recording and
-    /// keeps what was said.
+    /// keeps what was said. A tap is never a hold's release, so a hold left
+    /// over from before doesn't later end this recording.
     func toggleVoice() async {
-        let transcribe = draftOwner?.transcribeMacSpeech
+        holdIsDown = false
+        await toggleRecording()
+    }
+
+    private func toggleRecording() async {
+        let transcribe: ((Data) async throws -> String)? = draftOwner?.transcribeMacSpeech ?? macTranscriber
         await voice.toggle(
             currentDraft: text,
             updateDraft: { [weak self] in self?.text = $0 },
             macTranscriber: { pcm16 in
-                guard let transcribe else { throw CancellationError() }
+                guard let transcribe else { throw AidenComposerSession.noComputerToTranscribe }
                 return try await transcribe(pcm16)
             }
         )
@@ -186,24 +199,36 @@ final class AidenComposerSession {
 
     /// Hold-to-talk: dictates into `text` while the button is held. Letting go
     /// before the microphone is ready still ends the recording once it is.
+    /// A hold whose release never arrived (an interruption ended the
+    /// recording first) doesn't block the next one: only a busy mic does.
     func beginHoldToTalk() async {
-        guard !isHoldingToTalk, !voice.isBusy else { return }
-        isHoldingToTalk = true
-        await toggleVoice()
-        if !isHoldingToTalk, voice.isListening { await toggleVoice() }
+        guard !voice.isBusy else { return }
+        holdIsDown = true
+        await toggleRecording()
+        if !holdIsDown, voice.isListening { await toggleRecording() }
     }
 
     /// Letting go: ends the recording and keeps the words in the field.
     func endHoldToTalk() async {
-        guard isHoldingToTalk else { return }
-        isHoldingToTalk = false
-        if voice.isListening { await toggleVoice() }
+        guard holdIsDown else { return }
+        holdIsDown = false
+        if voice.isListening { await toggleRecording() }
+    }
+
+    /// No computer to turn the recording into words: said in words, never a
+    /// silent cancel that drops what was said without a reason.
+    nonisolated static var noComputerToTranscribe: NSError {
+        NSError(
+            domain: "AidenVoiceInput",
+            code: 3,
+            userInfo: [NSLocalizedDescriptionKey: String(localized: "Choose a computer to turn your voice into text, or switch voice input to this iPhone in App settings.")]
+        )
     }
 
     /// Ends the recording now and ignores anything still on its way, so a late
     /// transcript can't land in a draft that was sent or left.
     func stopVoice() {
-        isHoldingToTalk = false
+        holdIsDown = false
         voice.cancelDiscardingRecording()
     }
 

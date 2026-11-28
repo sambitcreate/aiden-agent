@@ -56,6 +56,11 @@ struct AidenNewChatChoices: Equatable {
         return .scratch
     }
 
+    /// Where a workspace chat starts: the latest workspace, else a new one.
+    var workspaceDestination: AidenNewChatDestination {
+        recents.first.map { .workspace(id: $0.id) } ?? .newWorkspace
+    }
+
     func resolving(_ selection: AidenNewChatDestination?) -> AidenNewChatDestination {
         guard let selection, destinations.contains(selection) else { return defaultDestination }
         return selection
@@ -103,9 +108,14 @@ extension AidenWorkspacePermission {
 /// agent and permission it starts with, and Start chat.
 struct AidenNewChatSheet: View {
     let flow: AidenNewWorkChatFlow
+    /// Opens on a workspace instead of Just chat (the dock's New workspace chat).
+    var startsInWorkspace = false
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.aidenUIFontSize) private var uiFontSize
+    @ScaledMetric(relativeTo: .body) private var iconPercent: CGFloat = 100
     @State private var selection: AidenNewChatDestination?
     @State private var pinnedWorkspace: String?
     @State private var workspaceName = ""
@@ -114,6 +124,19 @@ struct AidenNewChatSheet: View {
     @State private var isLoadingAgent = false
     @State private var isShowingAllWorkspaces = false
     @FocusState private var isNameFocused: Bool
+    @State private var listHeight: CGFloat = 0
+    @State private var barHeight: CGFloat = 0
+    @State private var measuredLayout: MeasuredLayout?
+    @State private var detent: PresentationDetent = .medium
+
+    private struct MeasuredLayout: Equatable {
+        var width: CGFloat
+        var typeSize: DynamicTypeSize
+    }
+
+    /// The navigation bar and grabber above the list, taller with the title
+    /// at larger text sizes.
+    @ScaledMetric(relativeTo: .headline) private var chromeHeight: CGFloat = 72
 
     private var choices: AidenNewChatChoices { flow.newChatChoices(keeping: pinnedWorkspace) }
 
@@ -129,10 +152,24 @@ struct AidenNewChatSheet: View {
                 }
                 .padding(.horizontal, AidenSpacing.l)
                 .padding(.top, AidenSpacing.s)
+                .padding(.bottom, AidenSpacing.m)
                 .frame(maxWidth: AidenSettingsTokens.readableWidth)
                 .frame(maxWidth: .infinity)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                    // A new width or text size measures afresh, so the sheet
+                    // can shrink; otherwise it only grows, so a choice that
+                    // folds its name field away doesn't move Start chat.
+                    let layout = MeasuredLayout(width: size.width, typeSize: dynamicTypeSize)
+                    if layout != measuredLayout {
+                        measuredLayout = layout
+                        listHeight = size.height
+                    } else {
+                        listHeight = max(listHeight, size.height)
+                    }
+                }
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollBounceBehavior(.basedOnSize)
             .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
             .navigationTitle("New chat")
             .navigationBarTitleDisplayMode(.inline)
@@ -142,9 +179,10 @@ struct AidenNewChatSheet: View {
                         .accessibilityIdentifier("newchat.cancel")
                 }
             }
-            .aidenBottomActionBar {
-                // The agent and permission sit with Start chat, so they show
-                // at either height of the sheet.
+            // The agent and permission sit with Start chat, so they show at
+            // either height of the sheet. A list too tall for the sheet (the
+            // largest text sizes) fades under the bar instead of being cut.
+            .safeAreaBar(edge: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: AidenSpacing.s) {
                     summaryChips(choices, chosen: chosen)
                     Button("Start chat") { start(chosen) }
@@ -152,14 +190,39 @@ struct AidenNewChatSheet: View {
                         .disabled(!flow.canStart || !choices.canStart(chosen, workspaceName: workspaceName))
                         .accessibilityIdentifier("newchat.start")
                 }
+                .padding(.horizontal, AidenSpacing.l)
+                .padding(.vertical, AidenSpacing.s)
+                .frame(maxWidth: AidenSettingsTokens.readableWidth)
+                .frame(maxWidth: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .navigationDestination(isPresented: $isShowingAllWorkspaces) {
                 allWorkspacesList(choices, chosen: chosen)
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(detents, selection: $detent)
         .presentationDragIndicator(.visible)
+        .onChange(of: fittedHeight) { _, new in
+            // The sheet keeps fitting its choices as they change, unless the
+            // person pulled it up to full height.
+            if let new, detent != .large { detent = .height(new) }
+        }
         .task(id: flow.picker.target?.instanceId) { await loadAgent() }
+        .onAppear {
+            if startsInWorkspace, selection == nil { choose(choices.workspaceDestination) }
+        }
+    }
+
+    /// Every choice, the chips and Start chat in one detent, as tall as they
+    /// are: the whole card shows without scrolling wherever it fits.
+    private var fittedHeight: CGFloat? {
+        listHeight > 0 && barHeight > 0 ? (listHeight + barHeight + chromeHeight).rounded(.up) : nil
+    }
+
+    private var detents: Set<PresentationDetent> {
+        guard let fittedHeight else { return [.medium, .large] }
+        return [.height(fittedHeight), .large]
     }
 
     private func destinationCard(_ choices: AidenNewChatChoices, chosen: AidenNewChatDestination) -> some View {
@@ -194,6 +257,10 @@ struct AidenNewChatSheet: View {
             .accessibilityHint("Creates a reusable workspace for ongoing work.")
             .accessibilityIdentifier("newchat.choice.newWorkspace")
             if chosen == .newWorkspace {
+                // The name lines up with the titles above it.
+                let titleInset = AidenSettingsTokens.separatorInset(
+                    iconColumn: AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
+                )
                 TextField("Workspace name", text: $workspaceName)
                     .textFieldStyle(.plain)
                     .aidenType(.rowTitle)
@@ -201,8 +268,10 @@ struct AidenNewChatSheet: View {
                     .focused($isNameFocused)
                     .submitLabel(.go)
                     .onSubmit { start(chosen) }
-                    .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+                    .padding(.leading, titleInset)
+                    .padding(.trailing, AidenSettingsTokens.rowHPadding)
                     .frame(minHeight: AidenSettingsTokens.rowMinHeight)
+                    .aidenSeparatorInset(titleInset)
                     .accessibilityIdentifier("newchat.workspaceName")
             }
             AidenRadioListRow(icon: "square.stack", title: "Scratch", isSelected: chosen == .scratch) {
@@ -239,7 +308,7 @@ struct AidenNewChatSheet: View {
                                 }
                             }
                         } label: {
-                            AidenSummaryChip(symbol: "shield", title: "\(permission.chipTitle)")
+                            AidenSummaryChip(symbol: "shield", title: "\(permission.chipTitle)", showsChoices: true)
                         }
                         .accessibilityLabel("Permission")
                         .accessibilityValue(permission.title)

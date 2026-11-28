@@ -83,14 +83,32 @@ final class AidenComposerHoldToTalkTests: XCTestCase {
         XCTAssertEqual(voice.starts, 1, "A release after leaving starts nothing")
     }
 
-    func testTheMeterShowsTheMicrophonesLevels() async {
+    func testARecordingThatEndsByItselfEndsTheHold() async {
         let voice = HoldToTalkFakeVoice()
         let session = AidenComposerSession(voice: voice)
         await session.beginHoldToTalk()
 
-        voice.audioLevels = [0.2, 0.8]
+        voice.interrupt()
 
-        XCTAssertEqual(session.audioLevels, [0.2, 0.8])
+        XCTAssertFalse(session.isHoldingToTalk, "The hold outlived its recording")
+        await session.beginHoldToTalk()
+        XCTAssertEqual(voice.starts, 2, "A new hold starts a new recording")
+        XCTAssertTrue(session.isHoldingToTalk)
+        await session.endHoldToTalk()
+        XCTAssertFalse(session.isRecording)
+    }
+
+    func testATapAfterAnUnreleasedHoldIsntEndedByALateRelease() async {
+        let voice = HoldToTalkFakeVoice()
+        let session = AidenComposerSession(voice: voice)
+        await session.beginHoldToTalk()
+        voice.interrupt()
+
+        await session.toggleVoice()
+        await session.endHoldToTalk()
+
+        XCTAssertTrue(session.isRecording, "The release of a hold that already ended stopped a tap's recording")
+        XCTAssertFalse(session.isHoldingToTalk)
     }
 
     // MARK: Levels
@@ -174,6 +192,13 @@ private final class HoldToTalkFakeVoice: AidenComposerVoiceCapture {
     }
 
     func hear(_ words: String) { updateDraft?(draftAtStart + words) }
+
+    /// The recording ends on its own, the way a phone call or the length
+    /// limit ends one, keeping what was heard.
+    func interrupt() {
+        isListening = false
+        audioLevels = []
+    }
 
     func finishStarting() {
         startGate?.resume()

@@ -301,6 +301,69 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertFalse(flow.isCreating)
     }
 
+    // MARK: Home's voice
+
+    func testHomeDictationTurnsTheWordsIntoTextOnTheChipsComputer() async throws {
+        await connectAll()
+        responder.reply(instanceId: "laptop", path: "/speech", status: 200, json: Data(
+            #"{"engine":{"ready":true,"error":null},"selectedModelId":"parakeet-v3","models":[{"id":"parakeet-v3","name":"Parakeet","description":"Local speech","sizeLabel":"620 MB","languagesLabel":"25 languages","recommended":true,"installed":true}],"input":{"encoding":"pcm_s16le","sampleRate":16000,"channels":1,"maximumSeconds":60,"partialResults":false}}"#.utf8
+        ))
+        responder.reply(instanceId: "laptop", method: "POST", path: "/speech/transcriptions", status: 200, json: Data(
+            #"{"text":"heard on the laptop","modelId":"parakeet-v3"}"#.utf8
+        ))
+        let voice = HomeMachineDictation()
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = AidenHomeComposerModel(
+            store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults(), saveDelay: .zero, voice: voice
+        )
+        await home.restored()
+        home.aim(flow.homePicker)
+        XCTAssertTrue(flow.homePicker.pick("laptop"))
+        home.session.text = "Please "
+
+        await home.session.toggleVoice()
+
+        XCTAssertNil(voice.failure)
+        XCTAssertEqual(home.session.text, "Please heard on the laptop", "Home lost the words it heard")
+        XCTAssertEqual(posts("/speech/transcriptions", on: "laptop"), 1)
+        XCTAssertEqual(posts("/speech/transcriptions", on: "studio"), 0, "The words went to a computer the chip doesn't show")
+    }
+
+    func testHomeDictationWithNoComputerToAskSaysWhy() async throws {
+        let voice = HomeMachineDictation()
+        let home = AidenHomeComposerModel(
+            store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults(), saveDelay: .zero, voice: voice
+        )
+        await home.restored()
+
+        await home.session.toggleVoice()
+
+        let failure = try XCTUnwrap(voice.failure)
+        XCTAssertFalse(failure is CancellationError, "A silent cancel drops what was said without a reason")
+        XCTAssertFalse(failure.localizedDescription.isEmpty)
+    }
+
+    func testHomesTalkButtonSaysWhatATapDoesAndOffersDictation() async throws {
+        await connectAll()
+        let flow = flow(draftStore: temporaryDraftStore())
+        let home = AidenHomeComposerModel(
+            store: temporaryDraftStore(), defaults: AidenDemoHosts.isolatedDefaults(), saveDelay: .zero, voice: HomeMachineDictation()
+        )
+        await home.restored()
+        Self.setAccessibilityAutomation(true)
+        defer { Self.setAccessibilityAutomation(false) }
+        let window = try showSynchronously(AidenHomeComposerSlot(flow: flow, model: home))
+        defer { close(window) }
+        _ = runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "New voice chat" } })
+
+        let elements = accessibleElements(in: window)
+        let talk = try XCTUnwrap(elements.first { $0.accessibilityLabel == "New voice chat" }, "Talk isn't named for what a tap does")
+        XCTAssertEqual(talk.accessibilityHint, "Starts a chat you talk to. Or hold and speak, then let go.")
+        XCTAssertEqual(talk.accessibilityCustomActions?.map(\.name), ["Dictate"], "VoiceOver can't hold, so dictation is an action")
+        XCTAssertTrue(elements.contains { $0.accessibilityLabel == "Dictate" }, "No mic beside Talk")
+        XCTAssertFalse(elements.contains { $0.accessibilityLabel == "Talk" })
+    }
+
     // MARK: Home's Send
 
     func testHomesSendStartsAChatOnItsMachineThatSendsTheWords() async throws {
@@ -1689,6 +1752,27 @@ final class AidenNewWorkTargetTests: XCTestCase {
         }
         return condition()
     }
+}
+
+/// A recording that has just ended: what was said goes to the computer, and
+/// its text lands in the draft, the way `ComposerVoiceInputController` ends one.
+@MainActor
+private final class HomeMachineDictation: AidenComposerVoiceCapture {
+    var isListening = false
+    var isBusy = false
+    var errorMessage: String?
+    var audioLevels: [Float] = []
+    private(set) var failure: Error?
+
+    func toggle(
+        currentDraft: String,
+        updateDraft: @escaping (String) -> Void,
+        macTranscriber: @escaping (Data) async throws -> String
+    ) async {
+        do { updateDraft(currentDraft + (try await macTranscriber(Data([0, 0])))) } catch { failure = error }
+    }
+
+    func cancelDiscardingRecording() {}
 }
 
 #endif

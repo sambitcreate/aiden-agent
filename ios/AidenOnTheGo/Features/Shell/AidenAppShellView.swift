@@ -1031,7 +1031,7 @@ struct AidenAppShellView: View {
     private var allowsDrawerEdge: Bool {
         !drawerCoverIsUp && !navigation.besideList && !showsVerticalBar
             // A sheet or alert up over the tab keeps the edge.
-            && activeSheet == nil && !newWork.isChoosingWorkspace && !newWork.isNamingWorkspace
+            && activeSheet == nil && !newWork.isShowingNewChat
             && coordinator.presentedError == nil
     }
 

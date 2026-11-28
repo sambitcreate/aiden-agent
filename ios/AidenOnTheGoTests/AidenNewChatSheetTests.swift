@@ -130,6 +130,32 @@ final class AidenNewChatSheetTests: XCTestCase {
         XCTAssertEqual(empty.defaultDestination, .scratch)
     }
 
+    func testANewWorkspaceChatStartsOnTheLatestWorkspaceOrNamingOne() throws {
+        let home = try workspace("default", home: true)
+        let existing = try [
+            workspace("older", updated: "2026-08-01T10:00:00.000Z"),
+            workspace("latest", updated: "2026-08-20T10:00:00.000Z"),
+        ]
+
+        XCTAssertEqual(AidenNewChatChoices(listed: [home] + existing, existing: existing).workspaceDestination, .workspace(id: "latest"))
+        XCTAssertEqual(AidenNewChatChoices(listed: [home], existing: []).workspaceDestination, .newWorkspace)
+    }
+
+    func testTheDocksNewChatsOpenTheNewChatSheet() async throws {
+        await connectAll()
+        let flow = flow()
+
+        AidenDockRecents.start(.newWorkspaceChat, with: flow)
+        XCTAssertTrue(flow.isShowingNewChat)
+        XCTAssertTrue(flow.newChatStartsInWorkspace)
+
+        flow.isShowingNewChat = false
+        AidenDockRecents.start(.newChat, with: flow)
+        XCTAssertTrue(flow.isShowingNewChat)
+        XCTAssertFalse(flow.newChatStartsInWorkspace, "A plain new chat starts on Just chat")
+        XCTAssertEqual(newChatWorkspaces(on: "studio"), [], "Opening the sheet starts nothing")
+    }
+
     func testAChoiceTheMachineStopsOfferingFallsBackToTheDefault() throws {
         let home = try workspace("default", home: true)
         let choices = AidenNewChatChoices(listed: [home], existing: [])
@@ -216,6 +242,22 @@ final class AidenNewChatSheetTests: XCTestCase {
 
         XCTAssertNotNil(coordinator.presentedError)
         XCTAssertEqual(newChatWorkspaces(on: "studio"), [])
+        XCTAssertFalse(flow.isCreating)
+    }
+
+    func testJustChatOnAMachineWithoutAChatsHomeSaysSoAndStartsNothing() async throws {
+        await connectAll()
+        responder.reply(instanceId: "laptop", path: "/workspaces", status: 200, json: Data("""
+        {"workspaces":[\(workspaceJSON("workspace_laptop"))]}
+        """.utf8))
+        await coordinator.hosts.connection(for: "laptop")?.connect()
+        let flow = flow()
+        flow.picker.pick("laptop")
+
+        await flow.start(.justChat)
+
+        XCTAssertNotNil(coordinator.presentedError, "Start chat did nothing and said nothing")
+        XCTAssertEqual(newChatWorkspaces(on: "laptop"), [])
         XCTAssertFalse(flow.isCreating)
     }
 

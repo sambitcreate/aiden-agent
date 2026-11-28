@@ -272,6 +272,20 @@ final class AidenNewWorkPicker {
     }
 }
 
+extension AidenNewWorkPicker {
+    /// Turns a recording into words on the picked computer, for a composer
+    /// whose words aren't a chat's yet (Home). Words for a computer that was
+    /// unpaired or picked away from while they were on their way are dropped.
+    func transcribeSpeech(_ pcm16: Data) async throws -> String {
+        guard let instanceId = target?.instanceId else { throw AidenComposerSession.noComputerToTranscribe }
+        let context = try coordinator.ownerContext(for: instanceId)
+        let client = try coordinator.remoteClient(for: context)
+        return try await aidenTranscribeSpeech(pcm16, on: client) {
+            coordinator.isLive(context) && target?.instanceId == instanceId
+        }
+    }
+}
+
 extension AidenRemoteCoordinator {
     /// The name this phone shows for a paired machine.
     func machineName(of instanceId: String) -> String? {

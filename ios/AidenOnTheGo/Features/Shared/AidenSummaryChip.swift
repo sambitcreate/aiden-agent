@@ -7,27 +7,35 @@ struct AidenSummaryChip: View {
     let symbol: String
     let title: LocalizedStringKey
     var action: (() -> Void)?
+    /// The chip is a Menu's label: it shows the up-down glyph of a choice
+    /// and takes a 44pt hit area, as the button chip does.
+    var showsChoices = false
 
     @Environment(\.aidenPalette) private var palette
 
-    init(symbol: String, title: LocalizedStringKey, action: (() -> Void)? = nil) {
+    init(symbol: String, title: LocalizedStringKey, showsChoices: Bool = false, action: (() -> Void)? = nil) {
         self.symbol = symbol
         self.title = title
+        self.showsChoices = showsChoices
         self.action = action
     }
 
     var body: some View {
         if let action {
-            Button(action: action) { label(showsChevron: true) }
+            Button(action: action) { label(trailing: "chevron.right") }
                 .buttonStyle(AidenSummaryChipButtonStyle())
+        } else if showsChoices {
+            label(trailing: "chevron.up.chevron.down")
+                .background(palette.foreground.opacity(0.06), in: Capsule())
+                .modifier(AidenSummaryChipHitArea())
         } else {
-            label(showsChevron: false)
+            label(trailing: nil)
                 .background(palette.foreground.opacity(0.06), in: Capsule())
                 .accessibilityElement(children: .combine)
         }
     }
 
-    private func label(showsChevron: Bool) -> some View {
+    private func label(trailing: String?) -> some View {
         HStack(spacing: AidenSpacing.xs) {
             Image(systemName: symbol)
                 .foregroundStyle(palette.secondary)
@@ -35,8 +43,8 @@ struct AidenSummaryChip: View {
             Text(title)
                 .foregroundStyle(palette.foreground)
                 .lineLimit(1)
-            if showsChevron {
-                Image(systemName: "chevron.right")
+            if let trailing {
+                Image(systemName: trailing)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(palette.secondary)
                     .accessibilityHidden(true)
@@ -56,7 +64,14 @@ private struct AidenSummaryChipButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(palette.foreground.opacity(configuration.isPressed ? 0.12 : 0.06), in: Capsule())
-            // The chip is 36pt tall; the extra hit area brings it to 44.
+            .modifier(AidenSummaryChipHitArea())
+    }
+}
+
+/// The chip is 36pt tall; the extra hit area brings it to 44.
+private struct AidenSummaryChipHitArea: ViewModifier {
+    func body(content: Content) -> some View {
+        content
             .padding(.vertical, 4)
             .contentShape(Rectangle())
             .padding(.vertical, -4)

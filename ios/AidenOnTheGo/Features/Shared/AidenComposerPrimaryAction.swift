@@ -104,10 +104,16 @@ struct AidenComposerPrimaryAction: View {
     var onTalkTap: () -> Void = {}
     var onHoldBegan: () -> Void = {}
     var onHoldEnded: () -> Void = {}
+    /// Dictation without a hold, offered to VoiceOver as an action on Talk.
+    var onDictate: (() -> Void)? = nil
     /// The surface's own VoiceOver name for Send ("Send message") or Stop
     /// ("Stop response"), in place of the plain one.
     var sendLabel: String? = nil
     var stopLabel: String? = nil
+    /// What a tap on Talk does, said the surface's way ("New voice chat"),
+    /// and its hint; the hold is added to the hint.
+    var talkLabel: String? = nil
+    var talkHint: String? = nil
 
     @AidenComposerActionSize private var actionSize
     @Environment(\.aidenPalette) private var palette
@@ -137,7 +143,19 @@ struct AidenComposerPrimaryAction: View {
             deliver(tracker.holdTimerFired())
         }
         .accessibilityLabel(label)
-        .accessibilityHint(state == .talk(isEnabled: true) ? Text("Or hold and speak, then let go") : Text(""))
+        .accessibilityHint(hint)
+        .accessibilityActions {
+            if state == .talk(isEnabled: true), let onDictate {
+                Button("Dictate", action: onDictate)
+            }
+        }
+    }
+
+    private var hint: Text {
+        guard state == .talk(isEnabled: true) else { return Text("") }
+        let hold = String(localized: "Or hold and speak, then let go.")
+        guard let talkHint, !talkHint.isEmpty else { return Text(hold) }
+        return Text("\(talkHint) \(hold)")
     }
 
     private var symbol: String {
@@ -153,7 +171,7 @@ struct AidenComposerPrimaryAction: View {
         switch state {
         case .send: sendLabel.map { Text($0) } ?? Text("Send")
         case .stop: stopLabel.map { Text($0) } ?? Text("Stop")
-        case .talk: Text("Talk")
+        case .talk: talkLabel.map { Text($0) } ?? Text("Talk")
         case .recording: Text("Stop recording")
         }
     }
