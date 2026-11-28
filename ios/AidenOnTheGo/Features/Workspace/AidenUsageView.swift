@@ -13,12 +13,25 @@ struct AidenUsagePage: View {
         _model = State(initialValue: AidenUsageOverviewModel(coordinator: coordinator))
     }
 
+    /// The page's top, where picking a computer from the list goes back to.
+    private static let topID = "usage-top"
+
     var body: some View {
         let readings = model.readings
         let overview = AidenUsageOverview.make(readings)
+        ScrollViewReader { scroller in
+            page(overview, readings: readings, scroller: scroller)
+        }
+        .animation(reduceMotion ? nil : .spring(duration: 0.3), value: overview)
+        .refreshable { await model.load(refresh: true) }
+        .task(id: model.loadKey) { await model.load() }
+    }
+
+    private func page(_ overview: AidenUsageOverview, readings: [AidenUsageHostReading], scroller: ScrollViewProxy) -> some View {
         AidenLargeTitlePage("Usage") {
             if model.showsScopePicker {
                 scopeMenu
+                    .id(Self.topID)
             }
             if model.nothingShared {
                 unavailable(
@@ -33,13 +46,10 @@ struct AidenUsagePage: View {
                 heroCard(overview, readings: readings)
                 modelsSection(overview)
                 if model.pickedMachine == nil, readings.count > 1 {
-                    computersSection(readings)
+                    computersSection(readings, scroller: scroller)
                 }
             }
         }
-        .animation(reduceMotion ? nil : .spring(duration: 0.3), value: overview)
-        .refreshable { await model.load(refresh: true) }
-        .task(id: model.loadKey) { await model.load() }
     }
 
     // MARK: Scope
@@ -109,6 +119,7 @@ struct AidenUsagePage: View {
                 AidenHeatmap(
                     days: overview.isPlaceholder ? Self.placeholderDays : overview.days,
                     columns: 10,
+                    isPlaceholder: overview.isPlaceholder,
                     value: { Double($0.tokens) },
                     accessibilitySummary: overview.isPlaceholder
                         ? "Loading token activity"
@@ -156,6 +167,7 @@ struct AidenUsagePage: View {
                 ForEach(overview.models) { row in
                     AidenSettingsRow(
                         title: "\(row.label)",
+                        subtitle: row.detail.map(Self.verbatim),
                         accessory: .value(row.requests == 1 ? "1 run" : "\(row.requests.formatted()) runs")
                     )
                 }
@@ -165,17 +177,26 @@ struct AidenUsagePage: View {
 
     // MARK: Computers
 
-    private func computersSection(_ readings: [AidenUsageHostReading]) -> some View {
+    /// Each row narrows the page to that computer, as the dropdown does, and
+    /// goes back to the top where the dropdown returns to All computers. It
+    /// opens no page, so it draws no chevron.
+    private func computersSection(_ readings: [AidenUsageHostReading], scroller: ScrollViewProxy) -> some View {
         AidenSettingsSection("Computers", footer: "Each computer reports only its own usage. This phone adds them up.") {
             ForEach(readings) { reading in
                 AidenSettingsRow(
                     title: "\(reading.label.name)",
                     subtitle: reading.statusText.map(Self.verbatim),
                     accessory: reading.isCounted
-                        ? .valueChevron(Self.verbatim(AidenUsagePresentation.compactTokenCount(reading.summary?.totals.tokens.total ?? 0)))
-                        : .chevron,
-                    action: { model.select(.machine(reading.id)) }
+                        ? .value(Self.verbatim(AidenUsagePresentation.compactTokenCount(reading.summary?.totals.tokens.total ?? 0)))
+                        : .none,
+                    action: {
+                        model.select(.machine(reading.id))
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) {
+                            scroller.scrollTo(Self.topID, anchor: .top)
+                        }
+                    }
                 )
+                .accessibilityHint("Shows only this computer’s usage.")
             }
         }
     }
@@ -209,7 +230,7 @@ struct AidenUsagePage: View {
             Text(message)
         } actions: {
             if retry {
-                Button("Try again") { Task { await model.load(refresh: true) } }
+                Button("Try again") { model.retry() }
                     .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
             }
         }

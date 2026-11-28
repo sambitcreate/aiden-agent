@@ -28,14 +28,19 @@ struct AidenUsageHostReading: Identifiable, Equatable {
     /// left out, never counted as zero.
     var isCounted: Bool { phase != .notShared && summary != nil }
 
-    /// True when the figures shown are the last ones it gave, not this answer.
-    var showsSavedFigures: Bool { isCounted && phase != .answered }
+    /// True when the figures shown are the last ones it gave because it can't
+    /// answer this time. While it is still answering they aren't called out,
+    /// so a reopened page doesn't flash a note for a computer that is online.
+    var showsSavedFigures: Bool { isCounted && (phase == .offline || phase == .failed) }
 }
 
 /// One model across every counted computer.
 struct AidenUsageModelRow: Identifiable, Equatable {
     let id: String
     let label: String
+    /// Where it ran (its provider, or that it ran locally), given only when
+    /// another shown row has the same name, so the two can be told apart.
+    let detail: String?
     let requests: Int
 }
 
@@ -44,7 +49,10 @@ struct AidenUsageOverview: Equatable {
     static let dayCount = 30
     static let topModelCount = 3
 
+    /// The tokens of the days on the heatmap, so the figure and the grid
+    /// always cover the same 30 days.
     let totalTokens: Int
+    /// The runs of every summary that reaches into those days.
     let totalRequests: Int
     /// The last 30 days, oldest first, ending on the newest day any computer reported.
     let days: [AidenUsageHeatmapDay]
@@ -57,27 +65,47 @@ struct AidenUsageOverview: Equatable {
 
     static func make(_ readings: [AidenUsageHostReading]) -> AidenUsageOverview {
         let summaries = readings.filter(\.isCounted).compactMap(\.summary)
-        let totalTokens = summaries.reduce(0) { $0 + $1.totals.tokens.total }
-        let totalRequests = summaries.reduce(0) { $0 + $1.totals.requests }
+        let days = AidenUsagePresentation.heatmapDays(merging: summaries, count: dayCount)
+        // A saved summary that ended before the window adds nothing to it. Runs
+        // aren't kept per model per day, so one that reaches in counts whole.
+        let inWindow = days.first.map { first in summaries.filter { $0.endDate >= first.date } } ?? summaries
+        let totalTokens = days.isEmpty
+            ? summaries.reduce(0) { $0 + $1.totals.tokens.total }
+            : days.reduce(0) { $0 + $1.tokens }
+        let totalRequests = inWindow.reduce(0) { $0 + $1.totals.requests }
 
-        var requestsByModel: [String: (label: String, requests: Int)] = [:]
-        for model in summaries.flatMap(\.models) {
+        var requestsByModel: [String: (model: AidenUsageModel, requests: Int)] = [:]
+        for model in inWindow.flatMap(\.models) {
             let previous = requestsByModel[model.id]
-            requestsByModel[model.id] = (previous?.label ?? model.modelLabel, (previous?.requests ?? 0) + model.requests)
+            requestsByModel[model.id] = (previous?.model ?? model, (previous?.requests ?? 0) + model.requests)
         }
-        let models = requestsByModel
-            .map { AidenUsageModelRow(id: $0.key, label: $0.value.label, requests: $0.value.requests) }
+        let top = requestsByModel.values
             .filter { $0.requests > 0 }
-            .sorted { ($0.requests, $1.label) > ($1.requests, $0.label) }
+            .sorted { ($0.requests, $1.model.modelLabel) > ($1.requests, $0.model.modelLabel) }
+            .prefix(topModelCount)
+        let sharedNames = Dictionary(grouping: top, by: \.model.modelLabel).filter { $0.value.count > 1 }
+        let models = top.map { entry in
+            AidenUsageModelRow(
+                id: entry.model.id,
+                label: entry.model.modelLabel,
+                detail: sharedNames[entry.model.modelLabel] == nil ? nil : Self.place(of: entry.model),
+                requests: entry.requests
+            )
+        }
 
         return AidenUsageOverview(
             totalTokens: totalTokens,
             totalRequests: totalRequests,
-            days: AidenUsagePresentation.heatmapDays(merging: summaries, count: dayCount),
-            models: Array(models.prefix(topModelCount)),
+            days: days,
+            models: models,
             isPlaceholder: summaries.isEmpty && readings.contains { $0.phase == .loading },
             hasFigures: !summaries.isEmpty
         )
+    }
+
+    /// Where a model ran, to tell apart two rows with one name.
+    private static func place(of model: AidenUsageModel) -> String {
+        model.local ? String(localized: "\(model.providerLabel) · Local") : model.providerLabel
     }
 
     /// What VoiceOver reads for the heatmap: active days and the busiest one.
@@ -86,7 +114,8 @@ struct AidenUsageOverview: Equatable {
         guard let busiest = active.max(by: { $0.tokens < $1.tokens }) else {
             return String(localized: "No token activity in the last \(days.count) days")
         }
-        return String(localized: "Active on \(active.count) of the last \(days.count) days; busiest \(busiest.date), \(busiest.tokens.formatted()) tokens")
+        let day = AidenUsagePresentation.spokenDay(busiest.date)
+        return String(localized: "Active on \(active.count) of the last \(days.count) days; busiest \(day), \(busiest.tokens.formatted()) tokens")
     }
 }
 
@@ -94,6 +123,15 @@ extension AidenUsagePresentation {
     /// A token total as the page's large figure: 1.2M, 840K.
     static func compactTokenCount(_ value: Int, locale: Locale = .current) -> String {
         value.formatted(.number.notation(.compactName).locale(locale).precision(.fractionLength(0...1)))
+    }
+
+    /// A day key as it is spoken: "November 26", not its digits. A key that
+    /// isn't a date stays as it is.
+    static func spokenDay(_ key: String, locale: Locale = .current) -> String {
+        guard let date = dayFormatter.date(from: key) else { return key }
+        var style = Date.FormatStyle.dateTime.month(.wide).day().locale(locale)
+        style.timeZone = TimeZone(secondsFromGMT: 0)!
+        return date.formatted(style)
     }
 
     /// `count` days ending on the newest end date among `summaries`, each day's
@@ -155,6 +193,9 @@ final class AidenUsageOverviewModel {
     private var requests: [String: Request] = [:]
     /// Bumped by every change of figures, so the page redraws when memory does.
     private var revision = 0
+    /// Bumped by Try again; part of `loadKey`, so the retry runs as the page's
+    /// own load task and goes when the page does.
+    private(set) var attempt = 0
 
     @ObservationIgnored private let coordinator: AidenRemoteCoordinator
     @ObservationIgnored private let memory: AidenUsageMemory
@@ -188,6 +229,22 @@ final class AidenUsageOverviewModel {
         self.scope = scope
     }
 
+    /// Asks again the computers that didn't answer, through the page's load task.
+    func retry() {
+        attempt += 1
+    }
+
+    /// True when a computer the page lists shares usage with this phone. The
+    /// drawer's Usage row asks this, so it and the page agree on what there is.
+    static func anyComputerSharesUsage(
+        coordinator: AidenRemoteCoordinator,
+        preferences: AidenMachinePreferencesStore? = nil
+    ) -> Bool {
+        AidenNewWorkPicker(coordinator: coordinator, kind: .reading, preferences: preferences).machines.contains {
+            AidenHomeLoadPlan(installation: coordinator.hosts.connection(for: $0.id)?.installation).loadsUsage
+        }
+    }
+
     /// The computers in scope, each with where its figures stand.
     var readings: [AidenUsageHostReading] {
         _ = revision
@@ -203,12 +260,13 @@ final class AidenUsageOverviewModel {
         return !readings.isEmpty && readings.allSatisfy { $0.phase == .notShared }
     }
 
-    /// Changes whenever a computer in scope connects or drops, so the page loads again.
+    /// Changes whenever a computer in scope connects or drops, or on Try
+    /// again, so the page loads again.
     var loadKey: [String] {
         (pickedMachine.map { [$0] } ?? machines).map { machine in
             let connected = coordinator.hosts.connection(for: machine.id)?.connectionState == .connected
             return "\(machine.id):\(connected)"
-        }
+        } + ["attempt:\(attempt)"]
     }
 
     private func reading(for machine: AidenNewWorkMachine) -> AidenUsageHostReading {
@@ -251,7 +309,12 @@ final class AidenUsageOverviewModel {
     }
 
     private func fetch(_ instanceId: String) async {
-        guard let owner = try? coordinator.ownerContext(for: instanceId) else { return }
+        guard let owner = try? coordinator.ownerContext(for: instanceId) else {
+            // Nothing to ask it through: settle it as not answering, so the
+            // page doesn't wait on it.
+            requests[instanceId] = .failed
+            return
+        }
         let number = (sequence[instanceId] ?? 0) + 1
         sequence[instanceId] = number
         if requests[instanceId] != .answered { requests[instanceId] = .loading }

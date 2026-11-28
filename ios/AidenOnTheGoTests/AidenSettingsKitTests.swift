@@ -431,4 +431,29 @@ final class AidenSettingsKitTests: XCTestCase {
         let centre = Int(13.2 * 2)
         XCTAssertTrue(bitmap.matches(centre, centre, palette.secondaryHex, tolerance: 6), "\(bitmap.rgb(centre, centre))")
     }
+
+    /// While loading, a square is a whole skeleton square, never the empty
+    /// day's dot, so loading doesn't read as a month with nothing in it.
+    func testALoadingHeatmapDrawsSkeletonSquaresNotEmptyDays() throws {
+        let days = (1...10).map { AidenUsageHeatmapDay(date: "2026-11-\($0)", tokens: 0) }
+        func drawn(isPlaceholder: Bool) throws -> Bitmap {
+            try draw(
+                AidenHeatmap(days: days, isPlaceholder: isPlaceholder, value: { Double($0.tokens) }, accessibilitySummary: "Loading")
+                    .frame(width: 300)
+                    .background(palette.raised),
+                scale: 2
+            )
+        }
+        let centre = Int(13.2 * 2)
+        // Outside the empty day's dot (7.9pt wide), still inside the 26.4pt square.
+        let edge = Int(5 * 2)
+
+        let empty = try drawn(isPlaceholder: false)
+        XCTAssertNotEqual(empty.rgb(edge, centre), empty.rgb(centre, centre), "An empty day is a dot")
+
+        let loading = try drawn(isPlaceholder: true)
+        XCTAssertFalse(loading.matches(centre, centre, palette.secondaryHex, tolerance: 6), "\(loading.rgb(centre, centre))")
+        XCTAssertEqual(loading.rgb(edge, centre), loading.rgb(centre, centre), "A loading day is a filled square")
+        XCTAssertFalse(loading.matches(centre, centre, palette.raisedHex, tolerance: 2), "The square shows on the card")
+    }
 }

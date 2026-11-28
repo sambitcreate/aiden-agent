@@ -299,10 +299,10 @@ struct AidenAppShellView: View {
         )
     }
 
-    /// Usage covers every paired computer, so it has nothing to open only when
-    /// none of them shares usage with this phone.
+    /// Usage covers every computer its page lists, so it has nothing to open
+    /// only when none of those shares usage with this phone.
     private var usageUnavailable: Bool {
-        !coordinator.hosts.ordered.contains { AidenHomeLoadPlan(installation: $0.installation).loadsUsage }
+        !AidenUsageOverviewModel.anyComputerSharesUsage(coordinator: coordinator)
     }
 
     /// Follows the layout, as the dock does, so the two never disagree.

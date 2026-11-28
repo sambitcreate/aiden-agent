@@ -9,9 +9,11 @@ final class AidenUsageOverviewTests: XCTestCase {
         AidenUsageTokens(input: total, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: nil, reasoning: 0, total: total)
     }
 
-    private func model(_ label: String, provider: String = "provider_demo", runs: Int) -> AidenUsageModel {
+    private func model(
+        _ label: String, provider: String = "provider_demo", providerLabel: String = "Demo", local: Bool = false, runs: Int
+    ) -> AidenUsageModel {
         AidenUsageModel(
-            providerId: provider, providerLabel: "Demo", modelId: label.lowercased(), modelLabel: label, local: false,
+            providerId: provider, providerLabel: providerLabel, modelId: label.lowercased(), modelLabel: label, local: local,
             requests: runs, reportedTokenRequests: runs, unmeteredRequests: 0, tokens: tokens(0), hostedCostUsd: 0
         )
     }
@@ -78,6 +80,40 @@ final class AidenUsageOverviewTests: XCTestCase {
         XCTAssertEqual(overview.days.last?.date, "2026-08-19")
         XCTAssertEqual(overview.days.first { $0.date == "2026-08-01" }?.tokens, 7)
         XCTAssertNil(overview.days.first { $0.date == "2026-07-01" }, "A day outside the window isn't drawn")
+        XCTAssertEqual(overview.totalTokens, 17, "The figure covers the heatmap's days, not a saved day before them")
+    }
+
+    func testASavedSummaryThatEndedBeforeTheWindowAddsNothingToIt() {
+        let fresh = summary(end: "2026-08-19", days: ["2026-08-19": 10], models: [model("Large", runs: 3)])
+        let stale = summary(end: "2026-06-30", days: ["2026-06-30": 500], models: [model("Old", runs: 90)])
+
+        let overview = AidenUsageOverview.make([reading("studio", .answered, fresh), reading("laptop", .offline, stale)])
+
+        XCTAssertEqual(overview.totalTokens, 10)
+        XCTAssertEqual(overview.totalRequests, 3)
+        XCTAssertEqual(overview.models.map(\.label), ["Large"], "Its runs were all before the 30 days")
+    }
+
+    func testTwoModelsWithOneNameSayWhereEachRan() {
+        let studio = summary(end: "2026-08-19", days: [:], models: [
+            model("Large", provider: "provider_a", providerLabel: "Cloud A", runs: 9),
+            model("Large", provider: "provider_local", providerLabel: "Runner", local: true, runs: 4),
+            model("Small", runs: 2),
+        ])
+
+        let rows = AidenUsageOverview.make([reading("studio", .answered, studio)]).models
+
+        XCTAssertEqual(rows.map(\.label), ["Large", "Large", "Small"])
+        XCTAssertEqual(rows.map(\.detail), ["Cloud A", "Runner · Local", nil], "Only a shared name needs a second line")
+    }
+
+    func testVoiceOverSpeaksTheBusiestDayAsADate() {
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(AidenUsagePresentation.spokenDay("2026-11-26", locale: locale), "November 26")
+        XCTAssertEqual(AidenUsagePresentation.spokenDay("2026-08-01", locale: locale), "August 1", "No time zone moves it a day")
+
+        let overview = AidenUsageOverview.make([reading("studio", .answered, summary(end: "2026-08-19", days: ["2026-08-19": 4]))])
+        XCTAssertFalse(overview.heatmapSummary.contains("2026-08-19"), overview.heatmapSummary)
     }
 
     func testAMachineWithoutFiguresIsLeftOutAndOneThatDoesntShareIsNeverCounted() {
@@ -103,8 +139,10 @@ final class AidenUsageOverviewTests: XCTestCase {
         let refreshing = AidenUsageOverview.make([reading("studio", .loading, saved)])
         XCTAssertFalse(refreshing.isPlaceholder, "Saved figures show at once while new ones load")
         XCTAssertEqual(refreshing.totalTokens, 4)
-        XCTAssertTrue(reading("studio", .loading, saved).showsSavedFigures)
+        XCTAssertFalse(reading("studio", .loading, saved).showsSavedFigures, "Still answering, so no note flashes")
         XCTAssertFalse(reading("studio", .answered, saved).showsSavedFigures)
+        XCTAssertTrue(reading("studio", .offline, saved).showsSavedFigures)
+        XCTAssertTrue(reading("studio", .failed, saved).showsSavedFigures)
     }
 
     func testTheLargeFigureIsCompact() {

@@ -225,15 +225,16 @@ The phases run in order. The screens inside each phase can run in parallel, one 
 
 - **Usage (24), built 2026-11-27.** `AidenUsagePage` replaces the old dashboard. It has:
   - a computer dropdown: All computers by default, then each paired computer, shown only when more than one is paired;
-  - one large figure, the tokens for the last 30 days (`AidenStatHero`);
-  - a 30-day heatmap (`AidenHeatmap`);
-  - the three most used models, by runs;
-  - under All computers, one row per computer that opens that computer's figures.
+  - one large figure, the tokens of the 30 days on the heatmap below it, so the two always cover the same window (`AidenStatHero`);
+  - a 30-day heatmap (`AidenHeatmap`), drawn as pulsing skeleton squares with its legend hidden while loading;
+  - the three most used models, by runs; two rows with one name also show their provider, or that they ran locally;
+  - under All computers, one row per computer. A row narrows the page to that computer, as the dropdown does, and scrolls back to the dropdown, so it draws no chevron; the dropdown goes back to All computers.
 
   How the figures work:
   - `AidenUsageOverviewModel` asks each reachable computer for its own `GET /usage` at the same time and adds the answers up on the phone.
   - A pick shows only that computer's figures, never another's while it loads.
-  - Each computer's last answer is kept in memory while the app runs (`AidenUsageMemory`). A computer that is offline or didn't answer shows those figures marked as saved; with none it is left out and named in the card footer, never counted as zero.
+  - Each computer's last answer is kept in memory while the app runs (`AidenUsageMemory`). A computer that is offline or didn't answer shows those figures marked as saved; with none it is left out and named in the card footer, never counted as zero. A computer that is still answering shows its last figures unmarked, so reopening the page doesn't flash the note.
+  - The drawer's Usage row and the page read the same computer list, so Usage is disabled only when none of the computers the page lists shares usage. Try again reloads through the page's own load task.
   - A late, older answer never replaces a newer one.
   - Skeletons show until the first figures arrive.
 

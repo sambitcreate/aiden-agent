@@ -1411,6 +1411,33 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertEqual(model.readings.map(\.phase), [.failed])
         XCTAssertFalse(model.overview.hasFigures)
         XCTAssertEqual(model.overview.totalRequests, 0)
+
+        replyToUsage(on: "laptop", requests: 9)
+        let key = model.loadKey
+        model.retry()
+        XCTAssertNotEqual(model.loadKey, key, "Try again restarts the page's own load task")
+        await model.load()
+        XCTAssertEqual(model.readings.map(\.phase), [.answered])
+        XCTAssertEqual(model.overview.totalRequests, 9)
+    }
+
+    func testUsageIsOfferedOnlyWhenAComputerThePageListsSharesIt() async throws {
+        var studio = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
+        studio.deviceCapabilities = studio.deviceCapabilities.filter { $0 != .serverRead }
+        studio.serverCapabilities = studio.serverCapabilities?.filter { $0 != .serverRead }
+        coordinator = makeCoordinator([studio, AidenDemoHosts.installation(instanceId: "laptop", name: "Laptop")])
+        await connectAll()
+        preferences.update("laptop") { $0.isHidden = true }
+
+        XCTAssertFalse(
+            AidenUsageOverviewModel.anyComputerSharesUsage(coordinator: coordinator, preferences: preferences),
+            "The page hides the laptop, so the drawer can't open onto nothing"
+        )
+        XCTAssertTrue(usageModel().nothingShared)
+
+        preferences.update("laptop") { $0.isHidden = false }
+
+        XCTAssertTrue(AidenUsageOverviewModel.anyComputerSharesUsage(coordinator: coordinator, preferences: preferences))
     }
 
     func testAnOfflineMachineKeepsItsLastFiguresMarkedAsSaved() async throws {
