@@ -18,6 +18,24 @@ struct AidenLiveVoiceTarget: Equatable {
     }
 }
 
+/// A call is always the dark call screen (concept 09), in the person's own
+/// dark theme, whatever the rest of the app shows. The preference holds for
+/// the call's own presentation only.
+private struct AidenLiveVoiceDarkAppearance: ViewModifier {
+    @Environment(AidenAppearanceStore.self) private var appearance
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let palette = appearance.palette(for: .dark, systemHighContrast: contrast == .increased)
+        content
+            .environment(\.aidenPalette, palette)
+            .environment(\.aidenThemePreset, appearance.darkPreset)
+            .environment(\.colorScheme, .dark)
+            .preferredColorScheme(.dark)
+            .tint(palette.accent)
+    }
+}
+
 extension AidenLiveVoiceCallModel: Identifiable {
     nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
 }
@@ -36,6 +54,7 @@ struct AidenLiveVoiceHomeButton: View {
         VStack(spacing: 0) { button }
             .fullScreenCover(item: $call) { model in
                 AidenLiveVoiceCallView(model: model)
+                    .modifier(AidenLiveVoiceDarkAppearance())
             }
     }
 
