@@ -134,6 +134,7 @@ struct AidenUnifiedInbox: Equatable {
         var done: [Entry] = []
         var seenHosts = Set<HostKey>()
         var seenRows = Set<AidenHostObjectID>()
+        var seenDone = Set<AidenHostObjectID>()
 
         for snapshot in snapshots {
             guard !snapshot.isBlocked, !hiddenMachines.contains(snapshot.instanceId) else { continue }
@@ -176,9 +177,13 @@ struct AidenUnifiedInbox: Equatable {
                     entry(row.summary, placement: row.placement, isPinned: isPinned)
                 }
             }
-            func entry(_ summary: AidenChatSummary, placement: AidenInboxPlacement, isPinned: Bool = false) -> Entry? {
+            func entry(_ summary: AidenChatSummary, placement: AidenInboxPlacement, isPinned: Bool = false, isDone: Bool = false) -> Entry? {
                 let id = AidenHostObjectID(instanceId: snapshot.instanceId, deviceId: snapshot.deviceId, objectId: summary.id)
-                guard seenRows.insert(id).inserted else { return nil }
+                if isDone {
+                    guard seenDone.insert(id).inserted else { return nil }
+                } else {
+                    guard seenRows.insert(id).inserted else { return nil }
+                }
                 return Entry(
                     row: AidenUnifiedInboxRow(
                         id: id,
@@ -202,11 +207,12 @@ struct AidenUnifiedInbox: Equatable {
             pinned += entries(projection.pinned, isPinned: true)
             updates += entries(projection.updates)
             earlier += entries(projection.earlier)
-            // After every listed section, so a chat that's listed isn't Done too.
+            // Done is its own list: a search also brings Done chats into
+            // Earlier for All, and that mustn't empty the Done segment.
             done += snapshot.chats.compactMap { summary in
                 guard let doneAt = Self.doneAt(summary, now: now),
-                      !searching || Self.matches(summary, searchText) else { return nil }
-                return entry(summary, placement: .hidden(doneAt))
+                      !searching || Self.matches(summary, workspaceName: snapshot.workspaceNames[summary.workspaceId], searchText) else { return nil }
+                return entry(summary, placement: .hidden(doneAt), isDone: true)
             }
             if snapshot.isOnline {
                 running += entries(projection.working)
@@ -279,8 +285,11 @@ struct AidenUnifiedInbox: Equatable {
         return doneAt
     }
 
-    private static func matches(_ summary: AidenChatSummary, _ searchText: String) -> Bool {
-        summary.title.localizedCaseInsensitiveContains(searchText.trimmingCharacters(in: .whitespacesAndNewlines))
+    /// The same match the Inbox's search uses: the title or the workspace's name.
+    private static func matches(_ summary: AidenChatSummary, workspaceName: String?, _ searchText: String) -> Bool {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return summary.title.localizedCaseInsensitiveContains(query)
+            || (workspaceName?.localizedCaseInsensitiveContains(query) ?? false)
     }
 
     /// One Bot per id, the first listed.

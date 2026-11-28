@@ -122,7 +122,7 @@ final class AidenInboxSegmentTests: XCTestCase {
         let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3600))
         func row(_ id: String, bucket: String, state: String = "idle") -> [String: Any] {
             ["id": id, "workspaceId": "default", "title": id, "titlePending": false,
-             "createdAt": stamp, "updatedAt": stamp, "revision": "rev_\(id)",
+             "createdAt": stamp, "updatedAt": stamp, "revision": "rev_" + String(repeating: "A", count: 43),
              "activity": state == "idle" ? "idle" : "active", "rowState": state, "unread": false,
              "inboxBucket": bucket, "inboxSortAt": stamp]
         }

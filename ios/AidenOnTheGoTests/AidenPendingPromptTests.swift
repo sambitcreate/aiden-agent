@@ -12,7 +12,7 @@ final class AidenPendingPromptTests: XCTestCase {
     static func event(runId: String = "run-1", type: String, payload: [String: Any]) throws -> AidenRemoteRunEvent {
         let frame: [String: Any] = [
             "protocolVersion": 1, "streamId": runId, "sequence": 3, "timestamp": "2026-11-27T00:00:00Z",
-            "type": type, "terminal": false, "payload": payload,
+            "type": type, "terminal": type == "run.ended", "payload": payload,
         ]
         return try AidenRemoteJSONDecoder.decode(AidenRemoteRunEvent.self, from: JSONSerialization.data(withJSONObject: frame))
     }
@@ -32,16 +32,22 @@ final class AidenPendingPromptTests: XCTestCase {
     }
 
     private func plainApproval(scopes: [String], canAllow: Bool = true, toolName: String = "run_command") -> [String: Any] {
-        ["approvalId": "approval-1", "summary": "Run npm test", "toolCallId": "call-1",
-         "toolName": toolName, "canAllow": canAllow, "scopes": scopes]
+        var payload: [String: Any] = ["approvalId": "approval-1", "summary": "Run npm test", "toolCallId": "call-1",
+                                      "toolName": toolName, "canAllow": canAllow]
+        // The Mac sends no scopes for an approval the phone can't allow.
+        if canAllow { payload["scopes"] = scopes }
+        return payload
     }
 
     private func questionPayload(options: [String], multiSelect: Bool = false, count: Int = 1) -> [String: Any] {
-        let one: [String: Any] = [
-            "question": "Window or aisle?", "header": "Seat", "multiSelect": multiSelect,
-            "options": options.map { ["label": $0, "description": "Pick \($0)"] },
-        ]
-        return ["promptId": "prompt-1", "toolCallId": "call-1", "questions": Array(repeating: one, count: count)]
+        let questions: [[String: Any]] = (0..<count).map { index in
+            [
+                "question": index == 0 ? "Window or aisle?" : "Window or aisle, leg \(index + 1)?",
+                "header": "Seat", "multiSelect": multiSelect,
+                "options": options.map { ["label": $0, "description": "Pick \($0)"] },
+            ]
+        }
+        return ["promptId": "prompt-1", "toolCallId": "call-1", "questions": questions]
     }
 
     // MARK: Approvals
