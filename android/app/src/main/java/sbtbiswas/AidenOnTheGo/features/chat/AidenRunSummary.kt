@@ -4,7 +4,10 @@ import sbtbiswas.AidenOnTheGo.models.AidenAgentActivityPresentation
 import sbtbiswas.AidenOnTheGo.models.AidenAgentStep
 import sbtbiswas.AidenOnTheGo.models.AidenAgentStepStatus
 import sbtbiswas.AidenOnTheGo.models.AidenChatMessage
+import sbtbiswas.AidenOnTheGo.models.AidenChatProgressAvailability
 import sbtbiswas.AidenOnTheGo.models.AidenChatRole
+import sbtbiswas.AidenOnTheGo.models.AidenChatTaskProgress
+import sbtbiswas.AidenOnTheGo.models.AidenChatTaskStatus
 import sbtbiswas.AidenOnTheGo.models.AidenChronologicalRow
 import sbtbiswas.AidenOnTheGo.models.AidenGenerationTimeline
 import sbtbiswas.AidenOnTheGo.models.AidenGenerationTimelineStatus
@@ -18,21 +21,19 @@ import sbtbiswas.AidenOnTheGo.models.AidenGenerationTimelineStatus
 data class AidenRunFold(
     /** The reply's scope plus a fixed suffix, apart from any row's id. */
     val id: String,
-    /** "Worked 2m 14s · Explored 3 files, edited 2 files, ran 2 commands". */
-    val headline: String,
+    /** What the run did: "Explored 3 files, edited 2 files, ran 2 commands". */
+    val summary: String,
+    /**
+     * How long it took, as "2m 14s", or null without the Mac's timeline. The
+     * header joins the two through a string resource, so the line localizes.
+     */
+    val workedLabel: String?,
     val failureCount: Int,
     /** The rows the line hides, in order. */
     val folded: List<AidenChronologicalRow>,
     /** The rows after it: the answer, and anything a fold must not hide. */
     val rest: List<AidenChronologicalRow>
 ) {
-    /** One element: the headline, how many failed, and whether it is open. */
-    fun accessibilityLabel(expanded: Boolean): String = buildList {
-        add(headline)
-        if (failureCount > 0) add("$failureCount failed")
-        add(if (expanded) "expanded" else "collapsed")
-    }.joinToString(", ")
-
     companion object {
         /** Fewer bare steps than this read fine as they are. */
         const val MINIMUM_STEP_COUNT = 2
@@ -72,10 +73,10 @@ data class AidenRunFold(
                     steps = steps
                 )
             )
-            val headline = workedSeconds?.let { "Worked ${AidenTurnElapsed.format(it)} · $summary" } ?: summary
             return AidenRunFold(
                 id = if (scope.isEmpty()) "run" else "$scope/run",
-                headline = headline,
+                summary = summary,
+                workedLabel = workedSeconds?.let { AidenTurnElapsed.format(it) },
                 failureCount = steps.count { it.status == AidenAgentStepStatus.FAILED },
                 folded = folded,
                 rest = rows.subList(lastToolIndex + 1, rows.size).toList()
@@ -136,6 +137,28 @@ data class AidenRunChanges(
                 }
             }
             return AidenRunChanges(totals.map { (path, counts) -> AidenRunChangedFile(path, counts.first, counts.second) })
+        }
+    }
+}
+
+/**
+ * The line above a running chat's composer: the task the run is on and how
+ * far through its list it is. Null when no run is working, the run keeps no
+ * task list, or no task is in progress. The task list is durable, so a run
+ * that was stopped or dropped can leave a task marked in progress; an idle
+ * chat then keeps the plain task chip rather than a working line.
+ */
+data class AidenRunStatusLine(val title: String, val completed: Int, val total: Int) {
+    companion object {
+        fun from(progress: AidenChatTaskProgress?, isRunning: Boolean): AidenRunStatusLine? {
+            if (!isRunning || progress?.availability != AidenChatProgressAvailability.READY) return null
+            val tasks = progress.tasks.filter { it.status != AidenChatTaskStatus.DELETED }
+            val active = tasks.firstOrNull { it.status == AidenChatTaskStatus.IN_PROGRESS } ?: return null
+            return AidenRunStatusLine(
+                title = active.activeForm?.takeIf { it.isNotBlank() } ?: active.subject,
+                completed = tasks.count { it.status == AidenChatTaskStatus.COMPLETED },
+                total = tasks.size
+            )
         }
     }
 }

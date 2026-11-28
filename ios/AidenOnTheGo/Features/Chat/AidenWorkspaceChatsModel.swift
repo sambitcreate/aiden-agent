@@ -17,6 +17,9 @@ final class AidenWorkspaceChatsModel {
     private let onChatRemoved: @MainActor (String) -> Void
     private(set) var chats: [AidenChat] = []
     private(set) var isLoading = false
+    /// Set once a first read has finished, whatever it found. Until then an
+    /// empty list is still on its way, not a workspace without chats.
+    private(set) var hasLoaded = false
     private(set) var isMutating = false
     var presentedError: String?
     @ObservationIgnored private var inFlightRead: Task<Void, Never>?
@@ -71,6 +74,7 @@ final class AidenWorkspaceChatsModel {
         if let inFlightRead { return await inFlightRead.value }
         let read = Task {
             await self.read()
+            self.hasLoaded = true
             self.inFlightRead = nil
         }
         inFlightRead = read

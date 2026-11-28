@@ -272,10 +272,12 @@ final class AidenOwnerRoutingTests: XCTestCase {
         let owner = try coordinator.ownerContext(for: "laptop")
         let model = AidenWorkspaceChatsModel(coordinator: coordinator, owner: owner, workspaceId: "default", cache: cache)
         await coordinator.removeInstallation("laptop")
+        XCTAssertFalse(model.hasLoaded, "Before a read the empty list is not yet an answer")
 
         await model.load()
 
         XCTAssertTrue(model.chats.isEmpty)
+        XCTAssertTrue(model.hasLoaded, "A read that found nothing still settles, so the page leaves its skeleton")
         XCTAssertFalse(requests("laptop").contains("GET /chats"))
         XCTAssertFalse(requests("studio").contains("GET /chats"))
     }

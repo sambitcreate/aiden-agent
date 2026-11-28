@@ -44,7 +44,9 @@ struct AidenRunFold: Equatable {
         guard steps.count >= AidenToolStepGroup.minimumStepCount || (!steps.isEmpty && hasProse) else { return nil }
 
         let summary = AidenAgentActivityPresentation.summary(toolSteps: steps, running: false, separatesStopped: true)
-        let headline = workedSeconds.map { "Worked \(AidenTurnElapsed.format($0)) · \(summary)" } ?? summary
+        let headline = workedSeconds.map {
+            String(localized: "Worked \(AidenTurnElapsed.format($0)) · \(summary)", comment: "A settled run's folded line: its time, then what it did")
+        } ?? summary
         return AidenRunFold(
             id: scope.isEmpty ? "run" : "\(scope)/run",
             headline: headline,
@@ -57,8 +59,8 @@ struct AidenRunFold: Equatable {
     /// One element: the headline, how many failed, and whether it is open.
     func accessibilityLabel(isExpanded: Bool) -> String {
         var parts = [headline]
-        if failureCount > 0 { parts.append("\(failureCount) failed") }
-        parts.append(isExpanded ? "expanded" : "collapsed")
+        if failureCount > 0 { parts.append(String(localized: "\(failureCount) failed")) }
+        parts.append(isExpanded ? String(localized: "expanded") : String(localized: "collapsed"))
         return parts.joined(separator: ", ")
     }
 }
@@ -108,11 +110,13 @@ struct AidenRunChanges: Equatable {
 }
 
 /// The line above a running chat's composer: the task the run is on and how
-/// far through its list it is. Nil when the run keeps no task list or has no
-/// task in progress, so nothing is shown.
+/// far through its list it is. Nil when no run is working, the run keeps no
+/// task list, or no task is in progress. The task list is durable, so a run
+/// that was stopped or dropped can leave a task marked in progress; an idle
+/// chat then keeps the plain task chip rather than a working line.
 enum AidenRunStatusLine {
-    static func text(_ progress: AidenRemoteChatTaskProgress?) -> String? {
-        guard let progress, progress.isAvailable,
+    static func text(_ progress: AidenRemoteChatTaskProgress?, isRunning: Bool) -> String? {
+        guard isRunning, let progress, progress.isAvailable,
               let active = AidenProgressPresentation.activeTask(progress) else { return nil }
         let tasks = AidenProgressPresentation.visibleTasks(progress)
         let completed = AidenProgressPresentation.completedTaskCount(progress)

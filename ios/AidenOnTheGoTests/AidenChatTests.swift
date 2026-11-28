@@ -1706,6 +1706,7 @@ final class AidenChatTests: XCTestCase {
             canReadAgents: true,
             taskIsStale: false,
             agentIsStale: false,
+            isRunning: true,
             openTasks: {},
             openAgents: {}
         )

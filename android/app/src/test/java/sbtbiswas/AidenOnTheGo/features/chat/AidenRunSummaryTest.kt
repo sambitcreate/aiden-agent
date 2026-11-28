@@ -11,7 +11,11 @@ import sbtbiswas.AidenOnTheGo.models.AidenAgentLineChanges
 import sbtbiswas.AidenOnTheGo.models.AidenAgentStep
 import sbtbiswas.AidenOnTheGo.models.AidenAgentStepStatus
 import sbtbiswas.AidenOnTheGo.models.AidenChatMessage
+import sbtbiswas.AidenOnTheGo.models.AidenChatProgressAvailability
 import sbtbiswas.AidenOnTheGo.models.AidenChatRole
+import sbtbiswas.AidenOnTheGo.models.AidenChatTask
+import sbtbiswas.AidenOnTheGo.models.AidenChatTaskProgress
+import sbtbiswas.AidenOnTheGo.models.AidenChatTaskStatus
 import sbtbiswas.AidenOnTheGo.models.AidenChronologicalProjection
 import sbtbiswas.AidenOnTheGo.models.AidenChronologicalRow
 import sbtbiswas.AidenOnTheGo.models.AidenGenerationTimeline
@@ -69,7 +73,8 @@ class AidenRunSummaryTest {
 
         val fold = AidenRunFold.make(rows!!, AidenTurnElapsed.completedSeconds(message), "m1")
         assertNotNull(fold)
-        assertEquals("Worked 2m 14s · Explored 2 files, edited 2 files, ran 2 commands", fold!!.headline)
+        assertEquals("2m 14s", fold!!.workedLabel)
+        assertEquals("Explored 2 files, edited 2 files, ran 2 commands", fold.summary)
         assertEquals("The answer stays in view", listOf(answer), fold.rest.map { it.text.trim() })
         assertEquals(6, fold.folded.flatMap { it.steps }.size)
         assertEquals(0, fold.failureCount)
@@ -81,7 +86,8 @@ class AidenRunSummaryTest {
             listOf(toolRow("g", step("a", "run_command"), step("b", "run_command")), textRow("t", "Ok")),
             workedSeconds = null, scope = ""
         )
-        assertEquals("Ran 2 commands", fold?.headline)
+        assertEquals("Ran 2 commands", fold?.summary)
+        assertNull(fold?.workedLabel)
     }
 
     @Test
@@ -114,16 +120,16 @@ class AidenRunSummaryTest {
         val fold = AidenRunFold.make(rows, null, "m")!!
         assertEquals(listOf("g1"), fold.folded.map { it.id })
         assertEquals("The question and what follows it stay in view", listOf("q", "g2"), fold.rest.map { it.id })
-        assertEquals("Explored 2 files", fold.headline)
+        assertEquals("Explored 2 files", fold.summary)
     }
 
     @Test
-    fun failuresAreCountedAndSpoken() {
+    fun failuresAreCounted() {
         val rows = listOf(toolRow("g", step("a", "run_command"), step("b", "run_command", AidenAgentStepStatus.FAILED)))
         val fold = AidenRunFold.make(rows, 42.0, "m")!!
         assertEquals(1, fold.failureCount)
-        assertEquals("Worked 42s · Ran 2 commands, 1 failed, collapsed", fold.accessibilityLabel(expanded = false))
-        assertTrue(fold.accessibilityLabel(expanded = true).endsWith("expanded"))
+        assertEquals("42s", fold.workedLabel)
+        assertEquals("Ran 2 commands", fold.summary)
     }
 
     @Test
@@ -173,5 +179,46 @@ class AidenRunSummaryTest {
         assertEquals("a1", found.messageId)
         assertEquals(listOf("a.kt"), found.changes.files.map { it.path })
         assertNull(AidenRunChanges.latest(listOf(ask)))
+    }
+
+    // Status line
+
+    private fun progress(vararg tasks: AidenChatTask, availability: AidenChatProgressAvailability = AidenChatProgressAvailability.READY) =
+        AidenChatTaskProgress(
+            version = 1, chatId = "c", availability = availability, epoch = "e", revision = 1,
+            updatedAt = Instant.EPOCH, tasks = tasks.toList()
+        )
+
+    @Test
+    fun aRunningChatNamesTheTaskItIsOnAndHowFarItIs() {
+        val tasks = progress(
+            AidenChatTask(1, "Read the redirect", AidenChatTaskStatus.COMPLETED),
+            AidenChatTask(2, "Fix the redirect", AidenChatTaskStatus.IN_PROGRESS, activeForm = "Fixing the redirect"),
+            AidenChatTask(3, "Dropped", AidenChatTaskStatus.DELETED),
+            AidenChatTask(4, "Add a test", AidenChatTaskStatus.PENDING)
+        )
+        assertEquals(
+            AidenRunStatusLine(title = "Fixing the redirect", completed = 1, total = 3),
+            AidenRunStatusLine.from(tasks, isRunning = true)
+        )
+    }
+
+    @Test
+    fun anIdleChatWhoseTaskIsStillInProgressShowsNoWorkingLine() {
+        val tasks = progress(AidenChatTask(1, "Fix the redirect", AidenChatTaskStatus.IN_PROGRESS))
+        assertNull(AidenRunStatusLine.from(tasks, isRunning = false))
+        assertEquals("Fix the redirect", AidenRunStatusLine.from(tasks, isRunning = true)?.title)
+    }
+
+    @Test
+    fun noLineWithoutATaskInProgressOrAReadyList() {
+        assertNull(AidenRunStatusLine.from(progress(AidenChatTask(1, "Done", AidenChatTaskStatus.COMPLETED)), isRunning = true))
+        assertNull(
+            AidenRunStatusLine.from(
+                progress(AidenChatTask(1, "Fix", AidenChatTaskStatus.IN_PROGRESS), availability = AidenChatProgressAvailability.UNAVAILABLE),
+                isRunning = true
+            )
+        )
+        assertNull(AidenRunStatusLine.from(null, isRunning = true))
     }
 }

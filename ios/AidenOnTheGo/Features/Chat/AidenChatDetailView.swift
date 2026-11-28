@@ -369,9 +369,11 @@ struct AidenChatDetailView: View {
 
     /// Review, and Commit with `git:write`, under the latest run's edits: a
     /// workspace chat with a folder on a Mac that shares Git, between runs.
+    /// Once the Mac reports a clean working tree (after a commit, here or on
+    /// the Mac) the card has nothing left to offer and goes.
     private var runChangesActions: AidenRunChangesActions? {
         guard coordinator != nil, model.chat.botId == nil, workspace?.hasFolder == true,
-              !model.isStreaming,
+              !model.isStreaming, workspace?.git?.uncommitted != 0,
               let capabilities = model.ownerServer?.capabilities, capabilities.contains(.gitRead) else { return nil }
         let canCommit = allowsMutations && !model.isReadOnlyPresentation && capabilities.contains(.gitWrite)
         return AidenRunChangesActions(
@@ -1085,6 +1087,7 @@ struct AidenChatDetailView: View {
             canReadAgents: model.canReadAgentRoster,
             taskIsStale: model.isTaskProgressStale,
             agentIsStale: model.isAgentRosterStale,
+            isRunning: model.isStreaming,
             openTasks: { progressSheet = .tasks },
             openAgents: { progressSheet = .agents }
         )

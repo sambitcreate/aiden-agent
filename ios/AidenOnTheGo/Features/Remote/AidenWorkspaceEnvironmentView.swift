@@ -1511,6 +1511,10 @@ struct AidenWorkspaceGitView: View {
                                 stagedOnly: stagedOnly,
                                 isCurrent: { coordinator.holds(context) }
                             )
+                            // The workspace's uncommitted count drives the Git
+                            // badge and a chat's run-changes card.
+                            guard coordinator.holds(context) else { return }
+                            await target.refreshWorkspaces()
                         }
                     }
                 }

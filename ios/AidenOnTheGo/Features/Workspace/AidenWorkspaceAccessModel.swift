@@ -37,6 +37,16 @@ final class AidenWorkspaceAccessModel {
         pending = nil
     }
 
+    /// The Mac's own record moved to `permission`: another device, or the Mac,
+    /// changed access while this page was open. A choice that is saving keeps
+    /// the switch until it lands, and a confirmation that would now change
+    /// nothing closes.
+    func adopt(_ permission: AidenWorkspacePermission) {
+        guard saving == nil else { return }
+        saved = permission
+        if pending == permission { pending = nil }
+    }
+
     /// Saves `choice`, the one the confirmation dialog presented, through
     /// `update`, which answers whether the Mac took it. The dialog passes its
     /// choice in because it closes (and clears `pending`) before its button's
@@ -92,7 +102,7 @@ enum AidenWorkspaceChatRowStates {
     }
 
     enum Mark: Equatable {
-        /// The working dot.
+        /// The kit's working spinner (`AidenListRowMark.working`).
         case working
         /// The soft "Needs you" chip.
         case needsYou

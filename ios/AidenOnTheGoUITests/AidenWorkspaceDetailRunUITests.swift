@@ -124,6 +124,40 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
             app.terminate()
         }
     }
+
+    /// While a run works, a status line above the composer names the task it
+    /// is on and how far through the list it is, Details opens the task sheet,
+    /// and Send has become Stop.
+    func testAWorkingRunShowsItsTaskAndOffersStop() {
+        let app = AidenStateMatrix.launch(scenario: .full)
+        AidenStateMatrix.openArea("Chats", in: app)
+        let field = app.descendants(matching: .any).matching(identifier: "home.composer").firstMatch
+            .descendants(matching: .any).matching(NSPredicate(
+                format: "elementType == %d OR elementType == %d",
+                XCUIElement.ElementType.textField.rawValue,
+                XCUIElement.ElementType.textView.rawValue
+            )).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "No Home field")
+        field.tap()
+        field.typeText("Fix the upload retry")
+        app.buttons["Start chat"].firstMatch.tap()
+
+        // The demo holds the new chat's run open, so it stays working.
+        let line = app.descendants(matching: .any)["aiden.run.statusLine"].firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 15), "A working run shows no status line")
+        let title = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Retrying a timed-out chunk · 1 of 3")).firstMatch
+        XCTAssertTrue(title.exists, "The status line doesn't name the task and its place in the list")
+        XCTAssertTrue(app.buttons["Stop response"].firstMatch.exists, "Send didn't turn into Stop")
+        XCTAssertFalse(app.buttons["Send message"].firstMatch.exists, "Send still shows beside Stop")
+        AidenStateMatrix.capture("08-workspace-run-working", in: self)
+
+        let details = line.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Details")).firstMatch
+        XCTAssertTrue(details.exists, "The status line offers no Details")
+        details.tap()
+        let pending = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Run the uploader tests")).firstMatch
+        XCTAssertTrue(pending.waitForExistence(timeout: 5), "Details didn't open the task list")
+        app.terminate()
+    }
 }
 
 private extension XCUIElement {

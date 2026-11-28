@@ -106,7 +106,12 @@ struct AidenSettledMessageRows: View, Equatable {
         ForEach(AidenTranscriptRowIdentity.rows(for: chat.messages, renderIDs: renderIDs)) { row in
             let index = row.index
             let message = chat.messages[index]
-            messageRow(message, at: index, forkActions: forkActions[message.id] ?? [])
+            messageRow(
+                message,
+                at: index,
+                forkActions: forkActions[message.id] ?? [],
+                runChanges: runChanges?.messageId == message.id ? runChanges?.changes : nil
+            )
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(AidenTranscriptRowSpace.name)) } action: {
                     onRowFrame?(row.id, $0)
                 }
@@ -114,15 +119,6 @@ struct AidenSettledMessageRows: View, Equatable {
             // The summary sits in model context right after the last copied message.
             if let forkSummary, forkSummary.afterMessageId == message.id {
                 forkSummaryCard(forkSummary)
-            }
-            if let runChanges, let runChangesActions, runChanges.messageId == message.id {
-                AidenRunChangesCard(
-                    files: runChanges.changes.files,
-                    onReview: runChangesActions.onReview,
-                    onCommit: runChangesActions.onCommit
-                )
-                .accessibilityIdentifier("aiden.run.changes")
-                .transition(.opacity)
             }
         }
     }
@@ -140,7 +136,8 @@ struct AidenSettledMessageRows: View, Equatable {
     private func messageRow(
         _ message: AidenChatMessage,
         at index: Int,
-        forkActions: [AidenChatForkMenuAction]
+        forkActions: [AidenChatForkMenuAction],
+        runChanges: AidenRunChanges?
     ) -> some View {
         let previous = index > 0 ? chat.messages[index - 1] : nil
         let isBotMessage = presentationStyle == .botMessages
@@ -166,6 +163,8 @@ struct AidenSettledMessageRows: View, Equatable {
             readAloudActive: readAloudActiveID == message.id,
             showsFooter: showsFooter,
             footerRevealed: revealedFooterID == message.id,
+            runChanges: runChanges,
+            runChangesActions: runChanges == nil ? nil : runChangesActions,
             onTapMessage: onTapMessage.map { handler in { handler(message.id) } },
             onTouchFooter: onTouchFooter,
             onAskAbout: onAskAbout,
@@ -208,6 +207,10 @@ struct AidenMessageView: View, Equatable {
     /// A tap has shown this message's footer (`AidenMessageFooterReveal`).
     /// Footers stay hidden otherwise, except while the reply reads aloud.
     var footerRevealed = false
+    /// The files this reply's run edited; the card sits between the reply and
+    /// its footer, so a revealed footer stays the row's last line.
+    var runChanges: AidenRunChanges? = nil
+    var runChangesActions: AidenRunChangesActions? = nil
     var onTapMessage: (() -> Void)? = nil
     var onTouchFooter: (() -> Void)? = nil
     var onAskAbout: ((String) -> Void)? = nil
@@ -236,6 +239,9 @@ struct AidenMessageView: View, Equatable {
             lhs.readAloudActive == rhs.readAloudActive &&
             lhs.showsFooter == rhs.showsFooter &&
             lhs.footerRevealed == rhs.footerRevealed &&
+            lhs.runChanges == rhs.runChanges &&
+            (lhs.runChangesActions == nil) == (rhs.runChangesActions == nil) &&
+            (lhs.runChangesActions?.onCommit == nil) == (rhs.runChangesActions?.onCommit == nil) &&
             (lhs.onTapMessage == nil) == (rhs.onTapMessage == nil) &&
             (lhs.onAskAbout == nil) == (rhs.onAskAbout == nil) &&
             lhs.forkActions == rhs.forkActions &&
@@ -269,6 +275,16 @@ struct AidenMessageView: View, Equatable {
             messageBody
             if message.isByVoice {
                 AidenVoiceInputLabel()
+            }
+            if let runChanges, let runChangesActions {
+                AidenRunChangesCard(
+                    files: runChanges.files,
+                    onReview: runChangesActions.onReview,
+                    onCommit: runChangesActions.onCommit
+                )
+                .accessibilityIdentifier("aiden.run.changes")
+                .padding(.top, 6)
+                .transition(.opacity)
             }
             if showsFooter, footerRevealed || readAloudActive {
                 AidenMessageFooter(

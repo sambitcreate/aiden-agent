@@ -200,7 +200,10 @@ struct AidenWorkspaceRouteView: View {
                 onChatRemoved: onChatRemoved,
                 onOpenChat: onOpenChat
             )
-            .id(workspace.revision)
+            // Keyed by the workspace, not its revision: saving access or a
+            // setting bumps the revision, and the page keeps its tool, sheet
+            // and chat list across that rather than rebuilding.
+            .id(workspace.id)
         } else if isLoadingWorkspaces {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

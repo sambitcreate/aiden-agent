@@ -178,6 +178,8 @@ struct AidenChatProgressControls: View {
     let canReadAgents: Bool
     let taskIsStale: Bool
     let agentIsStale: Bool
+    /// True only while a run streams; the task line needs a working run.
+    let isRunning: Bool
     let openTasks: () -> Void
     let openAgents: () -> Void
 
@@ -188,7 +190,7 @@ struct AidenChatProgressControls: View {
                 || (canReadTasks && showsUnavailableTaskChip)
                 || (canReadAgents && AidenProgressPresentation.showsAgentChip(agentRoster)) {
                 HStack(spacing: 8) {
-                    if canReadTasks, let statusLine = AidenRunStatusLine.text(taskProgress) {
+                    if canReadTasks, let statusLine = AidenRunStatusLine.text(taskProgress, isRunning: isRunning) {
                         // The task the run is on, as a line over the composer;
                         // Details opens the same sheet as the chip.
                         AidenRunStatusLineView(text: statusLine, isStale: taskIsStale, openDetails: openTasks)

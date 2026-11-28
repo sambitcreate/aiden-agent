@@ -155,14 +155,23 @@ final class AidenRunSummaryTests: XCTestCase {
         let tasks = try progress(
             #"{"version":1,"chatId":"chat-1","availability":"ready","epoch":"epoch-1","revision":1,"updatedAt":"2026-09-14T12:00:00Z","tasks":[{"id":1,"subject":"Read the router","status":"completed"},{"id":2,"subject":"Fix the redirect","status":"in_progress","activeForm":"Fixing the redirect"},{"id":3,"subject":"Run the tests","status":"pending"}]}"#
         )
-        XCTAssertEqual(AidenRunStatusLine.text(tasks), "Fixing the redirect · 1 of 3")
+        XCTAssertEqual(AidenRunStatusLine.text(tasks, isRunning: true), "Fixing the redirect · 1 of 3")
+    }
+
+    func testAnIdleChatWhoseTaskIsStillInProgressShowsNoWorkingLine() throws {
+        // A stopped or dropped run leaves its durable task list mid-way.
+        let stopped = try progress(
+            #"{"version":1,"chatId":"chat-1","availability":"ready","epoch":"epoch-1","revision":1,"updatedAt":"2026-09-14T12:00:00Z","tasks":[{"id":1,"subject":"Fix the redirect","status":"in_progress","activeForm":"Fixing the redirect"},{"id":2,"subject":"Run the tests","status":"pending"}]}"#
+        )
+        XCTAssertNil(AidenRunStatusLine.text(stopped, isRunning: false))
+        XCTAssertEqual(AidenRunStatusLine.text(stopped, isRunning: true), "Fixing the redirect · 0 of 2")
     }
 
     func testNoStatusLineWithoutATaskInProgress() throws {
         let finished = try progress(
             #"{"version":1,"chatId":"chat-1","availability":"ready","epoch":"epoch-1","revision":1,"updatedAt":"2026-09-14T12:00:00Z","tasks":[{"id":1,"subject":"Done","status":"completed"}]}"#
         )
-        XCTAssertNil(AidenRunStatusLine.text(finished))
-        XCTAssertNil(AidenRunStatusLine.text(nil))
+        XCTAssertNil(AidenRunStatusLine.text(finished, isRunning: true))
+        XCTAssertNil(AidenRunStatusLine.text(nil, isRunning: true))
     }
 }

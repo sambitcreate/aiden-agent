@@ -43,7 +43,9 @@ import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenDiffColors
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenWorkingIndicator
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 
 /**
@@ -63,8 +65,18 @@ internal fun AidenRunFoldHeader(
         animationSpec = AidenMotion.spatial(reduceMotion),
         label = "run_fold_chevron"
     )
+    val headline = fold.workedLabel?.let { stringResource(R.string.run_fold_headline, it, fold.summary) } ?: fold.summary
+    val failed = if (fold.failureCount > 0) {
+        pluralStringResource(R.plurals.run_fold_failed, fold.failureCount, fold.failureCount)
+    } else {
+        null
+    }
     // One element: the headline, what failed, and whether the steps show.
-    val label = fold.accessibilityLabel(expanded)
+    val label = listOfNotNull(
+        headline,
+        failed,
+        stringResource(if (expanded) R.string.run_fold_expanded else R.string.run_fold_collapsed)
+    ).joinToString(", ")
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -87,7 +99,7 @@ internal fun AidenRunFoldHeader(
             modifier = Modifier.size(16.dp)
         )
         Text(
-            text = fold.headline,
+            text = headline,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             color = palette.secondary,
@@ -95,9 +107,9 @@ internal fun AidenRunFoldHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false)
         )
-        if (fold.failureCount > 0) {
+        if (failed != null) {
             Text(
-                text = pluralStringResource(R.plurals.run_fold_failed, fold.failureCount, fold.failureCount),
+                text = failed,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.danger
@@ -223,5 +235,49 @@ private fun AidenRunLineCounts(
     ) {
         Text("+$additions", style = MaterialTheme.typography.labelMedium, color = additionInk)
         Text("−$deletions", style = MaterialTheme.typography.labelMedium, color = deletionInk)
+    }
+}
+
+/**
+ * The running chat's status line above the composer: the task it is on, how
+ * far through the list it is, and Details, which opens the task sheet.
+ */
+@Composable
+fun AidenRunStatusLineRow(
+    line: AidenRunStatusLine,
+    onDetails: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .testTag("aiden.run.statusLine")
+    ) {
+        AidenWorkingIndicator(color = palette.secondary)
+        Text(
+            text = stringResource(R.string.run_status_line, line.title, line.completed, line.total),
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.secondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        val detailsDescription = stringResource(R.string.chat_progress_open_tasks_cd)
+        Text(
+            text = stringResource(R.string.run_status_details),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.accent,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onDetails)
+                .padding(horizontal = 8.dp, vertical = 14.dp)
+                .semantics { contentDescription = detailsDescription }
+        )
     }
 }

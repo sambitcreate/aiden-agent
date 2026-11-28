@@ -134,4 +134,28 @@ final class AidenWorkspaceHomeTests: XCTestCase {
         XCTAssertEqual(access.displayed, .full)
         XCTAssertNil(access.pending)
     }
+
+    func testAChangeFromTheMacMovesTheSwitchAndClosesAMootConfirmation() {
+        let access = AidenWorkspaceAccessModel(saved: .ask)
+        access.request(.full)
+        access.adopt(.full)
+        XCTAssertEqual(access.displayed, .full)
+        XCTAssertNil(access.pending, "Confirming Full would now change nothing")
+
+        access.request(.none)
+        access.adopt(.ask)
+        XCTAssertEqual(access.displayed, .ask)
+        XCTAssertEqual(access.pending, AidenWorkspacePermission.none, "A choice that still changes access keeps its dialog")
+    }
+
+    func testAChangeFromTheMacWaitsForAChoiceThatIsSaving() async {
+        let access = AidenWorkspaceAccessModel(saved: .ask)
+        access.request(.full)
+        await access.confirm(.full) { _ in
+            access.adopt(.none)
+            XCTAssertEqual(access.displayed, .full, "The saving choice holds the switch")
+            return true
+        }
+        XCTAssertEqual(access.displayed, .full)
+    }
 }

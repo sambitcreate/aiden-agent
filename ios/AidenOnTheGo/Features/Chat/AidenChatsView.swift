@@ -80,6 +80,7 @@ struct AidenWorkspaceChatsView: View {
             }
         }
         .refreshable { await model.load() }
+        .onChange(of: workspace.permission) { _, permission in access.adopt(permission) }
         // An owned workspace's chats don't follow the selection.
         .task(id: owner.instanceId) { await model.load() }
         .navigationDestination(item: $openTool) { tool in
@@ -165,7 +166,7 @@ struct AidenWorkspaceChatsView: View {
     }
 
     @ViewBuilder private var chatRows: some View {
-        if model.chats.isEmpty, model.isLoading {
+        if model.chats.isEmpty, model.isLoading || !model.hasLoaded {
             ForEach(0..<3, id: \.self) { index in
                 AidenSkeletonRow(titleWidth: [0.6, 0.45, 0.52][index], showsSubtitle: false)
             }
@@ -224,8 +225,11 @@ enum AidenWorkspaceTool: String, Hashable, Identifiable {
     var id: String { rawValue }
 }
 
-/// A chat on the workspace page: the working dot while it runs, a soft
-/// "Needs you" chip while it waits on the person, else how long ago it changed.
+/// A chat on the workspace page: the working spinner (the kit's working mark,
+/// as in the Inbox) while it runs, a soft "Needs you" chip while it waits on
+/// the person, else how long ago it changed. Rename and Delete sit in the
+/// row's context menu: the page scrolls as one card stack, not a `List`, so
+/// rows have no swipe actions.
 private struct AidenWorkspaceChatRow: View {
     let chat: AidenChat
     let state: AidenChatRowState?
@@ -234,7 +238,9 @@ private struct AidenWorkspaceChatRow: View {
     @Environment(\.aidenPalette) private var palette
 
     var body: some View {
-        AidenSettingsRow(icon: "bubble.left", title: "\(chat.displayTitle)", action: action) {
+        let isFork = chat.forkedFrom != nil
+        // A forked chat keeps the fork glyph the old list's title carried.
+        AidenSettingsRow(icon: isFork ? "arrow.triangle.branch" : "bubble.left", title: "\(chat.displayTitle)", action: action) {
             switch AidenWorkspaceChatRowStates.mark(for: state) {
             case .working:
                 AidenListRowMark(mark: .working)
@@ -249,6 +255,7 @@ private struct AidenWorkspaceChatRow: View {
                 }
             }
         }
+        .accessibilityLabel(isFork ? Text("Fork, \(chat.displayTitle)") : Text(verbatim: chat.displayTitle))
         .accessibilityValue(Text(state.map { $0 == .idle ? "" : $0.accessibilityLabel } ?? ""))
     }
 }

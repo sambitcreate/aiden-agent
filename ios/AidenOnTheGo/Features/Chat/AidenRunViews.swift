@@ -67,7 +67,7 @@ struct AidenRunFoldView<Content: View>: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("aiden.run.fold")
         .accessibilityLabel(fold.accessibilityLabel(isExpanded: isExpanded))
-        .accessibilityHint(isExpanded ? "Hides the steps" : "Shows the steps")
+        .accessibilityHint(isExpanded ? String(localized: "Hides the steps") : String(localized: "Shows the steps"))
     }
 }
 

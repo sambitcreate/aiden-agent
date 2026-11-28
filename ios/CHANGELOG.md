@@ -3,9 +3,9 @@
 ## Unreleased
 
 - **2026-11-27 — A workspace's page and a run's summary.** Client-only; no Remote wire or revision change.
-  - A workspace opens on Files, Git and Artifacts tiles (Artifacts is marked Coming soon), one None / Ask / Full access switch and the workspace's chats, each with a working dot or a soft "Needs you" chip. A new access level asks to confirm, shows at once while it saves, and goes back if the Mac refuses it.
+  - A workspace opens on Files, Git and Artifacts tiles (Artifacts opens a coming-soon page), one None / Ask / Full access switch and the workspace's chats, each with the working spinner or a soft "Needs you" chip, and a branch icon on forks. Rows have a context menu, not swipe actions. A new access level asks to confirm, shows at once while it saves, and goes back if the Mac refuses it; a change made on the Mac moves the switch.
   - A settled workspace reply folds its reads, edits and commands into one "Worked 2m 14s · Explored 3 files, edited 2 files, ran 2 commands" line above the answer; a tap shows the steps. The footer no longer repeats "Worked for" under it. A step still waiting for your OK, a question, a visual or an image is never folded away.
-  - Under the chat's latest reply, a card lists the files that run edited with the lines each gained and lost, with **Review**, and **Commit** when the phone may write Git. Commit opens the Git view's commit sheet over a fresh review; it never commits by itself.
+  - Inside the chat's latest reply, above its footer, a card lists the files that run edited with the lines each gained and lost, with **Review**, and **Commit** when the phone may write Git. Commit opens the Git view's commit sheet over a fresh review; it never commits by itself. The card goes once the tree is clean.
   - While a run works, a status line above the composer names the task it is on and how far through the list it is, with Details for the task sheet, and Send turns into Stop in place.
 
 - **2026-11-27 — Three tabs, and the drawer slides out from the edge.** Client-only; no Remote wire or revision change.
