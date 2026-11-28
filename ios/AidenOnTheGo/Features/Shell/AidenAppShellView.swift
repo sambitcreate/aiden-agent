@@ -180,6 +180,9 @@ struct AidenAppShellView: View {
     /// A page a sheet asked for (Run on's Manage computers): pushed once the
     /// sheet has gone, so the push doesn't land under a closing sheet.
     @State private var routeAfterSheet: AidenAppRoute?
+    /// The Search page has finished covering the drawer, so the drawer under
+    /// it is neither drawn nor read. It comes back before the page leaves.
+    @State private var drawerIsUnderSearch = false
     /// Each list tab's split columns.
     @State private var chatsColumns = AidenSplitColumns()
     @State private var inboxColumns = AidenSplitColumns()
@@ -1105,10 +1108,25 @@ struct AidenAppShellView: View {
             // over the drawer while the drawer is up.
             .aidenNewWorkPresentation(newWork, coordinator: coordinator, ownsHaptics: false)
         }
-        // Search covers the drawer: what's under it is out of reach to VoiceOver too.
+        // Search covers the drawer: once it has, what's under it is neither
+        // drawn nor in reach of VoiceOver or the accessibility audit. The
+        // drawer's list is UIKit's, which a hidden modifier alone doesn't reach.
+        .opacity(drawerIsUnderSearch ? 0 : 1)
         .accessibilityHidden(built.search.isPresented)
+        .allowsHitTesting(!built.search.isPresented)
         .overlay { searchPage }
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: built.search.isPresented)
+        .task(id: built.search.isPresented) {
+            guard built.search.isPresented else {
+                // Back first shows the drawer, then the page slides off it.
+                drawerIsUnderSearch = false
+                return
+            }
+            // After the page's own slide, so nothing shows through it on the way in.
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 50 : 350))
+            guard !Task.isCancelled, built.search.isPresented else { return }
+            drawerIsUnderSearch = true
+        }
     }
 
     /// Search, over the whole drawer cover while it's up. Opening a result
