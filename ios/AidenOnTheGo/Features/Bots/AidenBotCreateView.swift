@@ -578,7 +578,8 @@ struct AidenBotCreateView: View {
     /// The machine the models on screen came from.
     @State private var catalogTarget: AidenNewWorkTarget?
     /// Meet your Bot or the older form, settled by the first computer the
-    /// sheet opens on, so picking another one never swaps the flow mid-way.
+    /// sheet opens on once it has finished saying what it offers, so picking
+    /// another one never swaps the flow mid-way.
     @State private var showsHatchDecision: Bool?
     @FocusState private var nameIsFocused: Bool
 
@@ -627,6 +628,16 @@ struct AidenBotCreateView: View {
     }
 
     private var showsHatch: Bool { showsHatchDecision ?? isOneField }
+
+    /// Whether the picked computer takes a one-field Bot, once that is
+    /// certain: at once when it does, or when it has finished connecting
+    /// without granting Bot templates (they are asked for after the rest).
+    private var settledOneField: Bool? {
+        if isOneField { return true }
+        guard let pickedConnection, pickedConnection.connectionState == .connected,
+              !pickedConnection.isConnectInFlight else { return nil }
+        return false
+    }
 
     /// Meet your Bot offers only computers that take a one-field Bot.
     private func canHostHatch(_ instanceId: String) -> Bool {
@@ -702,9 +713,9 @@ struct AidenBotCreateView: View {
             prefill()
             await load()
         }
-        .onChange(of: installation?.id, initial: true) {
-            // Settled once the first computer is known, and never again.
-            if showsHatchDecision == nil, installation != nil { showsHatchDecision = isOneField }
+        .onChange(of: settledOneField, initial: true) { _, settled in
+            // Settled once the first computer has said what it offers, and never again.
+            if showsHatchDecision == nil, let settled { showsHatchDecision = settled }
         }
         .onChange(of: isConnected) { _, connected in
             if connected, catalog == nil || loadError != nil { Task { await load() } }

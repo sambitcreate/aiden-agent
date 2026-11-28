@@ -753,7 +753,15 @@ struct AidenBotsHomeView: View {
                         .aidenListScrollRow(row.id)
                 }
                 .buttonStyle(.plain)
-                .contextMenu { AidenDrawerPinButton(pin: AidenDrawerPin(kind: .bot, id: row.id)) }
+                .contextMenu {
+                    // The selected machine's Bots get the whole menu, as on its
+                    // own page: Profile, Memory and Delete all act on it.
+                    if row.id == defaultMachineBotID(row.bot.id) {
+                        botContextMenu(row.bot)
+                    } else {
+                        AidenDrawerPinButton(pin: AidenDrawerPin(kind: .bot, id: row.id))
+                    }
+                }
             }
             // Each machine's own switch, so one that's off can be turned back on.
             AidenMachineBotMessagingRow(messaging: AidenMachineBotMessaging(coordinator: coordinator, instanceId: section.instanceId))

@@ -22,7 +22,8 @@ final class AidenBotLifecycleUITests: XCTestCase {
             }
         }
 
-        let app = AidenStateMatrix.launch(scenario: .full, appearance: appearance)
+        // Both Macs offer Bot templates, so New Bot opens on the hatch.
+        let app = AidenStateMatrix.launch(scenario: .full, appearance: appearance, extraArguments: ["-AidenDemoBotUX"])
         AidenStateMatrix.openArea("Bots", in: app)
 
         // 06: the look, then the name, the computer and what it can use.
@@ -66,9 +67,16 @@ final class AidenBotLifecycleUITests: XCTestCase {
         app.buttons["Erase memory"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForExistence(timeout: 5), "Erase does not ask first")
         shoot("25-bot-memory-erase")
-        app.buttons["Cancel"].firstMatch.tap()
-        app.swipeDown(velocity: .fast)
-        XCTAssertTrue(newBot.waitForExistence(timeout: 10), "Memory did not close")
+        let cancel = app.buttons["Cancel"].firstMatch
+        cancel.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: cancel)
+        waitForExpectations(timeout: 5)
+        // Pull the sheet down by its title, once the card's cover has gone.
+        let title = app.staticTexts["Memory"].firstMatch
+        title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
+        expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: newBot)
+        waitForExpectations(timeout: 10)
 
         // 26: the confirm card, then the row goes at once.
         let relay = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Relay")).firstMatch
@@ -91,6 +99,9 @@ final class AidenBotLifecycleUITests: XCTestCase {
         shoot("26-delete-bot-after")
 
         // 26 from the Bot's own chat: the chat closes at once onto a list without it.
+        // The Laptop has a Scout too, so the list should keep one Scout, not none.
+        let scouts = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Scout"))
+        let scoutsBefore = scouts.count
         scout.tap()
         let more = app.buttons["More for Scout"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 15), "Scout's chat did not open")
@@ -104,7 +115,7 @@ final class AidenBotLifecycleUITests: XCTestCase {
         shoot("26-delete-bot-chat")
         confirm.tap()
         XCTAssertTrue(newBot.waitForExistence(timeout: 10), "The chat did not close onto the Bots list")
-        expectation(for: gone, evaluatedWith: scout)
+        expectation(for: NSPredicate(format: "count == %d", scoutsBefore - 1), evaluatedWith: scouts)
         waitForExpectations(timeout: 5)
         let hittable = NSPredicate(format: "hittable == true")
         expectation(for: hittable, evaluatedWith: newBot)
