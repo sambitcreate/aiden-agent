@@ -44,35 +44,23 @@ struct AidenWorkspacesDirectoryView: View {
         )
     }
 
-    /// Skeletons while any shown machine is still bringing its first list,
-    /// the empty state once every one has answered.
-    private func placeholder(for machines: AidenWorkspacesTabMachines) -> AidenWorkspacesListPlaceholder {
-        AidenWorkspacesListPlaceholder.resolve(
-            scope: .active,
-            hosts: machines.sections.compactMap { section in
-                coordinator.hosts.connection(for: section.instanceId).map { connection in
-                    .init(connectionState: connection.connectionState, hasLoadedWorkspaces: !connection.workspaces.isEmpty)
-                }
-            },
-            rowCount: machines.sections.reduce(0) { $0 + $1.rows.count }
-        )
-    }
-
-    /// Every shown machine's workspaces: the strip, then each machine's under its
-    /// name when the strip says All. The selected machine's rows keep their
-    /// actions; another machine's open its page, where Settings works on it.
+    /// Every shown machine's workspaces in `scope`: the strip, then each
+    /// machine's under its name when the strip says All. Skeletons hold the
+    /// list while any shown machine is still bringing its first one, sections
+    /// or not. The selected machine's rows keep their actions; another
+    /// machine's open its page, where Settings works on it, or unarchive.
     @ViewBuilder
-    private func machineRows(_ machines: AidenWorkspacesTabMachines) -> some View {
+    private func machineRows(_ machines: AidenWorkspacesTabMachines, scope: AidenWorkspacesListScope) -> some View {
         AidenMachineStrip(labels: machines.roster.tabMachines, offline: machines.roster.offlineIDs, filter: machines.filter)
             .listRowInsets(EdgeInsets(top: AidenSpacing.xs, leading: 0, bottom: AidenSpacing.xs, trailing: 0))
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
-        placeholderRows(placeholder(for: machines))
-        ForEach(machines.sections) { section in
+        placeholderRows(machines.placeholder(for: scope))
+        ForEach(machines.sections(for: scope)) { section in
             if !section.rows.isEmpty {
                 Section {
                     ForEach(section.rows) { row in
-                        machineRow(row, card: .only)
+                        machineRow(row, scope: scope, card: .only)
                     }
                 } header: {
                     VStack(alignment: .leading, spacing: 2) {
@@ -150,7 +138,7 @@ struct AidenWorkspacesDirectoryView: View {
             switch scope {
             case .active:
                 if let machines = tabChrome.machines {
-                    machineRows(machines)
+                    machineRows(machines, scope: .active)
                 } else {
                     placeholderRows(placeholder)
                     ForEach(activeWorkspaces) { workspace in
@@ -158,9 +146,13 @@ struct AidenWorkspacesDirectoryView: View {
                     }
                 }
             case .archived:
-                placeholderRows(placeholder)
-                ForEach(archivedWorkspaces) { workspace in
-                    interactiveRow(workspace, isArchived: true, card: .only)
+                if let machines = tabChrome.machines {
+                    machineRows(machines, scope: .archived)
+                } else {
+                    placeholderRows(placeholder)
+                    ForEach(archivedWorkspaces) { workspace in
+                        interactiveRow(workspace, isArchived: true, card: .only)
+                    }
                 }
                 // A row on the canvas rather than a section footer, which a
                 // plain list draws on its own opaque band.
@@ -368,11 +360,27 @@ struct AidenWorkspacesDirectoryView: View {
     }
 
     /// A workspace on any machine: the default machine's can be changed from
-    /// here, another's only opened.
+    /// here, another's only opened, or unarchived on this device.
     @ViewBuilder
-    private func machineRow(_ row: AidenMachineWorkspaceRow, card: AidenListCardPosition?) -> some View {
+    private func machineRow(
+        _ row: AidenMachineWorkspaceRow, scope: AidenWorkspacesListScope, card: AidenListCardPosition?
+    ) -> some View {
         if row.id.instanceId == coordinator.defaultInstanceId {
-            interactiveRow(row.workspace, isArchived: false, scrollRow: AnyHashable(row.id), card: card)
+            interactiveRow(row.workspace, isArchived: scope == .archived, scrollRow: AnyHashable(row.id), card: card)
+        } else if scope == .archived {
+            AidenWorkspaceInteractiveRow(
+                coordinator: coordinator,
+                workspace: row.workspace,
+                isArchived: true,
+                tabChrome: tabChrome,
+                scrollRow: AnyHashable(row.id),
+                card: card,
+                onRename: nil,
+                onToggleArchive: {
+                    archiveStore.unarchive(workspaceID: row.workspace.id, instanceID: row.id.instanceId)
+                },
+                onRemove: nil
+            )
         } else {
             AidenWorkspaceOpenRow(
                 workspace: row.workspace,
@@ -442,7 +450,8 @@ private struct AidenWorkspaceInteractiveRow: View {
     let tabChrome: AidenWorkspacesTabChrome
     let scrollRow: AnyHashable?
     let card: AidenListCardPosition?
-    let onRename: () -> Void
+    /// Nil on another machine's row, which this list can only unarchive.
+    let onRename: (() -> Void)?
     let onToggleArchive: () -> Void
     let onRemove: (() -> Void)?
 
@@ -464,11 +473,13 @@ private struct AidenWorkspaceInteractiveRow: View {
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            Button(action: onRename) {
-                Label("Rename", systemImage: "pencil")
+            if let onRename {
+                Button(action: onRename) {
+                    Label("Rename", systemImage: "pencil")
+                }
+                .disabled(serverMutationDisabled)
+                .tint(palette.fillAccent)
             }
-            .disabled(serverMutationDisabled)
-            .tint(palette.fillAccent)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if let onRemove {
@@ -492,10 +503,12 @@ private struct AidenWorkspaceInteractiveRow: View {
                 AidenDrawerPinButton(pin: AidenDrawerPin(kind: .workspace, id: id))
             }
 
-            Button(action: onRename) {
-                Label("Rename", systemImage: "pencil")
+            if let onRename {
+                Button(action: onRename) {
+                    Label("Rename", systemImage: "pencil")
+                }
+                .disabled(serverMutationDisabled)
             }
-            .disabled(serverMutationDisabled)
 
             Button(action: onToggleArchive) {
                 Label(
@@ -512,11 +525,14 @@ private struct AidenWorkspaceInteractiveRow: View {
                 .disabled(serverMutationDisabled)
             }
         }
-        .accessibilityAction(named: Text("Rename workspace"), onRename)
-        .accessibilityAction(
-            named: Text(isArchived ? "Unarchive on this device" : "Archive on this device"),
-            onToggleArchive
-        )
+        .accessibilityActions {
+            if let onRename {
+                Button("Rename workspace", action: onRename)
+            }
+            Button(action: onToggleArchive) {
+                Text(isArchived ? "Unarchive on this device" : "Archive on this device")
+            }
+        }
     }
 }
 

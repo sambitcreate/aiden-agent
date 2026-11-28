@@ -23,6 +23,11 @@ final class AidenWorkspacesGitUITests: XCTestCase {
         scope.buttons["Archived"].tap()
         XCTAssertTrue(element(containing: "Prototype", in: app).waitForExistence(timeout: 5), "Archived doesn't list Prototype")
         XCTAssertFalse(line.exists, "The active workspace stayed under Archived")
+        // Both demo Macs archived their Prototype here, and each is listed
+        // under its own Mac, not only the default one's.
+        let prototypes = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Prototype"))
+        XCTAssertEqual(prototypes.count, 2, "Archived doesn't list every Mac's archived workspace")
+        XCTAssertTrue(element(containing: "Laptop", in: app).exists, "Archived lost the Laptop's section")
 
         scope.buttons["Active"].tap()
         XCTAssertTrue(line.waitForExistence(timeout: 5), "Active didn't come back")

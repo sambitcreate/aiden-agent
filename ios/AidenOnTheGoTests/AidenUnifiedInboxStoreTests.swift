@@ -2052,6 +2052,76 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         store.stop()
     }
 
+    /// A cold launch with two Macs both still connecting: under All neither
+    /// has a section yet, and the list holds skeletons, not "No Workspaces".
+    func testTheWorkspacesTabWaitsWithSkeletonsUnderAllWhileEveryMachineConnects() async throws {
+        let coordinator = coordinator("studio", "laptop")
+        await coordinator.start()
+        let store = makeStore(coordinator)
+        await startAndSettle(store, machines: 2)
+        let studio = try connection("studio", in: coordinator)
+        let laptop = try connection("laptop", in: coordinator)
+        let releaseStudio = responder.hold(instanceId: "studio", path: "/server")
+        let releaseLaptop = responder.hold(instanceId: "laptop", path: "/server")
+        let connects = [studio, laptop].map { host in Task { await host.connect(over: .probe) } }
+        await waitUntil("both connects to start") {
+            studio.connectionState == .connecting && laptop.connectionState == .connecting
+        }
+        let archive = AidenWorkspaceArchiveStore(defaults: AidenDemoHosts.isolatedDefaults())
+
+        let waiting = AidenWorkspacesTabMachines(store: store, archive: archive, refresh: {})
+        XCTAssertEqual(store.filter, .all)
+        XCTAssertTrue(waiting.sections.isEmpty, "No machine has rows to list yet")
+        XCTAssertEqual(waiting.placeholder(for: .active), .loading)
+        XCTAssertEqual(waiting.placeholder(for: .archived), .empty(.archived), "Nothing is archived on this phone")
+
+        releaseStudio()
+        releaseLaptop()
+        for connect in connects { await connect.value }
+        await waitUntil("both lists to arrive") { !studio.workspaces.isEmpty && !laptop.workspaces.isEmpty }
+        let loaded = AidenWorkspacesTabMachines(store: store, archive: archive, refresh: {})
+        XCTAssertEqual(Set(loaded.sections.map(\.instanceId)), ["studio", "laptop"])
+        XCTAssertEqual(loaded.placeholder(for: .active), .none)
+        store.stop()
+    }
+
+    /// Archived lists what this device archived on every shown machine, each
+    /// under its own machine, and the filter narrows it as it does Active.
+    func testTheWorkspacesTabListsEachMachinesArchivedWorkspacesUnderTheFilter() async throws {
+        let coordinator = coordinator("studio", "laptop")
+        await connectAll(coordinator)
+        let store = makeStore(coordinator)
+        await startAndSettle(store, machines: 2)
+        let archive = AidenWorkspaceArchiveStore(defaults: AidenDemoHosts.isolatedDefaults())
+        let studioFirst = try XCTUnwrap(AidenNoWorkspace.choices(try connection("studio", in: coordinator).workspaces).first)
+        let laptopFirst = try XCTUnwrap(AidenNoWorkspace.choices(try connection("laptop", in: coordinator).workspaces).first)
+        archive.archive(workspaceID: studioFirst.id, instanceID: "studio")
+        archive.archive(workspaceID: laptopFirst.id, instanceID: "laptop")
+
+        let all = AidenWorkspacesTabMachines(store: store, archive: archive, refresh: {})
+        XCTAssertEqual(all.archivedSections.map(\.instanceId), ["studio", "laptop"])
+        XCTAssertEqual(
+            all.archivedSections.flatMap(\.rows).map(\.id),
+            [
+                AidenHostObjectID(instanceId: "studio", deviceId: "demo-device", objectId: studioFirst.id),
+                AidenHostObjectID(instanceId: "laptop", deviceId: "demo-device", objectId: laptopFirst.id),
+            ]
+        )
+        XCTAssertFalse(all.sections.flatMap(\.rows).contains { $0.id.instanceId == "studio" && $0.workspace.id == studioFirst.id })
+        XCTAssertFalse(all.sections.flatMap(\.rows).contains { $0.id.instanceId == "laptop" && $0.workspace.id == laptopFirst.id })
+        XCTAssertEqual(all.placeholder(for: .archived), .none)
+
+        store.filter = .machine("laptop")
+        let laptopOnly = AidenWorkspacesTabMachines(store: store, archive: archive, refresh: {})
+        XCTAssertEqual(laptopOnly.archivedSections.flatMap(\.rows).map(\.id.instanceId), ["laptop"])
+
+        archive.unarchive(workspaceID: laptopFirst.id, instanceID: "laptop")
+        let nothingOnLaptop = AidenWorkspacesTabMachines(store: store, archive: archive, refresh: {})
+        XCTAssertFalse(nothingOnLaptop.hasArchivedWorkspaces, "Studio's archive isn't the laptop's")
+        XCTAssertEqual(nothingOnLaptop.placeholder(for: .archived), .empty(.archived))
+        store.stop()
+    }
+
     /// Hiding only covers the Inbox: the Bots and Workspaces tabs still list the
     /// machine, its strip chip still filters them, and the Inbox reads that as All.
     func testAMachineHiddenFromTheInboxStaysInTheBotsAndWorkspacesTabs() async throws {
