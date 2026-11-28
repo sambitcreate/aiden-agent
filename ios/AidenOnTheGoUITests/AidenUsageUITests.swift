@@ -36,6 +36,12 @@ final class AidenUsageUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
     }
 
+    /// True when `element` sits clear of the bottom bar, where a tap reaches it.
+    private func isClearOfTheBottom(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        element.exists && element.isHittable
+            && element.frame.maxY < app.windows.firstMatch.frame.maxY - 160
+    }
+
     private func assertScope(_ value: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let button = scopeButton(in: app)
         let shown = NSPredicate(format: "value == %@", value)
@@ -49,10 +55,12 @@ final class AidenUsageUITests: XCTestCase {
         XCTAssertTrue(scopeButton(in: app).waitForExistence(timeout: 10), "No computer dropdown")
         assertScope("All computers", in: app)
         XCTAssertTrue(app.staticTexts["Computers"].waitForExistence(timeout: 10), "All computers lists each computer")
+        AidenStateMatrix.capture("24-usage", in: self)
 
         pick("Laptop", in: app)
         assertScope("Laptop", in: app)
         XCTAssertTrue(app.staticTexts["Computers"].waitForNonExistence(timeout: 5), "One computer has no Computers list")
+        AidenStateMatrix.capture("24-usage-machine", in: self)
 
         pick("All computers", in: app)
         assertScope("All computers", in: app)
@@ -60,12 +68,16 @@ final class AidenUsageUITests: XCTestCase {
     }
 
     func testAComputersRowNarrowsInPlaceSoTheDropdownReturnsToAll() throws {
-        let app = openUsage()
+        let app = openUsage(appearance: .dark)
+        XCTAssertTrue(scopeButton(in: app).waitForExistence(timeout: 10), "No computer dropdown")
+        assertScope("All computers", in: app)
+        AidenStateMatrix.capture("24-usage-dark", in: self)
         let laptop = computersRow("Laptop", in: app)
-        for _ in 0..<3 where !(laptop.exists && laptop.isHittable) {
+        for _ in 0..<4 where !isClearOfTheBottom(laptop, in: app) {
             app.swipeUp()
         }
-        XCTAssertTrue(laptop.isHittable, "No Laptop row under Computers")
+        XCTAssertTrue(isClearOfTheBottom(laptop, in: app), "No Laptop row under Computers")
+        AidenStateMatrix.capture("24-usage-computers", in: self)
 
         laptop.tap()
 
