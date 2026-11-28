@@ -165,6 +165,8 @@ struct AidenBotProfileView: View {
     /// The header has scrolled up under the bar, which then shows its background.
     @State private var headerScrolledAway = false
     @State private var headerHeight: CGFloat = 0
+    /// The pairing this page last started over for.
+    @State private var startedPairing: AidenBotCustomAccessSessionIdentity.Pairing?
 
     private var botID: String { initialSummary.id }
 
@@ -201,9 +203,14 @@ struct AidenBotProfileView: View {
         stacked
         .interactiveDismissDisabled(isDeleting || avatarModel?.isBusy == true)
         // A new pairing starts over; a connection coming up only re-reads, keeping edits.
+        // The task also starts again when the page above it is rebuilt (the
+        // chat re-reads the Bot after a save), which must not wipe an edit.
         .task(id: sessionIdentity.pairing) {
             let expectedSession = sessionIdentity
-            reset(for: expectedSession)
+            if startedPairing != expectedSession.pairing {
+                startedPairing = expectedSession.pairing
+                reset(for: expectedSession)
+            }
             await load(for: expectedSession)
         }
         .onChange(of: coordinator.botInstallation(on: machine)?.deviceCapabilities) { _, _ in

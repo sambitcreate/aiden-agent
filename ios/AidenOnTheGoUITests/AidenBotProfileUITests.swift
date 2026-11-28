@@ -165,8 +165,10 @@ final class AidenBotProfileUITests: XCTestCase {
         guard let folder = ProcessInfo.processInfo.environment["AIDEN_SCREENSHOT_DIR"], !folder.isEmpty else { return }
         Thread.sleep(forTimeInterval: 0.6)
         let base = URL(fileURLWithPath: folder).appendingPathComponent("11-\(name)")
-        try? Data().write(to: base.appendingPathExtension("ready"))
         let done = base.appendingPathExtension("done")
+        // A marker left by an earlier run would end the wait before the shot.
+        try? FileManager.default.removeItem(at: done)
+        try? Data().write(to: base.appendingPathExtension("ready"))
         let deadline = Date().addingTimeInterval(20)
         while !FileManager.default.fileExists(atPath: done.path), Date() < deadline {
             Thread.sleep(forTimeInterval: 0.25)
