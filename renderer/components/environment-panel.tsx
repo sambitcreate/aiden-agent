@@ -1691,11 +1691,17 @@ function HelperAwareSubagentsPanel({
     store,
     transcriptRefetchFailures,
   ]);
+  const [panelMounted, setPanelMounted] = React.useState(false);
+  const handleReady = React.useCallback(() => {
+    setPanelMounted(true);
+    onMounted?.();
+  }, [onMounted]);
   return (
     <React.Suspense fallback={null}>
-      <SubagentsPanelReadyBeacon onReady={onMounted}>
+      <SubagentsPanelReadyBeacon onReady={handleReady}>
         <SubagentsPanel
           {...props}
+          detailRequestVersion={panelMounted ? props.detailRequestVersion : 0}
           runs={runs}
           selectedRunSnapshot={selectedRunSnapshot}
           helperChat={helperChat}

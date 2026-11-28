@@ -955,9 +955,16 @@ function AssistantDock({ rightInset = 0 }: { rightInset?: number }) {
     [],
   );
 
-  if (!loaded) return null;
+  // Keep the idle dock node in the DOM while Live is enabled so CSS clearance
+  // rules (`:has(> .aiden-live-dock)`) continue lifting floating environment
+  // panels above the composer's bottom row before the full dock chunk loads.
+  const idleDockPlaceholder =
+    geminiLive && enabled ? (
+      <div className="aiden-live-dock pointer-events-none absolute z-40" aria-hidden="true" />
+    ) : null;
+  if (!loaded) return idleDockPlaceholder;
   return (
-    <React.Suspense fallback={null}>
+    <React.Suspense fallback={idleDockPlaceholder}>
       <ReadyBeacon onReady={() => setMounted(true)}>
         <LazyAssistantDock rightInset={rightInset} openRequestNonce={openRequestNonce} />
       </ReadyBeacon>
