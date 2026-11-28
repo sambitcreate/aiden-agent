@@ -62,6 +62,7 @@ final class AidenInboxPromptsUITests: XCTestCase {
         let read = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Draft release notes")).firstMatch
         XCTAssertTrue(read.waitForNonExistence(timeout: 5), "Needs you still lists a chat with news only")
         XCTAssertTrue(element("aiden.inbox-prompt.command", in: app).exists, "Needs you lost the approval")
+        AidenStateMatrix.capture("inbox-needs-you", in: self)
 
         segment("Done", in: app).tap()
         XCTAssertTrue(element("aiden.inbox-prompt.command", in: app).waitForNonExistence(timeout: 5), "Done lists a chat that waits on the person")
