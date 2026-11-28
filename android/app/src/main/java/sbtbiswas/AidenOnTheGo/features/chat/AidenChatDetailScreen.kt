@@ -978,9 +978,10 @@ fun AidenChatDetailScreen(
         val canForkMessages = viewModel.canFork && !isForking
         // Under the latest reply between runs: what that run edited, with Review, and
         // Commit with `git:write`, in a workspace chat with a folder on a Mac sharing Git.
+        // Once the Mac reports a clean tree (after a commit, here or on the Mac) it goes.
         val runChangesWorkspaceId = chat?.workspaceId?.takeIf { id ->
             onNavigateToGit != null && !isStreaming && !isBotChat &&
-                knownWorkspaces.firstOrNull { it.id == id }?.hasFolder == true &&
+                AidenRunChanges.mayHoldEdits(knownWorkspaces.firstOrNull { it.id == id }) &&
                 serverInfo?.capabilities?.contains(AidenRemoteCapability.GIT_READ) == true
         }
         val latestRunChanges = remember(rawMessages, runChangesWorkspaceId) {

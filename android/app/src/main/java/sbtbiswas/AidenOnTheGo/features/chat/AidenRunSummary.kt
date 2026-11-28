@@ -11,6 +11,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenChatTaskStatus
 import sbtbiswas.AidenOnTheGo.models.AidenChronologicalRow
 import sbtbiswas.AidenOnTheGo.models.AidenGenerationTimeline
 import sbtbiswas.AidenOnTheGo.models.AidenGenerationTimelineStatus
+import sbtbiswas.AidenOnTheGo.models.AidenWorkspace
 
 /**
  * A settled coding run's work, folded into one line above its answer: every
@@ -112,6 +113,14 @@ data class AidenRunChanges(
             val changes = from(reply.timeline)
             return if (changes.isEmpty) null else Latest(reply.id, changes)
         }
+
+        /**
+         * The card needs a workspace folder whose tree may still hold the edits. Once
+         * the Mac reports it clean (after a commit, here or on the Mac) Commit has
+         * nothing to offer and the card goes. A tree the Mac has not counted keeps it.
+         */
+        fun mayHoldEdits(workspace: AidenWorkspace?): Boolean =
+            workspace?.hasFolder == true && workspace.git?.uncommitted != 0
 
         /**
          * Completed `edit_file` steps add up per file. A `write_file` replaces the

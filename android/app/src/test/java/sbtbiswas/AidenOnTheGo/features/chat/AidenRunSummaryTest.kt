@@ -2,6 +2,7 @@ package sbtbiswas.AidenOnTheGo.features.chat
 
 import java.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -20,6 +21,9 @@ import sbtbiswas.AidenOnTheGo.models.AidenChronologicalProjection
 import sbtbiswas.AidenOnTheGo.models.AidenChronologicalRow
 import sbtbiswas.AidenOnTheGo.models.AidenGenerationTimeline
 import sbtbiswas.AidenOnTheGo.models.AidenGenerationTimelineStatus
+import sbtbiswas.AidenOnTheGo.models.AidenWorkspace
+import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceGitSummary
+import sbtbiswas.AidenOnTheGo.models.AidenWorkspacePermission
 
 class AidenRunSummaryTest {
     private fun step(
@@ -179,6 +183,19 @@ class AidenRunSummaryTest {
         assertEquals("a1", found.messageId)
         assertEquals(listOf("a.kt"), found.changes.files.map { it.path })
         assertNull(AidenRunChanges.latest(listOf(ask)))
+    }
+
+    @Test
+    fun theCardGoesOnceTheMacReportsACleanTree() {
+        fun workspace(hasFolder: Boolean = true, git: AidenWorkspaceGitSummary? = null) = AidenWorkspace(
+            id = "w1", name = "Site", permission = AidenWorkspacePermission.FULL,
+            hasFolder = hasFolder, git = git, revision = "1"
+        )
+        assertTrue("Edits still on disk", AidenRunChanges.mayHoldEdits(workspace(git = AidenWorkspaceGitSummary(isRepo = true, uncommitted = 2))))
+        assertTrue("A tree the Mac has not counted", AidenRunChanges.mayHoldEdits(workspace()))
+        assertFalse("Committed, here or on the Mac", AidenRunChanges.mayHoldEdits(workspace(git = AidenWorkspaceGitSummary(isRepo = true, uncommitted = 0))))
+        assertFalse("No folder to commit in", AidenRunChanges.mayHoldEdits(workspace(hasFolder = false, git = AidenWorkspaceGitSummary(isRepo = true, uncommitted = 2))))
+        assertFalse(AidenRunChanges.mayHoldEdits(null))
     }
 
     // Status line
