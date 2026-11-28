@@ -1,12 +1,14 @@
 import type { IpcMainInvokeEvent } from "electron";
 import { captureIpcHandlers, ipcMain } from "../platform.js";
 import {
+  closeLazyIpcGroups,
   createLazyIpcGroup,
+  settleInFlightLazyIpcGroups,
   type AnyInvokeChannel,
   type LazyIpcGroup as CoreLazyIpcGroup,
 } from "./lazy-ipc-core.js";
 
-export type { AnyInvokeChannel };
+export { closeLazyIpcGroups, settleInFlightLazyIpcGroups, type AnyInvokeChannel };
 export type LazyIpcGroup = CoreLazyIpcGroup<IpcMainInvokeEvent>;
 
 /**

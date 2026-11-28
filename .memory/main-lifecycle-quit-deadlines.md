@@ -7,9 +7,13 @@ Branch `claude/audit-fix-main-lifecycle`, from the main-lifecycle audit
 - `withDeadline(work, ms)` in `main/services/quit-barrier.ts` settles any step
   as fulfilled, rejected or timed-out. It does not cancel the work.
 - `shutdownAndQuit` runs every service step through `settleShutdownStep` with
-  its budget from `SHUTDOWN_BUDGET_MS` in `main/index.ts`: serial steps first
-  (Gemini Live 3 s, parent generations 7 s, background jobs 6 s, model pace
-  1 s, subagents 7 s, spending 1 s, usage data 2 s, soak receipt 5 s, Remote
+  its budget from `SHUTDOWN_BUDGET_MS` in `main/index.ts`: lazy IPC group
+  admission closes first (`closeLazyIpcGroups`) and any already-in-flight lazy
+  handler imports settle within 2 s (`lazyIpcLoads`, refusing untouched groups
+  without importing them and blocking late registrar/listener execution), then
+  serial steps run
+  (Storage cleanup 6 s, Gemini Live 3 s, parent generations 7 s, background jobs 6 s,
+  subagents 7 s, helper conversations 1 s, spending 1 s, usage data 2 s, soak receipt 5 s, Remote
   5 s), then the
   independent stores in parallel (including the Foundation Models helper stop,
   2 s, and agent harness processes, 4 s). A step that times out is logged and

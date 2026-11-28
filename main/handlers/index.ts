@@ -1102,8 +1102,8 @@ export function registerHandlers(
         import("../services/goal/goal-main.js"),
         import("../services/chat-generation-owner.js"),
       ]);
-      startGoalLoop();
-      return () =>
+      return () => {
+        startGoalLoop();
         registerGoalHandlers({
           handle: (channel, handler) => ipcMain.handle(channel, handler),
           loop: goalLoop,
@@ -1140,6 +1140,7 @@ export function registerHandlers(
             },
           },
         });
+      };
     }),
     registerLazyIpcGroup("child-chats", CHILD_CHAT_CHANNELS, async () => {
       const { registerChildChatsHandlers } = await import("./child-chats.js");

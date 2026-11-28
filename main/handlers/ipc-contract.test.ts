@@ -35,9 +35,12 @@ import {
 import { MAX_ATTACHMENTS_PER_MESSAGE } from "../../renderer/shared/attachment-contract.js";
 import { createLazyModule } from "../lazy-module.js";
 import { createLoadedSubsystemRegistry } from "../loaded-subsystems.js";
+import { createLazyLlmLifecycleClient } from "../services/llm-turn-gates.js";
 import {
+  closeLazyIpcGroups,
   createIpcCaptureScope,
   createLazyIpcGroup,
+  settleInFlightLazyIpcGroups,
   type IpcInvokeHandler,
 } from "./lazy-ipc-core.js";
 
@@ -627,4 +630,115 @@ test("lazy modules and loaded-subsystem registry skip unloaded subsystems on shu
   assert.equal(loadedStopped, 1);
   assert.equal(unloadedStopped, 0);
   assert.equal(unloadedImports, 0);
+});
+
+test("closing lazy IPC groups fences in-flight loads before subsystem teardown and skips untouched groups", async () => {
+  interface TestSubsystems {
+    goalLoop: { shutdown: () => void };
+  }
+  const registry = createLoadedSubsystemRegistry<TestSubsystems>();
+  const registered = new Map<string, IpcInvokeHandler>();
+  const scope = createIpcCaptureScope<IpcInvokeHandler>();
+  const registerHandle = (channel: string, listener: IpcInvokeHandler) => {
+    scope.handle(channel, listener, (targetChannel, targetListener) => {
+      registered.set(targetChannel, targetListener);
+    });
+  };
+
+  let resolveImport!: () => void;
+  const importGate = new Promise<void>((resolve) => {
+    resolveImport = resolve;
+  });
+
+  let goalLoopStarted = 0;
+  let goalLoopShutDown = 0;
+  let handlerDispatched = 0;
+  let untouchedImports = 0;
+
+  const inFlightGroup = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "goals",
+    ["chats:goal:set"],
+    async () => {
+      await importGate;
+      registry.register("goalLoop", {
+        shutdown: () => {
+          goalLoopShutDown += 1;
+        },
+      });
+      return () => {
+        goalLoopStarted += 1;
+        registerHandle("chats:goal:set", () => {
+          handlerDispatched += 1;
+          return "started";
+        });
+      };
+    },
+  );
+
+  const untouchedGroup = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "untouched",
+    ["untouched:ping"],
+    async () => {
+      untouchedImports += 1;
+      return () => {
+        registerHandle("untouched:ping", () => "pong");
+      };
+    },
+  );
+
+  const pendingInvoke = Promise.resolve().then(() => registered.get("chats:goal:set")?.({}));
+  await Promise.resolve();
+  assert.notEqual(inFlightGroup.peekInFlight(), null);
+  assert.equal(untouchedGroup.peekInFlight(), null);
+
+  // Shutdown begins: close admission, let the in-flight module import settle, then tear down.
+  closeLazyIpcGroups([inFlightGroup, untouchedGroup]);
+  assert.equal(inFlightGroup.isClosed(), true);
+  assert.equal(untouchedGroup.isClosed(), true);
+
+  const settledPromise = settleInFlightLazyIpcGroups([inFlightGroup, untouchedGroup]);
+  resolveImport();
+  await settledPromise;
+
+  await assert.rejects(pendingInvoke, /closed for shutdown/u);
+  assert.equal(inFlightGroup.peekInFlight(), null);
+  assert.equal(inFlightGroup.isLoaded(), false);
+  assert.equal(goalLoopStarted, 0);
+  assert.equal(handlerDispatched, 0);
+
+  // Module-level registration finished before teardown peeks, while untouched groups never imported.
+  registry.peek("goalLoop")?.shutdown();
+  assert.equal(goalLoopShutDown, 1);
+
+  await assert.rejects(
+    async () => await registered.get("untouched:ping")?.({}),
+    /closed for shutdown/u,
+  );
+  assert.equal(untouchedImports, 0);
+});
+
+test("lazy LLM lifecycle client serializes chat export against concurrent exports and turns without loading llmClient", () => {
+  const lifecycle = createLazyLlmLifecycleClient({
+    peekLlmClient: () => undefined,
+    forgetScratch: async () => undefined,
+  });
+  const chatId = "export-fence-chat";
+  const finishExport = lifecycle.beginChatExport(chatId);
+  assert.notEqual(finishExport, null);
+  assert.equal(lifecycle.beginChatExport(chatId), null);
+  assert.equal(lifecycle.beginChatTurn(chatId, "turn-1", "doc-1"), null);
+
+  finishExport?.();
+
+  const turnLease = lifecycle.beginChatTurn(chatId, "turn-1", "doc-1");
+  assert.notEqual(turnLease, null);
+  assert.equal(lifecycle.beginChatExport(chatId), null);
+  turnLease?.settleAsyncWork();
+  turnLease?.release();
+
+  const secondExport = lifecycle.beginChatExport(chatId);
+  assert.notEqual(secondExport, null);
+  secondExport?.();
 });

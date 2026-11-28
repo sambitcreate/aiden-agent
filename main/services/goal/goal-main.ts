@@ -279,10 +279,11 @@ export const goalProposals = new GoalProposals({
 });
 
 let started = false;
+let shutDown = false;
 
 /** After follow-through loaded its state: restore goals (active ones come back paused) and hook into chats. */
 export function startGoalLoop(): void {
-  if (started) return;
+  if (started || shutDown) return;
   started = true;
   goalLoop.restore(savedFollowThroughGoals());
   installGoalTurnHooks({
@@ -312,6 +313,7 @@ export function goalNeedsYou(chatId: string): GoalNeedsYou | undefined {
 }
 
 export function shutdownGoalLoop(): void {
+  shutDown = true;
   goalLoop.shutdown();
 }
 

@@ -19,6 +19,11 @@ import {
   registerLazyBrowserHandlers,
   startDeferredHandlerBackgroundServices,
 } from "./handlers/index.js";
+import {
+  closeLazyIpcGroups,
+  settleInFlightLazyIpcGroups,
+  type LazyIpcGroup,
+} from "./handlers/lazy-ipc.js";
 import { createLazyModule } from "./lazy-module.js";
 import { peekLoadedSubsystem } from "./loaded-subsystems.js";
 import { aidenAppNavigation } from "./services/aiden-app-navigation.js";
@@ -464,9 +469,12 @@ function shutdownHasBegun(): boolean {
   return shutdownStarted || cleanupStarted;
 }
 
+let registeredLazyHandlerGroups: LazyIpcGroup[] = [];
+
 function cleanupApplication(): void {
   if (cleanupStarted) return;
   cleanupStarted = true;
+  closeLazyIpcGroups(registeredLazyHandlerGroups);
   disposeAppUpdateStateSubscription();
   appUpdateService.dispose();
   disposeShortcut();
@@ -504,6 +512,9 @@ function cleanupApplication(): void {
  * service already enforces on itself.
  */
 const SHUTDOWN_BUDGET_MS = {
+  // Already-in-flight lazy IPC module imports finish before subsystem peeks;
+  // untouched lazy groups are refused without starting an import.
+  lazyIpcLoads: 2_000,
   // A Storage sweep stops before its next item; this waits for the one in hand.
   storageCleanup: 6_000,
   geminiLive: 3_000,
@@ -567,6 +578,7 @@ const PRE_SHUTDOWN_BUDGET_MS = {
 const SHUTDOWN_HARD_CEILING_MS = (() => {
   const b = SHUTDOWN_BUDGET_MS;
   const serial =
+    b.lazyIpcLoads +
     b.storageCleanup + b.geminiLive + b.parentGenerations + b.backgroundJobs +
     b.subagentRuntime + b.subagentConversations + b.spending + b.analytics + b.soakReceipt + b.remoteAccess;
   const parallel = Math.max(
@@ -652,6 +664,18 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     }
   }
   const disarmShutdownCeiling = armShutdownCeiling();
+  // Close lazy IPC load admission before peeking loaded subsystems so untouched
+  // handler groups are never imported during quit and in-flight imports cannot
+  // start new subsystem work after their teardown step has passed.
+  closeLazyIpcGroups(registeredLazyHandlerGroups);
+  if (registeredLazyHandlerGroups.some((group) => group.peekInFlight() !== null)) {
+    await settleShutdownStep(
+      "handlers",
+      "In-flight IPC module loads",
+      SHUTDOWN_BUDGET_MS.lazyIpcLoads,
+      () => settleInFlightLazyIpcGroups(registeredLazyHandlerGroups),
+    );
+  }
   // Quitting ends Aiden's work, so nothing is left to keep the computer awake for.
   peekLoadedSubsystem("keepAwake")?.stopKeepAwake();
   // No goal reviews or rounds start while generations stop: the quit's aborts aren't the person's Stop.
@@ -2484,7 +2508,7 @@ if (!ownsSingleInstanceLock) {
       navigateMainWindow: (path) => navigateMainWindowAndWait(path),
     },
   );
-  registerLazyBrowserHandlers();
+  registeredLazyHandlerGroups = [...lazyHandlerGroups, registerLazyBrowserHandlers()];
 
   app.on("child-process-gone", (_event, details) => {
     void pruneExpiredDiagnosticCrashDumps(currentRuntimeProfile().crashDumpsPath).catch(() => undefined);

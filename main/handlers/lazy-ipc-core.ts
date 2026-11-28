@@ -55,7 +55,31 @@ export interface LazyIpcGroup<TEvent = unknown> {
   readonly name: string;
   readonly channels: readonly AnyInvokeChannel[];
   readonly isLoaded: () => boolean;
+  readonly isClosed: () => boolean;
+  readonly close: () => void;
+  readonly peekInFlight: () => Promise<unknown> | null;
   readonly load: () => Promise<ReadonlyMap<string, IpcInvokeHandler<TEvent>>>;
+}
+
+export function closeLazyIpcGroups(
+  groups: Iterable<Pick<LazyIpcGroup, "close">>,
+): void {
+  for (const group of groups) {
+    group.close();
+  }
+}
+
+export async function settleInFlightLazyIpcGroups(
+  groups: Iterable<Pick<LazyIpcGroup, "peekInFlight">>,
+): Promise<void> {
+  const pending: Promise<unknown>[] = [];
+  for (const group of groups) {
+    const inFlight = group.peekInFlight();
+    if (inFlight) pending.push(inFlight);
+  }
+  if (pending.length > 0) {
+    await Promise.allSettled(pending);
+  }
 }
 
 export interface LazyIpcPorts<TEvent = unknown> {
@@ -94,22 +118,28 @@ export function createLazyIpcGroup<TEvent = unknown>(
 ): LazyIpcGroup<TEvent> {
   let resolved: ReadonlyMap<string, IpcInvokeHandler<TEvent>> | null = null;
   let inFlight: Promise<ReadonlyMap<string, IpcInvokeHandler<TEvent>>> | null = null;
+  let closed = false;
+
+  const closedError = () => new Error(`Lazy IPC group "${name}" is closed for shutdown.`);
 
   const load = (): Promise<ReadonlyMap<string, IpcInvokeHandler<TEvent>>> => {
     if (resolved) return Promise.resolve(resolved);
+    if (closed) return Promise.reject(closedError());
     if (inFlight) return inFlight;
     const loading = Promise.resolve()
       .then(loadRegistrar)
       .then((register) => {
+        if (closed) throw closedError();
         if (resolved) return resolved;
         const captured = ports.capture(register);
         assertCapturedChannelsMatch(name, channels, captured);
         resolved = captured;
         return captured;
       })
-      .catch((error: unknown) => {
-        inFlight = null;
-        throw error;
+      .finally(() => {
+        if (inFlight === loading) {
+          inFlight = null;
+        }
       });
     inFlight = loading;
     return loading;
@@ -130,6 +160,11 @@ export function createLazyIpcGroup<TEvent = unknown>(
     name,
     channels,
     isLoaded: () => resolved !== null,
+    isClosed: () => closed,
+    close: () => {
+      closed = true;
+    },
+    peekInFlight: () => inFlight,
     load,
   };
 }

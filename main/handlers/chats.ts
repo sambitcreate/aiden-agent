@@ -6,7 +6,7 @@ import { BrowserWindow, dialog, ipcMain } from "../platform.js";
 import { chatStore } from "../services/chat-store.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
 import { configStore } from "../services/config-store.js";
-import { lazyLlmLifecycleClient } from "../services/llm-turn-gates-main.js";
+import { lazyLlmLifecycleClient as llmClient } from "../services/llm-turn-gates-main.js";
 import { releaseChatCacheWarmer } from "../services/pi-cache-warming.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
@@ -98,7 +98,7 @@ export function registerChatHistoryHandlers(): void {
     },
     chatTriage,
     rendererDocumentOwner,
-    llmClient: lazyLlmLifecycleClient,
+    llmClient,
     unresolvedGuiArtifactMessage,
     artifactRecoveryMessage,
     workspaceMutationGate,
@@ -112,10 +112,10 @@ export function registerChatHistoryHandlers(): void {
   });
   const commitFirstMessage = createFirstMessageCommitter({
     store: chatStore,
-    beginTurn: (chatId, turnId, ownerId) => lazyLlmLifecycleClient.beginChatTurn(chatId, turnId, ownerId),
-    requiresReconciliation: (ownerId) => lazyLlmLifecycleClient.requiresAppendReconciliation(ownerId),
-    markReconciliation: (ownerId) => lazyLlmLifecycleClient.markAppendReconciliationRequired(ownerId),
-    clearReconciliation: (ownerId) => lazyLlmLifecycleClient.clearAppendReconciliationRequired(ownerId),
+    beginTurn: (chatId, turnId, ownerId) => llmClient.beginChatTurn(chatId, turnId, ownerId),
+    requiresReconciliation: (ownerId) => llmClient.requiresAppendReconciliation(ownerId),
+    markReconciliation: (ownerId) => llmClient.markAppendReconciliationRequired(ownerId),
+    clearReconciliation: (ownerId) => llmClient.clearAppendReconciliationRequired(ownerId),
     admitWorkspace: (workspaceId, owner) => {
       const mutation = workspaceMutationGate.admit(workspaceId);
       try {
@@ -404,13 +404,13 @@ export function registerChatHistoryHandlers(): void {
       event,
       () => new Error("Chat copying requires the active application document."),
     );
-    if (lazyLlmLifecycleClient.requiresAppendReconciliation(owner.documentId)) {
+    if (llmClient.requiresAppendReconciliation(owner.documentId)) {
       throw new Error(appendReconciliationFailureMessage("blocked"));
     }
     const parsed = parseChatCopyRequest(input);
     const assertOwnerCurrent = (message: string) => () => {
       if (owner.isDestroyed()) throw new Error(message);
-      if (lazyLlmLifecycleClient.requiresAppendReconciliation(owner.documentId)) {
+      if (llmClient.requiresAppendReconciliation(owner.documentId)) {
         throw new Error(appendReconciliationFailureMessage("blocked"));
       }
     };
@@ -463,9 +463,9 @@ export function registerChatHistoryHandlers(): void {
       return chatForRenderer(copied);
     } catch (error) {
       if (isChatCreateReconciliationRequiredError(error)) {
-        lazyLlmLifecycleClient.markAppendReconciliationRequired(owner.documentId);
+        llmClient.markAppendReconciliationRequired(owner.documentId);
         owner.onInvalidated(() => {
-          lazyLlmLifecycleClient.clearAppendReconciliationRequired(owner.documentId);
+          llmClient.clearAppendReconciliationRequired(owner.documentId);
         });
         throw new Error(appendReconciliationFailureMessage("blocked"));
       }
@@ -485,7 +485,7 @@ export function registerChatHistoryHandlers(): void {
     chatExportActive = true;
     let finishExport: (() => void) | null = null;
     try {
-      finishExport = lazyLlmLifecycleClient.beginChatExport(chatId);
+      finishExport = llmClient.beginChatExport(chatId);
       if (!finishExport) {
         throw new Error(
           "Finish the current response or approval before exporting this chat.",
@@ -692,7 +692,7 @@ export function registerChatHistoryHandlers(): void {
     if (!isSafeSubagentIdentifier(parsedTurnId)) {
       throw new Error("Invalid chat message turn identifier.");
     }
-    return lazyLlmLifecycleClient.abandonChatTurn(
+    return llmClient.abandonChatTurn(
       asString(id, "id"),
       parsedTurnId,
       owner.documentId,
