@@ -61,7 +61,7 @@ Efforts are S (up to a day), M (a few days), L (a week or more) and XL (a projec
 | 12 | Computers ("Run on") sheet | Machine picker | 3B | UI; the platform label needs a server contract | M + M |
 | 22 | Computer detail | Machine detail | 3B | UI; the keep-awake switch needs a server contract | S–M (+M) |
 | 23 | Pair | Pairing screen | 3B | UI-only | S–M |
-| 19 | Settings (built 2026-11-27 on the new kit, branch `lane/settings-appearance`: the Agent Slider card first, then Computers, Appearance, Providers, Memory and Voice input, the computer defaults, This iPhone, and Privacy, Support, License and Version) | App settings | 4A | UI on the new kit | M |
+| 19 | Settings (built 2026-11-27 on the new kit, branch `lane/settings-appearance`: the Agent Slider card first, then Computers, Appearance, Providers, Memory and Voice input with a visible privacy footnote, the computer defaults, Read Aloud with its setup and retention note, This iPhone, and Privacy, Support, License and Version) | App settings | 4A | UI on the new kit | M |
 | 21 | Appearance (built 2026-11-27 as the pushed `AidenAppRoute.appearance` page: pill Mode control, the ten themes as a labelled grid, Lock Screen excerpts, ambient background and Home's name; accent and app icon still wait for owner calls) | Appearance as a `.sheet` (`AidenAppSettingsView.swift:218-220`) | 4A | UI; accent and app icon need owner calls | M |
 | 24 | Usage: monthly hero, By Bot, and a computer dropdown (All computers or one) | Usage view | 4A | UI + client model (sums hosts on the phone); the month range and By Bot need a server contract | M + M–L |
 | — | **Aurora** ambient background | Nothing | 4B | Client-only | M–L |

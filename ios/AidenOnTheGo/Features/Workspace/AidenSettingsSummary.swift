@@ -56,6 +56,28 @@ enum AidenSettingsSummary {
         }
     }
 
+    /// The note under the main card: what Memory off does on the computer,
+    /// and where voice audio goes in the chosen mode. Both say what leaves
+    /// the phone, so they stay on the page rather than in a hint.
+    nonisolated static func mainFooter(voiceInput: AidenVoiceInputMode) -> String {
+        let memory = String(localized: "Memory off stops recall, saving and indexing on your computer, and keeps what it already knows.")
+        let voice: String = switch voiceInput {
+        case .onDevice: String(localized: "Voice input stays on this iPhone.")
+        case .pairedMac: String(localized: "Voice audio goes to your paired computer over Aiden's encrypted connection and isn't kept.")
+        }
+        return "\(memory) \(voice)"
+    }
+
+    /// The note under Read Aloud: how to turn it on until it's ready, then
+    /// what the computer sends where, and how long the audio is kept.
+    nonisolated static func readAloudFooter(ready: Bool) -> String {
+        let retention = String(localized: "Audio is kept only for this session; replay doesn't make it again.")
+        let lead = ready
+            ? String(localized: "Tap to check again. Your computer sends the reply you play to Google, and charges may apply.")
+            : String(localized: "Tap to check again. \(AidenReadAloudStatus.setupGuidance)")
+        return "\(lead) \(retention)"
+    }
+
     /// "1.4 (47)" from a bundle's info dictionary; the short version alone
     /// when there's no build number, and nil when there's neither.
     nonisolated static func versionValue(info: [String: Any]?) -> String? {

@@ -35,6 +35,34 @@ final class AidenSettingsAppearanceTests: XCTestCase {
         )
     }
 
+    // MARK: Disclosures
+
+    /// Where voice audio goes is on the page, and it follows the mode.
+    func testMainFooterSaysWhereVoiceAudioGoes() {
+        let onDevice = AidenSettingsSummary.mainFooter(voiceInput: .onDevice)
+        let computer = AidenSettingsSummary.mainFooter(voiceInput: .pairedMac)
+        XCTAssertTrue(onDevice.contains("stays on this iPhone"))
+        XCTAssertFalse(onDevice.contains("paired computer"))
+        XCTAssertTrue(computer.contains("goes to your paired computer"))
+        XCTAssertTrue(computer.contains("isn't kept"))
+        for footer in [onDevice, computer] {
+            XCTAssertTrue(footer.contains("Memory off stops recall"), "What Memory off does is on the page in both modes")
+        }
+    }
+
+    /// Until Read Aloud is ready the note says how to turn it on; either way
+    /// it says the audio is kept only for this session.
+    func testReadAloudFooterKeepsTheRetentionNote() {
+        let notReady = AidenSettingsSummary.readAloudFooter(ready: false)
+        let ready = AidenSettingsSummary.readAloudFooter(ready: true)
+        XCTAssertTrue(notReady.contains(AidenReadAloudStatus.setupGuidance))
+        XCTAssertFalse(ready.contains("Turn on Read Aloud"))
+        XCTAssertTrue(ready.contains("Google"), "What the computer sends where stays visible once it's ready")
+        for footer in [notReady, ready] {
+            XCTAssertTrue(footer.contains("only for this session"))
+        }
+    }
+
     // MARK: Agent Slider
 
     func testAgentSliderRowNamesTheHomeStop() {

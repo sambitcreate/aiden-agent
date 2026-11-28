@@ -2832,11 +2832,9 @@ final class AidenShellUITests: XCTestCase {
             // runs and not others on iOS 27, and in every iOS 26.5 run.
             // The Inbox's Updates heading sits just above the running accessory
             // at the default size, so the Needs you rows push it under the
-            // accessory as they grow. Settings' This iPhone heading does the
-            // same under the rows above it since Settings moved onto grouped
-            // cards (it took the place of the Read Aloud note, now a row value).
-            reason: "Text the larger sizes push below the screen (Computers footer and Pair a computer, the computer editor's lower sections, Settings' This iPhone heading, Search's unsearched note, the Inbox's Updates heading)",
-            ceiling: ["machines": 2, "search": 1, "inbox": 1, "settings": 1],
+            // accessory as they grow.
+            reason: "Text the larger sizes push below the screen (Computers footer and Pair a computer, the computer editor's lower sections, Search's unsearched note, the Inbox's Updates heading)",
+            ceiling: ["machines": 2, "search": 1, "inbox": 1],
             ceilingInRegularWidth: ["machines": 2, "machine editor": 5, "settings": 1, "search": 1],
             matches: { finding in
                 finding.type == .dynamicType

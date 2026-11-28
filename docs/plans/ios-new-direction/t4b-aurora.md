@@ -180,7 +180,7 @@ static func reduce(_ s: AidenAuroraState, _ i: AidenAuroraInputs, now: Date, fol
   - `aiden.appearance.aurora`: `AidenAuroraMode` (`off|subtle|vivid`). Default: `subtle` (Q4).
   - `aiden.appearance.auroraFollowsActivity`: Bool, default `true`.
   - Because they live in UserDefaults, launch args set them for tests (`-aiden.appearance.aurora vivid`), exactly as `AidenStateMatrix` already sets mode and presets (`ios/AidenOnTheGoUITests/AidenStateMatrix.swift:44-73`).
-- **Rows** in `AidenAppearanceSettingsView` (`Config/AidenAppearance.swift:823-910`), placed by t4a below the Lock Screen excerpts toggle per the sheet:
+- **Rows** in `AidenAmbientBackgroundSection` on the pushed Appearance page (`AidenAppearancePage`, `Features/Workspace/AidenAppearancePage.swift`; the former `AidenAppearanceSettingsView` sheet in `Config/AidenAppearance.swift` is gone), placed by t4a below the Lock Screen excerpts toggle per the sheet:
   - a segmented `Picker("Aurora", …)` Off/Subtle/Vivid
   - `Toggle("Follow activity")`, disabled when Off
   - the footer "Still with Reduce Motion. Off in Low Power Mode."
