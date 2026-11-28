@@ -6,7 +6,7 @@ Task 35 removed that flag and the launch argument: the tab shell is now the only
 
 ## The gate
 
-`AidenShellUITests.testEveryMainScreenPassesTheAudit` replaces `testRecordAccessibilityAuditBaseline`. It runs `performAccessibilityAudit` on eight screens, in light and then in dark, in this order:
+`AidenShellUITests.testEveryMainScreenPassesTheAudit` replaces `testRecordAccessibilityAuditBaseline`. It runs `performAccessibilityAudit` on nine screens, in light and then in dark, in this order:
 
 | Screen | How the test gets there |
 | --- | --- |
@@ -14,14 +14,15 @@ Task 35 removed that flag and the launch argument: the tab shell is now the only
 | bots | Bots tab, with a Bot row |
 | bot | That Bot's chat, its first message showing |
 | chat | "Fix the flaky upload test", with Send showing |
-| machines | Inbox status item ("3 of 4") |
+| run on | Inbox status item ("3 of 4"), which since 2026-11-27 opens the Run on sheet, with Studio Mac's row showing |
+| machines | Inbox status item → Run on → Manage computers |
 | machine editor | Studio Mac's row on Machines, its name field showing |
 | settings | Inbox menu, Settings |
 | search | Search, query "flaky", a chat result and a Bot result showing. Since 2026-11-27 this is the Search page the drawer's search entry opens, with its All, Chats and Bots scopes (before that, a Search tab and then the drawer's own field). Last, because in a regular-width window the active search field takes the tab strip's place and the test has no way back to the other tabs: before fix round 1 the "bots" audit on iPad ran on Search's results. |
 
 What stops it passing by accident:
 
-- The screens are pinned. The test asserts that the list of audited screens equals the eight above, in order, for each appearance. A screen it can't reach fails the test instead of being skipped.
+- The screens are pinned. The test asserts that the list of audited screens equals the nine above, in order, for each appearance. A screen it can't reach fails the test instead of being skipped.
 - It covers both layouts, under the same rules. In the compact layout (the phone, or a window 500 pt wide or less) and in the regular-width layout (iPad's tab strip and split views) every finding must match a rule below, within that rule's ceiling for the layout. A rule with no regular-width ceiling excuses nothing there. The per-screen `wideBaseline` it held the iPad to before is gone.
 - Each audit asserts at least four texts and cells on screen first, not counting the tab bar's or, at compact width, the dock's own words, so an empty or loading screen can't pass an audit with nothing to find.
 - Every audit type runs (`.all`). The test runs them in two passes: every type except Dynamic Type and clipped text, then those two. In one pass the Dynamic Type checks change the text size, the screen lays itself out again, and checks in the same pass lost their element. That showed up as "Contrast failed on no element" on a different screen each run. Run alone, contrast found no such issue (probe, run 7b below), and with the two passes every contrast finding names its element.

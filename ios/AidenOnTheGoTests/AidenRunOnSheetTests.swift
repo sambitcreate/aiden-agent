@@ -25,10 +25,9 @@ final class AidenRunOnSheetTests: XCTestCase {
     private func computers(
         _ rows: [AidenMachineRow],
         activity: [String: AidenRunOnResolver.Activity] = [:],
-        hints: [String: AidenRunOnHint] = [:],
-        selection: String? = nil
+        excluding excluded: Set<String> = []
     ) -> [AidenRunOnComputer] {
-        AidenRunOnResolver.computers(rows: rows, activity: activity, hints: hints, selection: selection, now: now)
+        AidenRunOnResolver.computers(rows: rows, activity: activity, excluding: excluded, now: now)
     }
 
     func testAnOnlineComputerSaysWhatIsRunningOnIt() {
@@ -46,7 +45,7 @@ final class AidenRunOnSheetTests: XCTestCase {
             "Online",
         ])
         XCTAssertEqual(listed.map(\.tone), [.success, .success, .success])
-        XCTAssertEqual(listed[1].kind, .laptop)
+        XCTAssertEqual(listed[1].systemImage, AidenMachineSymbol.laptop.systemName)
         XCTAssertTrue(listed.allSatisfy(\.canBeChosen))
     }
 
@@ -83,51 +82,52 @@ final class AidenRunOnSheetTests: XCTestCase {
         XCTAssertEqual(listed.map(\.canBeChosen), [false, false, true])
     }
 
-    /// The demo fleet's hints name a sleeping server and a Bot computer that
-    /// is off, but only while the phone can't reach them.
-    func testAHintNeverHidesAComputerThatAnswers() {
-        let hints: [String: AidenRunOnHint] = [
-            "build": AidenRunOnHint(kind: .server, power: .asleep),
-            "relay": AidenRunOnHint(kind: .botComputer, power: .off),
-        ]
-        let away = computers([
-            row("build", "Build Server", status: .offline, lastConnected: now.addingTimeInterval(-600)),
-            row("relay", "Relay's computer", status: .offline),
-        ], hints: hints)
-        XCTAssertEqual(away.map(\.status), ["Asleep", "Bot computer · off"])
-        XCTAssertEqual(away.map(\.tone), [.warning, .neutral])
-        XCTAssertEqual(away[0].systemImage, AidenMachineSymbol.server.systemName)
-        XCTAssertNotEqual(away[1].systemImage, AidenMachineSymbol.desktop.systemName)
+    /// The phone can't tell a sleeping computer from one that's off, so the
+    /// demo fleet's sleeping server reads as offline, like any unreachable
+    /// computer. Its Bot computer is no place to start a chat and isn't listed.
+    func testTheDemoFleetListsOnlyPlacesToRunAndNamesNoSleep() {
+        let fleet = AidenDemoFleet.computers.map { computer in
+            row(
+                computer.id, computer.name,
+                status: computer.power == .online ? .online : .offline,
+                selected: computer.id == "studio"
+            )
+        }
+        let excluded = AidenRunOnResolver.launchExclusions(arguments: ["AidenOnTheGo", "-AidenDemoScenario", "fleet"])
+        let listed = computers(fleet, excluding: excluded)
 
-        let back = computers([
-            row("build", "Build Server"),
-            row("relay", "Relay's computer"),
-        ], activity: ["relay": .init(runningBots: 1, runningChats: 0)], hints: hints)
-        XCTAssertEqual(back.map(\.power), [.online, .online])
-        XCTAssertEqual(back.map(\.status), ["Online", "Bot computer · online · 1 Bot running"])
-        XCTAssertEqual(back.map(\.tone), [.success, .success])
+        XCTAssertEqual(listed.map(\.name), ["Studio Mac", "Laptop", "Build Server"])
+        XCTAssertEqual(listed.map(\.status), ["Online", "Online", "Offline"])
+        XCTAssertEqual(listed.filter(\.isSelected).map(\.id), ["studio"])
+        XCTAssertFalse(listed.contains { $0.status.localizedCaseInsensitiveContains("asleep") })
     }
 
-    /// A choice shows at once, before the coordinator has moved.
-    func testAPendingChoiceIsTheOnlySelectedComputer() {
-        let rows = [row("studio", "Studio Mac", selected: true), row("laptop", "Laptop")]
-        XCTAssertEqual(computers(rows).filter(\.isSelected).map(\.id), ["studio"])
-        XCTAssertEqual(computers(rows, selection: "laptop").filter(\.isSelected).map(\.id), ["laptop"])
-    }
-
-    func testOnlyADemoLaunchHintsAtWhatAComputerIs() {
-        XCTAssertEqual(AidenRunOnResolver.launchHints(arguments: ["AidenOnTheGo"]), [:])
-        let demo = AidenRunOnResolver.launchHints(arguments: ["AidenOnTheGo", "-AidenDemoScenario", "fleet"])
-        XCTAssertEqual(demo["build"], AidenRunOnHint(kind: .server, power: .asleep))
-        XCTAssertEqual(demo["relay-computer"], AidenRunOnHint(kind: .botComputer, power: .off))
-        XCTAssertEqual(demo["studio"]?.power, nil)
-        // `four` has a Build Box Mac under the same id; it is no server.
-        XCTAssertEqual(AidenRunOnResolver.launchHints(arguments: ["AidenOnTheGo", "-AidenDemoScenario", "four"]), [:])
+    /// Only the fleet pairs a Bot computer; every other launch lists them all.
+    func testOutsideTheFleetEveryComputerIsListed() {
+        XCTAssertEqual(AidenRunOnResolver.launchExclusions(arguments: ["AidenOnTheGo"]), [])
+        XCTAssertEqual(AidenRunOnResolver.launchExclusions(arguments: ["AidenOnTheGo", "-AidenDemoScenario", "four"]), [])
     }
 
     func testAComputersSpokenLabelCarriesItsStatus() {
         let listed = computers([row("studio", "Studio Mac")], activity: ["studio": .init(runningBots: 3)])
         XCTAssertEqual(listed.first?.accessibilityLabel, "Studio Mac, Online · 3 Bots running")
+    }
+}
+
+/// The line under a search result's title, which tells two results with the
+/// same title apart.
+final class AidenSearchRowDetailTests: XCTestCase {
+    func testOneComputerThatIsUpShowsTheBareTitle() {
+        XCTAssertNil(AidenSearchRowDetail.text(machine: nil, isOnline: true))
+    }
+
+    func testSeveralComputersNameTheResultsOwn() {
+        XCTAssertEqual(AidenSearchRowDetail.text(machine: "Studio Mac", isOnline: true), "Studio Mac")
+        XCTAssertEqual(AidenSearchRowDetail.text(machine: "Laptop", isOnline: false), "Laptop · offline")
+    }
+
+    func testAResultThatCantBeReachedSaysSoEvenOnOneComputer() {
+        XCTAssertEqual(AidenSearchRowDetail.text(machine: nil, isOnline: false), "Offline")
     }
 }
 

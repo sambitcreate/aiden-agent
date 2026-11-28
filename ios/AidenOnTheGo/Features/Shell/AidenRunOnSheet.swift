@@ -5,23 +5,14 @@ import SwiftUI
 /// One computer as the Run on sheet lists it: what it is, whether it can take
 /// work now, and the one line that says so.
 struct AidenRunOnComputer: Identifiable, Equatable {
-    enum Kind: Equatable {
-        case mac, laptop, server
-        /// A Bot's own computer. Only the demo fleet names one today: the
-        /// phone can't tell one from a Mac until the server says what it is.
-        case botComputer
-    }
-
+    /// What the phone can tell about a computer. It can't tell asleep from
+    /// off, so every unreachable computer is offline.
     enum Power: Equatable {
         case online, connecting, offline, needsPairing, revoked
-        /// Only from a hint (the demo fleet). A phone can't tell a sleeping
-        /// computer from one that's offline.
-        case asleep, off
     }
 
     let id: String
     let name: String
-    let kind: Kind
     let power: Power
     let symbol: AidenMachineSymbol
     let color: AidenMachineColor
@@ -33,26 +24,10 @@ struct AidenRunOnComputer: Identifiable, Equatable {
     /// Revoked or unpaired: it has to be paired again before it takes work.
     var canBeChosen: Bool { power != .revoked && power != .needsPairing }
 
-    /// The outline symbol the row draws. A hint's kind wins over the
-    /// person's chosen symbol only where the person couldn't have chosen it.
-    var systemImage: String {
-        switch kind {
-        case .botComputer: "macwindow.on.rectangle"
-        case .server where symbol == .desktop: AidenMachineSymbol.server.systemName
-        case .mac, .laptop, .server: symbol.systemName
-        }
-    }
+    /// The outline symbol the row draws: the one the person chose for it.
+    var systemImage: String { symbol.systemName }
 
     var accessibilityLabel: String { String(localized: "\(name), \(status)") }
-}
-
-/// What a computer is known to be beyond what the phone sees: the demo
-/// fleet's server, sleeping laptop and Bot computer. Nil everywhere else.
-struct AidenRunOnHint: Equatable {
-    let kind: AidenRunOnComputer.Kind
-    /// Asleep or off, in place of "Offline". Ignored while the computer is
-    /// reachable, so a hint never hides a computer that answers.
-    let power: AidenRunOnComputer.Power?
 }
 
 /// Turns the Computers page's rows into the sheet's, with how much is running
@@ -67,25 +42,20 @@ enum AidenRunOnResolver {
     static func computers(
         rows: [AidenMachineRow],
         activity: [String: Activity],
-        hints: [String: AidenRunOnHint] = [:],
-        selection: String? = nil,
+        excluding excluded: Set<String> = [],
         now: Date = Date()
     ) -> [AidenRunOnComputer] {
-        rows.map { row in
-            let hint = hints[row.id]
-            let kind = hint?.kind ?? kind(for: row.symbol)
-            let power = power(of: row.status, hint: hint)
+        rows.filter { !excluded.contains($0.id) }.map { row in
+            let power = power(of: row.status)
             return AidenRunOnComputer(
                 id: row.id,
                 name: row.name,
-                kind: kind,
                 power: power,
                 symbol: row.symbol,
                 color: row.color,
-                isSelected: selection.map { $0 == row.id } ?? row.isSelected,
+                isSelected: row.isSelected,
                 status: status(
                     power: power,
-                    kind: kind,
                     activity: activity[row.id] ?? Activity(),
                     lastConnectedAt: row.lastConnectedAt,
                     now: now
@@ -95,34 +65,25 @@ enum AidenRunOnResolver {
         }
     }
 
-    static func kind(for symbol: AidenMachineSymbol) -> AidenRunOnComputer.Kind {
-        switch symbol {
-        case .server: .server
-        case .laptop: .laptop
-        default: .mac
-        }
-    }
-
-    static func power(of status: AidenMachineStatus, hint: AidenRunOnHint?) -> AidenRunOnComputer.Power {
+    static func power(of status: AidenMachineStatus) -> AidenRunOnComputer.Power {
         switch status {
         case .online: .online
         case .connecting: .connecting
         case .needsPairing: .needsPairing
         case .revoked: .revoked
-        case .offline: hint?.power ?? .offline
+        case .offline: .offline
         }
     }
 
     static func status(
         power: AidenRunOnComputer.Power,
-        kind: AidenRunOnComputer.Kind,
         activity: Activity,
         lastConnectedAt: Date?,
         now: Date
     ) -> String {
         switch power {
         case .online:
-            let base = kind == .botComputer ? String(localized: "Bot computer · online") : String(localized: "Online")
+            let base = String(localized: "Online")
             guard let running = running(activity) else { return base }
             return "\(base) · \(running)"
         case .connecting:
@@ -133,10 +94,6 @@ enum AidenRunOnResolver {
             formatter.unitsStyle = .short
             let ago = formatter.localizedString(for: min(lastConnectedAt, now), relativeTo: now)
             return String(localized: "Offline · last seen \(ago)")
-        case .asleep:
-            return String(localized: "Asleep")
-        case .off:
-            return kind == .botComputer ? String(localized: "Bot computer · off") : String(localized: "Off")
         case .needsPairing:
             return String(localized: "Needs pairing")
         case .revoked:
@@ -163,33 +120,20 @@ enum AidenRunOnResolver {
     static func tone(of power: AidenRunOnComputer.Power) -> AidenStatusTone {
         switch power {
         case .online: .success
-        case .asleep, .connecting, .needsPairing: .warning
+        case .connecting, .needsPairing: .warning
         case .revoked: .danger
-        case .offline, .off: .neutral
+        case .offline: .neutral
         }
     }
 
-    /// The demo fleet's computers, by instance id. Empty outside a demo launch.
-    static func launchHints(arguments: [String] = ProcessInfo.processInfo.arguments) -> [String: AidenRunOnHint] {
+    /// Computers the sheet leaves out: the demo fleet pairs a Bot's own
+    /// computer, which is no place to start a chat. Empty outside the fleet.
+    static func launchExclusions(arguments: [String] = ProcessInfo.processInfo.arguments) -> Set<String> {
         #if DEBUG
-        // Only the fleet has a server and a Bot computer; other demos reuse
-        // its ids (a "build" Mac in `four`) for plain Macs.
-        guard AidenDemoScenario.requested(in: arguments) == .fleet else { return [:] }
-        return Dictionary(uniqueKeysWithValues: AidenDemoFleet.computers.map { computer in
-            let kind: AidenRunOnComputer.Kind = switch computer.kind {
-            case .mac: .mac
-            case .server: .server
-            case .botComputer: .botComputer
-            }
-            let power: AidenRunOnComputer.Power? = switch computer.power {
-            case .online: nil
-            case .asleep: .asleep
-            case .off: .off
-            }
-            return (computer.id, AidenRunOnHint(kind: kind, power: power))
-        })
+        guard AidenDemoScenario.requested(in: arguments) == .fleet else { return [] }
+        return Set(AidenDemoFleet.computers.filter { $0.kind == .botComputer }.map(\.id))
         #else
-        return [:]
+        return []
         #endif
     }
 }
@@ -209,9 +153,9 @@ struct AidenRunOnSheet: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @State private var model: AidenMachinesModel
-    @State private var hints: [String: AidenRunOnHint] = [:]
-    /// The row just chosen, shown chosen before the coordinator says so.
-    @State private var pending: String?
+    @State private var excluded: Set<String> = []
+    /// The try to reach a chosen computer that's down. It ends with the sheet.
+    @State private var reaching: Task<Void, Never>?
     /// Counts each choice, so an older choice's answer can't undo a newer one.
     @State private var choice = 0
     @State private var failure: String?
@@ -239,7 +183,7 @@ struct AidenRunOnSheet: View {
                 runningChats: inboxStore.runningChatCount(on: row.id)
             ))
         })
-        return AidenRunOnResolver.computers(rows: rows, activity: activity, hints: hints, selection: pending)
+        return AidenRunOnResolver.computers(rows: rows, activity: activity, excluding: excluded)
     }
 
     var body: some View {
@@ -301,13 +245,15 @@ struct AidenRunOnSheet: View {
         .presentationDragIndicator(.visible)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: computers)
         .task(id: model.machineIDs) {
-            hints = AidenRunOnResolver.launchHints()
+            excluded = AidenRunOnResolver.launchExclusions()
             model.register()
         }
-        // The coordinator caught up with the choice, or something else moved it.
-        .onChange(of: coordinator.defaultInstanceId) { _, _ in pending = nil }
         .onAppear { model.activateHaptics(scope: hapticScope) }
-        .onDisappear { model.deactivateHaptics(scope: hapticScope) }
+        .onDisappear {
+            reaching?.cancel()
+            reaching = nil
+            model.deactivateHaptics(scope: hapticScope)
+        }
         .accessibilityAction(.escape, onClose)
         .sheet(isPresented: $showsPairing) {
             AidenPairingView(
@@ -346,31 +292,40 @@ struct AidenRunOnSheet: View {
         .padding(.horizontal, AidenSpacing.xs)
     }
 
-    /// Shows the choice at once. A computer that answers closes the sheet; one
-    /// that's down stays chosen while it's tried, and says if it didn't answer.
+    /// Shows the choice at once. The default moves before the sheet closes, so
+    /// a choice that can't be saved stays here and says why. A computer that's
+    /// down stays chosen while it's tried, and the sheet says if it didn't
+    /// answer; the try ends with the sheet.
     private func choose(_ computer: AidenRunOnComputer) {
         guard computer.canBeChosen, !model.isBusy else { return }
         choice += 1
         let mine = choice
+        reaching?.cancel()
+        reaching = nil
         failure = nil
-        pending = computer.id
         model.playHaptic(.selection, scope: hapticScope, key: "run-on:\(mine)")
-        let closesNow = computer.power == .online
-        Task {
-            let outcome = await model.select(computer.id)
-            guard mine == choice else { return }
-            pending = nil
-            switch outcome {
-            case .success:
-                if !closesNow { onClose() }
-            case .failure, .busy, .cancelled, .stale:
-                failure = model.failureMessage(
-                    for: outcome,
-                    fallback: String(localized: "\(computer.name) didn’t answer. New work still starts there once it’s back.")
-                )
+        let outcome = coordinator.setDefaultMachine(computer.id)
+        guard case .success = outcome else {
+            failure = model.failureMessage(
+                for: outcome,
+                fallback: String(localized: "Couldn’t switch to \(computer.name). Try again in a moment.")
+            )
+            return
+        }
+        guard model.needsAnswer(computer.id) else {
+            onClose()
+            return
+        }
+        reaching = Task {
+            let answered = await model.tryToReach(computer.id)
+            guard !Task.isCancelled, mine == choice else { return }
+            reaching = nil
+            if answered {
+                onClose()
+            } else {
+                failure = String(localized: "\(computer.name) didn’t answer. New work still starts there once it’s back.")
             }
         }
-        if closesNow { onClose() }
     }
 }
 

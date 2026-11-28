@@ -1675,8 +1675,9 @@ final class AidenShellUITests: XCTestCase {
     }
 
     /// Run on lists every computer with its state, pairing starts there, and a
-    /// pick is instant: an online computer closes the sheet, and the choice
-    /// holds when it opens again.
+    /// pick is instant: an online computer closes the sheet, the choice holds
+    /// when it opens again, and one that's down holds the choice and says it
+    /// didn't answer.
     func testRunOnListsEveryComputerAndAPickHolds() {
         let app = AidenStateMatrix.launch(scenario: .four)
         XCTAssertTrue(AidenStateMatrix.firstScreen(in: app).waitForExistence(timeout: 10))
@@ -1700,6 +1701,16 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(chosen.waitForExistence(timeout: 10))
         XCTAssertTrue(chosen.isSelected, "The pick didn't hold")
         XCTAssertFalse(app.buttons["aiden.runOn.studio"].firstMatch.isSelected, "Two computers are chosen")
+
+        // A computer that's down takes the choice at once and keeps the sheet
+        // up; when it doesn't answer, the choice holds and the sheet says so.
+        let down = app.buttons["aiden.runOn.build"].firstMatch
+        down.tap()
+        let noAnswer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Build Box didn’t answer")).firstMatch
+        XCTAssertTrue(noAnswer.waitForExistence(timeout: 40), "Run on didn't say the computer didn't answer")
+        XCTAssertTrue(app.staticTexts["Run on"].exists, "A computer that didn't answer closed Run on")
+        XCTAssertTrue(down.isSelected, "The choice of a computer that's down didn't hold")
+        XCTAssertFalse(chosen.isSelected, "Two computers are chosen")
         app.terminate()
     }
 
@@ -2612,7 +2623,7 @@ final class AidenShellUITests: XCTestCase {
     /// The screens the audit must reach, in order, in each appearance. A screen
     /// that can't be reached fails the test instead of passing unaudited.
     private static let auditedScreens = [
-        "inbox", "bots", "bot", "chat", "machines", "machine editor", "settings", "search",
+        "inbox", "bots", "bot", "chat", "run on", "machines", "machine editor", "settings", "search",
     ]
 
     /// One issue the audit raised, with where it sat on screen.
@@ -3122,7 +3133,11 @@ final class AidenShellUITests: XCTestCase {
 
             XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "Back didn't return to the Inbox")
             hideOverlaySidebar(in: app)
-            openComputers(in: app)
+            openRunOn(in: app)
+            let studioToRunOn = app.buttons["aiden.runOn.studio"].firstMatch
+            XCTAssertTrue(studioToRunOn.waitForExistence(timeout: 10), "Run on doesn't list the machine")
+            try audit("run on")
+            showComputers(fromRunOnIn: app)
             XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Machines did not open")
             let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Studio Mac,")).firstMatch
             XCTAssertTrue(studio.waitForExistence(timeout: 10), "Machines doesn't list the machine")
@@ -3384,6 +3399,11 @@ final class AidenShellUITests: XCTestCase {
     /// list, else from the drawer, then its Manage computers row.
     private func openComputers(in app: XCUIApplication) {
         openRunOn(in: app)
+        showComputers(fromRunOnIn: app)
+    }
+
+    /// Manage computers, from a Run on sheet that's up.
+    private func showComputers(fromRunOnIn app: XCUIApplication) {
         let manage = app.buttons["aiden.runOn.manage"].firstMatch
         XCTAssertTrue(manage.waitForExistence(timeout: 10), "Run on has no Manage computers")
         manage.tap()

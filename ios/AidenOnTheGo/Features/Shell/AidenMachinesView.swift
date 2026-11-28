@@ -218,10 +218,22 @@ final class AidenMachinesModel {
     /// Nothing on the other machines changes.
     func select(_ instanceId: String) async -> AidenRemoteMutationOutcome<Void> {
         let outcome = coordinator.setDefaultMachine(instanceId)
-        guard case .success = outcome, let connection = coordinator.hosts.connection(for: instanceId),
-              connection.connectionState != .connected, !connection.isConnectInFlight else { return outcome }
+        guard case .success = outcome, needsAnswer(instanceId) else { return outcome }
+        return await tryToReach(instanceId) ? .success(()) : .failure
+    }
+
+    /// True when the machine is neither connected nor being reached, so a
+    /// choice of it still waits on `tryToReach`.
+    func needsAnswer(_ instanceId: String) -> Bool {
+        guard let connection = coordinator.hosts.connection(for: instanceId) else { return false }
+        return connection.connectionState != .connected && !connection.isConnectInFlight
+    }
+
+    /// One bounded try to reach a machine. Cancelling the caller stops the try.
+    func tryToReach(_ instanceId: String) async -> Bool {
+        guard let connection = coordinator.hosts.connection(for: instanceId) else { return false }
         await connection.connect(timeout: Self.reconnectTimeout)
-        return connection.connectionState == .connected ? .success(()) : .failure
+        return connection.connectionState == .connected
     }
 
     /// Removes the pairing, its drafts and Bot outbox, and (inside the

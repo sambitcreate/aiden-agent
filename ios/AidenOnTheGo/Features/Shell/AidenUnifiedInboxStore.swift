@@ -167,9 +167,18 @@ final class AidenUnifiedInboxStore {
         return snapshot.bots.filter(AidenBotAttention.isRunning).count
     }
 
-    /// Chats running now on a machine, as the running accessory counts them.
+    /// Chats running now on a machine, counted as the running accessory
+    /// counts them but whatever the Inbox shows: a machine hidden from the
+    /// Inbox, filtered out of it or outside a search still has them.
     func runningChatCount(on instanceId: String) -> Int {
-        inbox.running.filter { !$0.isBot && $0.id.instanceId == instanceId }.count
+        guard let snapshot = snapshots[instanceId] else { return 0 }
+        return AidenUnifiedInbox.make(
+            snapshots: [snapshot],
+            filter: .all,
+            hiddenMachines: [],
+            openChat: nil,
+            now: now()
+        ).running.filter { !$0.isBot }.count
     }
 
     /// The model that reads `instanceId`, for acting on its rows.

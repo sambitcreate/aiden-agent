@@ -183,6 +183,9 @@ struct AidenAppShellView: View {
     /// The Search page has finished covering the drawer, so the drawer under
     /// it is neither drawn nor read. It comes back before the page leaves.
     @State private var drawerIsUnderSearch = false
+    /// How often Search went back to the open drawer, so VoiceOver lands on
+    /// the search entry rather than the drawer's heading. Zero once it closes.
+    @State private var drawerSearchReturns = 0
     /// Each list tab's split columns.
     @State private var chatsColumns = AidenSplitColumns()
     @State private var inboxColumns = AidenSplitColumns()
@@ -442,8 +445,11 @@ struct AidenAppShellView: View {
         .fullScreenCover(
             isPresented: Binding(get: { drawerCoverIsUp }, set: { if !$0 { closeDrawer() } }),
             onDismiss: {
-                // Search is the drawer's page; it goes with the drawer.
+                // Search is the drawer's page; it goes with the drawer. The
+                // drawer's own task can't clear the flag once it's gone.
                 built.search.isPresented = false
+                drawerIsUnderSearch = false
+                drawerSearchReturns = 0
                 guard let sheet = sheetAfterDrawer else { return }
                 sheetAfterDrawer = nil
                 activeSheet = sheet
@@ -501,7 +507,9 @@ struct AidenAppShellView: View {
                 AidenRunOnSheet(
                     coordinator: coordinator,
                     inboxStore: inboxStore,
-                    onClose: { activeSheet = nil },
+                    // Only Run on itself closes: a late answer can't take
+                    // down a sheet that replaced it.
+                    onClose: { if case .runOn? = activeSheet { activeSheet = nil } },
                     onManage: {
                         routeAfterSheet = .machines
                         activeSheet = nil
@@ -1119,7 +1127,8 @@ struct AidenAppShellView: View {
                 sheetAfterDrawer = .runOn
                 closeDrawer(refocusingMenu: false)
             },
-            onClose: closeDrawer
+            onClose: closeDrawer,
+            searchReturns: drawerSearchReturns
         ) {
             if hasNoComputers {
                 // Pairing is the shell's sheet, so the drawer goes first.
@@ -1151,7 +1160,10 @@ struct AidenAppShellView: View {
                     closeDrawer(refocusingMenu: false)
                     navigation.open(route)
                 },
-                onBack: { built.search.isPresented = false }
+                onBack: {
+                    drawerSearchReturns += 1
+                    built.search.isPresented = false
+                }
             )
             .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
         }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// What a search found, by title only: loaded chats, matched on the phone,
+/// What a search found, by title: loaded chats, matched on the phone,
 /// and Bots, matched by name on the phone or by what was said in their chat
 /// on each connected machine. The search page (`AidenSearchPage`) shows it
 /// under its field and scope bar; the field and the search's `.task` are
@@ -46,6 +46,8 @@ struct AidenSearchResultsView: View {
     private func results(chats: [AidenUnifiedInboxRow], bots: [AidenSearchBotResult], note: String?) -> some View {
         let details = model.chatDetails()
         let roster = inboxStore.roster
+        // With one computer a row is its title; with more, each says where it is.
+        let namesMachines = roster.visible.count > 1
         let now = Date()
         return List {
             if !chats.isEmpty {
@@ -57,6 +59,10 @@ struct AidenSearchResultsView: View {
                         Button { open(row.route) } label: {
                             AidenSearchTitleRow(
                                 title: row.chatTitle,
+                                detail: AidenSearchRowDetail.text(
+                                    machine: namesMachines ? machine : nil,
+                                    isOnline: row.isOnline
+                                ),
                                 time: row.chatUpdatedAt.map { AidenSearchTime.text(for: $0, now: now) },
                                 hasSeparator: positions[row.id]?.roundsBottom == false
                             )
@@ -81,6 +87,10 @@ struct AidenSearchResultsView: View {
                         Button { open(bot.route) } label: {
                             AidenSearchTitleRow(
                                 title: bot.name,
+                                detail: AidenSearchRowDetail.text(
+                                    machine: namesMachines ? machine : nil,
+                                    isOnline: !roster.isOffline(bot.id.instanceId)
+                                ),
                                 time: AidenSearchTime.text(for: bot.updatedAt, now: now),
                                 hasSeparator: positions[bot.id]?.roundsBottom == false,
                                 markWidth: 28
@@ -212,10 +222,25 @@ enum AidenSearchTime {
     }
 }
 
-/// One search result: an optional mark, the title, and when it last
-/// changed. Titles only, as the concept shows them.
+/// The line under a result's title: its computer, when more than one is
+/// shown, and "offline" when the result can't be reached. Nil for a result on
+/// the only computer while it's up, which reads as the concept's bare title.
+enum AidenSearchRowDetail {
+    static func text(machine: String?, isOnline: Bool) -> String? {
+        switch (machine, isOnline) {
+        case (nil, true): nil
+        case (nil, false): String(localized: "Offline")
+        case (let machine?, true): machine
+        case (let machine?, false): String(localized: "\(machine) · offline")
+        }
+    }
+}
+
+/// One search result: an optional mark, the title with where it lives under
+/// it when that tells two apart, and when it last changed.
 private struct AidenSearchTitleRow<Mark: View>: View {
     let title: String
+    var detail: String?
     let time: String?
     /// An inset line under the row, between it and the next in its card.
     var hasSeparator = false
@@ -229,11 +254,19 @@ private struct AidenSearchTitleRow<Mark: View>: View {
     var body: some View {
         HStack(spacing: AidenSpacing.m) {
             mark()
-            Text(title)
-                .font(.body)
-                .foregroundStyle(palette.foreground)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(palette.foreground)
+                    .multilineTextAlignment(.leading)
+                if let detail {
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let time {
                 Text(time)
                     .font(.subheadline)
@@ -260,8 +293,8 @@ private struct AidenSearchTitleRow<Mark: View>: View {
 }
 
 private extension AidenSearchTitleRow where Mark == EmptyView {
-    init(title: String, time: String?, hasSeparator: Bool) {
-        self.init(title: title, time: time, hasSeparator: hasSeparator) { EmptyView() }
+    init(title: String, detail: String?, time: String?, hasSeparator: Bool) {
+        self.init(title: title, detail: detail, time: time, hasSeparator: hasSeparator) { EmptyView() }
     }
 }
 

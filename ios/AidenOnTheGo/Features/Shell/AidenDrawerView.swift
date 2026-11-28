@@ -33,6 +33,9 @@ struct AidenDrawerView<Compose: View>: View {
     /// The Run on sheet, which the shell presents once the drawer has gone.
     let onOpenComputers: () -> Void
     let onClose: () -> Void
+    /// Counts the times Search went back to this drawer. Zero lands VoiceOver
+    /// on the heading; after Search it lands on the entry the person left from.
+    var searchReturns = 0
     /// New chat, or Add Computer with none paired.
     @ViewBuilder let compose: () -> Compose
 
@@ -41,6 +44,7 @@ struct AidenDrawerView<Compose: View>: View {
     @Environment(\.aidenPalette) private var palette
     /// VoiceOver lands on the heading when the drawer opens.
     @AccessibilityFocusState private var headingIsFocused: Bool
+    @AccessibilityFocusState private var searchEntryIsFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -51,10 +55,14 @@ struct AidenDrawerView<Compose: View>: View {
         }
         .background(palette.sidebar.ignoresSafeArea())
         .foregroundStyle(palette.foreground)
-        .task {
-            // After the first frame, so VoiceOver has the heading to move to.
+        .task(id: searchReturns) {
+            // After the first frame, so VoiceOver has somewhere to move to.
             await Task.yield()
-            headingIsFocused = true
+            if searchReturns > 0 {
+                searchEntryIsFocused = true
+            } else {
+                headingIsFocused = true
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
@@ -262,6 +270,7 @@ struct AidenDrawerView<Compose: View>: View {
         .accessibilityLabel("Search chats and Bots")
         .accessibilityValue(search.hasQuery ? search.query : "")
         .accessibilityIdentifier("aiden.drawer.search")
+        .accessibilityFocused($searchEntryIsFocused)
     }
 }
 
