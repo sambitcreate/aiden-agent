@@ -1771,7 +1771,11 @@ final class AidenShellUITests: XCTestCase {
         let hide = app.switches["Hide from Inbox"].firstMatch
         for _ in 0..<6 where !hide.isHittable { app.swipeUp() }
         XCTAssertTrue(hide.waitForExistence(timeout: 5), "The machine page has no Hide from Inbox")
-        hide.switches.firstMatch.exists ? hide.switches.firstMatch.tap() : hide.tap()
+        // The switch's element runs the row's width; its knob is at the
+        // trailing end, and the label beside it doesn't toggle it.
+        hide.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        let hidden = expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: hide)
+        wait(for: [hidden], timeout: 5)
         XCTAssertEqual(hide.value as? String, "1", "The laptop didn't hide")
 
         // Back past Machines to the Inbox, then over to Workspaces.
@@ -2060,14 +2064,16 @@ final class AidenShellUITests: XCTestCase {
         // Drag up through the results, which sit between the page's top
         // field and the keyboard, so the press never lands on the field or
         // the keyboard, whatever height the device or the text size gives them.
+        // The keyboard's glass reaches some way above its frame, so the press
+        // starts well clear of it.
         let window = app.windows.firstMatch
         let field = AidenStateMatrix.drawerSearchField(in: app).frame
         let top = keyboard.frame.minY
         XCTAssertLessThan(field.maxY, top, "The keyboard covers the search field")
         XCTAssertGreaterThan(top - field.maxY, 200, "No room for results under the field")
         let origin = window.coordinate(withNormalizedOffset: .zero)
-        let start = origin.withOffset(CGVector(dx: window.frame.midX, dy: top - 24))
-        let end = origin.withOffset(CGVector(dx: window.frame.midX, dy: max(field.maxY + 80, top - 224)))
+        let start = origin.withOffset(CGVector(dx: window.frame.midX, dy: top - 80))
+        let end = origin.withOffset(CGVector(dx: window.frame.midX, dy: max(field.maxY + 40, top - 280)))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
 
         let gone = NSPredicate(format: "exists == false")
@@ -3377,6 +3383,10 @@ final class AidenShellUITests: XCTestCase {
         let manage = app.buttons["aiden.runOn.manage"].firstMatch
         XCTAssertTrue(manage.waitForExistence(timeout: 10), "Run on has no Manage computers")
         manage.tap()
+        // Run on lists the same computers, so wait for it to go before
+        // anything looks for a row.
+        XCTAssertTrue(app.staticTexts["Run on"].waitForNonExistence(timeout: 5), "Manage computers left Run on up")
+        XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Manage computers didn't open Machines")
     }
 
     /// The Run on sheet, from the Inbox's status item beside the list, else
