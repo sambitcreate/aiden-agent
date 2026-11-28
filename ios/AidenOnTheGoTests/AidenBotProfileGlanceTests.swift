@@ -91,6 +91,25 @@ final class AidenBotProfileGlanceTests: XCTestCase {
         XCTAssertTrue(AidenBotProfileGlance.memoryChips(nil).chips.isEmpty)
     }
 
+    func testUnreadableMemoryIsNotReportedAsEmpty() throws {
+        XCTAssertEqual(
+            AidenBotProfileGlance.memoryStatus(try memory(user: ["Vegetarian"], notes: [], readable: false)),
+            .unreadable
+        )
+        XCTAssertEqual(AidenBotProfileGlance.memoryStatus(try memory(user: [], notes: [], readable: false)), .unreadable)
+        XCTAssertEqual(AidenBotProfileGlance.memoryStatus(try memory(user: [], notes: [])), .empty)
+        XCTAssertEqual(AidenBotProfileGlance.memoryStatus(try memory(user: ["  "], notes: [])), .empty)
+        XCTAssertEqual(AidenBotProfileGlance.memoryStatus(nil), .unknown)
+    }
+
+    func testReadableMemoryCountsWhatIsBeyondTheChips() throws {
+        XCTAssertEqual(
+            AidenBotProfileGlance.memoryStatus(try memory(user: ["Vegetarian"], notes: ["A", "B", "C", "D"])),
+            .remembers(more: 2)
+        )
+        XCTAssertEqual(AidenBotProfileGlance.memoryStatus(try memory(user: ["Vegetarian"], notes: [])), .remembers(more: 0))
+    }
+
     // MARK: Can use
 
     private func catalog(shell: Bool = true, skillsEnabled: Bool = true) throws -> AidenBotCapabilityCatalog {

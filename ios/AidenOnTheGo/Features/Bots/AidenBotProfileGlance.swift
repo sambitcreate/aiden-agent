@@ -88,6 +88,26 @@ enum AidenBotProfileGlance {
         return (shown, all.count - shown.count)
     }
 
+    /// What the memory card's row says beside its chips.
+    enum MemoryStatus: Equatable, Sendable {
+        /// Not read yet, or the read failed; the row just opens the memory.
+        case unknown
+        /// The Mac has memory for this Bot but couldn't read it, which is not
+        /// the same as having nothing.
+        case unreadable
+        /// Read, and nothing is in it.
+        case empty
+        /// Read, with chips shown and `more` beyond them.
+        case remembers(more: Int)
+    }
+
+    static func memoryStatus(_ memory: AidenBotMemory?, limit: Int = 3) -> MemoryStatus {
+        guard let memory else { return .unknown }
+        guard memory.readable else { return .unreadable }
+        let glance = memoryChips(memory, limit: limit)
+        return glance.chips.isEmpty ? .empty : .remembers(more: glance.more)
+    }
+
     // MARK: Can use
 
     /// What the Bot may reach, by name, from its access and the Mac's catalog.

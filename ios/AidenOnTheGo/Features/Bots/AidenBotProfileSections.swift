@@ -11,6 +11,7 @@ struct AidenBotMemorySummaryCard: View {
 
     var body: some View {
         let glance = AidenBotProfileGlance.memoryChips(model.memory)
+        let status = AidenBotProfileGlance.memoryStatus(model.memory)
         VStack(alignment: .leading, spacing: AidenSpacing.s) {
             // The memory card's own symbol leads its caption.
             HStack(spacing: AidenSpacing.xs) {
@@ -48,11 +49,19 @@ struct AidenBotMemorySummaryCard: View {
                 }
                 AidenSettingsRow(
                     icon: AidenBotMemorySymbol.name,
-                    title: glance.chips.isEmpty && model.memory != nil ? "Nothing remembered yet" : "Manage memory",
-                    accessory: glance.more > 0 ? .valueChevron("\(glance.more) more") : .chevron,
+                    title: status == .empty ? "Nothing remembered yet" : "Manage memory",
+                    accessory: rowAccessory(status),
                     action: onManage
                 )
             }
+        }
+    }
+
+    private func rowAccessory(_ status: AidenBotProfileGlance.MemoryStatus) -> AidenSettingsAccessory {
+        switch status {
+        case .unreadable: .valueChevron(LocalizedStringKey(AidenBotMemoryCopy.unreadableCount))
+        case let .remembers(more) where more > 0: .valueChevron("\(more) more")
+        case .unknown, .empty, .remembers: .chevron
         }
     }
 }
