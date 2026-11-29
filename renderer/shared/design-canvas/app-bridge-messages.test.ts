@@ -408,3 +408,31 @@ test("the canvas's new commands reach the page with the app prefix", () => {
     [{ type: "aiden-app:edit-finish", cancel: false }, ORIGIN],
   ]);
 });
+
+// Phase 5a (S217, S223, S253): the two request-only replies, through the same
+// parser as every other app message.
+test("5a: tokens and scanned replies parse through parseAppBridgeMessage; without a requestId or from another origin they're dropped", () => {
+  const tokens = { type: "aiden-app:tokens", requestId: "t1", rootFontSize: 16, vars: [{ name: "--color-primary", value: "#1b1c1e" }], truncated: false };
+  assert.deepEqual(parse(tokens), { type: "tokens", requestId: "t1", rootFontSize: 16, vars: [{ name: "--color-primary", value: "#1b1c1e" }], truncated: false });
+  assert.equal(parse({ ...tokens, requestId: undefined }), null);
+  assert.equal(parse(tokens, "https://example.com"), null);
+  const example = { selector: "main > div", tag: "div", text: "Card", rect: { x: 0, y: 0, w: 10, h: 10 }, frameId: "other" };
+  const scanned = { type: "aiden-app:scanned", requestId: "s1", groups: [{ property: "padding", value: "13px", count: 2, examples: [example] }], elements: 4, truncated: false };
+  const parsed = parse(scanned);
+  assert.equal(parsed?.type, "scanned");
+  assert.ok(parsed && parsed.type === "scanned");
+  assert.deepEqual(parsed.groups.map((group) => [group.property, group.value, group.count]), [["padding", "13px", 2]]);
+  assert.equal("frameId" in parsed.groups[0]!.examples[0]!, false, "a page-reported frame id is never kept");
+  assert.equal(parse({ ...scanned, requestId: "" }), null);
+});
+
+test("5a: tokens-read and scan are posted with the app prefix to the app's origin", () => {
+  const posted: Array<[unknown, string]> = [];
+  const target = { postMessage: (data: unknown, origin: string) => posted.push([data, origin]) } as unknown as Window;
+  postToAppPage(target, ORIGIN, { type: "tokens-read", requestId: "t1" });
+  postToAppPage(target, ORIGIN, { type: "scan", requestId: "s1" });
+  assert.deepEqual(posted, [
+    [{ type: "aiden-app:tokens-read", requestId: "t1" }, ORIGIN],
+    [{ type: "aiden-app:scan", requestId: "s1" }, ORIGIN],
+  ]);
+});

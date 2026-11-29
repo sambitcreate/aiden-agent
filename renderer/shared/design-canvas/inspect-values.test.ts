@@ -208,6 +208,14 @@ test("editable is kept only as true", () => {
   assert.equal("editable" in (parseInspectedElement(base) ?? {}), false);
 });
 
+// Phase 5a (S256): the colour and type judgements need the element's own text.
+test("ownText is kept as a boolean; missing or not a boolean parses as false", () => {
+  const base = { selector: "main > span", tag: "span", text: "Hi", rect: { x: 0, y: 0, w: 10, h: 10 }, crumbs: [], values: {} };
+  assert.equal(parseInspectedElement({ ...base, ownText: true })?.ownText, true);
+  assert.equal(parseInspectedElement({ ...base, ownText: false })?.ownText, false);
+  for (const ownText of [undefined, "true", 1, null]) assert.equal(parseInspectedElement({ ...base, ownText })?.ownText, false, String(ownText));
+});
+
 // Phase 4c (S196, S207): the two ends a kept measurement names.
 test("4c: a measured reply without element still parses, and one with element keeps it", () => {
   const target = { x: 0, y: 0, w: 10, h: 10 };

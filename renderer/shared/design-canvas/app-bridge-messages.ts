@@ -8,6 +8,7 @@ import { isAppSourcePath } from "./app-frame.js";
 import { parseDesignBridgeMessage } from "./bridge-messages.js";
 import type { DesignPageElement, DesignLocateResult } from "./comments.js";
 import { parseInspectReply, parseInspectSource, type DesignInspectSource, type InspectCommand, type InspectReply } from "./inspect-values.js";
+import { parseAppTokensReply, parseScanReply, type AppScanReply, type AppTokensReply } from "./app-scan-messages.js";
 import { pageText } from "./page-text.js";
 import { DESIGN_TEXT_EDIT_LIMITS, type DesignTextChange } from "./text-edit.js";
 
@@ -67,6 +68,10 @@ export type AppBridgeMessage =
       text?: string;
       element: Omit<DesignPageElement, "sourcePath"> | null;
     }
+  /** Phase 5a (S217): the root's CSS variables, the answer to `tokens-read`. */
+  | AppTokensReply
+  /** Phase 5a (S223): the visible-element scan, the answer to `scan`. */
+  | AppScanReply
   | InspectReply;
 
 /** A message to an app frame's bridge. */
@@ -84,6 +89,10 @@ export type AppBridgeCommand =
   /** Phase 4b (S171): edit the inspected element's words. */
   | { type: "edit-begin"; requestId: string }
   | { type: "edit-finish"; cancel: boolean }
+  /** Phase 5a (S217): answer `tokens` with the root's CSS variables. */
+  | { type: "tokens-read"; requestId: string }
+  /** Phase 5a (S223): answer `scanned` with the visible elements' values. */
+  | { type: "scan"; requestId: string }
   | InspectCommand;
 
 const PREFIX = "aiden-app:";
@@ -250,6 +259,8 @@ export function parseAppBridgeMessage(data: unknown, origin: string): AppBridgeM
     }
     return { type, requestId: parsed.requestId, results };
   }
+  if (type === "tokens") return parseAppTokensReply(raw);
+  if (type === "scanned") return parseScanReply(raw);
   return parseInspectReply(type, raw);
 }
 

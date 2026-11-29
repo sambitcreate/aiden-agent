@@ -844,7 +844,9 @@ export function AppFrame({
         case "source":
         case "picked":
         case "anchors":
-          // 4a: answers to the canvas's requests, matched by the probe (S122).
+        case "tokens":
+        case "scanned":
+          // 4a and 5a (S253): answers to the canvas's requests, matched by the probe (S122).
           deliverFrameReply(frameId, `${shownKey}#${pageLoads.current}`, message);
           return;
         case "escape":
@@ -905,7 +907,9 @@ export function AppFrame({
     if (told === dark) return;
     postedScheme.current = { key: shownKey, dark };
     postToAppPage(iframeRef.current?.contentWindow, shownOrigin, { type: "set-scheme", dark });
-  }, [dark, loaded, shownKey, shownOrigin]);
+    // 5a (S264): messages from one window arrive in order, so a token read sent after this sees the new scheme.
+    deliverFrameEvent(frameId, { type: "scheme", dark });
+  }, [dark, loaded, shownKey, shownOrigin, frameId]);
 
   // S1, D1: main says the window's frame-src left the frame on Chromium's blocked
   // page; it goes back to the last path its own page reported, or its route.

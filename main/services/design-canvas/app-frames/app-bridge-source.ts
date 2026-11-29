@@ -48,7 +48,10 @@
 //   frame while the page scrolls (S142);
 // - `inspected` {requestId, element} and `measured` {requestId, target,
 //   contains}: the inspect core's replies (S119, S121), with the React walk's
-//   source on `inspected`.
+//   source on `inspected`;
+// - `tokens` {requestId, rootFontSize, vars, truncated} and `scanned`
+//   {requestId, groups, elements, truncated} (Phase 5a, S217, S223): the token
+//   and scan cores' answers, sent only for a `tokens-read` or `scan`.
 // Messages from the canvas:
 // - `hover-at`, `locate`, `highlight`, as the design bridge's core;
 // - `pick-at`, answered here with the walk (S125);
@@ -60,12 +63,16 @@
 // - `expect-update` {requestId, sinceMs} (Phase 4b, S153);
 // - `edit-begin` {requestId}: edit the inspector's selected element's words;
 //   Enter or blur commits, Esc cancels (S171, S172);
-// - `edit-finish` {cancel}: the canvas ended the edit (leaving the frame).
+// - `edit-finish` {cancel}: the canvas ended the edit (leaving the frame);
+// - `tokens-read` {requestId} and `scan` {requestId} (Phase 5a).
 
 import { DESIGN_BRIDGE_CORE_SOURCE } from "../bridge-core-source.js";
 import { INSPECT_CORE_PAGE_HELPERS, INSPECT_CORE_SOURCE } from "../inspect-core-source.js";
 import { TEXT_EDIT_CORE_PAGE_HELPERS, TEXT_EDIT_CORE_SOURCE } from "../text-edit-core-source.js";
 import { REACT_SOURCE_WALK_SOURCE } from "./react-source-walk.js";
+import { SCAN_CORE_SOURCE } from "./scan-core-source.js";
+import { APP_SHEET_WALK_SOURCE } from "./sheet-walk-source.js";
+import { TOKENS_CORE_SOURCE } from "./tokens-core-source.js";
 
 export const APP_BRIDGE_PREFIX = "aiden-app:";
 
@@ -696,6 +703,23 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     delete found.sourcePath;
     walkOf(element).then((source) => send("picked", { requestId: data.requestId, element: found, point, source }));
   };
+  // Tokens and the scan (Phase 5a, S217, S223): request-only, kept in this
+  // closure, and answered with the request's own id.
+  const tokensCore = (${TOKENS_CORE_SOURCE})(window, ${APP_SHEET_WALK_SOURCE});
+  const scanCore = (${SCAN_CORE_SOURCE})(window, ${INSPECT_CORE_PAGE_HELPERS});
+  const readCommand = (type, data) => {
+    const requestId = data.requestId;
+    if (typeof requestId !== "string" || !requestId || requestId.length > 128) return;
+    if (type === "tokens-read") {
+      let read = null;
+      try { read = tokensCore.read(); } catch (error) { read = null; }
+      send("tokens", Object.assign({ rootFontSize: 16, vars: [], truncated: true }, read, { requestId }));
+    } else {
+      let scanned = null;
+      try { scanned = scanCore.scan(); } catch (error) { scanned = null; }
+      send("scanned", Object.assign({ groups: [], elements: 0, truncated: true }, scanned, { requestId }));
+    }
+  };
   const sourceAt = (data) => {
     const requestId = data.requestId;
     const element = at(data.x, data.y);
@@ -725,6 +749,7 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     else if (type === "expect-update") expectUpdate(data);
     else if (type === "edit-begin") beginTextEdit(data);
     else if (type === "edit-finish") finishTextEdit(data.cancel === true);
+    else if (type === "tokens-read" || type === "scan") readCommand(type, data);
   });
 }`;
 

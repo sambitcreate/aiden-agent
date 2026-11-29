@@ -63,6 +63,11 @@ export type DesignInspectedElement = {
   steps?: Record<InspectStep, boolean>;
   /** Phase 4b (S163, S189): only an app frame's bridge reports it, for an element Edit text can edit. */
   editable?: true;
+  /**
+   * Phase 5a (S256): one of its direct child nodes is non-blank text. Only then
+   * are its colour, font size and line height judged; false when a page left it out.
+   */
+  ownText: boolean;
 };
 
 /** An element's name as a page reported it: enough to find it again (4c, S196). */
@@ -364,6 +369,7 @@ export function parseInspectedElement(raw: unknown): DesignInspectedElement | nu
     rect,
     crumbs: crumbs.slice(-INSPECT_LIMITS.crumbs),
     values: parseValues(record(value.values) ?? {}, rect),
+    ownText: value.ownText === true,
   };
   const parentRect = parseInspectRect(value.parentRect);
   if (parentRect) element.parentRect = parentRect;

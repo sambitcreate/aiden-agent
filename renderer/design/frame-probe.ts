@@ -38,7 +38,9 @@ export type FrameEvent =
   | { type: "error"; error: DesignAppFrameError }
   /** Phase 4b (S173): a text edit's messages, with the page load they came from. */
   | { type: "edit-start"; pageKey: string; message: Extract<AppBridgeMessage, { type: "edit-start" }> }
-  | { type: "edit-end"; pageKey: string; message: Extract<AppBridgeMessage, { type: "edit-end" }> };
+  | { type: "edit-end"; pageKey: string; message: Extract<AppBridgeMessage, { type: "edit-end" }> }
+  /** Phase 5a (S264): the frame was just told its colour scheme; a later read sees it. */
+  | { type: "scheme"; dark: boolean };
 
 type Reply = InspectReply | DesignBridgeMessage | AppBridgeMessage;
 type Pending = { frameId: string; pageKey: string; settle(reply: Reply | null): void };

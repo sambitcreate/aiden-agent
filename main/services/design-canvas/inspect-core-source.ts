@@ -111,6 +111,15 @@ export const INSPECT_CORE_SOURCE = String.raw`(function (window, page, options) 
   function brief(element) {
     return { selector: page.selectorOf(element), tag: page.tagOf(element), text: cut(page.textOf(element), TEXT) };
   }
+  /** One of its direct child nodes is non-blank text (5a, S256): its colour and type are its own. */
+  function ownText(element) {
+    try {
+      for (var node = element.firstChild; node; node = node.nextSibling) {
+        if (node.nodeType === 3 && /\S/.test(String(node.nodeValue || ""))) return true;
+      }
+    } catch (error) {}
+    return false;
+  }
   /** The raw description of one element; the source is added by the bridge. */
   function describe(element) {
     var found = {
@@ -120,6 +129,7 @@ export const INSPECT_CORE_SOURCE = String.raw`(function (window, page, options) 
       rect: page.rectOf(element),
       crumbs: crumbsOf(element),
       values: valuesOf(element),
+      ownText: ownText(element),
       steps: {
         parent: Boolean(parentOf(element)),
         child: Boolean(firstChild(element)),

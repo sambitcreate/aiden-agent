@@ -1780,3 +1780,48 @@ test("4b: a remount with no change sends nothing, so main's error stays; a frame
   await settle(350);
   assert.deepEqual(errorReports(clean.calls), []);
 });
+
+// ── 5a: the token and scan replies, and the scheme event (S253, S264) ──
+
+test("5a: a tokens and a scanned reply reach the probe's pending request; a reply from an older page load doesn't", async () => {
+  const { requestFromFrame } = await import("../frame-probe");
+  setup();
+  const frame = appFrame();
+  render(<Harness frame={frame} />);
+  const { guest } = giveWindow(await liveIframe());
+  post(guest, { type: "aiden-app:ready" });
+
+  const tokens = requestFromFrame(frame.id, { type: "tokens-read", requestId: "t1" }, 1000);
+  post(guest, { type: "aiden-app:tokens", requestId: "t1", rootFontSize: 16, vars: [{ name: "--spacing-md", value: "16px" }], truncated: false });
+  assert.deepEqual(await tokens, { type: "tokens", requestId: "t1", rootFontSize: 16, vars: [{ name: "--spacing-md", value: "16px" }], truncated: false });
+
+  const scan = requestFromFrame(frame.id, { type: "scan", requestId: "s1" }, 1000);
+  const rect = { x: 0, y: 0, w: 10, h: 10 };
+  post(guest, { type: "aiden-app:scanned", requestId: "s1", groups: [{ property: "padding", value: "13px", count: 1, examples: [{ selector: "div", tag: "div", text: "", rect }] }], elements: 1, truncated: false });
+  const scanned = (await scan) as { type: string; groups: Array<{ value: string }> } | null;
+  assert.equal(scanned?.type, "scanned");
+  assert.equal(scanned?.groups[0]?.value, "13px");
+
+  const stale = requestFromFrame(frame.id, { type: "scan", requestId: "s2" }, 1000);
+  post(guest, { type: "aiden-app:ready" });
+  post(guest, { type: "aiden-app:scanned", requestId: "s2", groups: [], elements: 0, truncated: false });
+  assert.equal(await stale, null, "a reload's answers aren't the request's");
+});
+
+test("5a: the Dark switch delivers a scheme event after posting set-scheme", async () => {
+  const { onFrameEvent } = await import("../frame-probe");
+  const frame = appFrame();
+  setup();
+  const { rerender } = render(<Harness frame={frame} />);
+  const iframe = await liveIframe();
+  const mine = giveWindow(iframe);
+  fireEvent.load(iframe);
+  const order: string[] = [];
+  const stop = onFrameEvent(frame.id, (event) => {
+    if (event.type === "scheme") order.push(`scheme:${event.dark}:${mine.posted.length}`);
+  });
+  rerender(<Harness frame={{ ...frame, colorScheme: "dark" }} />);
+  rerender(<Harness frame={{ ...frame, colorScheme: "light" }} />);
+  stop();
+  assert.deepEqual(order, ["scheme:true:1", "scheme:false:2"], "each event follows its own set-scheme");
+});

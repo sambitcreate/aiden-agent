@@ -1190,3 +1190,66 @@ test("an error whose module fetch is slow posts before a later error with no sta
   await settle();
   assert.deepEqual(of(view, "error").map((message) => message.message), ["first", "second"]);
 });
+
+// Phase 5a (S217, S223, S256): the token collection and the scan, request-only.
+const TOKENS_PAGE = `<!doctype html><html><head><title>Tokens</title><style>:root { --color-primary: #1b1c1e; --spacing-md: 16px; } .card { --card-pad: 13px; }</style></head><body><main>App</main></body></html>`;
+
+test("5a: tokens-read answers the page's root variables with its request id; nothing is sent without one", async () => {
+  const view = page(TOKENS_PAGE);
+  view.window.dispatchEvent(new view.window.Event("load"));
+  await settle();
+  assert.equal(of(view, "tokens").length, 0, "no tokens unasked");
+  view.send({ type: "aiden-app:tokens-read" });
+  view.send({ type: "aiden-app:tokens-read", requestId: "x".repeat(129) });
+  view.send({ type: "aiden-app:tokens-read", requestId: "t0" }, { postMessage() {} });
+  await settle();
+  assert.equal(of(view, "tokens").length, 0, "a bad id or another window gets no answer");
+  view.send({ type: "aiden-app:tokens-read", requestId: "t1" });
+  await settle();
+  const [reply] = of(view, "tokens");
+  assert.equal(reply?.requestId, "t1");
+  assert.equal(reply?.rootFontSize, 16);
+  assert.deepEqual(reply?.vars.filter((entry) => entry.name !== "--card-pad"), [
+    { name: "--color-primary", value: "#1b1c1e" },
+    { name: "--spacing-md", value: "16px" },
+  ]);
+  assert.equal(reply?.vars.some((entry) => entry.name === "--card-pad"), false, "a .card rule's variable isn't collected");
+});
+
+/** `laidOut`'s boxes as whole viewport rects, right and bottom included, as the scan's visibility test reads them. */
+function laidOutWhole(view: Page) {
+  for (const [selector, box] of Object.entries(boxes)) {
+    const element = view.window.document.querySelector(selector)!;
+    const rect = { left: box.x, top: box.y, width: box.w, height: box.h, right: box.x + box.w, bottom: box.y + box.h, x: box.x, y: box.y };
+    Object.defineProperty(element, "getBoundingClientRect", { value: () => rect, configurable: true });
+  }
+  return view;
+}
+
+test("5a: scan answers the laid-out page's groups with its request id, and nothing is sent without one", async () => {
+  const view = laidOutWhole(page(CARDS));
+  await settle();
+  assert.equal(of(view, "scanned").length, 0);
+  view.send({ type: "aiden-app:scan", requestId: "s1" });
+  await settle();
+  const [reply] = of(view, "scanned");
+  assert.equal(reply?.requestId, "s1");
+  const group = (property: string, value: string) => reply?.groups.find((entry) => entry.property === property && entry.value === value);
+  assert.equal(group("padding", "16px")?.count, 2);
+  assert.equal(group("radius", "12px")?.count, 2);
+  assert.equal(group("padding", "32px")?.count, 1);
+  assert.equal(group("fontSize", "32px")?.examples[0]?.selector, "#pricing-title");
+  assert.equal(group("backgroundColor", "#f0f6fc")?.count, 1);
+  assert.equal(reply?.truncated, false);
+});
+
+test("5a: describe reports ownText for a span with text and not for a div that only wraps one", async () => {
+  const view = page(`<!doctype html><html><body><div id="wrap">  <span id="label">Hello</span>  </div></body></html>`);
+  view.pointAt("#label");
+  view.send({ type: "aiden-app:inspect-at", requestId: "o1", x: 1, y: 1 });
+  view.pointAt("#wrap");
+  view.send({ type: "aiden-app:inspect-at", requestId: "o2", x: 1, y: 1 });
+  await settle();
+  assert.equal(inspectedOf(view, "o1")?.element?.ownText, true);
+  assert.equal(inspectedOf(view, "o2")?.element?.ownText, false);
+});
