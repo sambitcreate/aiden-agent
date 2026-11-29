@@ -1421,3 +1421,94 @@ test("4c: flag off: no Find button, and ⌘F opens Find in chat", async (t) => {
   assert.deepEqual(ran, ["chat.find"]);
   assert.equal(screen.queryByRole("dialog", { name: "Find a frame" }), null);
 });
+
+// ---- 4c: Tidy up (⇧T) -------------------------------------------------------
+
+function card(id: string, x: number, y: number, extra: Partial<DesignFrame> = {}): DesignFrame {
+  return { id, kind: "shape", shape: "rect", title: id, x, y, w: 100, h: 80, pageId: "page-1", createdBy: "person", ...extra };
+}
+
+const spots = (doc: DesignCanvas | undefined, ids: string[]) =>
+  ids.map((id) => {
+    const frame = doc?.frames.find((entry) => entry.id === id);
+    return [frame?.x, frame?.y];
+  });
+
+const said = (text: string) => screen.queryAllByRole("status").some((status) => status.textContent?.trim() === text);
+
+const tidyKey = { key: "T", code: "KeyT", shiftKey: true };
+
+test("4c: ⇧T tidies the page in one undo step, and ⌘Z puts every frame back", async () => {
+  const { saved } = setup(canvasWith(card("a", 0, 0), card("b", 400, 300), card("c", 900, 20)));
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, tidyKey);
+  // Reading order: a and c share the first band, b is the next; one row from (0, 0).
+  await waitFor(() => assert.deepEqual(spots(saved(), ["a", "c", "b"]), [[0, 0], [164, 0], [328, 0]]), SAVE_WAIT);
+  assert.ok(said("Tidied up 2 frames"));
+  fireEvent.keyDown(region, { key: "z", code: "KeyZ", ...commandKey });
+  await waitFor(() => assert.deepEqual(spots(saved(), ["a", "b", "c"]), [[0, 0], [400, 300], [900, 20]]), SAVE_WAIT);
+});
+
+test("4c: ⇧T announces how many frames moved and how many locked ones stayed", async () => {
+  const { saved } = setup(canvasWith(card("a", 0, 0), card("b", 400, 300), card("pinned", 900, 900, { locked: true })));
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, tidyKey);
+  await waitFor(() => assert.deepEqual(spots(saved(), ["b", "pinned"]), [[164, 0], [900, 900]]), SAVE_WAIT);
+  assert.ok(said("Tidied up 1 frame · 1 locked stayed"));
+});
+
+test("4c: ⇧T with nothing to tidy announces it, both times, and records no undo step", async () => {
+  const { calls } = setup(canvasWith(card("a", 0, 0), card("b", 164, 0)));
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, tidyKey);
+  assert.ok(said("Nothing to tidy up."));
+  const first = screen.queryAllByRole("status").map((status) => status.textContent).join("|");
+  fireEvent.keyDown(region, tidyKey);
+  const second = screen.queryAllByRole("status").map((status) => status.textContent).join("|");
+  assert.ok(said("Nothing to tidy up."));
+  assert.notEqual(first, second, "the same words are said again");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+  });
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false);
+});
+
+test("4c: ⇧T in a note being edited types a T", async () => {
+  const note: DesignFrame = { id: "n1", kind: "note", title: "Sticky", x: 0, y: 0, w: 240, h: 160, text: "hi", pageId: "page-1", createdBy: "person" };
+  const { calls } = setup(canvasWith(note, card("b", 600, 400)));
+  await mount({ designLive: true });
+  fireEvent.click(screen.getByRole("group", { name: "Sticky" }));
+  const field = screen.getByRole("textbox", { name: "Note text" });
+  act(() => field.focus());
+  const event = fireEvent.keyDown(field, tidyKey);
+  assert.equal(event, true, "not default-prevented, so the T is typed");
+  assert.equal(said("Nothing to tidy up.") || said("Tidied up 1 frame"), false);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+  });
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false);
+});
+
+test("4c: flag off: ⇧T does nothing", async () => {
+  const { calls } = setup(canvasWith(card("a", 0, 0), card("b", 400, 300)));
+  const region = await mount({ designLive: false });
+  act(() => region.focus());
+  fireEvent.keyDown(region, tidyKey);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+  });
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false);
+});
+
+test("4c: Tidy up in Properties tidies the selection, or the page with nothing selected", async () => {
+  const { saved } = setup(canvasWith(card("a", 0, 0), card("b", 400, 300), card("c", 900, 600)));
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "i", code: "KeyI" });
+  const panel = await screen.findByRole("complementary", { name: "Side panel" });
+  fireEvent.click(within(panel).getByRole("button", { name: "Tidy up" }));
+  await waitFor(() => assert.deepEqual(spots(saved(), ["a", "b", "c"]), [[0, 0], [164, 0], [328, 0]]), SAVE_WAIT);
+});

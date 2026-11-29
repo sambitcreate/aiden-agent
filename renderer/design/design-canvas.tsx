@@ -15,6 +15,7 @@ import { addPage, deletePage, duplicatePage, movePage, renamePage } from "../sha
 import { attachTargetAt, syncConnectors, type DesignPoint } from "../shared/design-canvas/connectors";
 import { withAppViewport, type AppResizeMode } from "../shared/design-canvas/app-frame";
 import { refitGroups } from "../shared/design-canvas/placement";
+import { tidyUp } from "../shared/design-canvas/arrange";
 import type { DesignExportFormat } from "../shared/design-canvas/frame-export";
 import { presentationOrder } from "../shared/design-canvas/presentation";
 import { containerAt, regroupFrames } from "../shared/design-canvas/drawing";
@@ -945,6 +946,24 @@ function LoadedDesignCanvas({
     }
   };
 
+  // Tidy up (⇧T, S193): one undo step, and none when nothing moves.
+  const tidy = () => {
+    const page = latestPage.current;
+    const selected = [...selection];
+    let result: { moved: number; locked: number } = { moved: 0, locked: 0 };
+    change((current) => {
+      const tidied = tidyUp(current, { pageId: page, selection: selected });
+      result = tidied;
+      return tidied.doc;
+    });
+    if (result.moved === 0) {
+      announce("Nothing to tidy up.");
+      return;
+    }
+    const frames = `Tidied up ${result.moved} frame${result.moved === 1 ? "" : "s"}`;
+    announce(result.locked > 0 ? `${frames} · ${result.locked} locked stayed` : frames);
+  };
+
   const resolveKey = (event: CanvasKeyEvent, context: { editable: boolean }) => {
     if (presentation) {
       const key = presentationKey(event);
@@ -1041,6 +1060,10 @@ function LoadedDesignCanvas({
         return true;
       case "panel":
         setPanel((current) => ({ ...current, open: !current.open }));
+        return true;
+      case "tidy":
+        if (!designLive) return false;
+        tidy();
         return true;
       case "draw":
         chooseDrawTool(command.tool);
@@ -1657,6 +1680,7 @@ function LoadedDesignCanvas({
           reorder={reorder}
           step={stepOrder}
           tweaks={tweakOps}
+          {...(designLive ? { arrange: { onTidy: tidy } } : {})}
         />
       ) : null}
     </div>

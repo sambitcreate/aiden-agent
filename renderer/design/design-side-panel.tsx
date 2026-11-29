@@ -58,6 +58,7 @@ import { designLayers, type DesignLayer, type DesignLayerPlace } from "./layers-
 import { designColorVar, designFillVar, DESIGN_COLOR_NAMES } from "./nodes/draw-style";
 import { DESIGN_DEFAULT_WIDTH, type DesignFramePatch } from "./nodes/design-node-context";
 import { isEscapeKey } from "../lib/dismiss-key";
+import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { designItemName, designKindName } from "./item-names";
 import { arrangeByDraft, ReorderAnnouncer, scrollParentOf, usePointerReorder, useReorderDraft } from "../lib/reorder-draft";
 
@@ -127,6 +128,14 @@ export type DesignSidePanelProps = {
   step(id: string, direction: "forward" | "backward"): void;
   /** What the Tweaks tab asks of the canvas. */
   tweaks: DesignTweakOps;
+  /** The Properties tab's Arrange section (4c, live flag on only). */
+  arrange?: DesignArrangeActions;
+};
+
+/** The canvas's board tools the Properties tab offers (S197). */
+export type DesignArrangeActions = {
+  onTidy(): void;
+  onCopyImage?(): void;
 };
 
 export function DesignSidePanel(props: DesignSidePanelProps) {
@@ -201,7 +210,41 @@ export function DesignPanelButton({ open, onToggle }: { open: boolean; onToggle(
 
 // ---- Properties -----------------------------------------------------------
 
-function PropertiesTab({
+function PropertiesTab(props: DesignSidePanelProps & { selected: DesignFrame[] }) {
+  const { arrange } = props;
+  return (
+    <>
+      <FrameProperties {...props} />
+      {arrange ? <ArrangeSection actions={arrange} /> : null}
+    </>
+  );
+}
+
+/** Tidy up and Copy as image, for the selection or, with none, the page or the view. */
+function ArrangeSection({ actions }: { actions: DesignArrangeActions }) {
+  return (
+    <PanelSection title="Arrange">
+      <div className="flex flex-wrap gap-2">
+        <Button variant="muted" size="small" title="Tidy up (⇧T)" aria-keyshortcuts="Shift+T" onClick={actions.onTidy}>
+          Tidy up
+        </Button>
+        {actions.onCopyImage ? (
+          <Button
+            variant="muted"
+            size="small"
+            title={`Copy as image (${isMacPlatform() ? "⌘⇧C" : "Ctrl+Shift+C"})`}
+            aria-keyshortcuts={isMacPlatform() ? "Meta+Shift+C" : "Control+Shift+C"}
+            onClick={actions.onCopyImage}
+          >
+            Copy as image
+          </Button>
+        ) : null}
+      </div>
+    </PanelSection>
+  );
+}
+
+function FrameProperties({
   doc,
   pageId,
   selected,
