@@ -113,7 +113,6 @@ struct AidenNewChatSheet: View {
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.aidenUIFontSize) private var uiFontSize
     @ScaledMetric(relativeTo: .body) private var iconPercent: CGFloat = 100
     @State private var selection: AidenNewChatDestination?
@@ -126,13 +125,7 @@ struct AidenNewChatSheet: View {
     @FocusState private var isNameFocused: Bool
     @State private var listHeight: CGFloat = 0
     @State private var barHeight: CGFloat = 0
-    @State private var measuredLayout: MeasuredLayout?
     @State private var detent: PresentationDetent = .medium
-
-    private struct MeasuredLayout: Equatable {
-        var width: CGFloat
-        var typeSize: DynamicTypeSize
-    }
 
     /// The navigation bar and grabber above the list, taller with the title
     /// at larger text sizes.
@@ -155,18 +148,10 @@ struct AidenNewChatSheet: View {
                 .padding(.bottom, AidenSpacing.m)
                 .frame(maxWidth: AidenSettingsTokens.readableWidth)
                 .frame(maxWidth: .infinity)
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                    // A new width or text size measures afresh, so the sheet
-                    // can shrink; otherwise it only grows, so a choice that
-                    // folds its name field away doesn't move Start chat.
-                    let layout = MeasuredLayout(width: size.width, typeSize: dynamicTypeSize)
-                    if layout != measuredLayout {
-                        measuredLayout = layout
-                        listHeight = size.height
-                    } else {
-                        listHeight = max(listHeight, size.height)
-                    }
-                }
+                // The sheet follows the list as it is now. A choice that folds
+                // the name field away lowers the sheet's top edge; Start chat
+                // and the rows under the field stay where they are.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollBounceBehavior(.basedOnSize)
@@ -181,7 +166,8 @@ struct AidenNewChatSheet: View {
             }
             // The agent and permission sit with Start chat, so they show at
             // either height of the sheet. A list too tall for the sheet (the
-            // largest text sizes) fades under the bar instead of being cut.
+            // largest text sizes, or the keyboard up) fades into the bar's
+            // page background instead of showing through the chips.
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: AidenSpacing.s) {
                     summaryChips(choices, chosen: chosen)
@@ -195,8 +181,8 @@ struct AidenNewChatSheet: View {
                 .frame(maxWidth: AidenSettingsTokens.readableWidth)
                 .frame(maxWidth: .infinity)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+                .background { barBackground }
             }
-            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .navigationDestination(isPresented: $isShowingAllWorkspaces) {
                 allWorkspacesList(choices, chosen: chosen)
             }
@@ -218,6 +204,20 @@ struct AidenNewChatSheet: View {
     /// are: the whole card shows without scrolling wherever it fits.
     private var fittedHeight: CGFloat? {
         listHeight > 0 && barHeight > 0 ? (listHeight + barHeight + chromeHeight).rounded(.up) : nil
+    }
+
+    /// The page colour behind the chips and Start chat, with a short fade
+    /// above it so scrolled rows soften into it rather than stop at an edge.
+    private var barBackground: some View {
+        let page = AidenSettingsTokens.pageBackground(palette)
+        return page
+            .ignoresSafeArea(edges: .bottom)
+            .overlay(alignment: .top) {
+                LinearGradient(colors: [page.opacity(0), page], startPoint: .top, endPoint: .bottom)
+                    .frame(height: AidenSpacing.l)
+                    .offset(y: -AidenSpacing.l)
+            }
+            .accessibilityHidden(true)
     }
 
     private var detents: Set<PresentationDetent> {
