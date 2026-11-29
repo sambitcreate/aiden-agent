@@ -218,7 +218,12 @@ test("export over 64 KiB is refused with its size", async (t) => {
     size += line.length + 1;
   }
   await writeFile(path.join(ws, "DESIGN.md"), `---\nname: Big\ncolors:\n${colors.join("\n")}\n---\n\n## Overview\n`);
-  const text = await call(tool(ws), { action: "export", format: "dtcg" });
+  // A 60 KiB file can take the real worker past its 2 s lint deadline on a busy machine,
+  // which answers "timed-out" before the size is known; this test is about the size cap.
+  const reader = new DesignMdReader({
+    run: ((request, options) => runDesignMdWorker(request, { ...options, deadlineMs: 60_000 })) as typeof runDesignMdWorker,
+  });
+  const text = await call(tool(ws, { reader }), { action: "export", format: "dtcg" });
   const answer = head(text);
   assert.equal(answer.status, "too-large", text.slice(0, 300));
   assert.ok((answer.bytes as number) > 64 * 1024);
