@@ -462,7 +462,7 @@ test("linuxPinFolder opens a real folder with its real path and refuses a link (
 
 test("on Linux a folder listing that fails after the app stopped opens no watch on the closed app, from a new folder's walk too", async () => {
   folders(temp, ["web/new/d", "web/new/e"]);
-  let failListing: (() => void) | null = null;
+  let failListing = null as (() => void) | null;
   const real = async (folder: string): Promise<Listing> => {
     const { readdir } = await import("node:fs/promises");
     return (await readdir(folder, { withFileTypes: true })).map((entry) => ({ name: entry.name, isDirectory: entry.isDirectory(), isSymbolicLink: entry.isSymbolicLink() }));
