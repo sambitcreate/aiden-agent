@@ -1126,4 +1126,82 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-Not built yet.
+Built 2026-11-29 on `t3/design-mode-v2-p5b`, no PR yet. Task 15 (docs, memory and spec amendments) follows these commits.
+
+**Commits.**
+- `c9f0d83cc`: round 4's two minors applied to this plan.
+- `814fec930` (phase 1): Tasks 1–4, 7, 10 and 12.
+- `12d9b1b3c` (phase 2): Tasks 5, 6 and 11.
+- `3c1b13ccc` (phase 3): Tasks 8, 9 and 13.
+
+**Task 0.** `origin/t3/design-mode-v2-p5` at `1630c824c` was already merged, with no newer commits, so every 5a task listed under Stacking was in (D1–D4 built). 4b's `6b90020a9` (D9) was merged in directly at `6f681675d`, before Task 5. D10 (5a's `/tokens` route) isn't built.
+- **Probe 1** (macOS host, non-recursive `fs.watch`): `writeFile` gave `rename DESIGN.md`; an editor-style save gave `rename DESIGN.md.tmp`, then `rename DESIGN.md` twice; `unlink` gave `rename DESIGN.md`; making `.aiden/` and `canvas.json` gave only `rename .aiden`, so the inner file isn't seen and the root's watch keys on `.aiden`. No null names, so the watcher's null-name rule is kept only as a fallback.
+- **Probe 3** (0.4.0's components): `state.components` is a `Map<string, {properties: Map<string, ResolvedValue>, unresolvedRefs}>` in file order. Colours are `{type: "color", hex, …, a?}`, dimensions `{type: "dimension", value, unit}`, typography an object; an unresolved reference stays the raw string `"{colors.missing}"`.
+- **Probe 4** (macOS host): Node has no `fs.constants.O_NOFOLLOW_ANY`, so the value is `0x20000000`, as `app-page-files.ts` has it. A real folder opens; a folder through a linked parent, and the link itself, give `ELOOP`; adding `O_NOFOLLOW` gives `EINVAL`.
+- **Probe 5** (Space `aiden-p5b-1`, Linux arm64, a watch on `/proc/self/fd/N`): `writeFile` gave `rename DESIGN.md`, `change DESIGN.md`; an editor save gave `rename .tmp`, `change .tmp`, `rename .tmp`, `rename DESIGN.md`; `unlink` gave `rename DESIGN.md`; `mkdir .aiden` gave `rename .aiden`.
+- Probe 2 (the font probe in the real engine) wasn't run on its own; E2E case G checks it.
+
+**Deviations, by task.**
+- **Tasks 1, 10 and 12.** New `prose.test.ts` (9) and `live-tokens.test.ts` (5), both `core-git`.
+  - Prose: numbered lists become `li`; quotes, rules, images, escapes and ` * ` are handled. The heading is parsed by hand, because the regex took 413 ms on 16K spaces (quadratic). Link targets are bounded at 2 048 characters.
+  - The reader checks each component's shape, and a reply without components gives `[]`.
+  - Live tokens: font families ≤ 120 characters, plain characters only; generic families and `--tw-*` variables are skipped. A live colour that replaces a file colour keeps the file's name and dark value (the probe reads the light scheme). `draft.ts` exports `draftTokenName`, which makes a harmless import cycle with `live-tokens.ts`.
+  - The probe's deps gain `schedule?` and `now?`; `design_inspect` and the probe share a private `loadAppRouteAndRun`. The probe loads at `APP_DEFAULT_VIEWPORT` in light. An abort rejects, and `designMdDraftFor` rethrows only when its own signal aborted.
+  - `onDraft` gets `{target, appRoot}`. `liveTokens` is wired when `designLive && followThroughAvailable && workspace && !windowless`.
+  - Task 12's three skill lines are as planned.
+- **Tasks 2 and 7** (24 of 24). New `styles-frame.test.ts` (`core-git`, 16) and `font-availability.test.ts` (`renderer-other`, 8).
+  - `stylesModel` takes a structural `StylesDesignSystemReply`. Components carry a `hex` the model works out.
+  - `drawnPx` also clamps line height (0–192 px) and letter spacing (±48 px), so a hostile value can't blow up the sample line.
+  - The family's `first` is unquoted, and `fontAvailable` runs `safeStylesFontFamily` again to build `ctx.font`.
+  - The measurer cache is per measurer; a throwing measurer answers available and isn't cached.
+  - The generic families are an explicit list (it adds `fangsong`; no `ui-*` wildcard). An empty family, an unbalanced quote and non-ASCII are refused.
+  - `cssVarSnapshot.other` also counts the variables it drops. The renderer bounds the reply again: 300 tokens, 200-character strings, 300-character messages, 50 findings, 40 × 20 components, 60 prose blocks of 4 096 characters, 400 variables.
+- **Tasks 3 and 4.** New `styles-frames.test.ts` (4) and `app-labels.test.ts` (1), `core-git`.
+  - `placeStylesFrame` takes an optional box: `canvas_place_frame`'s position and size, clamped per axis.
+  - `designPickerApps` is exported from `app-labels.ts` and reused by the handler's `pickerApps`. `placeStyles` answers a Bot chat `{error: "unavailable"}`.
+  - Flag off, the renderer hands `withoutStylesFrames(doc)` to `LoadedDesignCanvas`; edits apply to the full stored document, so saves keep the frame. `withoutStylesFrames` also drops comments on Styles frames. In main, Styles frames are hidden from every tool lookup and count, connectors and `canvas_arrange`.
+  - Add ▸ Styles frame's undo step is `add-styles:<rev>`. ⌘D's "Already on this page" comes from a dry run of `duplicateFrames`. The toolbar's `already` also calls `showFrame`, and the app list is `styleableApps(snapshot)` in the renderer.
+  - `canvas_place_frame kind styles` refuses `nextTo` and `groupId`, takes the look fields one by one, and a missing `appRoot` lists the roots even when there is one app.
+  - The toolbar test checks the selection through `designCanvasViewFor`.
+- **Task 5.** `watcher.test.ts` 29 pass, plus 1 Linux-only skip (`/proc/self/fd`); `design-canvas-sender-resets.test.ts` 6, `design-mode-exit.test.ts` 2, `cleanup.test.ts` 2 (all `core-git`); `design-canvas.test.ts` 141, `chat-application-service.test.ts` 35, `locate.test.ts` 21.
+  - A malformed `stylesWatch` payload is refused with "Invalid Styles watch list.". At most 256 roots are read; unknown or unsafe ones are dropped; 8 are kept and the rest are reported in `failed`.
+  - `seq` is kept for the chat's lifetime; a stale list answers `{failed: []}`. The handler answers `unavailable` and clears the chat when the flag is off, for a Bot, out of design mode, when the snapshot is unavailable, or when the chat stops framing before or after `set`.
+  - `watchFailed` is broadcast only once a watch had opened. Logs are codes only (`link`, `not-folder`, `shape`, `moved`, `cap`, `workspace`, `platform`, or an errno code).
+  - **S322:** the chat service clears watches beside each `designGrants.revokeChat` (design mode off, a move, an attach and both delete paths) instead of in `releaseChatContext` and `invalidateChatWorkspaceContext`; `forgetChat` clears on every scope, before any await.
+  - **S323:** the `locate` dependency takes `(workspaceRoot, appRoot)`, with `designMdWatchLocation` as its default, and `confine` is injectable. New roots open one after another, so the 64-folder cap falls on the same root every time.
+  - **S324:** the workspace root is always watched for `.aiden` (its removal re-locates), and every matched event re-locates. A failed root is forgotten and tried again only on the next watch list.
+  - `designModeExit` is built in `design-canvas/main.ts`.
+- **Task 6.** New `styles-frame-data.test.ts` (`renderer-other`, 10); `app-tokens.test.ts` 11, `design-canvas.test.tsx` 87.
+  - IPC: `stylesWatch(chatId, {seq, appRoots})` answers `{failed}` or `{error: "unavailable"}`. `seq` is `max(last + 1, Date.now())` per window, taken before the await. The list is `[]` only when empty, on a chat switch or on unmount. Roots are unique, in document order and uncapped (main caps them at 8, with the rest in `failed`). `designSystemChanged` is `{workspaceId, appRoot, watchFailed?: true}`, and a malformed one is dropped.
+  - The ready state holds the reply's status variants only; an error or a rejection becomes `unavailable`. A `stylesFrameRoots` helper was added. `useStylesWatch` has no flag check of its own (the caller passes `shown`). A re-read keeps the last reply on screen and drops stale answers.
+- **Task 8.** New `styles-node.test.tsx` (`renderer-other`, 27); `design-canvas.test.tsx` 93; `app-node.test.tsx`'s fixture gained the three new context fields.
+  - `firstLiveAppFrame` is a pure exported helper, tested on its own. The 480 × 360 resizer stop is tested by a real drag in `design-canvas.test.tsx`.
+  - The missing state's variables come from `readPageTokens(frameId)`, not `readFrameTokens`, which needs a full app frame and asks `designSystem` again; they're read again on `ready` and `hmr`. They aren't buttons.
+  - Draft DESIGN.md leaves the frame and focuses the composer on `added` or `already`; on `full` it stays, with a toast. The node keeps its own polite live region.
+  - The class-name checker test was a change-detector, and vacuous without `styles.css` in happy-dom, so it became a name test, and the checker (conic-gradient) and borderless swatch checks moved to E2E case A, by computed style. The fixture gained `colors.overlay: #1A1C1E80` for it.
+- **Task 9.** Element-chip, store and row suites 71 of 71 (16 new).
+  - The same chip: a token by `appRoot` and `token`, a draft by `appRoot`. Main has no chip parser, so nothing changed there.
+  - The draft label is "Draft DESIGN.md" for `.`, else "Draft DESIGN.md for <appRoot>", not the app's label: a chip alone can't know how many apps there are.
+  - Tooltips: "<label> · Now <value> · <path>" and "<label> · Write <target>". There are no builder helpers; the output bounds strings at 200, 200 and 512.
+- **Task 11.** `turn.test.ts` 23, `turn-wiring.test.ts` 7, `styles-frames.test.ts` 11.
+  - The placement lives in `styles-frames.ts` as `placeDraftedStylesFrame`, so it's tested against the real `DesignChatCanvases` store; `llm-client.ts` supplies the services.
+  - `shouldSave` restates `canSaveWrittenPage`'s three checks (design mode on, the same folder, access kept), which aren't reachable from there; `canvasStillAvailable` also fails once the signal aborts. `canvasHoldable` is `designCanvasToolsAllowed({...designTurn, designMode: true})`.
+  - A frame saved just before leaving design mode isn't taken back (S241): frames aren't files.
+  - The placement runs inside `settle`, right after the first written target's report.
+- **Task 13.** `tests/e2e/design-live-styles.spec.ts`, 7 tests: A + F + G + J, B (Watch), C, D, E, H + I, and two apps.
+  - Case C runs on `/`, with case D's runtime `:root` seed, because D10 isn't built.
+  - 0.4.0 reports the `motion` key as `token-like-ignored`, not `unknown-key`. Hex is lowercase in the frame.
+  - Case D: the fake model can't write the draft's text, so the turn runs `design_system draft`, then `write_file` of the fixture `DESIGN.md`, and the draft's text is checked from the tool result. Its second turn deletes `DESIGN.md` first.
+  - The path, the lint counts and the CSS-variables line sit in the frame's title row (its chrome).
+  - Screenshots are saved with `AIDEN_DESIGN_SCREENSHOTS=<dir>`.
+- **Lint.** Two `eslint-disable react-hooks/exhaustive-deps` comments were removed: that rule isn't configured.
+
+**Task 14.** `git diff origin/t3/design-mode-v2-p5` over `main/services/aiden-remote*`, `main/services/visible-chat-projection.ts`, `packages/cli/src`, `ios`, `android` and `protocol` is empty, and there's no new `attached-design`, `design_system` or `"styles"` in `ios`, `android` or `packages/cli/src`. The chips ride in "Design elements.txt", an ordinary text attachment. `npm run cli:build` and the `packages/cli` tests: 376 pass, 0 fail, 3 skipped (run on the phase 2 tree with phase 3 work in progress).
+
+**Watcher tests in the Space** (`aiden-p5b-1`). `watcher.test.ts` with `app-save-watch.test.ts`, nine runs: the first four gave 57 pass and 2 skipped three times and one failure once, and five reruns had no failure. The failure was 4b's "on Linux a new folder adds a watch, and past 2 000 folders the root closes, logs once and reports nothing" (both files in one `tsx --test`, 4 CPUs, host agents running). It is a pre-existing 4b test; 5b only exported names from `app-save-watch.ts`. It's recorded as a flake for the PR body and 4b's owner.
+
+**E2E results.**
+<!-- E2E results -->
+
+**Final counts.**
+<!-- final counts -->

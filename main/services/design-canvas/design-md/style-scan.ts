@@ -1,8 +1,8 @@
 // The style scanner: finds the colours and fonts a folder's own style files
 // set up. Moved here from design-system.ts and design-system-offers.ts in
 // design mode v2 Phase DM (spec S37), unchanged: it feeds v1's tokens offer
-// and DESIGN.md drafts (draft.ts). Phase 5 adds the bridge's token collection
-// as a second source.
+// and DESIGN.md drafts (draft.ts). Phase 5b adds a second source for drafts:
+// main's tokens-only probe of the running app (live-tokens.ts, S240).
 //
 // Everything that reaches the model is reduced to a strict shape: colours are
 // hex or a colour function of numbers, names and font families are short runs

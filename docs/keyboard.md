@@ -128,6 +128,10 @@ off a Mac) copies the selection as drawn, or the whole view, to the clipboard
 as an image. With Inspect measuring (`⌥` held over another element), `⌥S`
 keeps the measurement on the frame. A kept measurement's label is a button:
 `↩` opens it, and **Remove**, `⌫` or `Delete` in it removes the measurement.
+With a Styles frame selected, `↩` enters it: `↑` `↓` `←` `→` move between a
+section's items, `⇥` moves between sections, `↩` adds the item to your
+message as a chip, and `Esc` leaves the frame; `⌘D` on it copies nothing
+(see [design mode](design-mode.md#styles-frame)).
 Canvas keys are ignored while a menu or popover is open.
 The drawing tools: `T` text, `F` an artboard, `R` a rectangle, `O` an oval,
 `L` a line, `⇧L` an arrow, `P` the pencil and `⇧P` the pen (hold `⇧` while

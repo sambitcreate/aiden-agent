@@ -35,6 +35,7 @@ import {
   type StylesProseBlock,
 } from "../../shared/design-canvas/styles-frame";
 import { readPageTokens } from "../app-tokens";
+import { useDesignAppsSnapshot } from "../design-app-chip";
 import type { DesignNode } from "../canvas-adapter-core";
 import { addDesignElementChip, designElementChipTicket } from "../element-chip-store";
 import { fontAvailable, type FontMeasurer } from "../font-availability";
@@ -260,7 +261,7 @@ function Swatch({ hex, alpha, small = false }: { hex: string; alpha: boolean; sm
 function ColorText({ color }: { color: StylesColor }) {
   return (
     <span className="flex min-w-0 flex-col">
-      <span className="min-w-0 truncate font-mono text-small text-primary">{color.token}</span>
+      <span className="min-w-0 truncate font-mono text-small text-primary">{color.token}</span>{" "}
       <span className="min-w-0 truncate font-mono text-small text-secondary">
         {color.hex}
         {color.alpha ? <span className="font-sans text-tertiary"> with alpha</span> : null}
@@ -344,15 +345,17 @@ function TypeSection({ model, entered, measure, add }: { model: StylesModel; ent
                   onActivate={() => add(level.token, level.text)}
                   className="flex-col items-start gap-1"
                 >
-                  <span className="font-mono text-small text-secondary">{level.token}</span>
-                  <span data-type-sample="" className="block max-w-full truncate text-primary" style={style}>
-                    {SAMPLE}
-                  </span>
+                  <span className="font-mono text-small text-secondary">{level.token}</span>{" "}
                   <span className="flex flex-wrap gap-x-2 text-small text-tertiary">
                     <span className="font-mono">{level.text}</span>
+                    {note ? " " : null}
                     {note ? <span>{note}</span> : null}
                   </span>
                 </Item>
+                {/* The sample is a picture of the level, outside the item, whose name is its words alone (WCAG 2.5.3). */}
+                <span aria-hidden data-type-sample="" className="block max-w-full truncate px-2 pb-1.5 text-primary" style={style}>
+                  {SAMPLE}
+                </span>
               </div>
             );
           })}
@@ -398,7 +401,7 @@ function LengthSection({
                 </span>
               )}
               <span className="flex min-w-0 flex-col">
-                <span className="min-w-0 truncate font-mono text-small text-primary">{row.token}</span>
+                <span className="min-w-0 truncate font-mono text-small text-primary">{row.token}</span>{" "}
                 <span className="min-w-0 truncate font-mono text-small text-secondary">{row.text}</span>
               </span>
             </Item>
@@ -434,8 +437,9 @@ function ComponentsSection({ model, entered, add }: { model: StylesModel; entere
                       onActivate={() => add(token, property.value)}
                     >
                       {property.hex ? <Swatch hex={property.hex} alpha={property.hex.length === 9} small /> : null}
-                      <span className="min-w-0 flex-1 truncate font-mono text-small text-primary">{property.name}</span>
+                      <span className="min-w-0 flex-1 truncate font-mono text-small text-primary">{property.name}</span>{" "}
                       <span className="min-w-0 truncate font-mono text-small text-secondary">{property.value}</span>
+                      {unresolved ? " " : null}
                       {unresolved ? <span className="shrink-0 text-small text-tertiary">not found</span> : null}
                     </Item>
                   );
@@ -794,6 +798,9 @@ export function StylesNode({ id, data, selected }: NodeProps<DesignNode>) {
   const read = useDesignSystemRead(canvas.chatId, canvas.workspaceId, appRoot, designLive);
   const zoomedOut = useStore((state) => (state.transform[2] || 1) < DESIGN_LIVE_MIN_ZOOM);
   const missing = read.status === "ready" && read.reply.status === "missing";
+  // A frame stays live (drawn) while its app is stopped, so the variables come only from an app main says is running.
+  const apps = useDesignAppsSnapshot(canvas.chatId, designLive);
+  const running = apps?.apps.some((app) => app.appRoot === appRoot && app.phase === "running") === true;
   return (
     <>
       <DesignNodeResizer selected={selected} minWidth={STYLES_MIN_BOX.w} minHeight={STYLES_MIN_BOX.h} />
@@ -806,7 +813,7 @@ export function StylesNode({ id, data, selected }: NodeProps<DesignNode>) {
         zoomedOut={zoomedOut}
         read={read}
         watchFailed={canvas.stylesWatchFailed(appRoot)}
-        liveFrame={missing ? canvas.firstLiveAppFrame(appRoot) : null}
+        liveFrame={missing && running ? canvas.firstLiveAppFrame(appRoot) : null}
         onEnter={() => canvas.enter(id)}
         onLeave={() => canvas.leave(id)}
         onRemove={() => canvas.remove(id)}
