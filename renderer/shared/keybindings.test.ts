@@ -702,3 +702,11 @@ test("4c: a saved chat command on Command+F keeps it, and designCanvas.find is s
   assert.deepEqual(repaired.commands["designCanvas.find"], { disabled: true });
   assert.equal(effectiveBinding("designCanvas.find", repaired), null);
 });
+
+test("4c: rebinding Find a frame onto ⌘. is refused as Stop reply's", () => {
+  const current = normalizeKeybindingOverrides(undefined);
+  assert.throws(
+    () => applyKeybindingMutation(current, { commandId: "designCanvas.find", binding: "Command+." }),
+    (error) => error instanceof KeybindingValidationError && error.code === "conflict" && /already used by Stop reply/u.test(error.message),
+  );
+});
