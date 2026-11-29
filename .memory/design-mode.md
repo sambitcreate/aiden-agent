@@ -560,6 +560,14 @@ Branch `t3/design-mode-v2-p5`, from `origin/t3/design-mode-v2-p4c` (4a code plus
 - Source order is per token class, not per set (S215); colours by CIEDE2000 > 2, drift exact (S220).
 - 5a waits on 4b's chip union (D1) and bridge changes (D2), and on 4c's live region and `showFrame` (D5, D6); see the plan's dependency table.
 
+5b (the Styles frame) is planned in full on `t3/design-mode-v2-p5b` (2026-11-29), plan `docs/superpowers/plans/2026-11-29-design-mode-v2-p5b-styles-frame.md`, S235–S243 proposed, not built. Facts and calls from planning:
+- An unknown frame kind is dropped per frame by `parseDesignCanvas` (counted in `dropped`), so an older build silently loses `styles` frames on save; accepted like 4c's measures.
+- `document.fonts.check` answers true for any unknown system family, so "Not installed here" uses a canvas width probe against monospace and serif (S236).
+- The DESIGN.md watcher is its own (S238): 4b's save watcher only runs while the app runs and only inside the app folder; the v1 `DesignFileWatcher` refuses dot segments (`.aiden/`). It reuses `confinedFolder` (app-save-watch.ts) and `openHeldFolder`/`stillAt` (app-page-files.ts), which need exporting.
+- Locate accepts a `DESIGN.md` symlink whose target stays inside the workspace, so the watcher also watches the target's folder.
+- New notification channels must be listed in `renderer/preload-channels.ts`; `ipc-contract.test.ts` checks the list exactly.
+- The draft's live source is a main-side token-only hidden-window probe (S240), not a renderer push; Draft DESIGN.md is a `draft` chip and doesn't touch S40's offer log (S239).
+
 
 ## v2 Phase 5a: tokens and drift (2026-11-29, first half built)
 
