@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Figma 07's Inbox cards. With `-AidenDemoInboxPrompts`, the run behind each
@@ -176,3 +177,4 @@ enum AidenDemoInboxPrompts {
         try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
 }
+#endif
