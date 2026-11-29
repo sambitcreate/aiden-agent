@@ -38,6 +38,8 @@ export interface DesignAppHandlerDeps<Event> {
   /** 3d: whether the chat's canvas has this page, so the design app's `/` goes on the page the person sees. */
   pageOnScreen(chatId: string, pageId: string): Promise<boolean>;
   consent: Pick<DesignAppConsent, "answer">;
+  /** 4b (S314): the workspace's running apps whose save watch gave up this run. */
+  saveWatchOff(workspaceId: string): Array<{ appRoot: string; since: number }>;
 }
 
 function chatIdOf(value: unknown): string {
@@ -88,6 +90,12 @@ export function registerDesignAppHandlers<Event>(deps: DesignAppHandlerDeps<Even
   deps.handle(DESIGN_APP_CHANNELS.statusGet, async (event, chatId) => {
     const { base } = await person(event, chatId);
     return deps.servers.snapshot(base.workspaceId);
+  });
+
+  // 4b (S314): a canvas that opens after an app's save watch gave up still tells the person once.
+  deps.handle(DESIGN_APP_CHANNELS.saveWatchOffGet, async (event, chatId) => {
+    const { base } = await person(event, chatId);
+    return deps.saveWatchOff(base.workspaceId);
   });
 
   deps.handle(DESIGN_APP_CHANNELS.start, async (event, chatId, appRoot) => {

@@ -17,6 +17,7 @@ import {
   designAppConsent,
   designAppFrameErrors,
   designAppServers,
+  designAppSaveWatcher,
 } from "../services/design-canvas/main.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
 import { renderDesignFrame } from "../services/design-canvas/frame-render.js";
@@ -71,6 +72,7 @@ export function registerDesignCanvasIpc(): void {
       return doc.pages.some((page) => page.id === pageId);
     },
     consent: designAppConsent,
+    saveWatchOff: (workspaceId) => designAppSaveWatcher.stoppedApps(workspaceId),
   });
   registerDesignCanvasHandlers<Electron.IpcMainInvokeEvent>({
     enabled: () => designModeEnabled(),

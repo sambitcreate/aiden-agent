@@ -1625,3 +1625,25 @@ Built 2026-11-29 on `t3/design-mode-v2-p4b`, stacked on 4a (`t3/design-mode-v2-p
   - The canvas shows one info toast: "Save updates are off for this app (or <root>): Aiden couldn't watch its files. Restart the app to turn them back on."
   - It carries no path or error code, and nothing is stored or counted.
 - **S313: no automatic retry.** A watch that gave up stays off for that run; the next run (Restart, or the app starting again) opens a fresh one. Retrying `EMFILE` or `ENFILE` while the process is at its limit would only fail again, and a run has no later edge to retry on.
+
+**PR #1015 follow-up (Pullfrog r4732495406, fixed, with tests that fail on the old code):**
+- **S314: resolving a root fails out loud, and the notice outlives a closed canvas.**
+  - Every way a running app's watch can fail before pinning goes through S311's `giveUp`: one `save-watch-<code>` log and `designCanvas:appSaveWatchOff`. That covers a workspace with no folder (`workspace`), the workspace's `realpath` failing, and an app root that is a link (`link`), not a folder (`not-folder`), missing (`ENOENT`), unreadable (`EACCES`, …) or moved (`moved`). It also covers anything thrown while opening.
+  - Before, these called `shut` silently.
+  - `confinedFolder` now names why it refused. An alias refused as configuration (a bad shape, a link, a file, a missing folder or `ENOTDIR`) is still skipped as S174 says, while the app's own folder is watched. An alias that couldn't be checked for any other reason ends the watch.
+  - The remaining early returns in `open` all follow `!current()`: a closed or superseded run, which a newer open owns. `sync`'s only early return is the flag being off.
+  - Main keeps the apps whose watch gave up in their current run (`stoppedApps`), cleared by `close` when the run ends.
+  - A new person-gated invoke, `designApp:saveWatchOff:get (chatId) → [{appRoot, run}]`, answers them for the chat's workspace.
+  - The broadcast and the read both name the run (S325 changed this from the watcher's internal number to the run's `since`). The canvas keeps a module-level record of the `(workspace, appRoot, run)` notices it showed: on mount it reads and shows any not yet shown, and a broadcast for a run already shown says nothing.
+  - There are no network calls and no analytics.
+
+**PR #1015 follow-up (Pullfrog r4732554526, fixed, with tests that fail on the old code):**
+- **S325: a save-watch notice is checked against the run the canvas sees running.**
+  - The problem: the read could snapshot run N's notice, the app could restart into a healthy run N+1 before the answer came, and the canvas still showed that save updates were off.
+  - The fix names the run by the app status's `since`, which main and the canvas share. The watcher records the `since` of the running status that opened it, and `appSaveWatchOff`, `stoppedApps` and `designApp:saveWatchOff:get` carry `{appRoot, since}` in place of the watcher's internal run number.
+  - The canvas reads the chat's app statuses (`useDesignAppsSnapshot`). Each notice, from the read or the broadcast, waits in a per-mount set and is judged against the current status:
+    - shown once when that app is `running` with the same `since`;
+    - dropped when the app's `since` is later (a stop or a restart ended that run);
+    - otherwise kept waiting (no status yet, an older `since`, still starting).
+  - The read's ticket is the effect that sent it. A canvas that closed or moved to another workspace before the answer drops it, along with anything still waiting.
+  - There are no network calls and no analytics.

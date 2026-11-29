@@ -446,6 +446,7 @@ test("the Design toggle starts no app for a chat the designApp:* channels refuse
       },
     } as unknown as DesignAppHandlerDeps<IpcMainInvokeEvent>["servers"],
     pageOnScreen: async () => false,
+    saveWatchOff: () => [],
     consent: { answer: () => false },
   });
   const entered: string[] = [];

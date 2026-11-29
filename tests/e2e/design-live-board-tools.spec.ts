@@ -38,8 +38,20 @@ async function workspaceIdOf(userDataDir: string): Promise<string> {
   return name!.replace(/\.json$/u, "");
 }
 
-/** Changes the saved canvas through the canvas's own save; the open canvas reloads it. */
+/**
+ * Waits until the open canvas has no edit waiting to save and no save in flight.
+ * A seeded edit made while the canvas's own debounced save is pending conflicts
+ * with it, and the canvas's retry then lands as one more revision later on.
+ */
+async function canvasSaved(page: Page): Promise<void> {
+  const root = page.locator("html");
+  await expect(root).toHaveAttribute("data-aiden-dirty", "0");
+  await expect(root).toHaveAttribute("data-aiden-saving", "0");
+}
+
+/** Changes the saved canvas through the canvas's own save, once its own saves are done; the open canvas reloads it. */
 async function editCanvas(aiden: AidenE2e, chatId: string, edit: (doc: Doc) => Doc): Promise<void> {
+  await canvasSaved(aiden.page);
   const workspaceId = await workspaceIdOf(aiden.userDataDir);
   const doc = await aiden.page.evaluate((id) => (window as unknown as Ipc).aidenAPI.ipc.invoke<Doc>("designCanvas:get", id), chatId);
   const next = edit(structuredClone(doc));
@@ -67,8 +79,9 @@ async function placeApps(aiden: AidenE2e, frames: Array<{ title: string; route: 
   await designCanvas(aiden.page).getByRole("button", { name: "Fit to screen" }).click();
 }
 
-/** The saved canvas once its revision has held still for a second (the canvas's own debounced saves are done). */
+/** The saved canvas once the open canvas has nothing left to save and the revision has held still for a second. */
 async function settledCanvas(aiden: AidenE2e): Promise<Doc> {
+  await canvasSaved(aiden.page);
   let last = -1;
   let doc: Doc | undefined;
   await expect
