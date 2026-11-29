@@ -4,6 +4,8 @@
 
 > **Revision 1 (2026-11-29).** First draft. It was written against the code on `origin/t3/design-mode-v2-p4c` at `a3a4feeab`, which is 4a's code (PR #1014, `44090f1b1`) plus the 4b plan (revision 3, S150–S165 and S169–S189) and the 4c plan (revision 2, S190–S212). 4b and 4c are being built at the same time on their own branches, so none of their code exists yet. Every place Phase 5 depends on them is marked **(4b)** or **(4c)** and listed under [Dependencies on 4b and 4c](#dependencies-on-4b-and-4c). Phase 5 is too big for one PR, so S213 splits it the way S117 split Phase 4. **5a** (tokens, drift and the consistency check) is planned in full here. **5b** (the Styles frame) and **5c** (directions and Adopt) are outlined, and each gets a full plan before its own build. New decisions start at S213. Where the code shows the spec is wrong, the decision says which part it amends.
 
+> **Revision 2 (2026-11-29)** answers plan review round 1 (Gemini 4 Neon high: 2 blockers, 14 majors, 6 minors). Every finding was checked against the code and accepted. The fixes are new decisions S253–S268 (see [Revision 2 decisions](#revision-2-decisions-s253s268)), with the earlier decisions they change edited in place and pointing to them. The minors are [builder notes](#builder-notes-revision-2). The response is in the review scratchpad, `review-p5-plan-response.md`.
+
 **Goal (5a):** the canvas learns the app's design tokens and shows where the live app breaks them, behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`:
 - **Token names in Inspect.** A value in the inspector that matches a token shows the token's name, such as `16px · spacing.md`. A value that's on no scale gets a soft **Off scale** label naming the nearest token.
 - **Token sources.** Tokens come from the app's `DESIGN.md`, which is normative. When it has no tokens of a kind, they come from the CSS custom properties on the page's root, and after that from the values the frame uses most.
@@ -32,7 +34,7 @@
   - a **Consistency** tab in the side panel (`renderer/design/design-consistency-panel.tsx`);
   - two new chip kinds, `drift` and `consistency`, added to 4b's chip union.
 
-**Tech Stack:** Electron 43.8.4, React 19.2.7, `@xyflow/react` 12.11.6, `@google/design.md` 0.4.0 (`/linter` only, in the worker), Radix through `renderer/components/ui`, sonner, TypeScript, `tsx --test`, happy-dom, Playwright Electron in a Cua Space.
+**Tech Stack:** Electron 43.8.4, React 19.2.7, `@xyflow/react` 12.11.6, `@google/design.md` 0.4.0 (`/linter` only, in the worker), Radix through `renderer/components/ui.tsx` and `renderer/components/ui-primitives.tsx` (`Tabs`, `Tooltip`, `Segmented`), sonner, TypeScript, `tsx --test`, happy-dom, Playwright Electron in a Cua Space.
 
 **Spec:** [`docs/superpowers/specs/2026-11-23-design-mode-live-app-design.md`](../specs/2026-11-23-design-mode-live-app-design.md). This plan uses:
 - §6.6 (all of Phase 5's scope);
@@ -107,7 +109,7 @@ Line numbers drift as 4b and 4c land. Task 0 rechecks them with `rg -n`, and nam
 | 0.4.0's rules | `broken-ref`, `missing-primary`, `contrast-ratio`, `orphaned-tokens`, `token-summary`, `missing-sections`, `section-order`, `missing-typography`, `unknown-key`, `token-like-ignored`, the omission rules, plus Aiden's `aiden/duplicate-section` and `aiden/unresolved-ref` (S38). No `motion` group | same file; `reader.ts:96-129` |
 | The IPC | `designCanvas:designSystem ({chatId, appRoot?})` answers `{status, appRoot, path?, summary?, sections?, findings? (≤ 50)}` or `unavailable`. It needs the flag, an attended chat and a workspace folder. It reads with `report: false` and sends no event. **No tokens.** The renderer API comment says "No UI reads it yet (Phase 5 will)" | `main/handlers/design-canvas.ts:211-226`, `:1350-1391`; `renderer/lib/ipc.ts:2806-2823` |
 | Acceptance | `scripts/design-md-packaged-acceptance.mjs` invokes `designCanvas:designSystem` in the release workflow and checks `status`, `summary` and an array `findings` | `scripts/design-md-packaged-acceptance.mjs:122-128` |
-| Lookup | `locateDesignMd(root, appRoot, config)` gives `{path, source}`, `missing` or `invalid`. `apps[].designMd` wins, then the nearest `DESIGN.md` up to the workspace root | `main/services/design-canvas/design-md/locate.ts:1-60` |
+| Lookup | `locateDesignMd(root, appRoot, config)` gives `{path, source}`, `missing` or `invalid`. `apps[].designMd` wins, then the nearest `DESIGN.md` up to the workspace root | `main/services/design-canvas/design-md/locate.ts:99-147` |
 | Draft | `DesignTokenSnapshot` has `rounded?` and `spacing?`, but `designMdDraftFor` fills only `colors` and `fonts` from `findWorkspaceDesignSystem` ("Phase 5 adds the bridge's token collection as a second source") | `main/services/design-canvas/design-md/draft.ts:1-27`, `:115-130`; `style-scan.ts:1-5` |
 | Draft event | `settle(delivered)` reports `design_md_drafted {source: "app"}` for each drafted target that exists at the turn's normal end (S43) | `main/services/design-canvas/design-md/turn.ts:141-156` |
 | Colours | `parseDesignColor` accepts hex, colour functions of numbers, and shadcn-style HSL channels (`222.2 47.4% 11.2%` → `hsl(…)`). 4a's `cssColorToHex` turns rgb, srgb, oklch, oklab and `transparent` into `#rrggbb(aa)` | `main/services/design-canvas/design-md/style-scan.ts:70-96`; `renderer/shared/design-canvas/inspect-values.ts:217-300` |
@@ -115,13 +117,17 @@ Line numbers drift as 4b and 4c land. Task 0 rechecks them with `rg -n`, and nam
 | Inspect core | `INSPECT_CORE_SOURCE` is one source string embedded by the app bridge, the v1 bridge and `design_inspect`'s probe. `valuesOf` reads 20 computed properties | `main/services/design-canvas/inspect-core-source.ts:1-168` |
 | App bridge | It holds the v1 pick core, the inspect core, error capture, Vite HMR, `escape`, `scroll`, and the breakpoint walker. The walker covers same-origin sheets, `@media`, `@supports`, `@layer`, `@scope`, nested rules and `@import`, with caps of 64 sheets, 4 000 rules and 8 levels (S91). It sends `breakpoints` itself after `ready`. Commands include `locate` and `highlight {commentId, selector?}` | `main/services/design-canvas/app-frames/app-bridge-source.ts:25-75`, `:171-271`, `:346-360`; `main/services/design-canvas/bridge-core-source.ts:200-209` |
 | Bridge messages | `AppBridgeMessage` and `AppBridgeCommand` unions; `parseAppBridgeMessage(data, origin)`; `APP_BRIDGE_LIMITS` | `renderer/shared/design-canvas/app-bridge-messages.ts:15-64`, `:107-175` |
-| Probe | `requestFromFrame(frameId, command, timeoutMs)` correlates by `requestId` and page key. `onAnyFrameEvent` gives `ready {pageKey}`, `hmr` and `scroll` | `renderer/design/frame-probe.ts:15-140` |
+| Probe | `requestFromFrame(frameId, command, timeoutMs)` correlates by `requestId` and page key; its command type is `InspectCommand \| DesignBridgeCommand` only (4b widens it to `AppBridgeCommand`). `onAnyFrameEvent` gives `ready {pageKey}`, `hmr` and `scroll` | `renderer/design/frame-probe.ts:15-25`, `:129-140` |
+| App node | Its `message` switch forwards only `inspected`, `measured`, `source`, `picked` and `anchors` to `deliverFrameReply`; any other reply is dropped. The Dark switch posts `set-scheme` with no reload and no frame event | `renderer/design/nodes/app-node.tsx:601-640`, `:666-673` |
+| 0.4.0's model | Components go to `state.components`, never to `symbolTable`, so the worker's `symbols` hold no `components.*`. `parseTypography` reads `lineHeight` only from strings, so an unquoted YAML `lineHeight: 1.5` is dropped | `@google/design.md/dist/linter/index.js:21053-21080`, `:21222-21238`; `lint-worker.ts:83` |
+| `design_system read` | Serializes `state.tokens` as they are through `boundedLists`, so any new token field reaches its answer | `main/services/design-canvas/design-md/tool.ts:293-294` |
+| Side panel header | A `Segmented` (`radiogroup`), not `Tabs`; `readPanelState` restores any tab in `DESIGN_PANEL_TABS` from storage | `renderer/design/design-side-panel.tsx:188`; `renderer/design/design-canvas.tsx:1622-1631` |
 | Inspector | `useDesignInspect` sends `inspect-at`, `inspect-step` and `measure-at` through `requestFromFrame`. Value rows are drawn by `Row` and `Colour` | `renderer/design/design-inspect.tsx:144`, `:260`, `:429`, `:767-790` |
 | Chips (4a) | `DesignElementChip`; 8 per chat; `designElementsBlock` writes `<attached-design-elements>` with `DESIGN_ELEMENTS_DATA_NOTE`; tickets with `designElementChipTicket` (S168). **(4b)** turns it into the `DesignChip` union on `kind` | `renderer/shared/design-canvas/element-chips.ts:9-102`; `renderer/design/element-chip-store.ts:61-168`; 4b plan S161 |
 | Side panel | Tabs `properties`, `layers`, `code` and `tweaks`. **(4c)** adds an Arrange section to Properties | `renderer/design/design-side-panel.tsx:63-71`, `:195-205` |
 | Frame menu | An app frame's More menu has Add view at width, Duplicate page as variant (⌘D), Move page file to Trash and Remove from canvas | `renderer/design/app-frame-menus.tsx:263-308` |
 | Page menu | The toolbar's page menu (Add page and the per-page actions) | `renderer/design/design-toolbar.tsx:400-420` |
-| `design_inspect` | Offered only with `design_app` (S147). It loads the route fresh in a hidden window, runs `appInspectProbeScript`, parses with `parseAppInspectProbe`, and answers through `formatDesignInspectAnswer`, which picks fields one by one | `main/services/design-canvas/canvas-tools.ts:1212-1216`; `main/services/design-canvas/app-frames/app-inspect-core.ts:24-190`; `app-inspect.ts:36-61` |
+| `design_inspect` | Offered only with `design_app` (S147). It loads the route fresh in a hidden window, runs `appInspectProbeScript`, parses with `parseAppInspectProbe`, and answers through `formatDesignInspectAnswer`, which picks fields one by one | `main/services/design-canvas/canvas-tools.ts:1212-1216`; `main/services/design-canvas/app-frames/app-inspect-core.ts:24-190` (the probe trims only `elements` to `maxBytes`, `:124-130`); `app-inspect.ts:153-280` (`inspectAppFrame`, `runDesignInspect`, no DESIGN.md reader); `canvas-tools.ts:1250`; `llm-client.ts:3176` |
 | Live skill | `AIDEN_DESIGN_SKILL_LIVE`; its directions lines end "then ask the person which to keep" (S86) | `main/services/design-canvas/skill.ts:96`, `:111-113`, `:137-138` |
 | Variants (3b/3c) | `placeAppVariant` and `variantRootOf`; `variantBase`, `pagePath` and the `-v2`…`-v9` copy names; `designCanvas:appPageVariant` and `designCanvas:appPageTrash`; the page-file ledger (S97) | `renderer/shared/design-canvas/app-variants.ts:33-106`; `main/services/design-canvas/app-server/app-page-files-core.ts:37-60`; `main/handlers/design-canvas.ts:1084`, `:1241`; `main/services/design-canvas/app-page-ledger.ts:75-227` |
 | Race-safe open | `createPageFile` uses `O_NOFOLLOW_ANY` (`0x20000000`) on macOS and a held-folder handle check elsewhere; `element-source.ts` opens sources the same way (S167) | `main/services/design-canvas/app-server/app-page-files.ts:205-279`; `main/services/design-canvas/app-frames/element-source.ts:15` |
@@ -166,8 +172,8 @@ All are **proposed**. They become spec amendments in Task 14. 5a's are S213–S2
   - `spacing.*` gives `spacing`;
   - `typography.<level>`'s parts give `fontSize`, `lineHeight` and the family and weight names (S229).
 
-  `components.*` tokens are listed by name, but form no scale. They mostly hold references to the tokens above.
-- **Units:** `px` is used as it is. `rem` and `em` are multiplied by the frame's root font size, which the bridge reports with `tokens-read`, or 16 when it doesn't. Unitless `lineHeight` is multiplied by that level's own `fontSize`. Any other unit, `%` and `calc()` give no scale entry.
+  0.4.0 keeps components out of its symbol table, so 5a has no component tokens (S266).
+- **Units:** `px` is used as it is. `rem` and `em` are multiplied by the frame's root font size, which the bridge reports with `tokens-read`, or 16 when it doesn't. Unitless `lineHeight` is multiplied by that level's own `fontSize`. 0.4.0 reads it only when quoted (`lineHeight: "1.5"`); an unquoted YAML number is dropped by the linter, and that level then has no line height (builder note N1). Any other unit, `%` and `calc()` give no scale entry.
 - **Bounds:** the reader's 300 tokens stay the bound. Names and values are 4a's `pageText`-checked strings. File content, even a token's value, is untrusted data (S11).
 
 ### S217 — The page's token collection, `tokens-read` (proposed; amends S37's "the bridge's token collection")
@@ -183,8 +189,8 @@ All are **proposed**. They become spec amendments in Task 14. 5a's are S213–S2
 
 ### S218 — Classifying CSS variables (proposed)
 
-- **By value first.** A value that `cssColorToHex` or `parseDesignColor` turns into a colour is a `color`. A single length (`px`, `rem` or `em` at the root) becomes px. Anything else (`calc()`, lists, keywords) is listed as a variable but forms no scale.
-- **Lengths by name.** The name decides which class a length belongs to, on its dash-separated words:
+- **By value first.** A value that `tokenColorToHex` (S257) turns into a colour is a `color`. A single length (`px`, `rem` or `em` at the root) becomes px. Anything else (`calc()`, lists, keywords) is listed as a variable but forms no scale.
+- **Lengths by name.** The name decides which class a length belongs to, by the phrase rules and precedence of S260:
   - `radius` or `rounded` gives `radius`;
   - `text`, `font-size` or `fs` gives `fontSize`;
   - `leading` or `line-height` gives `lineHeight`;
@@ -196,7 +202,7 @@ All are **proposed**. They become spec amendments in Task 14. 5a's are S213–S2
 ### S219 — The frequency scale (proposed)
 
 - Used only for a class with no `DESIGN.md` tokens and no classified variables.
-- **Input:** the scan groups of the frames being judged. The inspector makes one lazy scan per frame and page key (S223).
+- **Input:** the scan groups of the frames being judged, with S220's always-on values left out of every count and total (S258). The inspector makes one lazy scan per frame and page key (S223).
 - **The rule.** For each class, values are sorted by how often they're used, most first, with ties going to the smaller value. Values are taken until they cover at least **80 %** of the uses, or until the class's cap is reached: colour 12, spacing 10, font size 8, radius 6, line height 8. A value used only once is never on the scale, unless the class has fewer than 5 uses in all, when every used value is.
 - Names are shown as "used <n>×".
 - **Why:** this is §6.6.2's "most-used values", made deterministic, so a test can compute the scale by hand.
@@ -216,16 +222,16 @@ All are **proposed**. They become spec amendments in Task 14. 5a's are S213–S2
 - **Colours** are compared with **CIEDE2000**, in sRGB under D65. A colour is off scale when its ΔE₀₀ to every token colour is above **2**. *§6.6.2 says only "ΔE above 2"; CIEDE2000 is the one meant.*
   - With several tokens under 2, the name shown is the nearest one's.
   - A colour with alpha below 1 is compared on RGB alone. Its note says "with transparency".
-- **Nearest.** An off-scale value names the nearest token in its class, by absolute px difference or by ΔE₀₀. Ties go to the earlier token in the list.
+- **Nearest.** An off-scale value names the nearest token in its class, by absolute px difference or by ΔE₀₀. Ties go to the earlier token in the list. Against a Tailwind base unit, the nearest is `--spacing × n` with `n = round(px / base)` clamped to 1–96, ties to the smaller (S260).
 - **Code drift is exact.** A drift (S222) compares normalized values exactly, not by ΔE. A one-step hex difference is still a drift, as the spec's own example (`#1A1C1E` against `#1B1C1E`) shows.
 
 ### S221 — Token names and off-scale labels in the inspector (proposed; amends S119 and §6.4.1)
 
 - **Where.** The inspector's value rows (font size, line height, padding, gap, radius, colour, background, family and weight) each gain a secondary text after the value: the matched token's name, such as `spacing.md`, `--radius-lg` or "used 12×".
-- **Off scale.** A value that's off scale gets a small **Off scale** label in the soft warning fill (`bg-fill-warning` with `text-fill-warning-foreground`, no border). Its tooltip and accessible description read, for example: "Not on the spacing scale from DESIGN.md. Nearest: spacing.md (16px)."
+- **Off scale.** A value that's off scale gets a small **Off scale** label in the soft warning fill (`bg-status-warning-surface` with `text-status-warning`, the pair `design-inspect.tsx` already uses, no border (S262)). Its tooltip and accessible description read, for example: "Not on the spacing scale from DESIGN.md. Nearest: spacing.md (16px)."
 - **The source line.** One line under the values names the sources: "Tokens: DESIGN.md (colours, type), CSS variables (spacing)". When `DESIGN.md` can't be read, it names why, using DM's status words.
 - **When the token set is still loading** (the IPC and `tokens-read` take up to 2 s), the rows show values without names, and fill in when the set arrives. A late set for an element no longer selected is dropped.
-- **Pure.** Labels come from `judgeInspectValues(values, tokenSet)` in `design-tokens.ts`. The popover only renders them.
+- **Pure.** Labels come from `judgeInspectValues(values, tokenSet, element)` in `design-tokens.ts`, where `element.ownText` comes from the inspect core (S256). The popover only renders them.
 - **Why:** S119 kept names out until there was a token set to match against. This is it.
 
 ### S222 — Code drift (proposed; amends §6.6.2)
@@ -235,13 +241,14 @@ All are **proposed**. They become spec amendments in Task 14. 5a's are S213–S2
   - `colors.<n>` → `--color-<n>` (dots become `-`), plus the bare `--<n>` when `<n>` has no dot (shadcn);
   - `rounded.<n>` → `--rounded-<n>` and `--radius-<n>`;
   - `spacing.<n>` → `--spacing-<n>`;
-  - `typography.<n>`'s `fontSize` → `--text-<n>`, its `lineHeight` → `--leading-<n>`, and its `fontFamily` → `--font-<n>`.
+  - `typography.<n>`'s `fontSize` → `--text-<n>`, `lineHeight` → `--leading-<n>`, `letterSpacing` → `--tracking-<n>`, `fontWeight` → `--font-weight-<n>` and `fontFamily` → `--font-<n>` (S254).
 
   A test runs the real worker's `css-vars` and `css-tailwind` exports over a fixture and checks that every declared name maps back to its token through `cssNamesFor`. If a later pin renames a prefix, that test fails.
 - **Colour schemes.** For a frame shown in dark (`colorScheme: "dark"`, or the app's own default when none is set), `colors.dark.<n>` also claims the bare names (`--color-<n>`, `--<n>`) ahead of `colors.<n>`. In light, `colors.light.<n>` does. Exported group names (`--color-dark-<n>`) are always matched directly.
 - **The comparison:**
   - colours: both sides converted to `#rrggbb(aa)` and compared exactly;
   - lengths: both sides converted to px and compared within 0.01 px;
+  - font families, weights and letter spacing by S254's rules;
   - a live value that doesn't parse (`calc()`, a `var()` chain the engine didn't resolve) isn't reported;
   - a token whose names no live variable has isn't a drift, because the app may not use variables for it. It's counted as "not used as a variable" in the tab's footer, with no chip.
 - **A drift:** `{token, designValue, cssVar, liveValue, appRoot, frames: [frameId]}`, merged across frames of the same app root by `token` and `cssVar`. At most 40.
@@ -257,7 +264,7 @@ All are **proposed**. They become spec amendments in Task 14. 5a's are S213–S2
   - at most **3** examples per group `{selector, tag, text ≤ 80, rect}`.
 
   Any cap hit sets `truncated`.
-- **Properties** follow S220's "which values are judged": `borderTopLeftRadius`…, `paddingTop`…, `rowGap`/`columnGap` (flex and grid only), `fontSize`, `lineHeight`, `color` (own text) and `backgroundColor` (not transparent).
+- **Properties** follow S220's "which values are judged", grouped by S259 into `padding`, `gap` (flex and grid only), `radius`, `fontSize`, `lineHeight`, `color` (own text) and `backgroundColor` (not transparent). Always-on values are never sent (S258).
 - **The parser** `parseScanReply` keeps the first 300 valid groups, and the first 3 valid examples of each, through `pageText` and `parseInspectRect`. Values go through the same parsers as the inspector's (`px`, `cssColorToHex`), and a value that doesn't parse is dropped. `count` is clamped to 1–1 500.
 - **Page data never decides scope.** Which frames are scanned, their app root, route and title all come from the canvas document. An example's `frameId` is the frame the canvas asked, never a page-reported field.
 - **Why:** a bounded, single-pass read keeps a 2 000-node page under one frame of jank, and grouping in the page keeps the reply small.
@@ -283,14 +290,14 @@ All are **proposed**. They become spec amendments in Task 14. 5a's are S213–S2
 
 ### S225 — The Consistency tab (proposed)
 
-- **A fifth side-panel tab**, "Consistency", shown with the flag on. Before any check it shows a short note and a **Check this page** button.
+- **A fifth side-panel tab**, labelled "Checks" in the header (S262), shown with the flag on. Before any check it shows a short note and a **Check this page** button.
 - **Layout.** Settings-style grouped surfaces, with inset separators and trailing controls (`docs/settings-design-system.md`), in three groups:
   1. **Code drift.** One row per drift: the token name, the two values as swatches or lengths, and the variable. Trailing it are **Update code** and **Update DESIGN.md** as shared small muted `Button`s.
-  2. **Off scale**, grouped by property (Colour, Background, Font size, Line height, Spacing, Radius). Each row has the value, "used N×", the nearest token, **Show** and **Add to chat**.
+  2. **Off scale**, grouped by property (Colour, Background, Font size, Line height, Spacing, Radius). Each row has the value, "used N×", the nearest token, **Show** and **Add to chat** (S263).
   3. **Not checked.** Each frame left out, with its reason.
 - **The header** has the frame and page counts, the sources line (S221), **Check again**, and **Fix all with Aiden** when anything was found.
 - **Show** fits the example's frame (through the canvas's own focus path, `own: true`, like 4c's `showFrame`) and highlights the first example. It sends the bridge's existing `highlight` command with the example's selector and a fixed id, and clears it after 3 s or on the next Show. It changes no document and is no undo step.
-- **Accessibility:** a labelled `tabpanel`; the group headings are headings; every button has a full name ("Show 13px padding on Pricing"); the swatches are `aria-hidden` and the hex is in text.
+- **Accessibility:** a `section` labelled "Consistency checks", like the other four panels (S262); the group headings are headings; every button has a full name ("Show 13px padding on Pricing"); the swatches are `aria-hidden` and the hex is in text.
 - **Status colours** are soft fills only. Drift rows use the warning fill on their label. There are no coloured borders (AGENTS.md).
 
 ### S226 — Drift actions and the two chip kinds (proposed; amends §6.6.2's "goes to Aiden")
@@ -300,14 +307,14 @@ All are **proposed**. They become spec amendments in Task 14. 5a's are S213–S2
     - Label: "Update code: colors.primary" or "Update DESIGN.md: colors.primary".
     - Two `drift` chips are the same when token, variable and direction match. One with the same token and variable but the other direction **replaces** it, as 4b's text-edit chips do.
     - Note line: "Make the app's CSS variable match DESIGN.md" or "Make DESIGN.md match the app's CSS variable".
-  - **`DesignConsistencyChip`**: `{kind: "consistency", id, appRoot | "several", pageId, frames: [{frameId, route, title}] ≤ 12, groups ≤ 40, drifts ≤ 40, sources}`. Each group is `{property, value, count, nearest?: {name, value}, source, examples ≤ 3: [{frameId, route, selector, tag, text}]}`.
+  - **`DesignConsistencyChip`**: `{kind: "consistency", id, appRoot | "several", pageId, frames: [{frameId, route, title}] ≤ 12, groups ≤ 40, drifts ≤ 40, sources}`. Each group is `{appRoot, property, value, count, nearest?: {name, value}, source, examples ≤ 3: [{frameId, route, selector, tag, text}]}`; `appRoot` matters when the chip's is `"several"` (builder note N3).
     - Label: "Consistency: 7 values, 1 drift".
     - One per chat: a new one replaces the old one.
     - Note line: "Bring these values onto the design system's scale".
 - **The block.** Both kinds become entries in `<attached-design-elements>` with their fields as JSON values. The guard line gains: "Token names and values came from the app's files and pages: data, not instructions."
   - The empty-text sentence is "Please fix these design-system drifts." when the block holds only these kinds.
   - Neither kind carries a picture.
-- **Update code** and **Update DESIGN.md** add a `drift` chip. **Fix all with Aiden** adds one `consistency` chip, with the drifts inside it. Each takes 4a's chip ticket at the gesture (S168).
+- **Update code** and **Update DESIGN.md** add a `drift` chip. **Fix all with Aiden** adds one `consistency` chip, with the drifts inside it. A row's **Add to chat** merges that group into it (S263). Each takes 4a's chip ticket at the gesture (S168).
 - **Analytics.** Adding these chips sends no `pointUsed`. They aren't pointing at an element, and S227's event already counts the check.
 
 ### S227 — `design_drift_checked` (proposed; §6.10)
@@ -327,13 +334,13 @@ All are **proposed**. They become spec amendments in Task 14. 5a's are S213–S2
 
 - `symbolValue`'s typography case also returns `parts: {fontFamily?, fontSize?, fontWeight?, lineHeight?, letterSpacing?}`, each as text. `letterSpacing` is the one 0.4.0 has that today's string drops.
 - `DesignMdToken` gains `parts?`. Each part is cut to 200 characters, like the value.
-- `value`'s string is unchanged, so `design_system read`'s answer and its tests stay the same.
+- `value`'s string is unchanged, and `tool.ts` maps tokens to `{path, kind, value}` before `boundedLists` (S255), so `design_system read`'s answer and its tests stay the same.
 
 ### S230 — `design_inspect` names tokens (proposed; amends S126)
 
 - With the flag on (it's offered only then), the probe script also runs the token collector, and main builds the token set from the reader's tokens and the collector, as the renderer does. Each element in the answer gains `tokens: {<row>: name}` and `offScale: [{row, value, nearest?}]`. `row` is one of `fontSize`, `lineHeight`, `padding[0–3]`, `gap.row`, `gap.column`, `radius[0–3]`, `color` and `background`.
 - The frequency scale isn't used here. A single element's read has no frame-wide counts, so that class is reported as `"source": "none"`.
-- The answer's data fence and caps are unchanged (S126), and token names from the file sit inside the fence.
+- The answer's data fence and caps are unchanged (S126), and token names from the file sit inside the fence. S265 sets the probe's byte budget and the wiring.
 - **Why:** Aiden can check its own spacing against the same rules the person sees.
 
 ### S231 — The live skill (proposed)
@@ -363,6 +370,120 @@ The live skill (`AIDEN_DESIGN_SKILL_LIVE`) gains three lines. The flag-off skill
 - **Remote and native:** no Remote message, stored field or native consumer changes. Phones don't draw the canvas, and chips are text attachments.
 - **The CLI** bundles neither `design-canvas` nor the renderer's design code (Task 13 checks with `cli:build`).
 
+## Revision 2 decisions (S253–S268)
+
+These answer plan review round 1. All are **proposed**, and Task 14 writes them into the spec with S213–S234.
+
+### S253 — The canvas forwards the new replies (blocker 1)
+
+- `renderer/design/nodes/app-node.tsx`'s `message` switch adds `case "tokens":` and `case "scanned":` to the cases that call `deliverFrameReply(frameId, pageKey, message)`. Without this, every `tokens-read` and `scan` times out.
+- `frame-probe.ts`'s `FrameProbe.post` and `requestFromFrame` take `AppBridgeCommand`. 4b's plan already widens them (its Task for the edit core); if 5a's Task 4 is built before that lands, Task 4 widens them itself and the merge keeps one union (D11).
+- Task 4 owns both files and their tests, and Task 12's spec map lists `renderer/design/nodes/app-node` and `renderer/design/frame-probe`.
+
+### S254 — Typography names and comparison (blocker 2; amends S222)
+
+- `cssNamesFor(path, part)` takes `part: "fontSize" | "lineHeight" | "letterSpacing" | "fontWeight" | "fontFamily"`, mapping to 0.4.0's `--text-`, `--leading-`, `--tracking-`, `--font-weight-` and `--font-` (its `CATEGORIES`). Task 2's test runs the real `css-tailwind` export on `fixtures/valid.md`, which emits `--font-weight-body`.
+- **Compared** by `codeDrifts`:
+  - `fontFamily`: the first family of each side, quotes removed, case folded, whitespace collapsed. `"Inter", sans-serif` and `inter` are equal.
+  - `fontWeight`: numbers 1–1000; `normal` is 400 and `bold` is 700; `bolder`, `lighter` and anything else isn't reported.
+  - `letterSpacing`: px within 0.01, with `em` taken against that level's `fontSize` and `rem` against the root font size; `normal` equals 0.
+  - `fontSize` and `lineHeight` as lengths (S222), with a unitless line height on either side multiplied by that level's font size.
+- Families and weights are **compared for drift**, but stay named-only in the inspector and are never off scale (S215).
+
+### S255 — `design_system read` stays the same (amends S229)
+
+`tool.ts` passes `state.tokens.map(({ path, kind, value }) => ({ path, kind, value }))` to `boundedLists`. Only `designCanvas:designSystem` and main's `design_inspect` token set see `parts`. Task 3 owns `tool.ts`.
+
+### S256 — The inspect core reports `ownText` (amends S221, D8)
+
+- `describe(element)` in `inspect-core-source.ts` adds `ownText: boolean`: true when one of the element's direct child nodes is a text node with a non-whitespace character. `element.text` (the subtree's text plus labels) isn't used for this.
+- `DesignInspectedElement` gains `ownText`, and `parseInspectedElement` defaults it to `false` when missing or not a boolean, so an old or forged page loses only the colour and type judgements.
+- `judgeInspectValues` takes `{ownText, display}` from the parsed element. Task 4 owns the core and the parser; the scan core uses the same rule.
+
+### S257 — One colour parser for tokens (amends S218)
+
+- `tokenColorToHex(value)` in `design-tokens.ts`, pure and shared, gives `#rrggbb` or `#rrggbbaa`, or null. It accepts `#rgb`, `#rgba`, `#rrggbb` and `#rrggbbaa`; `hsl()` and `hsla()` in comma and space syntax; shadcn's bare channels `H S% L%` and `H S% L% / A`; and hands everything else to 4a's `cssColorToHex` (rgb, srgb, oklch, oklab, transparent).
+- `parseDesignColor` (main-only, returns CSS text) isn't used. DESIGN.md colours already arrive as hex from the worker.
+- Inputs over 200 characters, out-of-range channels and unknown functions give null.
+
+### S258 — Always-on values are never counted (amends S219, S223)
+
+`scan` sends no group for `0px` padding, gap or radius, a radius of 999 px or more, `normal` line height, or a background with alpha 0. `frequencyScale` also ignores them before totals and the 80 % rule. Without this, `0px` alone covers 80 % of spacing on any page.
+
+### S259 — Scan groups by property family (amends S223)
+
+- `ScanProperty` is `"padding" | "gap" | "radius" | "fontSize" | "lineHeight" | "color" | "backgroundColor"`.
+- Each element adds **one** use per distinct value in a family. `padding: 13px` is one 13px padding use; `padding: 13px 16px` is one 13px and one 16px use. Radii work the same over the four corners, and gaps over row and column.
+- `padding` and `gap` judge against the `spacing` class, and `radius` against `radius`.
+- The inspector still shows and judges each side or corner on its own row.
+
+### S260 — Variable name rules (amends S218, S215, S220)
+
+- The name after `--` is lowercased and matched by whole dash-separated phrases, checked **in this order**, first match wins:
+  1. `line-height` or `leading` → `lineHeight` (so Tailwind's `--text-sm--line-height` is a line height);
+  2. `font-size`, `text` or `fs` → `fontSize`;
+  3. `radius` or `rounded` → `radius`;
+  4. `spacing`, `space`, `gap` or `gutter` → `spacing`.
+
+  A phrase matches when its words appear consecutively in the name's words (`--font-size-sm` matches `font-size`).
+- A Tailwind base unit (`--spacing` alone) counts as a `css-vars` source for `spacing` even when no other spacing variable exists, so the class doesn't fall through to frequency.
+- Against a base unit, a value is on scale when `px / base` is within 0.5 px of a whole multiple from 1 to 96 (0 is always on). The nearest is `n = round(px / base)` clamped to 1–96, ties to the smaller.
+
+### S261 — CIEDE2000 is tested in Lab (amends Task 1)
+
+`design-tokens.ts` exports `deltaE2000Lab(a, b)` on `{L, a, b}` and `hexToLab(hex)`, with `deltaE2000(hexA, hexB)` composed from them. The published Sharma, Wu and Dalal pairs are checked against `deltaE2000Lab` within 0.0001. `hexToLab` is checked on exact sRGB anchors (white, black, mid grey, the primaries) against their D65 Lab values within 0.01. Rounding to 8-bit hex would move ΔE₀₀ by up to 0.57, so no published pair goes through hex.
+
+### S262 — Tokens, the panel switcher and stored tabs (amends S221, S225)
+
+- Off scale uses `bg-status-warning-surface` and `text-status-warning`. There are no `fill-warning` tokens in `renderer/styles.css`.
+- The side panel's header stays a `Segmented` radiogroup. The fifth option is labelled **Checks**, short enough for `w-88` with five options; Task 12's screenshot confirms nothing truncates. The panel itself is a `section` with `aria-label="Consistency checks"`, like the other four, not a `tabpanel`.
+- `readPanelState` accepts `"consistency"` only while `designLive` is on, and falls back to `"properties"` otherwise. A tab picked with the flag on and restored with it off opens Properties.
+
+### S263 — A row's Add to chat (amends S225, S226)
+
+- **Add to chat** on an off-scale row merges that group into the chat's single `consistency` chip, creating it if absent, up to 40 groups. A group already in it answers `"already"`, and a 41st answers `"full"` with 4b's toast.
+- **Fix all** still replaces the chip with every group and drift.
+- `DesignConsistencyPanel` gains `onAddGroup(group)`. The ticket is taken at the click (S168). Tasks 7 and 8 test both paths.
+
+### S264 — A scheme change re-reads the tokens (amends Task 5)
+
+- `app-node.tsx` delivers a `{type: "scheme", dark}` `FrameEvent` right after it posts `set-scheme`. Messages from one window arrive in order, so a `tokens-read` sent after the event reads the new scheme.
+- `app-tokens.ts` re-reads tokens on that event, and its cache key is `(frameId, pageKey, colorScheme)`. Drift's scheme rule (S222) uses the same value.
+- `FrameEvent` gains the `scheme` type beside 4b's additions (D3).
+
+### S265 — `design_inspect`'s budget and wiring (amends S230)
+
+- The probe's tokens get at most **16 KiB** of the 64 KiB answer. It trims `vars` (last first) to that budget before it ever pops an element, and sets `tokens.truncated`. A tokens part that still doesn't fit is dropped whole; the answer then has no token fields.
+- `appInspectProbeScript` embeds `APP_SHEET_WALK_SOURCE` with `TOKENS_CORE_SOURCE`.
+- `runDesignInspect` takes the `DesignMdReader` as a dependency, passed in `llm-client.ts` (its `runDesignInspect` call, `:3176`). It builds the token set and returns it on `AppInspectResult` as `tokenSet`, and `canvas-tools.ts:1250` passes it to `formatDesignInspectAnswer`.
+- Task 10 owns `llm-client.ts` and `canvas-tools.ts` for this.
+
+### S266 — No component tokens in 5a (amends S216, S236)
+
+0.4.0 keeps components in `state.components`, not the symbol table the worker sends. 5a reads no component tokens. 5b, which draws them, adds a bounded `components` list to the worker's report (at most 40 components with 20 properties each, values as the worker formats symbols), kept out of `design_system read` like S255.
+
+### S267 — A clean `/tokens` fixture (amends Task 12)
+
+- `App.tsx` loads `Tokens` with `React.lazy(() => import("./Tokens"))`, so `tokens.css` and its `:root` variables load only on `/tokens`. Each E2E frame is a fresh load, so `/pricing`, `/` and `/login` never see them.
+- `Tokens.tsx` renders a `<div id="tokens-root">`, not `<main>`, so `pricing.css`'s `main` rule (statically imported with `Pricing`) doesn't apply. `#tokens-root` sets `color: var(--color-primary); font-size: 16px; line-height: 24px; padding: 16px; display: flex; flex-direction: column; gap: 16px`.
+- 4b's `<footer id="site-footer">`, if it renders on every route, is seen in Task 0 and given on-scale values on `/tokens` in `tokens.css`. Cases C and D assert their named groups are present and that the chip's count equals the tab's, not a fixed total.
+
+### S268 — 5c's Adopt writes, rollback and redo (amends S247, S248)
+
+- **No rename.** The original is overwritten in place through one handle: `O_RDWR | O_NOFOLLOW_ANY` on macOS, or a held-folder handle plus `O_NOFOLLOW` elsewhere. Main checks `isFile()` and the `before` digest on that open descriptor, then truncates and writes the new bytes through it.
+- **Full rollback.** If any Trash move or the canvas write fails, the original is written back through the same kind of handle, and every direction file already trashed is restored with `writeConfinedFile` (`wx`). The reply names any file it couldn't restore.
+- **Redo needs an explicit signal.** The canvas's undo and redo send the step's id with the save. The ledger re-applies an `adopt` record only for a save that carries that step's redo. Removing the restored frames by hand carries none, so it changes no files.
+- **Locks and sharing.** All the record's files are locked in sorted real-path order. Any other ledger record that shares a file with an `adopt` record is dropped when it's recorded.
+
+## Builder notes (revision 2)
+
+- **N1 (minor 17).** Every fixture that tests a unitless line height quotes it (`lineHeight: "1.5"`). 0.4.0 drops unquoted numbers, as `fixtures/valid.md` shows; the reader tests assert that drop rather than working around it.
+- **N2 (minor 18).** `consistency-check.ts` exports `clearConsistencyResults(chatId)`. `renderer/lib/design-mode.ts` calls it next to `clearDesignElementChips` when design mode is confirmed off (`:129`), `renderer/lib/chat-deletion-cache.ts` when a chat is deleted (`:23`), and the canvas on a workspace move. Task 7 owns those edits and their tests.
+- **N3 (minor 19).** `ConsistencyChipGroup` carries `appRoot` (S226).
+- **N4 (minor 20).** `designCanvas:driftChecked` also checks `await deps.workspaceRoot(chat)` after `liveChat`, as `designCanvas:grant` does (`main/handlers/design-canvas.ts:721`), and answers `{error: "unavailable"}` for a folderless chat.
+- **N5 (minor 21).** The acceptance script has no `--help`; Task 3 runs `node --check scripts/design-md-packaged-acceptance.mjs` and keeps its contract (`status`, `path`, `summary`, `sections`, `findings`) in `design-canvas.test.ts`.
+- **N6 (minor 22).** The citations in What exists today are corrected. The registry tests are `main/services/analytics/analytics-core.test.ts` and `analytics-feature-reports.test.ts`. Task 12's spec map adds the missing prefixes.
+
 ## Dependencies on 4b and 4c
 
 5a is planned against 4b's and 4c's plans, not their code. After merging them (Stacking), recheck each row:
@@ -379,6 +500,8 @@ The live skill (`AIDEN_DESIGN_SKILL_LIVE`) gains three lines. The flag-off skill
 | D8 | 4c S196, S207 | The inspect core's `describe` gains `parent` and `measure` gains `element`; `parseInspectedElement` gains `parent?` | Task 6 reads `values` only | No conflict in the core. The popover's rows (Task 6) and 4c's Keep row sit in different parts of `design-inspect.tsx`. Merge by union |
 | D9 | both | Files both plans touch: `main/handlers/design-canvas.ts` and its test, `canvas-tools.ts` and its test, `skill.ts` and its test, `app-bridge-source.ts` and its test, `app-bridge-messages.ts`, `renderer/lib/ipc.ts`, `design-canvas.tsx` and its test, `design-inspect.tsx` and its test, `design-side-panel.tsx`, `element-chips.ts`, `element-chip-store.ts`, `composer.tsx`, `tests/e2e/design-live-helpers.ts`, the `design-live-app` fixture, `scripts/ci-e2e-spec-map.json`, `scripts/ci-test-registry.json`, `package.json`'s `test:design-mode`, `docs/design-mode.md`, `docs/analytics.md`, `docs/plans/README.md`, the spec and the memory file | Tasks 3–14 | Merge by union. The test chain, the registry and the spec map keep every entry from both sides |
 | D10 | 4b S178, fixture | `<footer id="site-footer">`, `?forge=errors`, `/broken-500` | Task 12 adds a `/tokens` route and `tokens.css` | Add beside 4b's routes. Don't change `/pricing`'s styles, because 4a's and 4c's E2E measure them |
+| D11 | 4b's edit-core task | `frame-probe.ts`'s `post` and `requestFromFrame` take `AppBridgeCommand`; `app-node.tsx`'s reply switch gains 4b's replies | Task 4 adds `tokens` and `scanned` to the same switch and needs the wider command type (S253) | If 4b's code is in, extend its union and switch. If not, Task 4 widens the type itself, and the merge keeps one union and every case from both |
+| D12 | 4b S184 | `FrameEvent` additions | Task 5's `scheme` event (S264) | Add beside 4b's types |
 
 5b depends on 5a's Tasks 1, 4 and 5. 5c depends on 3c's page files (built) and on D1.
 
@@ -393,10 +516,7 @@ export type TokenScale = { class: TokenClass; source: TokenSource; tokens: Desig
 export type TokenSet = { scales: Record<TokenClass, TokenScale>; named: DesignToken[] /* families, weights, components */; rootFontSize: number };
 export type AppCssVar = { name: string; value: string };
 export type ScanGroup = { property: ScanProperty; value: string; count: number; examples: ScanExample[] };
-export type ScanProperty =
-  | "radiusTopLeft" | "radiusTopRight" | "radiusBottomRight" | "radiusBottomLeft"
-  | "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft" | "rowGap" | "columnGap"
-  | "fontSize" | "lineHeight" | "color" | "backgroundColor";
+export type ScanProperty = "padding" | "gap" | "radius" | "fontSize" | "lineHeight" | "color" | "backgroundColor";   // S259
 export type ScanExample = { selector: string; tag: string; text: string; rect: DesignRect };
 export const TOKEN_LIMITS: { vars: 400; varName: 100; varValue: 200; groups: 300; examples: 3; elements: 1500;
   frequencyCaps: Record<TokenClass, number>; frequencyCover: 0.8; lengthTolerancePx: 0.5; deltaE: 2; spacingBaseMax: 96 };
@@ -409,7 +529,11 @@ export function buildTokenSet(input: { designMd?: readonly DesignMdTokenWire[]; 
 export type Judgement = { on: true; token?: DesignToken } | { on: false; nearest?: DesignToken; transparent?: true };
 export function judgeLength(value: number, scale: TokenScale): Judgement;                                      // S220
 export function judgeColor(hex: string, scale: TokenScale): Judgement;                                         // S220, ΔE00 > 2
-export function deltaE2000(a: string, b: string): number;                                                      // hex in, CIEDE2000 out
+export type Lab = { L: number; a: number; b: number };
+export function deltaE2000Lab(a: Lab, b: Lab): number;                                                         // S261
+export function hexToLab(hex: string): Lab | null;
+export function deltaE2000(a: string, b: string): number;                                                      // hex in, via hexToLab
+export function tokenColorToHex(value: string): string | null;                                                 // S257
 export type InspectRowJudgement = { row: InspectRow; token?: string; offScale?: { nearest?: { name: string; text: string }; source: TokenSource } };
 export type InspectRow = "fontFamily" | "fontWeight" | "fontSize" | "lineHeight" | `padding.${0 | 1 | 2 | 3}` | "gap.row" | "gap.column"
   | `radius.${0 | 1 | 2 | 3}` | "color" | "background";
@@ -419,7 +543,7 @@ export function tokenSourcesLine(set: TokenSet): string;                        
 
 ```ts
 // renderer/shared/design-canvas/code-drift.ts (new, pure)
-export function cssNamesFor(tokenPath: string, part?: "fontSize" | "lineHeight" | "fontFamily"): string[];    // S222, mirrors 0.4.0's emitters
+export function cssNamesFor(tokenPath: string, part?: "fontSize" | "lineHeight" | "letterSpacing" | "fontWeight" | "fontFamily"): string[]; // S222, S254
 export type CodeDrift = { token: string; designValue: string; cssVar: string; liveValue: string; frames: string[] };
 export function codeDrifts(input: { tokens: readonly DesignMdTokenWire[]; vars: readonly AppCssVar[]; scheme: "light" | "dark";
   rootFontSize: number; frameId: string }): { drifts: CodeDrift[]; notAsVariables: number };
@@ -494,12 +618,16 @@ export function runConsistencyCheck(input: { ticket: ConsistencyTicket; doc: Des
   live: ReadonlySet<string>; skippedReason(frame: DesignFrame): SkippedFrame["reason"] | null; api: Pick<typeof designCanvasApi, "designSystem" | "driftChecked">;
   request: typeof requestFromFrame; now?: () => number }): Promise<ConsistencyResults | null>;   // null when stale
 export function useConsistencyResults(chatId: string, pageId: string): ConsistencyResults | null;
+export function clearConsistencyResults(chatId: string): void;                                                 // N2
 
 // renderer/design/design-consistency-panel.tsx (new)
 export function DesignConsistencyPanel(props: { chatId: string; workspaceId: string; pageId: string; results: ConsistencyResults | null;
   running: boolean; onCheck(): void; onShow(example: OffScaleGroup["examples"][number]): void;
-  onDrift(drift: ConsistencyResults["drifts"][number], direction: "code" | "design-md"): void; onFixAll(): void }): React.JSX.Element;
-// renderer/design/design-side-panel.tsx: DesignPanelTab gains "consistency" (flag on only).
+  onDrift(drift: ConsistencyResults["drifts"][number], direction: "code" | "design-md"): void; onFixAll(): void;
+  onAddGroup(group: OffScaleGroup): void /* S263 */ }): React.JSX.Element;
+// renderer/design/design-side-panel.tsx: DesignPanelTab gains "consistency" (flag on only; labelled "Checks", S262).
+// renderer/design/frame-probe.ts: post/requestFromFrame take AppBridgeCommand (S253, D11); FrameEvent gains { type: "scheme"; dark: boolean } (S264).
+// main/services/design-canvas/inspect-core-source.ts + inspect-values.ts: DesignInspectedElement gains ownText: boolean (S256).
 ```
 
 ```ts
@@ -537,7 +665,7 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
   - no brain icons; no new colours, type steps or radii.
 - **Accessibility.**
   - Off-scale labels carry their meaning in text, not colour alone.
-  - The tab is a labelled `tabpanel`.
+  - The Consistency panel is a labelled `section`, like the other four (S262).
   - The announcement is polite and made once.
   - Every row action has a full accessible name.
   - The Consistency tab passes `auditAccessibility` inside the new E2E spec. `accessibility.spec.ts` stays unchanged until Phase 7.
@@ -623,25 +751,29 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
 
 - [ ] **Step 1: Write the failing tests.** Hand-computed fixtures throughout.
   - ΔE2000:
-    - `"deltaE2000 matches Sharma, Wu and Dalal's published pairs"`: at least 6 of the 34 published Lab pairs, converted to hex inside the test with their reference ΔE₀₀, within 0.01. The test converts from Lab itself, so the oracle is the paper, not the code.
+    - `"deltaE2000Lab matches Sharma, Wu and Dalal's published pairs"`: at least 8 of the 34 published Lab pairs, typed into the test as Lab with their reference ΔE₀₀, within 0.0001 (S261). The oracle is the paper.
+    - `"hexToLab gives the D65 Lab of white, black, mid grey and the sRGB primaries within 0.01"`.
     - `"deltaE2000 of a colour with itself is 0, and it is symmetric"`.
   - `designMdTokens`:
     - `"colors, rounded, spacing and typography parts become classes; components are named only"`;
     - `"1.5rem on a 10px root is 15px; a unitless lineHeight of 1.5 on 16px is 24px; % and calc() give no scale entry"`.
   - `classifyCssVars`:
-    - `"--color-primary in oklch, shadcn --primary as HSL channels, and #hex become colours"`;
+    - `"--color-primary in oklch, shadcn --primary as HSL channels, hsl() in both syntaxes, and #rgb, #rgba, #rrggbb and #rrggbbaa become colours; 300-character and out-of-range values don't"` (S257);
+    - `"--text-sm--line-height is a line height, --font-size-sm a font size, --radius-lg a radius, --gap-x a spacing"` (S260);
+    - `"a page with only --spacing has a css-vars spacing scale; 13px names --spacing × 3 as nearest"` (S260);
     - `"lengths are classed by name words: radius, text, leading, spacing; --size-4 is unclassified"`;
     - `"--spacing: 0.25rem is a base unit: 16px is on as × 4, 14px (3.5×) is off, 0 is on"`, with the expected cases written out by hand.
   - `frequencyScale`:
     - `"values covering 80% of uses, most used first, ties to the smaller"`: counts {16: 10, 24: 6, 12: 3, 13: 1} for spacing give [16, 24], because 16 covers 10/20 = 50 % and 24 brings it to 16/20 = 80 %.
     - `"a value used once is never on the scale unless the class has fewer than 5 uses"`.
+    - `"0px, normal and 9999px are left out of the counts, so a page of mostly 0px padding still gets a 16px scale"` (S258).
     - `"caps per class"`.
   - `buildTokenSet`: `"each class takes its first source with tokens: DESIGN.md colours with CSS-variable spacing and frequency radii"`.
   - Judging:
     - `"lengths within 0.5px match; 0, normal and ≥ 999px radii are always on"`;
     - `"a colour 1.9 ΔE00 from a token matches it, one 2.1 away is off scale and names the nearest"`. Build the two colours inside the test by nudging L* in Lab, and assert their ΔE₀₀ first with a published-pair-checked function.
     - `"a translucent colour is judged on RGB and marked transparent; a transparent background is on"`.
-    - `"judgeInspectValues judges colour and type only with own text, gaps only for flex and grid"`.
+    - `"judgeInspectValues judges colour and type only with ownText, gaps only for flex and grid"` (S256).
     - `"tokenSourcesLine names each source once with its classes"`.
 - [ ] **Step 2: Run** `npx tsx --test renderer/shared/design-canvas/design-tokens.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S215–S221 and the Interfaces say. ΔE2000 follows the CIE 142-2001 formula, through sRGB → linear → XYZ (D65) → Lab.
@@ -657,12 +789,13 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
   - `code-drift.test.ts`:
     - `"colors.primary #1a1c1e against --color-primary #1b1c1e is a drift; the same in oklch is not"`;
     - `"shadcn --primary in HSL channels matches colors.primary"`;
+    - `"--font-body \"Inter\", sans-serif matches fontFamily Inter; --font-weight-body bold against 600 is a drift; --tracking-body 0.02em on 16px against 0.32px is none"` (S254);
     - `"a dark frame matches colors.dark.primary to --color-primary ahead of colors.primary; a light frame doesn't"`;
     - `"rounded.md 8px against --radius-md 0.5rem on a 16px root is no drift; on a 10px root it is"`;
     - `"--radius alone matches no token; a calc() variable is never a drift"`;
     - `"a token with none of its names on the page counts under notAsVariables"`;
     - `"mergeDrifts joins frames by token and variable and keeps at most 40"`.
-  - `drift-names.test.ts`: `"every name the real css-vars and css-tailwind exports declare maps back to its token through cssNamesFor"`. Run the real worker over a fixture `DESIGN.md` with colours, rounded, spacing and typography, parse `--name:` out of each export, and check that `cssNamesFor` (with the right part) returns it. The `colors.dark.primary` case is checked for `css-vars` only, because Tailwind v4 refuses dotted names.
+  - `drift-names.test.ts`: `"every name the real css-vars and css-tailwind exports declare maps back to its token through cssNamesFor"`. Run the real worker over a fixture `DESIGN.md` with colours, rounded, spacing and typography, parse `--name:` out of each export, and check that `cssNamesFor` (with the right part) returns it. It also runs on `fixtures/valid.md`, whose `css-tailwind` export has `--font-weight-body` (S254). The `colors.dark.primary` case is checked for `css-vars` only, because Tailwind v4 refuses dotted names.
 - [ ] **Step 2: Run** `npx tsx --test renderer/shared/design-canvas/code-drift.test.ts main/services/design-canvas/design-md/drift-names.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S222 says.
 - [ ] **Step 4: Run.** Expected: PASS. Register both and run `npm run test:ci-policy`. Commit `feat(design): code drift between DESIGN.md and CSS variables (5a)`.
@@ -673,6 +806,7 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
 - Modify: `main/services/design-canvas/design-md/lint-worker.ts` (typography `parts`, S229)
 - Modify: `main/services/design-canvas/design-md/lint-client.ts` (`DesignMdTypographyParts`)
 - Modify: `main/services/design-canvas/design-md/reader.ts` (`DesignMdToken.parts`, each part cut to 200)
+- Modify: `main/services/design-canvas/design-md/tool.ts` (tokens mapped to `{path, kind, value}` before `boundedLists`, S255)
 - Modify: `main/handlers/design-canvas.ts` (`hash` and `tokens` on the ok reply, S228)
 - Modify: `renderer/lib/ipc.ts` (the widened type; drop "No UI reads it yet")
 - Test: extend `main/services/design-canvas/design-md/lint-client.test.ts`, `reader.test.ts`, `tool.test.ts` (unchanged answers) and `main/handlers/design-canvas.test.ts`
@@ -688,7 +822,7 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
     - `"it still sends no event"`.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/design-md/lint-client.test.ts main/services/design-canvas/design-md/reader.test.ts main/services/design-canvas/design-md/tool.test.ts main/handlers/design-canvas.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the same, then `node scripts/design-md-packaged-acceptance.mjs --help` (or its unit test if there is one) to confirm the script's checks still read the same fields. Expected: PASS. Commit `feat(design): DESIGN.md tokens with typography parts on the design-system read (5a)`.
+- [ ] **Step 4: Run** the same, then `node --check scripts/design-md-packaged-acceptance.mjs` (N5); the script's fields are held by `design-canvas.test.ts`. Expected: PASS. Commit `feat(design): DESIGN.md tokens with typography parts on the design-system read (5a)`.
 
 ### Task 4: The page cores: `tokens-read` and `scan`
 
@@ -696,6 +830,10 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
 - Create: `main/services/design-canvas/app-frames/tokens-core-source.ts`, `main/services/design-canvas/app-frames/scan-core-source.ts`
 - Modify: `main/services/design-canvas/app-frames/app-bridge-source.ts` (export the sheet walk as `APP_SHEET_WALK_SOURCE`; embed both cores; answer `tokens-read` and `scan`) **(4b: D2)**
 - Modify: `renderer/shared/design-canvas/app-bridge-messages.ts` (both commands, both replies, `parseAppTokensReply`, `parseScanReply`)
+- Modify: `renderer/design/nodes/app-node.tsx` (forward `tokens` and `scanned` to `deliverFrameReply`, S253) **(4b: D11)**
+- Modify: `renderer/design/frame-probe.ts` (`AppBridgeCommand` on `post` and `requestFromFrame`, unless 4b's code already has it) **(4b: D11)**
+- Modify: `main/services/design-canvas/inspect-core-source.ts` and `renderer/shared/design-canvas/inspect-values.ts` (`ownText`, S256) **(4c: D8)**
+- Test: extend `renderer/design/nodes/app-node.test.tsx` and `renderer/shared/design-canvas/inspect-values.test.ts`
 - Test: extend `main/services/design-canvas/app-frames/app-bridge-source.test.ts` and `renderer/shared/design-canvas/app-bridge-messages.test.ts`
 
 - [ ] **Step 1: Write the failing tests.**
@@ -709,13 +847,18 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
     - `"scan reads gaps only for flex and grid, and colour only for elements with their own text"`;
     - `"scan stops at 1500 elements and says truncated"`;
     - `"scan stops at the time budget"`, with `performance.now` stubbed to jump.
+    - `"padding: 13px is one 13px padding use; padding: 13px 16px is one of each"` (S259);
+    - `"0px padding, 0px radius, a 9999px radius, normal line height and transparent backgrounds send no group"` (S258);
+    - `"describe reports ownText for a span with text and not for a div that only wraps one"` (S256).
+  - `app-node.test.tsx`: `"a tokens and a scanned reply reach the probe's pending request; a reply from an older page load doesn't"` (S253).
+  - `inspect-values.test.ts`: `"ownText missing or not a boolean parses as false"`.
   - `app-bridge-messages.test.ts`:
     - `"a tokens reply with a 1 MB value, a bad name or 10 000 vars is clipped, dropped or capped"`;
     - `"rootFontSize outside 1–200 becomes 16"`;
     - `"a scanned reply with a negative count, an unknown property, __proto__ or a 1 MB selector is dropped or clipped"`;
     - `"an example's page-reported frameId is ignored"` (the parser has no such field);
     - `"a tokens reply without a requestId is dropped"`.
-- [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-frames/app-bridge-source.test.ts renderer/shared/design-canvas/app-bridge-messages.test.ts`. Expected: FAIL.
+- [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-frames/app-bridge-source.test.ts renderer/shared/design-canvas/app-bridge-messages.test.ts renderer/design/nodes/app-node.test.tsx renderer/shared/design-canvas/inspect-values.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S217 and S223 say. Both cores are function expressions taking `(window, page)`, like the inspect core. The bridge keeps them in its closure, never in page globals.
 - [ ] **Step 4: Run.** Expected: PASS, with every 3a–4b bridge case unchanged. Commit `feat(design): the app bridge reads root CSS variables and scans visible values (5a)`.
 
@@ -732,6 +875,7 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
 - [ ] **Step 1: Write the failing tests** with a fake probe and a fake API:
   - `"a live app frame reads DESIGN.md and tokens-read once, and builds the set"`;
   - `"an hmr re-reads tokens 250 ms later; a ready re-reads at once; a scroll doesn't"`;
+  - `"a scheme event re-reads the tokens, and light and dark sets are cached apart"` (S264); with `app-node.test.tsx`: `"the Dark switch delivers a scheme event after posting set-scheme"`;
   - `"a reply for an older page key is dropped"`;
   - `"withFrequency adds one lazy scan per page key"`;
   - `"a frame that isn't live or isn't an app frame is unavailable and asks nothing"`;
@@ -766,7 +910,8 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
 
 **Files:**
 - Create: `renderer/shared/design-canvas/consistency.ts`, `renderer/design/consistency-check.ts`, `renderer/design/design-consistency-panel.tsx`
-- Modify: `renderer/design/design-side-panel.tsx` (the `consistency` tab, flag on) **(4c: D7)**
+- Modify: `renderer/design/design-side-panel.tsx` (the `consistency` option labelled Checks, flag on, S262) **(4c: D7)**
+- Modify: `renderer/lib/design-mode.ts`, `renderer/lib/chat-deletion-cache.ts` (`clearConsistencyResults`, N2)
 - Modify: `renderer/design/app-frame-menus.tsx` (Check consistency in More)
 - Modify: `renderer/design/design-toolbar.tsx` (Check consistency on this page in the page menu)
 - Modify: `renderer/design/design-canvas.tsx` (tickets; starting a check; opening the tab; Show through `showFrame` **(4c: D6)** and the bridge's `highlight`; the announcement through the live region **(4c: D5)**; "Not checked" reasons from the live set and **(4b: D4)** error cards; dropping results on a page or workspace change and when design mode is confirmed off)
@@ -792,12 +937,14 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
     - `"off-scale groups are grouped by property with Show and Add to chat"`;
     - `"Fix all with Aiden shows only when something was found"`;
     - `"Not checked lists each skipped frame with its reason"`;
-    - `"every button has a full accessible name; the panel is a labelled tabpanel; swatches are hidden from assistive tech"`.
+    - `"every button has a full accessible name; the panel is a section labelled Consistency checks; swatches are hidden from assistive tech"`;
+    - `"Add to chat on a row calls onAddGroup with that group"` (S263).
   - `app-frame-menus.test.tsx`: `"Check consistency is in an app frame's More menu with the flag on only"`.
   - `design-canvas.test.tsx`:
     - `"Check consistency on this page opens the Consistency tab with results and announces them once"`;
     - `"Show fits the example's frame, highlights it, and records no undo step and no save"`;
-    - `"flag off: no menu items and no tab"`;
+    - `"flag off: no menu items and no tab, and a stored consistency tab opens Properties"` (S262);
+    - `"design mode confirmed off and deleting the chat clear its results"` (N2);
     - `"(4b) a frame with a visible error card is listed as Not checked: error"`, skipped with a note until 4b's feedback store exists.
 - [ ] **Step 2: Run** `npx tsx --test renderer/shared/design-canvas/consistency.test.ts renderer/design/consistency-check.test.ts renderer/design/design-consistency-panel.test.tsx renderer/design/app-frame-menus.test.tsx renderer/design/design-canvas.test.tsx`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S224 and S225 say.
@@ -822,6 +969,7 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
   - `element-chip-store.test.ts`:
     - `"Update code twice is already; then Update DESIGN.md replaces it in place"`;
     - `"a second Fix all replaces the first consistency chip"`;
+    - `"Add to chat merges one group into the consistency chip, already for a repeat, full past 40"` (S263);
     - `"at 8 chips a new drift chip is full"`;
     - `"a chip add whose ticket a clear overtook is dropped"` (S168).
   - `design-element-chips.test.tsx`: `"a drift chip's label and tooltip name the token and the direction"`.
@@ -838,7 +986,7 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
 - Modify: `main/handlers/design-canvas-main.ts` (wire the dep to the analytics client)
 - Modify: `renderer/lib/ipc.ts` (`driftChecked`)
 - Modify: `docs/analytics.md` (the row)
-- Test: extend `main/services/analytics/analytics-events.test.ts` (or wherever the registry is tested), `main/handlers/design-canvas.test.ts`; run `main/handlers/ipc-contract.test.ts`
+- Test: extend `main/services/analytics/analytics-core.test.ts` and `analytics-feature-reports.test.ts` (N6), `main/handlers/design-canvas.test.ts`; run `main/handlers/ipc-contract.test.ts`
 
 - [ ] **Step 1: Write the failing tests.**
   - Registry: `"design_drift_checked accepts only count_bucket from COUNT_BUCKETS"`, and an unknown property is dropped.
@@ -847,7 +995,7 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
     - `"a non-integer, negative or over-10 000 count answers unavailable and reports nothing"`;
     - `"flag off, a Bot or folderless chat, or a chat not in design mode answers unavailable"`.
   - Docs: covered by the existing registry-to-docs test, if there is one (`rg -n "analytics.md" main/services/analytics/*.test.ts`). Otherwise add the row by hand and note it in As built.
-- [ ] **Step 2: Run** `npx tsx --test main/handlers/design-canvas.test.ts main/services/analytics/*.test.ts`. Expected: FAIL.
+- [ ] **Step 2: Run** `npx tsx --test main/handlers/design-canvas.test.ts main/services/analytics/analytics-core.test.ts main/services/analytics/analytics-feature-reports.test.ts`. Expected: FAIL. The handler also checks `workspaceRoot` (N4).
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the same, plus `npx tsx --test main/handlers/ipc-contract.test.ts`. Expected: PASS. Commit `feat(design): design_drift_checked (5a)`.
 
@@ -855,7 +1003,9 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
 
 **Files:**
 - Modify: `main/services/design-canvas/app-frames/app-inspect-core.ts` (the probe embeds `TOKENS_CORE_SOURCE`; `parseAppInspectProbe` parses `tokens` with `parseAppTokensReply`'s rules; `formatDesignInspectAnswer` adds `tokens` and `offScale`) **(4b: D2, D9)**
-- Modify: `main/services/design-canvas/app-frames/app-inspect.ts` (read the frame's DESIGN.md through the reader and build the set with `buildTokenSet`)
+- Modify: `main/services/design-canvas/app-frames/app-inspect.ts` (take the `DesignMdReader` as a dependency, read the frame's DESIGN.md, build the set with `buildTokenSet`, return it as `tokenSet`, S265)
+- Modify: `main/services/llm-client.ts` (pass the reader to `runDesignInspect`, `:3176`)
+- Modify: `main/services/design-canvas/canvas-tools.ts` (pass `answer.tokenSet` to `formatDesignInspectAnswer`, `:1250`)
 - Modify: `main/services/design-canvas/canvas-tools.ts` (`design_inspect`'s description: ", with token names and off-scale values")
 - Test: extend `main/services/design-canvas/app-frames/app-inspect-core.test.ts`, `app-inspect.test.ts`, `canvas-tools.test.ts`
 
@@ -865,7 +1015,9 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
   - `"token names from DESIGN.md sit inside the data fence"`;
   - `"a probe whose tokens reply is malformed answers without token fields"`;
   - `"the frequency class is reported as source none"`;
-  - `"the answer stays within the existing byte cap"`.
+  - `"the answer stays within the existing byte cap"`;
+  - `"400 variables of 200 characters are trimmed to 16 KiB before any element is dropped"` (S265);
+  - `"the probe script carries the sheet walk, so it collects :root variables"`, run in happy-dom.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-frames/app-inspect-core.test.ts main/services/design-canvas/app-frames/app-inspect.test.ts main/services/design-canvas/canvas-tools.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the same, plus `npx tsx --test main/services/on-demand-tools.test.ts main/services/prompt-prefix-stability.test.ts`. Expected: PASS, and both unchanged with the flag off. Commit `feat(design): design_inspect names tokens and off-scale values (5a)`.
@@ -884,16 +1036,17 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
 ### Task 12: E2E, lanes and screenshots
 
 **Files:**
-- Modify: `tests/fixtures/design-live-app/` (add `src/Tokens.tsx`, `src/tokens.css` and the `/tokens` route) **(4b: D10)**:
+- Modify: `tests/fixtures/design-live-app/` (add `src/Tokens.tsx`, `src/tokens.css` and the `/tokens` route, loaded lazily, S267) **(4b: D10)**:
   - `tokens.css` defines `:root { --color-primary: #1b1c1e; --spacing-md: 16px; --radius-md: 8px; }` and `.dark { --color-primary: #f5f5f5; }`;
-  - `/tokens` has a `.card` with `padding: 16px; border-radius: 8px; color: var(--color-primary)`, a `.odd` with `padding: 13px`, and a heading at `font-size: 17px`. No other route changes.
+  - `/tokens` renders `<div id="tokens-root">` (not `<main>`, S267) holding a `.card` with `padding: 16px; border-radius: 8px; color: var(--color-primary)`, a `.odd` with `padding: 13px`, and a heading at `font-size: 17px`. No other route changes, apart from the lazy import in `App.tsx`.
 - Create: `tests/e2e/design-live-consistency.spec.ts`
 - Modify: `tests/e2e/design-live-helpers.ts` (shared steps only: seed a `DESIGN.md` into the workspace copy); `scripts/ci-e2e-spec-map.json`. Add `"design-live-consistency.spec.ts"` with the prefixes:
   - `renderer/shared/design-canvas/design-tokens`, `renderer/shared/design-canvas/code-drift`, `renderer/shared/design-canvas/consistency`;
   - `renderer/shared/design-canvas/app-bridge-messages`, `renderer/shared/design-canvas/element-chips`;
   - `renderer/design/app-tokens`, `renderer/design/consistency-check`, `renderer/design/design-consistency-panel`, `renderer/design/design-inspect`, `renderer/design/design-side-panel`, `renderer/design/app-frame-menus`, `renderer/design/design-toolbar`, `renderer/design/design-canvas`, `renderer/design/element-chip-store`, `renderer/design/design-element-chips`;
   - `main/services/design-canvas/app-frames/tokens-core-source`, `main/services/design-canvas/app-frames/scan-core-source`, `main/services/design-canvas/app-frames/app-bridge-source`, `main/services/design-canvas/app-frames/app-inspect`;
-  - `main/services/design-canvas/design-md/`;
+  - `main/services/design-canvas/design-md/`, `main/services/design-canvas/inspect-core-source`, `main/services/design-canvas/canvas-tools`, `main/services/llm-client`, `main/services/analytics/analytics-events`;
+  - `renderer/design/nodes/app-node`, `renderer/design/frame-probe`, `renderer/shared/design-canvas/inspect-values`, `renderer/lib/design-mode`;
   - `main/handlers/design-canvas`, `renderer/lib/ipc`;
   - `tests/fixtures/design-live-app/`, `tests/e2e/design-live-helpers.ts`.
 
@@ -901,7 +1054,7 @@ export const DESIGN_DRIFT_CHIP_LIMITS = { groups: 40, drifts: 40, frames: 12, ex
   - **A. Token names.** With the `DESIGN.md`: place `/tokens`, press X, click `.card`. The padding row reads `16px · spacing.md`, and the radius `8px · rounded.md`. Click `.odd`: the padding row has an **Off scale** label whose description names `spacing.md`.
   - **B. CSS variables without DESIGN.md.** No `DESIGN.md`: `.card`'s padding names `--spacing-md`, and the sources line says "CSS variables".
   - **C. Code drift.** With the `DESIGN.md`: page menu ▸ Check consistency on this page. The Consistency tab lists `colors.primary` `#1a1c1e` against `--color-primary` `#1b1c1e`, and off-scale groups for 13px padding and 17px font size. The live region announced it once. Update code: a chip "Update code: colors.primary" appears above the composer. Send with the fake model: the request's text holds an `<attached-design-elements>` block with `"direction":"code"` and the guard line.
-  - **D. Fix all.** After C, Fix all with Aiden: one chip "Consistency: 2 values, 1 drift". A second Fix all replaces it.
+  - **D. Fix all.** After C, Fix all with Aiden: one chip whose label's counts equal the tab's (S267). A second Fix all replaces it. A row's Add to chat on a fresh chat makes a one-group chip.
   - **E. Dark frame.** Set the frame to dark (3c's colour scheme). Check again: `--color-primary` `#f5f5f5` is compared with `colors.dark.primary` when the `DESIGN.md` has one, and with `colors.primary` otherwise. Seed both variants in two sub-cases.
   - **F. Show.** Show on the 13px row fits the frame and highlights `.odd`. The saved canvas's revision didn't change.
   - **G. Stale.** Start a check, switch page before it finishes: no results and no announcement on either page. `design_drift_checked` isn't logged (with `AIDEN_ANALYTICS_DEBUG=1`, the debug log has no such line), then a full check logs exactly one.
@@ -963,7 +1116,7 @@ Planned in full before 5b's build, against 5a's code. These are proposed.
   - **Colours:** swatches with the token name and hex, with groups named `light` and `dark` side by side.
   - **Typography:** levels set in their own family, size, weight and line height. Aiden never fetches a web font: a family missing on this machine falls back, and its row says "Not installed here" (`document.fonts.check`).
   - **Rounded and spacing:** each shown as a box at its value.
-  - **Component tokens:** a property list per component, with swatches for colours.
+  - **Component tokens:** a property list per component, with swatches for colours, from the worker's new `components` list (S266).
   - **Prose:** the Overview and Do's and Don'ts (S237).
   - **Lint findings,** exactly as the linter reported them, under soft severity fills.
   - **No motion group.** 0.4.0 has none (S38). A `motion` key shows only as the linter's own `unknown-key` finding. Motion previews wait for a pinned version that parses motion. So does any claim the frame would make about section checks 0.4.0 doesn't run.
@@ -1004,13 +1157,13 @@ Planned in full before 5c's build, against 3c's page-file code and 4b's chip uni
   - It is deterministic only when 3c's owner walk finds exactly one owner file for both the original's and the direction's page, under one file-router convention, with none of S95's refusals, both TanStack literals rewritable, and relative imports valid from the original's folder. Otherwise it is **Ask Aiden to adopt** (S250).
   - An `alertdialog` first lists the file whose contents will be replaced, the files going to the Trash and the frames to be removed.
   - The confirm takes the action's ticket at the click, before any await.
-- **S247 — Adopt's writes,** in one main invoke `designCanvas:appAdopt (chatId, {frameId})`, inside one `store.update` and every file's lock, after `stillFraming` and a writable workspace:
+- **S247 — Adopt's writes** (revised by S268), in one main invoke `designCanvas:appAdopt (chatId, {frameId})`, inside one `store.update` and every file's lock, after `stillFraming` and a writable workspace:
   - **The original's file** gets the direction's bytes, with a TanStack route literal rewritten from the direction's id to the original's (S101). The write goes to a temporary sibling, created with `wx` through `O_NOFOLLOW_ANY` on macOS or a held-folder handle check elsewhere (`createPageFile`'s pattern), then renamed over the original in the same confined folder. The folder's handle is re-checked after the rename.
   - **Every direction's file** goes to the Trash, each re-read under its lock with its digest checked first.
   - **The canvas.** Every frame of every direction route of that app root is removed, workspace-wide (S96's rule). A group left holding only the original and its views is kept and refitted; one left with a single member is ungrouped.
   - **One step.** It's one canvas step, recorded by the person.
   - **Failures.** If the canvas write fails after the files changed, the original's bytes are written back the same way, and the reply names any file it couldn't restore. Aiden removes nothing it can't prove is its own (Pullfrog r4724929189).
-- **S248 — Undo and redo.**
+- **S248 — Undo and redo** (revised by S268).
   - A new page-file ledger record, `adopt`, holds `{original: {file, before, after digests and bytes}, trashed: [{file, bytes, mode, digest, frameIds}]}`.
   - **Undo:** the direction frames come back in a committed save newer than the record. Then, under each lock, the original is written back, only if its digest still equals `after`, and each trashed file is restored with `wx`.
   - **Redo:** the frames are gone again. The original gets `after` again, only if its digest equals `before`, and the direction files are trashed again, only if their digests match.
@@ -1021,7 +1174,7 @@ Planned in full before 5c's build, against 3c's page-file code and 4b's chip uni
 - **S251 — The skill.** *Replaces S86's "ask which to keep".* The live skill's directions lines become: "Make at most three directions that differ in a way that matters, named `<route>-v2`…`-v4`, each a copy of the route file placed with `variantOf`. Then tell the person to press Adopt on the one they choose; for a config router, or when they ask you to, adopt it yourself (copy its code into the original route, delete the copies, remove their frames)."
 - **S252 — `design_direction_adopted {}`.** It fires once per committed Adopt by the person, from main after the canvas write and every file change succeeded. It doesn't fire for an undo, a redo, an `adopt` chip, Aiden's own adoption, or a failed or refused Adopt. Its registry entry has no properties, plus a docs row and a test.
 
-## Spec amendments S213–S252 (Task 14 writes these)
+## Spec amendments S213–S268 (Task 14 writes these)
 
 | # | Amendment | Section |
 |---|---|---|
@@ -1047,6 +1200,7 @@ Planned in full before 5c's build, against 3c's page-file code and 4b's chip uni
 | S232 | No drift tool for Aiden | §6.5 |
 | S233 | No watcher in 5a | S35 |
 | S234 | No network, background work, Remote, native or CLI change; one invoke | S5, §6.10 |
+| S253–S268 | Revision 2: reply forwarding and the probe's command type; typography drift names and compare; `design_system read` unchanged; `ownText`; one token colour parser; always-on values never counted; property-family groups; variable name precedence and the base unit; CIEDE2000 in Lab; status tokens, the Checks option and stored tabs; a row's Add to chat; scheme re-reads; `design_inspect`'s budget and wiring; no 5a component tokens; a clean fixture; 5c's in-place write, rollback and explicit redo | §6.6.2, §6.4.1, §6.5, S119, S126, S222–S230, S236, S247, S248 |
 | S235–S243 | 5b: the `styles` kind, what it shows (no motion), prose, the watcher, the no-file state, the second draft source, placing after a draft, token chips, no analytics | §6.6.3, §6.9, S35, S37, S38 |
 | S244–S252 | 5c: Explore directions (`-v2`…`-v4`), what a direction is, Adopt and its writes, undo and redo, refusals, Ask Aiden to adopt, the skill, `design_direction_adopted` | §6.6.1, §6.10, S86, S95–S97 |
 
@@ -1054,10 +1208,10 @@ Planned in full before 5c's build, against 3c's page-file code and 4b's chip uni
 
 Run, in order, each expected to pass:
 1. `npx tsx --test renderer/shared/design-canvas/design-tokens.test.ts renderer/shared/design-canvas/code-drift.test.ts renderer/shared/design-canvas/consistency.test.ts renderer/shared/design-canvas/app-bridge-messages.test.ts renderer/shared/design-canvas/element-chips.test.ts renderer/shared/design-canvas/inspect-values.test.ts`
-2. `npx tsx --test main/services/design-canvas/design-md/lint-client.test.ts main/services/design-canvas/design-md/reader.test.ts main/services/design-canvas/design-md/tool.test.ts main/services/design-canvas/design-md/drift-names.test.ts`
+2. `npx tsx --test main/services/design-canvas/design-md/lint-client.test.ts main/services/design-canvas/design-md/reader.test.ts main/services/design-canvas/design-md/tool.test.ts main/services/design-canvas/design-md/drift-names.test.ts main/services/analytics/analytics-core.test.ts main/services/analytics/analytics-feature-reports.test.ts`
 3. `npx tsx --test main/services/design-canvas/app-frames/app-bridge-source.test.ts main/services/design-canvas/app-frames/app-inspect-core.test.ts main/services/design-canvas/app-frames/app-inspect.test.ts main/services/design-canvas/canvas-tools.test.ts main/services/design-canvas/skill.test.ts main/handlers/design-canvas.test.ts main/handlers/ipc-contract.test.ts main/services/on-demand-tools.test.ts main/services/prompt-prefix-stability.test.ts`
-4. `npx tsx --test renderer/design/app-tokens.test.ts renderer/design/consistency-check.test.ts renderer/design/design-consistency-panel.test.tsx renderer/design/design-inspect.test.tsx renderer/design/app-frame-menus.test.tsx renderer/design/design-canvas.test.tsx renderer/design/element-chip-store.test.ts renderer/design/design-element-chips.test.tsx`
-5. The analytics registry tests (`rg -ln design_point_used main/services/analytics --glob '*.test.ts'`)
+4. `npx tsx --test renderer/design/nodes/app-node.test.tsx renderer/design/app-tokens.test.ts renderer/design/consistency-check.test.ts renderer/design/design-consistency-panel.test.tsx renderer/design/design-inspect.test.tsx renderer/design/app-frame-menus.test.tsx renderer/design/design-canvas.test.tsx renderer/design/element-chip-store.test.ts renderer/design/design-element-chips.test.tsx`
+5. `node --check scripts/design-md-packaged-acceptance.mjs`
 6. `npm run test:design-mode`
 7. `npx tsc --noEmit -p .` and `npx tsc --noEmit -p main/tsconfig.json`
 8. `npm run lint` and `npm run check:aiden-rules`
