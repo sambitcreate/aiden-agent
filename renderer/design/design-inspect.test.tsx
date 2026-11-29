@@ -10,14 +10,14 @@ import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
-import { Toaster } from "../components/ui";
+import { Toaster, TooltipProvider } from "../components/ui";
 import { openLayer } from "../lib/layer-stack";
 import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import type { DesignMeasure } from "../shared/design-canvas/measures";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { DesignCanvasRegion } from "./design-canvas-region";
 import { addDesignElementChip, clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
-import { rawInspected } from "./inspect-test-fixtures";
+import { rawInspected, rawInspectValues } from "./inspect-test-fixtures";
 import { INSPECT_REPLY_TIMEOUT_MS } from "./design-inspect";
 
 registerHooks({
@@ -152,8 +152,10 @@ async function mount(options: { designLive?: boolean; composer?: boolean } = {})
   const tree = (hidden: boolean) => (
     <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: options.designLive ?? true }}>
       <QueryClientProvider client={client}>
-        {options.composer ? <textarea aria-label="Composer" /> : null}
-        <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={1000} placement="split" hidden={hidden} />
+        <TooltipProvider>
+          {options.composer ? <textarea aria-label="Composer" /> : null}
+          <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={1000} placement="split" hidden={hidden} />
+        </TooltipProvider>
       </QueryClientProvider>
     </AppCapabilitiesProvider>
   );
@@ -1353,4 +1355,140 @@ test("4c: a keep is one undo step", async () => {
   region.focus();
   fireEvent.keyDown(region, { key: "z", code: "KeyZ", ...(isMacPlatform() ? { metaKey: true } : { ctrlKey: true }) });
   await waitFor(() => assert.equal(savedMeasures(calls), undefined), WAIT);
+});
+
+// ── 5a: token names and Off scale (S214, S221, S256) ──
+
+const DESIGN_MD = {
+  status: "ok",
+  appRoot: ".",
+  path: "DESIGN.md",
+  hash: "h1",
+  tokens: [
+    { path: "colors.primary", kind: "color", value: "#1B1C1E" },
+    { path: "spacing.md", kind: "dimension", value: "16px" },
+  ],
+};
+const allPadding = (value: string) => ({ paddingTop: value, paddingRight: value, paddingBottom: value, paddingLeft: value });
+/** The page answers inspects with `values` (and own text), tokens-read with `vars`, and scan with nothing. */
+function tokenAnswer(values: Record<string, unknown>, vars: Array<{ name: string; value: string }> = []): Answer {
+  return (command) => {
+    if (command.type === "tokens-read") return { type: "tokens", requestId: command.requestId, rootFontSize: 16, vars, truncated: false };
+    if (command.type === "scan") return { type: "scanned", requestId: command.requestId, groups: [], elements: 0, truncated: false };
+    return componentAnswer({ values: rawInspectValues(values), ownText: true })(command);
+  };
+}
+async function inspectWith(values: Record<string, unknown>, options: { designSystem?: () => unknown; vars?: Array<{ name: string; value: string }> } = {}) {
+  const mounted = await mountApp(canvasWith(appFrame()), tokenAnswer(values, options.vars), {
+    "designCanvas:designSystem": options.designSystem ?? (() => DESIGN_MD),
+  });
+  mounted.region.focus();
+  key(mounted.region, "KeyX");
+  await clickToInspect();
+  const dialog = await waitFor(() => {
+    const found = inspector();
+    assert.ok(found);
+    return found;
+  }, WAIT);
+  return { ...mounted, dialog };
+}
+/** The value cell beside `name`, and its text. */
+const rowCell = (dialog: HTMLElement, name: string) => {
+  const term = within(dialog).getAllByText(name).find((element) => element.tagName === "DT");
+  assert.ok(term?.nextElementSibling, `a ${name} row`);
+  return term.nextElementSibling as HTMLElement;
+};
+const rowText = (dialog: HTMLElement, name: string) => rowCell(dialog, name).textContent ?? "";
+
+test("5a: a padding of 16px on a DESIGN.md spacing.md shows spacing.md", async () => {
+  const { dialog, calls } = await inspectWith(allPadding("16px"));
+  await waitFor(() => assert.match(rowText(dialog, "Padding"), /16px\s*· spacing\.md/u), WAIT);
+  assert.deepEqual(calls.find((call) => call.channel === "designCanvas:designSystem")?.args, [{ chatId: "chat-1", appRoot: "." }]);
+});
+
+test("5a: a padding of 13px is labelled Off scale, and its description names the nearest token and the source", async () => {
+  const { dialog } = await inspectWith(allPadding("13px"));
+  const label = await waitFor(() => within(rowCell(dialog, "Padding")).getByText("Off scale"), WAIT);
+  const described = document.getElementById(label.getAttribute("aria-describedby") ?? "");
+  assert.equal(described?.textContent, "Not on the spacing scale from DESIGN.md. Nearest: spacing.md (16px).");
+  // The label carries its meaning in text, not colour alone.
+  assert.equal(label.textContent, "Off scale");
+});
+
+test("5a: a colour within ΔE00 2 of colors.primary names it; one far from it is off scale", async () => {
+  const near = await inspectWith({ color: "rgb(26, 28, 30)" });
+  await waitFor(() => assert.match(rowText(near.dialog, "Colour"), /#1a1c1e\s*· colors\.primary/u), WAIT);
+  cleanup();
+  const far = await inspectWith({ color: "rgb(200, 30, 30)" });
+  await waitFor(() => assert.ok(rowText(far.dialog, "Colour").includes("Off scale")), WAIT);
+  const label = within(rowCell(far.dialog, "Colour")).getByText("Off scale");
+  assert.match(document.getElementById(label.getAttribute("aria-describedby") ?? "")?.textContent ?? "", /colour scale from DESIGN\.md\. Nearest: colors\.primary/u);
+});
+
+test("5a: rows render without names while the set is loading, then gain them", async () => {
+  let answer: (value: unknown) => void = () => undefined;
+  const held = new Promise((resolve) => (answer = resolve));
+  const { dialog } = await inspectWith(allPadding("16px"), { designSystem: () => held });
+  await waitFor(() => assert.match(rowText(dialog, "Padding"), /^16px$/u), WAIT);
+  await flush();
+  assert.equal(rowText(dialog, "Padding"), "16px", "no name before the set arrives");
+  await act(async () => answer(DESIGN_MD));
+  await waitFor(() => assert.match(rowText(dialog, "Padding"), /spacing\.md/u), WAIT);
+});
+
+test("5a: a set that arrives after the selection moved to another frame isn't applied to it", async () => {
+  const other = appFrame({ id: "app-2", title: "Checkout", x: 700, route: "/checkout" });
+  let release: (value: unknown) => void = () => undefined;
+  const held = new Promise((resolve) => (release = resolve));
+  const calls = setup(canvasWith(appFrame(), other), { "designCanvas:designSystem": () => held });
+  const region = await mount();
+  const iframes = await waitFor(() => {
+    const found = [...document.querySelectorAll<HTMLIFrameElement>("iframe[data-app-frame-id]")];
+    assert.equal(found.length, 2);
+    return found;
+  }, WAIT);
+  for (const iframe of iframes) standIn(iframe, "aiden-app:", () => tokenAnswer(allPadding("16px")));
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect("Pricing");
+  await waitFor(() => assert.ok(inspector()), WAIT);
+  await clickToInspect("Checkout");
+  await waitFor(() => assert.equal(calls.filter((call) => call.channel === "designCanvas:designSystem").length, 2), WAIT);
+  // Every DESIGN.md read now answers, the first (Pricing's) included; Checkout's own is the same held one.
+  await act(async () => release(DESIGN_MD));
+  await flush();
+  const dialog = inspector()!;
+  await waitFor(() => assert.match(rowText(dialog, "Padding"), /spacing\.md/u), WAIT);
+  assert.equal(within(dialog).queryAllByText(/Tokens:/u).length, 1, "one sources line, for the frame shown");
+});
+
+test("5a: a file frame shows no token names", async () => {
+  const file: DesignFrame = { id: "page-1f", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const calls = setup(canvasWith(file), { "designCanvas:designSystem": () => DESIGN_MD });
+  const region = await mount();
+  const iframe = await waitFor(() => {
+    const element = document.querySelector<HTMLIFrameElement>('iframe[data-frame-id="page-1f"]');
+    assert.ok(element);
+    return element;
+  }, WAIT);
+  standIn(iframe, "aiden-design:", () => (command) =>
+    command.type === "inspect-at" ? { type: "inspected", requestId: command.requestId, element: rawInspected({ values: rawInspectValues(allPadding("13px")), ownText: true }) } : undefined,
+  );
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect("Hero");
+  await waitFor(() => assert.match(rowText(inspector()!, "Padding"), /13px/u), WAIT);
+  await flush();
+  assert.equal(within(inspector()!).queryByText("Off scale"), null);
+  assert.equal(within(inspector()!).queryByText(/Tokens:/u), null);
+  assert.equal(calls.some((call) => call.channel === "designCanvas:designSystem"), false, "nothing asked for a file frame");
+});
+
+test("5a: the sources line names DESIGN.md and CSS variables, and a DESIGN.md that can't be read says why", async () => {
+  const vars = [{ name: "--radius-md", value: "8px" }];
+  const first = await inspectWith(allPadding("16px"), { vars });
+  await waitFor(() => assert.ok(within(first.dialog).getByText("Tokens: DESIGN.md (colours, spacing), CSS variables (radii)")), WAIT);
+  cleanup();
+  const missing = await inspectWith(allPadding("16px"), { vars, designSystem: () => ({ status: "missing", appRoot: "." }) });
+  await waitFor(() => assert.ok(within(missing.dialog).getByText("Tokens: CSS variables (radii). This app has no DESIGN.md.")), WAIT);
 });

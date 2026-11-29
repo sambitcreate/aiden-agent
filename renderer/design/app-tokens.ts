@@ -44,7 +44,7 @@ export type FrameTokenRead = {
 
 export type FrameTokenState =
   | { status: "loading" }
-  | ({ status: "ready"; set: TokenSet; scheme: TokenScheme } & FrameTokenRead)
+  | ({ status: "ready"; frameId: string; set: TokenSet; scheme: TokenScheme } & FrameTokenRead)
   | { status: "unavailable" };
 
 export type TokenApi = Pick<typeof designCanvasApi, "designSystem">;
@@ -173,7 +173,7 @@ export function useFrameTokenSet(input: {
         ...(groups ? { groups } : {}),
         rootFontSize: tokens.rootFontSize,
       });
-      const ready = { status: "ready" as const, set, scheme, ...tokens };
+      const ready = { status: "ready" as const, frameId, set, scheme, ...tokens };
       remember(sets, `${frameId}|${pageKey}|${scheme}`, ready);
       setState(ready);
     };
@@ -209,5 +209,26 @@ export function useFrameTokenSet(input: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [available, chatId, frameId, appRoot, withFrequency, api, request]);
 
-  return available ? state : UNAVAILABLE;
+  if (!available) return UNAVAILABLE;
+  // A set from the frame this hook showed before is never this frame's.
+  return state.status === "ready" && state.frameId !== frameId ? LOADING : state;
+}
+
+/** Why DESIGN.md gave no tokens, in DM's words, or null when it did (S221). */
+export function designMdNote(reply: DesignSystemReply | null | undefined): string | null {
+  if (!reply || "error" in reply) return "DESIGN.md isn't available here.";
+  switch (reply.status) {
+    case "ok":
+      return null;
+    case "missing":
+      return "This app has no DESIGN.md.";
+    case "too-large":
+      return "DESIGN.md is too large to read.";
+    case "unreadable":
+      return "DESIGN.md can't be read.";
+    case "invalid":
+      return "DESIGN.md is outside the app's folder.";
+    default:
+      return "DESIGN.md couldn't be checked.";
+  }
 }

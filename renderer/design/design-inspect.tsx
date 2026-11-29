@@ -13,6 +13,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, Pin } from "lucide-rea
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { Button, Popover, PopoverAnchor, PopoverContent, toast } from "../components/ui";
+import { Tooltip } from "../components/ui-primitives";
 import { designCanvasApi } from "../lib/ipc";
 import { cn } from "../lib/ui-utils";
 import { APP_DEFAULT_VIEWPORT } from "../shared/design-canvas/app-frame";
@@ -30,6 +31,8 @@ import {
   type InspectStep,
 } from "../shared/design-canvas/inspect-values";
 import type { DesignCanvas, DesignFrame, DesignRect } from "../shared/design-canvas/schema";
+import { judgeInspectValues, offScaleDescription, tokenSourcesLine, type InspectRowJudgement } from "../shared/design-canvas/design-tokens";
+import { designMdNote, useFrameTokenSet, type FrameTokenState } from "./app-tokens";
 import type { DesignMeasureInput, KeepMeasureResult } from "../shared/design-canvas/measures";
 import { isEditableTarget } from "../canvas/canvas-keys";
 import { hasOpenLayer } from "../lib/layer-stack";
@@ -116,6 +119,8 @@ export type DesignInspectInput = {
   leaveFrame?(frameId: string): void;
   /** 4c (S197): keeps a measurement on its frame and says how it went. Left out, no ⌥S and no Keep. */
   onKeepMeasure?(frameId: string, input: DesignMeasureInput): KeepMeasureResult;
+  /** 5a (S221): the live design flag; on, an app frame's values gain token names and Off scale labels. */
+  designLive?: boolean;
 };
 
 function nextFrame(): Promise<void> {
@@ -161,9 +166,18 @@ function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: Res
   return chip;
 }
 
-export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wrapper, live, onComment, focusCanvas, onEditText, leaveFrame, onKeepMeasure }: DesignInspectInput) {
+export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wrapper, live, onComment, focusCanvas, onEditText, leaveFrame, onKeepMeasure, designLive = false }: DesignInspectInput) {
   const [active, setActiveState] = React.useState(false);
   const [inspector, setInspectorState] = React.useState<Inspector | null>(null);
+  // 5a (S221): the inspected app frame's token set, with one lazy scan per page load for the frequency scale.
+  const inspectedFrame = inspector ? doc.frames.find((entry) => entry.id === inspector.frameId) : undefined;
+  const tokens = useFrameTokenSet({
+    chatId,
+    frame: inspectedFrame,
+    enabled: designLive,
+    live: inspector !== null && !inspector.notLive && live.has(inspector.frameId),
+    withFrequency: true,
+  });
   const [announcement, setAnnouncement] = React.useState("");
   const [capturing, setCapturing] = React.useState(false);
   // Overlapping adds each take a picture: the overlay stays hidden until the last is done.
@@ -743,6 +757,7 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       wrapper={wrapper}
       capturing={capturing}
       announcement={announcement}
+      tokens={tokens}
       onClose={() => close()}
       onCloseAutoFocus={(from) => {
         const reason = closeReason.current;
@@ -836,12 +851,60 @@ function MeasureOverlay({ selected, target, gaps, region }: { selected: DOMRect;
   );
 }
 
-/** A value row; `wrap` for one whose whole text matters (To parent), which would otherwise be cut short. */
-function Row({ name, wrap = false, children }: { name: string; wrap?: boolean; children: React.ReactNode }) {
+/**
+ * A value row; `wrap` for one whose whole text matters (To parent), which would otherwise be cut short.
+ * `note` (5a, S221) follows the value: its token names and an Off scale label, kept whole while the value truncates.
+ */
+function Row({ name, wrap = false, note, children }: { name: string; wrap?: boolean; note?: React.ReactNode; children: React.ReactNode }) {
+  if (note) {
+    return (
+      <>
+        <dt className="text-small text-secondary">{name}</dt>
+        <dd className="flex min-w-0 items-center gap-1 font-mono text-small text-primary">
+          <span className="min-w-0 truncate">{children}</span>
+          {note}
+        </dd>
+      </>
+    );
+  }
   return (
     <>
       <dt className="text-small text-secondary">{name}</dt>
       <dd className={cn("min-w-0 font-mono text-small text-primary", wrap ? "whitespace-normal break-words" : "truncate")}>{children}</dd>
+    </>
+  );
+}
+
+/**
+ * A row's token names and, when a value is off its scale, the Off scale label
+ * (5a, S221): text in the soft warning fill, no border, with the nearest token
+ * in its tooltip and accessible description. Null when there is nothing to say.
+ */
+function TokenNote({ judgements }: { judgements: readonly InspectRowJudgement[] }) {
+  const id = React.useId();
+  const names = [...new Set(judgements.flatMap((entry) => (entry.token ? [entry.token] : [])))];
+  const off = judgements.flatMap((entry) => (entry.offScale ? [entry.offScale] : []));
+  const descriptions = [...new Set(off.map((entry) => offScaleDescription(entry)))];
+  if (names.length === 0 && descriptions.length === 0) return null;
+  return (
+    <>
+      {names.length > 0 ? <span className="min-w-0 shrink truncate font-sans text-secondary">{`· ${names.join(", ")}`}</span> : null}
+      {descriptions.length > 0 ? (
+        <Tooltip content={descriptions.join(" ")}>
+          <span
+            tabIndex={0}
+            aria-describedby={id}
+            className="shrink-0 rounded-[4px] bg-status-warning-surface px-1 font-sans text-mini text-status-warning outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          >
+            Off scale
+          </span>
+        </Tooltip>
+      ) : null}
+      {descriptions.length > 0 ? (
+        <span id={id} className="sr-only">
+          {descriptions.join(" ")}
+        </span>
+      ) : null}
     </>
   );
 }
@@ -896,6 +959,7 @@ function InspectLayer({
   wrapper,
   capturing,
   announcement,
+  tokens,
   onClose,
   onCloseAutoFocus,
   onStep,
@@ -913,6 +977,8 @@ function InspectLayer({
   wrapper: React.RefObject<HTMLDivElement | null>;
   capturing: boolean;
   announcement: string;
+  /** 5a (S221): the inspected frame's token set; `unavailable` for a file frame or with the flag off. */
+  tokens: FrameTokenState;
   onClose(): void;
   onCloseAutoFocus(from: HTMLElement | null): void;
   onStep(step: InspectStep): void;
@@ -996,6 +1062,12 @@ function InspectLayer({
   const label = element ? inspectedLabel(element) : (frame?.title ?? "Frame");
   const source = sourceText(inspector?.source);
   const values = element?.values;
+  // 5a (S221): labels for this element from the set of the frame it's in; none while the set loads.
+  const judged = tokens.status === "ready" && element && values && frame?.kind === "app" && tokens.frameId === frame.id
+    ? judgeInspectValues(values, tokens.set, { ownText: element.ownText, display: values.box.display })
+    : null;
+  const note = (...rows: string[]) => (judged ? <TokenNote judgements={judged.filter((entry) => rows.includes(entry.row))} /> : null);
+  const sourcesLine = tokens.status === "ready" && judged ? [tokenSourcesLine(tokens.set), designMdNote(tokens.designMd)].filter(Boolean).join(". ") : null;
   const owners = element?.source?.owners ?? [];
   const reference =
     element && frame
@@ -1104,15 +1176,15 @@ function InspectLayer({
                 {values ? (
                   <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 gap-y-1">
                     <Row name="Size">{`${Math.round(values.size.width)} × ${Math.round(values.size.height)}`}</Row>
-                    <Row name="Font">{values.font.family ?? "—"}</Row>
-                    <Row name="Text">{`${px(values.font.size)} · ${values.font.weight ?? "—"}`}</Row>
-                    <Row name="Line height">{px(values.font.lineHeight)}</Row>
+                    <Row name="Font" note={note("fontFamily")}>{values.font.family ?? "—"}</Row>
+                    <Row name="Text" note={note("fontSize", "fontWeight")}>{`${px(values.font.size)} · ${values.font.weight ?? "—"}`}</Row>
+                    <Row name="Line height" note={note("lineHeight")}>{px(values.font.lineHeight)}</Row>
                     <Row name="Letter spacing">{px(values.font.tracking)}</Row>
-                    <Row name="Padding">{sides(values.box.padding)}</Row>
+                    <Row name="Padding" note={note("padding.0", "padding.1", "padding.2", "padding.3")}>{sides(values.box.padding)}</Row>
                     <Row name="Display">{values.box.display ?? "—"}</Row>
-                    <Row name="Gap">{`${px(values.box.gap.row)} ${px(values.box.gap.column)}`}</Row>
+                    <Row name="Gap" note={note("gap.row", "gap.column")}>{`${px(values.box.gap.row)} ${px(values.box.gap.column)}`}</Row>
                     <Row name="Align">{`${values.box.align ?? "—"} · ${values.box.justify ?? "—"}`}</Row>
-                    <Row name="Radius">{sides(values.radius)}</Row>
+                    <Row name="Radius" note={note("radius.0", "radius.1", "radius.2", "radius.3")}>{sides(values.radius)}</Row>
                     {toParent?.kind === "inside" ? (
                       <Row name="To parent" wrap>
                         {`top ${signedPx(toParent.top)}, right ${signedPx(toParent.right)}, bottom ${signedPx(toParent.bottom)}, left ${signedPx(toParent.left)}`}
@@ -1133,14 +1205,15 @@ function InspectLayer({
                         ) : null}
                       </Row>
                     ) : null}
-                    <Row name="Colour">
+                    <Row name="Colour" note={note("color")}>
                       <Colour value={values.color} other={values.otherSpace?.color} />
                     </Row>
-                    <Row name="Background">
+                    <Row name="Background" note={note("background")}>
                       <Colour value={values.background} other={values.otherSpace?.background} />
                     </Row>
                   </dl>
                 ) : null}
+                {sourcesLine ? <p className="text-small text-tertiary">{sourcesLine}</p> : null}
               </>
             ) : null}
             {inspector.error ? (

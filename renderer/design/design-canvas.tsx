@@ -545,6 +545,7 @@ function LoadedDesignCanvas({
     wrapper,
     live,
     focusCanvas,
+    designLive,
     // 4b (S171): Edit text enters the app frame; the edit's end leaves it as the page's Esc does.
     onEditText: (frameId) => setEntered(frameId),
     leaveFrame: (frameId) => leaveFrameRef.current(frameId),

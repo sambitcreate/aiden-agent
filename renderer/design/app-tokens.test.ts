@@ -18,6 +18,7 @@ afterEach(() => {
 });
 
 const frame = (over: Partial<DesignFrame> = {}): DesignFrame => ({
+  createdBy: "person",
   id: "app-1",
   pageId: "page-1",
   kind: "app",
