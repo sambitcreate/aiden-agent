@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { lazyStream, type Api, type AssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
 import type { AgentContext, AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AgentSession, InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, InlineExtension, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   AGENTS_INSTRUCTION_READ_BYTES,
   agentsInstructionNonce,
@@ -110,7 +111,80 @@ export async function readCliAgentsInstructions(
 
 export interface CliSessionInstructions {
   readonly extension: InlineExtension;
+  assertCurrent(signal?: AbortSignal): Promise<void>;
   bindSession(session: AgentSession): void;
+}
+
+/**
+ * Revalidates session authority and pinned workspace identity at every actual
+ * provider-dispatch boundary on a ModelRuntime: before request preparation,
+ * after credential/header preparation, and after final payload hooks
+ * immediately prior to network dispatch.
+ */
+export function bindCliModelRuntimeAuthority(
+  runtime: ModelRuntime,
+  assertCurrent: (signal?: AbortSignal) => Promise<void>,
+): void {
+  const guardedTransformHeaders = new WeakSet<Function>();
+  const guardedOnPayload = new WeakSet<Function>();
+
+  const wrapTransformHeaders = (
+    previous: ((headers: Record<string, string>) => Record<string, string> | Promise<Record<string, string>>) | undefined,
+    signal?: AbortSignal,
+  ) => {
+    if (previous && guardedTransformHeaders.has(previous)) return previous;
+    const wrapped = async (headers: Record<string, string>): Promise<Record<string, string>> => {
+      const nextHeaders = previous ? await previous(headers) : headers;
+      await assertCurrent(signal);
+      return nextHeaders;
+    };
+    guardedTransformHeaders.add(wrapped);
+    return wrapped;
+  };
+
+  const wrapOnPayload = (
+    previous: ((payload: unknown, model: Model<Api>) => unknown | Promise<unknown>) | undefined,
+    signal?: AbortSignal,
+  ) => {
+    if (previous && guardedOnPayload.has(previous)) return previous;
+    const wrapped = async (payload: unknown, payloadModel: Model<Api>): Promise<unknown> => {
+      const nextPayload = previous ? await previous(payload, payloadModel) : undefined;
+      await assertCurrent(signal);
+      return nextPayload;
+    };
+    guardedOnPayload.add(wrapped);
+    return wrapped;
+  };
+
+  const wrapStream = <TStream extends (model: Model<Api>, context: any, options?: any) => AssistantMessageEventStream>(
+    original: TStream,
+  ): TStream =>
+    ((requestModel, context, requestOptions) =>
+      lazyStream(
+        requestModel,
+        async () => {
+          const signal = requestOptions?.signal as AbortSignal | undefined;
+          await assertCurrent(signal);
+          return original(requestModel, context, {
+            ...requestOptions,
+            transformHeaders: wrapTransformHeaders(requestOptions?.transformHeaders, signal),
+            onPayload: wrapOnPayload(requestOptions?.onPayload, signal),
+          });
+        },
+        undefined,
+        requestOptions?.signal,
+      )) as TStream;
+
+  runtime.streamSimple = wrapStream(runtime.streamSimple.bind(runtime));
+  runtime.stream = wrapStream(runtime.stream.bind(runtime));
+
+  const originalResolveModel = runtime.resolveModel.bind(runtime);
+  runtime.resolveModel = async (model, messages, options) => {
+    await assertCurrent(options?.signal);
+    const route = await originalResolveModel(model, messages, options);
+    await assertCurrent(options?.signal);
+    return route;
+  };
 }
 
 function buildSessionInstructions(
@@ -140,6 +214,7 @@ function buildSessionInstructions(
         });
       },
     },
+    assertCurrent: refresher.assertCurrent,
     bindSession(session: AgentSession) {
       const previousTransform = session.agent.transformContext;
       session.agent.transformContext = async (messages, requestSignal) => {
@@ -171,6 +246,7 @@ function buildSessionInstructions(
           } as unknown as AgentMessage,
         ];
       };
+      bindCliModelRuntimeAuthority(session.modelRuntime, refresher.assertCurrent);
     },
   };
   return { refresh, instructions };
@@ -217,4 +293,5 @@ export function bindCliSessionAuthority(session: AgentSession, assertAuthority: 
     await assertAuthority(requestSignal);
     return previousTransform ? previousTransform(messages, requestSignal) : messages;
   };
+  bindCliModelRuntimeAuthority(session.modelRuntime, assertAuthority);
 }

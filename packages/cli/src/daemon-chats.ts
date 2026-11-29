@@ -49,6 +49,7 @@ import { createDaemonApprovals } from "./daemon-approvals.ts";
 import { workspaceStore, accessFor, accessForWorkspace, assertCliWorkspaceFolderPresent, type CliWorkspace } from "./workspaces.ts";
 import {
   assertCanonicalDirectoryIdentity,
+  bindCliModelRuntimeAuthority,
   bindCliSessionAuthority,
   captureCanonicalDirectoryIdentity,
   createCliChatSessionInstructions,
@@ -313,16 +314,11 @@ export function createDaemonChats(agentDir: string) {
           reportHookLines(hookNoticeLines(outcome));
           return outcome;
         };
-        const assertAuthority = async (signal?: AbortSignal) => {
-          const assertNotStopped = () => {
-            signal?.throwIfAborted();
-            if (entry.stopRequested || owner.isDestroyed()) throw new Error("Generation authority was revoked.");
-          };
-          assertNotStopped();
-          // A stop can land during this await, and the next step may be the provider request.
-          if (botAdmission) { await botAdmission.revalidateBeforeEffect(); assertNotStopped(); return; }
+        const assertWorkspaceAuthority = async (signal?: AbortSignal) => {
+          signal?.throwIfAborted();
+          if (botAdmission) { await botAdmission.revalidateBeforeEffect(); signal?.throwIfAborted(); return; }
           const current = (await workspaceStore(agentDir).load()).find((item) => item.id === workspace.id);
-          assertNotStopped();
+          signal?.throwIfAborted();
           if (!current || current.folderPath !== workspace.folderPath) throw new Error("The unattended workspace authority was revoked.");
           if (!hasWorkspaceAccess) {
             if (current.access !== declaredAccess) throw new Error("Workspace instruction access changed. Start a new response.");
@@ -332,6 +328,16 @@ export function createDaemonChats(agentDir: string) {
           const currentTier = accessForWorkspace(agentDir, workspace.id);
           if (unattended && (currentTier !== "full" || accessFor(agentDir, cwd) !== "full")) throw new Error("The unattended workspace authority was revoked.");
           if (currentTier === "none" || accessFor(agentDir, cwd) === "none") throw new Error("Workspace instruction access changed. Start a new response.");
+          signal?.throwIfAborted();
+        };
+        const assertAuthority = async (signal?: AbortSignal) => {
+          const assertNotStopped = () => {
+            signal?.throwIfAborted();
+            if (entry.stopRequested || owner.isDestroyed()) throw new Error("Generation authority was revoked.");
+          };
+          assertNotStopped();
+          // A stop can land during this await, and the next step may be the provider request.
+          await assertWorkspaceAuthority(signal);
           assertNotStopped();
         };
         const runtime = await createCliModelRuntime(agentDir);
@@ -376,6 +382,7 @@ export function createDaemonChats(agentDir: string) {
             isCurrent: () => idleWarmers.get(chat.id) === warmer,
             async resolveRuntime() {
               const fresh = await createCliModelRuntime(agentDir);
+              bindCliModelRuntimeAuthority(fresh, assertWorkspaceAuthority);
               const current = fresh.getModel(params.providerId, params.model);
               if (!current) throw new Error("The saved provider/model is unavailable.");
               const head = headAtRequest;
@@ -431,6 +438,8 @@ export function createDaemonChats(agentDir: string) {
           revalidate: assertAuthority,
           onNotices: (notices) => send("chat:status", { streamId, phase: "agents_instructions_limited", notices }),
         }, entry.abort.signal);
+        const assertRequestAuthority = (signal?: AbortSignal) =>
+          agentsInstructions ? agentsInstructions.assertCurrent(signal) : assertAuthority(signal);
         const additionalExtensions = extensions.map((extension): InlineExtension => ({
           name: extension.name,
           factory: (pi) => (typeof extension === "function" ? extension : extension.factory)(new Proxy(pi, { get(target, key, receiver) {
@@ -509,7 +518,8 @@ export function createDaemonChats(agentDir: string) {
               if (!entry.session) return { cancel: true };
               return compactWithoutMemoryFacts(event, { session: entry.session, settings: sessionSettings, model: ctx.model, toldFacts,
                 approvedFactLines: memory && "approvedFactLines" in memory ? memory.approvedFactLines : undefined,
-                cachedPrefix: () => sessionPrefixes.latest(chat.id) });
+                cachedPrefix: () => sessionPrefixes.latest(chat.id),
+                assertAuthority: assertRequestAuthority });
             });
             pi.on("session_compact", () => { promptCache.reset(chat.id); sessionPrefixes.forget(chat.id); if (!botAdmission) markWorkspaceChatCompacted(chat.id); });
             // The last context handler sees each request's final transcript; it only observes, so the messages stay as they are.

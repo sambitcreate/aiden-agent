@@ -91,3 +91,11 @@ export * from "./server-visuals.ts";
 export { projectAidenRemoteChat } from "../../../main/services/aiden-remote-chats.js";
 
 export { createPromptCacheTelemetry, promptCacheWarmsSinceLastResponse } from "../../../main/services/pi-cache-telemetry.js";
+export {
+  assertCanonicalDirectoryIdentity,
+  bindCliModelRuntimeAuthority,
+  bindCliSessionAuthority,
+  captureCanonicalDirectoryIdentity,
+  createCliChatSessionInstructions,
+} from "./cli-agents-instructions.ts";
+export { compactWithoutMemoryFacts } from "./daemon-compaction-memory.ts";
