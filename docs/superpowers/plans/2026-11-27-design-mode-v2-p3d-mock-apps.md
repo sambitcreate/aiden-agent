@@ -1126,6 +1126,23 @@ Built 2026-11-27 on `t3/design-mode-v2-p3d`, Tasks 0–12 in order, test first, 
 - **Stamps.** Beyond the plan, the renderer's bridge parser (`app-bridge-messages.ts`) keeps `base: "workspace"`, and a `ws:` stamp that is empty, absolute or climbs out gives no path.
 - **E2E.** The node_modules knob is `AIDEN_E2E_DESIGN_APP_NODE_MODULES`, a symlink to the repo's `node_modules` (whose versions equal the template's pins). The install-failure case points npm at a closed loopback port through the test HOME's `.npmrc`, because the launch environment scrubs `npm_config_*`. The Node-missing case uses a second unpackaged-only knob, `AIDEN_E2E_DESIGN_NODE_MISSING=1` (`resolveDesignToolchain`), because a trimmed `PATH` and `SHELL` didn't hide Node from main's resolver. Each frame the spec checks is drawn before it presses Fit to screen: a frame main saved reaches the canvas with its next read, and an earlier Fit leaves it off screen, because Aiden's own focus gives way to the press (a first-attempt failure in the Space). The card's file list is relative to the folder its first line names. Case F checks that `design_app` isn't offered with the flag off through the fake model's "did not advertise" error.
 
+- **The flag-on v1 run.** With `AIDEN_E2E_DESIGN_LIVE_ALL=1`, `design-canvas.spec.ts`'s "pages Aiden writes land on the canvas by themselves…" fails as S114 intends (a `design/` page no longer lands with live apps on), so it skips under that variable; `design-mock-app.spec.ts` case G covers the flag-on side.
+
 ### Results
 
-Filled in below by Task 11 and the final verification.
+Host (macOS), 2026-11-28 and 2026-11-29:
+
+- `npm run test:design-mode`: 2,098 tests, 2,095 pass, 1 skipped, and 2 failed under host load while a Space run was going: `app-attach-process.test.ts` ("Timed out waiting for port … to be listed") and `app-server-process.test.ts` ("running" expected, "stopped" seen). Each passes rerun alone (13/13 and 15/15).
+- `npm run test:analytics`: 186/186. `npm run test:ci-policy`: 132/132.
+- `npm run test:ci:core-git`: 6,482 tests, 6,474 pass, 1 failed under the same load: `scripts/cua-space-e2e.test.mjs` "a warm guest rejects a manifest dependency missing from the unchanged lockfile" (a 4 s wait; the file is unchanged from p3c). It passes rerun alone (19/19).
+- `packages/cli` `npm test`: 379 tests, 374 pass, and 2 process-timing failures: `reachability.test.mjs` (the wedged Tailscale pid file) and `serve-lifetime.test.mjs` (the orphaned MCP grandchild). Each passes rerun alone (20/20, 19/19). `packages/cli` is unchanged from p3c, and the CLI doesn't import `design-canvas`; `npm run cli:build` passes.
+- `npx tsc --noEmit -p .`, `npm run type-check:e2e`, `npm run check:aiden-rules`: clean. `eslint .` is clean apart from the copied Space report under the git-ignored `test-results/`.
+- `verify-macos-package.test.mjs` 37/37 and `verify-linux-package.test.mjs` 12/12.
+- Task 11: `npm run package` (unsigned development `--dir` build) and `npm run package:verify` pass. `Contents/Resources/design-app-template/` holds the whole template, `.npmrc` and `.gitignore` included, and the verifier's new design app template check passes on it. The Linux package check runs the same function in CI; no Linux package was built here.
+
+E2E in Cua Space `aiden-p3d-1` (Linux arm64):
+
+- `design-mock-app.spec.ts` 7/7 on the first attempt, with `design-app-status.spec.ts` 9/9, `design-live-routes.spec.ts` 5/5 and `design-live-viewports.spec.ts` 4/4. In that run `design-live-frames.spec.ts` "two routes run live…" was flaky once: its first attempt reached the 90 s test timeout during the closing relaunch (about 88 s of steps before it, among them a 14 s app start and a 15 s Electron launch), and the retry passed. It passed with no retry in the next run.
+- An earlier run failed case A once: the spec pressed Fit to screen before the canvas drew the saved `/settings` frame (see Deviations, E2E). Fixed in the spec.
+- The v1 suites with the flag off (`design-canvas`, `design-containment`, `design-mode`, `live-app-control`, `design-app-server`) with `design-live-frames`: 25/25, no retries.
+- The same v1 suites with `AIDEN_E2E_DESIGN_LIVE_ALL=1`: 20 passed, and the S114 case above, now skipped under that variable.

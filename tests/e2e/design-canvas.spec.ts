@@ -1527,6 +1527,9 @@ test("words edited inside a page are written into its file and ⌘Z puts them ba
 test("pages Aiden writes land on the canvas by themselves and follow its edits, including pages it wrote before design mode opened", async ({
   aiden,
 }) => {
+  // With live apps on, Aiden designs in a design app and a design/ page no longer lands by itself (S114);
+  // design-mock-app.spec.ts covers that side.
+  test.skip(process.env.AIDEN_E2E_DESIGN_LIVE_ALL === "1", "design/ pages land by themselves only with live apps off (S114)");
   const { app, page, lmStudio, userDataDir } = aiden;
   await finishLmStudioOnboarding(page);
   await waitForToastsToClear(page);
