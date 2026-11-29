@@ -818,6 +818,25 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   assert.equal(syncs, 1);
   assert.deepEqual(ledger(syncFails), ledger(expected));
   assert.equal((await api.usageSummary(syncFails)).totals.requests, 3);
+
+  // The directory fsync fails and so does the read that would confirm the
+  // rename; the write may have landed, so the records are not retried.
+  const unverifiable = temporary(t);
+  let unverifiableSyncs = 0, unverifiableReads = 0;
+  nodeFs.openSync = (path, flags, ...rest) => {
+    if (String(path) === unverifiable && flags === "r" && ++unverifiableSyncs === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalOpen(path, flags, ...rest);
+  };
+  nodeFs.readFileSync = (path, ...rest) => {
+    if (String(path) === join(unverifiable, "usage.json") && ++unverifiableReads === 2) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalRead(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(unverifiable, "chat", turn);
+  nodeFs.openSync = originalOpen; nodeFs.readFileSync = originalRead; syncBuiltinESMExports();
+  assert.equal(unverifiableReads, 2, "no record was retried after the unverifiable write");
+  assert.deepEqual(ledger(unverifiable), ledger(expected));
+  assert.equal((await api.usageSummary(unverifiable)).totals.requests, 3);
 });
 
 test("portable chat import persists user-only conversations and never changes its source", async (t) => {

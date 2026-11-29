@@ -35,9 +35,11 @@ export async function recordUsage(agentDir: string, source: UsageRequestSource, 
  * Records a turn's messages under one lease, one read and one write of
  * usage.json, with the same result as recording each message on its own.
  * A message whose record cannot be built or applied is skipped and the rest
- * are still recorded. If the lease, read or write fails and the write did not
- * land, each record is tried again on its own, so a transient failure loses
- * no more than recording the messages one at a time would.
+ * are still recorded. If the lease, read or write fails while the ledger on
+ * disk is known to be unchanged, each record is tried again on its own, so a
+ * transient failure loses no more than recording the messages one at a time
+ * would. A write that may have landed is never retried, so nothing is counted
+ * twice.
  */
 export async function recordUsages(agentDir: string, source: UsageRequestSource, messages: readonly AssistantMessage[]) {
   const records: UsageRequestRecord[] = [];
@@ -47,7 +49,8 @@ export async function recordUsages(agentDir: string, source: UsageRequestSource,
   if (records.length === 0) return;
   try {
     await applyUsageRecords(agentDir, records.map((record) => ({ record })), false);
-  } catch {
+  } catch (error) {
+    if (error instanceof AmbiguousUsageWrite) return;
     for (const record of records) await recordUsageRecord(agentDir, record).catch(() => undefined);
   }
 }
@@ -84,14 +87,20 @@ function applyUsageRecords(agentDir: string, entries: readonly { record: UsageRe
       try { atomicJson(file, next); } catch (error) {
         // A failure after the rename (the directory fsync) leaves the new
         // ledger in place; reporting it would make a retry count it twice.
-        if (!writeLanded(file, next)) throw error;
+        const landed = writeLanded(file, next);
+        if (landed === "landed") return;
+        throw landed === "unknown" ? new AmbiguousUsageWrite(error) : error;
       }
     } finally { release(); }
   });
   tails.set(agentDir, operation);
   return operation;
 }
-function writeLanded(file: string, value: unknown): boolean {
-  try { return JSON.stringify(readJson(file, null)) === JSON.stringify(value); } catch { return false; }
+/** The ledger write failed and the file could not be read back, so it may already hold the records. */
+class AmbiguousUsageWrite extends Error {
+  constructor(cause: unknown) { super("usage.json may already hold this write", { cause }); }
+}
+function writeLanded(file: string, value: unknown): "landed" | "absent" | "unknown" {
+  try { return JSON.stringify(readJson(file, null)) === JSON.stringify(value) ? "landed" : "absent"; } catch { return "unknown"; }
 }
 export const usageSummary = (agentDir: string) => ledger(agentDir).summary("all");
