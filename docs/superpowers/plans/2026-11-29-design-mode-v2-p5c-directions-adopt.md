@@ -11,7 +11,7 @@
 > - **The set at the lock.** The mutator re-derives the set's directions and refuses `changed` when they differ from the plan (S247).
 > - **Undo checks.** Undo's absence check is three-valued and accepts a removed last folder (S342). Outcomes carry `n` and `unrestored`.
 > - **Locks and keys.** `lockAll` de-duplicates. `routeKeys` match `shownAppRoutes` exactly. Each ledger action advances the record's revision. `redonePages` follows every transition `undonePages` does (S330, S334).
-> - **The rewrite.** `rewriteConfinedFile` gains EISDIR mapping, a `byHandle` argument, a positional write loop, an `nlink` re-check and lifecycle guards (S333).
+> - **The rewrite.** `rewriteConfinedFile` gains EISDIR mapping, a `byHandle` argument on `holds`, a positional write loop, an `nlink` re-check and lifecycle guards (S333).
 > - **The dialog.** It gains an `adopting` state, an `openSeq`, and opener-aware focus return. A stale reply shows no Undo. Adopt's own dim set is unioned with the Trash's, and the node context gets `directionInfo` (S343, S345).
 > - **Joins and groups.** `joinAppVariant` has a full signature and old-group handling (S332). Groups are dissolved only when they are unlocked `group`s left with one member or none, and the set's own group shrinks (S335).
 > - **Selection and listeners.** The original is selected in the renderer (S339). `useAppPageActions`' effects become layout effects (S336).
@@ -30,6 +30,16 @@
 > - The decision ranges and S335's wording are fixed.
 >
 > New decisions S346–S349.
+
+> **Revision 4 (2026-11-29), after review-p5c-plan round 3** (Gemini: 0 blockers, 2 majors, 4 minors; the answers are in `review-p5c-plan-3-response.md`). The changes:
+> - Each Adopt gesture has its own ticket, with a scope epoch that changes on every chat or workspace switch. Replies are judged as dialog-current, scope-current or dead, and pending Undo toasts are drained on a switch (S350).
+> - `AppMoreMenu` resets a stale `adopt` layer, and gets a success-only confirmed signal and a header fallback (S351).
+> - Re-planning happens after `store.update` settles (S352).
+> - `openAdopt` handles a failed flush, and `moved` gets its wording.
+> - `AdoptOwners.adopted` is in the type, and a written copy never attaches to another copy.
+> - Stale lines are fixed.
+>
+> New decisions S350–S352.
 
 **Goal:** the person can ask for a few real directions of an app page, compare them live, and make one of them the page, behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`:
 - **Explore 3 directions.** An app frame's More menu adds an **Explore directions** chip to the composer and puts focus there. It doesn't send. Aiden writes up to three route copies (`/pricing-v2`…`-v4`), and they land beside the original in one group, all live.
@@ -169,7 +179,7 @@ Line numbers drift as 5b moves. Task 0 rechecks each row with `rg -n`, and named
 
 ## Decisions
 
-All are **proposed**. They become spec amendments in Task 14. S244–S252 amend the 5a plan's outline entries with the same numbers. S330–S349 are new (S340–S349 from plan review rounds 1 and 2).
+All are **proposed**. They become spec amendments in Task 14. S244–S252 amend the 5a plan's outline entries with the same numbers. S330–S352 are new (S340–S352 from plan review rounds 1–3).
 
 ### S244 — Explore directions (amends the outline's S244 and §6.6.1)
 
@@ -202,6 +212,8 @@ All are **proposed**. They become spec amendments in Task 14. S244–S252 amend 
   - **The header button** sits inside a focusable wrapper `span` that carries that text as a Tooltip, because a disabled button gets no pointer events.
 - **Lifecycle:** S343 covers the dialog's states, its opener and its focus.
 - **The plan first.** Choosing it takes a ticket (S336), flushes the pending save, and asks main for the plan (`designCanvas:appAdoptPlan`, S331). The dialog opens at once, as an anchored `alertdialog` `PopoverContent` like the Trash's. It shows "Checking the page files…" in a `role="status"` line until the plan arrives.
+  - A flush that answers `false` or throws asks for no plan. If the ticket is still dialog-current, the dialog closes and the toast is `UNSAVED`, "The canvas couldn't be saved, so nothing was changed.", as `useAppPageActions` says it.
+  - The confirm flushes again under its own ticket, with the same rule.
 - **The dialog**, named "Adopt v<n>", lists in plain text:
   - "`<original file>` gets v<n>'s code.";
   - "To the Trash: `<file>`, `<file>`…", one line per direction file;
@@ -317,7 +329,8 @@ Adopt is deterministic only when all of these hold. Otherwise `designCanvas:appA
 The words reuse `pageActionMessage` with a new `"adopt"` action ("…so this direction can't be adopted from here."), plus:
 - `not-direction`: "This frame isn't a direction of a page on this canvas.";
 - `convention`: "This direction and its page are made by different kinds of route files.";
-- `changed`: "The page's files changed since you opened this. Check again.".
+- `changed`: "The page's files changed since you opened this. Check again.";
+- `moved`: "This chat moved to another workspace, so nothing was changed.".
 
 The ask set (S250) is every refusal in 5–10 except `io`.
 
@@ -391,7 +404,7 @@ The ask set (S250) is every refusal in 5–10 except `io`.
   - **An old group** the frame leaves: if it's locked, the join refuses `locked-group`; otherwise it is refitted, connectors included (`refitGroups` and `syncConnectors`).
   - **Refusals** are `placeAppVariant`'s `locked` (the original), `locked-group`, `page-full` and `canvas-full`.
   - **The answer.** A refused join doesn't fail the call. The frame stays reused where it was, and the answer's `note` says why it couldn't join the set. A join's `note` says it joined.
-- **Written routes.** `placeWrittenAppRoutes` places a written route as a variant when its page path is `variantBase(p)-v<n>`, and an unlocked app frame of page path `p` and the same app root is on the turn's page. It uses `placeAppVariant` with the set root found by `variantRootOf`, `label: "v<n>"` and `createdBy: "aiden"`. Anything that refuses falls back to today's plain placement, so a route is never lost.
+- **Written routes.** `placeWrittenAppRoutes` places a written route as a variant when its page path is `variantBase(p)-v<n>`, and an unlocked app frame of page path `p` and the same app root is on the turn's page, where `p` is itself an original (`p === "/"` or `variantBase(p) === p`, S245). So a written `/pricing-v3` never attaches to a `/pricing-v2` frame. With only copies on the page, it's placed plainly. It uses `placeAppVariant` with the set root found by `variantRootOf`, `label: "v<n>"` and `createdBy: "aiden"`. Anything that refuses falls back to today's plain placement, so a route is never lost.
 - **Why.** Without this, a direction the turn placed before Aiden's `canvas_place_frame` call stays outside the set. It then has no Adopt and doesn't sit with its original.
 
 ### S333 — `rewriteConfinedFile`, the in-place write (new; amends S268's "No rename")
@@ -408,7 +421,7 @@ The ask set (S250) is every refusal in 5–10 except `io`.
   - **Any other platform:** `{ok: false, reason: "unavailable"}`, with no by-path fallback.
   - **Errors map** as follows: `ELOOP` gives `link`; `EISDIR` gives `not-regular` (`O_RDWR` refuses a folder at open, unlike `readRegularFileBytes`' `O_RDONLY`); `ENOENT` gives `missing`; anything else gives `io`.
   - **Adopt's words.** Adopt maps these to its refusals as `ownerBytes` does (`design-canvas.ts:1254-1259`): `link` and `outside` become `not-regular`, `missing` becomes `no-file`, and `unavailable` and `io` stay as they are (S349).
-  - **The platform branch.** `holds()` and `openHeldFolder` take a `byHandle: boolean` argument in place of the module's `BY_HANDLE` constant. The existing callers pass `process.platform === "linux"`, and `rewriteConfinedFile` passes `options.platform === "linux"`, so a test can drive either branch.
+  - **The platform branch.** `holds()` takes a `byHandle: boolean` argument in place of the module's `BY_HANDLE` constant. The existing callers pass `process.platform === "linux"`, and `rewriteConfinedFile` passes `options.platform === "linux"`, so a test can drive either branch. `openHeldFolder` doesn't read `BY_HANDLE` (`app-page-files.ts:156-165`). It stays as it is, and `rewriteConfinedFile`'s own platform branch decides whether to call it.
 - **Checks on the descriptor**, before any byte is written:
   - `fstat` gives `isFile()`;
   - `nlink === 1`, because a hard link would make the write change another path;
@@ -446,23 +459,36 @@ The ask set (S250) is every refusal in 5–10 except `io`.
 
 ### S336 — Tickets and late answers in the renderer (new)
 
-- **The ticket.** `useAppAdopt` takes `adoptTicket(frameId)` = `{mount, openSeq, chatId, workspaceId, frameId, appRoot, route}` in the gesture's handler, before the flush or any await.
-  - `mount` is a per-mount counter, so a canvas that unmounted and mounted again doesn't take an old answer.
-  - `openSeq` goes up on every `openAdopt` and `closeAdopt`, so a plan for a dialog that was closed, or replaced by one on another direction, is dropped.
-- **A late answer** is checked by its kind (S346).
-  - **A plan reply, or a `changed` reply with a plan** (either one fills the dialog) is used only while all of these hold:
-    - the hook is still mounted with the same `mount`;
-    - `openSeq` is unchanged;
-    - the `chatId` and `workspaceId` props are unchanged;
-    - `latestDoc` still has `frameId` with the same app root and route.
+- **The ticket** (S350). Each Adopt gesture takes its own `AdoptTicket` in its handler, before the flush or any await: `{scopeSeq, openSeq, chatId, workspaceId, setId, frameId, appRoot, route}`.
+  - **`scopeSeq`** is a monotonic epoch. It goes up on mount, on unmount, and on **every** change of `chatId` or `workspaceId`. So an unmount, or a same-mount A → B → A round trip (which `useDesignCanvas` answers with a fresh session and an empty history, `use-design-canvas.ts:1198-1203`), makes every older ticket stale, even though the chat and workspace match again.
+  - **`setId`** is the set original's frame id.
+  - **`openSeq`** goes up on every `openAdopt` and `closeAdopt` (Cancel, Esc, a reset).
+  - Opening, confirming and Ask Aiden each take a fresh ticket. The confirm's ticket is the one its reply is judged by.
+- **Three states for a ticket**, judged against the hook's current values:
+  - **Scope-current:** `scopeSeq`, `chatId` and `workspaceId` all match.
+  - **Dialog-current:** scope-current, and `openSeq` and `setId` match the dialog shown now.
+  - **Dead:** anything else, including a ticket whose dialog was cancelled.
+- **What each reply may do** (S346):
+  - **A plan reply, or a `changed` reply with a plan,** fills the dialog only while dialog-current **and** `latestDoc` still has `frameId` with the same app root and route. Otherwise it's dropped.
+  - **Adopt's success, when dialog-current:**
+    - the dialog closes as confirmed (S351);
+    - `originalFrameId` is selected and the canvas focused;
+    - the revision-gated Undo toast is queued, carrying the ticket.
     
-    Otherwise it's dropped.
-  - **Adopt's success or any other error reply** needs only the same `mount`, `chatId` and `workspaceId`. It doesn't check `frameId`, because main broadcasts Adopt's step, which removes the direction frame, before the invoke answers. The canvas may already show that, as `useAppPageActions`' Trash reply allows (`app-page-actions.ts:268-272`).
-  - **A stale success** shows the toast **without** an Undo action (it would undo the wrong canvas), and with no focus, selection or dialog.
+    The frame's existence isn't checked: main broadcasts Adopt's step, which removes the direction frame, before the invoke answers, as the Trash does (`app-page-actions.ts:268-272`).
+  - **Adopt's success, when only scope-current** (the person cancelled with Esc while adopting, or opened another set's dialog). This ticket is dead for the dialog, and its reply never touches the dialog, selection or focus. But main did change the files, so it toasts that, with Undo offered by the same revision gate. That Undo still undoes this canvas's Adopt step.
+  - **Adopt's success, when not scope-current.** A toast for the work main did, **without** Undo. Every scope change gives `useDesignCanvas` a new session with an empty history (`use-design-canvas.ts:1198-1203`), so no canvas still holds Adopt's step, and an Undo here would undo something else. The toast reads "Adopted v<n> into `<file>`. The other directions are in the Trash." That's the same honest account the ledger gives when its record can't act.
+  - **Any other error, when dialog-current,** closes the dialog and toasts. Otherwise it only toasts.
   - Adopt doesn't depend on the dev server, so it isn't tied to an app run.
-- **Cleanup.** `dimming` and `busy` are cleared in a `finally` whatever the reply, stale or not.
-- **Resets.** A change of `chatId` or `workspaceId` sets the dialog state to `null` and clears `dimming`. Unmounting clears the toast's pending timers.
-- **The pending-revision watch.** Adopt's Undo is offered only once the canvas shows Adopt's revision as its own step, as for the Trash. The watch runs in a `useLayoutEffect` keyed on the `revision` prop (`doc.revision`), as `useAppPageActions`' is, because changing `latestDoc.current` re-runs nothing.
+- **Cleanup.** `busy` is keyed `${scopeSeq}:${setId}`, and `dimming` belongs to its ticket. Both are cleared in a `finally` only while the ticket is scope-current. A scope change already cleared them.
+- **Resets.** On a change of `chatId` or `workspaceId`:
+  - `scopeSeq` and `openSeq` go up;
+  - the dialog state becomes `null`;
+  - `dimming` and `busy` are cleared;
+  - `pendingAdopt` is **drained**: each timer is cancelled and its toast shown without Undo. No pending entry survives into the new chat or workspace, so its revision gate can't fire on another canvas at the same revision.
+  
+  Unmounting does the same.
+- **The pending-revision watch.** Adopt's Undo is offered only once the canvas shows Adopt's revision as its own step, as for the Trash. The watch runs in a `useLayoutEffect` keyed on the `revision` prop (`doc.revision`), as `useAppPageActions`' is, because changing `latestDoc.current` re-runs nothing. It acts only on entries whose ticket is still scope-current.
 - **Busy.** One Adopt per set original at a time. A second press while one runs does nothing. The direction frames dim through Adopt's own `dimming` set until the reply (S345).
 - **Listeners.** These become layout effects, as every mount-bound listener is (4b round 2, S302):
   - the adopt toast's pending-revision watch;
@@ -533,14 +559,14 @@ The ask set (S250) is every refusal in 5–10 except `io`.
 - **States:** `checking` → `ready` | `refused` → `adopting` → closed, or back to `ready`.
   - `adopting` keeps the dialog open with the confirm button disabled and labelled "Adopting…". Cancel and Esc still close the dialog, and closing bumps `openSeq`. The Adopt already sent still finishes in main, because it can't be recalled, and its reply is shown as a toast only (S336).
   - A `changed` reply **with** a plan, while `openSeq` is unchanged, returns to `ready` with the new plan and a one-line `role="status"` "The page's files changed. Check the list again.".
-  - A `changed` reply without a plan can't come back, because main always recomputes it (S346). Any other error, or a `changed` reply that arrives after the dialog closed, closes the dialog if it's still open and shows `adoptMessage(error)` as a toast.
-  - A success closes the dialog with `confirmed.current = true`.
+  - A `changed` reply without a plan can't come back, because main always recomputes it (S346). Any other error, or a `changed` reply that arrives after the dialog closed, closes the dialog only if its ticket is still dialog-current (S350; never another set's dialog) and shows `adoptMessage(error)` as a toast.
+  - A dialog-current success closes the dialog as confirmed, through S351's `onConfirmed` signal, never on the click itself.
   - Any other error closes the dialog and shows its toast.
 - **Cancel** is rendered in every state, so `onOpenAutoFocus` focuses it at once and focus stays on it from `checking` to `ready`/`refused`.
 - **Openers.**
   - **From More:** `onSelect` calls `openAdopt(frameId, "menu")`, which takes the ticket synchronously, and sets `opening.current = "adopt"`. The popover mounts from `DropdownMenuContent.onCloseAutoFocus`, as the Trash's does, so Radix can't move focus back to More after it opens.
   - **From the header:** `onClick` calls `openAdopt(frameId, "header")`, and the popover opens at once, anchored to the header button (S348).
-- **Focus on close** returns to the opener: More's trigger, or the header button through a ref the header passes in. After a confirm it stays on the canvas.
+- **Focus on close** returns to the opener: More's trigger, or the header button through a ref the header passes in. Focus is returned only to a control still mounted, with More's trigger as the fallback when a compact header folded the button away. After a confirmed success it stays on the canvas. Cancel, Esc, a `changed` reply followed by Esc, and an error all return focus to the opener (S351).
 
 ### S344 — The Adopt request (new; amends S247's step 1 and S331)
 
@@ -561,13 +587,17 @@ The ask set (S250) is every refusal in 5–10 except `io`.
 
 ### S346 — Late replies by kind, and `changed` always carries a plan (new; amends S336, S343 and S247)
 
-- **Which checks apply.** The renderer checks each reply by what it does (S336).
-  - **A reply that fills the dialog** (a plan, or `changed` with a plan) needs the mount, `openSeq`, chat, workspace and a still-present `frameId`.
-  - **Adopt's success or other error** needs only the mount, chat and workspace. Main broadcasts the step that removes `frameId` before the invoke answers, the same order `appPageTrash` uses (`design-canvas.ts:1524-1540`), so a frame check would make every quick success look stale.
+- **Which checks apply.** The renderer checks each reply by what it does, using S350's three ticket states (S336).
+  - **A reply that fills the dialog** (a plan, or `changed` with a plan) needs a dialog-current ticket and a still-present `frameId`.
+  - **Adopt's success** needs every field to match except the frame's existence. Main broadcasts the step that removes `frameId` before the invoke answers, the same order `appPageTrash` uses (`design-canvas.ts:1524-1540`), so a frame check would make every quick success look stale.
+  - **A dead ticket's success** only toasts the work main did, as S336 says.
 - **Main always sends a plan with `changed`.** Every `changed` answer from `appAdopt`, from the mutator's set check or from `beforeWrite`'s re-read, recomputes the plan from the latest stored canvas and a new walk.
   - If that plan is valid, the answer is `{error: "changed", plan}`.
   - If the new state refuses (say `not-direction`, `locked` or `not-regular`), the answer is `{error: <that refusal>}` instead.
-- **What the renderer does with it.** `changed` with a plan and an unchanged `openSeq` goes back to `ready`. Anything else closes the dialog and shows the toast (S343).
+- **What the renderer does with it.** `changed` with a plan and a dialog-current ticket goes back to `ready`. Anything else closes the dialog, if the ticket is dialog-current, and shows the toast (S343).
+- **Re-planning happens outside the store and the locks** (S352). `DesignCanvasStore.update` runs `mutate` and `beforeWrite` inside its per-workspace `serialize` chain (`store.ts:228-242`), and `store.get` uses the same chain (`:124-127`). A `store.get` from inside either would wait on itself forever.
+  - Inside them, the mutator (on a failed `showsSamePage`, `directionOf` or `setDirections` check) and `beforeWrite` (on a direction digest mismatch) only set `replan = true` and throw `UNCHANGED`.
+  - After `store.update` has returned or thrown, and outside `lockAll`, the handler computes the fresh plan with a new `store.get` and walk, then answers as above.
 
 ### S347 — Refusals in the order their data allows (new; amends S249)
 
@@ -576,8 +606,8 @@ The ask set (S250) is every refusal in 5–10 except `io`.
 
 ### S348 — The Adopt popover's anchor and gating, and disabled reasons (new; amends S246 and S343)
 
-- **The anchor.** `AppMoreMenu`'s Adopt popover uses `<PopoverAnchor virtualRef={opener === "header" ? headerTrigger : trigger} />`, not `asChild`, so it sits under whichever control opened it.
-- **When it's open.** `adoptState?.frameId === frame.id && (adoptState.opener === "header" || layer === "adopt")`. For the menu opener, `layer` becomes `"adopt"` only in `DropdownMenuContent.onCloseAutoFocus`, so the popover never mounts before Radix returns focus from the menu.
+- **The anchor.** `AppMoreMenu`'s Adopt popover uses `<PopoverAnchor virtualRef={anchor} />`, not `asChild`, so it sits under whichever control opened it. `anchor` is `headerTrigger` when the opener is the header and `headerTrigger.current` is mounted, and More's `trigger` otherwise, for example after a resize made the header compact (S351).
+- **When it's open.** `adoptState?.frameId === frame.id && (adoptState.opener === "header" || layer === "adopt")`. For the menu opener, `layer` becomes `"adopt"` only in `DropdownMenuContent.onCloseAutoFocus`, so the popover never mounts before Radix returns focus from the menu. S351 keeps `layer` from staying `"adopt"` after a programmatic close.
 - **Disabled reasons.**
   - **In the menu,** the reason is a muted second line in the disabled item, so the menu holds only `menuitem`s.
   - **On the header,** it's a Tooltip on a focusable `span` around the disabled button.
@@ -587,6 +617,37 @@ The ask set (S250) is every refusal in 5–10 except `io`.
 - **`checkAbsent`.** On a case-insensitive volume, a last folder that exists under another case answers `"exists"`, using `caseOnlyRename` as `confinedTarget` does. A missing last folder needs its parent's real path inside the workspace.
 - **Adopt's error mapping.** `rewriteConfinedFile`'s `link` and `outside` become `not-regular`, and `missing` becomes `no-file`, matching `ownerBytes`.
 - **The test hook.** `rewriteConfinedFile` takes a tests-only `handleWrite` wrapper, so Task 3 can make a short write or a throw after the first call on a real file.
+
+## Decisions added by review round 3 (S350–S352)
+
+### S350 — One ticket per Adopt gesture, with a scope epoch (new; amends S336 and S346)
+
+- **The ticket.** Every Adopt gesture (open, confirm, Ask Aiden) takes `{scopeSeq, openSeq, chatId, workspaceId, setId, frameId, appRoot, route}` before any await.
+- **`scopeSeq`** changes on mount, on unmount and on every chat or workspace change, not only once per mount. So a same-mount A → B → A round trip is stale, even though the chat and workspace match again.
+- **Three states:**
+  - **Dialog-current:** every field matches.
+  - **Scope-current:** the scope matches, but the dialog was cancelled or replaced.
+  - **Dead:** anything else.
+- **What each may do:**
+  - **A dialog reply** needs dialog-current and its frame.
+  - **Adopt's success** needs every field except the frame's existence.
+  - **A cancelled ticket's reply** only toasts what main did. Its Undo is offered by the revision gate, because this canvas holds the step. It never touches the dialog, selection or focus.
+  - **A dead ticket's reply** toasts without Undo, because a scope change reset the history.
+- **Draining.** `pendingAdopt` is drained on every scope change.
+- **Scoped state.** `busy` and `dimming` are scoped to the ticket.
+
+### S351 — `AppMoreMenu`'s Adopt layer and the confirmed signal (new; amends S343 and S348)
+
+- **The layer never goes stale.** A `useLayoutEffect` in `AppMoreMenu` resets `layer` to `null` whenever it's `"adopt"` and `adoptState?.frameId !== frame.id`. That covers a close by success, error, scope reset or another set's dialog. Radix doesn't call `onOpenChange(false)` when a controlled `open` turns false, so nothing else would reset it.
+- **A header open clears other layers.** When the header opens Adopt on this frame, `layer` is cleared, so a Trash or custom-width layer can't open beside it.
+- **The second open.** Because the layer was reset, a second More ▸ Adopt v2… still waits for `onCloseAutoFocus`.
+- **The confirmed signal.** `confirmAdopt(onConfirmed)` stores the callback with the confirm's ticket. `useAppAdopt` calls it only on a dialog-current success, just before setting the state to `null`. `AppMoreMenu` passes `() => { confirmed.current = true }`. A click, a `changed` reply, Cancel, Esc during adopting, an error and a dead reply never set it, so in all of those cases focus returns to the opener.
+- **The header fallback.** The anchor and `returnFocus` fall back to More's trigger when `headerTrigger.current` is null (`returnFocus([opener === "header" ? headerTrigger?.current : trigger.current, trigger.current])`).
+
+### S352 — Re-planning outside the store and the locks (new; amends S247 and S346)
+
+- **Inside.** The mutator and `beforeWrite` never call `store.get`, the walk or `lockAll`. On a mismatch they set `replan = true` and throw `UNCHANGED`.
+- **After.** After `store.update` settles, outside its `serialize` chain (`store.ts:228-242`) and outside `lockAll`, the handler re-plans from a fresh `store.get` and answers `{error: "changed", plan}` or the new refusal.
 
 ## Dependencies on 5a and 5b
 
@@ -624,7 +685,7 @@ export function joinAppVariant(doc: DesignCanvas, original: DesignFrame, frameId
 ```ts
 // main/services/design-canvas/app-server/app-adopt-core.ts (new, pure)
 export type AdoptRefusal = AppPageRefusal | "unavailable" | "not-found" | "not-direction" | "locked" | "convention" | "changed" | "io";
-export type AdoptOwners = { original: OwnerFile; directions: { path: string; n: number; owner: OwnerFile }[] };
+export type AdoptOwners = { original: OwnerFile; adopted: { path: string; n: number; owner: OwnerFile }; directions: { path: string; n: number; owner: OwnerFile }[] };   // directions includes adopted
 export function adoptOwners(walk: Pick<RouteFileWalk, "files" | "layouts" | "truncated" | "configRouter">, input: {
   originalPath: string; adoptedPath: string; directionPaths: readonly { path: string; n: number }[];
   caseInsensitive?: boolean;   // default process.platform === "darwin"; tests pass both values on any host
@@ -638,7 +699,7 @@ export type RewriteWrite = { ok: true } | { ok: false; reason: "link" | "not-reg
 export type RewriteHandle = { before: Buffer; mode: number; write(bytes: Buffer): Promise<RewriteWrite>; close(): Promise<void> };
 export function readRegularFileBytes(file: string, cap: number, options?: { singleLink?: boolean }): Promise<ReadResult>;   // S341
 export function checkAbsent(workspaceReal: string, workspaceRelPath: string, options?: { fs?: Partial<PageFileFs> }): Promise<"absent" | "exists" | "io">;   // S342
-// holds() and openHeldFolder() take byHandle: boolean (S333)
+// holds() takes byHandle: boolean (S333); openHeldFolder is unchanged
 export function rewriteConfinedFile(workspaceReal: string, workspaceRelPath: string, cap: number,
   options?: { fs?: Partial<PageFileFs>; platform?: NodeJS.Platform; race?: { afterOpen?(): Promise<void>; beforeWrite?(): Promise<void> };
     /** Tests only: wraps the handle's positional write, to make a short write or a throw after the first call (S349). */
@@ -698,7 +759,7 @@ adoptDesignAppDirection: (chatId: string, request: { frameId: string; workspaceI
 // renderer/design/use-design-canvas.ts: DesignCanvasSyncState gains redonePages; DesignCanvasInFlightSave gains redone.
 
 // renderer/design/app-adopt.ts (new)
-export type AdoptTicket = { mount: number; openSeq: number; chatId: string; workspaceId: string; frameId: string; appRoot: string; route: string };
+export type AdoptTicket = { scopeSeq: number; openSeq: number; chatId: string; workspaceId: string; setId: string; frameId: string; appRoot: string; route: string };   // S350
 export type AdoptOpener = "menu" | "header";
 export type AdoptState =
   | { frameId: string; opener: AdoptOpener; status: "checking" }
@@ -712,7 +773,7 @@ export function useAppAdopt(input: { chatId: string; workspaceId: string; latest
   flush(): Promise<boolean>; undo(): void; select(ids: string[]): void; focusCanvas(options?: { unlessMoved?: boolean }): void }): {
   openAdopt(frameId: string, opener: AdoptOpener): void;   // ticket, flush, plan (S343)
   adoptState: AdoptState;
-  confirmAdopt(): void;                                    // ticket at the click
+  confirmAdopt(onConfirmed?: () => void): void;            // ticket at the click; onConfirmed runs only on a dialog-current success, just before the dialog closes (S351)
   askAidenToAdopt(): void;
   closeAdopt(): void;                                      // bumps openSeq
   dimming: ReadonlySet<string>;                            // S345
@@ -751,7 +812,7 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
 
 - **Flag off is today.** Every task that adds behaviour has a flag-off case matching the Feature flag list.
 - **Network posture (AGENTS.md, S5).** 5c adds no network call. Nothing runs at startup or in the background. Adopt, its undo and its redo run only on the person's gesture or their canvas undo and redo.
-- **Lifecycle tickets.** Every gesture takes its ticket synchronously before any await: Explore, Adopt…, confirm and Ask Aiden to adopt (S336, S168). Late answers are checked against the mount, the chat, the workspace and the frame. In main, every gate is checked again under the files' locks.
+- **Lifecycle tickets.** Every gesture takes its ticket synchronously before any await: Explore, Adopt…, confirm and Ask Aiden to adopt (S336, S168). Late answers are checked against the ticket's scope epoch, chat, workspace, set and dialog sequence, by reply kind (S336, S346, S350). A dialog reply also needs its frame. A dead ticket's reply can only toast. In main, every gate is checked again under the files' locks.
 - **Page data never decides a scope or permission (S11, S149).** Which frames are directions comes from the stored document (S245). Which files change comes from main's owner walk (S331). The renderer's `expect` is only compared. Chip routes and titles come from the document, and reasons from main.
 - **Files (S333, S268, 3c's round 5).**
   - Reads use `readRegularFileBytes`.
@@ -915,7 +976,7 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
 **Files:**
 - Modify: `main/services/design-canvas/app-server/app-page-files.ts`:
   - `rewriteConfinedFile` and `RewriteHandle` (S333);
-  - `byHandle` threaded through `holds` and `openHeldFolder`;
+  - `byHandle` threaded through `holds`;
   - `readRegularFileBytes`' `singleLink` option (S341);
   - `checkAbsent` (S342).
 - Test: extend `main/services/design-canvas/app-server/app-page-files.test.ts`
@@ -1016,7 +1077,12 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
 ### Task 6: `designCanvas:appAdoptPlan` and `designCanvas:appAdopt`
 
 **Files:**
-- Modify: `main/handlers/design-canvas.ts` (both handlers, the `lockAll` helper beside `withFileLock`, the ledger's new deps, `onDirectionAdopted` in `appFrames`, the reply types)
+- Modify: `main/handlers/design-canvas.ts`:
+  - both handlers, with `parseAdoptRequest` and re-planning after `store.update` (S352);
+  - `onDirectionAdopted` in `appFrames`;
+  - the reply types.
+  
+  `lockAllWith` and the ledger's deps already came in Task 4.
 - Modify: `renderer/lib/ipc.ts` (`planDesignAppAdopt`, `adoptDesignAppDirection`, the types, `DesignPageFileOutcome`)
 - Test: extend `main/handlers/design-canvas.test.ts`; `main/handlers/ipc-contract.test.ts` passes
 
@@ -1051,6 +1117,8 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"expect.trashed with the right files in another order is changed"`.
     - `"a changed whose new state refuses (the direction frame was locked meanwhile) answers locked, not changed"`;
     - `"every changed answer carries a plan"` (across the mutator and `beforeWrite` paths).
+    - `"a changed from the mutator re-plans after the update returns, without deadlocking the store"` (the real `DesignCanvasStore` and a timeout oracle);
+    - `"a moved workspace answers moved"`.
 - [ ] **Step 2: Run** `npx tsx --test main/handlers/design-canvas.test.ts main/handlers/ipc-contract.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S247, S249 and S331 say.
 - [ ] **Step 4: Run.** Expected: PASS. Commit `feat(design): Adopt a direction into its page, in one undoable step (5c)`.
@@ -1089,6 +1157,7 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"with /pricing locked, or on another page only, it lands as a plain frame"`;
     - `"a written /pricing-v2 for another app root isn't joined"`;
     - `"three written directions in one turn land v2, v3, v4 in order in one group"`.
+    - `"a written /pricing-v3 with only /pricing-v2 on the page lands as a plain frame, not under the copy"`.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/canvas-tools.test.ts main/services/design-canvas/written-pages.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S332 says.
 - [ ] **Step 4: Run.** Expected: PASS. Commit `feat(design): directions Aiden writes join their page's set (5c)`.
@@ -1155,6 +1224,12 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"a success whose step already removed the frame from latestDoc still gets Undo, selection and focus"` (S346);
     - `"Esc while adopting closes the dialog; the late success shows only its toast"`;
     - `"the Undo toast appears when the revision prop reaches Adopt's revision"` (a re-render with a new `revision`);
+    - `"a reply queued in pendingAdopt doesn't offer Undo after a switch to another chat at the same revision"` (S350);
+    - `"a success that lands after chat-1 → chat-2 → chat-1 on one mount is dead: toast without Undo, no selection"`;
+    - `"Esc on set A while adopting, then opening set B: A's success leaves B's dialog open, selects nothing, and its toast offers Undo once the revision lands"`;
+    - `"busy and dimming from before a switch don't block or dim anything after it"`;
+    - `"a flush that fails while checking closes the dialog with the unsaved toast and asks for no plan"`;
+    - `"onConfirmed runs only on a dialog-current success, not on changed, an error or a dead reply"`;
     - `"confirmAdopt sends main's plan files as expect, dims the direction frames, and undims on reply"`;
     - `"a changed reply shows the new plan in the dialog, not a toast"`;
     - `"a success toast has Undo only when the canvas is at the reply's revision; Undo calls undo"`;
@@ -1167,6 +1242,9 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"a refusal shows its sentence and Ask Aiden to adopt; io shows no Ask Aiden"`;
     - `"opened from More, the dialog keeps focus on Cancel after the menu closes"` (the Radix close-autofocus race, S343);
     - `"from More the popover sits under More, from the header under the header button"` (S348, by bounding boxes in happy-dom's layout stubs or by the anchor's ref);
+    - `"after a programmatic close (success or error), a second More ▸ Adopt v2… still keeps focus on Cancel"` (S351);
+    - `"Cancel while adopting, and closing after an error, return focus to the opener; a confirmed success leaves it on the canvas"`;
+    - `"a header-opened dialog whose button folded away (compact) anchors to and returns focus to More"`;
     - `"a locked direction's menu item is a disabled menuitem whose text includes Unlock the frames first; the menu has no other focus targets"`;
     - `"Cancel has focus while checking, and still has it when the plan arrives"`;
     - `"Esc closes the dialog and returns focus to More; confirming leaves focus with the canvas"`;
@@ -1263,12 +1341,12 @@ Cases, each starting from a fresh workspace copy with `/pricing` placed through 
 - [ ] **The spec.**
   - §8's 5c row notes "Built 2026-11-29" once built.
   - §6.6.1 gets an *As amended for 5c* paragraph.
-  - Add "Phase 5c amendments (2026-11-29)" with S244–S252 and S330–S349, the way 5b's section reads.
+  - Add "Phase 5c amendments (2026-11-29)" with S244–S252 and S330–S352, the way 5b's section reads.
 - [ ] **`.memory/design-mode.md`.** A "v2 Phase 5c: directions and Adopt" section with where things live, the probes' results and the gotchas.
 - [ ] **Search the docs** for stale claims: `rg -n "ask which to keep|ask the person which to keep|Adopt" docs README.md PRODUCT.md`, and fix any this change makes stale.
 - [ ] Commit `docs(design): directions and Adopt (5c)`.
 
-## Spec amendments S244–S252 and S330–S349 (Task 14 writes these)
+## Spec amendments S244–S252 and S330–S352 (Task 14 writes these)
 
 | # | Amendment | Section |
 |---|---|---|
@@ -1301,6 +1379,9 @@ Cases, each starting from a fresh workspace copy with `/pricing` placed through 
 | S347 | Refusals ordered by the data they need; `adoptOwners` takes `adoptedPath` and `caseInsensitive` | S95 |
 | S348 | The Adopt popover's virtual anchor and open gating; disabled reasons as a menu line and a header tooltip | §6.6.1 |
 | S349 | `checkAbsent` case folding and parent confinement; `rewriteConfinedFile` errors mapped like `ownerBytes`; a tests-only write hook | S268, S338 |
+| S350 | One ticket per Adopt gesture with a scope epoch that changes on every chat or workspace switch; dialog-current, scope-current and dead replies; `pendingAdopt` drained on switch; `busy` and `dimming` scoped | S168 |
+| S351 | `AppMoreMenu` resets a stale `adopt` layer; `confirmAdopt(onConfirmed)` marks only a committed success; the header anchor and focus fall back to More | §6.6.1 |
+| S352 | Re-planning after `store.update` settles, outside its serialize chain and the locks | S247 |
 
 ## Verification
 
