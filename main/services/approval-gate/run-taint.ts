@@ -17,7 +17,7 @@ import { hasMcpAgentToolNameShape } from "../mcp-tool-identity.js";
 import { bringsOutsideContent, FETCH_TOOL_NAMES } from "./tool-classes.js";
 
 const URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`)\]]+/gi;
-const EMAIL_PATTERN = /[a-z0-9.!#$%&'*+=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*/gi;
+const EMAIL_PATTERN = /(?:"(?:[^"\\\r\n]|\\.)+"|[a-z0-9.!#$%&'*+=?^_`{|}~-]+)@(?:\[[a-z0-9:._-]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)*)/gi;
 const BARE_HOST_PATTERN = /\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})\b/gi;
 
 /**
