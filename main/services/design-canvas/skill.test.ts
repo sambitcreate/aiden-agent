@@ -181,3 +181,13 @@ test("3d: flag on, the skill never teaches design/ HTML pages and explains scaff
   assert.match(live.instructions, /don't ask first with ask_user_question/u);
   assert.match(live.instructions, /Checklist:/u, "the craft guidance stays");
 });
+
+test("4c: the live skill names kept measurements; the flag-off skill is unchanged", () => {
+  const live = aidenDesignSkill(true).instructions;
+  const line = live.split("\n").find((entry) => entry.includes("kept"));
+  assert.ok(line, "the live skill says where kept measurements are");
+  assert.match(line, /canvas_read/u);
+  assert.match(line, /stale/u);
+  assert.equal(aidenDesignSkill(false), AIDEN_DESIGN_SKILL);
+  assert.doesNotMatch(AIDEN_DESIGN_SKILL.instructions, /measurements the person kept/u);
+});

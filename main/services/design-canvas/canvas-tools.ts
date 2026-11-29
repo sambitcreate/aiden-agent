@@ -62,6 +62,7 @@ import {
   type DesignBeside,
   type PlaceFrameInput,
 } from "../../../renderer/shared/design-canvas/placement.js";
+import { DESIGN_MEASURES_DATA_NOTE, measuresOnPage } from "../../../renderer/shared/design-canvas/measures.js";
 import {
   canDesignGuide,
   DESIGN_CANVAS_LIMITS,
@@ -1422,7 +1423,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
         name: "canvas_read",
         label: "Read design canvas",
         description:
-          `Read the design canvas: its pages, and on one page (the one on screen unless you name another) the view, the frames in it (id, kind, title, path, box, group, look, open comments), the frames outside it (outsideFrames, with ids and boxes), counts by group, the frames the person had selected when they sent their message (selected), and the page's open and sent comments with what each points at. Up to ${CANVAS_READ_FRAME_LIMIT} frames per call; for more, pass the answer's nextCursor as cursor. snapshot: true adds a picture of the canvas as the person sees it.`,
+          `Read the design canvas: its pages, and on one page (the one on screen unless you name another) the view, the frames in it (id, kind, title, path, box, group, look, open comments), the frames outside it (outsideFrames, with ids and boxes), counts by group, the frames the person had selected when they sent their message (selected), and the page's open and sent comments with what each points at${deps.designLive === true ? ", and the person's kept measurements" : ""}. Up to ${CANVAS_READ_FRAME_LIMIT} frames per call; for more, pass the answer's nextCursor as cursor. snapshot: true adds a picture of the canvas as the person sees it.`,
         parameters: Type.Object({
           page: Type.Optional(Type.String({ maxLength: 128, description: "A page's name or id." })),
           cursor: Type.Optional(Type.String({ maxLength: 80, description: "An earlier answer's nextCursor." })),
@@ -1457,7 +1458,10 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
               workspaceId,
             );
             const designMd = deps.designMdLine ? await deps.designMdLine(signal) : "";
-            const answer = designMd ? { ...described, designMd } : described;
+            const withDesignMd = designMd ? { ...described, designMd } : described;
+            // 4c (S199): the measurements the person kept on this page, flag on only. Their strings are the page's.
+            const measures = deps.designLive === true ? measuresOnPage(doc, described.page.id) : [];
+            const answer = measures.length > 0 ? { ...withDesignMd, measures, aboutMeasures: DESIGN_MEASURES_DATA_NOTE } : withDesignMd;
             const listed = new Set([...described.inView, ...described.outsideFrames].map((frame) => frame.id));
             remember(doc.frames.filter((frame) => listed.has(frame.id)));
             if (p.snapshot !== true) return answer;
