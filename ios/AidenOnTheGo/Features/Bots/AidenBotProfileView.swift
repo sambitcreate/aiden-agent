@@ -465,8 +465,10 @@ struct AidenBotProfileView: View {
                 machineName: coordinator.botInstallation(on: machine)?.name,
                 sessionState: state,
                 paused: paused,
-                // The Mac doesn't report when a Bot was last active yet.
-                lastActive: nil,
+                // Revision 71 (`bot:last-active`) on the Bot list; a summary
+                // made from a detail, or an older Mac, has none and the line
+                // leaves the time out.
+                lastActive: initialSummary.lastActiveAt,
                 now: Date()
             ),
             state: state == .running ? .thinking : nil
