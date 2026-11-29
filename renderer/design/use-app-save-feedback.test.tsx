@@ -11,7 +11,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { Toaster } from "../components/ui";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
 import type { AppBridgeCommand } from "../shared/design-canvas/app-bridge-messages";
-import { DESIGN_APP_SAVED_CHANNEL, type DesignAppSaved } from "../shared/design-canvas/app-saved";
+import { DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, DESIGN_APP_SAVED_CHANNEL, type DesignAppSaved } from "../shared/design-canvas/app-saved";
 import type { DesignFrame } from "../shared/design-canvas/schema";
 import { frameFeedback, noteFrameSignal, notePageError, resetFrameFeedbackForTests } from "./app-frame-feedback";
 import { deliverFrameReply, registerFrameProbe } from "./frame-probe";
@@ -295,6 +295,17 @@ test("without an own write the toast reads Updated 2 frames; several own files r
     noteFrameSignal("f2", "hmr", clock);
   });
   await waitFor(() => assert.match(toastText()[0] ?? "", /3 files saved · 2 frames updated/u));
+});
+
+test("an app whose save watch stopped says once that save updates are off, naming the app in a monorepo; another workspace's says nothing (S312)", async () => {
+  mount([frame("f1")]);
+  act(() => emitBotTestNotification(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, { workspaceId: "ws-2", appRoot: "." }));
+  act(() => emitBotTestNotification(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, { workspaceId: "ws-1", appRoot: "." }));
+  await waitFor(() => assert.equal(toastText().length, 1));
+  assert.match(toastText()[0]!, /Save updates are off for this app/u);
+  assert.match(toastText()[0]!, /Restart the app/u);
+  act(() => emitBotTestNotification(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, { workspaceId: "ws-1", appRoot: "apps/web" }));
+  await waitFor(() => assert.ok(toastText().some((text) => /Save updates are off for apps\/web/u.test(text))));
 });
 
 test("flag off: no listener, no toast, no expect-update", async () => {

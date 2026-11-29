@@ -57,6 +57,7 @@ function harness(
   const watches: FakeWatch[] = [];
   const saved: DesignAppSaved[] = [];
   const logs: string[] = [];
+  const stopped: Array<{ workspaceId: string; appRoot: string }> = [];
   let enabled = options.enabled ?? true;
   const watch: WatchFn = (folder, watchOptions, listener) => {
     const code = options.throwOn?.(folder);
@@ -94,13 +95,14 @@ function harness(
     // the same checks on the real folders; the /proc pin itself has its own test, on Linux.
     ...((options.platform ?? "darwin") === "linux" ? { pinFolder: options.pinFolder ?? pinLikeLinux } : {}),
     onSaved: (event) => saved.push(event),
+    onStopped: (event: { workspaceId: string; appRoot: string }) => stopped.push(event),
     log: (code) => logs.push(code),
     enabled: () => enabled,
   });
   const open = () => watches.filter((entry) => !entry.closed);
   const sync = (apps: Array<{ appRoot: string; phase: DesignAppPhase; mock?: true }>, workspaceId = "ws") =>
     watcher.sync({ workspaceId, apps: apps.map((app) => ({ ...app })) as never });
-  return { watcher, watches, open, saved, logs, sync, setEnabled: (value: boolean) => (enabled = value) };
+  return { watcher, watches, open, saved, logs, stopped, sync, setEnabled: (value: boolean) => (enabled = value) };
 }
 
 test("one burst of events reports once 300 ms after the last, and a stream reports at 2 s", async () => {
@@ -440,6 +442,65 @@ test("on Linux a queued folder swapped for a link to outside the workspace befor
   await h.sync([{ appRoot: "web", phase: "running" }]);
   assert.deepEqual(h.open().map((entry) => path.relative(temp, entry.folder)), ["web"]);
   assert.equal(h.logs.length, 0, "a refused folder is skipped, not the end of the app's watch");
+});
+
+const failing = (code: string) => Object.assign(new Error(code), { code });
+
+test("on Linux a root that can't be opened (EMFILE, EACCES) or opens elsewhere ends the app's watch, logs once and tells the canvas", async () => {
+  for (const [failure, code] of [["EMFILE", "save-watch-EMFILE"], ["EACCES", "save-watch-EACCES"], ["ENOENT", "save-watch-ENOENT"], ["moved", "save-watch-moved"]] as const) {
+    folders(temp, ["web/src"]);
+    const h = harness({
+      platform: "linux",
+      pinFolder: async (folder) => {
+        if (folder !== path.join(temp, "web")) return pinLikeLinux(folder);
+        if (failure === "moved") return { watchPath: folder, real: path.join(temp, "elsewhere"), close: async () => undefined };
+        throw failing(failure);
+      },
+    });
+    await h.sync([{ appRoot: "web", phase: "running" }]);
+    assert.equal(h.open().length, 0, failure);
+    assert.deepEqual(h.logs, [code], failure);
+    assert.deepEqual(h.stopped, [{ workspaceId: "ws", appRoot: "web" }], `${failure}: save feedback is off, and the canvas hears it once`);
+    // A later snapshot of the same run neither reopens nor repeats it.
+    await h.sync([{ appRoot: "web", phase: "running" }]);
+    assert.equal(h.stopped.length, 1, failure);
+    h.watcher.closeAll();
+  }
+});
+
+test("on Linux a subfolder that went away or became a link is skipped; one that can't be opened for another reason ends the watch", async () => {
+  folders(temp, ["web/gone", "web/link", "web/ok", "web/locked"]);
+  const pin = (refuse: string) => async (folder: string) => {
+    const name = path.basename(folder);
+    if (name === "gone") throw failing("ENOENT");
+    if (name === "link") throw failing("ELOOP");
+    if (name === refuse) throw failing("EACCES");
+    return pinLikeLinux(folder);
+  };
+  const races = harness({ platform: "linux", pinFolder: pin("none") });
+  await races.sync([{ appRoot: "web", phase: "running" }]);
+  assert.deepEqual(races.open().map((entry) => path.relative(temp, entry.folder)).sort(), ["web", "web/locked", "web/ok"]);
+  assert.deepEqual(races.logs, []);
+  assert.deepEqual(races.stopped, []);
+  races.watcher.closeAll();
+
+  const locked = harness({ platform: "linux", pinFolder: pin("locked") });
+  await locked.sync([{ appRoot: "web", phase: "running" }]);
+  assert.equal(locked.open().length, 0);
+  assert.deepEqual(locked.logs, ["save-watch-EACCES"]);
+  assert.deepEqual(locked.stopped, [{ workspaceId: "ws", appRoot: "web" }]);
+});
+
+test("the cap and a watch error tell the canvas too, once per run", async () => {
+  folders(temp, ["web"]);
+  const h = harness({ throwOn: () => "ENOSPC" });
+  await h.sync([{ appRoot: "web", phase: "running" }]);
+  assert.deepEqual(h.logs, ["save-watch-ENOSPC"]);
+  assert.deepEqual(h.stopped, [{ workspaceId: "ws", appRoot: "web" }]);
+  // The next run tries again.
+  await h.sync([{ appRoot: "web", phase: "stopped" }]);
+  await h.sync([{ appRoot: "web", phase: "running" }]);
+  assert.equal(h.stopped.length, 2);
 });
 
 test("linuxPinFolder opens a real folder with its real path and refuses a link (Linux only)", { skip: process.platform !== "linux" }, async () => {
