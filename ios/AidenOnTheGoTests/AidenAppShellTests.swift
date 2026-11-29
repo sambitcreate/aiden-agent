@@ -1860,13 +1860,13 @@ final class AidenAppShellTests: XCTestCase {
         installation.serverCapabilities = installation.serverCapabilities?.filter { $0 != .serverRead }
         let coordinator = AidenDemoHosts.coordinator(installations: [installation], responder: responder)
         await coordinator.start()
-        let model = AidenMachineUsageModel(coordinator: coordinator)
+        let model = AidenUsageOverviewModel(coordinator: coordinator, memory: AidenUsageMemory())
 
         await model.load()
 
-        XCTAssertFalse(model.sharesUsage)
-        XCTAssertNil(model.usage)
-        XCTAssertFalse(model.loadFailed)
+        XCTAssertTrue(model.nothingShared)
+        XCTAssertEqual(model.readings.map(\.phase), [.notShared])
+        XCTAssertFalse(model.overview.isPlaceholder, "No skeleton waits on an answer that won't come")
         XCTAssertFalse(responder.requests(instanceId: "studio").contains("GET /usage"))
     }
 

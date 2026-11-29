@@ -313,10 +313,10 @@ struct AidenAppShellView: View {
         )
     }
 
-    /// A machine that can't report usage leaves nothing to open, as on the old home.
-    /// Usage is the default machine's page, as the rest of the More menu is.
+    /// Usage covers every computer its page lists, so it has nothing to open
+    /// only when none of those shares usage with this phone.
     private var usageUnavailable: Bool {
-        !AidenHomeLoadPlan(installation: coordinator.installationStore.activeInstallation).loadsUsage
+        !AidenUsageOverviewModel.anyComputerSharesUsage(coordinator: coordinator)
     }
 
     /// Follows the layout, as the dock does, so the two never disagree.
@@ -1319,7 +1319,7 @@ struct AidenAppShellView: View {
         case .scheduled:
             AidenScheduledTasksView(coordinator: coordinator)
         case .usage:
-            AidenMachineUsageView(coordinator: coordinator)
+            AidenUsagePage(coordinator: coordinator)
         case .catchUpFinished(let ending):
             AidenCatchUpFinishedView(ending: ending) { navigation.inboxPath = [] }
         }

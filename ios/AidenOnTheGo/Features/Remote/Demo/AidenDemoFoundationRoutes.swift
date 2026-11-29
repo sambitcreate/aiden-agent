@@ -394,19 +394,28 @@ enum AidenDemoFull {
             cursor = day + 1
         }
 
-        let hostedModel: [String: Any] = [
-            "providerId": "provider_demo", "providerLabel": "Demo Cloud",
-            "modelId": "model_demo", "modelLabel": "Demo Large", "local": false,
-            "requests": hosted, "reportedTokenRequests": hosted, "unmeteredRequests": 0,
-            "tokens": tokens(hosted: hosted), "hostedCostUsd": cost,
-        ]
+        // A quarter of the hosted runs go to a second hosted model, so the
+        // Usage page's top models have three to rank.
+        let fast = hosted / 4, large = hosted - fast
+        func hostedModel(id: String, label: String, requests: Int) -> [String: Any] {
+            [
+                "providerId": "provider_demo", "providerLabel": "Demo Cloud",
+                "modelId": id, "modelLabel": label, "local": false,
+                "requests": requests, "reportedTokenRequests": requests, "unmeteredRequests": 0,
+                "tokens": tokens(hosted: requests), "hostedCostUsd": Double(requests) * costPerRequest,
+            ]
+        }
         let localModel: [String: Any] = [
             "providerId": "provider_local", "providerLabel": "This Mac",
             "modelId": "model_local", "modelLabel": "Demo Local", "local": true,
             "requests": local, "reportedTokenRequests": 0, "unmeteredRequests": local,
             "tokens": tokens(hosted: 0), "hostedCostUsd": 0.0,
         ]
-        let models = [hostedModel, localModel].filter { ($0["requests"] as? Int ?? 0) > 0 }
+        let models = [
+            hostedModel(id: "model_demo", label: "Demo Large", requests: large),
+            hostedModel(id: "model_demo_fast", label: "Demo Fast", requests: fast),
+            localModel,
+        ].filter { ($0["requests"] as? Int ?? 0) > 0 }
             .sorted { ($0["requests"] as? Int ?? 0) > ($1["requests"] as? Int ?? 0) }
 
         return [

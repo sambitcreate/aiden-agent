@@ -55,7 +55,10 @@ struct AidenSkeletonRow: View {
         .accessibilityLabel("Loading")
     }
 
-    private var bar: Color { palette.foreground.opacity(0.08) }
+    private var bar: Color { Self.fill(palette) }
+
+    /// The tint every skeleton shape uses, so loading outlines match.
+    static func fill(_ palette: AidenPalette) -> Color { palette.foreground.opacity(0.08) }
 }
 
 #Preview("Skeleton rows") {

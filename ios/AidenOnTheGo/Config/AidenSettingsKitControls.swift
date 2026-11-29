@@ -303,13 +303,20 @@ extension AidenStatHero where Accessory == EmptyView {
 
 /// Days as squares in rows of `columns`, a deeper accent for busier days and
 /// a small dot for a day with nothing, with a Less/More legend. VoiceOver
-/// reads it as one element: the caller's summary of the period.
+/// reads it as one element: the caller's summary of the period. While its
+/// days are on the way (`isPlaceholder`) every square is a softly pulsing
+/// skeleton and the legend is hidden in place, so loading never reads as a
+/// month with no activity and nothing moves when the days land.
 struct AidenHeatmap<Day: Identifiable>: View {
     let days: [Day]
     var columns: Int = 10
+    var isPlaceholder = false
     let value: (Day) -> Double
     let accessibilitySummary: LocalizedStringKey
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.aidenLowPowerMode) private var lowPowerMode
+    @State private var dimmed = false
 
     /// How strongly a day is tinted, 0...1, or nil for a day with nothing.
     /// It grows with the square root, so a quiet day next to a busy one still shows.
@@ -329,10 +336,18 @@ struct AidenHeatmap<Day: Identifiable>: View {
                 spacing: AidenSpacing.xs
             ) {
                 ForEach(days) { day in
-                    cell(Self.intensity(value(day), maximum: maximum), cornerRadius: 5)
-                        .aspectRatio(1, contentMode: .fit)
+                    Group {
+                        if isPlaceholder {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(AidenSkeletonRow.fill(palette))
+                        } else {
+                            cell(Self.intensity(value(day), maximum: maximum), cornerRadius: 5)
+                        }
+                    }
+                    .aspectRatio(1, contentMode: .fit)
                 }
             }
+            .opacity(isPlaceholder && dimmed ? 0.55 : 1)
             HStack(spacing: AidenSpacing.xs) {
                 Text("Less")
                 ForEach(0..<5, id: \.self) { level in
@@ -343,6 +358,14 @@ struct AidenHeatmap<Day: Identifiable>: View {
             }
             .aidenType(.statCaption)
             .foregroundStyle(palette.secondary)
+            .opacity(isPlaceholder ? 0 : 1)
+        }
+        .task(id: isPlaceholder && !(reduceMotion || lowPowerMode)) {
+            guard isPlaceholder, !(reduceMotion || lowPowerMode) else {
+                dimmed = false
+                return
+            }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilitySummary)

@@ -86,7 +86,7 @@ A chat with messages keeps its own model on iPhone and Android. Reopening or ref
 
 ## Mobile usage summary
 
-The **Usage** row on the Aiden On The Go home screen reads aggregate usage from the paired Mac. It reflects Aiden Agent's device-local usage store and sends only aggregate request, token, activity, and estimated-cost totals to the phone. Chat content, workspace paths, and provider credentials are not included. Since contract revision 71 the Mac also answers the host-local calendar month so far (`range=month`); the phones don't offer that range yet.
+**Usage**, in the Aiden On The Go drawer, asks each paired computer that shares usage for its own aggregate usage and adds the answers up on the phone, so no computer sees another's figures. A computer dropdown at the top narrows the page to one computer. Each answer reflects that computer's device-local usage store and carries only aggregate request, token, activity, and estimated-cost totals. Chat content, workspace paths, and provider credentials are not included. Since contract revision 71 each computer also answers the host-local calendar month so far (`range=month`); the phones don't offer that range yet.
 
 ## Add a local project to a paired computer
 
