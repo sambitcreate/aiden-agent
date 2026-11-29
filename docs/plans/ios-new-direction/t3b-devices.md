@@ -231,9 +231,9 @@ S–M. Risk: auto-starting the camera changes privacy feel — only when already
 2. **Computer detail (22, UI part)**: large title, Last seen always, Version (+ persisted `appVersion`), edit sheet, ⋯ menu, bottom Forget.
 3. **Scheduled (18)**: large title, `+`, inline toggle/Running/Failed rows, drop info card + segmented filter.
 4. **Pair (23)**: viewfinder, collapsed manual entry, nearby row restyle; update the two pairing UI tests.
-5. **Run on sheet (12)**: after Track 1A lands the Home/Inbox trigger; Bots-running count; no platform label yet.
+5. **Run on sheet (12)**: after Track 1A lands the Home/Inbox trigger; Bots-running count; no platform label yet. (Platform label built 2026-11-29 on revision 71.)
 6. **Search (14)**: scopes, timestamps, Bot-entity matches with sprite.
-7. **Contract follow-ups (one revision, iOS+Android+fixtures together)**: `/server` host platform/kind (Linux label); remote keep-awake switch. Wake-on-LAN and Files search only on owner sign-off.
+7. **Contract follow-ups (one revision, iOS+Android+fixtures together)**: `/server` host platform/kind (Linux label); remote keep-awake switch. Wake-on-LAN and Files search only on owner sign-off. (Revision 71 shipped both; the iOS label and switch were built 2026-11-29.)
 
 ## Open questions
 1. Run on: should the sheet move the **default** (live semantics, `AidenMachinesModel.select`) or only the next piece of work (the compose picker already does that)? Recommend default + copy "where new work starts".

@@ -1655,7 +1655,12 @@ If the host cannot read recency for a list, it sends the list without the keys r
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` names `server.host` and holds `phoneDirection`: `capabilities`, a `botSummary` with recency, a `memoryUpdate` with text, `keepAwake`, `keepAwakeUpdate` and `keepAwakeUnsupported`, `botSpending` (one Bot over its limit, one without a limit) and `workspaceArtifacts`. The desktop parser reads the section only when `contractRevision` is 71 or newer and requires `server.host` from then on. iOS (the revision 71 methods in `AidenRemoteClientTests`, plus the memory-text cases in `AidenBotSessionTests`) and Android (`AidenRemotePhoneDirectionContractTest`) decode the same section.
 
-**Clients.** This revision ships the host side and the iOS and Android decoding and client calls only; neither phone shows the new fields yet.
+**Clients.** This revision ships the host side and the iOS and Android decoding and client calls. On iOS:
+- the Run on sheet names a computer from `host`: "Aiden Server · Linux", "Aiden Server · Mac" or "Aiden Server" for `aiden serve`, and "Linux" for the desktop app on Linux;
+- a computer's page offers the keep-awake switch where `supported` is true, sends it with `If-Match`, puts it back on a refusal and re-reads on a `409`;
+- a workspace's Artifacts tile lists its pages and opens one in the sandboxed visual viewer, asking only a desktop that reports `host`.
+
+A `404` from either route reads as "not on this computer". Android does not show these fields yet.
 ## Live voice on phones, revision 72 (`live:voice`, provisional)
 
 Revision 72 was claimed on 2026-11-27, when `main` was at 70 and revision 71 was claimed by another branch. Recheck it against `main` when its PR merges; the host keeps it in one constant (`AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION`). It lets a paired phone hold a spoken Live call that the computer runs: the phone streams microphone audio and the occasional camera still, and gets the spoken reply and live captions back. The computer holds the Live session with its own Google API key, its approved Live model and its chosen voice. The phone never sees the key and never names a model or voice.

@@ -349,7 +349,7 @@ The reopen step covers the regression.
 1. **Server:** fill the workspace `git` summary (cached `info()`, bounded), with service tests. Verify iOS and Android render it. No revision is needed.
 2. **Concept 15:** Active/Archived segment, row detail, demo archived workspace, tests.
 3. **Concept 17:** demo git routes first, then the Git review restyle (inline commit, ⋯ menu, tokens, diff coloring).
-4. **Concept 16:** tiles (Files/Git/Settings), the Option A mode picker, row status, subtitle. Add the composer after T1B.
+4. **Concept 16:** tiles (Files/Git/Settings), the Option A mode picker, row status, subtitle. Add the composer after T1B. (2026-11-29: the Artifacts tile, added after this report, lists and opens the workspace's pages on revision 71.)
 5. **Concept 8:** `AidenRunChanges` card, headline with elapsed time, progress line, subtitle — iOS and Android in one PR.
 6. (Deferred, owner decision) Option B per-workspace approval mode; per-file commit; Terminal.
 
