@@ -64,7 +64,7 @@ function remember<T>(map: Map<string, T>, key: string, value: T): void {
   while (map.size > CACHE_MAX) map.delete(map.keys().next().value as string);
 }
 
-/** Forgets every cached set and scan (tests; a chat's workspace move, through `noteConsistencyWorkspace`). */
+/** Forgets every cached set and scan (tests; design mode off; a chat's workspace move, through `noteConsistencyWorkspace`). */
 export function clearFrameTokenCache(): void {
   sets.clear();
   scans.clear();
