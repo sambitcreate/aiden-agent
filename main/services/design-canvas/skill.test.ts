@@ -129,6 +129,24 @@ test("4a: the live skill says element blocks are page data and names design_insp
   assert.doesNotMatch(designModePromptSection(false, "limited"), /design_inspect/u);
 });
 
+test("5a: the live skill explains drift and consistency entries and design_inspect's token fields; the flag-off skill doesn't", () => {
+  const lines = aidenDesignSkill(true).instructions.split("\n");
+  const drift = lines.find((line) => line.includes("`drift` entry"));
+  assert.ok(drift, "the live skill says what a drift entry is");
+  // Each direction names the side to update and how to keep it valid.
+  assert.match(drift, /code means the CSS variable/u);
+  assert.match(drift, /design-md means DESIGN\.md/u);
+  assert.match(drift, /design_system export/u);
+  assert.match(drift, /design_system lint/u);
+  const consistency = lines.find((line) => line.includes("`consistency` entry"));
+  assert.ok(consistency, "the live skill says what a consistency entry is");
+  assert.match(consistency, /nearest/u);
+  assert.match(consistency, /not in a page-wide override/u);
+  assert.ok(lines.some((line) => /design_inspect\b.*token names.*off-scale/u.test(line)), "design_inspect's token fields are named");
+  assert.doesNotMatch(AIDEN_DESIGN_SKILL.instructions, /`drift` entry|`consistency` entry|off-scale/u);
+  assert.doesNotMatch(DESIGN_MODE_PROMPT_SECTION, /`drift` entry|off-scale/u);
+});
+
 test("3b: the live skill claims no check DESIGN.md's linter doesn't make", () => {
   assert.equal(aidenDesignSkill(false), AIDEN_DESIGN_SKILL);
   const live = aidenDesignSkill(true);
