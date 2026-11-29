@@ -16,7 +16,7 @@ import { attachTargetAt, syncConnectors, type DesignPoint } from "../shared/desi
 import { withAppViewport, type AppResizeMode } from "../shared/design-canvas/app-frame";
 import { refitGroups } from "../shared/design-canvas/placement";
 import { tidyUp } from "../shared/design-canvas/arrange";
-import { keepMeasure, removeMeasure } from "../shared/design-canvas/measures";
+import { keepMeasure, removeMeasure, type KeepMeasureResult } from "../shared/design-canvas/measures";
 import type { DesignExportFormat } from "../shared/design-canvas/frame-export";
 import { presentationOrder } from "../shared/design-canvas/presentation";
 import { containerAt, regroupFrames } from "../shared/design-canvas/drawing";
@@ -549,13 +549,22 @@ function LoadedDesignCanvas({
     onEditText: (frameId) => setEntered(frameId),
     leaveFrame: (frameId) => leaveFrameRef.current(frameId),
     // 4c (S197): one change, so one undo step; the id and time are fixed at the gesture.
+    // The answer comes from the change's own run against the canvas's current state, not
+    // the last render's document, so a second keep before a re-render is "already" (or full).
+    // A save may replay the change later; only its first run answers.
     onKeepMeasure: designLive
       ? (frameId, input) => {
           const id = crypto.randomUUID();
           const at = new Date().toISOString();
-          const { result } = keepMeasure(latestDoc.current, frameId, input, id, at);
-          if (result === "kept") change((current) => keepMeasure(current, frameId, input, id, at).doc);
-          return result;
+          // Set inside the change, so TypeScript mustn't narrow it to null here.
+          let result = null as KeepMeasureResult | null;
+          change((current) => {
+            const kept = keepMeasure(current, frameId, input, id, at);
+            result ??= kept.result;
+            return kept.doc;
+          });
+          // No run means the canvas isn't open to keep it.
+          return result ?? "gone";
         }
       : undefined,
     onComment: (frameId, element, source) => {

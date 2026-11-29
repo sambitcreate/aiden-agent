@@ -1238,6 +1238,19 @@ test("4c: with ⌥ measuring a sibling, ⌥S keeps it once, announces Kept the m
   assert.equal(savedMeasures(calls)?.length, 1);
 });
 
+test("4c: two ⌥S presses before the canvas re-renders keep it once, and the second says it's already kept", async () => {
+  const { summary, calls } = await measuringSibling();
+  // One act: the second press lands before React renders the first keep.
+  act(() => {
+    keepKey(summary);
+    keepKey(summary);
+  });
+  await waitFor(() => assert.match(status(), /That measurement is already kept/u), WAIT);
+  await waitFor(() => assert.equal(savedMeasures(calls)?.length, 1), WAIT);
+  await flush();
+  assert.equal(savedMeasures(calls)?.length, 1, "one measurement, not two");
+});
+
 test("4c: ⌥S with nothing measured announces the hint, and is default-prevented only while the inspector is open", async () => {
   const { summary, calls } = await openForMeasure();
   assert.equal(keepKey(summary), true);

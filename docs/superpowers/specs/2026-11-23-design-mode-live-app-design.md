@@ -539,7 +539,7 @@ Each row is one PR that leaves main shippable. A plan is written before each PR'
 | DM | DESIGN.md | §6.9: pinned `@google/design.md/linter`, lookup and `apps[].designMd`, cached lint, `design_system` tool (outputs fenced as data, S11), prompt line, Draft DESIGN.md flow, `design_md_*` events | 2a (lands before 3b) | L |
 | 4a | Inspect and point | §6.4.1–6.4.3, §6.5: Inspect (X), measure with ⌥, element chips, element comments on live app frames, `design_inspect`, `design_point_used` event (S117) | 3d | L |
 | 4b | Feedback | §6.4.4–6.4.5: change toasts, error frames with Fix with Aiden, log lines, `canvas_read` errors | 4a | M |
-| 4c | Board tools | §6.4.6, §6.4.2's ⌥S: ⌘F, Tidy up, Copy as image, kept measurements (the minimap already ships). *Built 2026-11-29 except ⌥S/Keep and the bridges' ends, which wait for 4b (S190).* | 4a, then 4b's code (S190) | M |
+| 4c | Board tools | §6.4.6, §6.4.2's ⌥S: ⌘F, Tidy up, Copy as image, kept measurements (the minimap already ships). *Built 2026-11-29; ⌥S/Keep and the bridges' ends followed in review round 1, after 4b's code merged in (S190).* | 4a, then 4b's code (S190) | M |
 | 5 | Explore and consistency | §6.6: directions and Adopt, token sources and drift, code drift against DESIGN.md, consistency check, Styles frame, `design_drift_checked` and `design_direction_adopted` events | 3b, DM, 4 | L |
 | 7 | Launch | §6.11: turn the live-app flag on by default (S6), onboarding tile and `DesignModeArt` redraw, final pass over `docs/design-mode.md` and `docs/keyboard.md` | 5 | M |
 | 6 | Component cards | §6.7: spike, own spec, build | independent, last | XL |
