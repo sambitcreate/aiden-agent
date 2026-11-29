@@ -130,7 +130,7 @@ final class AidenShellUITests: XCTestCase {
 
         openDrawer(in: app)
         drawerRow("Scheduled tasks", in: app).tap()
-        XCTAssertTrue(app.navigationBars["Scheduled tasks"].waitForExistence(timeout: 10), "Scheduled tasks did not open")
+        XCTAssertTrue(app.navigationBars["Scheduled"].waitForExistence(timeout: 10), "Scheduled tasks did not open")
         XCTAssertTrue(app.buttons["Close menu"].waitForNonExistence(timeout: 5), "Opening a page left the drawer up")
         goBack(in: app)
         XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "Back did not return to Chats")
@@ -1164,7 +1164,7 @@ final class AidenShellUITests: XCTestCase {
 
         openDrawer(in: app)
         drawerRow("Scheduled tasks", in: app).tap()
-        XCTAssertTrue(app.navigationBars["Scheduled tasks"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Scheduled"].waitForExistence(timeout: 10))
         AidenStateMatrix.capture("tabs-scheduled", in: self)
         goBack(in: app)
 
@@ -1238,16 +1238,11 @@ final class AidenShellUITests: XCTestCase {
         let laptop = offline.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Laptop")).firstMatch
         XCTAssertTrue(laptop.waitForExistence(timeout: 10), "No offline machine to select")
         laptop.tap()
-        let change = offline.buttons["Make this the default computer"].firstMatch
-        // Far down a lazy form: it isn't built until it's scrolled to.
-        for _ in 0..<6 where !change.waitForExistence(timeout: 1) { offline.swipeUp() }
-        XCTAssertTrue(change.exists, "No way to select the offline machine")
-        // In a closed iPhone Duo's short window it is built under the dock,
-        // where a tap would open the running accessory's chat instead.
-        for _ in 0..<4 where isUnderTheBottomBars(change, in: offline) {
-            dragResults(in: offline, from: 0.6, to: 0.4)
-        }
-        XCTAssertFalse(isUnderTheBottomBars(change, in: offline), "The default-computer button is still under the dock")
+        let more = offline.navigationBars.buttons["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "The computer page has no More menu")
+        more.tap()
+        let change = offline.buttons["Make default"].firstMatch
+        XCTAssertTrue(change.waitForExistence(timeout: 5), "No way to select the offline machine")
         change.tap()
         let failure = offline.alerts.buttons["OK"].firstMatch
         if failure.waitForExistence(timeout: 5) { failure.tap() }
@@ -1274,7 +1269,7 @@ final class AidenShellUITests: XCTestCase {
         let app = AidenStateMatrix.launch(scenario: .busy)
         XCTAssertTrue(openInbox(in: app).waitForExistence(timeout: 10), "No chat rows in the inbox")
 
-        for (entry, title) in [("Settings", "App settings"), ("Scheduled tasks", "Scheduled tasks"), ("Usage", "Usage")] {
+        for (entry, title) in [("Settings", "App settings"), ("Scheduled tasks", "Scheduled"), ("Usage", "Usage")] {
             openDrawer(in: app)
             let item = drawerRow(entry, in: app)
             XCTAssertTrue(item.waitForExistence(timeout: 5), "No \(entry) in the drawer")
@@ -1404,10 +1399,19 @@ final class AidenShellUITests: XCTestCase {
             haveAiden.tap()
 
             XCTAssertTrue(app.navigationBars["Add Computer"].waitForExistence(timeout: 10), "Add Computer screen did not open")
-            XCTAssertTrue(app.buttons["Scan QR code"].waitForExistence(timeout: 5), "Inline scan card missing")
-            XCTAssertTrue(app.textFields["Computer address"].exists, "Address input missing")
-            XCTAssertTrue(app.textFields["Setup code or pairing payload"].exists, "Code input missing")
+            XCTAssertTrue(
+                app.descendants(matching: .any)["pairing-viewfinder"].waitForExistence(timeout: 5),
+                "The camera viewfinder leads the page"
+            )
+            let enterByHand = app.buttons["Enter address and code"]
+            XCTAssertTrue(enterByHand.exists, "The way to type an address is missing")
+            XCTAssertFalse(app.textFields["Computer address"].exists, "The fields stay folded until asked for")
             capture("sim_\(appearance)_4_add_computer")
+            enterByHand.tap()
+            XCTAssertTrue(app.textFields["Computer address"].waitForExistence(timeout: 5), "Address input missing")
+            XCTAssertTrue(app.textFields["Setup code or pairing payload"].exists, "Code input missing")
+            XCTAssertTrue(app.buttons["Connect"].exists, "No way to send the address and code")
+            capture("sim_\(appearance)_5_add_computer_by_hand")
             app.terminate()
         }
     }
@@ -1435,7 +1439,9 @@ final class AidenShellUITests: XCTestCase {
 
         let navigation = app.navigationBars["Add Computer"]
         XCTAssertTrue(navigation.waitForExistence(timeout: 10))
+        app.buttons["Enter address and code"].tap()
         let address = app.textFields["Computer address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
         address.tap()
         address.typeText("http://mac.local")
         let code = app.textFields["Setup code or pairing payload"]
@@ -1449,7 +1455,7 @@ final class AidenShellUITests: XCTestCase {
         address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "http://mac.local".count))
         address.typeText("mac.local:49220")
         XCTAssertFalse(addressError.exists)
-        navigation.buttons["Add Computer"].tap()
+        app.buttons["Connect"].tap()
         XCTAssertTrue(app.staticTexts["Enter the 20-character setup code shown on your computer."].waitForExistence(timeout: 5))
         app.terminate()
     }
@@ -2034,10 +2040,15 @@ final class AidenShellUITests: XCTestCase {
         let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Studio Mac,")).firstMatch
         XCTAssertTrue(studio.waitForExistence(timeout: 10), "Machines doesn't list the machine")
         studio.tap()
+        let more = app.navigationBars.buttons["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "The computer page has no More menu")
+        more.tap()
+        app.buttons["Edit"].firstMatch.tap()
         let name = app.textFields["aiden.machine-name"].firstMatch
-        XCTAssertTrue(name.waitForExistence(timeout: 10), "The machine editor did not open")
+        XCTAssertTrue(name.waitForExistence(timeout: 10), "The edit sheet did not open")
         name.tap()
-        name.typeText("Desk\n")
+        name.typeText("Desk")
+        app.navigationBars["Edit Computer"].buttons["Save"].tap()
         XCTAssertTrue(app.navigationBars["Desk"].waitForExistence(timeout: 5), "The name didn't save")
         goBack(in: app)
         goBack(in: app)
@@ -2902,8 +2913,10 @@ final class AidenShellUITests: XCTestCase {
     /// the start of its label.
     private static let textPushedBelowTheScreen: [(screen: String, label: String)] = [
         ("machines", "Hiding a computer keeps it paired"), ("machines", "Pair a computer"),
-        ("machine editor", "A hidden computer stays paired"), ("machine editor", "Connection"),
-        ("machine editor", "Identity"), ("machine editor", "Reconnect"),
+        ("machine editor", "Connection"), ("machine editor", "Workspaces"),
+        ("machine editor", "Open chats"), ("machine editor", "Reconnect"),
+        ("machine editor", "Hide from Inbox"), ("machine editor", "A hidden computer stays paired"),
+        ("machine editor", "Forget this computer"),
         ("settings", "Read Aloud is unavailable"),
         ("search", "Couldn’t search Bot conversations on "),
         ("inbox", "Updates"),
@@ -3060,7 +3073,9 @@ final class AidenShellUITests: XCTestCase {
             waitForTheListToMoveAside(from: app.buttons["aiden.machine-status"].firstMatch, in: app)
             try audit("machines")
             studio.tap()
-            XCTAssertTrue(app.textFields["aiden.machine-name"].firstMatch.waitForExistence(timeout: 10), "The machine editor did not open")
+            XCTAssertTrue(app.buttons["Forget this computer"].firstMatch.waitForExistence(timeout: 10), "The computer page did not open")
+            // Forget is up before the push ends.
+            waitForThePushToSettle(leaving: "Computers", landmark: app.buttons["Forget this computer"].firstMatch, in: app)
             try audit("machine editor")
             goBack(in: app)
             goBack(in: app)
@@ -3173,7 +3188,7 @@ final class AidenShellUITests: XCTestCase {
             XCTAssertTrue(studio.waitForExistence(timeout: 10))
             tagged("machines")
             studio.tap()
-            XCTAssertTrue(app.textFields["aiden.machine-name"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Forget this computer"].firstMatch.waitForExistence(timeout: 10))
             tagged("machine-editor")
             goBack(in: app)
             goBack(in: app)
@@ -3333,6 +3348,24 @@ final class AidenShellUITests: XCTestCase {
         if !app.navigationBars["App settings"].waitForExistence(timeout: 3), entry.exists, entry.isHittable {
             entry.tap()
         }
+    }
+
+    /// Waits for a compact push to finish: the previous page's bar is gone,
+    /// and `landmark` on the new page has held still for three reads in a row.
+    /// An audit taken while the page still slides finds every text on it.
+    private func waitForThePushToSettle(leaving title: String, landmark: XCUIElement, in app: XCUIApplication) {
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars[title])
+        _ = XCTWaiter().wait(for: [gone], timeout: 5)
+        let deadline = Date().addingTimeInterval(5)
+        var last = CGRect.null
+        var stillReads = 0
+        while stillReads < 3, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.25)
+            let frame = landmark.exists ? landmark.frame : .null
+            stillReads = !frame.isNull && frame == last ? stillReads + 1 : 0
+            last = frame
+        }
+        Thread.sleep(forTimeInterval: 0.5)
     }
 
     /// Picking a row from a list laid over the detail (an iPad in portrait)

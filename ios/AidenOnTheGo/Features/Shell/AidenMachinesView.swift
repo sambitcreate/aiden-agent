@@ -70,6 +70,10 @@ struct AidenMachineRow: Identifiable, Equatable {
 
     var canReconnect: Bool { offersReconnect && !isReconnecting }
 
+    /// Reconnect is offered as an action, in the list and on the machine's
+    /// page, only while the machine is not already online.
+    var offersReconnectNow: Bool { offersReconnect && status != .online }
+
     var accessibilityLabel: String {
         if let identitySuffix {
             return String(localized: "\(name), identity \(identitySuffix), \(status.title)")
@@ -100,7 +104,7 @@ struct AidenMachineRow: Identifiable, Equatable {
 final class AidenMachinesModel {
     /// Longest name kept. Longer text is clipped, so a row never has to wrap
     /// without end.
-    static let maxNameLength = 40
+    static let maxNameLength = AidenMachineEditDraft.maxLength
 
     @ObservationIgnored private let coordinator: AidenRemoteCoordinator
     @ObservationIgnored private let preferences: AidenMachinePreferencesStore
@@ -329,7 +333,7 @@ struct AidenMachinesView: View {
                                 .disabled(model.isBusy)
                         }
                         .swipeActions(edge: .leading) {
-                            if row.offersReconnect, row.status != .online {
+                            if row.offersReconnectNow {
                                 Button("Reconnect") { Task { await model.reconnect(row.id) } }
                                     .disabled(!row.canReconnect)
                                     .aidenSolidFillTint()

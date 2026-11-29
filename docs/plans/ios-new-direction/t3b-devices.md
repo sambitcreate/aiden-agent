@@ -78,6 +78,8 @@ S–M (without Files). Risk: `.searchScopes` placement on iPhone with the bottom
 
 "Failed" needs no server change: it maps to `lastResult == .error` (`Models/AidenScheduledTask.swift:17-19`).
 
+As built (2026-11-27): the search field and the segmented filter were both dropped to match the c18 concept, and the info card's line moved into the empty state. "Failed" sits beside the switch rather than replacing it, so a task the Mac paused after a failed run can still be resumed from the list; only "Running" replaces the switch, with no ProgressView.
+
 ### 4. Gap class
 All UI-only, except: demo data (client test infra) and the drawer (cross-track shell dependency).
 

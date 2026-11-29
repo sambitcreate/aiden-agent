@@ -139,14 +139,29 @@ final class AidenFoundationComponentsTests: XCTestCase {
 
     // MARK: Scheduled task row
 
-    func testScheduledRowShowsRunningThenFailureThenItsSwitch() {
+    func testScheduledRowShowsRunningElseItsSwitchWithAnyFailureBesideIt() {
         typealias Status = AidenScheduledTaskRow.Status
         XCTAssertEqual(Status.resolve(task(enabled: true, running: true, last: .error)), .running)
-        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .error)), .failed)
-        // A task that's off reads as off, even after a failure.
-        XCTAssertEqual(Status.resolve(task(enabled: false, running: false, last: .error)), .toggle(isOn: false))
+        // A failed last run never takes the switch away, on or off, so the
+        // task can still be paused or resumed from the list.
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .error)), .toggle(isOn: true, lastRunFailed: true))
+        XCTAssertEqual(Status.resolve(task(enabled: false, running: false, last: .error)), .toggle(isOn: false, lastRunFailed: true))
         XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: .success)), .toggle(isOn: true))
         XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: nil)), .toggle(isOn: true))
+    }
+
+    func testAFlippedSwitchShowsTheChosenValueUntilTheHostAgrees() {
+        typealias Status = AidenScheduledTaskRow.Status
+        // Turning a task off: the switch reads off straight away, not the old value.
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: false, last: nil), enabled: false), .toggle(isOn: false))
+        // Turning a failed task back on keeps it a switch while the save is out,
+        // so the person can flip it again.
+        XCTAssertEqual(
+            Status.resolve(task(enabled: false, running: false, last: .error), enabled: true),
+            .toggle(isOn: true, lastRunFailed: true)
+        )
+        // A run that starts meanwhile still says so.
+        XCTAssertEqual(Status.resolve(task(enabled: true, running: true, last: nil), enabled: false), .running)
     }
 
     private func task(enabled: Bool, running: Bool, last: AidenScheduledTaskResult?) -> AidenScheduledTask {
@@ -164,19 +179,54 @@ final class AidenFoundationComponentsTests: XCTestCase {
     // MARK: Machine rename
 
     func testMachineNameSavesOnlyATidyChangedNameThatFits() {
-        var draft = AidenMachineNameDraft(original: "Studio Mac")
+        var draft = AidenMachineEditDraft(name: "Studio Mac")
         XCTAssertFalse(draft.canSave, "nothing changed yet")
         draft.text = "  Studio   Mac "
         XCTAssertEqual(draft.normalized, "Studio Mac")
         XCTAssertFalse(draft.canSave, "only spacing changed")
         draft.text = "   "
         XCTAssertFalse(draft.canSave, "an empty name")
-        draft.text = String(repeating: "a", count: AidenMachineNameDraft.maxLength + 1)
+        draft.text = String(repeating: "a", count: AidenMachineEditDraft.maxLength + 1)
         XCTAssertTrue(draft.isTooLong)
         XCTAssertFalse(draft.canSave)
         draft.text = "  Home\tStudio "
         XCTAssertEqual(draft.normalized, "Home Studio")
         XCTAssertTrue(draft.canSave)
+        XCTAssertEqual(draft.savedName, "Home Studio")
+    }
+
+    func testTheEditorNameLimitIsTheOneTheMachineListKeeps() {
+        // A name the sheet lets through is never clipped when the list saves it.
+        let longest = String(repeating: "a", count: AidenMachineEditDraft.maxLength)
+        XCTAssertEqual(AidenMachinesModel.normalizedName(longest), longest)
+    }
+
+    func testABlankNameGoesBackToTheComputersOwnName() {
+        var draft = AidenMachineEditDraft(name: "Desk", ownName: "Studio Mac")
+        XCTAssertEqual(draft.text, "Desk")
+        draft.text = "  "
+        XCTAssertEqual(draft.savedName, "Studio Mac")
+        XCTAssertTrue(draft.canSave, "clearing a nickname goes back to the computer's own name")
+
+        let unnamed = AidenMachineEditDraft(name: "Studio Mac", ownName: "Studio Mac")
+        XCTAssertEqual(unnamed.text, "", "a computer on its own name starts blank, with it as the prompt")
+        XCTAssertFalse(unnamed.canSave)
+    }
+
+    func testChangingOnlyTheLookCanBeSaved() {
+        var draft = AidenMachineEditDraft(
+            name: "Studio Mac", ownName: "Studio Mac",
+            look: AidenMachineLook(symbol: .desktop, color: .blue)
+        )
+        XCTAssertFalse(draft.canSave)
+        draft.look?.color = .pink
+        XCTAssertTrue(draft.canSave)
+        XCTAssertEqual(draft.savedName, "Studio Mac")
+        draft.look?.color = .blue
+        XCTAssertFalse(draft.canSave, "putting the colour back leaves nothing to save")
+        draft.look?.symbol = .server
+        draft.text = String(repeating: "w", count: AidenMachineEditDraft.maxLength + 1)
+        XCTAssertFalse(draft.canSave, "a name that doesn't fit blocks the look too")
     }
 
     // MARK: Git review

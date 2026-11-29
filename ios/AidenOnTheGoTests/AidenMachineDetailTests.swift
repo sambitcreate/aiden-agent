@@ -185,6 +185,17 @@ final class AidenMachineDetailTests: XCTestCase {
         XCTAssertEqual(serverRequests("mini"), 1)
     }
 
+    func testReconnectIsOfferedOnlyWhileAMachineIsNotOnline() async throws {
+        let (model, _, _) = makeModel(.four)
+        await model.reconnect("mini")
+        await model.reconnect("build")
+
+        XCTAssertEqual(model.row("mini")?.status, .online)
+        XCTAssertEqual(model.row("mini")?.offersReconnectNow, false, "an online machine has nothing to reconnect")
+        XCTAssertEqual(model.row("build")?.status, .offline)
+        XCTAssertEqual(model.row("build")?.offersReconnectNow, true)
+    }
+
     func testSwitchingToAMachineSelectsIt() async throws {
         let (model, coordinator, _) = makeModel(.four)
 
@@ -379,7 +390,7 @@ final class AidenMachineDetailTests: XCTestCase {
         XCTAssertTrue(row.accessibilityActivate(), "The row is not activatable")
 
         XCTAssertTrue(
-            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Desktop" } }),
+            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Forget this computer" } }),
             "Activating the row did not open the machine's page"
         )
     }
@@ -458,7 +469,7 @@ final class AidenMachineDetailTests: XCTestCase {
         defer { close(window) }
 
         XCTAssertTrue(
-            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Desktop" } }),
+            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Forget this computer" } }),
             "The shell still shows a placeholder for a machine"
         )
     }
@@ -491,7 +502,7 @@ final class AidenMachineDetailTests: XCTestCase {
 
         let navigation = AidenAppNavigationStore(defaults: AidenDemoHosts.isolatedDefaults())
         navigation.save(AidenAppNavigationSnapshot(tab: .bots, botsPath: [.machine(instanceId: "studio")]))
-        // Tall enough that the list makes the Details rows below the symbol and colour grids.
+        // Tall enough that the page lays out every row of the details card.
         let window = try show(
             AidenAppShellView(coordinator: coordinator, inboxStore: inbox, navigationStore: navigation),
             height: 2_400
@@ -502,7 +513,7 @@ final class AidenMachineDetailTests: XCTestCase {
             accessibleElements(in: window).first { $0.accessibilityLabel?.hasPrefix("Open chats") == true }
         }
         XCTAssertTrue(
-            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Desktop" } }),
+            runMainLoop(until: { accessibleElements(in: window).contains { $0.accessibilityLabel == "Forget this computer" } }),
             "The machine page didn't open on the Bots tab"
         )
         _ = runMainLoop(until: { openChatsRow() != nil })
@@ -605,6 +616,61 @@ final class AidenMachineDetailTests: XCTestCase {
         XCTAssertFalse(row(.offline, reconnecting: true).canReconnect)
         XCTAssertTrue(row(.offline).canReconnect)
         XCTAssertTrue(row(.online).canReconnect)
+    }
+
+    // MARK: The computer page
+
+    private func factRow(
+        _ status: AidenMachineStatus, lastConnectedAt: Date? = nil, workspaces: Int = 3, name: String = "Studio Mac"
+    ) -> AidenMachineRow {
+        AidenMachineRow(
+            id: "studio", ownName: "Studio Mac", name: name, identitySuffix: nil, symbol: .desktop, color: .blue,
+            isHidden: false, isSelected: false, status: status, isReconnecting: false,
+            transport: "Local Network", lastConnectedAt: lastConnectedAt, workspaceCount: workspaces
+        )
+    }
+
+    func testTheStatusLineSaysWhenAComputerThatIsNotOnlineWasLastReached() {
+        let now = Date()
+        XCTAssertEqual(AidenMachineDetailFacts.statusLine(for: factRow(.online), now: now), "Online")
+        XCTAssertEqual(AidenMachineDetailFacts.statusLine(for: factRow(.connecting), now: now), "Connecting")
+
+        let offline = AidenMachineDetailFacts.statusLine(
+            for: factRow(.offline, lastConnectedAt: now.addingTimeInterval(-3 * 3_600)), now: now
+        )
+        XCTAssertTrue(offline.hasPrefix("Offline"), offline)
+        XCTAssertTrue(offline.contains("Last connected"), offline)
+        XCTAssertTrue(offline.contains("3 hours ago"), offline)
+        XCTAssertTrue(AidenMachineDetailFacts.statusLine(for: factRow(.revoked), now: now).contains("Never connected"))
+    }
+
+    func testOnlyAComputerThatIsUpReadsAsGoodAndALostPairingReadsAsAProblem() {
+        let statuses: [AidenMachineStatus] = [.online, .connecting, .offline, .needsPairing, .revoked]
+        XCTAssertEqual(statuses.filter { $0.tone == .success }, [.online])
+        XCTAssertEqual(statuses.filter { $0.tone == .danger }, [.needsPairing, .revoked])
+    }
+
+    func testTheDetailsCardCountsOpenChatsOnlyOnceTheInboxHasThem() {
+        let row = factRow(.online, workspaces: 0)
+        XCTAssertEqual(
+            AidenMachineDetailFacts.facts(for: row, openChats: nil).map(\.title),
+            ["Connection", "Workspaces"]
+        )
+        let counted = AidenMachineDetailFacts.facts(for: row, openChats: 2)
+        XCTAssertEqual(counted.map(\.title), ["Connection", "Workspaces", "Open chats"])
+        XCTAssertEqual(counted.map(\.value), ["Local Network", "0", "2"], "a computer with no workspaces still says so")
+    }
+
+    func testSavingTheComputersOwnNameFromTheSheetDropsTheNickname() throws {
+        let (model, _, preferences) = makeModel(.four)
+        model.setName("mini", "Kitchen")
+        let row = try XCTUnwrap(model.row("mini"))
+        XCTAssertEqual(AidenMachineDetailFacts.nameOverride(saving: "Kitchen", for: row), "Kitchen")
+
+        model.setName("mini", AidenMachineDetailFacts.nameOverride(saving: row.ownName, for: row))
+
+        XCTAssertNil(preferences.preferences(for: "mini").nameOverride, "a later rename on the computer would never show")
+        XCTAssertEqual(model.row("mini")?.name, "Home Mini")
     }
 
     // MARK: Hosting

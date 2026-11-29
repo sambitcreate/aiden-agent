@@ -2080,15 +2080,17 @@ final class AidenNativeIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testPairingScanWindowRejectsCodesOutsideTheVisibleCutout() {
-        let portrait = CGRect(x: 0, y: 0, width: 360, height: 244)
-        let wider = CGRect(x: 0, y: 0, width: 560, height: 244)
-        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 180, y: 105), in: portrait))
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 280, y: 105), in: portrait))
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 180, y: 195), in: portrait))
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 110, y: 36), in: portrait))
-        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 280, y: 105), in: wider))
-        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 180, y: 105), in: wider))
+    func testPairingScanWindowReadsCodesAnywhereInsideTheRoundedViewfinder() {
+        let square = CGRect(x: 0, y: 0, width: 300, height: 300)
+        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 150), in: square))
+        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 292), in: square), "near an edge still reads")
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 2, y: 2), in: square), "outside the rounded corner")
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 150, y: 320), in: square))
+        // A preview laid out wider than tall reads only within the centred square.
+        let wide = CGRect(x: 0, y: 0, width: 360, height: 244)
+        XCTAssertTrue(AidenPairingScanWindow.containsCode(center: CGPoint(x: 180, y: 122), in: wide))
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 30, y: 122), in: wide))
+        XCTAssertFalse(AidenPairingScanWindow.containsCode(center: CGPoint(x: 330, y: 122), in: wide))
     }
 
     func testDesktopDownloadLinksPointToWebsiteForMacAndGitHubForLinuxAndServer() {
