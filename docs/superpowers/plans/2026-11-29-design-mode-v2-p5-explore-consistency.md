@@ -1252,4 +1252,38 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-Not built yet.
+5a is being built on `t3/design-mode-v2-p5` in two phases, because 4b's and 4c's code wasn't on `origin/t3/design-mode-v2-p4c` when it started (that branch was still at the plan commit `a3a4feeab`).
+
+### Phase 1 (no 4b or 4c code)
+
+**Task 0.** `origin/t3/design-mode-v2-p4` (4a's latest head) was merged; 4b and 4c weren't, since neither had code on origin. `npm ci` (root and `packages/cli`), `build:native:c` and `build:vcc` ran clean.
+- **Probe 1** (computed custom properties): happy-dom lists them through `getComputedStyle(document.documentElement)`, so the tokens core takes both sources as a union. The Electron 43.8.4 check in the Space waits for Task 12's `/tokens` route; if Chromium lists none, the rule walk alone still collects every root-rule name.
+- **Probe 2** (scan cost) waits for the Space run too.
+- **Probe 3** (0.4.0's names). `css-vars` on `fixtures/valid.md` declares `--color-{primary,secondary,surface,on-surface}`, `--spacing-{sm,md}` and `--rounded-{sm,md}`. `css-tailwind` adds `--font-body`, `--font-headline`, `--text-body`, `--text-headline`, `--font-weight-body`, `--font-weight-headline` and `--radius-{sm,md}`; valid.md's unquoted `lineHeight` gives no `--leading-*` (N1). A `colors.dark.primary` fixture gives `--color-dark-primary` in `css-vars`, and `css-tailwind` refuses it (`INVALID_TOKEN_NAME`). These seed `drift-names.test.ts`.
+
+**Built:** Task 1 (token core), Task 2 (code drift and `drift-names.test.ts` on the real worker), Task 3 (typography parts, tokens on `designCanvas:designSystem`), Task 9 (`design_drift_checked` and `designCanvas:driftChecked`), Task 11 (the live skill), Task 4's two page cores and their parsers, and Task 7's pure `consistency.ts`.
+
+**Left for phase 2**, because each needs 4b's or 4c's code (D1–D12):
+- **Task 4's wiring:** embedding both cores in the app bridge and answering `tokens-read`/`scan` (D2), joining the parsers into `AppBridgeMessage` and the command union, `app-node.tsx`'s forwarding and `frame-probe.ts`'s command type (D11, S253), and `ownText` in the inspect core (D8, S256).
+- **Task 5** (token store; needs Task 4's wiring and D3/D12's `FrameEvent`).
+- **Task 6** (Inspect labels; D8).
+- **Task 7's rest:** the runner, the tab, the menu items and the canvas wiring (D4–D7).
+- **Task 8** (chips; D1).
+- **Task 10** (`design_inspect`; D2, since 4b changes the inspect core's call shape).
+- **Tasks 12–14:** E2E, the fixture (D10), screenshots, the CLI guard, docs, memory and spec.
+
+**Deviations so far** (product calls and review notes):
+1. **`designCanvas:driftChecked`'s dependency** is `appFrames.onDriftChecked(bucket)`, beside 4a's `onPointUsed`, not a top-level `reportDriftChecked(count)`. The handler buckets the count, so only the bucket ever leaves the handler. `liveChat` gives the flag, attended and design-mode checks, and `workspaceRoot` is checked after it (N4).
+2. **The reply parsers** live in a new `renderer/shared/design-canvas/app-scan-messages.ts` (with `app-scan-messages.test.ts`), not in `app-bridge-messages.ts`, so 4b's edits to that file don't conflict. Phase 2 joins them into `AppBridgeMessage`'s union and `parseAppBridgeMessage`.
+3. **The sheet walk** is `APP_SHEET_WALK_SOURCE` in a new `app-frames/sheet-walk-source.ts`. The breakpoint walker keeps its own copy for now, because 4b edits `app-bridge-source.ts`. Both walks have the same caps and reach.
+4. **Review round 2, minor 1:** `letter-spacing` and `tracking` are matched first and left unclassified. A base-unit value is on scale when it's within 0.5 px of `n × base` for some whole `n` from 1 to 96. The nearest is `n = clamp(ceil(px / base − 0.5), 1, 96)`, so a tie goes to the smaller multiple.
+5. **Minor 2:** alpha-0 colours never join a scale, from DESIGN.md or from CSS variables. `tokenColorToHex` lowercases, expands short hex, and drops an `ff` alpha. `tokenColorToHex("transparent")` stays `#00000000` for drift.
+6. **Inspect labels:** `classifyCssVars` also names font families and weights from `--font-*` and `--font-weight-*` variables, for the inspector's family and weight rows. `InspectRowJudgement.offScale` carries the `scale` class and `transparent`, and `offScaleDescription` builds S221's sentence from them.
+7. **Theme selectors on their own** are only `.dark`, `.light`, `[data-theme…]`, `[data-mode…]` and `[data-color-scheme…]`. A lone `.card` rule isn't collected. A name with no computed value on the root (for example a `:root.dark` variable while the frame is light) is left out of `tokens`.
+8. **The scan's colours.** A real bug was found under TDD: an alpha check on the trailing `, 0)` took `rgb(255, 0, 0)` for transparent. Only a fourth component, or a `/ 0` alpha, counts now.
+9. **The scan parser** normalizes each value to `<n>px` or hex and merges values that are equal after parsing. A count below 1 drops its group, and a count above 1 500 is clamped.
+10. **Wording.** An empty check says "Consistency: No problems found on 2 frames." A check with no checked frame says "Consistency: No frames could be checked." The sources line with no tokens reads "Tokens: none found". When font size and line height come from different sources, the line names them apart ("font sizes", "line heights").
+11. **Units.** A typography `lineHeight` or `letterSpacing` in `em` is taken against that level's own font size, and `rem` against the root.
+12. **The skill's third line** opens "When design_inspect is among your tools," like 4a's line, so `skill.test.ts`'s tool rule holds.
+13. **Analytics docs.** No registry-to-docs test exists (`rg -n "analytics.md" main/services/analytics/*.test.ts` finds none), so the `docs/analytics.md` row was added by hand. The registry case is in `analytics-feature-reports.test.ts`.
+14. **Long parts.** The reader's existing `cut` ends a cut part with `…` inside its 200 characters.

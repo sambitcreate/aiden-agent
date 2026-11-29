@@ -560,3 +560,16 @@ Branch `t3/design-mode-v2-p5`, from `origin/t3/design-mode-v2-p4c` (4a code plus
 - Source order is per token class, not per set (S215); colours by CIEDE2000 > 2, drift exact (S220).
 - 5a waits on 4b's chip union (D1) and bridge changes (D2), and on 4c's live region and `showFrame` (D5, D6); see the plan's dependency table.
 
+
+## v2 Phase 5a: tokens and drift (2026-11-29, first half built)
+
+Branch `t3/design-mode-v2-p5`, with 4a's latest (`origin/t3/design-mode-v2-p4`) merged; 4b and 4c had no code on origin yet, so only the parts that don't need them are built. Where things live:
+- `renderer/shared/design-canvas/design-tokens.ts`: token classes, the per-class sources, `tokenColorToHex`, CIEDE2000 (`deltaE2000Lab`, `hexToLab`), the frequency scale, `judgeLength`/`judgeColor`, `judgeInspectValues` and `tokenSourcesLine`. The ΔE oracle is Sharma, Wu and Dalal's published pairs, in Lab (hex rounding moves ΔE by up to 0.57).
+- `code-drift.ts`: `cssNamesFor` mirrors 0.4.0's emitters, and `drift-names.test.ts` runs the real worker's exports against it. `consistency.ts` merges and judges the scan groups.
+- `app-scan-messages.ts` holds the `tokens`/`scanned` parsers. It's kept apart from `app-bridge-messages.ts` so 4b's edits don't conflict, and is joined into its union in phase 2.
+- `main/services/design-canvas/app-frames/{sheet-walk,tokens-core,scan-core}-source.ts` are the page cores. They're tested standalone in happy-dom; the bridge embeds them in phase 2.
+- The worker's typography symbols carry `parts` (letterSpacing included). `design_system read` maps tokens back to three fields (S255), and `designCanvas:designSystem` adds `hash` and `tokens`. `designCanvas:driftChecked` goes to `appFrames.onDriftChecked(bucket)`.
+
+Gotchas:
+- happy-dom lists computed custom properties but doesn't expand the `gap` shorthand, so tests use `row-gap` and `column-gap`.
+- A `/,\s*0\)$/` alpha test takes `rgb(255, 0, 0)` for transparent: match only a fourth component or a `/ 0` alpha.
