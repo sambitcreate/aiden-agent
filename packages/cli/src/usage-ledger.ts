@@ -35,11 +35,11 @@ export async function recordUsage(agentDir: string, source: UsageRequestSource, 
  * Records a turn's messages under one lease, one read and one write of
  * usage.json, with the same result as recording each message on its own.
  * A message whose record cannot be built or applied is skipped and the rest
- * are still recorded. If the lease, read or write fails while the ledger on
- * disk is known to be unchanged, each record is tried again on its own, so a
- * transient failure loses no more than recording the messages one at a time
- * would. A write that may have landed is never retried, so nothing is counted
- * twice.
+ * are still recorded. If the batch fails before its write could have changed
+ * usage.json, each record is tried again on its own, so a transient failure
+ * loses no more than recording the messages one at a time would. A failure at
+ * or after the write (including releasing the lease) is never retried unless
+ * the read-back shows the old ledger, so nothing is counted twice.
  */
 export async function recordUsages(agentDir: string, source: UsageRequestSource, messages: readonly AssistantMessage[]) {
   const records: UsageRequestRecord[] = [];
@@ -47,10 +47,11 @@ export async function recordUsages(agentDir: string, source: UsageRequestSource,
     try { records.push(usageRecordFor(source, message)); } catch { /* one bad message never blocks the others */ }
   }
   if (records.length === 0) return;
+  const write = { mayHaveLanded: false };
   try {
-    await applyUsageRecords(agentDir, records.map((record) => ({ record })), false);
-  } catch (error) {
-    if (error instanceof AmbiguousUsageWrite) return;
+    await applyUsageRecords(agentDir, records.map((record) => ({ record })), false, write);
+  } catch {
+    if (write.mayHaveLanded) return;
     for (const record of records) await recordUsageRecord(agentDir, record).catch(() => undefined);
   }
 }
@@ -62,8 +63,12 @@ export async function recordUsageRecord(agentDir: string, record: UsageRequestRe
  * whole operation. Each record is applied in order to the same in-memory
  * database and the file is written once. `rethrow` surfaces a record's own
  * failure (single calls); a batch skips it and keeps the others.
+ * `write.mayHaveLanded` is set once usage.json may hold this operation's
+ * write, so a caller can tell a failure that changed nothing from one that
+ * might have.
  */
-function applyUsageRecords(agentDir: string, entries: readonly { record: UsageRequestRecord; attemptId?: string }[], rethrow: boolean) {
+function applyUsageRecords(agentDir: string, entries: readonly { record: UsageRequestRecord; attemptId?: string }[], rethrow: boolean,
+  write: { mayHaveLanded: boolean } = { mayHaveLanded: false }) {
   const operation = (tails.get(agentDir) ?? Promise.resolve()).catch(() => undefined).then(async () => {
     const release = acquireLease(join(agentDir, "usage-writer"));
     try {
@@ -84,21 +89,20 @@ function applyUsageRecords(agentDir: string, entries: readonly { record: UsageRe
       }
       if (latest === undefined) return;
       const next = { ...(latest as object), accountedAttempts: accounted.slice(-ACCOUNTED_ATTEMPT_WINDOW) };
+      write.mayHaveLanded = true;
       try { atomicJson(file, next); } catch (error) {
         // A failure after the rename (the directory fsync) leaves the new
-        // ledger in place; reporting it would make a retry count it twice.
+        // ledger in place; only a read-back showing the old ledger proves the
+        // write did not land and a retry is safe.
         const landed = writeLanded(file, next);
         if (landed === "landed") return;
-        throw landed === "unknown" ? new AmbiguousUsageWrite(error) : error;
+        if (landed === "absent") write.mayHaveLanded = false;
+        throw error;
       }
     } finally { release(); }
   });
   tails.set(agentDir, operation);
   return operation;
-}
-/** The ledger write failed and the file could not be read back, so it may already hold the records. */
-class AmbiguousUsageWrite extends Error {
-  constructor(cause: unknown) { super("usage.json may already hold this write", { cause }); }
 }
 function writeLanded(file: string, value: unknown): "landed" | "absent" | "unknown" {
   try { return JSON.stringify(readJson(file, null)) === JSON.stringify(value) ? "landed" : "absent"; } catch { return "unknown"; }

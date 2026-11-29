@@ -837,6 +837,22 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   assert.equal(unverifiableReads, 2, "no record was retried after the unverifiable write");
   assert.deepEqual(ledger(unverifiable), ledger(expected));
   assert.equal((await api.usageSummary(unverifiable)).totals.requests, 3);
+
+  // Releasing the lease fails after a successful write; the turn is not counted twice.
+  const releaseFails = temporary(t);
+  const originalRemove = nodeFs.rmSync;
+  let removals = 0;
+  nodeFs.rmSync = (target, ...rest) => {
+    const result = originalRemove(target, ...rest);
+    if (String(target) === join(releaseFails, "usage-writer.lock") && ++removals === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return result;
+  };
+  syncBuiltinESMExports();
+  try { await api.recordUsages(releaseFails, "chat", turn); }
+  finally { nodeFs.rmSync = originalRemove; syncBuiltinESMExports(); }
+  assert.equal(removals, 1, "no record was retried after the batch was written");
+  assert.deepEqual(ledger(releaseFails), ledger(expected));
+  assert.equal((await api.usageSummary(releaseFails)).totals.requests, 3);
 });
 
 test("portable chat import persists user-only conversations and never changes its source", async (t) => {
