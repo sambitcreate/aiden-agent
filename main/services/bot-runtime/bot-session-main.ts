@@ -1224,6 +1224,8 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
       // Its computer stops and its VM is deleted before its home (the shared folder) goes.
       async (botId) => (await import("../bot-computers/bot-computers-main.js")).deleteBotComputer(botId),
       (botId) => dismissals.forgetBot(botId),
+      // The workspaces it could start chats in (docs/bots-start-chats.md).
+      async (botId) => (await import("../bot-workspace-chats/places-main.js")).botChatPlaces.forget(botId),
       unbindTelegram,
       eraseBotData,
     ],

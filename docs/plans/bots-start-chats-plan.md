@@ -2,7 +2,8 @@
 
 Status: In progress (2026-11-29). The owner approved the plan with the
 recommended answers to all three decisions. PR 1 (the hidden core) is built on
-`feature/bots-start-threads-aiden-6766a5`; PRs 2–5 are not started.
+`feature/bots-start-threads-aiden-6766a5` and PR 2 (the tool) on
+`feature/bots-start-chats-2-tool`, stacked; PRs 3–4 follow; PR 5 is later.
 
 ## Why
 
@@ -183,7 +184,17 @@ Stacked PRs, each with its docs.
    `test:approval-gate`: ceiling narrows by both sides, lost link falls back to
    Ask, a `bot`-lineage record round-trips and a damaged one is dropped.
    Size M.
-2. **The Bot tool, setting and approvals.** Tool, candidate
+2. **The Bot tool, setting and approvals. Built.** As built: one fixed
+   `workspace_chats` tool (`main/services/bot-workspace-chats/`) with
+   `places`, `start` and the started-chat follow-up actions, offered while
+   Chats can start other chats is on; the per-Bot list lives in
+   `bot-chat-places.json` (not the Bot record), edited only from Profile →
+   Permissions → Start chats in workspaces, each row Ask each time or Always
+   allow, a repository's row covering its managed worktrees. The card is the
+   Bot's ordinary live approval (`approvalFor`), shown on attended turns for
+   Ask workspaces; the tool itself refuses Ask workspaces on unattended turns
+   and caps working chats at 5. No new allow-list target kind was needed:
+   the rules page treats `workspace_chats` like any tool. Original scope: Tool, candidate
    (`replay: "unsafe"`, keyed by `callId`), `botToolVerdict` and ingress rules,
    per-Bot setting and its Settings UI, allow-list target kind, approval card
    copy, `places`, same workspace and new worktree, taint in both directions.

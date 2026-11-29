@@ -1,0 +1,81 @@
+# Bots that start chats in your workspaces
+
+A Bot can start ordinary Aiden chats in the project workspaces you allow it,
+or in a new Git worktree of one, hand each chat a task, and follow it. Ask
+COS "have someone fix the footer bug on the website in a fresh worktree" and
+COS starts a chat in that workspace, which works like any chat you started
+yourself. The started chat is plain Aiden in that project: it doesn't know the
+Bot's instructions or memory, so the Bot writes everything the chat needs into
+its task.
+
+Desktop only (macOS and Linux), wherever **Chats can start other chats** is
+on in Settings → Approvals → Advanced (see
+[chats that run other chats](chats-that-run-chats.md)). Phones and
+`aiden serve` come later ([plan](plans/bots-start-chats-plan.md)).
+
+## Choosing where a Bot may start chats
+
+Each Bot starts with an empty list: it may start chats nowhere until you add a
+workspace. Open the Bot's side panel → Advanced → Permissions → **Start chats
+in workspaces**, choose **Add a workspace**, and set each row to:
+
+- **Ask each time**: the Bot shows you a card before every start there. Only a
+  turn you are part of can start chats there; a routine or wake-up is told to
+  ask you instead.
+- **Always allow**: the Bot starts chats there without a card, and its
+  routines and wake-ups may too.
+
+Only project workspaces are offered (never a scratch chat's or a No workspace
+chat's folder). Allowing a workspace also allows its managed worktrees, with
+the same setting, unless the worktree is on the list itself. **Remove** takes
+a workspace off at once; chats already started keep running. The list lives
+in `bot-chat-places.json` in Aiden's user data (mode 0600), apart from the
+Bot's record, so a Bot can't change it with `update_bot`, and it goes when
+the Bot is deleted.
+
+## The tool
+
+Bots see one tool, `workspace_chats`, while Chats can start other chats is on.
+Its description is the same for every Bot; the list is read with `places`, so
+changing it never changes a Bot's tool list.
+
+- `places`: the workspaces this Bot may use, each with its managed worktrees
+  and whether starting there asks first.
+- `start {chats: [{place, title, task, worktree?, base_ref?, branch_name?,
+  result_schema?}]}`: up to the started-chat limit per call. `place` is a
+  workspace or worktree id from `places`; `worktree: "new"` makes a new
+  worktree of it (stacked on its branch when `place` is a worktree).
+- `send`, `wait`, `read`, `list`, `stop`: the started-chat actions, acting
+  only on chats this Bot started.
+
+A malformed entry refuses the whole call before anything starts. Otherwise
+each chat succeeds or fails on its own, with a sentence the Bot can pass on:
+a workspace not on its list, one that is gone, one set to Ask each time on a
+turn nobody can answer, or more than **5** of its chats working at once
+(running or waiting on you; a chat you took over doesn't count). A start is
+never replayed after an interruption, and its chats are keyed by the call, so
+a retried call finds the chats it already made.
+
+## Approvals and trust
+
+A started chat runs under the stricter of the workspace's own approval policy
+and the Bot's approval mode, checked again on every turn. A Bot's words are
+never the person's: every chat a Bot starts or writes to runs tainted, so
+Auto's approval judge never lets a call through on the Bot's say-so, and the
+Bot's own run treats what comes back from a chat as outside content.
+
+The Bot's card follows the global approval mode like any other Bot card, and
+the rules page can allow or block `workspace_chats` like any tool. A turn from
+Telegram or an approved peer can't use the tool at all, and a turn answering
+another Bot's message can follow chats but not start them.
+
+## In the started chat
+
+The chat's first message says which Bot started it and that it will read the
+chat's last reply. It records its lineage (`startedBy` with `kind: "bot"`, the Bot's id and
+its conversation's chat id). Once you write in it, it is yours: the Bot's
+`send` refuses.
+
+Until hearing back lands, a started chat's ending is recorded for the Bot but
+not yet delivered into its conversation; the Bot follows its chats with
+`wait`, `read` and `list`.

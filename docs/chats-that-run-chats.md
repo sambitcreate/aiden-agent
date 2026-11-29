@@ -223,12 +223,11 @@ no device record, can't be reached over HTTP, and sends no device analytics.
 Workspace permissions, model resolution, spending limits and idempotency
 behave as they do for a phone turn.
 
-A Bot's own conversation can also be a lead (the core for
-[Bots that start chats](plans/bots-start-chats-plan.md); no Bot is offered a
-tool for it yet). Its chats record `startedBy` with `kind: "bot"` and the
+A Bot's own conversation can also be a lead (see
+[Bots that start chats](bots-start-chats.md): the `workspace_chats` Bot tool). Its chats record `startedBy` with `kind: "bot"` and the
 Bot's id, its links carry `leadBotId`, and each start names the project
 workspace (or existing managed worktree) to run in, which must be one the
-person allowed that Bot; a lead chat's starts can't name another workspace.
+person allowed that Bot in its Profile; a lead chat's starts can't name another workspace.
 Such a chat runs under the stricter of that workspace's policy at the start
 and the Bot's approval mode, which narrows it again on every turn. Its
 endings are recorded as owed but never posted as a chat notice into the
