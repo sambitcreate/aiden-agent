@@ -56,6 +56,7 @@ import {
   browserRedactPreviewUrls,
   browserPageCaptureBounds,
   browserCropBounds,
+  browserStoreFillMeasurement,
   browserMeasuredViewport,
   applyBrowserGuestIdentityHeaders,
   browserGuestUserAgent,
@@ -1597,6 +1598,7 @@ export class BrowserService {
       : tab.state.viewport;
   }
   private async applyEmulation(tab: LiveTab): Promise<void> {
+    const stored = tab.state.viewport;
     const viewport = this.presentationViewport(tab);
     if (viewport.mode === "responsive")
       await this.send(tab, "Emulation.setDeviceMetricsOverride", {
@@ -1620,15 +1622,12 @@ export class BrowserService {
           ? []
           : [{ name: "prefers-color-scheme", value: tab.state.appearance }],
     });
-    if (viewport.mode === "fill") {
-      const measured = browserMeasuredViewport(
+    if (viewport.mode === "fill")
+      browserStoreFillMeasurement(
+        tab.state.viewport,
+        stored,
         await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", undefined, true),
       );
-      if (measured) {
-        tab.state.viewport.width = measured.width;
-        tab.state.viewport.height = measured.height;
-      }
-    }
   }
   private async capture(
     tab: LiveTab,

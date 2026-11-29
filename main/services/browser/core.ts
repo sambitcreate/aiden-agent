@@ -101,6 +101,24 @@ export function browserMeasuredViewport(value: unknown): { width: number; height
   return { width, height };
 }
 
+/**
+ * Store a fill measurement only on the viewport it was taken for. A measurement
+ * outlives its await, and by then a viewport command may have replaced the
+ * viewport (a responsive preset, say); writing the old fill size into it would
+ * resize that preset. Returns whether the size was stored.
+ */
+export function browserStoreFillMeasurement(
+  current: { mode: string; width: number; height: number },
+  measuredFor: { mode: string; width: number; height: number },
+  measured: unknown,
+): boolean {
+  const size = browserMeasuredViewport(measured);
+  if (!size || current !== measuredFor || current.mode !== "fill") return false;
+  current.width = size.width;
+  current.height = size.height;
+  return true;
+}
+
 /** Native slot bounds include letterboxing; captures must contain only the scaled page. */
 export function browserPageCaptureBounds(
   slot: { width: number; height: number },

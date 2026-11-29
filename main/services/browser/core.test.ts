@@ -10,6 +10,7 @@ import {
   browserRedactPreviewUrls,
   browserPageCaptureBounds,
   browserCropBounds,
+  browserStoreFillMeasurement,
   browserMeasuredViewport,
   browserPartition,
   browserDeadline,
@@ -235,6 +236,23 @@ test("crops fail closed when the page size or guest zoom cannot be trusted", () 
     assert.throws(() => browserCropBounds(region, page, "fill", 1, measured), /cannot be measured safely/);
   for (const zoom of [0, -1, NaN, Infinity])
     assert.throws(() => browserCropBounds(region, page, "fill", zoom, { width: 640, height: 480 }), /cannot be measured safely/);
+});
+
+test("a fill measurement that finishes after a viewport change leaves the new viewport's size alone", () => {
+  // present() started measuring the 560x550 fill slot; a viewport command then chose the iPhone 12 Pro preset.
+  const fill = { mode: "fill", width: 640, height: 480 };
+  const preset = { mode: "responsive", width: 390, height: 844 };
+  assert.equal(browserStoreFillMeasurement(preset, fill, { width: 560, height: 550 }), false);
+  assert.deepEqual(preset, { mode: "responsive", width: 390, height: 844 });
+  // A newer fill viewport keeps its own size too; only its own measurement may resize it.
+  const resized = { mode: "fill", width: 800, height: 600 };
+  assert.equal(browserStoreFillMeasurement(resized, fill, { width: 560, height: 550 }), false);
+  assert.deepEqual(resized, { mode: "fill", width: 800, height: 600 });
+  assert.equal(browserStoreFillMeasurement(fill, fill, { width: 560, height: 550 }), true);
+  assert.deepEqual(fill, { mode: "fill", width: 560, height: 550 });
+  // A hostile or malformed reading never changes the stored size.
+  assert.equal(browserStoreFillMeasurement(fill, fill, { width: 0, height: 550 }), false);
+  assert.deepEqual(fill, { mode: "fill", width: 560, height: 550 });
 });
 
 test("nested accessibility and diagnostic URL properties do not expose preview capabilities", () => {
