@@ -1315,6 +1315,8 @@
         "renderer/design/nodes/app-node.test.tsx",
         "renderer/design/app-frame-messages.test.tsx",
         "renderer/design/design-canvas.test.tsx",
+        "renderer/design/measure-geometry.test.ts",
+        "renderer/design/kept-measures.test.tsx",
         "renderer/design/copy-image.test.ts",
         "renderer/design/design-side-panel-arrange.test.tsx",
         "renderer/design/frame-search.test.ts",

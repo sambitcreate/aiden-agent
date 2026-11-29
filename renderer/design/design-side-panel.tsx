@@ -22,6 +22,7 @@ import {
   RectangleHorizontal,
   Sparkles,
   StickyNote,
+  Trash2,
   Type,
   X,
   type LucideIcon,
@@ -60,6 +61,7 @@ import { DESIGN_DEFAULT_WIDTH, type DesignFramePatch } from "./nodes/design-node
 import { isEscapeKey } from "../lib/dismiss-key";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { designItemName, designKindName } from "./item-names";
+import { canKeepMeasures, measureDistances, measureLabel } from "../shared/design-canvas/measures";
 import { arrangeByDraft, ReorderAnnouncer, scrollParentOf, usePointerReorder, useReorderDraft } from "../lib/reorder-draft";
 
 export type DesignPanelTab = "properties" | "layers" | "code" | "tweaks";
@@ -136,6 +138,8 @@ export type DesignSidePanelProps = {
 export type DesignArrangeActions = {
   onTidy(): void;
   onCopyImage?(): void;
+  /** Removes one of the selected frame's kept measurements (S197). */
+  onRemoveMeasure?(frameId: string, id: string): void;
 };
 
 export function DesignSidePanel(props: DesignSidePanelProps) {
@@ -215,13 +219,15 @@ function PropertiesTab(props: DesignSidePanelProps & { selected: DesignFrame[] }
   return (
     <>
       <FrameProperties {...props} />
-      {arrange ? <ArrangeSection actions={arrange} /> : null}
+      {arrange ? <ArrangeSection actions={arrange} selected={props.selected} /> : null}
     </>
   );
 }
 
 /** Tidy up and Copy as image, for the selection or, with none, the page or the view. */
-function ArrangeSection({ actions }: { actions: DesignArrangeActions }) {
+function ArrangeSection({ actions, selected }: { actions: DesignArrangeActions; selected: DesignFrame[] }) {
+  const [only] = selected;
+  const measures = selected.length === 1 && only && canKeepMeasures(only.kind) ? (only.measures ?? []) : [];
   return (
     <PanelSection title="Arrange">
       <div className="flex flex-wrap gap-2">
@@ -240,6 +246,28 @@ function ArrangeSection({ actions }: { actions: DesignArrangeActions }) {
           </Button>
         ) : null}
       </div>
+      {measures.length > 0 && only && actions.onRemoveMeasure ? (
+        <ul aria-label="Kept measurements" className="mt-3 flex flex-col gap-1">
+          {measures.map((measure) => (
+            <li key={measure.id} className="flex min-h-8 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-small text-primary">
+                {measureDistances(measure)}
+                {measure.state === "stale" ? <span className="text-tertiary"> · not found</span> : null}
+              </span>
+              <Button
+                variant="transparent"
+                size="small"
+                iconOnly
+                aria-label={`Remove ${measureLabel(measure).replace(/^Measurement: /u, "measurement: ")}`}
+                title="Remove"
+                onClick={() => actions.onRemoveMeasure!(only.id, measure.id)}
+              >
+                <Trash2 aria-hidden />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </PanelSection>
   );
 }

@@ -34,6 +34,7 @@ import { hasOpenLayer } from "../lib/layer-stack";
 import type { DesignNode } from "./canvas-adapter-core";
 import { addDesignElementChip, designElementChipRoom, designElementChipTicket, type DesignElementChipTicket } from "./element-chip-store";
 import { frameProbe, onAnyFrameEvent, onFrameEvent, onFrameProbeGone, requestFromFrame } from "./frame-probe";
+import { clipSegment, measureSegments } from "./measure-geometry";
 import { rectOf } from "./frame-geometry";
 
 /** How long a page has to answer before the popover says so (S148). */
@@ -662,7 +663,20 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
     />
   );
 
-  return { active, setActive, open: inspector !== null, onNodeClick, onPaneClick, onNodeMouseMove, onNodeMouseLeave, enter, escape, layer };
+  return {
+    active,
+    setActive,
+    open: inspector !== null,
+    // 4c (S198): the frame ⌥ is measuring on, whose kept measurements step aside.
+    measuringFrameId: measure?.frameId ?? null,
+    onNodeClick,
+    onPaneClick,
+    onNodeMouseMove,
+    onNodeMouseLeave,
+    enter,
+    escape,
+    layer,
+  };
 }
 
 // ── The popover ──
@@ -679,57 +693,6 @@ function sides(values: readonly InspectPx[]): string {
 /** A distance as text, with a real minus sign for a child overflowing its parent. */
 function signedPx(value: number): string {
   return value < 0 ? `\u2212${-value} px` : `${value} px`;
-}
-
-type Segment = { x: number; y: number; length: number; vertical: boolean; value: number };
-
-/** The lines ⌥ draws between the selected box and the target, on screen, labelled in page px. */
-function measureSegments(selected: DOMRect, target: DOMRect, gaps: DesignGaps): Segment[] {
-  const midX = selected.left + selected.width / 2;
-  const midY = selected.top + selected.height / 2;
-  const across = (from: number, to: number) => ({ start: Math.min(from, to), length: Math.abs(to - from) });
-  if (gaps.kind === "inside") {
-    const top = across(target.top, selected.top);
-    const bottom = across(selected.bottom, target.bottom);
-    const left = across(target.left, selected.left);
-    const right = across(selected.right, target.right);
-    return [
-      { x: midX, y: top.start, length: top.length, vertical: true, value: gaps.top },
-      { x: midX, y: bottom.start, length: bottom.length, vertical: true, value: gaps.bottom },
-      { x: left.start, y: midY, length: left.length, vertical: false, value: gaps.left },
-      { x: right.start, y: midY, length: right.length, vertical: false, value: gaps.right },
-    ];
-  }
-  const segments: Segment[] = [];
-  // Where the boxes share a band, the line runs through its middle; otherwise through the selected box's.
-  const band = (startA: number, endA: number, startB: number, endB: number, fallback: number) => {
-    const start = Math.max(startA, startB);
-    const end = Math.min(endA, endB);
-    return end > start ? (start + end) / 2 : fallback;
-  };
-  if (gaps.horizontal !== null) {
-    const span = target.left >= selected.right ? across(selected.right, target.left) : across(target.right, selected.left);
-    segments.push({ x: span.start, y: band(selected.top, selected.bottom, target.top, target.bottom, midY), length: span.length, vertical: false, value: gaps.horizontal });
-  }
-  if (gaps.vertical !== null) {
-    const span = target.top >= selected.bottom ? across(selected.bottom, target.top) : across(target.bottom, selected.top);
-    segments.push({ x: band(selected.left, selected.right, target.left, target.right, midX), y: span.start, length: span.length, vertical: true, value: gaps.vertical });
-  }
-  return segments;
-}
-
-/** A segment cut to the canvas region, or null when none of it is inside. */
-function clipSegment(segment: Segment, region: Clipped): Segment | null {
-  if (segment.vertical) {
-    if (segment.x < region.left || segment.x > region.right) return null;
-    const start = Math.max(segment.y, region.top);
-    const end = Math.min(segment.y + segment.length, region.bottom);
-    return end > start ? { ...segment, y: start, length: end - start } : null;
-  }
-  if (segment.y < region.top || segment.y > region.bottom) return null;
-  const start = Math.max(segment.x, region.left);
-  const end = Math.min(segment.x + segment.length, region.right);
-  return end > start ? { ...segment, x: start, length: end - start } : null;
 }
 
 /** Decorative: the popover has the distances to the parent as text (S121). Drawn inside the canvas region only, as the outline is. */

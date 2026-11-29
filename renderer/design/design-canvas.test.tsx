@@ -1590,3 +1590,79 @@ test("4c: ⇧⌘C copies nothing while presenting, inside an entered page, or wi
   });
   assert.deepEqual(copies(off.calls), []);
 });
+
+// ---- 4c: kept measurements ---------------------------------------------------
+
+function measuredPage(): DesignFrame {
+  return {
+    id: "p1",
+    kind: "file",
+    title: "Pricing page",
+    path: "design/pricing.html",
+    designWidth: 1280,
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    pageId: "page-1",
+    createdBy: "person",
+    measures: [
+      {
+        id: "m1",
+        from: { selector: "main > h1", tag: "h1", text: "Pricing", rect: { x: 100, y: 100, w: 400, h: 40 } },
+        to: { selector: "main > section", tag: "section", text: "Pro", rect: { x: 100, y: 164, w: 400, h: 300 } },
+        relation: "apart",
+        gaps: { kind: "apart", horizontal: null, vertical: 24 },
+        state: "ok",
+        createdAt: "2026-11-29T00:00:00.000Z",
+      },
+    ],
+  };
+}
+
+const keptLabel = () => screen.queryByRole("button", { name: /^Measurement: 24 px apart vertically/ });
+
+test("4c: Remove on a kept measurement takes it out in one undo step, ⌘Z brings it back, and focus is on the canvas", async () => {
+  const { saved } = setup(canvasWith(measuredPage()));
+  const region = await mount({ designLive: true });
+  fireEvent.click(keptLabel()!);
+  const dialog = await screen.findByRole("dialog", { name: "Kept measurement" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+  await waitFor(() => assert.equal(saved()?.frames[0]?.measures, undefined), SAVE_WAIT);
+  assert.equal(keptLabel(), null);
+  await waitFor(() => assert.equal(document.activeElement, region));
+  fireEvent.keyDown(region, { key: "z", code: "KeyZ", ...commandKey });
+  await waitFor(() => assert.equal(saved()?.frames[0]?.measures?.length, 1), SAVE_WAIT);
+  assert.ok(keptLabel());
+});
+
+test("4c: the Arrange section lists the selected page's kept measurements, and its Remove removes one", async () => {
+  const { saved } = setup(canvasWith(measuredPage()));
+  const region = await mount({ designLive: true });
+  fireEvent.click(screen.getByRole("group", { name: "Pricing page" }));
+  act(() => region.focus());
+  if (!screen.queryByRole("complementary", { name: "Side panel" })) fireEvent.keyDown(region, { key: "i", code: "KeyI" });
+  const panel = await screen.findByRole("complementary", { name: "Side panel" });
+  const list = await within(panel).findByRole("list", { name: "Kept measurements" });
+  fireEvent.click(within(list).getByRole("button", { name: /^Remove measurement: 24 px apart vertically/ }));
+  await waitFor(() => assert.equal(saved()?.frames[0]?.measures, undefined), SAVE_WAIT);
+});
+
+test("4c: ⌘F inside a measurement popover opens Find a frame", async () => {
+  setup(canvasWith(measuredPage()));
+  await mount({ designLive: true, commands: true });
+  fireEvent.click(keptLabel()!);
+  const dialog = await screen.findByRole("dialog", { name: "Kept measurement" });
+  const remove = within(dialog).getByRole("button", { name: "Remove" });
+  act(() => remove.focus());
+  fireEvent.keyDown(remove, findKey);
+  assert.ok(await screen.findByRole("dialog", { name: "Find a frame" }));
+});
+
+test("4c: flag off: kept measurements in the document aren't drawn or located", async () => {
+  const { calls } = setup(canvasWith(measuredPage()));
+  await mount({ designLive: false });
+  assert.equal(keptLabel(), null);
+  assert.equal(document.querySelector(".design-kept-measure-line"), null);
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false);
+});

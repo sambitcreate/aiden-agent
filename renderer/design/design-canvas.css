@@ -164,6 +164,17 @@ main:has(.design-presenting) {
   visibility: hidden;
 }
 
+/* Kept measurements (4c, S198): 1 px lines at any zoom, in the accent; a stale one is neutral. */
+.design-kept-measure-line {
+  stroke: var(--color-accent);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+.design-kept-measure-line[data-state="stale"] {
+  stroke: var(--color-tertiary);
+}
+
 /* Copy as image (S209): the picture is the board, not the tools over it. */
 html[data-design-capturing] [data-design-chrome],
 html[data-design-capturing] [data-design-comments],

@@ -16,6 +16,7 @@ import { attachTargetAt, syncConnectors, type DesignPoint } from "../shared/desi
 import { withAppViewport, type AppResizeMode } from "../shared/design-canvas/app-frame";
 import { refitGroups } from "../shared/design-canvas/placement";
 import { tidyUp } from "../shared/design-canvas/arrange";
+import { removeMeasure } from "../shared/design-canvas/measures";
 import type { DesignExportFormat } from "../shared/design-canvas/frame-export";
 import { presentationOrder } from "../shared/design-canvas/presentation";
 import { containerAt, regroupFrames } from "../shared/design-canvas/drawing";
@@ -54,6 +55,7 @@ import { useDesignDrawing, type DesignDrawTool } from "./design-drawing";
 import { DesignExpandButton } from "./design-expand";
 import { DesignFindButton } from "./design-find";
 import { copyCanvasImage } from "./copy-image";
+import { KeptMeasures, useKeptMeasureLocator } from "./kept-measures";
 import { useOptionalCommandHandler } from "../lib/command-system";
 import { DesignPresentBar, DesignPresentButton, presentationKey, type DesignPresentation } from "./design-present";
 import { designItemName } from "./item-names";
@@ -513,6 +515,8 @@ function LoadedDesignCanvas({
       host?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true });
     });
   }, []);
+  // 4c (S196, S205): kept measurements are found again on every live page's load and hot update.
+  useKeptMeasureLocator({ doc, live, enabled: designLive, change });
   // 4a (S118): Inspect, a canvas tool beside Comment.
   const inspect = useDesignInspect({
     chatId,
@@ -671,6 +675,9 @@ function LoadedDesignCanvas({
   // Find a frame (⌘F, S192, S204): the popover, and showing what it found.
   const [findOpen, setFindOpen] = React.useState(false);
   const [findRequest, setFindRequest] = React.useState(0);
+  // The frame ⌥ is measuring on shows Inspect's lines, not its kept ones (S198).
+  const measuringFrameId = inspect.measuringFrameId;
+  const keptHiddenFor = React.useMemo<ReadonlySet<string>>(() => new Set(measuringFrameId ? [measuringFrameId] : []), [measuringFrameId]);
   const findAvailable = designLive && presentation === null && !hidden;
   const openFind = React.useCallback(() => {
     setFindOpen(true);
@@ -1675,6 +1682,18 @@ function LoadedDesignCanvas({
           >
             {presentation ? null : comments.layer}
             {presentation || !designLive ? null : inspect.layer}
+            {designLive ? (
+              <KeptMeasures
+                doc={doc}
+                pageId={pageId}
+                entered={entered}
+                hiddenFor={keptHiddenFor}
+                hidden={hidden}
+                presenting={presentation !== null}
+                onRemove={(frameId, id) => change((current) => removeMeasure(current, frameId, id))}
+                onClosed={() => focusCanvas()}
+              />
+            ) : null}
             {presentation ? null : drawing.layer}
           </StudioCanvas>
         </DesignNodeContext.Provider>
@@ -1699,7 +1718,9 @@ function LoadedDesignCanvas({
           reorder={reorder}
           step={stepOrder}
           tweaks={tweakOps}
-          {...(designLive ? { arrange: { onTidy: tidy, onCopyImage: copyImage } } : {})}
+          {...(designLive
+            ? { arrange: { onTidy: tidy, onCopyImage: copyImage, onRemoveMeasure: (frameId: string, id: string) => change((current) => removeMeasure(current, frameId, id)) } }
+            : {})}
         />
       ) : null}
     </div>

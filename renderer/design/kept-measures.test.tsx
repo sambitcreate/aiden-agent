@@ -1,0 +1,296 @@
+// Kept measurements on the board (4c, S196–S198, S205, S206): what is drawn,
+// the label's popover, and finding the ends again after a reload or hot update.
+import "../main/bots/test-dom";
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { ReactFlow, ReactFlowProvider } from "@xyflow/react";
+import * as React from "react";
+import { TooltipProvider } from "../components/ui";
+import type { DesignMeasure } from "../shared/design-canvas/measures";
+import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
+import { deliverFrameEvent, deliverFrameReply, registerFrameProbe } from "./frame-probe";
+import { KeptMeasures, useKeptMeasureLocator } from "./kept-measures";
+
+afterEach(() => cleanup());
+
+const title = { selector: "main > h1", tag: "h1", text: "Pricing", rect: { x: 100, y: 100, w: 400, h: 40 } };
+const card = { selector: "main > section", tag: "section", text: "Pro", rect: { x: 100, y: 164, w: 400, h: 300 } };
+
+function measure(id: string, extra: Partial<DesignMeasure> = {}): DesignMeasure {
+  return {
+    id,
+    from: title,
+    to: card,
+    relation: "apart",
+    gaps: { kind: "apart", horizontal: null, vertical: 24 },
+    state: "ok",
+    createdAt: "2026-11-29T00:00:00.000Z",
+    ...extra,
+  };
+}
+
+/** A 1280 x 800 app page drawn at scale 0.5: the page area is 640 x 400 below a 36 px header. */
+function app(id: string, measures: DesignMeasure[], extra: Partial<DesignFrame> = {}): DesignFrame {
+  return {
+    id,
+    kind: "app",
+    title: id,
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    appRoot: ".",
+    route: "/pricing",
+    viewport: { width: 1280, height: 800 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "person",
+    measures,
+    ...extra,
+  };
+}
+
+const canvas = (...frames: DesignFrame[]): DesignCanvas => ({ ...emptyDesignCanvas(), revision: 1, frames });
+
+type LayerProps = Partial<React.ComponentProps<typeof KeptMeasures>> & { doc: DesignCanvas; zoom?: number };
+
+function Layer({ zoom = 1, ...props }: LayerProps) {
+  return (
+    <TooltipProvider>
+      <ReactFlowProvider>
+        <div style={{ width: 1000, height: 800 }}>
+          <ReactFlow nodes={[]} edges={[]} defaultViewport={{ x: 0, y: 0, zoom }} minZoom={0.05}>
+            <KeptMeasures
+              pageId="page-1"
+              entered={null}
+              hiddenFor={new Set()}
+              hidden={false}
+              presenting={false}
+              onRemove={() => undefined}
+              onClosed={() => undefined}
+              {...props}
+            />
+          </ReactFlow>
+        </div>
+      </ReactFlowProvider>
+    </TooltipProvider>
+  );
+}
+
+const labels = () => screen.queryAllByRole("button", { name: /^Measurement:/ });
+const lines = () => [...document.querySelectorAll<SVGLineElement>(".design-kept-measure-line")];
+const ys = () => lines().map((line) => [Number(line.getAttribute("y1")), Number(line.getAttribute("y2"))]);
+
+test("a kept measurement on a frame of the page on screen draws one labelled button per measurement", () => {
+  const inside = measure("m2", { relation: "inside", from: title, to: { ...card, rect: { x: 0, y: 0, w: 1280, h: 600 } }, gaps: { kind: "inside", top: 100, right: 780, bottom: 460, left: 100 } });
+  render(<Layer doc={canvas(app("a", [measure("m1"), inside]), app("elsewhere", [measure("x")], { pageId: "page-2" }))} />);
+  assert.equal(labels().length, 2);
+  assert.equal(lines().length, 1 + 4, "one apart line, four inside lines");
+  // 24 page px apart at scale 0.5: from the title's bottom (36 + 140 / 2 = 106) to the card's top (36 + 82 = 118).
+  assert.deepEqual(ys()[0], [106, 118]);
+});
+
+test("its label names the distance and both ends, and says not found when stale", () => {
+  render(<Layer doc={canvas(app("a", [measure("m1"), measure("m2", { state: "stale", relation: "apart", to: { ...card, selector: "aside" } })]))} />);
+  const names = labels().map((label) => label.getAttribute("aria-label"));
+  assert.deepEqual(names, [
+    'Measurement: 24 px apart vertically, from h1 "Pricing" to section "Pro"',
+    'Measurement: 24 px apart vertically, from h1 "Pricing" to section "Pro", not found',
+  ]);
+  assert.equal(labels()[0]!.textContent, "24 px");
+});
+
+test("Enter on a label opens a labelled dialog with the distances; Remove removes it and focus goes back to the canvas", async () => {
+  const removed: string[] = [];
+  let closed = 0;
+  render(<Layer doc={canvas(app("a", [measure("m1", { state: "stale" })]))} onRemove={(frameId, id) => removed.push(`${frameId}:${id}`)} onClosed={() => (closed += 1)} />);
+  const label = labels()[0]!;
+  act(() => label.focus());
+  fireEvent.click(label);
+  const dialog = await screen.findByRole("dialog", { name: "Kept measurement" });
+  assert.match(dialog.textContent ?? "", /24 px apart vertically/);
+  assert.match(dialog.textContent ?? "", /Not found on the page now\. These are the last distances seen\./);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+  assert.deepEqual(removed, ["a:m1"]);
+  assert.equal(closed, 1);
+});
+
+test("Delete in the popover removes it", async () => {
+  const removed: string[] = [];
+  render(<Layer doc={canvas(app("a", [measure("m1")]))} onRemove={(_frameId, id) => removed.push(id)} />);
+  fireEvent.click(labels()[0]!);
+  const dialog = await screen.findByRole("dialog", { name: "Kept measurement" });
+  fireEvent.keyDown(within(dialog).getByRole("button", { name: "Remove" }), { key: "Delete" });
+  assert.deepEqual(removed, ["m1"]);
+});
+
+test("below 25 % zoom, while presenting, on the entered frame, and while Inspect measures that frame, nothing is drawn", () => {
+  const doc = canvas(app("a", [measure("m1")]));
+  const cases: LayerProps[] = [
+    { doc, zoom: 0.2 },
+    { doc, presenting: true },
+    { doc, hidden: true },
+    { doc, entered: "a" },
+    { doc, hiddenFor: new Set(["a"]) },
+  ];
+  for (const props of cases) {
+    render(<Layer {...props} />);
+    assert.equal(labels().length, 0, JSON.stringify({ ...props, doc: undefined, hiddenFor: [...(props.hiddenFor ?? [])] }));
+    assert.equal(lines().length, 0);
+    cleanup();
+  }
+  render(<Layer doc={doc} zoom={0.25} />);
+  assert.equal(labels().length, 1, "at 25 % it is drawn");
+});
+
+test.skip("(4b) a frame with a visible error card draws none: waits for 4b's frame feedback store (D4)");
+
+test("segments outside the frame's body are clipped", () => {
+  // The card's top is below the page area (800 px tall): the line from the title would leave the frame.
+  const far = measure("m1", { to: { ...card, rect: { x: 100, y: 900, w: 400, h: 100 } }, gaps: { kind: "apart", horizontal: null, vertical: 760 } });
+  render(<Layer doc={canvas(app("a", [far]))} />);
+  assert.deepEqual(ys(), [[106, 436]], "cut at the frame's bottom edge");
+});
+
+test("on a scrolled app frame, the lines move with the scroll, and a new page puts them back at the top", () => {
+  render(<Layer doc={canvas(app("a", [measure("m1")]))} />);
+  assert.deepEqual(ys(), [[106, 118]]);
+  act(() => deliverFrameEvent("a", { type: "scroll", x: 0, y: 40 }));
+  assert.deepEqual(ys(), [[86, 98]], "40 page px at scale 0.5 is 20 canvas units up");
+  act(() => deliverFrameEvent("a", { type: "ready", pageKey: "k2" }));
+  assert.deepEqual(ys(), [[106, 118]]);
+});
+
+test("a measurement popover closes when the canvas is hidden or presenting", async () => {
+  const doc = canvas(app("a", [measure("m1")]));
+  const view = render(<Layer doc={doc} />);
+  fireEvent.click(labels()[0]!);
+  await screen.findByRole("dialog", { name: "Kept measurement" });
+  view.rerender(<Layer doc={doc} hidden />);
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Kept measurement" }), null));
+  view.rerender(<Layer doc={doc} />);
+  assert.equal(screen.queryByRole("dialog", { name: "Kept measurement" }), null, "it doesn't come back by itself");
+  fireEvent.click(labels()[0]!);
+  await screen.findByRole("dialog", { name: "Kept measurement" });
+  view.rerender(<Layer doc={doc} presenting />);
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Kept measurement" }), null));
+});
+
+// ---- The locator -----------------------------------------------------------
+
+type Posted = { frameId: string; command: { type: string; requestId: string; items?: unknown[] } };
+
+/** A live page for frame `frameId` that answers each `locate` with `answer(items)`, from `replyKey`'s page. */
+function livePage(frameId: string, answer: (items: { commentId: string }[]) => Record<string, unknown> | null, posted: Posted[], replyKey = "k1") {
+  return registerFrameProbe({
+    frameId,
+    kind: "app",
+    pageKey: "k1",
+    pagePoint: () => null,
+    screenRect: () => null,
+    post: (command) => {
+      const sent = command as Posted["command"];
+      posted.push({ frameId, command: sent });
+      const results = answer((sent.items ?? []) as { commentId: string }[]);
+      if (results) queueMicrotask(() => deliverFrameReply(frameId, replyKey, { type: "anchors", requestId: sent.requestId, results } as never));
+    },
+  });
+}
+
+const found = (end: typeof title, rect = end.rect) => ({ candidates: [{ selector: end.selector, tag: end.tag, text: end.text, rect, selectorMatch: true }] });
+
+function Locator({ doc, live, onChange }: { doc: DesignCanvas; live: ReadonlySet<string>; onChange(next: DesignCanvas, record: boolean | undefined): void }) {
+  const current = React.useRef(doc);
+  useKeptMeasureLocator({
+    doc,
+    live,
+    enabled: true,
+    change: (mutate, options) => {
+      const next = mutate(current.current);
+      if (next !== current.current) {
+        current.current = next;
+        onChange(next, options?.record);
+      }
+    },
+  });
+  return null;
+}
+
+const wait = (ms: number) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+test("a ready posts one locate for the frame's measurements and writes the update without an undo step", async () => {
+  const posted: Posted[] = [];
+  const stop = livePage("a", () => ({ "m1:from": found(title, { ...title.rect, y: 110 }), "m1:to": found(card) }), posted);
+  const changes: { next: DesignCanvas; record: boolean | undefined }[] = [];
+  render(<Locator doc={canvas(app("a", [measure("m1")]))} live={new Set(["a"])} onChange={(next, record) => changes.push({ next, record })} />);
+  act(() => deliverFrameEvent("a", { type: "ready", pageKey: "k1" }));
+  await waitFor(() => assert.equal(changes.length, 1));
+  stop();
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0]!.command.items?.map((item) => (item as { commentId: string }).commentId), ["m1:from", "m1:to"]);
+  assert.equal(changes[0]!.record, false);
+  const updated = changes[0]!.next.frames[0]!.measures![0]!;
+  assert.deepEqual(updated.gaps, { kind: "apart", horizontal: null, vertical: 14 });
+});
+
+test("an hmr re-locates 250 ms later, and an end still missing then is looked for once more 500 ms later", async () => {
+  const posted: Posted[] = [];
+  let answers = 0;
+  // The first answer misses the card; the second finds it moved.
+  const stop = livePage("a", () => (answers++ === 0 ? { "m1:from": found(title) } : { "m1:from": found(title), "m1:to": found(card, { ...card.rect, y: 200 }) }), posted);
+  const changes: DesignCanvas[] = [];
+  render(<Locator doc={canvas(app("a", [measure("m1")]))} live={new Set(["a"])} onChange={(next) => changes.push(next)} />);
+  act(() => deliverFrameEvent("a", { type: "hmr" }));
+  await wait(150);
+  assert.equal(posted.length, 0, "not before the page settles");
+  await wait(200);
+  assert.equal(posted.length, 1);
+  assert.equal(changes.length, 0, "the first miss isn't marked stale");
+  await wait(300);
+  assert.equal(posted.length, 1, "the second look waits 500 ms");
+  await wait(200);
+  assert.equal(posted.length, 2);
+  await waitFor(() => assert.equal(changes.length, 1));
+  stop();
+  assert.equal(changes[0]!.frames[0]!.measures![0]!.state, "ok");
+  assert.deepEqual(changes[0]!.frames[0]!.measures![0]!.gaps, { kind: "apart", horizontal: null, vertical: 60 });
+});
+
+test("an end the second look still misses marks it stale", async () => {
+  const posted: Posted[] = [];
+  const stop = livePage("a", () => ({ "m1:from": found(title) }), posted);
+  const changes: DesignCanvas[] = [];
+  render(<Locator doc={canvas(app("a", [measure("m1")]))} live={new Set(["a"])} onChange={(next) => changes.push(next)} />);
+  act(() => deliverFrameEvent("a", { type: "hmr" }));
+  await wait(850);
+  await waitFor(() => assert.equal(changes.length, 1));
+  stop();
+  assert.equal(posted.length, 2);
+  assert.equal(changes[0]!.frames[0]!.measures![0]!.state, "stale");
+});
+
+test("a reply for an older page key is dropped", async () => {
+  const posted: Posted[] = [];
+  const stop = livePage("a", () => ({ "m1:from": found(title, { ...title.rect, y: 0 }), "m1:to": found(card) }), posted, "k0");
+  const changes: DesignCanvas[] = [];
+  render(<Locator doc={canvas(app("a", [measure("m1")]))} live={new Set(["a"])} onChange={(next) => changes.push(next)} />);
+  act(() => deliverFrameEvent("a", { type: "ready", pageKey: "k1" }));
+  await wait(50);
+  stop();
+  assert.equal(posted.length, 1);
+  assert.equal(changes.length, 0);
+});
+
+test("a frame with no measurements posts nothing, and a frame that isn't live isn't asked", async () => {
+  const posted: Posted[] = [];
+  const stops = [livePage("bare", () => ({}), posted), livePage("idle", () => ({}), posted)];
+  render(<Locator doc={canvas(app("bare", []), app("idle", [measure("m1")]))} live={new Set(["bare"])} onChange={() => undefined} />);
+  act(() => {
+    deliverFrameEvent("bare", { type: "ready", pageKey: "k1" });
+    deliverFrameEvent("idle", { type: "ready", pageKey: "k1" });
+  });
+  await wait(50);
+  for (const stop of stops) stop();
+  assert.deepEqual(posted, []);
+});
