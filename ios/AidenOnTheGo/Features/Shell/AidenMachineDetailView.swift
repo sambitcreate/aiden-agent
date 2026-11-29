@@ -203,6 +203,7 @@ struct AidenMachineDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
     /// Nil where nothing put an Inbox store in the environment, such as a preview.
     @Environment(AidenUnifiedInboxStore.self) private var inboxStore: AidenUnifiedInboxStore?
     @State private var model: AidenMachinesModel
@@ -210,6 +211,7 @@ struct AidenMachineDetailView: View {
     @State private var showsForget = false
     @State private var failure: String?
     @State private var hapticScope = UUID()
+    @State private var keepAwake = AidenKeepAwakeModel()
 
     init(
         instanceId: String,
@@ -243,6 +245,12 @@ struct AidenMachineDetailView: View {
             }
         }
         .task(id: model.machineIDs) { model.register() }
+        .task(id: keepAwakeKey(model.row(instanceId))) {
+            // Offline keeps what was read; only a reachable computer is asked again.
+            guard model.row(instanceId)?.status == .online || keepAwake.status == nil else { return }
+            await keepAwake.load(computerId: instanceId, transport: keepAwakeTransport())
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: keepAwake.showsRow)
         .onAppear { model.activateHaptics(scope: hapticScope) }
         .onDisappear { model.deactivateHaptics(scope: hapticScope) }
     }
@@ -359,11 +367,67 @@ struct AidenMachineDetailView: View {
         .accessibilityLabel("More")
     }
 
-    /// Where the computer's keep-awake row goes once the server reports it.
-    /// Empty until then, so the page needs no other change to gain it.
+    /// Keep this computer awake while Aiden works (revision 71). Shown only
+    /// where the computer can keep itself awake: a host older than 71 and
+    /// `aiden serve` have no switch, and the row stays out. It moves at once
+    /// and goes back only if the computer refuses.
     @ViewBuilder
     private func keepAwakeSlot(_ row: AidenMachineRow) -> some View {
-        EmptyView()
+        if keepAwake.showsRow {
+            AidenSettingsSection(footer: "\(keepAwakeFooter)") {
+                AidenSettingsRow(
+                    title: "Keep awake while Aiden works",
+                    accessory: keepAwakeAccessory,
+                    disabledReason: keepAwakeDisabledReason(row).map { "\($0)" }
+                )
+            }
+            .transition(.opacity)
+        }
+    }
+
+    private var keepAwakeAccessory: AidenSettingsAccessory {
+        guard let isOn = keepAwake.isOn else { return .loadingToggle }
+        return .toggle(Binding(
+            get: { isOn },
+            set: { keepAwake.setEnabled($0, transport: keepAwakeTransport()) }
+        ))
+    }
+
+    private var keepAwakeFooter: String {
+        var lines = [String(localized: "Stops idle sleep while a chat answers or a check runs, so Bots and chats keep going. The display can still sleep, and closing a laptop's lid still puts it to sleep.")]
+        if let error = keepAwake.errorMessage {
+            lines.append(error)
+        } else if keepAwake.isHoldingAwake {
+            lines.append(String(localized: "Holding this computer awake now."))
+        }
+        return lines.joined(separator: " ")
+    }
+
+    private func keepAwakeDisabledReason(_ row: AidenMachineRow) -> String? {
+        if row.status != .online { return AidenKeepAwakeModel.notConnected }
+        if !hasAccess(.scheduleWrite) {
+            return String(localized: "This phone can read this setting but not change it. Pair it again to allow changes.")
+        }
+        return nil
+    }
+
+    private func hasAccess(_ capability: AidenRemoteCapability) -> Bool {
+        coordinator.hosts.connection(for: instanceId)?.installation.hasNegotiatedAccess(to: capability) == true
+    }
+
+    /// What decides whether the computer is asked, so a reconnect or a
+    /// newer host asks again.
+    private func keepAwakeKey(_ row: AidenMachineRow?) -> String {
+        let host = row?.host.map { "\($0.platform.rawValue)-\($0.kind.rawValue)" } ?? "none"
+        return "\(instanceId)|\(row?.status == .online)|\(host)|\(hasAccess(.scheduleRead))"
+    }
+
+    /// This computer's keep-awake route, or nil where it has none: offline,
+    /// older than revision 71 (no `host`), or `aiden serve`, which answers 404.
+    private func keepAwakeTransport() -> (any AidenKeepAwakeTransport)? {
+        guard let row = model.row(instanceId), row.status == .online,
+              let host = row.host, !host.isHeadlessServer, hasAccess(.scheduleRead) else { return nil }
+        return try? coordinator.remoteClient(for: coordinator.ownerContext(for: instanceId))
     }
 
     // MARK: Actions

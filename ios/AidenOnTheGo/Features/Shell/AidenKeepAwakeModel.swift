@@ -1,0 +1,187 @@
+import Foundation
+import Observation
+
+/// A computer's keep-awake route (contract revision 71).
+protocol AidenKeepAwakeTransport: Sendable {
+    func keepAwake() async throws -> AidenKeepAwakeStatus
+    func updateKeepAwake(revision: String, enabled: Bool) async throws -> AidenKeepAwakeStatus
+}
+
+extension AidenRemoteClient: AidenKeepAwakeTransport {}
+
+/// The Computer page's keep-awake switch (concept 22). It belongs to one
+/// computer at a time: another computer starts from the loading switch. A
+/// flip shows at once and is saved on a task the page doesn't own, so going
+/// Back never cancels it; only the computer's refusal puts the switch back.
+///
+/// The switch shows only where the computer can keep itself awake. A host
+/// older than revision 71 has no route, and `aiden serve` answers 404, so
+/// both leave the row out instead of offering a switch that can't work.
+@MainActor
+@Observable
+final class AidenKeepAwakeModel {
+    private(set) var status: AidenKeepAwakeStatus?
+    /// The value being saved, shown in place of `status` until the computer answers.
+    private(set) var pendingEnabled: Bool?
+    private(set) var errorMessage: String?
+    /// A read is running and nothing is known yet.
+    private(set) var isLoading = false
+    /// The computer has no keep-awake route, or can't keep itself awake.
+    private(set) var isUnavailable = false
+
+    @ObservationIgnored private var computerId: String?
+    @ObservationIgnored private var hasComputer = false
+    /// Bumped when the computer changes: an answer for the old one is dropped.
+    @ObservationIgnored private var computerGeneration = 0
+    /// Bumped by each write: a read that started before it is older than the write.
+    @ObservationIgnored private var writeGeneration = 0
+    /// Bumped by each read, so only the newest read settles `isLoading`.
+    @ObservationIgnored private var readGeneration = 0
+    @ObservationIgnored private(set) var saveTask: Task<Void, Never>?
+
+    static let couldNotSave = String(localized: "Couldn't change keep-awake. Try again.")
+    static let changedElsewhere = String(localized: "Keep-awake changed on the computer. It shows the computer's setting now.")
+    static let notConnected = String(localized: "Connect to this computer to change keep-awake.")
+
+    /// What the switch shows: the value being saved, else the computer's, else nil while loading.
+    var isOn: Bool? { pendingEnabled ?? status?.enabled }
+
+    /// The row is shown while the first read runs (as a loading switch) and
+    /// once the computer says it can keep itself awake.
+    var showsRow: Bool {
+        if isUnavailable { return false }
+        if let status { return status.supported }
+        return isLoading
+    }
+
+    /// The computer is holding itself awake right now, when it can tell.
+    var isHoldingAwake: Bool { status?.supported == true && status?.active == true }
+
+    var isSaving: Bool { pendingEnabled != nil }
+
+    /// Reads `computerId`'s setting. Nil transport means the computer can't be
+    /// asked (offline, or a host that has no route): the row is left out.
+    func load(computerId: String?, transport: (any AidenKeepAwakeTransport)?) async {
+        adopt(computerId)
+        guard let transport else {
+            if status == nil { isUnavailable = true }
+            isLoading = false
+            return
+        }
+        let computer = computerGeneration
+        let writes = writeGeneration
+        readGeneration += 1
+        let read = readGeneration
+        if status == nil { isLoading = true }
+        defer { if computer == computerGeneration, read == readGeneration { isLoading = false } }
+        do {
+            let loaded = try await transport.keepAwake()
+            guard computer == computerGeneration, writes == writeGeneration, pendingEnabled == nil else { return }
+            status = loaded
+            isUnavailable = !loaded.supported
+        } catch {
+            guard computer == computerGeneration, !(error is CancellationError), !Task.isCancelled else { return }
+            // No route here (an older host or `aiden serve`): leave the row out.
+            if Self.isMissingRoute(error) {
+                status = nil
+                isUnavailable = true
+                return
+            }
+            // A failed re-read keeps the value already on screen; a first
+            // read that fails leaves the row out rather than offer a switch
+            // with no value.
+            if status == nil { isUnavailable = true }
+        }
+    }
+
+    /// Flips the switch at once and saves it. Returns the save, or nil when
+    /// nothing was sent (no value yet, a save already running, no change).
+    @discardableResult
+    func setEnabled(_ enabled: Bool, transport: (any AidenKeepAwakeTransport)?) -> Task<Void, Never>? {
+        guard let current = status, current.supported, pendingEnabled == nil, current.enabled != enabled else { return nil }
+        guard let transport else {
+            errorMessage = Self.notConnected
+            return nil
+        }
+        pendingEnabled = enabled
+        errorMessage = nil
+        writeGeneration += 1
+        let computer = computerGeneration
+        // Not tied to the page: going Back must not cancel a change the
+        // switch already shows.
+        let task = Task { @MainActor in
+            await self.save(enabled, over: current, computer: computer, transport: transport)
+        }
+        saveTask = task
+        return task
+    }
+
+    private func save(
+        _ enabled: Bool,
+        over current: AidenKeepAwakeStatus,
+        computer: Int,
+        transport: any AidenKeepAwakeTransport
+    ) async {
+        defer { if computer == computerGeneration { saveTask = nil } }
+        do {
+            let saved = try await transport.updateKeepAwake(revision: current.revision, enabled: enabled)
+            guard computer == computerGeneration else { return }
+            status = saved
+            pendingEnabled = nil
+        } catch is CancellationError {
+            // The request stopped before an answer, so the computer may have
+            // saved it or not: ask it rather than guess, and show no error.
+            await settleFromComputer(over: current, computer: computer, transport: transport, message: nil)
+        } catch let error as AidenRemoteClientError where error.isRevisionConflict {
+            // Changed on the computer since this page read it: show what the
+            // computer holds now and say so, rather than overwrite it.
+            await settleFromComputer(over: current, computer: computer, transport: transport, message: Self.changedElsewhere)
+        } catch {
+            guard computer == computerGeneration else { return }
+            pendingEnabled = nil
+            if Self.isMissingRoute(error) {
+                status = nil
+                isUnavailable = true
+                return
+            }
+            status = current
+            errorMessage = Self.couldNotSave
+        }
+    }
+
+    private func settleFromComputer(
+        over current: AidenKeepAwakeStatus,
+        computer: Int,
+        transport: any AidenKeepAwakeTransport,
+        message: String?
+    ) async {
+        guard computer == computerGeneration else { return }
+        let fresh = try? await transport.keepAwake()
+        guard computer == computerGeneration else { return }
+        status = fresh ?? current
+        isUnavailable = fresh.map { !$0.supported } ?? false
+        pendingEnabled = nil
+        errorMessage = message
+    }
+
+    /// A 404: the computer has no keep-awake route.
+    static func isMissingRoute(_ error: Error) -> Bool {
+        switch error as? AidenRemoteClientError {
+        case .server(404, _)?, .unexpectedStatus(404)?: true
+        default: false
+        }
+    }
+
+    private func adopt(_ id: String?) {
+        guard !hasComputer || id != computerId else { return }
+        hasComputer = true
+        computerId = id
+        computerGeneration += 1
+        status = nil
+        pendingEnabled = nil
+        errorMessage = nil
+        isLoading = false
+        isUnavailable = false
+        saveTask = nil
+    }
+}

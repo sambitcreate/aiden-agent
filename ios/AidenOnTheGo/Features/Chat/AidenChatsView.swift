@@ -90,7 +90,7 @@ struct AidenWorkspaceChatsView: View {
             case .git:
                 AidenWorkspaceGitView(coordinator: coordinator, workspace: workspace, context: owner)
             case .artifacts:
-                AidenWorkspaceArtifactsComingView()
+                AidenWorkspaceArtifactsView(coordinator: coordinator, workspace: workspace, owner: owner)
             }
         }
         .toolbar {
@@ -297,22 +297,5 @@ private struct AidenWorkspaceAccessSection: View {
         } message: { permission in
             Text(permission.detail)
         }
-    }
-}
-
-/// Artifacts on a workspace arrive in a later release.
-private struct AidenWorkspaceArtifactsComingView: View {
-    @Environment(\.aidenPalette) private var palette
-
-    var body: some View {
-        ContentUnavailableView(
-            "Artifacts are coming",
-            systemImage: "square.on.square",
-            description: Text("Pages and files Aiden makes in this workspace will gather here.")
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AidenSettingsTokens.pageBackground(palette).ignoresSafeArea())
-        .navigationTitle("Artifacts")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
