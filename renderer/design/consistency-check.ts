@@ -169,45 +169,61 @@ export async function runConsistencyCheck(input: {
   for (const [root, reply] of designMd) designReplies.set(root, await reply);
   if (!consistencyTicketCurrent(ticket)) return null;
 
-  const checked: CheckedFrame[] = [];
+  const answered = reads.filter((read) => {
+    if (read.groups !== null) return true;
+    skipped.push({ frameId: read.frame.id, title: designItemName(read.frame), reason: "no-reply" });
+    return false;
+  });
   const byRoot = new Map<string, FrameRead[]>();
-  for (const read of reads) {
-    if (read.groups === null) {
-      skipped.push({ frameId: read.frame.id, title: designItemName(read.frame), reason: "no-reply" });
-      continue;
-    }
-    checked.push({
-      frameId: read.frame.id,
-      appRoot: read.frame.appRoot,
-      route: read.frame.route ?? "/",
-      title: designItemName(read.frame),
-      groups: read.groups,
-      truncated: read.truncated,
-    });
-    byRoot.set(read.frame.appRoot, [...(byRoot.get(read.frame.appRoot) ?? []), read]);
-  }
+  for (const read of answered) byRoot.set(read.frame.appRoot, [...(byRoot.get(read.frame.appRoot) ?? []), read]);
 
+  // Each frame is judged against its own set: its page's variables, else those
+  // of another frame of the app in the same scheme, else any frame of the app;
+  // the frequency scale comes from the frames of its scheme.
+  const schemeOf = (read: FrameRead) => (read.frame.colorScheme === "dark" ? "dark" : "light");
+  const hasVars = (read: FrameRead) => (read.vars?.length ?? 0) > 0;
+  const frameSets = new Map<string, TokenSet>();
   const tokenSets = new Map<string, TokenSet>();
+  for (const [root, rootReads] of byRoot) {
+    const tokens = designMdTokensOf(designReplies.get(root));
+    for (const read of rootReads) {
+      const scheme = schemeOf(read);
+      const sameScheme = rootReads.filter((other) => schemeOf(other) === scheme);
+      const varsFrom = hasVars(read) ? read : (sameScheme.find(hasVars) ?? rootReads.find(hasVars));
+      const set = buildTokenSet({
+        designMd: tokens,
+        ...(varsFrom?.vars ? { cssVars: varsFrom.vars } : {}),
+        groups: sameScheme.flatMap((other) => other.groups ?? []),
+        rootFontSize: (varsFrom ?? read).rootFontSize,
+      });
+      frameSets.set(read.frame.id, set);
+      // The sources line names the app root's first frame's set.
+      if (!tokenSets.has(root)) tokenSets.set(root, set);
+    }
+  }
+  const checked: CheckedFrame[] = answered.map((read) => ({
+    frameId: read.frame.id,
+    appRoot: read.frame.appRoot,
+    route: read.frame.route ?? "/",
+    title: designItemName(read.frame),
+    groups: read.groups ?? [],
+    truncated: read.truncated,
+    tokenSet: frameSets.get(read.frame.id)!,
+  }));
+
   const drifts = new Map<string, { path: string; drifts: CodeDrift[]; notAsVariables: number }>();
   for (const [root, rootReads] of byRoot) {
     const reply = designReplies.get(root);
     const tokens = designMdTokensOf(reply);
-    const withVars = rootReads.find((read) => read.vars);
-    tokenSets.set(
-      root,
-      buildTokenSet({
-        designMd: tokens,
-        ...(withVars?.vars ? { cssVars: withVars.vars } : {}),
-        groups: rootReads.flatMap((read) => read.groups ?? []),
-        rootFontSize: withVars?.rootFontSize ?? 16,
-      }),
-    );
     // Drift needs an ok DESIGN.md and a page that answered tokens-read (S222).
     const path = reply && !("error" in reply) && reply.status === "ok" ? reply.path : undefined;
     if (!path || tokens.length === 0) continue;
     const lists: CodeDrift[][] = [];
-    let notAsVariables = 0;
-    for (const read of rootReads) {
+    let notAsVariables: number | null = null;
+    // A page with no variables at all (a route without the app's token CSS)
+    // says nothing about which tokens the app uses as variables.
+    const withVars = rootReads.some(hasVars) ? rootReads.filter(hasVars) : rootReads;
+    for (const read of withVars) {
       if (!read.vars) continue;
       const found = codeDrifts({
         tokens,
@@ -217,9 +233,10 @@ export async function runConsistencyCheck(input: {
         frameId: read.frame.id,
       });
       lists.push(found.drifts);
-      notAsVariables = Math.max(notAsVariables, found.notAsVariables);
+      // A token used as a variable on any checked page counts as used.
+      notAsVariables = notAsVariables === null ? found.notAsVariables : Math.min(notAsVariables, found.notAsVariables);
     }
-    if (lists.length > 0) drifts.set(root, { path, drifts: mergeDrifts(lists), notAsVariables });
+    if (lists.length > 0) drifts.set(root, { path, drifts: mergeDrifts(lists), notAsVariables: notAsVariables ?? 0 });
   }
 
   const found = consistencyResults({ frames: checked, skipped, tokenSets, drifts, now: (input.now ?? Date.now)() });
