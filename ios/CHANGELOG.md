@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **2026-11-29 — Pixel-art computers in iMac and MacBook finishes.**
+  - A computer's look is now one of five pixel-art devices Aiden draws itself (iMac, MacBook, Linux Mini PC, Linux Workstation, Linux Desktop) in one of eleven finishes from the iMac and MacBook lineups (Green, Yellow, Orange, Pink, Purple, Blue, Silver, Blush, Citrus, Indigo, Space Black). They replace the system symbols and six colours on machine chips, Machines rows, Run on, the new-chat and Usage pickers and Bot hatching. `aiden serve` keeps its server glyph on Run on.
+  - The Edit sheet picks the device from a grid of drawings and the finish from a swatch row. Both are read by name and marked selected for VoiceOver, hold together at accessibility text sizes and follow Reduce Motion.
+  - Saved looks carry over: desktop and studio symbols become an iMac, a laptop a MacBook, a mini a Linux Mini PC, a rack a Linux Workstation, anything else an iMac, and the old colours their nearest finish. Names and hidden computers are kept.
+  - New computers start as an iMac in a finish no other computer is wearing yet, Blue first, then Orange, Green and Purple.
+
 - **2026-11-29 — Drawer polish.**
   - Recents and the search entry use the same body text size as the Chats list; they were a step smaller.
   - Scheduled, Usage and Computers are a row of buttons that stays in view above the bar, so nothing needs a scroll to reach them. At accessibility text sizes they stack.
