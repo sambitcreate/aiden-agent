@@ -122,33 +122,81 @@ export function ensurePrivateDirectory(target: string, existing: "harden" | "rej
 
 /** Missing files are fine; symlinks, special files and foreign/hard-linked files are not. */
 export function hardenPrivateFile(target: string, ownedPublicationPaths: readonly string[] = []): void {
-  const validLinks = (info: Stats): boolean => {
-    let expected = 1;
-    for (const other of new Set(ownedPublicationPaths)) {
-      if (resolve(other) === resolve(target)) continue;
-      try {
-        const alias = lstatSync(other);
-        if (alias.isFile() && !alias.isSymbolicLink() && alias.dev === info.dev && alias.ino === info.ino) {
-          if (alias.nlink !== info.nlink) return false;
-          expected++;
-        }
-      } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  const resolvedTarget = resolve(target);
+  const ownedOthers = (): string[] => {
+    const seen = new Set<string>();
+    for (const other of ownedPublicationPaths) {
+      const resolvedOther = resolve(other);
+      if (resolvedOther !== resolvedTarget) seen.add(resolvedOther);
     }
-    return expected <= 2 && info.nlink === expected;
+    return [...seen];
+  };
+  const lstatSyncOrNull = (candidate: string): Stats | null => {
+    try {
+      return lstatSync(candidate);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+  };
+  const validLinks = (info: Stats, restat: () => Stats | null): boolean => {
+    if (info.nlink === 1) return true;
+    if (info.nlink !== 2) return false;
+    let matchedAlias: string | null = null;
+    for (const other of ownedOthers()) {
+      const alias = lstatSyncOrNull(other);
+      if (
+        alias !== null &&
+        alias.isFile() &&
+        !alias.isSymbolicLink() &&
+        alias.dev === info.dev &&
+        alias.ino === info.ino
+      ) {
+        verifyOwner(alias, other);
+        if (alias.nlink !== 2) return false;
+        matchedAlias = other;
+        break;
+      }
+    }
+    if (matchedAlias === null) return false;
+    const confirmed = restat();
+    if (confirmed === null || confirmed.isSymbolicLink() || !confirmed.isFile()) return false;
+    verifyOwner(confirmed, target);
+    if (confirmed.dev !== info.dev || confirmed.ino !== info.ino) return false;
+    if (confirmed.nlink === 1) return true;
+    if (confirmed.nlink !== 2) return false;
+    const recheckedAlias = lstatSyncOrNull(matchedAlias);
+    if (
+      recheckedAlias !== null &&
+      recheckedAlias.isFile() &&
+      !recheckedAlias.isSymbolicLink() &&
+      recheckedAlias.dev === info.dev &&
+      recheckedAlias.ino === info.ino
+    ) {
+      verifyOwner(recheckedAlias, matchedAlias);
+      return recheckedAlias.nlink === 2;
+    }
+    const afterAlias = restat();
+    if (afterAlias === null || afterAlias.isSymbolicLink() || !afterAlias.isFile()) return false;
+    verifyOwner(afterAlias, target);
+    return afterAlias.dev === info.dev && afterAlias.ino === info.ino && afterAlias.nlink === 1;
   };
   let before: Stats;
   try { before = lstatSync(target); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
-  if (!before.isFile() || before.isSymbolicLink() || !validLinks(before)) throw unsafe(target);
+  if (!before.isFile() || before.isSymbolicLink()) throw unsafe(target);
   verifyOwner(before, target);
+  if (!validLinks(before, () => lstatSyncOrNull(target))) throw unsafe(target);
   const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const opened = fstatSync(fd);
     verifyOwner(opened, target);
-    if (!opened.isFile() || !validLinks(opened) || opened.dev !== before.dev || opened.ino !== before.ino) throw unsafe(target);
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || !validLinks(opened, () => fstatSync(fd))) throw unsafe(target);
     if (process.platform !== "win32" && (opened.mode & 0o7777) !== 0o600) fchmodSync(fd, 0o600);
     const after = lstatSync(target);
-    if (after.dev !== opened.dev || after.ino !== opened.ino || !validLinks(after)) throw unsafe(target);
+    if (after.isSymbolicLink() || !after.isFile()) throw unsafe(target);
+    verifyOwner(after, target);
+    if (after.dev !== opened.dev || after.ino !== opened.ino || !validLinks(after, () => lstatSyncOrNull(target))) throw unsafe(target);
   } finally { closeSync(fd); }
 }
 
@@ -318,8 +366,7 @@ export async function hardenPrivateFileAsync(
   ): Promise<"valid" | "retry" | "unsafe" | "mismatch"> => {
     const others = currentOwnedOthers();
     if (others.length === 0) return "mismatch";
-    let matches = 0;
-    let sawLinkCountMismatch = false;
+    let matchedAlias: string | null = null;
     for (const other of others) {
       const alias = await lstatOrNull(other);
       if (
@@ -329,11 +376,14 @@ export async function hardenPrivateFileAsync(
         alias.dev === info.dev &&
         alias.ino === info.ino
       ) {
-        matches += 1;
-        if (alias.nlink !== 2) sawLinkCountMismatch = true;
+        verifyOwner(alias, other);
+        if (alias.nlink === 1 || alias.nlink === 0) return "retry";
+        if (alias.nlink !== 2) return "mismatch";
+        matchedAlias = other;
+        break;
       }
     }
-    if (matches !== 1 || sawLinkCountMismatch) return "mismatch";
+    if (matchedAlias === null) return "mismatch";
     // Re-check the inode after the awaited alias scan so an unapproved link
     // added while checking aliases cannot hide behind the pre-scan nlink === 2.
     const confirmed = await restat();
@@ -343,7 +393,34 @@ export async function hardenPrivateFileAsync(
     if (confirmed.dev !== info.dev || confirmed.ino !== info.ino) return "retry";
     if (confirmed.nlink === 1) return "valid";
     if (confirmed.nlink === 0) return "retry";
-    if (confirmed.nlink === 2) return "valid";
+    if (confirmed.nlink !== 2) return "unsafe";
+    // Re-verify that the matched owned alias still points to this inode with
+    // nlink === 2 after `restat()`, rejecting a link-count-preserving swap from
+    // the approved alias to an unapproved hard link.
+    const recheckedAlias = await lstatOrNull(matchedAlias);
+    if (
+      recheckedAlias !== null &&
+      recheckedAlias.isFile() &&
+      !recheckedAlias.isSymbolicLink() &&
+      recheckedAlias.dev === info.dev &&
+      recheckedAlias.ino === info.ino
+    ) {
+      verifyOwner(recheckedAlias, matchedAlias);
+      if (recheckedAlias.nlink === 2) return "valid";
+      if (recheckedAlias.nlink === 1 || recheckedAlias.nlink === 0) return "retry";
+      return "unsafe";
+    }
+    // The matched alias disappeared or was replaced after `restat()`. Distinguish
+    // a clean owned-alias unlink (target drops to nlink === 1) from an alias swap
+    // to an unapproved link (target stays at nlink === 2).
+    const afterAlias = await restat();
+    if (afterAlias === null) return "retry";
+    if (afterAlias.isSymbolicLink() || !afterAlias.isFile()) return "unsafe";
+    verifyOwner(afterAlias, target);
+    if (afterAlias.dev !== info.dev || afterAlias.ino !== info.ino) return "retry";
+    if (afterAlias.nlink === 1) return "valid";
+    if (afterAlias.nlink === 0) return "retry";
+    if (afterAlias.nlink === 2) return "mismatch";
     return "unsafe";
   };
   const checkLinks = async (
