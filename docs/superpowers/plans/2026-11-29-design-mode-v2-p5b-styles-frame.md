@@ -19,6 +19,19 @@
 >
 > The per-finding response is in the orchestrator's scratchpad as `review-p5b-plan-response.md`.
 
+> **Revision 3 (2026-11-29).** Answers Gemini's round 2 review (REVISE: 0 blockers, 7 majors, 5 minors). Every finding was checked against `origin/t3/design-mode-v2-p5` `1630c824c` (now merged into this branch, with 4b and 4c through `e6fef0246`) and 4b's new head `7ecb144d9` (S314). All 12 held up and are fixed. No new decision number was needed. The response is `review-p5b-plan-2-response.md`. In short:
+> - **Window resets** keep one callback per key per sender, so `designCanvas:view`'s repeated reports replace their callback instead of piling up. A new `senderOf` dep gives the handler the sender that the opaque `Event` hides (S238, M1).
+> - **Pins** share one `WatchedFolderPin` shape with an optional `verifyAfter`, so macOS's second `stillAt` runs after the watch starts. On Linux, 4b's throwing `linuxPinFolder` is wrapped, and its race codes refuse a folder (S238, M2).
+> - **Flag off,** `frameIn` refuses Styles frames, so no flag-off tool can touch one, and `placeStylesFrame` takes a `title` (S235, M3).
+> - **Stacking** is rewritten for the merged 5a. Task 5 waits for 4b's `7ecb144d9`, and D1–D4 are marked built, with D9 and D10 added (M4).
+> - **Typography's font family** has three states: ok, refused and none (S236, M5).
+> - **E2E case D** proves the live draft source with runtime-only `:root` rules that the on-disk scan can't see (M6).
+> - **`moveFramesToPage`** tracks app roots on the target page, drops kept frames' `groupId`, and leaves their comments where they are. `canvas_update_frame` refuses the whole move (S235, M7).
+> - **The minors:** per-axis clamps in `placeFrame` and `canvas_place_frame`; `designStylesPlaceable` also excludes the assistant and an excluded `canvas_place_frame`; Task 10's run list and dep types; the `--font-sans: Inter` example; the root `.aiden` event; and renumbered risks and E2E cases (m1–m5).
+> - **Also found while checking:**
+>   - 5a as built keeps no DESIGN.md reply cache: each hook asks once per activation. So `invalidateDesignSystemReads(appRoot)` re-asks the active hooks and drops their cached sets (D1).
+>   - `confinedFolder` now answers `{refused, config}`, and S238 maps each refusal (D9).
+
 **Goal:** a Styles frame on the design canvas, behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`:
 - **A new frame kind, `styles`.** Add ▸ Styles frame (or Aiden's `canvas_place_frame {kind: "styles"}`) puts a native frame on the page that shows one app's `DESIGN.md`: colours with `light` and `dark` side by side, type levels set in their own fonts, radii and spacing drawn at size, component tokens, the Overview and Do's and Don'ts prose, and the lint findings.
 - **It follows the file.** While a Styles frame is on screen, main watches its `DESIGN.md` (and the folders a missing one could appear in), and the frame redraws within a moment of a save.
@@ -58,12 +71,15 @@
 **Earlier plans:** [DM](2026-11-24-design-mode-v2-dm-design-md.md), [3a](2026-11-24-design-mode-v2-p3a-live-frames.md), [3b](2026-11-27-design-mode-v2-p3b-routes-skill.md), [4 (4a)](2026-11-29-design-mode-v2-p4-see-and-point.md), [4b](2026-11-29-design-mode-v2-p4b-feedback.md), [4c](2026-11-29-design-mode-v2-p4c-board-tools.md), [5 (5a)](2026-11-29-design-mode-v2-p5-explore-consistency.md).
 
 **Stacking:**
-- The branch is `t3/design-mode-v2-p5b`. It starts at `origin/t3/design-mode-v2-p5` `fa902293c`, which holds 5a's first half and this plan.
-- 5a is still being built. Before each task the builder merges `origin/t3/design-mode-v2-p5` again, and merges whenever it moves. Never rebase. 5a's second half merges 4b and 4c, so 5b gets them through 5a.
-- If 5a's second half isn't there yet:
-  - Tasks 1–5, 7 and 10–12 may be built first, because they use only 5a's built code (the token core, `app-scan-messages.ts`, `tokens-core-source.ts`) or none;
-  - Task 6 needs 5a's token store (D1), Task 8 needs 5a's bridge wiring and `readFrameTokens` (D1, D2), and Task 9 needs 5a's chip kinds on 4b's union (D3), so they wait;
-  - every conflict is resolved by union.
+- The branch is `t3/design-mode-v2-p5b`. It started at `origin/t3/design-mode-v2-p5` `fa902293c` (5a's first half). Revision 3 merged `origin/t3/design-mode-v2-p5` at `1630c824c`, so it now holds:
+  - 4b and 4c through `e6fef0246` (merged into 5a at `16f246b8b`);
+  - 5a's token store and bridge wiring (`f84084f5b`, `9c3b74c9d`), its consistency tab and chips (`c6b249e69`, `f746be99f`), and `design_inspect`'s token fields (`1630c824c`).
+- **4b's S314 head isn't in 5a yet.** 4b moved to `7ecb144d9`, which reports save-watch failures, adds `designCanvas:appSaveWatchOff` and `designApp:saveWatchOff:get`, and changes `confinedFolder`'s answer (the D9 row). Task 5 uses `confinedFolder`, so Task 5 waits until `origin/t3/design-mode-v2-p5` contains `7ecb144d9`. If 5a hasn't merged it by then, the builder merges `origin/t3/design-mode-v2-p4b` into 5b directly (a merge, never a rebase).
+- Before each task the builder merges `origin/t3/design-mode-v2-p5` again, and merges whenever it moves. Never rebase. Every conflict is resolved by union.
+- Order:
+  - Tasks 1–4 and 6–12 can be built on the current tree. Their 4b, 4c and 5a code is in: `item-names.ts`, `announce`, Copy as image, `app-tokens.ts`, `readFrameTokens`, the drift and consistency chips, and the token core.
+  - Task 5 waits for `7ecb144d9` (above).
+  - Task 13 needs 5a's `/tokens` fixture route, which isn't built yet (D10). Its case C waits for it; the other cases don't use it.
 - 5c may run beside 5b (S213), within the three-to-four agent limit. 5b and 5c both add chip kinds and skill lines; the later merge keeps both (D7).
 
 ## Scope
@@ -105,7 +121,7 @@ With the flag off:
 - no `token` or `draft` chips;
 - the flag-off skill and prompt are byte-identical. `on-demand-tools.test.ts` and `prompt-prefix-stability.test.ts` pass unchanged.
 
-## What exists today (checked against `fa902293c` and `918ffc782`)
+## What exists today (checked against `fa902293c` and `918ffc782`; Revision 3 rechecked the rows it changes against `1630c824c` and 4b's `7ecb144d9`)
 
 Line numbers drift as 5a lands. Task 0 rechecks each row with `rg -n`, and named symbols win over numbers.
 
@@ -168,7 +184,7 @@ All are **proposed**. They become spec amendments in Task 15. Each amends the 5a
 - **Shape.** `{kind: "styles", title, appRoot}` in `schema.ts`. `title` is the app's label at placement (as every frame has one). `appRoot` is parsed with the app frame's rules (`isAppRoot`: a safe workspace-relative path, `.` for the workspace's own). The document stays version 3, with no migration. Default box 960 × 720. It isn't live (no iframe, no bridge): `canBeLive` in `live-set-core.ts` stays `file`, `artifact` and `app`, so it never takes one of the six live slots.
 - **A per-axis minimum.** `designMinSize(kind)` is one number for both axes, so 480 × 360 needs a second shape. `schema.ts` adds `designMinBox(kind): {w, h}`, which is `{w: 480, h: 360}` for `styles` and `{w: m, h: m}` with `m = designMinSize(kind)` for every other kind. `designMinSize` stays, unchanged, for its existing callers. These all clamp each axis by `designMinBox`:
   - `parseFrame`'s size clamp in `schema.ts`;
-  - `clampSize(value, kind, axis)` in `placement.ts`, whose `axis` defaults to the old behaviour;
+  - `clampSize(value, kind, axis)` in `placement.ts`, whose `axis` defaults to the old scalar behaviour. Every caller that can see a `styles` frame passes its axis: `placeFrame` (`placement.ts:47-48`), `canvas_place_frame` with an explicit `w`/`h` (`canvas-tools.ts:1647`), `applyNodeChanges` and `canvas_update_frame`. The group refits (`placement.ts:123-179`) clamp a group's box, never a Styles frame's, so they keep the scalar;
   - `applyNodeChanges` in `canvas-adapter-core.ts`;
   - `canvas_update_frame`'s resize.
 
@@ -177,7 +193,12 @@ All are **proposed**. They become spec amendments in Task 15. Each amends the 5a
   - **Placing** another (the person, Aiden, or after a draft) answers `already` and shows the existing one (inside `store.update`, so a race between the person and Aiden can't make two).
   - **⌘D and `copyFrames`.** `copyFrames` copies onto the sources' own page, which always has the source's Styles frame, so it **skips** `styles` sources and returns `{doc, copies, existing}`. `existing` holds the source ids that were skipped. `duplicateFrames` in `canvas-adapter-core.ts` returns `{doc, existing}`, and `design-canvas.tsx` selects the existing frame when the selection was only that Styles frame, with the polite announcement "Already on this page". A mixed selection copies the rest and keeps the Styles frame out of the copy.
   - **`canvas_duplicate`** of a lone `styles` frame (with or without `variants`) throws `CanvasToolError("A Styles frame is one per app on a page; it's already here. Move it or place one on another page.")` before calling `copyFrames`, so `copies.get(source.id)!` is never undefined. A group or artboard duplicated with a Styles frame in it copies the other members, and the answer's `withIt` counts only real copies.
-  - **Moving to another page.** `moveFramesToPage` in `pages.ts` leaves behind a `styles` frame whose target page already has one for its app root, and returns that frame's id in `kept`. `canvas_update_frame {page}` on such a frame throws "That page already has a Styles frame for <appRoot>."
+  - **Moving to another page.** `moveFramesToPage` in `pages.ts` expands `chosen` with the members of moved groups, as today, then:
+    1. It seeds a `Set` of the app roots that already have a `styles` frame on the target page, and walks the chosen `styles` frames in document order. One whose app root is in the set is **kept**: removed from `chosen` and listed in `kept`. Any other is moved and its app root added, so two Styles frames for one app root coming from two pages in one call can't both land.
+    2. A kept frame whose group moved loses its `groupId`, so no group points across pages.
+    3. Comments move only for frames still in `chosen`, so a kept frame's comments stay with it.
+
+    `canvas_update_frame {page}` calls it on a copy first, and throws "That page already has a Styles frame for <appRoot>." when `kept` isn't empty, before anything is saved. A group move holding such a frame is therefore refused whole, never half-applied. `canvas_update_frame` is its only caller today (`canvas-tools.ts:1899`); the renderer has no Move to page. A later caller that wants a partial move must show `kept` to the person.
   - **Page duplicate.** `duplicatePage` copies the Styles frame, because the new page has none.
   - **Parsing.** `parseDesignCanvas` keeps the first `styles` frame per `(pageId, appRoot)` in document order and counts later ones in `dropped`, so a hand-edited or merged file can't break the rule.
 - **Placing.**
@@ -187,7 +208,7 @@ All are **proposed**. They become spec amendments in Task 15. Each amends the 5a
   - **After a draft** (S241).
 - **`canvas_read`** lists a Styles frame with `CanvasFrameSummary`'s base fields (`id`, `kind`, `title`, `box`, `createdBy`, and `groupId`, `hidden`, `locked` and `openComments` when they're set), plus `appRoot`. It gives nothing about the file. *Amends the outline's "with the DESIGN.md's status and counts".* Aiden reads the file with `design_system read`, and the status line already names the active `DESIGN.md` and its counts. One fewer read per `canvas_read` call.
 - **Names and icons.** `designKindName` in `item-names.ts` and `kindIcon` in `design-side-panel.tsx` give "Styles" and lucide's `Palette`. Layers lists the frame by its title.
-- **Flag off.** The parser keeps the frame (as 4c keeps measures, S195). The renderer filters `styles` frames out of a flag-gated view of the document that feeds `nodesFromCanvas`, the Layers tab, `fitSelection`, `presentedFrameIds` and Copy as image, and saves still write the full document. `canvas_read` builds its answer from the document with `styles` frames removed: they go before `describeCanvas`, before `remember(…)`, and before the snapshot's frame list, so counts, page lists, `outsideView`, `omitted` and remembered ids never include them. An older Aiden build drops the frame on its next save, because it doesn't know the kind; that's the same accepted cost as 4c's (experimental flag, no migration before 1.0).
+- **Flag off.** The parser keeps the frame (as 4c keeps measures, S195). The renderer filters `styles` frames out of a flag-gated view of the document that feeds `nodesFromCanvas`, the Layers tab, `fitSelection`, `presentedFrameIds` and Copy as image, and saves still write the full document. `canvas_read` builds its answer from the document with `styles` frames removed: they go before `describeCanvas`, before `remember(…)`, and before the snapshot's frame list, so counts, page lists, `outsideView`, `omitted` and remembered ids never include them. Every other tool that takes a frame id goes through `frameIn` (`canvas-tools.ts:1147`): `canvas_update_frame`, `canvas_delete_frame`, `canvas_duplicate`, `canvas_focus`, `canvas_arrange` and the group tools. With `!appsOn`, `frameIn` refuses a `styles` frame with its usual "No frame on this canvas has that id" error, so a flag-off Aiden can't edit, move or delete one. The tools that enumerate a page's frames, such as `canvas_focus` with no ids and `canvas_arrange`'s page set, start from the same stripped document. Writes still save the full document. An older Aiden build drops the frame on its next save, because it doesn't know the kind; that's the same accepted cost as 4c's (experimental flag, no migration before 1.0).
 - **Why:** a native kind keeps the frame Aiden's own (no page, no bridge, no network) and lets every existing canvas operation (move, group, undo, copy) treat it like a note.
 
 ### S236 — What the frame shows (proposed; amends §6.6.3)
@@ -201,7 +222,12 @@ All are **proposed**. They become spec amendments in Task 15. Each amends the 5a
        - trim each, and strip one balanced outer pair of `"` or `'`;
        - each family must then match `/^[A-Za-z0-9 _.-]{1,100}$/u`. Any other character (`;`, `:`, `{`, `}`, `(`, `)`, `\`, a quote, a control character) refuses the **whole** value;
        - the output is a generic keyword bare, every other family in double quotes, joined by `, `.
-     - A refused value gives `null`: the row isn't styled and says "Can't show this font family". The same helper's family list feeds `fontAvailable`, so `ctx.font` never sees a raw string.
+     - The model keeps the three cases apart, because `fontFamily` is optional in a typography token (`lint-worker.ts:52`):
+       - `family: {status: "ok", css, first}` sets the font;
+       - `{status: "refused"}` leaves the row unstyled and says "Can't show this font family";
+       - `{status: "none"}`, for a level with no `fontFamily`, is drawn in the frame's own text font and says nothing about fonts.
+
+       Only `ok` reaches `fontAvailable`, through the helper's quoted `first`, so `ctx.font` never sees a raw string.
   3. **Rounded.** A 48 × 48 box per token with that radius (clamped to 0–48 px for drawing), and the value.
   4. **Spacing.** A bar per token as wide as its value (clamped to 0–480 px), and the value.
   5. **Components.** A property list per component from the worker's `components` (S237), with a swatch for a colour value and an `unresolved` value shown as its reference text (`{colors.missing}`, "not found").
@@ -240,30 +266,45 @@ All are **proposed**. They become spec amendments in Task 15. Each amends the 5a
   - while the file is missing, every folder on the lookup path from the app root up to the workspace root, at most 8, nearest first, for `DESIGN.md`;
   - while an `apps[].designMd` override names a file whose folder doesn't exist yet, the **nearest existing ancestor** on that path, inside the workspace, for the next segment's name. When that segment appears, the watcher re-locates and moves down a level. A missing folder is a normal state, not a failure;
   - the workspace's `.aiden/` folder for `canvas.json`, so a changed override is seen. A missing `.aiden/` is watched through the workspace root for that name.
-- **Confinement.** Main builds every folder from the workspace root, the app root and locate's answer, never from the renderer. Each must pass 4b's `confinedFolder` walk: every segment from the workspace is `lstat`ed as a non-link, then `realpath` must be equal. `confinedFolder` is exported from `app-save-watch.ts` for this, with its behaviour unchanged. Then each platform pins the folder before it trusts the watch:
-  - **Linux:** 4b's exported `linuxPinFolder(folder)` opens `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` and reads `/proc/self/fd/N`. The watcher checks `pinned.real === folder`, then calls `fs.watch(pinned.watchPath, {persistent: false})`, so inotify attaches to the inode held open, not to a name that could be swapped in between. Then it closes the pin, as 4b does; the watch outlives the descriptor.
-  - **macOS:** a new `macPinFolder(folder)` in `watcher.ts`, built on `app-page-files.ts`'s `stillAt`, which is exported for this with its behaviour unchanged.
-    1. Open with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY` **without** `O_NOFOLLOW` (the two together are `EINVAL`), so no segment of the path may be a link at open time.
-    2. Check `stillAt(handle, folder)`.
-    3. Start `fs.watch(folder, {persistent: false})`.
-    4. Check `stillAt(handle, folder)` **again**. FSEvents reports by path, so this second check catches a swap between the open and the watch.
-    5. Close the handle.
+- **Confinement.** Main builds every folder from the workspace root, the app root and locate's answer, never from the renderer. Each must pass 4b's `confinedFolder` walk: every segment from the workspace is `lstat`ed as a non-link, then `realpath` must be equal. `confinedFolder` is exported from `app-save-watch.ts` for this, with its behaviour unchanged. As of 4b's `7ecb144d9` (D9) it answers a folder or `{refused, config}`, and the watcher maps that answer:
+  - `refused: "ENOENT"` or `"ENOTDIR"` on a lookup-path folder, or on an override path's folder, means the folder isn't there yet. That is the normal missing state, and the nearest existing ancestor is watched (above);
+  - any other `config: true` refusal (a link, a non-folder, a bad shape, `moved`) refuses that folder;
+  - a `config: false` refusal (`EACCES`, `EMFILE`, …) fails that app root's watch with its code.
 
-    `openHeldFolder` isn't used: it opens with `O_NOFOLLOW` only.
+  Then each platform **pins** the folder before it trusts the watch. Pins have one shape, `WatchedFolderPin = PinnedFolder & {verifyAfter?(): Promise<boolean>}` in `watcher.ts`, which extends 4b's `PinnedFolder` without changing it. `DesignMdWatcher` runs every pin the same way:
+  1. `pin = await pinFolder(folder)`;
+  2. `pin.real === folder`, else refuse;
+  3. `handle = watch(pin.watchPath, …)`;
+  4. `if (pin.verifyAfter && !(await pin.verifyAfter()))`, close `handle` and refuse;
+  5. close `pin` in `finally`, while the watch stays.
+
+  The platform pins:
+  - **Linux:** `linuxPin(folder)` in `watcher.ts` wraps 4b's exported `linuxPinFolder`. That opens `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` and reads `/proc/self/fd/N`. `linuxPinFolder` throws rather than answering null, so the wrapper catches 4b's race codes (`ENOENT`, `ENOTDIR`, `ELOOP`) as a refused folder and any other code as a failed watch. It has no `verifyAfter`: `watchPath` is `/proc/self/fd/N`, so inotify attaches to the inode held open, not to a name that could be swapped in between, and the watch outlives the descriptor, as 4b relies on.
+  - **macOS:** a new `macPinFolder(folder)` in `watcher.ts`, built on `app-page-files.ts`'s `stillAt`, which is exported for this with its behaviour unchanged.
+    1. Open with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY` **without** `O_NOFOLLOW` (the two together are `EINVAL`), so no segment of the path may be a link at open time. An `ELOOP`-style refusal (Probe 4 records the code) is a refused folder.
+    2. Check `stillAt(handle, folder)`, else refuse.
+    3. Return `{watchPath: folder, real: folder, verifyAfter: () => stillAt(handle, folder), close: () => handle.close()}`.
+
+    FSEvents reports by path, so the watcher's step 4 is the second `stillAt` that catches a swap between the open and the watch. `openHeldFolder` isn't used: it opens with `O_NOFOLLOW` only.
   - **Other platforms:** no watch, and the app root's watch is reported failed.
 
   A failed check closes the watch and refuses that folder. The watcher opens no file and reads nothing: a change only tells the renderer to read again, and every read goes through the pinned reader, so a swapped folder can at worst cause one extra read.
-- **Events.** A matching event in a burst reports once, 150 ms after the last one. Any event in `.aiden/`, any event that creates or removes the file, and any event that creates a folder on a waiting override path re-locates and re-computes the folder set before the next report. Every new folder goes through the same confinement and pin. Main broadcasts `designCanvas:designSystemChanged {workspaceId, appRoot}` with no content, or `{workspaceId, appRoot, watchFailed: true}` when the watch failed later (below).
+- **Events.** A matching event in a burst reports once, 150 ms after the last one. Any event in `.aiden/`, an `.aiden` event in the workspace root (the folder was created or removed, so the watcher moves into or out of it), any event that creates or removes the file, and any event that creates a folder on a waiting override path re-locates and re-computes the folder set before the next report. Every new folder goes through the same confinement and pin. Main broadcasts `designCanvas:designSystemChanged {workspaceId, appRoot}` with no content, or `{workspaceId, appRoot, watchFailed: true}` when the watch failed later (below).
 - **Lifetime.** The renderer sends `designCanvas:stylesWatch (chatId, {seq, appRoots})` with the app roots of the Styles frames mounted on the page on screen, whenever that set changes, and `[]` when the canvas hides or unmounts. The handler keeps only roots that pass `isAppRoot` and are in `pickerApps(snapshot)` for the chat's workspace, and drops the rest silently. `seq` grows per chat; main ignores a list whose `seq` isn't newer than the last it took for that chat, so a late call can't bring back a watch. Main keeps one watcher per `(workspaceId, appRoot)` with a reference per chat, at most 8 app roots per chat and 64 folders in all. The chat's watches are dropped, each from the code that owns that event:
   - its list is `[]` (the handler);
-  - the asking window reloads, crashes or is destroyed. `whenSenderResets` in `design-canvas-main.ts` changes from a `WeakSet` that returns early to a `WeakMap<WebContents, Set<() => void>>`. It attaches the three listeners once per sender and runs every callback registered for it, so `designCanvas:view`'s `unmountAll` and the watch handler's `clearSender` both run. The handler keeps `sender → chatIds` for this. The logic moves to `main/handlers/design-canvas-sender-resets.ts` (`createSenderResets()`) so it's tested without Electron;
+  - the asking window reloads, crashes or is destroyed. `whenSenderResets` in `design-canvas-main.ts` changes from a `WeakSet` that returns early to **one callback per key per sender**: `WeakMap<WebContents, Map<string, () => void>>`, called as `whenSenderResets(event, key, reset)`.
+    - It attaches the three listeners once per sender, and a reset runs every key's callback once.
+    - Registering the same key again replaces the callback rather than adding one. `designCanvas:view` runs on every pan, zoom and page switch with a fresh closure, so it registers under `"views"` and never grows the map. The watch handler registers once under `"stylesWatch"`.
+    - The handler can't key a map by the opaque `Event`, because each invoke gets a fresh one. So the handler deps gain `senderOf?(event: Event): object | null`, which is `event.sender` in `design-canvas-main.ts`. With it the handler keeps `WeakMap<object, Set<string>>` (sender → chat ids), and its one `"stylesWatch"` callback clears only those chats.
+    - With no `senderOf` (tests that don't pass one), nothing is tracked, and a reset clears nothing extra.
+    - The logic moves to `main/handlers/design-canvas-sender-resets.ts` (`createSenderResets()`), so it's tested without Electron;
   - design mode is confirmed off (S145): `setDesignMode(chatId, false)` in `chat-application-service.ts` calls a new `deps.designStylesWatch?.clearChat(chatId)` beside `designGrants?.revokeChat`, wired in `chat-application-service-main.ts`;
   - the chat is deleted: `releaseChatContext` in `chat-application-service-main.ts` calls `clearChat`;
   - the chat moves to another workspace: `invalidateChatWorkspaceContext` calls `clearChat`, and `createDesignChatCleanup`'s `forgetChat` gains the same optional dependency;
   - `forgetWorkspace` runs (through `designCanvasWorkspaceCleanup` in `main.ts`);
   - the flag reads off (any `set` call then clears and watches nothing);
   - the app quits: `main/index.ts` calls `designMdWatcher.closeAll()` beside `designAppSaveWatcher.closeAll()`.
-- **Failure.** `ENOSPC`, `EMFILE`, `EPERM`, the 64-folder cap or a refused folder close that app root's watch and log one short code, never a path. A failure while `set` runs is in its `{failed}` answer. A later one comes from a watch's `error` event or a re-locate after an event. It closes that app root's watch for every chat holding it, and broadcasts `designSystemChanged` with `watchFailed: true`, so `useStylesWatch` marks that root failed. Either way the frame shows a quiet line under its header: "Changes to DESIGN.md show when you reopen this canvas." Nothing retries or polls. A new `set` from a reopened canvas tries again.
+- **Failure.** `ENOSPC`, `EMFILE`, `EPERM`, the 64-folder cap or a refused folder close that app root's watch and log one short code, never a path. A failure while `set` runs is in its `{failed}` answer. A later one comes from a watch's `error` event or a re-locate after an event. It closes that app root's watch for every chat holding it, and broadcasts `designSystemChanged` with `watchFailed: true`, so `useStylesWatch` marks that root failed. Either way the frame shows a quiet line under its header: "Changes to DESIGN.md show when you reopen this canvas." Nothing retries or polls. A new `set` from a reopened canvas tries again. 4b's S314 needed `designApp:saveWatchOff:get`, so that a canvas opening after its watch gave up still hears about it. This watcher needs no such call: every canvas that mounts a Styles frame sends its own `set`, and that `set` answers that canvas's failures.
 - **No analytics.** Re-reads go through the IPC with `report: false` (S41), so a save sends no `design_md_linted`.
 
 ### S239 — Without a DESIGN.md (proposed; amends the outline's S239)
@@ -271,7 +312,7 @@ All are **proposed**. They become spec amendments in Task 15. Each amends the 5a
 - **The CSS-variable snapshot.** For status `missing`, the frame asks 5a's token store for the root variables of the first live app frame of the same app root on the page on screen, in reading order (`readFrameTokens`, 5a Task 5). The node finds that frame through `firstLiveAppFrame(appRoot)` on `DesignNodeContext`. The canvas computes it from the document's frames on the shown page, in reading order (top, then left), filtered to `kind: "app"` with that `appRoot` and in the live set; it returns `{frameId, title}` or null. The frame shows the variables with 5a's `classifyCssVars`:
   - colours as swatches;
   - radius, spacing, font size and line height from `tokens` as lengths, with Tailwind's bare `--spacing` (`spacingBase`) as a spacing length named `unit`;
-  - the `--font-*` families from `named` as text rows ("--font-sans: Inter, sans-serif"). They are never applied as a font, so they need no safety check beyond `pageText`;
+  - the `--font-*` families from `named` as text rows ("--font-sans: Inter"; 5a's `classifyCssVars` keeps only the first family, through `tokenFirstFamily`). They are never applied as a font, so they need no safety check beyond `pageText`;
   - font weights from `named`, and everything unclassified, counted as "and 12 other variables".
 
   The header says "From the running app's CSS variables (Pricing)". The frame title in brackets is the context's `title`, from the canvas document, never the page.
@@ -283,7 +324,7 @@ All are **proposed**. They become spec amendments in Task 15. Each amends the 5a
 ### S240 — The live app as the draft's second source (proposed; amends the outline's S240 and S37)
 
 - *Amends the outline's renderer push (`designCanvas:appTokens`).* Main reads the variables itself, so no page data travels through the renderer into main, and Aiden's own S40 path gets the same source as the button.
-- **When.** `design_system draft` for an app root whose app is `running` (from `designAppServers`' snapshot, never from a page) also runs a token-only probe: `readAppTokensForDraft(deps, {workspaceId, appRoot, signal})` in `app-frames/app-inspect.ts`. `deps` is `{servers, registry, inspectWindow?}`, the same services `design_inspect` takes. The probe:
+- **When.** `design_system draft` for an app root whose app is `running` (from `designAppServers`' snapshot, never from a page) also runs a token-only probe: `readAppTokensForDraft(deps, {workspaceId, appRoot, signal})` in `app-frames/app-inspect.ts`. `deps` has the exact types `runDesignInspect` takes (`app-inspect.ts:218-220`): `servers: RunningAppServers & {clearSettled?(origin): Promise<void>}`, with `apps` narrowed to also `Pick<DesignAppServers, "routes">` for step 4; `registry: () => Pick<AppFrameRegistry, "addExportContents" | "lastExportRequest"> | null`; and `inspectWindow?: AppInspectWindowDeps`. The probe:
   1. Starts **one 10 s deadline** for the whole probe: slot wait, load and script together. It is an `AbortSignal.any([signal, timeout])` passed through each step.
   2. Takes `design_inspect`'s one-at-a-time slot with `acquireAppInspectSlot(workspaceId, signal, {waitMs})`. The new `waitMs` option defaults to `APP_INSPECT_WAIT_MS` (30 s), so `design_inspect` is unchanged, and the probe passes what is left of its deadline.
   3. After the slot, re-checks `runningAppOrigin` and calls `servers.clearSettled?.(origin)`, as `design_inspect` does at `app-inspect.ts:207-235`. An app that stopped or restarted while the probe waited isn't probed, and a freed port that another local service has taken isn't either.
@@ -303,10 +344,10 @@ All are **proposed**. They become spec amendments in Task 15. Each amends the 5a
 
 ### S241 — A Styles frame after a draft (proposed; keeps the outline's S241)
 
-- At the turn's normal end, in `settle(delivered)`, main walks the drafted targets in order. For each target that is now a file (S43's condition, `lstat`), it reports `design_md_drafted` as today. For the **first** such written target only, it places one Styles frame for that target's app root on the turn's resolved page (S84's order), unless that page already has one. `turn.ts` keeps `let placed = false`. A target that wasn't written never uses up the one placement, so drafting `apps/a` (not written) and `apps/b` (written) places `apps/b`'s frame. It's Aiden's placement (`createdBy: "aiden"`, `title` the app's label) and focuses the chat on it like Aiden's other placements.
+- At the turn's normal end, in `settle(delivered)`, main walks the drafted targets in order. For each target that is now a file (S43's condition, `lstat`), it reports `design_md_drafted` as today. For the **first** such written target only, it places one Styles frame for that target's app root on the turn's resolved page (S84's order), unless that page already has one. `turn.ts` keeps `let placed = false`. A target that wasn't written never uses up the one placement, so drafting `apps/a` (not written) and `apps/b` (written) places `apps/b`'s frame. It's Aiden's placement (`createdBy: "aiden"`) and focuses the chat on it like Aiden's other placements. Its `title` is the app's label, the same one Add ▸ Styles frame uses. The handler's `pickerApps` label logic moves out of `main/handlers/design-canvas.ts` into `main/services/design-canvas/app-labels.ts` as `designAppLabel(snapshot, appRoot)`. Both the handler and `llm-client.ts` call it with `await designAppServers.snapshot(workspaceId)`. It falls back to the framework label for `.`, and to `appRoot` for anything else not in the snapshot, so the title is never empty.
 - Each `placeStyles` call is in its own `try/catch` that logs a short code. A failed placement never skips a later target's `design_md_drafted` or `offers.settle`.
 - `onDraft(target)` becomes `onDraft({target, appRoot})`, so settle knows the app root without parsing a path.
-- **Wiring.** `DesignMdTurnDeps` gains `placeStyles?(appRoot): Promise<void>`. `designMdTurnDeps` in `turn-wiring.ts` forwards it, and `llm-client.ts` passes it only for an attended desktop workspace turn: `designLive` on, a workspace chat, not a Bot, not windowless, and canvas-holdable. Otherwise it's left out and nothing is placed. The wired function follows `placeWrittenPagesOnCanvas` (`llm-client.ts:3332-3394`). It runs after the reply, from the fire-and-forget `settle` (`llm-client.ts:7166` → `turn-wiring.ts:74`):
+- **Wiring.** `DesignMdTurnDeps` gains `placeStyles?(appRoot): Promise<void>`. `designMdTurnDeps` in `turn-wiring.ts` forwards it, and `llm-client.ts` passes it only for an attended desktop workspace turn. That is decided by `designStylesPlaceable(chat)` in `turn-wiring.ts`, beside `designOfferable`: `designLive` on, a workspace chat, not a Bot, not the assistant (`assistantMode`), not windowless, canvas-holdable, and `canvas_place_frame` not in the turn's excluded tools. These are the same exclusions `designCanvasToolsAllowed` and `designOfferable` apply. Otherwise it's left out and nothing is placed. The wired function follows `placeWrittenPagesOnCanvas` (`llm-client.ts:3332-3394`). It runs after the reply, from the fire-and-forget `settle` (`llm-client.ts:7166` → `turn-wiring.ts:74`):
   1. If design mode was entered during the reply, await `designPendingEntry`.
   2. Resolve the page with `designTurnPages`.
   3. Run the one placer in `styles-frames.ts` (S235) inside `store.update`, with `canSaveWrittenPage()` re-checked in `beforeWrite`, so a chat that left design mode or a workspace in the meantime writes nothing.
@@ -351,13 +392,15 @@ All are **proposed**. They become spec amendments in Task 15. Each amends the 5a
 
 | # | 5a part | Built? | Where 5b meets it | What to do |
 |---|---|---|---|---|
-| D1 | Task 5's `app-tokens.ts`: `useFrameTokenSet`, `readFrameTokens`, its DESIGN.md cache by `{chatId, appRoot, hash}` | No | Task 6 invalidates the cache on `designCanvas:designSystemChanged`; Task 8's no-file state calls `readFrameTokens` | Wait for it. 5a's cache keys are `{chatId, appRoot, hash}` and hold no `workspaceId`. So `app-tokens.ts` exports `invalidateDesignSystemReads(chatId, appRoot)` beside 5a's cache, rather than adding a second cache. `design-canvas.tsx`, which knows the chat's workspace, drops a broadcast whose `workspaceId` isn't its own and then calls it with its `chatId`. If 5a lands with `workspaceId` on its entries, filter there instead |
-| D2 | Task 4's wiring: the bridge answers `tokens-read`; `app-node.tsx` forwards `tokens` | No | Task 8's no-file state | Wait for it; Task 8's unit tests use a fake `readFrameTokens` meanwhile |
-| D3 | Task 8's `drift` and `consistency` kinds on 4b's union; the guard line; the empty-sentence rule | No | Task 9 adds `token` and `draft` | Extend the union, `sameDesignChip`, `designChipLabel`, the block, the sentence and the room check. Keep every 4b and 5a case |
-| D4 | Task 10's probe: `appInspectProbeScript` embeds `TOKENS_CORE_SOURCE` with `APP_SHEET_WALK_SOURCE` | No | Task 10's `readAppTokensForDraft` | Build a tokens-only probe script from the same two sources; don't depend on 5a's combined script |
+| D1 | Task 5's `app-tokens.ts`: `useFrameTokenSet`, `readFrameTokens`, the ready-set cache | **Yes** (`f84084f5b`) | Task 6 makes a saved `DESIGN.md` reach the inspector's token sets; Task 8's no-file state calls `readFrameTokens` | **As built there is no DESIGN.md reply cache.** Each `useFrameTokenSet` activation asks `designSystem` once, inside its effect. The module caches ready sets by `frameId|pageKey|scheme` with that reply inside them. So `app-tokens.ts` gains `invalidateDesignSystemReads(appRoot)`. It drops every cached ready set whose `designMd.appRoot` is `appRoot`, and tells each active hook for that `appRoot` (a module listener set) to ask `designSystem` again and re-read. `design-canvas.tsx` drops a broadcast for another workspace before calling it. Dropping another chat's set for the same app root only costs one re-read |
+| D2 | Task 4's wiring: the bridge answers `tokens-read`; `app-node.tsx` forwards `tokens` | **Yes** (`9c3b74c9d`) | Task 8's no-file state | Use it |
+| D3 | Task 8's `drift` and `consistency` kinds on 4b's union; the guard line; the empty-sentence rule | **Yes** (`f746be99f`) | Task 9 adds `token` and `draft` | Extend the union, `sameDesignChip`, `designChipLabel`, the block, the sentence and the room check. Keep every 4b and 5a case |
+| D4 | Task 10's probe: `appInspectProbeScript` embeds `TOKENS_CORE_SOURCE` with `APP_SHEET_WALK_SOURCE` | **Yes** (`1630c824c`, `app-inspect-core.ts:126`) | Task 10's `readAppTokensForDraft` | Build a tokens-only probe script from the same two sources, as the combined script does; don't run the combined script for a draft |
 | D5 | `DesignSystemReply` and the handler's ok reply (S228) | Yes | Task 1 widens both | Add fields beside `hash` and `tokens` |
 | D6 | The live skill's three lines (S231) | Yes | Task 12 adds three more | Union |
 | D7 | 5c (S244–S252), if it lands first | No | `element-chips.ts`, the skill, `design-toolbar.tsx`, `app-frame-menus.tsx`, `canvas-tools.ts` | Union; both chip kinds and all lines stay |
+| D9 | 4b's S314 head `7ecb144d9`: save-watch failures reported, `designCanvas:appSaveWatchOff`, `designApp:saveWatchOff:get`. `confinedFolder` now answers `Root | {refused, config}`, where `config: true` means a shape, link, non-folder, `ENOENT` or `ENOTDIR`. `linuxPinFolder` still throws, and 4b treats `ENOENT`, `ENOTDIR` and `ELOOP` (`PIN_RACE_CODES`) as races | Not in 5a yet | Task 5 | Merge it before Task 5 (Stacking). Map `confinedFolder`'s refusals as S238 says. 4b's save-watch-off notice is about the app's save watch, not `DESIGN.md`, and isn't reused |
+| D10 | 5a's `/tokens` fixture route and `src/tokens.css` | No | Task 13 case C | Wait for it. Case D doesn't use it (S240's probe loads `/`) |
 | D8 | Files both touch: `main/handlers/design-canvas.ts` and its test, `renderer/lib/ipc.ts`, `design-canvas.tsx` and its test, `element-chips.ts`, `element-chip-store.ts`, `skill.ts`, `canvas-tools.ts`, `design-md/reader.ts`, `lint-worker.ts`, `tests/e2e/design-live-helpers.ts`, the fixture, `scripts/ci-e2e-spec-map.json`, `scripts/ci-test-registry.json`, `package.json`'s `test:design-mode`, the docs, the spec and the memory file | — | Tasks 1–15 | Merge by union. The test chain, the registry and the spec map keep every entry from both sides |
 
 ## Interfaces
@@ -396,7 +439,7 @@ export type DesignMdComponentWire = { name: string; properties: { name: string; 
 export type StylesColor = { token: string; hex: string; alpha: boolean };
 export type StylesModel = {
   colors: { base: StylesColor[]; schemes: { name: string; light?: StylesColor; dark?: StylesColor }[] };
-  type: { token: string; family: string | null; px: { size?: number; lineHeight?: number; letterSpacing?: number }; weight?: string; text: string }[];
+  type: { token: string; family: { status: "ok"; css: string; first: string } | { status: "refused" } | { status: "none" }; px: { size?: number; lineHeight?: number; letterSpacing?: number }; weight?: string; text: string }[];
   rounded: { token: string; px: number | null; text: string }[];
   spacing: { token: string; px: number | null; text: string }[];
   components: DesignMdComponentWire[];
@@ -435,7 +478,7 @@ export const DESIGN_MD_WATCH_LIMITS = { debounceMs: 150, lookupFolders: 8, appRo
 export type DesignMdWatcherDeps = {
   platform: NodeJS.Platform;
   watch?: (path: string, options: { recursive: false; persistent: false }, listener: (event: string, name: string | null) => void) => { close(): void; on?(event: "error", fn: (error: NodeJS.ErrnoException) => void): void };
-  pinFolder?: (folder: string) => Promise<PinnedFolder | null>;   // Linux: 4b's linuxPinFolder; macOS: macPinFolder (O_NOFOLLOW_ANY, stillAt before and after)
+  pinFolder?: (folder: string) => Promise<WatchedFolderPin | { refused: string } | { failed: string }>;   // Linux: linuxPin (wraps 4b's linuxPinFolder); macOS: macPinFolder
   workspaceRoot(workspaceId: string): Promise<string | null>;
   // workspace-relative: file = located path, targetFile = its link target (inside the workspace), lookup = folders to wait in,
   // override = canvas.json's designMd, overrideWait = nearest existing ancestor folder + next segment name while its folder is missing
@@ -459,8 +502,10 @@ export class DesignMdWatcher {
 export const DESIGN_SYSTEM_CHANGED_CHANNEL = "designCanvas:designSystemChanged";   // { workspaceId, appRoot, watchFailed?: true }
 
 // main/handlers/design-canvas-sender-resets.ts (new; design-canvas-main.ts uses it)
-export function createSenderResets(): (sender: { on(e: string, fn: () => void): unknown; once(e: string, fn: () => void): unknown }, reset: () => void) => void;
-// one set of callbacks per sender (WeakMap); listeners attached once; every callback runs on did-navigate, render-process-gone or destroyed
+export function createSenderResets(): (sender: { on(e: string, fn: () => void): unknown; once(e: string, fn: () => void): unknown }, key: string, reset: () => void) => void;
+// WeakMap<sender, Map<key, reset>>: the same key replaces its callback; listeners attached once; each key's callback runs once on did-navigate, render-process-gone or destroyed
+// registerDesignCanvasHandlers deps: whenSenderResets?(event, key: string, reset): void; senderOf?(event): object | null   (design-canvas-main.ts: event.sender)
+// designCanvas:view registers under "views"; designCanvas:stylesWatch under "stylesWatch"
 
 // main/services/chat-application-service.ts deps: designStylesWatch?: { clearChat(chatId: string): void }   (setDesignMode off)
 // main/services/chat-application-service-main.ts: releaseChatContext and invalidateChatWorkspaceContext call designMdWatcher.clearChat
@@ -471,7 +516,7 @@ export function createSenderResets(): (sender: { on(e: string, fn: () => void): 
 ```ts
 // main/services/design-canvas/styles-frames.ts (new)
 export type PlaceStylesResult = { placed: string; pageId: string } | { already: string; pageId: string } | { error: "full" | "unavailable" };
-export function placeStylesFrame(doc: DesignCanvas, input: { appRoot: string; pageId: string; createdBy: "person" | "aiden";
+export function placeStylesFrame(doc: DesignCanvas, input: { appRoot: string; title: string; pageId: string; createdBy: "person" | "aiden";
   view: CanvasView; newId(): string }): { doc: DesignCanvas; result: PlaceStylesResult };   // used inside store.update by all three callers
 ```
 
@@ -486,10 +531,15 @@ export function mergeDraftSnapshots(files: DesignTokenSnapshot, live: Omit<Desig
 // app-frames/app-inspect.ts
 export function acquireAppInspectSlot(workspaceId: string, signal?: AbortSignal, options?: { schedule?: Schedule; waitMs?: number }): Promise<() => void>;   // waitMs defaults to APP_INSPECT_WAIT_MS
 export function readAppTokensForDraft(
-  deps: { servers: DesignAppServers; registry: () => AppFrameRegistry | null; inspectWindow?: AppInspectWindowFactory },
+  deps: {
+    servers: RunningAppServers & { clearSettled?(origin: string): Promise<void>; apps: RunningAppServers["apps"] & Pick<DesignAppServers, "routes"> };
+    registry: () => Pick<AppFrameRegistry, "addExportContents" | "lastExportRequest"> | null;
+    inspectWindow?: AppInspectWindowDeps;
+  },
   input: { workspaceId: string; appRoot: string; signal?: AbortSignal },
 ): Promise<{ vars: AppCssVar[]; rootFontSize: number } | null>;   // S240: one 10 s deadline over slot + load + script; origin re-checked after the slot
-// (the dep type names are whatever design_inspect's deps use in app-inspect.ts; Task 10 matches them)
+// main/services/design-canvas/app-labels.ts (new): designAppLabel(snapshot, appRoot): string — the picker's label, moved from the handler
+// design-md/turn-wiring.ts: designStylesPlaceable(chat: { designLive; workspace; bot; assistantMode; windowless; canvasHoldable; placeFrameExcluded }): boolean
 ```
 
 ```ts
@@ -636,6 +686,7 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
   - `"a reply with no spacing tokens gives an empty spacing list, not a missing one"`;
   - `"cssVarSnapshot classes colours and lengths, shows --spacing as spacing unit 4px, lists --font-sans as text, and counts weights and the rest as other"`;
   - `safeStylesFontFamily`: `"Inter, sans-serif gives \"Inter\", sans-serif"`; `"'Helvetica Neue' loses its quotes and is double-quoted"`; `"x; color: red, 'x'; color: red; 'y', a{}, url(x), a backslash and a control character are each refused whole"`; `"nine families or 201 characters are refused"`;
+  - `"a typography level with no fontFamily is family none, drawn without a font note; a refused one is refused; a safe one is ok with its quoted first family"`;
   - `"a component property kind unresolved shows its reference text and no swatch"`.
 - [ ] **Step 2: Run** `npx tsx --test renderer/shared/design-canvas/styles-frame.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S236 and S239 say.
@@ -656,7 +707,8 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
 - [ ] **Step 1: Write the failing tests.**
   - `schema.test.ts`: `"a styles frame with a safe appRoot parses, keeps its box, and a stored 100 × 100 box comes back 480 × 360"`; `"a stored 600 × 200 styles frame keeps its width and grows to 360 high"`; `"a styles frame with an unsafe or missing appRoot is dropped"`; `"two styles frames for one app root on a page keep the first and count one dropped; two app roots, or two pages, keep both"`; `"a note's minimum is unchanged"`.
   - `canvas-adapter-core.test.ts` (there's no `placement.test.ts`; `copyFrames` is tested through `duplicateFrames`): `"a resize below 480 × 360 stops at it, per axis"`; `"⌘D of a lone styles frame copies nothing and reports it as existing"`; `"⌘D of a styles frame and a note copies the note only"`; `"⌘D of a group holding a styles frame copies the group and its other members"`.
-  - `pages.test.ts`: `"duplicating a page copies its styles frame"`; `"moving a styles frame to a page that has one for its app root keeps it where it was and lists it in kept"`; `"moving it to a page without one moves it"`.
+  - `pages.test.ts`: `"duplicating a page copies its styles frame"`; `"moving a styles frame to a page that has one for its app root keeps it where it was and lists it in kept"`; `"moving it to a page without one moves it"`; `"moving a group holding a styles frame onto a page with one for its app root moves the group, keeps the styles frame on its page without a groupId, and leaves its comments with it"`; `"moving two styles frames for one app root from two pages onto an empty page moves the first and keeps the second"`.
+  - `schema.test.ts` (placement through the shared helper): `"placeFrame of a 300 × 200 styles frame comes out 480 × 360, and a note's box is unchanged"`.
   - `design-side-panel-layers.test.tsx`: `"a styles frame is listed as Styles with its title; flag off it isn't listed"`.
   - `design-canvas.test.tsx`: `"flag off: a stored styles frame isn't drawn or listed, Fit to screen ignores it, and saving keeps it in the document byte for byte"`; `"flag on: ⌘D on a Styles frame selects it and announces Already on this page"`.
 - [ ] **Step 2: Run** `npx tsx --test renderer/shared/design-canvas/schema.test.ts renderer/shared/design-canvas/pages.test.ts renderer/design/canvas-adapter-core.test.ts renderer/design/design-side-panel-layers.test.tsx renderer/design/design-canvas.test.tsx`. Expected: FAIL.
@@ -667,7 +719,8 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
 
 **Files:**
 - Create: `main/services/design-canvas/styles-frames.ts` (`placeStylesFrame`)
-- Modify: `main/handlers/design-canvas.ts` (`designCanvas:placeStyles`, modelled on `designCanvas:placeAppRoute` but through `liveChat`, with `isAppRoot` and `pickerApps(snapshot)` membership)
+- Modify: `main/handlers/design-canvas.ts` (`designCanvas:placeStyles`, modelled on `designCanvas:placeAppRoute` but through `liveChat`, with `isAppRoot` and `pickerApps(snapshot)` membership; its title from `designAppLabel`)
+- Create: `main/services/design-canvas/app-labels.ts` (`designAppLabel`, moved from the handler's `pickerApps` label logic; the handler's `pickerApps` uses it). Test: `main/services/design-canvas/app-labels.test.ts` (new, `core-git`): `"designAppLabel gives a candidate's name, a started app's framework label for ., and the appRoot itself when it's not in the snapshot"`. The handler's Add ▸ Page from app… cases in `design-canvas.test.ts` keep passing unchanged through the moved helper
 - Modify: `main/services/design-canvas/canvas-tools.ts`:
   - `"styles"` in `LIVE_PLACED_KINDS`, and `appRoot` described for both kinds when `appsOn`;
   - `title` stays required for every kind, and `appRoot` is required for `styles`;
@@ -700,9 +753,11 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
     - `"flag off: a document holding a styles frame gives the same canvas_read answer (frame counts, page lists, outsideView, omitted) as the same document without it, and canvas_update_frame can't name its id"`;
     - `"flag off: the kind enum, the schema and the description are byte-identical"`;
     - `"canvas_duplicate of a lone styles frame is refused in words; of a group holding one, the group's other members are copied and withIt counts them"`;
-    - `"canvas_update_frame moving a styles frame to a page with one for its app root is refused; resizing it below 480 × 360 stops at it"`.
+    - `"canvas_update_frame moving a styles frame, or a group holding one, to a page with one for its app root is refused and nothing is saved; resizing it below 480 × 360 stops at it"`;
+    - `"flag off: canvas_update_frame, canvas_delete_frame, canvas_duplicate and canvas_focus refuse a styles frame's id with the no-such-frame error, and canvas_arrange's page set leaves it out and doesn't move it"`;
+    - `"canvas_place_frame kind styles with w 300 and h 200 places 480 × 360"`.
   - `design-canvas.test.tsx`: `"Add ▸ Styles frame places at once with one app, offers a submenu with two, and is disabled with none"`; `"an already answer selects and shows the existing frame"`; `"a reply after the page changed is dropped"`.
-- [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/styles-frames.test.ts main/handlers/design-canvas.test.ts main/services/design-canvas/canvas-tools.test.ts renderer/shared/design-canvas/canvas-summary.test.ts renderer/design/design-canvas.test.tsx`. Expected: FAIL.
+- [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/styles-frames.test.ts main/services/design-canvas/app-labels.test.ts main/handlers/design-canvas.test.ts main/services/design-canvas/canvas-tools.test.ts renderer/shared/design-canvas/canvas-summary.test.ts renderer/design/design-canvas.test.tsx`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the same, plus `npx tsx --test main/handlers/ipc-contract.test.ts main/services/on-demand-tools.test.ts main/services/prompt-prefix-stability.test.ts`. Expected: PASS. Register the new file, run `npm run test:ci-policy`, and commit `feat(design): place a Styles frame from Add or canvas_place_frame (5b)`.
 
@@ -711,9 +766,14 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
 **Files:**
 - Create: `main/services/design-canvas/design-md/watcher.ts` (`DesignMdWatcher`, `macPinFolder`)
 - Modify: `main/services/design-canvas/design-md/locate.ts` (`targetFile` for a linked `DESIGN.md`, from the `realpath` and credential check it already runs; `overrideWait` for an override whose folder is missing)
-- Modify: `main/handlers/design-canvas.ts` (`designCanvas:stylesWatch` with `isAppRoot` + `pickerApps(snapshot)` filtering; `sender → chatIds`; registers `clearSender` through `whenSenderResets`)
-- Create: `main/handlers/design-canvas-sender-resets.ts` (`createSenderResets`: a `WeakMap` of callback sets, listeners attached once per sender)
-- Modify: `main/handlers/design-canvas-main.ts` (`whenSenderResets` uses `createSenderResets`, replacing the early-returning `WeakSet`)
+- Modify: `main/handlers/design-canvas.ts`:
+  - `designCanvas:stylesWatch` with `isAppRoot` + `pickerApps(snapshot)` filtering;
+  - `WeakMap<object, Set<string>>` from `senderOf(event)` to chat ids;
+  - one `"stylesWatch"` reset per sender;
+  - `designCanvas:view` passes the `"views"` key;
+  - the `whenSenderResets` and `senderOf` dep types.
+- Create: `main/handlers/design-canvas-sender-resets.ts` (`createSenderResets`: a `WeakMap` of keyed callback maps, listeners attached once per sender)
+- Modify: `main/handlers/design-canvas-main.ts` (`whenSenderResets` uses `createSenderResets`, replacing the early-returning `WeakSet`; `senderOf: (event) => event.sender`)
 - Modify: `main/services/chat-application-service.ts` (`setDesignMode(chatId, false)` calls `deps.designStylesWatch?.clearChat`) and `main/services/chat-application-service-main.ts` (wire it; `releaseChatContext` and `invalidateChatWorkspaceContext` call `clearChat`)
 - Modify: `main/services/design-canvas/cleanup.ts` (`createDesignChatCleanup`'s optional `stylesWatch` dependency in `forgetChat`)
 - Modify: `main/services/design-canvas/main.ts` (construct it beside `designAppSaveWatcher`; `onChanged` broadcasts `DESIGN_SYSTEM_CHANGED_CHANNEL`; `forgetWorkspace` wiring) and `main/index.ts` (`closeAll()` on quit beside `designAppSaveWatcher.closeAll()`)
@@ -735,9 +795,11 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
   - `"a linked app folder, a linked folder on the lookup path and a linked .aiden are refused and logged by code, never by path"`;
   - `"a DESIGN.md that links to docs/design.md inside the workspace also watches docs/ for design.md"`; `"a link whose target folder is a link is refused for that folder"`;
   - `"an override into design/tokens/system.md with no design/ watches the workspace root for design, then design/ for tokens once it appears, then the file's folder"` (no failure is reported meanwhile);
-  - on Linux: `"the watch is on /proc/self/fd/N, not the folder's path"` (the fake `watch` records the path) and `"a pin whose real path differs from the folder is refused"` (a fake `pinFolder`);
-  - on macOS: `"macPinFolder opens with O_NOFOLLOW_ANY and not O_NOFOLLOW"` (a fake `open` records the flags; the real open runs once in the host case below) and `"a folder swapped for another between the open and the watch is caught by the second stillAt check and the watch closed"` (the fake `watch` swaps the folder before returning);
+  - on Linux: `"the watch is on /proc/self/fd/N, not the folder's path"` (the fake `watch` records the path); `"a pin whose real path differs from the folder is refused"` (a fake `pinFolder`); `"linuxPin maps ENOENT, ENOTDIR and ELOOP from linuxPinFolder to a refused folder and EMFILE to a failed watch"` (a fake inner pin that throws each code);
+  - on macOS: `"macPinFolder opens with O_NOFOLLOW_ANY and not O_NOFOLLOW"` (a fake `open` records the flags; the real open runs once in the host case below) and `"a folder swapped for another between the open and the watch is caught by verifyAfter and the watch closed"` (the fake `watch` swaps the folder before returning); `"the pin is closed after the watch starts, whether verifyAfter passes or fails"`;
   - `"an error event on a watch after set returned closes that app root's watch for every chat and reports watchFailed once"`;
+  - `"creating .aiden/ in the workspace root moves the watch into it, and a canvas.json written there is seen"`;
+  - `"confinedFolder's ENOENT on a waiting folder is the missing state (no failure); a link refusal refuses that folder; EACCES fails the app root's watch with its code"` (a fake `confine` returning 4b's `{refused, config}` shapes, plus one real temp-folder case each for the link and the missing folder);
   - host-only, skipped elsewhere: `"darwin: macPinFolder on a real temp folder pins it, and on a real folder whose parent is a link gives ELOOP-style refusal"`;
   - `"two chats on one app root share one watch; it closes when the last chat's list drops it"`;
   - `"a list whose seq isn't newer is ignored"`;
@@ -745,8 +807,8 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
   - `"ENOSPC from watch closes that app root's watch and logs its code once"`;
   - `"flag off: set watches nothing and clears the chat"`;
   - `"forgetWorkspace and closeAll close every watch"`.
-  - `design-canvas.test.ts`: `"stylesWatch passes a known app root list with its seq; an unsafe or unknown root is dropped; flag off answers unavailable and clears"`; `"a reset sender clears the chats it asked for and no others, and designCanvas:view's unmount still runs"` (the deps' `whenSenderResets` is the real `createSenderResets`).
-  - `design-canvas-sender-resets.test.ts` (an `EventEmitter` as the sender): `"two callbacks for one sender both run on did-navigate, render-process-gone and destroyed"`; `"listeners are attached once per sender however many callbacks register"`; `"another sender's reset runs only its own callbacks"`.
+  - `design-canvas.test.ts`: `"stylesWatch passes a known app root list with its seq; an unsafe or unknown root is dropped; flag off answers unavailable and clears"`; `"a reset sender clears the chats it asked for and no others, and designCanvas:view's unmount still runs once"` (the deps' `whenSenderResets` is the real `createSenderResets`, `senderOf` returns a fake sender object); `"200 designCanvas:view reports from one sender leave one views callback: a reset unmounts once"`.
+  - `design-canvas-sender-resets.test.ts` (an `EventEmitter` as the sender): `"callbacks under two keys for one sender both run on did-navigate, render-process-gone and destroyed"`; `"registering one key 100 times runs only the last callback, once, per reset"`; `"listeners are attached once per sender however many keys register"` (`listenerCount`); `"another sender's reset runs only its own callbacks"`.
   - `chat-application-service.test.ts`: `"turning design mode off clears the chat's style watches"`; `"deleting a chat and moving it to another workspace clear them"` (through the service's deps, with a recording fake).
   - `locate.test.ts`: `"a linked DESIGN.md gives targetFile inside the workspace"`; `"an override whose folder is missing gives overrideWait at the nearest existing ancestor"`.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/design-md/watcher.test.ts main/handlers/design-canvas-sender-resets.test.ts main/handlers/design-canvas.test.ts main/services/chat-application-service.test.ts main/services/design-canvas/design-md/locate.test.ts`. Expected: FAIL.
@@ -757,8 +819,8 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
 
 **Files:**
 - Create: `renderer/design/styles-frame-data.ts` (`useDesignSystemRead`, `useStylesWatch`)
-- Modify: `renderer/design/app-tokens.ts` **(5a: D1)** (`invalidateDesignSystemReads(chatId, appRoot)`, matching 5a's `{chatId, appRoot, hash}` keys)
-- Modify: `renderer/design/design-canvas.tsx` (one `onDesignSystemChanged` subscription: drop events for another workspace, then call `invalidateDesignSystemReads(chatId, appRoot)`)
+- Modify: `renderer/design/app-tokens.ts` **(5a: D1)**: `invalidateDesignSystemReads(appRoot)` drops cached ready sets whose `designMd.appRoot` matches, and tells active `useFrameTokenSet` hooks for that `appRoot` to ask `designSystem` again and re-read. As built, the reply is asked once per activation inside the effect, so a module listener set re-runs that ask.
+- Modify: `renderer/design/design-canvas.tsx` (one `onDesignSystemChanged` subscription: drop events for another workspace, then call `invalidateDesignSystemReads(appRoot)`)
 - Test: `renderer/design/styles-frame-data.test.ts` (new, `renderer-other`); extend `renderer/design/app-tokens.test.ts`
 
 **Interfaces:**
@@ -772,7 +834,7 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
   - `"a reply for an older read is dropped when a newer one started"`;
   - `"the watch list is the app roots of the shown page's styles frames, sent with a growing seq, and [] when the canvas hides"`;
   - `"flag off: nothing is read or watched"`;
-  - `app-tokens.test.ts`: `"invalidateDesignSystemReads(chatId, appRoot) drops that chat's cached DESIGN.md reply for that root, so the inspector's next read asks main again, and keeps other chats' and roots'"`.
+  - `app-tokens.test.ts`: `"after invalidateDesignSystemReads(appRoot), a mounted useFrameTokenSet for that root asks designSystem again and its set carries the new tokens; one for another root asks nothing"` (a fake api counting calls, and the real hook); `"a cached ready set for that root isn't served after the invalidation"`.
 - [ ] **Step 2: Run** `npx tsx --test renderer/design/styles-frame-data.test.ts renderer/design/app-tokens.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run.** Expected: PASS. Register it, run `npm run test:ci-policy`, and commit `feat(design): Styles frames read and follow DESIGN.md (5b)`.
@@ -878,7 +940,7 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
     - `"design_inspect alone still waits up to 30 s for its slot"`;
     - `"an app that stopped while the probe waited for the slot isn't loaded, and clearSettled is called for its origin"`;
     - `"a malformed reply gives null"`.
-- [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/design-md/live-tokens.test.ts main/services/design-canvas/design-md/draft.test.ts main/services/design-canvas/design-md/tool.test.ts main/services/design-canvas/app-frames/app-inspect.test.ts`. Expected: FAIL.
+- [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/design-md/live-tokens.test.ts main/services/design-canvas/design-md/draft.test.ts main/services/design-canvas/design-md/tool.test.ts main/services/design-canvas/design-md/turn-wiring.test.ts main/services/design-canvas/app-frames/app-inspect.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S240 says.
 - [ ] **Step 4: Run.** Expected: PASS. Register the new file, run `npm run test:ci-policy`, and commit `feat(design): drafts read the running app's CSS variables (5b)`.
 
@@ -887,7 +949,7 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
 **Files:**
 - Modify: `main/services/design-canvas/design-md/turn.ts` (`placeStyles` dependency; `placed` flag, the first **written** target only, each call in its own `try/catch`)
 - Modify: `main/services/design-canvas/design-md/turn-wiring.ts` (forward `placeStyles`)
-- Modify: `main/services/llm-client.ts`. Wire `placeStyles` only for an attended desktop workspace turn: `designLive` on, not a Bot, not windowless, canvas-holdable. Like `placeWrittenPagesOnCanvas`: await `designPendingEntry`; `designTurnPages`; `placeStylesFrame` inside `store.update` with `canSaveWrittenPage()` in `beforeWrite` and `createdBy: "aiden"`; broadcast; `focusDesignCanvas({pageId, frameIds})`
+- Modify: `main/services/llm-client.ts`. Wire `placeStyles` only for an attended desktop workspace turn: `designLive` on, not a Bot, not windowless, canvas-holdable. Like `placeWrittenPagesOnCanvas`: await `designPendingEntry`; `designTurnPages`; `placeStylesFrame` inside `store.update` with `canSaveWrittenPage()` in `beforeWrite` and `createdBy: "aiden"`; broadcast; `focusDesignCanvas({pageId, frameIds})`. The title comes from `designAppLabel(await designAppServers.snapshot(workspaceId), appRoot)`
 - Test: extend `main/services/design-canvas/design-md/turn.test.ts`, `turn-wiring.test.ts`, `main/services/design-canvas/styles-frames.test.ts`
 
 - [ ] **Step 1: Write the failing tests.**
@@ -897,7 +959,7 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
     - `"a first draft that wasn't written and a second that was place the second's frame"`;
     - `"an undelivered turn, a target that wasn't written, or no placeStyles dependency places nothing"`;
     - `"a placement that throws leaves the drafted file, still reports design_md_drafted for every written target, and still settles the offers"`.
-  - `turn-wiring.test.ts`: the forwarding case in Task 10 covers `placeStyles` too; add `"a Bot or windowless turn's deps have no placeStyles"` against the helper `llm-client.ts` uses to decide (extract it into `turn-wiring.ts` as `designStylesPlaceable(chat)`, beside `designOfferable`, so it's tested without llm-client).
+  - `turn-wiring.test.ts`: the forwarding case in Task 10 covers `placeStyles` too; add `"designStylesPlaceable is false for a Bot, the assistant, a windowless chat, a chat with canvas_place_frame excluded, a non-workspace chat or the flag off, and true for an attended desktop workspace chat"` (the helper `llm-client.ts` uses to decide; it lives in `turn-wiring.ts` beside `designOfferable`, so it's tested without llm-client).
   - `styles-frames.test.ts`: `"an Aiden placement on a page with one for that app root is already and changes nothing"`.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/design-md/turn.test.ts main/services/design-canvas/design-md/turn-wiring.test.ts main/services/design-canvas/styles-frames.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S241 says.
@@ -936,13 +998,13 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
   - **A. Add and show.** With the `DESIGN.md`: Add ▸ Styles frame. The frame shows Light and Dark columns with `primary` in both, `accent` in the base grid, the body level in `sans-serif`, the `hostile` level saying Can't show this font family, `8px` and `16px` drawn, `button-primary`'s background swatch and its `{colors.missing}` text, the Overview text with "link" and no link element, "bold" without asterisks, and the `unknown-key` finding for `motion`. A resize by its corner handle stops at 480 × 360. ⌘D on it announces Already on this page and adds no frame.
   - **B. Watch.** With the frame on screen, the test rewrites `colors.accent` to `#FF3366` through an editor-style rename. Within 2 s the swatch's text reads `#FF3366`, with no canvas reload. Deleting the file switches the frame to the missing state; writing it back returns. Also run once on the macOS host.
   - **C. No DESIGN.md.** No file, `/tokens` (5a's fixture route) placed and live: the frame lists `--color-primary` `#1b1c1e` and `--spacing-md` 16 px, "From the running app's CSS variables (/tokens)". With the app stopped: the start-the-app line. Draft DESIGN.md: a "Draft DESIGN.md" chip; send with the fake model: the request holds a `draft` entry with the target `DESIGN.md`.
-  - **D. Draft lands as a frame.** A fake-model scenario calls `design_system draft`, then writes its text to `DESIGN.md`. The drafted text holds `#1b1c1e` (the live source). At the turn's end one Styles frame for that app root is on the chat's page; a second identical turn adds none.
+  - **D. Draft lands as a frame.** The seeded copy gets a runtime-only style. A helper appends a few lines to the copy's `src/main.tsx` that add a `<style>` element at start-up, its text built from split strings (`"--radius-" + "md"`, `"--spacing-" + "md"`). The rules are `--radius-md: 8px`, `--spacing-md: 16px` and `--color-live: #123456`. They sit on `:root` of every route, including `/`, and the on-disk scan (`style-scan.ts`) can neither read them nor emit `rounded` or `spacing` at all. With the app running, a fake-model scenario calls `design_system draft`, then writes its text to `DESIGN.md`. The drafted text has a `rounded:` group with `md: 8px`, a `spacing:` group with `md: 16px` and a `live` colour `#123456`, which only `readAppTokensForDraft` can supply. With the app stopped, the same draft has none of the three. At the turn's end one Styles frame for that app root is on the chat's page; a second identical turn adds none.
   - **E. Token chip.** Enter the frame (Enter), arrow to `colors.accent`, press Enter: a chip "Change colors.accent" appears. Pressing it again says it's already there.
   - **F. One per page.** Add ▸ Styles frame again shows the existing frame. A fake-model `canvas_place_frame {kind: "styles", title: "Styles", appRoot: "."}` answers already. `canvas_read` lists it with its base summary fields and `appRoot`, and nothing about the file.
   - **G. Fonts.** The `missing` level says Not installed here; the `body` level (`sans-serif`) doesn't.
   - **H. Flag off.** Relaunch with the flag off: no Add item, the stored frame isn't drawn or in Layers, and `canvas_read`'s frame count leaves it out. Relaunch with it on: the frame is back.
-  - **J. Window reload.** With the frame on screen, reload the window (the app's View ▸ Reload, or `webContents.reload()` through the test hooks). After the canvas returns, an edit to `DESIGN.md` still redraws the frame (the old watch was cleared and a new one made), and `designCanvas:view`'s unmount ran (the live frames come back once).
-  - **I. Accessibility.** `auditAccessibility(page, …)` passes on the entered frame.
+  - **I. Window reload.** With the frame on screen, reload the window (the app's View ▸ Reload, or `webContents.reload()` through the test hooks). After the canvas returns, an edit to `DESIGN.md` still redraws the frame (the old watch was cleared and a new one made), and `designCanvas:view`'s unmount ran (the live frames come back once).
+  - **J. Accessibility.** `auditAccessibility(page, …)` passes on the entered frame.
 - [ ] **Step 2: Run** in the Space: `npm run test:e2e:space -- tests/e2e/design-live-styles.spec.ts`. Then, as guards: `design-live-consistency.spec.ts` (5a), `design-live-inspect.spec.ts`, `design-live-feedback.spec.ts`, `design-live-board-tools.spec.ts`, `design-canvas.spec.ts` (flag off and with `AIDEN_E2E_DESIGN_LIVE_ALL=1`) and `accessibility.spec.ts` (unchanged). Case B also on the macOS host: `npx playwright test tests/e2e/design-live-styles.spec.ts -g "Watch"`.
 - [ ] **Step 3: Screenshots** in light and dark, 1440 wide:
   - the Styles frame with every section;
@@ -1004,7 +1066,7 @@ export type DesignDraftChip = { kind: "draft"; id: string; appRoot: string; targ
 Run, in order, each expected to pass:
 1. `npx tsx --test renderer/shared/design-canvas/styles-frame.test.ts renderer/shared/design-canvas/schema.test.ts renderer/shared/design-canvas/pages.test.ts renderer/shared/design-canvas/canvas-summary.test.ts renderer/shared/design-canvas/element-chips.test.ts`
 2. `npx tsx --test main/services/design-canvas/design-md/prose.test.ts main/services/design-canvas/design-md/lint-client.test.ts main/services/design-canvas/design-md/reader.test.ts main/services/design-canvas/design-md/tool.test.ts main/services/design-canvas/design-md/locate.test.ts main/services/design-canvas/design-md/watcher.test.ts main/services/design-canvas/design-md/live-tokens.test.ts main/services/design-canvas/design-md/draft.test.ts main/services/design-canvas/design-md/turn.test.ts main/services/design-canvas/design-md/turn-wiring.test.ts` (on the macOS host, and the watcher file once more in the Space for Linux)
-3. `npx tsx --test main/services/design-canvas/styles-frames.test.ts main/services/design-canvas/canvas-tools.test.ts main/services/design-canvas/skill.test.ts main/services/design-canvas/app-frames/app-inspect.test.ts main/services/design-canvas/app-frames/app-save-watch.test.ts main/handlers/design-canvas.test.ts main/handlers/design-canvas-sender-resets.test.ts main/services/chat-application-service.test.ts main/handlers/ipc-contract.test.ts main/services/on-demand-tools.test.ts main/services/prompt-prefix-stability.test.ts`
+3. `npx tsx --test main/services/design-canvas/styles-frames.test.ts main/services/design-canvas/app-labels.test.ts main/services/design-canvas/canvas-tools.test.ts main/services/design-canvas/skill.test.ts main/services/design-canvas/app-frames/app-inspect.test.ts main/services/design-canvas/app-frames/app-save-watch.test.ts main/handlers/design-canvas.test.ts main/handlers/design-canvas-sender-resets.test.ts main/services/chat-application-service.test.ts main/handlers/ipc-contract.test.ts main/services/on-demand-tools.test.ts main/services/prompt-prefix-stability.test.ts`
 4. `npx tsx --test renderer/design/styles-frame-data.test.ts renderer/design/font-availability.test.ts renderer/design/nodes/styles-node.test.tsx renderer/design/app-tokens.test.ts renderer/design/canvas-adapter-core.test.ts renderer/design/design-side-panel-layers.test.tsx renderer/design/design-canvas.test.tsx renderer/design/element-chip-store.test.ts renderer/design/design-element-chips.test.tsx`
 5. `node --check scripts/design-md-packaged-acceptance.mjs`
 6. `npm run test:design-mode`
@@ -1026,11 +1088,11 @@ Then run `npm run test` once before the PR. CI must be green on the exact head. 
 | 4 | **A huge or hostile `DESIGN.md`** makes the frame slow or unsafe. | The reader's 64 KiB cap, 300 tokens, 40 × 20 components, 4 KiB prose; text nodes only; the zoomed-out summary (S236, S237). |
 | 5 | **The draft probe slows Aiden's turn.** | One probe per `draft`, 10 s cap, the turn's abort, and only for a running app (S240). |
 | 6 | **Two Styles frames for one app on a page** from ⌘D, `canvas_duplicate`, a page move, a hand-edited file or a race between the person and Aiden. | Every placement is inside `store.update` with `stylesFrameOn`. `copyFrames` skips `styles` sources, `canvas_duplicate` refuses them, `moveFramesToPage` keeps them back, and the parser keeps the first (S235). |
-| 10 | **A second reset callback per window is lost**, leaking watches on reload. | `whenSenderResets` keeps a set of callbacks per sender (`createSenderResets`), tested with two callbacks on one sender; E2E case J (S238). |
-| 11 | **A new caller of `copyFrames` or `moveFramesToPage`** ignores `existing` or `kept`. | The return types change, so `tsc` flags every caller; each one is updated in Task 3. |
-| 7 | **An older Aiden build drops `styles` frames** on save. | Experimental flag; no migration before 1.0; the docs say so (S235). |
-| 8 | **5a lands with different names** than its plan. | [Dependencies on 5a](#dependencies-on-5a); Task 0 rechecks them after each merge. |
-| 9 | **A token chip for a value Aiden can't change** (an unresolved reference). | The chip carries the token's name and text as shown; the skill line tells Aiden to ask what to change it to. |
+| 7 | **A second reset callback per window is lost**, leaking watches on reload, or a repeated one piles up. | `whenSenderResets` keeps one callback per key per sender (`createSenderResets`), tested with two keys on one sender and one key registered 100 times; E2E case I (S238). |
+| 8 | **A new caller of `copyFrames` or `moveFramesToPage`** ignores `existing` or `kept`. | The return types change, so `tsc` flags every caller; each one is updated in Task 3. |
+| 9 | **An older Aiden build drops `styles` frames** on save. | Experimental flag; no migration before 1.0; the docs say so (S235). |
+| 10 | **5a lands with different names** than its plan. | [Dependencies on 5a](#dependencies-on-5a); Task 0 rechecks them after each merge. |
+| 11 | **A token chip for a value Aiden can't change** (an unresolved reference). | The chip carries the token's name and text as shown; the skill line tells Aiden to ask what to change it to. |
 
 ## Open questions
 

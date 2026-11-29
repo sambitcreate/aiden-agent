@@ -594,6 +594,12 @@ Branch `t3/design-mode-v2-p5`, from `origin/t3/design-mode-v2-p4c` (4a code plus
   - `cssFontFamilies` quotes hostile names instead of refusing them;
   - `acquireAppInspectSlot` waits 30 s;
   - `designMdTurnDeps` forwards only five services.
+- Review round 2 (Revision 3) found:
+  - `designCanvas:view` calls `whenSenderResets` with a fresh closure on every report, so reset callbacks are keyed per sender (`"views"`, `"stylesWatch"`), never a growing set;
+  - the handlers' `Event` is opaque, so `senderOf` is a dep;
+  - 5a as built keeps no DESIGN.md reply cache: `useFrameTokenSet` asks once per activation, and ready sets are cached by `frameId|pageKey|scheme`;
+  - 4b's `7ecb144d9` makes `confinedFolder` answer `{refused, config}`, and `linuxPinFolder` still throws (race codes ENOENT, ENOTDIR, ELOOP);
+  - the fixture's `/` defines no `:root` variables, so case D proves the live draft source with runtime-only rules.
 - Locate accepts a `DESIGN.md` symlink whose target stays inside the workspace, so the watcher also watches the target's folder.
 - New notification channels must be listed in `renderer/preload-channels.ts`; `ipc-contract.test.ts` checks the list exactly.
 - The draft's live source is a main-side token-only hidden-window probe (S240), not a renderer push; Draft DESIGN.md is a `draft` chip and doesn't touch S40's offer log (S239).
