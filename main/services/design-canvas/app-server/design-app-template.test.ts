@@ -9,7 +9,7 @@ import path from "node:path";
 import test, { after } from "node:test";
 import { pathToFileURL } from "node:url";
 import { createServer, loadConfigFromFile } from "vite";
-import { isProtectedCredentialPath } from "../../model-file-policy.js";
+import { isProtectedCredentialPath, PROTECTED_CREDENTIAL_RULE, type ProtectedPathFinalKind } from "../../model-file-policy.js";
 import { runDesignMdWorker } from "../design-md/lint-client.js";
 import { scanTsTokens } from "./app-routes-core.js";
 import { exposedGlobals, mockConfig } from "./mock-app-core.js";
@@ -229,14 +229,8 @@ test("server.fs.allow is the mock, its node_modules and the alias folders only",
   assert.deepEqual(config.css?.postcss, {});
 });
 
-test("server.fs.deny names the credential globs", async () => {
-  const ws = workspace(mockJson({ aliases: { "@app": "src/renderer" } }), {
-    "src/renderer/components/Button.tsx": "export function Button() { return <button>Save</button>; }\n",
-    "src/renderer/.npmrc": "//registry.npmjs.org/:_authToken=secret\n",
-    "src/renderer/.env": "TOKEN=secret\n",
-    "src/renderer/server.key": "secret\n",
-    "src/other/Thing.tsx": "export const Thing = 1;\n",
-  });
+/** A dev server for `ws` on loopback, with no HMR socket and no dependency scan. */
+async function serve(ws: Workspace) {
   const server = await createServer({
     configFile: path.join(ws.mock, "vite.config.js"),
     configLoader: "native",
@@ -244,20 +238,142 @@ test("server.fs.deny names the credential globs", async () => {
     server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false, ws: false },
     optimizeDeps: { noDiscovery: true, include: [] },
   });
+  await server.listen();
+  const origin = server.resolvedUrls!.local[0]!.replace(/\/$/u, "");
+  const get = async (url: string) => {
+    const response = await fetch(`${origin}${url}`);
+    return { status: response.status, text: await response.text() };
+  };
+  return { server, get };
+}
+
+const SECRET = "the-secret-value-9f2c";
+
+test("the dev server serves the alias's files and never a credential file, by name or by Aiden's whole rule", async () => {
+  const ws = workspace(mockJson({ aliases: { "@app": "src/renderer" } }), {
+    "src/renderer/components/Button.tsx": "export function Button() { return <button>Save</button>; }\n",
+    "src/renderer/.npmrc": `//registry.npmjs.org/:_authToken=${SECRET}\n`,
+    "src/renderer/.env": `TOKEN=${SECRET}\n`,
+    "src/renderer/server.key": `${SECRET}\n`,
+    // Protected by isProtectedCredentialPath, though no deny glob names it.
+    "src/renderer/auth.json": `{"token":"${SECRET}"}\n`,
+    "src/renderer/config/client_secret.json": `{"s":"${SECRET}"}\n`,
+    "src/renderer/.docker/config.json": `{"auths":"${SECRET}"}\n`,
+    "src/other/Thing.tsx": "export const Thing = 1;\n",
+  });
+  const { server, get } = await serve(ws);
   try {
-    await server.listen();
-    const origin = server.resolvedUrls!.local[0]!.replace(/\/$/u, "");
-    const status = async (url: string) => (await fetch(`${origin}${url}`)).status;
     const alias = path.join(ws.root, "src", "renderer");
-    assert.equal(await status(`/@fs${alias}/components/Button.tsx`), 200);
-    assert.equal(await status(`/@fs${alias}/.npmrc`), 403);
-    assert.equal(await status(`/@fs${alias}/.env`), 403);
-    assert.equal(await status(`/@fs${alias}/server.key`), 403);
+    assert.equal((await get(`/@fs${alias}/components/Button.tsx`)).status, 200);
+    for (const rel of [".npmrc", ".env", "server.key", "auth.json", "config/client_secret.json", ".docker/config.json"]) {
+      for (const query of ["", "?import", "?raw"]) {
+        const answer = await get(`/@fs${alias}/${rel}${query}`);
+        assert.equal(answer.status, 403, `${rel}${query}`);
+        assert.equal(answer.text.includes(SECRET), false, `${rel}${query} is never read`);
+      }
+    }
     // Outside the allow list: the workspace's other folders aren't served.
-    assert.equal(await status(`/@fs${ws.root}/src/other/Thing.tsx`), 403);
+    assert.equal((await get(`/@fs${ws.root}/src/other/Thing.tsx`)).status, 403);
   } finally {
     await server.close();
   }
+});
+
+test("a link inside an alias or the design app is served only when its real path stays in a served folder and isn't a credential", async () => {
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "aiden-mock-outside-")));
+  temps.push(outside);
+  fs.writeFileSync(path.join(outside, "secret.txt"), `${SECRET}\n`);
+  fs.mkdirSync(path.join(outside, "dir"));
+  fs.writeFileSync(path.join(outside, "dir", "notes.ts"), `export const leak = "${SECRET}";\n`);
+  const ws = workspace(mockJson({ aliases: { "@app": "src/renderer", "@shared": "src/shared" } }), {
+    "src/renderer/components/Button.tsx": "export const Button = 1;\n",
+    "src/shared/format.ts": "export const format = 1;\n",
+    "src/other/Thing.tsx": `export const Thing = "${SECRET}";\n`,
+    "config/.env": `TOKEN=${SECRET}\n`,
+    "config/notes.txt": `${SECRET}\n`,
+  });
+  const alias = path.join(ws.root, "src", "renderer");
+  const link = (rel: string, target: string) => fs.symlinkSync(target, path.join(ws.root, rel));
+  link("src/renderer/outside.txt", path.join(outside, "secret.txt"));
+  link("src/renderer/linked-dir", path.join(outside, "dir"));
+  link("src/renderer/env.txt", path.join(ws.root, "config", ".env"));
+  link("src/renderer/other.tsx", path.join(ws.root, "src", "other", "Thing.tsx"));
+  link("src/renderer/config-dir", path.join(ws.root, "config"));
+  // Links whose real path stays in a served folder.
+  link("src/renderer/again.tsx", path.join(alias, "components", "Button.tsx"));
+  link("src/renderer/shared-format.ts", path.join(ws.root, "src", "shared", "format.ts"));
+  link("design-app/src/leak.txt", path.join(outside, "secret.txt"));
+  const { server, get } = await serve(ws);
+  try {
+    for (const url of [
+      `/@fs${alias}/outside.txt`,
+      `/@fs${alias}/linked-dir/notes.ts`,
+      `/@fs${alias}/env.txt`,
+      `/@fs${alias}/other.tsx`,
+      `/@fs${alias}/config-dir/notes.txt`,
+      "/src/leak.txt",
+    ]) {
+      for (const query of ["", "?import", "?raw", "?url"]) {
+        const answer = await get(`${url}${query}`);
+        assert.equal(answer.status, 403, `${url}${query}`);
+        assert.equal(answer.text.includes(SECRET), false, `${url}${query} is never read`);
+      }
+    }
+    // An import through the alias name never loads a link that leaves the served folders
+    // (Vite answers its error page or the SPA's index.html, never the file).
+    for (const specifier of ["@app/outside.txt?raw", "@app/outside.txt?import&raw", "@app/linked-dir/notes.ts", "@app/linked-dir/notes.ts?import", "@app/env.txt?import&raw", "@app/other.tsx"]) {
+      assert.equal((await get(`/@id/${specifier}`)).text.includes(SECRET), false, `${specifier} is never read`);
+    }
+    assert.equal((await get(`/@fs${alias}/again.tsx`)).status, 200, "a link to a file in the same alias");
+    assert.equal((await get(`/@fs${alias}/shared-format.ts`)).status, 200, "a link to a file in another alias");
+    assert.equal((await get("/index.html")).status, 200, "the design app's own files");
+  } finally {
+    await server.close();
+  }
+});
+
+// ---- The template's copy of the credential rule ----
+
+/** Every name and path shape the rule's own lists give, in several folders. */
+function credentialTable(): string[] {
+  const rule = PROTECTED_CREDENTIAL_RULE;
+  const names = new Set<string>();
+  const stems = ["server", "secrets", "secret", "api_key", "api-keys", "token", "tokens", "client-secret", "service account", "my\u00b7token", "readme", "index", "id_rsa", "id_ed25519_sk", "keystore", "pgp-public", "Auth", "TOKENS", "author", "keyboard", "tokenizer", "login", "passwd", "kubeconfig", "pat", "adc", "credentials"];
+  const extensions = new Set(["", ".pub", ".css", ".png", ".html", ".1", ".20261129", ".123456789012345", ...rule.fileExtensions, ...rule.dataExtensions, ...rule.safeFamilySourceExtensions, ...rule.wrapperExtensions]);
+  for (const stem of stems) for (const extension of extensions) names.add(`${stem}${extension}`);
+  for (const name of rule.fileNames) for (const extra of ["", ".bak", "~", ".1", ".json", ".ts", "-old", ".tar.gz"]) names.add(`${name}${extra}`);
+  for (const name of [...rule.directoryNames, ...rule.safeHiddenDirectoryNames, ...rule.safeHiddenFileNames, ...rule.safeEnvironmentFileNames]) names.add(name);
+  for (const base of rule.safeHiddenConfigBases) for (const extension of [...rule.safeHiddenConfigExtensions, ".toml", ""]) names.add(`${base}${extension}`);
+  for (const name of [".env", ".env.local", ".env.example", ".ENV.EXAMPLE", ".envrc", ".envrc.local", ".vite", ".cache", ".hidden.ts", "node_modules", "src", "Button.tsx", "theme.css", "DESIGN.md"]) names.add(name);
+  const paths = new Set<string>();
+  for (const name of names) for (const shape of [name, `src/${name}`, `${name}/inner.ts`, `a/${name}/b.tsx`, `./x/../${name}`]) paths.add(shape);
+  for (const prefix of rule.pathPrefixes) for (const shape of [prefix, `${prefix}/x.json`, `home/${prefix}/y`, `${prefix}x/y`]) paths.add(shape);
+  for (const shape of ["", ".", "src\\.env", "src//auth.json", "/abs/.ssh/id_rsa"]) paths.add(shape);
+  return [...paths];
+}
+
+test("the template's credential rule data is Aiden's (regenerate it with npm run design-app:credential-rule)", async () => {
+  const config = (await import(pathToFileURL(path.join(TEMPLATE, "vite.config.js")).href)) as { CREDENTIAL_RULE: unknown };
+  assert.deepEqual(config.CREDENTIAL_RULE, JSON.parse(JSON.stringify(PROTECTED_CREDENTIAL_RULE)));
+});
+
+test("the template's isProtectedCredentialPath agrees with Aiden's over the whole table, for files, folders and unknowns", async () => {
+  const config = (await import(pathToFileURL(path.join(TEMPLATE, "vite.config.js")).href)) as {
+    isProtectedCredentialPath(rel: string, kind: ProtectedPathFinalKind): boolean;
+  };
+  const table = credentialTable();
+  assert.ok(table.length > 2000, "the table covers the rule's lists");
+  const disagreements: string[] = [];
+  let protectedCount = 0;
+  for (const rel of table) {
+    for (const kind of ["file", "directory", "unknown"] as const) {
+      const real = isProtectedCredentialPath(rel, kind);
+      if (real) protectedCount++;
+      if (config.isProtectedCredentialPath(rel, kind) !== real) disagreements.push(`${JSON.stringify(rel)} (${kind}): Aiden ${real}`);
+    }
+  }
+  assert.deepEqual(disagreements.slice(0, 20), []);
+  assert.ok(protectedCount > 1000 && protectedCount < table.length * 3 - 1000, "the table has both protected and ordinary paths");
 });
 
 test("the globals main writes from a preload always load: a name the template refuses (window, location, constructor…) is left out", async () => {

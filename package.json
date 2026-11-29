@@ -51,6 +51,7 @@
     "dev:sink": "vite --host 127.0.0.1 --port 4144 --strictPort --open /component-sink.html",
     "lint": "eslint .",
     "design-app-template:lock": "node scripts/design-app-template-lock.mjs",
+    "design-app:credential-rule": "tsx scripts/design-app-credential-rule.ts",
     "postinstall": "node scripts/patch-electron-builder-keychain.mjs && node scripts/patch-pi-oauth-branding.mjs && node scripts/vendor-generative-ui-libs.mjs",
     "cli:install": "npm install --prefix packages/cli",
     "cli:build": "npm --prefix packages/cli run build",
