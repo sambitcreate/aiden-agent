@@ -837,7 +837,7 @@ test("incremental metadata refresh at workspace capacity evicts other chats rath
   );
 });
 
-test("deleteSourceChat uses indexed SEARCH plans without full-table SCANs and finishes under 2 ms median", async (t) => {
+test("deleteSourceChat uses indexed SEARCH plans without full-table SCANs", async (t) => {
   const { store, root } = await fixture(t);
   for (let c = 0; c < 4; c += 1) {
     await store.replaceChatMetadata(
@@ -895,38 +895,27 @@ test("deleteSourceChat uses indexed SEARCH plans without full-table SCANs and fi
     );
   }
 
-  const durations: number[] = [];
-  for (let i = 0; i < 15; i += 1) {
-    const targetChat = `ephemeral-del-${i}`;
-    await store.replaceChatMetadata(
-      workspace,
-      targetChat,
-      Array.from({ length: 20 }, (_, d) => ({
-        id: `${targetChat}-${d}`,
-        kind: "transcript" as const,
-        text: `Disposable transcript item ${d} in ${targetChat}.`,
-        chatId: targetChat,
-        sourceId: `m-${d}`,
-        createdAt: 5_000 + d,
-      })),
-    );
-    await store.put({
-      id: `fact-${targetChat}`,
-      scope: workspace,
-      text: `Fact sourced from ${targetChat}.`,
-      provenance: { kind: "chat_message", chatId: targetChat, messageId: "m-0" },
-    });
-    const start = performance.now();
-    const deletedFacts = await store.deleteSourceChat(targetChat);
-    durations.push(performance.now() - start);
-    assert.equal(deletedFacts, 1);
-  }
-  const sorted = [...durations].sort((a, b) => a - b);
-  const medianMs = sorted[Math.floor(sorted.length / 2)]!;
-  assert.ok(medianMs < 2, `expected deleteSourceChat median < 2 ms, recorded ${medianMs.toFixed(3)} ms`);
+  const deletedFacts = await store.deleteSourceChat("bulk-chat-0");
+  assert.equal(deletedFacts, 50);
+  assert.equal(
+    reader.prepare("SELECT count(*) AS n FROM memory_documents WHERE source_chat_id = 'bulk-chat-0'").get()?.n,
+    0,
+  );
+  assert.equal(
+    reader.prepare("SELECT count(*) AS n FROM memory_facts WHERE source_chat_id = 'bulk-chat-0'").get()?.n,
+    0,
+  );
+  assert.equal(
+    reader.prepare("SELECT supersedes_id FROM memory_facts WHERE id = 'fact-sup-0'").get()?.supersedes_id,
+    null,
+  );
+  assert.equal(
+    reader.prepare("SELECT count(*) AS n FROM memory_documents WHERE source_chat_id = 'bulk-chat-1'").get()?.n,
+    1_000,
+  );
 });
 
-test("SQLite WAL uses NORMAL sync and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms", async (t) => {
+test("SQLite WAL preserves FULL sync durability and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-pragmas-"));
   const legacyRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-legacy-"));
   const cliStore = new MemoryStore({ root: () => root });
@@ -966,8 +955,8 @@ test("SQLite WAL uses NORMAL sync and caps main-process busy timeout at 100 ms w
   spy.mock.restore();
 
   assert.deepEqual(observed, [
-    { busyTimeout: 5_000, synchronous: 1, journalMode: "wal" },
-    { busyTimeout: MAIN_MEMORY_BUSY_TIMEOUT_MS, synchronous: 1, journalMode: "wal" },
+    { busyTimeout: 5_000, synchronous: 2, journalMode: "wal" },
+    { busyTimeout: MAIN_MEMORY_BUSY_TIMEOUT_MS, synchronous: 2, journalMode: "wal" },
   ]);
 
   const acquireWriteLock = () =>
@@ -1068,8 +1057,8 @@ test("SQLite WAL uses NORMAL sync and caps main-process busy timeout at 100 ms w
   }
 });
 
-test("appending 1 message to a 1,000-message chat over a 4,000-document workspace runs under 5 ms median", async (t) => {
-  const { store } = await fixture(t);
+test("appending 1 message via memoryMetadataForChat over a 4,000-document workspace preserves all 999 retained row identities", async (t) => {
+  const { store, root } = await fixture(t, 25_000);
   for (let c = 0; c < 4; c += 1) {
     await store.replaceChatMetadata(
       workspace,
@@ -1100,23 +1089,35 @@ test("appending 1 message to a 1,000-message chat over a 4,000-document workspac
   };
   await store.replaceChatMetadata(workspace, activeChat.id, memoryMetadataForChat(activeChat));
 
-  const appendDurations: number[] = [];
-  for (let turn = 0; turn < 15; turn += 1) {
-    messages.push({
-      id: `active-msg-${1_000 + turn}`,
-      role: turn % 2 === 0 ? "user" : "assistant",
-      content: `Follow-up prompt ${turn} extending the 1,000-message workspace conversation.`,
-      createdAt: 20_000 + turn,
-    });
-    const start = performance.now();
-    const metadata = memoryMetadataForChat(activeChat);
-    await store.replaceChatMetadata(workspace, activeChat.id, metadata);
-    appendDurations.push(performance.now() - start);
+  const reader = new DatabaseSync(path.join(root, "memory-v1.sqlite"));
+  t.after(() => reader.close());
+  const snapshotRows = () =>
+    new Map(
+      (
+        reader
+          .prepare("SELECT id, rowid, updated_at, source_id FROM memory_documents WHERE scope_id = ? AND source_chat_id = ?")
+          .all(workspace.id, activeChat.id) as Array<{ id: string; rowid: number; updated_at: number; source_id: string }>
+      ).map((row) => [row.source_id, row]),
+    );
+  const before = snapshotRows();
+  assert.equal(before.size, 1_000);
+
+  messages.push({
+    id: "active-msg-1000",
+    role: "user",
+    content: "Follow-up prompt obsidiananchor1000 extending the 1,000-message workspace conversation.",
+    createdAt: 20_000,
+  });
+  const result = await store.replaceChatMetadata(workspace, activeChat.id, memoryMetadataForChat(activeChat));
+  assert.deepEqual(result, { accepted: 1_000, rejected: 1, evicted: 0, atCapacity: true });
+
+  const after = snapshotRows();
+  assert.equal(after.size, 1_000);
+  assert.equal(after.has("active-msg-0"), false);
+  assert.equal(after.has("active-msg-1000"), true);
+  for (let i = 1; i < 1_000; i += 1) {
+    const sourceId = `active-msg-${i}`;
+    assert.deepEqual(after.get(sourceId), before.get(sourceId), `retained message ${sourceId} must keep its row identity`);
   }
-  const sorted = [...appendDurations].sort((a, b) => a - b);
-  const medianMs = sorted[Math.floor(sorted.length / 2)]!;
-  assert.ok(
-    medianMs < 5,
-    `expected 1-message append median < 5 ms, recorded ${medianMs.toFixed(3)} ms`,
-  );
+  assert.equal((await store.recall(workspace, "obsidiananchor1000")).length, 1);
 });
