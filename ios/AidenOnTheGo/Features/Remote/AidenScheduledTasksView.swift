@@ -129,8 +129,12 @@ final class AidenScheduledTasksModel {
     /// caught up. Rows read `isEnabled(_:)`; the entry is dropped once the Mac
     /// has the last value chosen, or a save fails.
     private(set) var pendingEnabled: [String: Bool] = [:]
-    /// Tasks with a Pause or Resume out to the Mac now.
-    private var enabledSavesInFlight: Set<String> = []
+    /// Tasks with a Pause or Resume out to the Mac now, by the revision the
+    /// first of those saves was sent against.
+    private var enabledSavesInFlight: [String: String] = [:]
+    /// Run, Delete and Edit waiting on a task's Pause or Resume to land, told
+    /// whether it did.
+    @ObservationIgnored private var enabledSaveWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
     var presentedError: String?
     var outcomeMessage: String?
 
@@ -348,6 +352,11 @@ final class AidenScheduledTasksModel {
         }
         isMutating = true
         defer { isMutating = false }
+        var task = task
+        if let edited = task {
+            guard let settled = await settled(edited) else { return false }
+            task = settled
+        }
         guard let context = try? requestContext() else { return false }
         guard access(for: context).canRead, access(for: context).canWrite else {
             presentedError = AidenScheduledTaskAccessError.writeRequired.localizedDescription
@@ -409,7 +418,8 @@ final class AidenScheduledTasksModel {
     /// again. A failure puts the switch back and reloads. A flip waits for
     /// none of the page's other changes but is not taken while one of them
     /// (an edit, a delete, a run) is out, since both would use the same
-    /// revision.
+    /// revision. Those changes made while a flip is out wait for it to land
+    /// and go out against the revision it brought back.
     func setEnabled(_ task: AidenScheduledTask, _ enabled: Bool) async {
         guard isConnected, !isMutating, let context = try? requestContext() else { return }
         guard access(for: context).canRead, access(for: context).canWrite else {
@@ -421,7 +431,12 @@ final class AidenScheduledTasksModel {
         }
         pendingEnabled[task.id] = enabled
         // A save already out for this task picks the new value up when it lands.
-        guard enabledSavesInFlight.insert(task.id).inserted else { return }
+        guard enabledSavesInFlight[task.id] == nil else { return }
+        guard let base = taskStorage.first(where: { $0.id == task.id })?.revision else {
+            pendingEnabled[task.id] = nil
+            return
+        }
+        enabledSavesInFlight[task.id] = base
         while let wanted = pendingEnabled[task.id],
               let current = taskStorage.first(where: { $0.id == task.id }),
               current.enabled != wanted {
@@ -431,22 +446,22 @@ final class AidenScheduledTasksModel {
                     ? try await client.resumeScheduledTask(id: current.id, revision: current.revision)
                     : try await client.pauseScheduledTask(id: current.id, revision: current.revision)
                 guard access(for: context).canRead, access(for: context).canWrite else {
-                    finishEnabledSave(task.id)
+                    finishEnabledSave(task.id, landed: false)
                     await load()
                     return
                 }
                 upsert(updated)
                 guard updated.enabled == wanted else {
                     // The Mac kept another value; take its word instead of asking again.
-                    finishEnabledSave(task.id)
+                    finishEnabledSave(task.id, landed: true)
                     await load()
                     return
                 }
             } catch let error where aidenIsCancellation(error) {
-                finishEnabledSave(task.id)
+                finishEnabledSave(task.id, landed: false)
                 return
             } catch {
-                finishEnabledSave(task.id)
+                finishEnabledSave(task.id, landed: false)
                 guard coordinator.holds(context) else { return }
                 let reason = error.localizedDescription
                 coordinator.haptics.play(.error, scope: hapticScope)
@@ -456,12 +471,29 @@ final class AidenScheduledTasksModel {
                 return
             }
         }
-        finishEnabledSave(task.id)
+        finishEnabledSave(task.id, landed: true)
     }
 
-    private func finishEnabledSave(_ id: String) {
-        enabledSavesInFlight.remove(id)
+    private func finishEnabledSave(_ id: String, landed: Bool) {
+        enabledSavesInFlight[id] = nil
         pendingEnabled[id] = nil
+        enabledSaveWaiters.removeValue(forKey: id)?.forEach { $0.resume(returning: landed) }
+    }
+
+    /// The task to send a Run, Delete or Edit for. With no Pause or Resume
+    /// out, that is the task the person saw. With one out, the change waits
+    /// for it, since the Mac gives every save a new revision, and then goes
+    /// out against the task the Mac answered with, when the flip began from
+    /// the task the person saw. Nil when the flip failed (its error is up)
+    /// or the task is gone.
+    private func settled(_ task: AidenScheduledTask) async -> AidenScheduledTask? {
+        guard let base = enabledSavesInFlight[task.id] else { return task }
+        let landed = await withCheckedContinuation { continuation in
+            enabledSaveWaiters[task.id, default: []].append(continuation)
+        }
+        guard landed else { return nil }
+        guard base == task.revision else { return task }
+        return taskStorage.first { $0.id == task.id }
     }
 
     func remove(_ task: AidenScheduledTask) async -> Bool {
@@ -472,6 +504,7 @@ final class AidenScheduledTasksModel {
         }
         isMutating = true
         defer { isMutating = false }
+        guard let task = await settled(task) else { return false }
         guard let context = try? requestContext() else { return false }
         guard access(for: context).canRead, access(for: context).canWrite else {
             presentedError = AidenScheduledTaskAccessError.writeRequired.localizedDescription
@@ -516,6 +549,7 @@ final class AidenScheduledTasksModel {
         }
         isMutating = true
         defer { isMutating = false }
+        guard let task = await settled(task) else { return }
         let key = pendingRunKeys[task.id] ?? UUID()
         pendingRunKeys[task.id] = key
         guard let context = try? requestContext() else { return }

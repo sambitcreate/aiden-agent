@@ -267,7 +267,7 @@ struct AidenMachineDetailView: View {
                 }
             }
 
-            AidenSettingsSection(footer: "Its chats still show in Chats; approvals and questions from it skip the Inbox.") {
+            AidenSettingsSection(footer: "A hidden computer stays paired. Its chats, approvals and questions leave Chats and the Inbox; open it any time from Computers.") {
                 AidenSettingsRow(title: "Hide from Inbox", accessory: .toggle(Binding(
                     get: { row.isHidden },
                     set: { model.setHidden(instanceId, $0) }

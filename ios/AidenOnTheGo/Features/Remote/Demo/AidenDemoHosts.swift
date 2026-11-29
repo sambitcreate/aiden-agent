@@ -108,6 +108,8 @@ final class AidenDemoResponder: @unchecked Sendable {
     private var probeFailures: [String: URLError.Code] = [:]
     private var log: [String: [String]] = [:]
     private var keyLog: [String: [String]] = [:]
+    /// Every `If-Match` revision, by machine and path, oldest first.
+    private var revisionLog: [String: [String: [String]]] = [:]
     /// Every POST body, by machine and path, oldest first.
     private var bodyLog: [String: [String: [Data]]] = [:]
     private let token = UUID().uuidString
@@ -262,6 +264,13 @@ final class AidenDemoResponder: @unchecked Sendable {
         return keyLog[instanceId] ?? []
     }
 
+    /// Every `If-Match` revision sent to `path` on the machine, oldest first.
+    func revisions(instanceId: String, path: String) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return revisionLog[instanceId]?[path] ?? []
+    }
+
     /// Answers `request` through `deliver`. Returns a closure that forgets the
     /// request if it is still waiting on a hold, for when the client cancels it.
     @discardableResult
@@ -286,6 +295,9 @@ final class AidenDemoResponder: @unchecked Sendable {
         }
         if let key = request.value(forHTTPHeaderField: "Idempotency-Key") {
             keyLog[instanceId, default: []].append(key)
+        }
+        if let revision = request.value(forHTTPHeaderField: "If-Match") {
+            revisionLog[instanceId, default: [:]][path, default: []].append(revision)
         }
         let isProbe = request.value(forHTTPHeaderField: Self.probeHeader) != nil
         if isProbe, let code = probeFailures[instanceId] {

@@ -219,6 +219,73 @@ final class AidenScheduledListTests: XCTestCase {
         await run.value
     }
 
+    func testARunTappedWhileAFlipIsOutWaitsAndGoesOutAgainstTheFlipsRevision() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        let runPath = "/scheduled-tasks/task_morning_brief/run"
+        // The Mac gives the paused task a new revision, as it does for every save.
+        var paused = try XCTUnwrap(JSONSerialization.jsonObject(with: try encoded(morning)) as? [String: Any])
+        paused["enabled"] = false
+        paused["revision"] = "rev_after_pause"
+        responder.reply(
+            instanceId: "studio", method: "POST", path: pausePath, status: 202,
+            json: try JSONSerialization.data(withJSONObject: paused)
+        )
+        responder.reply(
+            instanceId: "studio", method: "POST", path: runPath, status: 202,
+            json: Data(#"{"taskId":"task_morning_brief","runId":"run_after_pause","status":"accepted","acceptedAt":"2026-11-27T12:00:00.000Z"}"#.utf8)
+        )
+        let release = responder.hold(instanceId: "studio", path: pausePath)
+        defer { release() }
+
+        let flip = Task { await model.setEnabled(morning, false) }
+        try await waitUntil("the pause to reach the Mac") { posts(pausePath) == 1 }
+        // Run now, from the page that still holds the task as it was before the pause.
+        let run = Task { await model.run(morning) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(posts(runPath), 0, "the run waits for the pause")
+
+        release()
+        await flip.value
+        await run.value
+
+        XCTAssertEqual(responder.revisions(instanceId: "studio", path: runPath), ["rev_after_pause"])
+        XCTAssertNil(model.presentedError)
+        XCTAssertNotNil(model.outcomeMessage, "the run was accepted")
+    }
+
+    func testADeleteTappedWhileAFlipIsOutIsNotSentWhenTheFlipFails() async throws {
+        let model = try await makeModel()
+        let morning = try task("task_morning_brief", in: model)
+        let taskPath = "/scheduled-tasks/task_morning_brief"
+        responder.reply(
+            instanceId: "studio", method: "POST", path: pausePath, status: 409,
+            json: Data(#"{"error":{"code":"revision_conflict","message":"The task changed on the computer.","requestId":"r1","retryable":false}}"#.utf8)
+        )
+        let release = responder.hold(instanceId: "studio", path: pausePath)
+        defer { release() }
+
+        let flip = Task { await model.setEnabled(morning, false) }
+        try await waitUntil("the pause to reach the Mac") { posts(pausePath) == 1 }
+        let remove = Task { await model.remove(morning) }
+        try await Task.sleep(for: .milliseconds(100))
+
+        release()
+        await flip.value
+        let removed = await remove.value
+
+        XCTAssertFalse(removed)
+        XCTAssertFalse(responder.requests(instanceId: "studio").contains("DELETE \(taskPath)"))
+        XCTAssertNotNil(try? task("task_morning_brief", in: model), "the task stays")
+        XCTAssertNotNil(model.presentedError, "the pause's failure is what the page says")
+    }
+
+    private func encoded(_ task: AidenScheduledTask) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(task)
+    }
+
     func testFlippingOneTaskDoesNotWaitOnAnother() async throws {
         let model = try await makeModel()
         let morning = try task("task_morning_brief", in: model)

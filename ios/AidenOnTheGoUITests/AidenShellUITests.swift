@@ -2907,7 +2907,7 @@ final class AidenShellUITests: XCTestCase {
         ("machines", "Hiding a computer keeps it paired"), ("machines", "Pair a computer"),
         ("machine editor", "Connection"), ("machine editor", "Workspaces"),
         ("machine editor", "Open chats"), ("machine editor", "Reconnect"),
-        ("machine editor", "Hide from Inbox"), ("machine editor", "Its chats still show"),
+        ("machine editor", "Hide from Inbox"), ("machine editor", "A hidden computer stays paired"),
         ("machine editor", "Forget this computer"),
         ("settings", "Read Aloud is unavailable"),
         ("search", "Couldn’t search Bot conversations on "),
