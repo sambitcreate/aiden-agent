@@ -44,7 +44,28 @@ function forgetInFlight(chatId: string, keep: (send: InFlight) => boolean = () =
   for (const send of [...sends]) if (!keep(send)) send.forget();
 }
 
+/**
+ * Per chat, a count bumped by every clear and every workspace move. An add
+ * that waited (a source lookup, a picture) brings the count it started
+ * with, and is stale once the count has moved on.
+ */
+const generations = new Map<string, number>();
+/** The last workspace each chat was seen in, so a move with no chips still counts. */
+const seenWorkspaces = new Map<string, string>();
+
+function bump(chatId: string): void {
+  generations.set(chatId, (generations.get(chatId) ?? 0) + 1);
+}
+
+/** Taken before an add waits; pass it to `addDesignElementChip`. */
+export type DesignElementChipTicket = { readonly generation: number };
+
+export function designElementChipTicket(chatId: string): DesignElementChipTicket {
+  return { generation: generations.get(chatId) ?? 0 };
+}
+
 function drop(chatId: string): void {
+  bump(chatId);
   forgetInFlight(chatId);
   if (chats.delete(chatId)) changed();
 }
@@ -58,8 +79,19 @@ export function designElementChipRoom(chatId: string, workspaceId: string, chip:
   return entry.chips.length >= DESIGN_ELEMENT_CHIP_LIMITS.perChat ? "full" : "room";
 }
 
-/** Adds a chip; "already" when the same frame and selector is in the list, "full" at the cap. */
-export function addDesignElementChip(chatId: string, workspaceId: string, chip: DesignElementChip, cropDataUrl?: string): "added" | "already" | "full" {
+/**
+ * Adds a chip; "already" when the same frame and selector is in the list,
+ * "full" at the cap, and "stale" when a ticket was given and a clear or a
+ * workspace move came after it was taken: that add changes nothing.
+ */
+export function addDesignElementChip(
+  chatId: string,
+  workspaceId: string,
+  chip: DesignElementChip,
+  cropDataUrl?: string,
+  ticket?: DesignElementChipTicket,
+): "added" | "already" | "full" | "stale" {
+  if (ticket && ticket.generation !== (generations.get(chatId) ?? 0)) return "stale";
   // A send in flight from another workspace can't come back into this one,
   // even when the chat has no chips left to say which workspace it was in.
   forgetInFlight(chatId, (send) => send.workspaceId === undefined || send.workspaceId === workspaceId);
@@ -99,6 +131,10 @@ export function clearDesignElementChips(chatId: string): void {
 /** Clears the chat's chips when both the stored and the observed workspace are known and differ (S145). */
 export function noteDesignElementChipsWorkspace(chatId: string, workspaceId: string | undefined): void {
   if (workspaceId === undefined) return;
+  const seen = seenWorkspaces.get(chatId);
+  seenWorkspaces.set(chatId, workspaceId);
+  // An add that started in the old workspace can't land in this one.
+  if (seen !== undefined && seen !== workspaceId) bump(chatId);
   // A send in flight from another workspace can't put its chips back here.
   forgetInFlight(chatId, (send) => send.workspaceId === undefined || send.workspaceId === workspaceId);
   const entry = chats.get(chatId);

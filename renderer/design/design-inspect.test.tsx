@@ -743,6 +743,28 @@ test("a duplicate or a 9th element is refused before any picture is taken, and t
   assert.equal(captures(), 1, "the 9th took no picture");
 });
 
+test("design mode going off while Ask Aiden takes its picture: no chip comes back, and nothing is said or counted", async () => {
+  let release: (() => void) | undefined;
+  const { region, calls } = await mountApp(undefined, componentAnswer(), {
+    "designCanvas:capture": () => new Promise((resolve) => (release = () => resolve({ dataUrl: "data:image/png;base64,iVBORw0KGgo=" }))),
+  });
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
+  for (let index = 0; index < 20 && !release; index += 1) await flush();
+  assert.ok(release, "the picture is being taken");
+  act(() => clearDesignElementChips("chat-1"));
+  await act(async () => {
+    release!();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  assert.equal(peekDesignElementChips("chat-1"), null);
+  assert.ok(!status().includes("to your message"));
+  assert.equal(pointUses(calls).filter(([, action]) => action === "ask").length, 0);
+});
+
 test("a comment saved from the inspector's Comment sends comment; a cancelled draft or one from the C tool doesn't", async () => {
   const { region, calls } = await mountApp();
   const commentFromInspector = async () => {

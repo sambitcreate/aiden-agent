@@ -32,7 +32,7 @@ import type { DesignCanvas, DesignFrame, DesignRect } from "../shared/design-can
 import { isEditableTarget } from "../canvas/canvas-keys";
 import { hasOpenLayer } from "../lib/layer-stack";
 import type { DesignNode } from "./canvas-adapter-core";
-import { addDesignElementChip, designElementChipRoom } from "./element-chip-store";
+import { addDesignElementChip, designElementChipRoom, designElementChipTicket } from "./element-chip-store";
 import { frameProbe, onAnyFrameEvent, onFrameEvent, onFrameProbeGone, requestFromFrame } from "./frame-probe";
 import { rectOf } from "./frame-geometry";
 
@@ -335,11 +335,19 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
   const cropRef = React.useRef(crop);
   cropRef.current = crop;
 
+  const workspaceRef = React.useRef(workspaceId);
+  workspaceRef.current = workspaceId;
+
   const addChip = React.useCallback(
     async (frameId: string, element: DesignInspectedElement, source: ResolvedSource | null | undefined) => {
       const frame = docRef.current.frames.find((entry) => entry.id === frameId);
       if (!frame) return;
+      // A clear (design mode off) or a workspace move while this waits makes it
+      // stale: it then adds nothing and says nothing.
+      const ticket = designElementChipTicket(chatId);
+      const stale = () => workspaceRef.current !== workspaceId || designElementChipTicket(chatId).generation !== ticket.generation;
       const resolved = source === undefined ? await resolveSource(frameId, element) : source;
+      if (stale()) return;
       const chip = chipOf(frame, element, resolved);
       const refused = (answer: "already" | "full") => {
         if (answer === "already") {
@@ -357,7 +365,9 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
         return;
       }
       const picture = await cropRef.current(frameId, element);
-      const added = addDesignElementChip(chatId, workspaceId, chip, picture);
+      if (stale()) return;
+      const added = addDesignElementChip(chatId, workspaceId, chip, picture, ticket);
+      if (added === "stale") return;
       if (added !== "added") {
         refused(added);
         return;

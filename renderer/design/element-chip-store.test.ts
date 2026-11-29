@@ -10,6 +10,7 @@ import { MAX_ATTACHMENTS_PER_MESSAGE as MAX_ATTACHMENTS, MAX_ATTACHMENT_INLINE_B
 import type { Attachment } from "../lib/types";
 import {
   addDesignElementChip,
+  designElementChipTicket,
   clearDesignElementChips,
   designElementAttachments,
   noteDesignElementChipsWorkspace,
@@ -158,4 +159,22 @@ test("a chip added in the chat's new workspace before the move is noted stops an
   addDesignElementChip(same, "ws-1", chip("d"));
   sending.undo();
   assert.deepEqual(ids(same), ["d", "c"]);
+});
+
+test("an add started before a clear or a workspace move is stale: it adds nothing and leaves the new workspace's chips", () => {
+  const chatId = freshChat();
+  const ticket = designElementChipTicket(chatId);
+  // Design mode is confirmed off while the picture is being taken.
+  clearDesignElementChips(chatId);
+  assert.equal(addDesignElementChip(chatId, "ws-1", chip("a"), undefined, ticket), "stale");
+  assert.equal(peekDesignElementChips(chatId), null);
+
+  const moved = freshChat();
+  noteDesignElementChipsWorkspace(moved, "ws-1");
+  const before = designElementChipTicket(moved);
+  // The chat moves to ws-2, with no chips yet to clear, and gathers one there.
+  noteDesignElementChipsWorkspace(moved, "ws-2");
+  addDesignElementChip(moved, "ws-2", chip("b"), undefined, designElementChipTicket(moved));
+  assert.equal(addDesignElementChip(moved, "ws-1", chip("a"), undefined, before), "stale");
+  assert.deepEqual(ids(moved), ["b"], "the ws-2 chip stays");
 });
