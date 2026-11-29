@@ -289,3 +289,11 @@ main:has(.design-presenting) {
 .design-inspecting .studio-canvas .react-flow__node {
   cursor: crosshair;
 }
+
+/* Design mode v2 Phase 4b (S155, S182): a save updated this app frame. */
+.design-updated-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-accent);
+}

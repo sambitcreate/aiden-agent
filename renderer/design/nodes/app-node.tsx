@@ -42,6 +42,7 @@ import { AppViewportRulerToolbar } from "../app-viewport-ruler";
 import { useDesignAppsSnapshot } from "../design-app-chip";
 import { captureFrameSnapshot, designFrameSnapshots, useFrameSnapshot } from "../frame-snapshots";
 import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "../frame-probe";
+import { clearFrameUpdated, forgetFrameFeedback, noteFrameSignal, notePageError, useFrameFeedback } from "../app-frame-feedback";
 import { pageGeometry } from "../frame-geometry";
 import { DESIGN_FRAME_HEADER_PX, useDesignNodeContext } from "./design-node-context";
 import { FrameActions } from "./frame-actions";
@@ -81,6 +82,49 @@ const NO_BREAKPOINTS: readonly number[] = Object.freeze([]);
  * fits whatever the zoom.
  */
 const APP_COMPACT_HEADER_PX = 240;
+
+/** An updated dot clears once its frame has been at least half in view this long, with the window focused (S155). */
+export const APP_FRAME_DOT_SEEN_MS = 1000;
+const DOT_CHECK_MS = 200;
+
+/** Whether at least half of the element is inside the canvas (or the window, outside one). */
+function halfInView(element: HTMLElement): boolean {
+  const rect = element.getBoundingClientRect();
+  const area = rect.width * rect.height;
+  if (!(area > 0)) return false;
+  const host = element.closest(".react-flow")?.getBoundingClientRect();
+  const left = Math.max(rect.left, host ? host.left : 0);
+  const top = Math.max(rect.top, host ? host.top : 0);
+  const right = Math.min(rect.right, host ? host.right : window.innerWidth);
+  const bottom = Math.min(rect.bottom, host ? host.bottom : window.innerHeight);
+  return Math.max(0, right - left) * Math.max(0, bottom - top) >= area / 2;
+}
+
+/**
+ * S155, S184: the dot goes once the person could have seen the frame: at
+ * least half in view for a second, with the window focused and the canvas
+ * not hidden (inert) behind the stacked Chat pane.
+ */
+function useUpdatedDotClear(frameId: string, updated: boolean, content: React.RefObject<HTMLElement | null>, now: () => number): void {
+  const clock = React.useRef(now);
+  clock.current = now;
+  React.useEffect(() => {
+    if (!updated) return;
+    let since: number | null = null;
+    const timer = setInterval(() => {
+      const element = content.current;
+      const seen = element !== null && document.hasFocus() && element.closest("[inert]") === null && halfInView(element);
+      if (!seen) {
+        since = null;
+        return;
+      }
+      const at = clock.current();
+      if (since === null) since = at;
+      else if (at - since >= APP_FRAME_DOT_SEEN_MS) clearFrameUpdated(frameId);
+    }, DOT_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [frameId, updated, content]);
+}
 
 /** A fixed sentence over the frame's last picture: the app isn't live here. */
 export function AppFrameCard({ title, snapshot, children }: { title: string; snapshot: string | undefined; children: React.ReactNode }) {
@@ -546,11 +590,10 @@ export function AppFrame({
   React.useLayoutEffect(() => (framing ? holdAppFrameFocusGuard() : undefined), [framing]);
 
   // ── The page's bridge: untrusted, bounded, 60 a second ──
-  const [page, setPage] = React.useState<{ key: string; path: string | null; error: { message: string; at?: { path: string; line?: number } } | null }>({
-    key: "",
-    path: null,
-    error: null,
-  });
+  const [page, setPage] = React.useState<{ key: string; path: string | null }>({ key: "", path: null });
+  // 4b (S156): the frame's error and updated mark live in the feedback store, which outlives mounts.
+  const feedback = useFrameFeedback(frame.id);
+  useUpdatedDotClear(frame.id, designLive && feedback.updated, contentRef, now);
   // A new route (3b: canvas_update_frame or the picker retargets the frame)
   // starts clean: the old route's path, error, load and stuck state don't carry over.
   // 3c (S91): the page's breakpoints, for this mount's page only.
@@ -559,12 +602,19 @@ export function AppFrame({
   if (routeShown !== route) {
     setRouteShown(route);
     setBreakpoints({ key: null, widths: [] });
-    setPage({ key: "", path: null, error: null });
+    setPage({ key: "", path: null });
     setLoadedKey(null);
     setStuckKey(null);
   }
   const frameId = frame.id;
-  const pageState = shown && page.key === shown.key ? page : { key: shown?.key ?? "", path: null, error: null };
+  // 4b (S156, S181): a new route forgets the old route's errors and mark; a remount keeps them.
+  const feedbackRoute = React.useRef(route);
+  React.useLayoutEffect(() => {
+    if (feedbackRoute.current === route) return;
+    feedbackRoute.current = route;
+    forgetFrameFeedback(frameId);
+  }, [route, frameId]);
+  const pageState = shown && page.key === shown.key ? page : { key: shown?.key ?? "", path: null };
   const enteredRef = React.useRef({ entered: inside, onLeave, dark: frame.colorScheme === "dark" });
   React.useLayoutEffect(() => {
     enteredRef.current = { entered: inside, onLeave, dark: frame.colorScheme === "dark" };
@@ -576,6 +626,8 @@ export function AppFrame({
   const postedScheme = React.useRef<{ key: string | null; dark: boolean }>({ key: null, dark: false });
   // 4a (S122): which load of this mount's page is on screen; every "ready" is a new one.
   const pageLoads = React.useRef(0);
+  // 4b (S176): a mount's first ready isn't a save's signal; a reload's is.
+  const readies = React.useRef<{ key: string | null; count: number }>({ key: null, count: 0 });
   const viewportWidthRef = React.useRef(viewport.width);
   viewportWidthRef.current = viewport.width;
   // A layout effect: the frame listens from the commit that shows its page, and a route's old listener never outlives
@@ -604,21 +656,34 @@ export function AppFrame({
           postedScheme.current = { key: shownKey, dark: enteredRef.current.dark };
           if (enteredRef.current.dark) postToAppPage(guest, shownOrigin, { type: "set-scheme", dark: true });
           pageLoads.current += 1;
+          if (readies.current.key !== shownKey) readies.current = { key: shownKey, count: 0 };
+          readies.current.count += 1;
+          noteFrameSignal(frameId, "ready", performance.now(), { counts: readies.current.count > 1 });
           deliverFrameEvent(frameId, { type: "ready", pageKey: `${shownKey}#${pageLoads.current}` });
           return;
         case "route":
-          setPage((current) => ({ ...(current.key === shownKey ? current : { error: null }), key: shownKey, path: message.path }));
+          setPage({ key: shownKey, path: message.path });
           return;
-        case "error":
-          setPage((current) => ({
-            ...(current.key === shownKey ? current : { path: null }),
-            key: shownKey,
-            error: { message: message.message, ...(message.at ? { at: message.at } : {}) },
-          }));
+        case "error": {
+          const error = { origin: "page" as const, kind: message.kind, message: message.message, ...(message.at ? { at: message.at } : {}), more: 0 };
+          notePageError(frameId, error, performance.now());
+          deliverFrameEvent(frameId, { type: "error", error });
           return;
+        }
         case "hmr":
           requestCapture();
+          noteFrameSignal(frameId, "hmr", performance.now());
           deliverFrameEvent(frameId, { type: "hmr" });
+          return;
+        case "settled":
+          // 4b (S153): the answer to the save feedback's expect-update.
+          deliverFrameReply(frameId, `${shownKey}#${pageLoads.current}`, message);
+          return;
+        case "edit-start":
+        case "edit-end":
+          // 4b (S173): one request, two answers, so they travel as events.
+          if (message.type === "edit-start") deliverFrameEvent(frameId, { type: "edit-start", pageKey: `${shownKey}#${pageLoads.current}`, message });
+          else deliverFrameEvent(frameId, { type: "edit-end", pageKey: `${shownKey}#${pageLoads.current}`, message });
           return;
         case "scroll":
           deliverFrameEvent(frameId, { type: "scroll", x: message.x, y: message.y });
@@ -760,7 +825,7 @@ export function AppFrame({
       ) : null}
       {/* 3c (S92): with design live on, the device button names the size instead. */}
       {designLive ? null : <span>{`${viewport.width} × ${viewport.height}`}</span>}
-      {pageState.error ? <ErrorLabel error={pageState.error} /> : null}
+      {feedback.error?.origin === "page" ? <ErrorLabel error={feedback.error} /> : null}
       <BlockedLabel {...events} />
     </>
   );
@@ -858,14 +923,24 @@ export function AppFrame({
   }
 
   // 3b (S85): a variant's label follows the title, in muted text.
-  const titledRow = frame.label ? (
-    <>
-      {titleSlot ?? <span className="min-w-0 flex-1 truncate text-strong text-primary">{frame.title}</span>}
-      <span className="max-w-[40%] shrink-0 truncate text-secondary">{frame.label}</span>
-    </>
-  ) : (
-    titleSlot
-  );
+  const titleText = titleSlot ?? <span className="min-w-0 flex-1 truncate text-strong text-primary">{frame.title}</span>;
+  // 4b (S155): a save updated this frame; the dot goes once the person could have seen it.
+  const dot = designLive && feedback.updated ? (
+    <span className="flex shrink-0 items-center" data-updated-dot>
+      <span aria-hidden className="design-updated-dot" />
+      <span className="sr-only">Updated</span>
+    </span>
+  ) : null;
+  const titledRow =
+    frame.label || dot ? (
+      <>
+        {dot}
+        {titleText}
+        {frame.label ? <span className="max-w-[40%] shrink-0 truncate text-secondary">{frame.label}</span> : null}
+      </>
+    ) : (
+      titleSlot
+    );
 
   return (
     <div className="h-full w-full" onDoubleClick={enterable ? onEnter : undefined}>

@@ -10,7 +10,7 @@ import { FrameActions } from "./frame-actions";
 import { FrameTitle } from "./frame-title";
 import { LayoutGuide } from "./layout-guide";
 import { cn } from "../../lib/ui-utils";
-import { parseDesignBridgeMessage, postToDesignPage, type DesignBridgeMessage } from "../../shared/design-canvas/bridge-messages";
+import { parseDesignBridgeMessage, postToDesignPage, type DesignBridgeCommand, type DesignBridgeMessage } from "../../shared/design-canvas/bridge-messages";
 import { PageTextBar } from "./page-text-bar";
 import { designTweakState, withDesignTweakQuery, type DesignTweakState } from "../../shared/design-canvas/tweaks";
 import type { DesignFrame } from "../../shared/design-canvas/schema";
@@ -162,7 +162,11 @@ export function FileFrame({
       get pageKey() {
         return `${iframeRef.current?.getAttribute("src") ?? ""}#${pageLoads.current}`;
       },
-      post: (command) => postToDesignPage(iframeRef.current?.contentWindow, command),
+      post: (command) => {
+        // The app bridge's own commands (4b, S184) mean nothing to a design page.
+        if (command.type === "expect-update" || command.type === "edit-begin") return;
+        postToDesignPage(iframeRef.current?.contentWindow, command as DesignBridgeCommand);
+      },
       pagePoint: (clientX, clientY) => geometry()?.pagePoint(clientX, clientY) ?? null,
       screenRect: (page) => geometry()?.screenRect(page, frameId) ?? null,
     };

@@ -1163,3 +1163,88 @@ test("4a: the frame's scroll reaches the probe, and its page and screen points u
   // Document y 400 is 100 below the scrolled top: 50 screen pixels into the frame.
   assert.deepEqual([rect.x, rect.y, rect.width, rect.height], [120, 100, 100, 50]);
 });
+
+// Phase 4b (S153, S155, S176): the signals a save counts, and the updated dot.
+test("4b: hmr and a reload's ready are save signals, a mount's first ready isn't, and errors go to the feedback store", async () => {
+  const { frameFeedback, onFrameSignal } = await import("../app-frame-feedback");
+  setup();
+  const frame = appFrame();
+  render(<Harness frame={frame} />);
+  const { guest } = giveWindow(await liveIframe());
+  const heard: string[] = [];
+  const off = onFrameSignal((frameId) => {
+    if (frameId === frame.id) heard.push("signal");
+  });
+  post(guest, { type: "aiden-app:ready" });
+  assert.deepEqual(heard, [], "the first ready of this mount");
+  post(guest, { type: "aiden-app:hmr" });
+  post(guest, { type: "aiden-app:ready" });
+  assert.deepEqual(heard, ["signal", "signal"]);
+  off();
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 } });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Later" });
+  const error = frameFeedback(frame.id).error;
+  assert.deepEqual(error, { origin: "page", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 }, more: 1 });
+});
+
+test("4b: an updated frame has a dot with the hidden text Updated before its title", async () => {
+  const { markFrameUpdated } = await import("../app-frame-feedback");
+  setup();
+  const frame = appFrame();
+  render(<Harness frame={frame} />);
+  await liveIframe();
+  assert.equal(document.querySelector("[data-updated-dot]"), null);
+  act(() => markFrameUpdated(frame.id));
+  const dot = document.querySelector("[data-updated-dot]");
+  assert.ok(dot);
+  assert.equal(dot.textContent, "Updated");
+  assert.equal(dot.querySelector(".design-updated-dot")?.getAttribute("aria-hidden"), "true");
+});
+
+test("4b: the dot clears after 1 s at least half in view with the window focused, and not while the canvas is inert or the window is blurred", async () => {
+  const { frameFeedback, markFrameUpdated } = await import("../app-frame-feedback");
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    return { x: 0, y: 0, top: 0, left: 0, width: 400, height: 300, right: 400, bottom: 300, toJSON: () => ({}) } as DOMRect;
+  };
+  const hasFocus = document.hasFocus;
+  let focused = false;
+  document.hasFocus = () => focused;
+  let clock = 0;
+  try {
+    setup();
+    const frame = appFrame();
+    const view = render(
+      <div data-testid="host">
+        <Harness frame={frame} now={() => clock} />
+      </div>,
+    );
+    await liveIframe();
+    act(() => markFrameUpdated(frame.id));
+    const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+    // Blurred window: never seen.
+    for (let step = 0; step < 6; step += 1) {
+      clock += 400;
+      await wait(220);
+    }
+    assert.equal(frameFeedback(frame.id).updated, true, "blurred");
+    // Inert (the canvas hidden behind the stacked Chat pane): never seen.
+    focused = true;
+    view.getByTestId("host").setAttribute("inert", "");
+    for (let step = 0; step < 6; step += 1) {
+      clock += 400;
+      await wait(220);
+    }
+    assert.equal(frameFeedback(frame.id).updated, true, "inert");
+    view.getByTestId("host").removeAttribute("inert");
+    await waitFor(
+      async () => {
+        clock += 400;
+        assert.equal(frameFeedback(frame.id).updated, false);
+      },
+      { timeout: 3000, interval: 220 },
+    );
+    assert.equal(document.querySelector("[data-updated-dot]"), null);
+  } finally {
+    document.hasFocus = hasFocus;
+  }
+});

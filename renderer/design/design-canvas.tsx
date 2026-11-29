@@ -65,6 +65,7 @@ import { appRoutePlacer, type AppRouteSource } from "./app-route-picker";
 import { useAppPageActions } from "./app-page-actions";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { selectLiveFrames } from "./live-set-core";
+import { useAppSaveFeedback } from "./use-app-save-feedback";
 import {
   DesignNodeContext,
   DESIGN_DEFAULT_WIDTH,
@@ -502,6 +503,17 @@ function LoadedDesignCanvas({
       host?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true });
     });
   }, []);
+  // 4b (S153, S154): a save in a running app, told once; Show fits the frames it updated.
+  const savePageFrames = React.useMemo(() => framesOnPage(doc, pageId), [doc, pageId]);
+  const fitSaved = React.useCallback(
+    (frameIds: readonly string[]) => {
+      if (frameIds.length === 0) return;
+      void flow.current?.fitView({ nodes: frameIds.map((id) => ({ id })), padding: 0.15, duration: prefersReducedMotion() ? 0 : 300 });
+      focusCanvas();
+    },
+    [focusCanvas],
+  );
+  useAppSaveFeedback({ chatId, workspaceId, pageFrames: savePageFrames, live, fit: fitSaved });
   // 4a (S118): Inspect, a canvas tool beside Comment.
   const inspect = useDesignInspect({
     chatId,
