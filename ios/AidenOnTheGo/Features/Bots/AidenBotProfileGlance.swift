@@ -55,6 +55,21 @@ enum AidenBotProfileGlance {
 
     private static let workingWord = String(localized: "Working")
 
+    /// The newest time the chat itself saw the Bot at work: a message either
+    /// way, a turn that failed, or a memory save. The Bot list's "last active"
+    /// is only as new as the list, so a profile opened from the chat takes the
+    /// later of the two.
+    static func lastActivity(in entries: [AidenBotSessionEntry]) -> Date? {
+        entries.compactMap { entry -> Date? in
+            switch entry {
+            case let .message(message): message.createdAt?.date
+            case let .failedTurn(turn): turn.createdAt?.date
+            case let .memoryUpdate(_, createdAt, _): createdAt?.date
+            default: nil
+            }
+        }.max()
+    }
+
     private static func statusWord(sessionState: AidenBotSessionStateKind?, paused: Bool) -> String? {
         if paused || sessionState == .paused { return String(localized: "Paused") }
         switch sessionState {

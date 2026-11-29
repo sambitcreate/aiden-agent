@@ -379,7 +379,8 @@ struct AidenBotSessionChatView: View {
         .navigationDestination(isPresented: $isShowingProfile) {
             if let bot {
                 tools.profile(
-                    bot,
+                    // The chat may have seen the Bot work since the Bot list said.
+                    bot.lastActive(atLeast: AidenBotProfileGlance.lastActivity(in: model?.entries ?? [])),
                     opensMemory: profileOpensMemory,
                     onChanged: { Task { await loadSummary() } },
                     onDeleted: {
