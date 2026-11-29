@@ -326,6 +326,9 @@ private struct AidenDrawerShortcutButtonStyle: ButtonStyle {
     private struct Tile: View {
         let configuration: Configuration
         let stacked: Bool
+        /// One icon height for every tile, so the titles line up whatever
+        /// each symbol's own height.
+        @ScaledMetric(relativeTo: .title3) private var iconHeight: CGFloat = 26
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.aidenPalette) private var palette
         @Environment(\.aidenReduceMotion) private var reduceMotion
@@ -343,6 +346,7 @@ private struct AidenDrawerShortcutButtonStyle: ButtonStyle {
                         configuration.label
                             .labelStyle(.iconOnly)
                             .font(.title3)
+                            .frame(height: iconHeight)
                             .foregroundStyle(palette.secondary)
                         configuration.label
                             .labelStyle(.titleOnly)
