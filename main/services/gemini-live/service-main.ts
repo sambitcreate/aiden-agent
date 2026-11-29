@@ -199,7 +199,6 @@ export const geminiLiveService = new GeminiLiveService({
       );
     };
     const bridge = new GeminiLiveComputerUseBridge({
-      sessionId,
       controller,
       isAuthorized,
       onActivity: (active) =>

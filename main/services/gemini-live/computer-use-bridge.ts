@@ -33,7 +33,6 @@ export interface GeminiLiveComputerUseCall {
 }
 
 export interface GeminiLiveComputerUseBridgeOptions {
-  sessionId: string;
   controller: GeminiLiveComputerUseController;
   isAuthorized(): boolean | Promise<boolean>;
   onActivity?(active: boolean): void;

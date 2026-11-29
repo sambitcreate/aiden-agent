@@ -88,7 +88,6 @@ function harness(overrides: {
   const controller = overrides.controller ?? new FakeController();
   const responses: Array<{ id: string; response: Record<string, unknown> }> = [];
   const bridge = new GeminiLiveComputerUseBridge({
-    sessionId: "session-1",
     controller,
     isAuthorized: overrides.authorized ?? (() => true),
     sendResult: ({ id, response }) => responses.push({ id, response }),

@@ -300,14 +300,13 @@ test("only a prepared gated session declares and executes Aiden custom computer_
     credentials: { read: async () => ({ type: "api_key", key: "KEY_SENTINEL" }) },
     resolveModel: () => "gemini-3.1-flash-live-preview",
     createConnector: () => server.connector,
-    prepareComputerUse: async ({ authorization, sessionId }) => {
+    prepareComputerUse: async ({ authorization }) => {
       preparedRequests.push(Boolean(authorization));
       if (!authorization) return null;
       let sendResult:
         | ((value: { id: string; name: string; response: Record<string, unknown> }) => void)
         | null = null;
       const bridge = new GeminiLiveComputerUseBridge({
-        sessionId,
         controller,
         isAuthorized: () => true,
         sendResult: (value) => sendResult?.(value),
@@ -387,13 +386,12 @@ test("a Computer Use result produced during transport rotation fails the session
     credentials: { read: async () => ({ type: "api_key", key: "KEY_SENTINEL" }) },
     resolveModel: () => "gemini-3.1-flash-live-preview",
     createConnector: () => server.connector,
-    prepareComputerUse: async ({ authorization, sessionId }) => {
+    prepareComputerUse: async ({ authorization }) => {
       if (!authorization) return null;
       let sendResult:
         | ((value: { id: string; name: string; response: Record<string, unknown> }) => void)
         | null = null;
       bridge = new GeminiLiveComputerUseBridge({
-        sessionId,
         controller,
         isAuthorized: () => true,
         sendResult: (value) => sendResult?.(value),
@@ -499,13 +497,12 @@ test("gate revocation aborts issued approval and queued calls before controller 
         },
       };
     },
-    prepareComputerUse: async ({ authorization, sessionId }) => {
+    prepareComputerUse: async ({ authorization }) => {
       if (!authorization) return null;
       let sendResult:
         | ((value: { id: string; name: string; response: Record<string, unknown> }) => void)
         | null = null;
       bridge = new GeminiLiveComputerUseBridge({
-        sessionId,
         controller,
         isAuthorized: () => true,
         sendResult: (value) => sendResult?.(value),
