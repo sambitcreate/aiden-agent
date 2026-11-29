@@ -97,6 +97,7 @@ import {
   AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES,
   AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
   AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
+  AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_CURSOR_LENGTH,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_LIMIT,
   AIDEN_REMOTE_CHAT_TASKS_FEATURE,
@@ -168,6 +169,8 @@ import type { AidenRemoteGitService } from "./aiden-remote-git.js";
 import type { AidenRemoteScheduleService } from "./aiden-remote-schedules.js";
 import type { AidenRemoteMemorySettingsService } from "./aiden-remote-memory-settings.js";
 import type { AidenRemoteSpendingService } from "./aiden-remote-spending.js";
+import type { AidenRemoteLiveVoiceService } from "./aiden-remote-live-voice.js";
+import { AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_POST_BYTES, AIDEN_REMOTE_LIVE_VOICE_MAX_FRAME_BYTES } from "./aiden-remote-live-voice-protocol.js";
 import type { AidenRemoteBackgroundJobService } from "./aiden-remote-background-jobs.js";
 import type { AidenRemoteBotService } from "./aiden-remote-bots.js";
 import type { AidenRemoteApprovalSettingsService } from "./aiden-remote-approval-settings.js";
@@ -353,6 +356,11 @@ export interface AidenRemoteRouterDependencies {
   backgroundJobs?: Pick<AidenRemoteBackgroundJobService, "list" | "stop">;
   usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
   readAloud?: Pick<AidenRemoteTtsService, "status" | "start" | "read" | "stop">;
+  /**
+   * Live voice calls held by the computer (contract revision 72). Absent: the
+   * `/live` routes are `not_found` and `live:voice` is neither offered nor negotiable.
+   */
+  liveVoice?: Pick<AidenRemoteLiveVoiceService, "status" | "start" | "sendAudio" | "sendFrame" | "stop" | "serveEvents">;
   speech?: Pick<
     AidenRemoteSpeechService,
     "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe"
@@ -589,6 +597,7 @@ export type AidenRemoteRouteLabel =
   | "memorySettings"
   | "usage"
   | "readAloud"
+  | "liveVoice"
   | "speech"
   | "chats"
   | "chatSummaries"
@@ -723,6 +732,7 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<Record<AidenRemoteRouteLabel
   memorySettings: ["/memory/settings"],
   usage: ["/usage"],
   readAloud: ["/read-aloud", "/chats/:id/read-aloud", "/chats/:id/read-aloud/stop", "/chats/:id/read-aloud/audio/:jobId/:segment/:offset"],
+  liveVoice: ["/live", "/live/sessions", "/live/sessions/:id", "/live/sessions/:id/:action"],
   speech: ["/speech", "/speech/transcriptions", "/speech/models/:modelId/download", "/speech/models/:modelId"],
   chats: ["/chats"],
   chatSummaries: ["/chat-summaries"],
@@ -1812,6 +1822,11 @@ function streamSnapshotReasonsWired(dependencies: AidenRemoteRouterDependencies)
   return Boolean(dependencies.streams && dependencies.chats);
 }
 
+/** Revision 72: whether this host holds Live voice calls for phones (`live:voice`). */
+function liveVoiceWired(dependencies: AidenRemoteRouterDependencies): boolean {
+  return Boolean(dependencies.liveVoice);
+}
+
 /** Revision 70: whether a turn can save its selection as the chat's own (`chat:agent-slider`). */
 function agentSliderWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return dependencies.chats?.supportsAgentSlider === true;
@@ -2515,6 +2530,8 @@ function advertisedServerCapabilities(
     ...(streamSnapshotReasonsWired(dependencies) ? AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES : []),
     // Revision 70: offered while turns can save the chat's own model selection.
     ...(agentSliderWired(dependencies) ? AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES : []),
+    // Revision 72: offered to phones while Live is wired on this computer.
+    ...(liveVoiceWired(dependencies) && !isDesktopDevice(device) ? AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES : []),
     ...(device.acceptsProgressCapabilities === true
       ? AIDEN_REMOTE_PROGRESS_CAPABILITIES.filter((capability) =>
           progressCapabilitySupported(dependencies, capability),
@@ -3043,6 +3060,14 @@ export function createAidenRemoteRequestHandler(
             // Revision 70: offered while turns can save the chat's own model selection.
             if (!agentSliderWired(dependencies)) {
               throw new AidenRemoteServiceError("not_found", "The Agent Slider is unavailable on this Aiden installation.", 404);
+            }
+          } else if ((AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 72: phones only, and only while Live is wired on this computer.
+            if (isDesktopDevice(device)) {
+              throw new AidenRemoteServiceError("capability_denied", "Live voice calls are made from a paired phone.", 403);
+            }
+            if (!liveVoiceWired(dependencies)) {
+              throw new AidenRemoteServiceError("not_found", "Live voice is unavailable on this Aiden installation.", 404);
             }
           } else if (capability === "simulators:control") {
             // Refuse non-desktops first so they never learn whether this Mac has simulators.
@@ -4895,6 +4920,52 @@ export function createAidenRemoteRequestHandler(
           const body = await readJsonBody(request, 4096);
           writeJson(response, 200, readAloudStopMatch ? service.stop(authority, body) : await service.start(authority, body));
         } else throw new AidenRemoteServiceError("not_found", "Read Aloud is set up in Aiden Agent on your computer.", 404);
+        return;
+      }
+      const liveSessionMatch = /^\/live\/sessions\/(live_[A-Za-z0-9_-]{16,64})(?:\/(events|audio|frames))?$/u.exec(path);
+      if (path === "/live" || path === "/live/sessions" || liveSessionMatch) {
+        requireNoQuery(query);
+        route = "liveVoice";
+        const service = dependencies.liveVoice;
+        if (!service) {
+          // An unwired host has no Live routes at all, whatever the device holds.
+          deviceIdSuffix = (await authenticate(request, dependencies.devices, "server:read")).id.slice(-8);
+          throw new AidenRemoteServiceError("not_found", "Live voice is unavailable on this Aiden installation.", 404);
+        }
+        const device = await authenticate(request, dependencies.devices, "live:voice");
+        deviceIdSuffix = device.id.slice(-8);
+        if (isDesktopDevice(device)) throw new AidenRemoteServiceError("capability_denied", "Live voice calls are made from a paired phone.", 403);
+        const authority = {
+          deviceId: device.id,
+          current: () => { try { dependencies.devices.acquireDeviceAuthorization(device.id, false)(); return true; } catch { return false; } },
+        };
+        const method = request.method;
+        const part = liveSessionMatch?.[2];
+        if (path === "/live" && method === "GET") {
+          writeJson(response, 200, await service.status());
+        } else if (path === "/live/sessions" && method === "POST") {
+          writeJson(response, 201, await service.start(authority, await readJsonBody(request, 256)));
+        } else if (liveSessionMatch && part === undefined && method === "DELETE") {
+          service.stop(authority, liveSessionMatch[1]!);
+          response.writeHead(204, responseHeaders());
+          response.end();
+        } else if (liveSessionMatch && part === "events" && method === "GET") {
+          service.serveEvents(authority, liveSessionMatch[1]!, response);
+        } else if (liveSessionMatch && (part === "audio" || part === "frames") && method === "POST") {
+          const audio = part === "audio";
+          const type = String(request.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+          if (type !== (audio ? "application/octet-stream" : "image/jpeg")) {
+            throw new AidenRemoteServiceError("invalid_request", audio ? "Live audio is sent as application/octet-stream." : "A Live camera still is sent as image/jpeg.", 415);
+          }
+          const body = await readRawBody(request, audio ? AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_POST_BYTES : AIDEN_REMOTE_LIVE_VOICE_MAX_FRAME_BYTES);
+          if (!body) throw new AidenRemoteServiceError("payload_too_large", audio ? "Post at most 400 ms of Live audio at a time." : "That camera still is too large.", 413);
+          if (audio) service.sendAudio(authority, liveSessionMatch[1]!, body);
+          else service.sendFrame(authority, liveSessionMatch[1]!, body);
+          response.writeHead(204, responseHeaders());
+          response.end();
+        } else {
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        }
         return;
       }
       if (path === "/speech" && request.method === "GET") {

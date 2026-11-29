@@ -230,6 +230,59 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertFalse(picker.pick("mini"))
     }
 
+    // MARK: Home's Live call
+
+    /// Two Macs offer Live calls; `liveOn` names the ones that do.
+    private func liveVoiceCoordinator(liveOn: Set<String>) async -> AidenRemoteCoordinator {
+        let installations = [("studio", "Studio"), ("laptop", "Laptop")].map { id, name in
+            var installation = AidenDemoHosts.installation(instanceId: id, name: name)
+            if liveOn.contains(id) {
+                installation.deviceCapabilities.append(.liveVoice)
+                installation.serverCapabilities?.append(.liveVoice)
+            }
+            return installation
+        }
+        coordinator = makeCoordinator(installations)
+        await connectAll()
+        return coordinator
+    }
+
+    func testHomesLiveCallGoesToTheComputerPickedOnHome() async throws {
+        let coordinator = await liveVoiceCoordinator(liveOn: ["studio", "laptop"])
+        let picker = picker()
+        XCTAssertEqual(AidenLiveVoiceTarget.picked(by: picker, in: coordinator)?.instanceId, "studio", "The default, while it's picked")
+
+        XCTAssertTrue(picker.pick("laptop"))
+
+        XCTAssertEqual(
+            AidenLiveVoiceTarget.picked(by: picker, in: coordinator),
+            AidenLiveVoiceTarget(instanceId: "laptop", name: "Laptop"),
+            "The call goes where Send would, never to the first Mac that offers Live"
+        )
+    }
+
+    func testNoLiveCallWhenThePickedComputerCantTakeOne() async throws {
+        let coordinator = await liveVoiceCoordinator(liveOn: ["studio"])
+        let picker = picker()
+        XCTAssertTrue(picker.pick("laptop"))
+
+        XCTAssertNil(AidenLiveVoiceTarget.picked(by: picker, in: coordinator), "Another Mac's Live never stands in for the picked one")
+
+        XCTAssertTrue(picker.pick("studio"))
+        try await takeOffline("studio")
+        XCTAssertNil(AidenLiveVoiceTarget.picked(by: picker, in: coordinator), "An offline Mac takes no call")
+    }
+
+    func testAHiddenComputerTakesNoLiveCallFromHome() async throws {
+        let coordinator = await liveVoiceCoordinator(liveOn: ["studio"])
+        preferences.update("studio") { $0.isHidden = true }
+
+        let picker = picker()
+
+        XCTAssertEqual(picker.target?.instanceId, "laptop")
+        XCTAssertNil(AidenLiveVoiceTarget.picked(by: picker, in: coordinator), "Hiding a Mac keeps Home's Live off it")
+    }
+
     func testReadingAMachineWritesNoAppearance() throws {
         _ = picker().machines
 

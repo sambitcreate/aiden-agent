@@ -750,15 +750,20 @@ final class AidenHomeComposerModel {
 struct AidenHomeComposerSlot: View {
     let flow: AidenNewWorkChatFlow
     let model: AidenHomeComposerModel
+    /// Revision 72: with it, an empty field offers a Live call in Send's place
+    /// while the picked computer is connected and offers one.
+    var liveVoice: AidenRemoteCoordinator? = nil
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
     /// The keyboard is up: the person has opened the composer.
     @State private var isComposing = false
     @State private var showsEnvironment = false
+    @State private var live = AidenLiveVoiceLauncher()
 
     var body: some View {
         let picker = flow.homePicker
+        let liveTarget = liveVoice.flatMap { AidenLiveVoiceTarget.picked(by: picker, in: $0) }
         AidenComposerSurface(
             session: model.session,
             config: .home(),
@@ -769,17 +774,25 @@ struct AidenHomeComposerSlot: View {
                 sendLabel: String(localized: "Start chat"),
                 micIsEnabled: hasMachine,
                 micLabel: String(localized: "New voice chat"),
-                micHint: String(localized: "Starts a chat you talk to.")
+                micHint: String(localized: "Starts a chat you talk to."),
+                idleAction: liveTarget.map(AidenLiveVoiceLauncher.idleAction(for:))
             ),
             onSend: { model.send(using: flow) },
             onStop: nil,
             onToggleVoice: { AidenForegroundIntentRouter.shared.submit(homeAction: .newChatVoice) },
+            onIdleAction: liveTarget.flatMap { target in
+                liveVoice.map { coordinator in { live.open(target, coordinator: coordinator) } }
+            },
             accessory: { accessory(picker) }
         )
         // A container of its own, so the status and notice keep their own
         // identifiers instead of taking this one.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.composer")
+        .aidenLiveVoiceCover(live)
+        .task(id: liveTarget) {
+            if let liveVoice { live.openDemoOnLaunch(liveTarget, coordinator: liveVoice) }
+        }
         .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: showsChips(picker))
         .onChange(of: model.session.text) { model.textChanged() }
         .onAppear { model.aim(picker) }

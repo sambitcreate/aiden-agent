@@ -9704,6 +9704,193 @@
           }
         }
       }
+    },
+    "/live": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "getLiveVoiceStatus",
+        "x-aiden-capability": "live:voice",
+        "description": "Revision 72. Requires the negotiated live:voice opt-in, which a host offers only to phones and only while Live is wired on the computer. The computer holds the Live session with its own Google credential; the phone never receives the key and cannot choose a model or voice. Nothing is stored: audio, stills and captions exist only for the call. Reads only local settings and the local credential store; contacts no provider.",
+        "responses": {
+          "200": {
+            "description": "LiveVoiceStatus",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveVoiceStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/live/sessions": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "startLiveVoiceSession",
+        "x-aiden-capability": "live:voice",
+        "description": "Revision 72. Requires the negotiated live:voice opt-in, which a host offers only to phones and only while Live is wired on the computer. The computer holds the Live session with its own Google credential; the phone never receives the key and cannot choose a model or voice. Nothing is stored: audio, stills and captions exist only for the call. Starts a call only on an explicit tap. A phone holds one call; starting another ends the earlier one with reason replaced. The host holds a bounded number of calls (rate_limited when full). The answer returns at once; ready or ended follows on the event stream.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveVoiceStartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "LiveVoiceSession",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveVoiceSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/live/sessions/{liveSessionId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "$ref": "#/components/parameters/LiveSessionId"
+        }
+      ],
+      "delete": {
+        "operationId": "stopLiveVoiceSession",
+        "x-aiden-capability": "live:voice",
+        "description": "Ends the call. Ending a call that already ended, or one this device does not hold, is not an error.",
+        "responses": {
+          "204": {
+            "description": "Ended"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/live/sessions/{liveSessionId}/events": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "$ref": "#/components/parameters/LiveSessionId"
+        }
+      ],
+      "get": {
+        "operationId": "liveVoiceSessionEvents",
+        "x-aiden-capability": "live:voice",
+        "description": "The call's single event stream; a newer reader takes over and the older one ends. Each data frame is one LiveVoiceEvent. Heartbeats are SSE comment frames. The stream finishes after the ended event, and the call is then forgotten (stream_gone afterwards). There is no replay: a reader that reconnects gets only what is still queued.",
+        "responses": {
+          "200": {
+            "description": "Live voice event stream of LiveVoiceEvent frames.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/live/sessions/{liveSessionId}/audio": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "$ref": "#/components/parameters/LiveSessionId"
+        }
+      ],
+      "post": {
+        "operationId": "sendLiveVoiceAudio",
+        "x-aiden-capability": "live:voice",
+        "description": "Microphone audio: mono 16-bit little-endian PCM at 16 kHz, in whole 40 ms (1,280-byte) chunks, at most 12,800 bytes a post. The host paces chunks to the provider and keeps only about the newest second when a phone sends faster. A call with no audio for a minute ends with reason idle.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "maxLength": 12800
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Queued"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/live/sessions/{liveSessionId}/frames": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "$ref": "#/components/parameters/LiveSessionId"
+        }
+      ],
+      "post": {
+        "operationId": "sendLiveVoiceFrame",
+        "x-aiden-capability": "live:voice",
+        "description": "One camera still as a JPEG of at most 1,000,000 bytes, only when LiveVoiceSession.camera is true and the person turned the camera on. At most one still a second reaches the provider; faster stills replace each other.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "maxLength": 1000000
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Accepted"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -9887,6 +10074,15 @@
           "minLength": 1,
           "maxLength": 160,
           "pattern": "^[A-Za-z0-9._:-]+$"
+        }
+      },
+      "LiveSessionId": {
+        "name": "liveSessionId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^live_[A-Za-z0-9_-]{16,64}$"
         }
       }
     },
@@ -10486,7 +10682,8 @@
                 "chat:continue-in-new-chat",
                 "stream:snapshot-reasons",
                 "approval:plain-words",
-                "chat:agent-slider"
+                "chat:agent-slider",
+                "live:voice"
               ]
             },
             "uniqueItems": true
@@ -10552,7 +10749,8 @@
                 "chat:continue-in-new-chat",
                 "stream:snapshot-reasons",
                 "approval:plain-words",
-                "chat:agent-slider"
+                "chat:agent-slider",
+                "live:voice"
               ]
             },
             "uniqueItems": true
@@ -10724,7 +10922,8 @@
                 "chat:continue-in-new-chat",
                 "stream:snapshot-reasons",
                 "approval:plain-words",
-                "chat:agent-slider"
+                "chat:agent-slider",
+                "live:voice"
               ]
             },
             "uniqueItems": true
@@ -10799,7 +10998,8 @@
                 "chat:continue-in-new-chat",
                 "stream:snapshot-reasons",
                 "approval:plain-words",
-                "chat:agent-slider"
+                "chat:agent-slider",
+                "live:voice"
               ]
             },
             "uniqueItems": true
@@ -26106,6 +26306,266 @@
           }
         },
         "additionalProperties": false
+      },
+      "LiveVoiceStatus": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "available",
+              "camera",
+              "maxDurationSeconds"
+            ],
+            "properties": {
+              "available": {
+                "const": true
+              },
+              "camera": {
+                "type": "boolean",
+                "description": "Whether camera stills may join a call on this computer."
+              },
+              "maxDurationSeconds": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "available",
+              "reason",
+              "message"
+            ],
+            "properties": {
+              "available": {
+                "const": false
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "disabled",
+                  "missing_google_credential",
+                  "google_oauth_unsupported",
+                  "google_api_key_invalid",
+                  "unavailable"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              }
+            }
+          }
+        ]
+      },
+      "LiveVoiceStartRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "description": "Always empty: the computer picks the model, voice and limits."
+      },
+      "LiveVoiceSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sessionId",
+          "input",
+          "output",
+          "camera",
+          "maxDurationSeconds"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "pattern": "^live_[A-Za-z0-9_-]{16,64}$"
+          },
+          "input": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "encoding",
+              "sampleRate",
+              "channels",
+              "chunkMs",
+              "maxBytesPerPost"
+            ],
+            "properties": {
+              "encoding": {
+                "const": "pcm_s16le"
+              },
+              "sampleRate": {
+                "const": 16000
+              },
+              "channels": {
+                "const": 1
+              },
+              "chunkMs": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "maxBytesPerPost": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          "output": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "encoding",
+              "sampleRate",
+              "channels"
+            ],
+            "properties": {
+              "encoding": {
+                "const": "pcm_s16le"
+              },
+              "sampleRate": {
+                "const": 24000
+              },
+              "channels": {
+                "const": 1
+              }
+            }
+          },
+          "camera": {
+            "type": "boolean"
+          },
+          "maxDurationSeconds": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "LiveVoiceEvent": {
+        "description": "Captions arrive as whole lines: line counts from 1 within the call, and a later caption with the same line replaces its text; final means the line will not change again. interrupted means the person spoke over the reply: drop reply audio not yet played.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "ready"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "data"
+            ],
+            "properties": {
+              "type": {
+                "const": "audio"
+              },
+              "data": {
+                "type": "string",
+                "contentEncoding": "base64",
+                "maxLength": 128000,
+                "description": "Reply audio: mono 16-bit little-endian PCM at 24 kHz."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "line",
+              "role",
+              "text",
+              "final"
+            ],
+            "properties": {
+              "type": {
+                "const": "caption"
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "model"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "final": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "interrupted"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "turn_complete"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "reason"
+            ],
+            "properties": {
+              "type": {
+                "const": "ended"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "replaced",
+                  "time_limit",
+                  "idle",
+                  "revoked",
+                  "host_stopped",
+                  "failed"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              }
+            }
+          }
+        ]
       }
     }
   }

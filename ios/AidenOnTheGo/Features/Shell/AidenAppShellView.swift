@@ -811,7 +811,7 @@ struct AidenAppShellView: View {
         .toolbar(tabChrome == .dock ? .hidden : .automatic, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if showsHome, !hasNoComputers {
-                AidenHomeComposerSlot(flow: newWork, model: homeComposer)
+                AidenHomeComposerSlot(flow: newWork, model: homeComposer, liveVoice: coordinator)
                     .padding(.horizontal, AidenSpacing.m)
                     .padding(.bottom, AidenSpacing.s)
             }

@@ -45,7 +45,7 @@ Efforts are S (up to a day), M (a few days), L (a week or more) and XL (a projec
 | 07 | Inbox: triage, with All / Needs you / Done | Inbox tab list | 1A | UI + client (Option A) or server (Option B) | L |
 | 13 | New chat sheet | Compose flow | 1B | UI-only | M |
 | 05 / 20 | Agent slider: composer chip, track and Settings page | Model `Menu` with an effort submenu (`AidenChatComposer.swift:197-274`) | 1B | Server contract + UI on iOS and Android | L |
-| 09 | Live voice: a call relayed through the computer, no screen share | Dictation in the composer only | 1B | Server contract (Live voice relay) + client | XL |
+| 09 | Live voice: a call relayed through the computer, no screen share (built 2026-11-27 as revision 72, `live:voice`; see [Live voice through the computer](#live-voice-through-the-computer)) | Dictation in the composer only | 1B | Server contract (Live voice relay) + client | XL |
 | 04 | Bot chat: intro header, status chip, suggestion cards, inline actions | Bot chat | 2A | UI + demo; memory text is a server contract | M |
 | 06 | Meet your Bot: a hatch flow of look, then name, then computer | New Bot form | 2A | UI-only (`POST /bots` already takes `avatar`) | M |
 | 10 | Bots gallery grid and templates | Bots list | 2A | UI; "Done" tiles need a server contract | M (M+ with Done) |
@@ -373,6 +373,17 @@ These answers override the recommendations below where they differ.
 - **Phone UI.** Concept 09's call screen with Mute, End and a transcript, but no screen-share button. It uses `AidenVoiceRings` and `AidenAudioLevelMeter`, and drives Aurora's Listening state.
 - **Gating.** It is shown only when the host advertises the Live feature and the device has a new Live grant. The host's existing Live kill switch (`AIDEN_EXPERIMENTAL_GEMINI_LIVE=0`) turns it off.
 - **Server batch.** Live voice relay (+1 revision, iOS, Android decode and fixtures). `aiden serve` support is a separate decision, because it has no Live session today.
+- **Built 2026-11-27 (revision 72, provisional).**
+  - **Host.** `main/services/aiden-remote-live-voice.ts` holds up to four calls, one per phone, with the computer's own Google API key, approved Live model and chosen voice. It reads the key locally and opens nothing until a phone posts `POST /live/sessions`. A Google sign-in (OAuth) isn't used, and `GET /live` says so. The phone gets fixed sentences for a failed start, never the provider's own text.
+  - **Routes.** `GET /live`, `POST /live/sessions`, audio and still-frame posts, an SSE event stream and `DELETE`, behind the phone-only `live:voice` opt-in. The phone sends whole 40 ms chunks of 16 kHz PCM, up to ten per post, and gets 24 kHz PCM back. A call ends after 15 minutes, or after 60 seconds without audio. A muted or paused phone sends silence, at least every 15 seconds, so a held call isn't ended as idle. See "Live voice on phones, revision 72" in [the Remote API doc](../aiden-remote-api-v1.md).
+  - **Changes from the plan.**
+    - A call isn't tied to a chat.
+    - No feature token was added (the server-feature budget is full). Whether to add one is an open owner decision; see [Open questions](#open-questions-for-the-owner).
+    - The kill switch, the Settings Aiden Live switch and the absence of an approved Live model each keep `live:voice` unadvertised or `GET /live` unavailable.
+    - There's no LAN or relay latency measurement yet. The 40 ms chunks batched into posts of up to 400 ms are the first guess.
+  - **Phone.** Home's composer shows a waveform Live button in Send's place while the field is empty (the concept's trailing dark waveform slot), only while the computer picked on Home is connected and offers `live:voice` (another computer's Live never stands in for it). Tapping it opens a full-screen call with Aiden, not a Bot: Aiden's avatar rings that follow the speech level, the caption card scrolling inside a capped height so the controls stay on screen, the last two caption lines, Camera (one still from the camera, when the computer allows it), Mute and End. `AidenLiveVoiceAudioEngine` records and plays through `AVAudioEngine` with voice processing. It pauses for a phone call or Siri, and it ends the call when the app goes to the background. VoiceOver announces a pause, a resume and the end of a call.
+  - **Android** decodes the contract only.
+  - **Demo.** `-AidenDemoLiveVoice` offers calls on the demo Macs with simulated levels and captions, and opens no microphone.
 
 ### Workspace artifacts
 
@@ -403,6 +414,8 @@ The owner answered several of these on 2026-11-24; see [Owner decisions](#owner-
 6. **Agent slider.** The plans index says the owner is building the phone slider by hand (`docs/plans/README.md:91`). Should this plan schedule the slider, or only reserve the chip slot? *Recommend reserving the slot and planning the server batch only.*
 7. **Voice.** Turn-based voice for v1 (dictate, send, Read Aloud), or true Gemini Live through the Mac (XL)? Can the screen-share button go? *Recommend turn-based v1 and dropping screen share.*
 8. **Hold to talk.** On release, keep the words in the field or send them? *Recommend keeping them in the field.*
+
+**Open, 2026-11-27: Live voice feature token.** Revision 72 shipped `live:voice` as a phone opt-in that the host lists in `serverCapabilities`, with no `/server` feature token, because the server-feature budget is full. Should a token be added, freeing a slot, so a client can tell from `/server` alone? *Recommend leaving it out until the budget is reworked.* This is the owner's call.
 
 **Bots**
 

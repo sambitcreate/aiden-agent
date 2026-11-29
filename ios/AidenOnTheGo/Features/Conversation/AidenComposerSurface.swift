@@ -61,6 +61,16 @@ struct AidenComposerControls: Equatable {
     var micLabel = String(localized: "Start voice input")
     var micHint: String? = nil
     var submitsOnReturn = false
+    /// What takes Send's place while there's nothing to send (Home's Live call).
+    var idleAction: AidenComposerIdleAction? = nil
+}
+
+/// A filled action shown in Send's place while the field is empty.
+struct AidenComposerIdleAction: Equatable {
+    var label: String
+    var hint: String
+    var systemImage: String
+    var identifier: String
 }
 
 enum AidenComposerLayout {
@@ -130,6 +140,7 @@ struct AidenComposerSurface<
     private let onSend: () -> Void
     private let onStop: (() -> Void)?
     private let onToggleVoice: (() -> Void)?
+    private let onIdleAction: (() -> Void)?
     private let accessory: Accessory
     private let attachButton: AttachButton
     private let modelChip: ModelChip
@@ -143,6 +154,7 @@ struct AidenComposerSurface<
         onSend: @escaping () -> Void,
         onStop: (() -> Void)?,
         onToggleVoice: (() -> Void)? = nil,
+        onIdleAction: (() -> Void)? = nil,
         @ViewBuilder accessory: () -> Accessory = { EmptyView() },
         @ViewBuilder attachButton: () -> AttachButton = { EmptyView() },
         @ViewBuilder modelChip: () -> ModelChip = { EmptyView() },
@@ -155,6 +167,7 @@ struct AidenComposerSurface<
         self.onSend = onSend
         self.onStop = onStop
         self.onToggleVoice = onToggleVoice
+        self.onIdleAction = onIdleAction
         self.accessory = accessory()
         self.attachButton = attachButton()
         self.modelChip = modelChip()
@@ -312,6 +325,8 @@ struct AidenComposerSurface<
         if let onStop {
             busyControl
             AidenComposerStopButton(label: controls.stopLabel, isEnabled: controls.canStop, action: onStop)
+        } else if let idle = controls.idleAction, let onIdleAction, !session.hasContent, !session.isRecording {
+            AidenComposerIdleActionButton(idle: idle, action: onIdleAction)
         } else {
             AidenComposerSendButton(
                 label: controls.sendLabel,
@@ -369,6 +384,26 @@ struct AidenComposerSendButton: View {
         .buttonStyle(AidenSolidFillButtonStyle(shape: Circle()))
         .disabled(!isEnabled)
         .accessibilityLabel(label)
+    }
+}
+
+/// The idle action in Send's place, in Send's own filled circle.
+struct AidenComposerIdleActionButton: View {
+    @AidenComposerActionSize private var actionSize
+    let idle: AidenComposerIdleAction
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: idle.systemImage)
+                .font(.body.weight(.semibold))
+                .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
+                .frame(width: actionSize, height: actionSize)
+        }
+        .buttonStyle(AidenSolidFillButtonStyle(shape: Circle()))
+        .accessibilityLabel(idle.label)
+        .accessibilityHint(idle.hint)
+        .accessibilityIdentifier(idle.identifier)
     }
 }
 

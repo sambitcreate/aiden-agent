@@ -574,7 +574,8 @@ final class AidenHostConnection {
     /// `bot:memory-text` (revision 71), then continuity watches, Open work, routine models and peers (revision 59),
     /// followed by messaging, access requests, plans and allowed lists (revisions 54–57),
     /// then the five revision-61 Bot UX opt-ins, one call each, then
-    /// `approval:plain-words` (revision 69), which needs `approval:cards`.
+    /// `approval:plain-words` (revision 69), which needs `approval:cards`,
+    /// then `live:voice` (revision 72), which a Mac offers only to phones.
     static let capabilitiesAskedForAlone: [[AidenRemoteCapability]] = [
         [.botHandoffs, .botHandoffNotes, .botHandoffOnMac],
         [.scheduleCards],
@@ -603,6 +604,7 @@ final class AidenHostConnection {
         [.botSuggestions],
         [.botTemplates],
         [.approvalPlainWords],
+        [.liveVoice],
     ]
 
     /// Contract revisions 37 and 39: `bot:handoffs` and `schedule:cards` are

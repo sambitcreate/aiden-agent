@@ -54,6 +54,7 @@ import {
   ASSISTANT_AUTOMATION_TOOL_NAME,
 } from "../../renderer/shared/assistant.js";
 import { AIDEN_REMOTE_MAX_SPEECH_REQUEST_BYTES } from "./aiden-remote-speech-codec.js";
+import { parseAidenRemoteLiveVoiceEvent, parseAidenRemoteLiveVoiceStartResponse } from "./aiden-remote-live-voice-protocol.js";
 import type { AidenRemoteApprovalSchedule } from "./aiden-remote-approval-schedule.js";
 
 /** The card the stream service builds when the route asks for one. */
@@ -158,6 +159,8 @@ async function fixture(options: {
   hostOs?: NodeJS.Platform;
   /** Contract revision 71: keep-awake methods merged into the schedule service. */
   keepAwake?: Pick<NonNullable<import("./aiden-remote-router.js").AidenRemoteRouterDependencies["schedules"]>, "keepAwake" | "updateKeepAwake" | "supportsKeepAwake">;
+  /** Contract revision 72: the host relays Live voice calls for phones. */
+  liveVoice?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["liveVoice"];
 } = {}) {
   const logs: unknown[] = [];
   const calls: string[] = [];
@@ -335,7 +338,8 @@ async function fixture(options: {
               capability !== "bot:needs-you" &&
               capability !== "bot:last-active" &&
               capability !== "bot:memory-text" &&
-              capability !== "chat:agent-slider",
+              capability !== "chat:agent-slider" &&
+              capability !== "live:voice",
           )
         ) {
           return null;
@@ -661,6 +665,7 @@ async function fixture(options: {
     ...(options.workspaceArtifacts ? { workspaceArtifacts: options.workspaceArtifacts } : {}),
     ...(options.hostKind ? { hostKind: options.hostKind } : {}),
     ...(options.hostOs ? { hostOs: options.hostOs } : {}),
+    ...(options.liveVoice ? { liveVoice: options.liveVoice } : {}),
     models: {
       list: async () => ({
         providers: [{
@@ -4347,6 +4352,7 @@ function concreteRequestPath(template: string): string {
     .map((segment) => {
       if (!segment.startsWith(":")) return segment;
       parameterIndex += 1;
+      if (template.startsWith("/live/sessions/")) return segment === ":id" ? `live_${"l".repeat(20)}` : "events";
       switch (segment) {
         case ":fileId":
           return `file_${"f".repeat(43)}`;
@@ -8292,5 +8298,111 @@ test("revision 71: a workspace's saved pages list by name and open as sandboxed 
     assert.equal((await fetch(`${unwired.base}/workspaces/workspace-1/artifacts`, { headers })).status, 404);
   } finally {
     await unwired.close();
+  }
+});
+
+test("live:voice is offered to phones while Live is wired, and a holder relays a call's audio, stills and events", async () => {
+  const { AidenRemoteLiveVoiceService } = await import("./aiden-remote-live-voice.js");
+  const headers = { authorization: `Bearer ${"a".repeat(43)}`, "aiden-protocol-version": "1" };
+  const sent: { audio: number[]; frames: number[]; stopped: string[] } = { audio: [], frames: [], stopped: [] };
+  const timer: { tick: (() => void) | null } = { tick: null };
+  const live = new AidenRemoteLiveVoiceService({
+    enabled: () => true,
+    credential: async () => ({ apiKey: "local-test-key" }),
+    camera: () => true,
+    createProtocol: ({ onEvent }) => ({
+      start: async () => onEvent({ type: "ready" }),
+      sendAudio: (pcm: Uint8Array) => { sent.audio.push(pcm.byteLength); },
+      sendJpeg: (jpeg: Uint8Array) => { sent.frames.push(jpeg.byteLength); return "sent" as const; },
+      stop: (reason = "user") => { sent.stopped.push(reason); },
+    }),
+    scheduler: { every: (_ms, callback) => { timer.tick = callback; return () => { timer.tick = null; }; } },
+  });
+  const negotiate = {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ accepts: ["live:voice"] }),
+  };
+  for (const [deviceType, wired, offered, negotiated] of [
+    ["iphone", true, true, 200],
+    ["android", true, true, 200],
+    ["mac", true, false, 403],
+    ["iphone", false, false, 404],
+  ] as const) {
+    const app = await fixture({ capabilities: ["server:read", "chat:read"], acceptsProgressCapabilities: true, deviceType, ...(wired ? { liveVoice: live } : {}) });
+    try {
+      const server = await (await fetch(`${app.base}/server`, { headers })).json();
+      assert.equal(server.serverCapabilities.includes("live:voice"), offered, `${deviceType} wired=${wired}`);
+      assert.equal(server.features.some((feature: string) => feature.includes("live")), false, "no feature token is spent on it");
+      const status = await fetch(`${app.base}/live`, { headers });
+      assert.equal(status.status, wired ? 403 : 404, "the routes need the negotiated grant");
+      assert.equal((await fetch(`${app.base}/device/capabilities`, negotiate)).status, negotiated);
+    } finally {
+      await app.close();
+    }
+  }
+
+  const desktop = await fixture({ capabilities: ["server:read", "live:voice"], deviceType: "mac", liveVoice: live });
+  try {
+    const refused = await fetch(`${desktop.base}/live`, { headers });
+    assert.equal(refused.status, 403);
+    assert.equal((await refused.json()).error.code, "capability_denied");
+  } finally {
+    await desktop.close();
+  }
+
+  const phone = await fixture({ capabilities: ["server:read", "live:voice"], deviceType: "iphone", liveVoice: live });
+  const json = { ...headers, "content-type": "application/json" };
+  try {
+    assert.deepEqual(await (await fetch(`${phone.base}/live`, { headers })).json(), { available: true, camera: true, maxDurationSeconds: 900 });
+    const choosy = await fetch(`${phone.base}/live/sessions`, { method: "POST", headers: json, body: JSON.stringify({ model: "any" }) });
+    assert.equal(choosy.status, 400, "a phone cannot pick the model or voice");
+    const started = await fetch(`${phone.base}/live/sessions`, { method: "POST", headers: json, body: "{}" });
+    assert.equal(started.status, 201);
+    const session = parseAidenRemoteLiveVoiceStartResponse(await started.json());
+    const at = (part = "") => `${phone.base}/live/sessions/${session.sessionId}${part}`;
+
+    const wrongType = await fetch(at("/audio"), { method: "POST", headers: json, body: "{}" });
+    assert.equal(wrongType.status, 415);
+    const tooLong = await fetch(at("/audio"), {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/octet-stream" },
+      body: new Uint8Array(session.input.maxBytesPerPost + 1_280),
+    });
+    assert.equal(tooLong.status, 413);
+    await new Promise((resolve) => setImmediate(resolve));
+    const audio = await fetch(at("/audio"), {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/octet-stream" },
+      body: new Uint8Array(1_280 * 2),
+    });
+    assert.equal(audio.status, 204);
+    timer.tick?.();
+    timer.tick?.();
+    assert.deepEqual(sent.audio, [1_280, 1_280], "the host paces whole chunks to the provider");
+
+    const still = new Uint8Array([0xff, 0xd8, 1, 2, 3, 0xff, 0xd9]);
+    const frame = await fetch(at("/frames"), { method: "POST", headers: { ...headers, "content-type": "image/jpeg" }, body: still });
+    assert.equal(frame.status, 204);
+    assert.deepEqual(sent.frames, [still.byteLength]);
+
+    assert.equal((await fetch(at(), { method: "DELETE", headers })).status, 204);
+    const events = await fetch(at("/events"), { headers });
+    assert.equal(events.status, 200);
+    assert.match(events.headers.get("content-type") ?? "", /^text\/event-stream/u);
+    const frames = (await events.text())
+      .split("\n\n")
+      .map((block) => block.split("\n").find((line) => line.startsWith("data: "))?.slice(6))
+      .filter((data): data is string => data !== undefined)
+      .map((data) => parseAidenRemoteLiveVoiceEvent(JSON.parse(data)));
+    assert.deepEqual(frames, [{ type: "ready" }, { type: "ended", reason: "user" }]);
+    assert.deepEqual(sent.stopped, ["user"]);
+
+    const gone = await fetch(at("/audio"), { method: "POST", headers: { ...headers, "content-type": "application/octet-stream" }, body: new Uint8Array(1_280) });
+    assert.equal(gone.status, 410, "an ended call takes no more audio");
+    assert.equal((await gone.json()).error.code, "stream_gone");
+  } finally {
+    await phone.close();
+    live.close();
   }
 });

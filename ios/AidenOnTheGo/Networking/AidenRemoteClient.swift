@@ -1829,6 +1829,7 @@ final class AidenRemoteClient: @unchecked Sendable {
             .appControlsRead, .appControlsRespond, .scheduleCards, .chatJobs, .attachmentsRaw, .chatNewWorktree,
             .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider,
             .botLastActive, .botMemoryText,
+            .liveVoice,
         ]).union(AidenRemoteCapability.botUX)
         guard !accepts.isEmpty,
               Set(accepts).count == accepts.count,
@@ -4968,5 +4969,62 @@ final class AidenUploadProgressDelegate: NSObject, URLSessionTaskDelegate, Senda
     ) {
         guard totalBytesExpectedToSend > 0 else { return }
         onProgress(min(1, max(0, Double(totalBytesSent) / Double(totalBytesExpectedToSend))))
+    }
+}
+
+// MARK: - Contract revision 72: Live voice
+
+extension AidenRemoteClient: AidenLiveVoiceTransport {
+    func liveVoiceStatus() async throws -> AidenLiveVoiceStatus {
+        try await send(method: "GET", path: ["live"])
+    }
+
+    /// Starts a call; only an explicit tap reaches here.
+    func startLiveVoice() async throws -> AidenLiveVoiceSession {
+        try await send(method: "POST", path: ["live", "sessions"], body: AidenEmptyObject(), acceptedStatus: [201])
+    }
+
+    /// Whole 40 ms chunks of 16 kHz mono 16-bit PCM, at most the session's `maxBytesPerPost`.
+    func sendLiveVoiceAudio(sessionId: String, pcm16: Data) async throws {
+        guard AidenLiveVoiceWire.isSessionId(sessionId), !pcm16.isEmpty, pcm16.count % 2 == 0 else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        try await sendWithoutResponse(
+            method: "POST",
+            path: ["live", "sessions", sessionId, "audio"],
+            body: pcm16,
+            headers: ["Content-Type": "application/octet-stream"],
+            acceptedStatus: [204]
+        )
+    }
+
+    func sendLiveVoiceFrame(sessionId: String, jpeg: Data) async throws {
+        guard AidenLiveVoiceWire.isSessionId(sessionId), !jpeg.isEmpty, jpeg.count <= AidenLiveVoiceWire.maxFrameBytes else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        try await sendWithoutResponse(
+            method: "POST",
+            path: ["live", "sessions", sessionId, "frames"],
+            body: jpeg,
+            headers: ["Content-Type": "image/jpeg"],
+            acceptedStatus: [204]
+        )
+    }
+
+    func endLiveVoice(sessionId: String) async throws {
+        guard AidenLiveVoiceWire.isSessionId(sessionId) else { throw AidenRemoteClientError.invalidResponse }
+        try await sendWithoutResponse(
+            method: "DELETE",
+            path: ["live", "sessions", sessionId],
+            headers: [:],
+            acceptedStatus: [204]
+        )
+    }
+
+    func liveVoiceEvents(sessionId: String) -> AsyncThrowingStream<AidenLiveVoiceEvent, Error> {
+        guard AidenLiveVoiceWire.isSessionId(sessionId) else {
+            return AsyncThrowingStream { $0.finish(throwing: AidenRemoteClientError.invalidResponse) }
+        }
+        return sseStream(path: ["live", "sessions", sessionId, "events"], after: 0, parser: AidenLiveVoiceSSEParser()) { _ in }
     }
 }

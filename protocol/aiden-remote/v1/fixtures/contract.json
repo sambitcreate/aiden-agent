@@ -1,5 +1,5 @@
 {
-  "contractRevision": 71,
+  "contractRevision": 72,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -2303,7 +2303,7 @@
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 71,
+    "contractRevision": 72,
     "pairingRequests": true
   },
   "hostFeedEvents": [
@@ -7969,5 +7969,82 @@
         }
       ]
     }
+  },
+  "liveVoice": {
+    "capability": "live:voice",
+    "status": {
+      "available": true,
+      "camera": true,
+      "maxDurationSeconds": 900
+    },
+    "statusUnavailable": {
+      "available": false,
+      "reason": "google_oauth_unsupported",
+      "message": "Live needs a Google API key on your computer; a Google sign-in cannot start Live."
+    },
+    "start": {
+      "sessionId": "live_fixture_session_000001",
+      "input": {
+        "encoding": "pcm_s16le",
+        "sampleRate": 16000,
+        "channels": 1,
+        "chunkMs": 40,
+        "maxBytesPerPost": 12800
+      },
+      "output": {
+        "encoding": "pcm_s16le",
+        "sampleRate": 24000,
+        "channels": 1
+      },
+      "camera": true,
+      "maxDurationSeconds": 900
+    },
+    "events": [
+      {
+        "type": "ready"
+      },
+      {
+        "type": "caption",
+        "line": 1,
+        "role": "user",
+        "text": "What's on my calendar",
+        "final": false
+      },
+      {
+        "type": "caption",
+        "line": 1,
+        "role": "user",
+        "text": "What's on my calendar today?",
+        "final": true
+      },
+      {
+        "type": "audio",
+        "data": "AAAAAAAAAAA="
+      },
+      {
+        "type": "caption",
+        "line": 2,
+        "role": "model",
+        "text": "You have two meetings this afternoon.",
+        "final": false
+      },
+      {
+        "type": "interrupted"
+      },
+      {
+        "type": "caption",
+        "line": 2,
+        "role": "model",
+        "text": "You have two meetings this afternoon.",
+        "final": true
+      },
+      {
+        "type": "turn_complete"
+      },
+      {
+        "type": "ended",
+        "reason": "user"
+      }
+    ]
   }
 }
