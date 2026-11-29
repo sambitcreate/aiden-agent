@@ -7,3 +7,7 @@ Cause: `capturePage` scaled fill crops by `slot.getBounds() / innerWidth`. The s
 Fix: `browserCropBounds` in `main/services/browser/core.ts`. Fill crops scale by `webContents.getZoomFactor()` only (CSS px → native DIP), and the slot and zoom are read after the isolated-world measurement. The measurement is still required and validated (fail-closed "cannot be measured safely"), but it no longer feeds the fill scale. Responsive crops still use `pageBounds / measured`, because the device-metrics override fixes that layout and it does not lag a slot resize.
 
 Still open: `applyEmulation` stores `tab.state.viewport` from a fill measurement that `present()` does not await, so a `viewport` command response can carry a size the page has not reached yet. Fill crops do not read `state.viewport`, so that cannot skew a crop.
+
+Same PR: the first 5× E2E repeat also caught `tests/e2e/browser.spec.ts:21`, where innerWidth read 560×550 instead of the iPhone 12 Pro preset (390×844). That race is the one described above. A `present()`-started fill `applyEmulation` finished after the queued `viewport` command switched to responsive, wrote the fill size into the new preset object, and the next `present()` emulated 560×550. `browserStoreFillMeasurement` now stores a fill measurement only on the viewport object it was taken for.
+
+Not fixed: the Grab thumbnail (`computeGrabCropPlan` in `grab-thumbnail.ts`) still scales by `pageBounds / measured viewport`, the same pattern the fill crop used to have.
