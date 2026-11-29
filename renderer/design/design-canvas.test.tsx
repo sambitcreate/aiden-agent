@@ -17,6 +17,9 @@ import { designCommentTray, type DesignCommentSend } from "./comment-tray-store"
 import { useCanvasFocusRequests } from "./canvas-focus-requests";
 import { DESIGN_CANVAS_SAVE_DELAY_MS } from "./use-design-canvas";
 import { DESIGN_VIEW_REPORT_DELAY_MS } from "./use-design-view";
+import { CommandSystemProvider, useCommandHandler } from "../lib/command-system";
+import { designCanvasViewFor } from "../lib/design-mode";
+import { effectiveBindings, setUnavailableCommandCapabilities } from "../shared/keybindings";
 
 // The canvas imports React Flow's CSS, which Node cannot load; tests get an empty module.
 registerHooks({
@@ -52,6 +55,9 @@ function setup(
     "designCanvas:capture": () => ({ error: "unavailable" }),
     "designCanvas:view:get": () => null,
     "designCanvas:view": () => undefined,
+    "shortcut:get": () => ({ overrides: undefined, effective: effectiveBindings(undefined), global: [] }),
+    "app:renderer-ready": () => null,
+    "app:setMenuCommands": () => true,
     ...extra,
   });
   const saved = () => {
@@ -68,28 +74,52 @@ function measureCanvasAt1000x800() {
   };
 }
 
-async function mount(options: { designLive?: boolean } = {}) {
-  const tree = (
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={1000} placement="split" hidden={false} />
-    </QueryClientProvider>
+async function mount(options: { designLive?: boolean; commands?: boolean; hidden?: boolean; children?: React.ReactNode } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["shortcuts"], { overrides: undefined, effective: effectiveBindings(undefined), global: [] });
+  const region = (hidden: boolean) => (
+    <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={1000} placement="split" hidden={hidden} />
   );
-  render(
-    options.designLive === undefined ? (
-      tree
+  const tree = (hidden: boolean) => {
+    const inner = (
+      <QueryClientProvider client={client}>
+        {options.commands ? (
+          <CommandSystemProvider>
+            {options.children}
+            {region(hidden)}
+          </CommandSystemProvider>
+        ) : (
+          region(hidden)
+        )}
+      </QueryClientProvider>
+    );
+    return options.designLive === undefined ? (
+      inner
     ) : (
-      <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: options.designLive }}>{tree}</AppCapabilitiesProvider>
-    ),
-  );
+      <AppCapabilitiesProvider
+        capabilities={{
+          ...DISABLED_APP_CAPABILITIES,
+          designMode: true,
+          designLive: options.designLive,
+          platform: isMacPlatform() ? "darwin" : "linux",
+        }}
+      >
+        {inner}
+      </AppCapabilitiesProvider>
+    );
+  };
+  const view = render(tree(options.hidden ?? false));
   // The landmark shows while the canvas loads; wait until the loaded canvas replaces the skeleton.
   await waitFor(() => assert.equal(screen.queryByRole("status", { name: "Loading canvas" }) === null, true), SAVE_WAIT);
-  const region = screen.getByRole("region", { name: "Design canvas" });
+  const found = screen.getByRole("region", { name: "Design canvas" });
   // Let the grant and the first live-set pass land.
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
-  return region;
+  mounted = { rerenderHidden: (hidden: boolean) => view.rerender(tree(hidden)) };
+  return found;
 }
+let mounted: { rerenderHidden(hidden: boolean): void } | null = null;
 
 async function chooseAdd(item: string) {
   const trigger = screen.getByRole("button", { name: "Add" });
@@ -1296,4 +1326,98 @@ test("3c: a page-file outcome shows a toast in its own chat only", async () => {
   assert.equal(screen.queryByText("Put src/routes/other.tsx back."), null);
   act(() => emitBotTestNotification("designCanvas:pageFile", { chatId: "chat-1", file: "src/routes/pricing.tsx", failed: "restore", reason: "exists" }));
   assert.ok(await screen.findByText("Something is already at src/routes/pricing.tsx, so it wasn't put back."));
+});
+
+// ---- 4c: Find a frame (⌘F) ---------------------------------------------------
+
+function ChatFind({ ran }: { ran: string[] }) {
+  useCommandHandler("chat.find", () => void ran.push("chat.find"));
+  return <textarea aria-label="Message" />;
+}
+
+const findKey = { key: "f", code: "KeyF", ...commandKey };
+
+async function openFindFromCanvas(region: HTMLElement) {
+  const canvas = region;
+  act(() => canvas.focus());
+  fireEvent.keyDown(canvas, findKey);
+  const dialog = await screen.findByRole("dialog", { name: "Find a frame" });
+  const field = within(dialog).getByRole("combobox", { name: "Find a frame" }) as HTMLInputElement;
+  await waitFor(() => assert.equal(document.activeElement, field));
+  return { dialog, field, canvas };
+}
+
+test("4c: ⌘F with the canvas focused opens Find a frame, and the composer's Find in chat doesn't open", async () => {
+  setup(twoPageCanvas());
+  const ran: string[] = [];
+  const region = await mount({ designLive: true, commands: true, children: <ChatFind ran={ran} /> });
+  await openFindFromCanvas(region);
+  assert.deepEqual(ran, []);
+  // In the composer, ⌘F is still Find in chat.
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), findKey);
+  assert.deepEqual(ran, ["chat.find"]);
+});
+
+test("4c: choosing a frame on another page shows that page, selects the frame and focuses the canvas, with no save", async () => {
+  const { calls } = setup(twoPageCanvas());
+  const region = await mount({ designLive: true, commands: true });
+  const { field, canvas } = await openFindFromCanvas(region);
+  // Typing is a gesture on the canvas tree; the person's own choice still shows (own).
+  fireEvent.change(field, { target: { value: "pricing" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  assert.ok(await screen.findByRole("button", { name: "Page: Pricing" }));
+  await waitFor(() => assert.deepEqual(designCanvasViewFor("chat-1")?.selection, ["n2"]), { timeout: 5000 });
+  await waitFor(() => assert.equal(document.activeElement, canvas));
+  assert.equal(screen.queryByRole("dialog", { name: "Find a frame" }), null);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+  });
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false, "showing a frame changes no document");
+});
+
+test("4c: choosing a frame on the page on screen right after typing selects it", async () => {
+  setup(twoPageCanvas());
+  const region = await mount({ designLive: true, commands: true });
+  const { field } = await openFindFromCanvas(region);
+  fireEvent.change(field, { target: { value: "home" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() => assert.deepEqual(designCanvasViewFor("chat-1")?.selection, ["n1"]), { timeout: 5000 });
+  assert.ok(screen.getByRole("button", { name: "Page: Home" }));
+});
+
+test("4c: ⌘F while the popover is open focuses the field again and selects its text", async () => {
+  setup(twoPageCanvas());
+  const region = await mount({ designLive: true, commands: true });
+  const { field } = await openFindFromCanvas(region);
+  fireEvent.change(field, { target: { value: "home" } });
+  field.setSelectionRange(4, 4);
+  fireEvent.keyDown(field, findKey);
+  await waitFor(() => assert.deepEqual([field.selectionStart, field.selectionEnd], [0, 4]));
+  assert.ok(screen.getByRole("dialog", { name: "Find a frame" }), "still open");
+});
+
+test("4c: switching to the stacked Chat pane or presenting closes the popover", async () => {
+  setup(twoPageCanvas());
+  const region = await mount({ designLive: true, commands: true });
+  await openFindFromCanvas(region);
+  mounted!.rerenderHidden(true);
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Find a frame" }), null));
+  mounted!.rerenderHidden(false);
+
+  await openFindFromCanvas(region);
+  fireEvent.click(screen.getByRole("button", { name: "Present this page" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Find a frame" }), null));
+});
+
+test("4c: flag off: no Find button, and ⌘F opens Find in chat", async (t) => {
+  setUnavailableCommandCapabilities(["designLive"]);
+  t.after(() => setUnavailableCommandCapabilities());
+  setup(twoPageCanvas());
+  const ran: string[] = [];
+  const region = await mount({ designLive: false, commands: true, children: <ChatFind ran={ran} /> });
+  assert.equal(screen.queryByRole("button", { name: "Find a frame" }), null);
+  act(() => region.focus());
+  fireEvent.keyDown(region, findKey);
+  assert.deepEqual(ran, ["chat.find"]);
+  assert.equal(screen.queryByRole("dialog", { name: "Find a frame" }), null);
 });

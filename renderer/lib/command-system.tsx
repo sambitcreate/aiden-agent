@@ -317,3 +317,30 @@ export function useShortcutBinding(commandId: CommandId): string | null {
   const { binding } = useCommandSystem();
   return binding(commandId);
 }
+
+/**
+ * `useCommandHandler` for components that also render outside
+ * CommandSystemProvider (the design canvas in its own tests and secondary
+ * windows): without the provider it registers nothing.
+ */
+export function useOptionalCommandHandler(
+  commandId: CommandId,
+  handler: CommandHandler,
+  enabled = true,
+): void {
+  const register = React.useContext(CommandSystemContext)?.register;
+  const handlerRef = React.useRef(handler);
+  React.useEffect(() => {
+    handlerRef.current = handler;
+  }, [handler]);
+  React.useEffect(() => {
+    if (!enabled || !register) return;
+    return register(commandId, () => handlerRef.current());
+  }, [commandId, enabled, register]);
+}
+
+/** `useShortcutBinding` that answers null outside CommandSystemProvider. */
+export function useOptionalShortcutBinding(commandId: CommandId): string | null {
+  const context = React.useContext(CommandSystemContext);
+  return context ? context.binding(commandId) : null;
+}

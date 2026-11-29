@@ -51,7 +51,10 @@ import {
 import { postToDesignPage } from "../shared/design-canvas/bridge-messages";
 import { useDesignDrawing, type DesignDrawTool } from "./design-drawing";
 import { DesignExpandButton } from "./design-expand";
+import { DesignFindButton } from "./design-find";
+import { useOptionalCommandHandler } from "../lib/command-system";
 import { DesignPresentBar, DesignPresentButton, presentationKey, type DesignPresentation } from "./design-present";
+import { designItemName } from "./item-names";
 import {
   DESIGN_PANEL_TABS,
   DesignPanelButton,
@@ -226,6 +229,12 @@ function LoadedDesignCanvas({
   React.useEffect(() => writePanelState(panel), [panel]);
   const presentingRef = React.useRef(false);
   presentingRef.current = presentation !== null;
+  // The canvas's polite live region (S210): Find, Tidy up, Copy as image and removals.
+  const [announcement, setAnnouncement] = React.useState("");
+  const announce = React.useCallback((text: string) => {
+    // The same words twice are still said twice.
+    setAnnouncement((previous) => (previous === text ? `${text}\u00a0` : text));
+  }, []);
 
   const wrapper = React.useRef<HTMLDivElement | null>(null);
   const flow = React.useRef<ReactFlowInstance<DesignNode> | null>(null);
@@ -615,6 +624,11 @@ function LoadedDesignCanvas({
     const forPage =
       pendingFocus.pageId ?? latestDoc.current.frames.find((frame) => pendingFocus.ids.includes(frame.id))?.pageId;
     if (forPage !== undefined && forPage !== latestPage.current) {
+      // Find a frame (S203) shows the frame's page and waits for it.
+      if (pendingFocus.select) {
+        showPageOfView(forPage);
+        return;
+      }
       // A fit main did not count is for the page on screen only. A counted
       // request that names no page shows its frames' page.
       if (pendingFocus.focusId === undefined || pendingFocus.pageId !== undefined) setPendingFocus(null);
@@ -645,7 +659,36 @@ function LoadedDesignCanvas({
       maxZoom: 1,
       ...(decision.ids.length > 0 ? { nodes: decision.ids.map((id) => ({ id })) } : {}),
     });
-  }, [pendingFocus, nodes, showPageOfView]);
+    // The page change cleared the selection; Find's frame is selected now (S203).
+    if (pendingFocus.select && decision.ids.length > 0) {
+      setSelection(new Set(decision.ids));
+      focusCanvas();
+    }
+  }, [pendingFocus, nodes, showPageOfView, focusCanvas]);
+
+  // Find a frame (⌘F, S192, S204): the popover, and showing what it found.
+  const [findOpen, setFindOpen] = React.useState(false);
+  const [findRequest, setFindRequest] = React.useState(0);
+  const findAvailable = designLive && presentation === null && !hidden;
+  const openFind = React.useCallback(() => {
+    setFindOpen(true);
+    setFindRequest((current) => current + 1);
+  }, []);
+  useOptionalCommandHandler("designCanvas.find", openFind, findAvailable);
+  // Radix portals sit outside the region's inert, so the popover closes with the canvas.
+  React.useEffect(() => {
+    if (!findAvailable) setFindOpen(false);
+  }, [findAvailable]);
+  const showFrame = React.useCallback(
+    (frameId: string) => {
+      const frame = latestDoc.current.frames.find((entry) => entry.id === frameId);
+      if (!frame) return;
+      // The person asked for it: it skips the quiet wait Aiden's focus keeps (own).
+      setPendingFocus({ ids: [frameId], pageId: frame.pageId, own: true, select: true, at: Date.now() });
+      announce(`Showing ${designItemName(frame)}`);
+    },
+    [announce],
+  );
 
   const onNodesChange = (changes: NodeChange<DesignNode>[]) => {
     const selects = changes.filter((entry) => entry.type === "select");
@@ -1430,7 +1473,11 @@ function LoadedDesignCanvas({
   );
 
   return (
-    <div className="flex h-full w-full">
+    // The canvas and its side panel: ⌘F here is Find a frame (S191).
+    <div className="flex h-full w-full" data-command-scope="designCanvas">
+      <span className="sr-only" role="status" aria-live="polite">
+        {announcement}
+      </span>
       {/* Its letter, digit and +/- keys are the canvas's own, so the chat's composer leaves them alone. */}
       <div
         ref={wrapper}
@@ -1519,6 +1566,17 @@ function LoadedDesignCanvas({
                   aria-label="Canvas view"
                   className="glass-surface flex items-center gap-0.5 rounded-button p-1 shadow-control"
                 >
+                  {designLive ? (
+                    <DesignFindButton
+                      open={findOpen && findAvailable}
+                      focusRequest={findRequest}
+                      onOpenChange={(open) => (open ? openFind() : setFindOpen(false))}
+                      doc={doc}
+                      pageId={pageId}
+                      onShow={showFrame}
+                      onClosed={() => focusCanvas()}
+                    />
+                  ) : null}
                   <DesignPresentButton onPresent={() => present(null)} />
                   <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
                   <DesignExpandButton />

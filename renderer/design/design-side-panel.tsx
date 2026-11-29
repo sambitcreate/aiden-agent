@@ -58,6 +58,7 @@ import { designLayers, type DesignLayer, type DesignLayerPlace } from "./layers-
 import { designColorVar, designFillVar, DESIGN_COLOR_NAMES } from "./nodes/draw-style";
 import { DESIGN_DEFAULT_WIDTH, type DesignFramePatch } from "./nodes/design-node-context";
 import { isEscapeKey } from "../lib/dismiss-key";
+import { designItemName, designKindName } from "./item-names";
 import { arrangeByDraft, ReorderAnnouncer, scrollParentOf, usePointerReorder, useReorderDraft } from "../lib/reorder-draft";
 
 export type DesignPanelTab = "properties" | "layers" | "code" | "tweaks";
@@ -75,34 +76,7 @@ const TABS = [
 /** Every tab, in order; a tab remembered from last time is kept only if it is one of these. */
 export const DESIGN_PANEL_TABS: readonly DesignPanelTab[] = TABS.map((entry) => entry.value);
 
-/** What a person calls each kind of item. */
-export function designKindName(frame: Pick<DesignFrame, "kind" | "shape" | "arrow">): string {
-  switch (frame.kind) {
-    case "file":
-      return "Page";
-    case "artifact":
-      return "Artifact";
-    case "image":
-      return "Image";
-    case "note":
-      return "Note";
-    case "group":
-      return "Group";
-    case "text":
-      return "Text";
-    case "shape":
-      return frame.shape === "oval" ? "Oval" : "Rectangle";
-    case "connector":
-      return frame.arrow ? "Arrow" : "Line";
-    case "stroke":
-      return "Drawing";
-    case "frame":
-      return "Artboard";
-    case "app":
-      return "App page";
-  }
-}
-
+/** Each kind of item's icon. */
 function kindIcon(frame: DesignFrame): LucideIcon {
   switch (frame.kind) {
     case "file":
@@ -130,22 +104,7 @@ function kindIcon(frame: DesignFrame): LucideIcon {
   }
 }
 
-/**
- * An item's name in the panel: its title, or what it is. A note or text item
- * that was never renamed goes by its first words.
- */
-export function designItemName(frame: DesignFrame): string {
-  const title = frame.title.trim();
-  if ((frame.kind === "note" || frame.kind === "text") && (title === "" || title === designKindName(frame))) {
-    const words = (frame.text ?? "")
-      .split("\n")
-      .map((line) => line.replace(/^\s*(?:[-*]|\d+\.)\s+/u, "").replace(/<\/?u>|\*\*?|\[|\]\([^)]*\)/gu, "").trim())
-      .find((line) => line.length > 0);
-    if (words) return words.length > 40 ? `${words.slice(0, 39)}…` : words;
-  }
-  return title || designKindName(frame);
-}
-
+export { designItemName, designKindName } from "./item-names";
 export type { DesignFrameSourceResult } from "./frame-source";
 
 export type DesignSidePanelProps = {

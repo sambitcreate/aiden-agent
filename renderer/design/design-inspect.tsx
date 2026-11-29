@@ -737,7 +737,7 @@ function MeasureOverlay({ selected, target, gaps, region }: { selected: DOMRect;
   const tint = clipBox(target, region);
   const segments = measureSegments(selected, target, gaps).flatMap((segment) => clipSegment(segment, region) ?? []);
   return (
-    <div aria-hidden="true" data-design-measure="" className="pointer-events-none fixed inset-0 z-40">
+    <div aria-hidden="true" data-design-measure="" data-design-chrome="" className="pointer-events-none fixed inset-0 z-40">
       {tint ? (
         <div className="absolute rounded-[2px] bg-accent/10" style={{ left: tint.left, top: tint.top, width: tint.right - tint.left, height: tint.bottom - tint.top }} />
       ) : null}
@@ -939,6 +939,7 @@ function InspectLayer({
             <div
               aria-hidden
               data-design-inspect-outline=""
+              data-design-chrome=""
               className="pointer-events-none fixed z-40 rounded-[2px] ring-2 ring-focus-ring"
               style={{ left: clipped.left, top: clipped.top, width: clipped.right - clipped.left, height: clipped.bottom - clipped.top }}
             />,
@@ -953,6 +954,9 @@ function InspectLayer({
             ref={contentRef}
             role="dialog"
             aria-label={`Inspector, ${label}`}
+            // Portalled to body: ⌘F in here is still the canvas's Find a frame (S202).
+            data-command-scope="designCanvas"
+            data-design-chrome=""
             side="right"
             align="start"
             collisionPadding={12}

@@ -1315,6 +1315,8 @@
         "renderer/design/nodes/app-node.test.tsx",
         "renderer/design/app-frame-messages.test.tsx",
         "renderer/design/design-canvas.test.tsx",
+        "renderer/design/frame-search.test.ts",
+        "renderer/design/design-find.test.tsx",
         "renderer/components/chat-sidebar-scope.test.tsx",
         "renderer/components/chat-top-bar-design.test.tsx",
         "renderer/shared/design-canvas/schema.test.ts",
