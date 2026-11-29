@@ -5,7 +5,7 @@
 **Goal:** Get approvals, questions, results, Bot asks and scheduled runs to an iPhone or Android phone while it is locked, and keep the Live Activity current while the app is suspended.
 
 **Architecture:**
-1. **Registration.** A paired phone that turns push on gives its APNs/FCM token and a preview key it generated itself to that Mac, over the existing Aiden Remote API (revision 66, capability `push:alerts`).
+1. **Registration.** A paired phone that turns push on gives its APNs/FCM token and a preview key it generated itself to that Mac, over the existing Aiden Remote API (claim the next Remote revision after `main` at merge time — `main` is at revision 70 as of 2026-11-28; capability `push:alerts`).
 2. **Sending.** The Mac or `aiden serve` watches its own event sources and seals the visible text with the phone's key. It posts `{token, kind, pairing, sealed}` to a stateless Cloudflare Worker, which holds Aiden's APNs and FCM keys and forwards a payload built from fixed templates.
 3. **Delivery.**
    - iOS: a Notification Service Extension opens the sealed text.
@@ -19,9 +19,9 @@
 - Tests: `tsx --test`/`node --test`, XCTest and JUnit.
 
 **Spec:**
-- [`ios-alerts-live-activities-proposal.html`](ios-alerts-live-activities-proposal.html): sections 04 and 05, and phases 2–3 in section 06. Published at https://claude.ai/artifact/J9i8yfi8YcTWsgGCdpfaZj.
+- Proposal published at https://claude.ai/artifact/J9i8yfi8YcTWsgGCdpfaZj (sections 04 and 05, and phases 2–3 in section 06).
 - Owner decisions of 2026-11-22: owner-run Worker, stateless, opt-in per Mac, Android in the same revision.
-- The app-only work it builds on is in [`ios-alerts-app-only-plan.md`](ios-alerts-app-only-plan.md). Tasks 5–7 here depend on its Tasks 3–5: the action broker, the alert categories and `AidenNotificationPreferences`.
+- Builds on the shipped app-only iOS alerts work (PR #881: action broker, alert categories, `AidenNotificationPreferences`, Live Activity widget).
 
 ## Global Constraints
 

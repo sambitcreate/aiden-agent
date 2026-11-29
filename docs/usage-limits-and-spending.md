@@ -37,7 +37,7 @@ A limit can cover one model (a 429 or an overload) or the whole sign-in or key (
 
 ### Automatic retries
 
-A workspace chat retries a failed request up to five times, waiting 2 to 32 seconds (see the [agent loop resilience plan](plans/agent-loop-resilience-plan.md)), and a Bot does the same through Pi Durable's retry setting. Aiden's wait sits underneath those retries, in the stream function, so a usage limit is waited out before they see it.
+A workspace chat retries a failed request up to five times, waiting 2 to 32 seconds, and a Bot does the same through Pi Durable's retry setting. Aiden's wait sits underneath those retries, in the stream function, so a usage limit is waited out before they see it.
 
 - A chat never retries a usage limit Aiden gave up on, one that outlasts the longest wait, or one turned away by the give-up rule above. The error carries a marker the chat's retry check reads, so the reply fails once with the reset time instead of showing "Trying again".
 - A Bot's stuck-run watchdog does not count a usage-limit wait against a run: it doesn't stop a routine while the request is held back. The test request that goes out when the limit clears counts as usual, so a hung one is still caught.

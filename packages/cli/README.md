@@ -2,7 +2,7 @@
 
 A headless Aiden server for macOS and Linux. Run `aiden serve` on a box you reach over SSH (a home server, a spare Mac, a cloud VM) and use it from the Aiden On The Go apps on iPhone, iPad and Android, or from a paired Mac. The server runs chats, Bots, scheduled tasks and Telegram; your devices are the interface.
 
-There is no interactive terminal app. Since 2026-10-30, `aiden` has only `serve` and short admin commands for setting the server up (see [the serve-only plan](../../docs/plans/completed/aiden-serve-only-cli.md)). Pi's terminal UI, `aiden -p` print mode, `--mode json|rpc`, `--list-models`, slash commands, themes and the first-run tour are gone. Bare `aiden` prints the command list. The old flags (`-p`, `--mode`, `--tui-mode`, `--theme`, `--list-models`, any word starting with `-`), the removed `chat`, `theme`, `reset` and `selfcheck` commands and a bare prompt (`aiden "fix the test"`) exit with an error that points to `aiden serve` and `aiden help`. Any other unknown word exits with `aiden: unknown command "…"`, suggesting the command it most likely meant (`aiden bot` → `aiden bots`).
+There is no interactive terminal app. Since 2026-10-30, `aiden` has only `serve` and short admin commands for setting the server up. Pi's terminal UI, `aiden -p` print mode, `--mode json|rpc`, `--list-models`, slash commands, themes and the first-run tour are gone. Bare `aiden` prints the command list. The old flags (`-p`, `--mode`, `--tui-mode`, `--theme`, `--list-models`, any word starting with `-`), the removed `chat`, `theme`, `reset` and `selfcheck` commands and a bare prompt (`aiden "fix the test"`) exit with an error that points to `aiden serve` and `aiden help`. Any other unknown word exits with `aiden: unknown command "…"`, suggesting the command it most likely meant (`aiden bot` → `aiden bots`).
 
 Built on [pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-coding-agent`, MIT, pinned `1.6.0`, the same line the Aiden desktop app uses). The server uses Pi's SDK for its chat sessions and bundles the desktop's own `main/services` cores for Bots, scheduling, Remote, MCP, memory and web search.
 
@@ -241,7 +241,7 @@ Notes:
 | `~/.aiden/` | Shared Aiden home (the desktop's portable `config.json`, `skills/`, `scripts/`; `memory/` is the shared desktop and server memory store, `ws-<folder-hash>` scopes) |
 | `AIDEN_CODING_AGENT_DIR` | Environment override for the agent directory (mirrors Pi's `PI_CODING_AGENT_DIR`; use it for tests and for running more than one server) |
 
-New Memory databases support bounded incremental space reclamation on open and close. Existing databases keep their format. See [SQLite storage maintenance](../../docs/sqlite-storage.md).
+New Memory databases support bounded incremental space reclamation on open and close. Existing databases keep their format. See [SQLite storage maintenance](../../docs/storage.md#sqlite-maintenance).
 
 ## Privacy and network
 
@@ -291,10 +291,8 @@ packages/cli/
 
 From this directory, after the root install: `npm install && npm run build`. `npm test` builds nothing; run `npm run build` first, because the tests exercise the built bundle. From the repository root, `npm run test:cli` installs, builds and tests in one step.
 
-History: the CLI started as a rebranded Pi terminal app ([`docs/plans/aiden-cli-plan.md`](../../docs/plans/aiden-cli-plan.md), [parity checklist](../../docs/plans/aiden-cli-parity-checklist.md)) and became serve-only on 2026-10-30 ([`docs/plans/completed/aiden-serve-only-cli.md`](../../docs/plans/completed/aiden-serve-only-cli.md)).
+History: the CLI started as a rebranded Pi terminal app and became serve-only on 2026-10-30 (git history retains the earlier plans).
 
 The optional Open work management API is currently wired by the Electron desktop host, not `aiden serve`. The CLI does not advertise `bot:open-work`; paired clients keep that management surface unavailable for this host. The shared runtime’s request-scoped Stop and evidence helpers remain portable. See [Open work](../../docs/bot-open-work.md).
 
-Routine-model management (`bot:routine-models`) and Bot peers (`bot:peers`) also require the Electron host. The CLI retains its current routine model defaults and does not install pair authority, the peer delivery actor or `message_peer`. See [CLI durable Bots](../../docs/cli-durable-bots.md).
-
-The per-routine model/thinking/fallback API (`bot:routine-models`) and its protected execution grants are likewise desktop-host features. `aiden serve` retains its existing Bot model defaults and does not advertise those optional management routes or the desktop’s unconfirmed-cost Resume controls. See [routine models](../../docs/bot-routine-models.md).
+Routine-model management (`bot:routine-models`, including its protected execution grants and unconfirmed-cost Resume controls) and Bot peers (`bot:peers`) also require the Electron host. `aiden serve` retains its current routine model defaults and does not install pair authority, the peer delivery actor, or `message_peer`. See [CLI durable Bots](../../docs/cli-durable-bots.md) and [routine models](../../docs/bot-routine-models.md).

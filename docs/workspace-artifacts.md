@@ -129,4 +129,4 @@ A page can be saved as a file and added to another workspace, on this computer o
 - IPC: `workspaces:artifacts:list`, `rename`, `delete`, `saveState`, `approve`, `refresh`, `run`, `history` and `restore` (which never records an approval), `export`, `importPreview`, `importConfirm` (which never records an approval), `importDiscard` and `keepVisual` (which copies a settled `render_ui` visual of a local workspace chat, looked up in main by chat, message and visual id), plus the `workspaces:artifacts-changed` notification (`main/handlers/workspace-artifacts.ts`).
 - Tab: `renderer/components/artifacts-panel.tsx`, wired into the Environment panel.
 - Tests: `npm run test:workspace-artifacts`.
-- Design and decisions: [Workspace Artifacts plan](plans/workspace-artifacts-plan.md).
+- Architecture and security invariants: see [`.memory/design-mode-and-visuals.md`](../.memory/design-mode-and-visuals.md).

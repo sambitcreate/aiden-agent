@@ -8,4 +8,4 @@ iPhone Duo needs Xcode 27.1 (`/Applications/Xcode.app`, the Xcode CI and TestFli
 
 The mobile client implements only `/api/aiden/v1`. When a wire shape changes, update the OpenAPI contract, shared fixture, desktop parser/tests, Swift parser/tests, and protocol documentation together.
 
-Per-phase evidence belongs under `../docs/testing/aiden-on-the-go/`. See [`AGENTS.md`](AGENTS.md) for the working agreement and safety rules.
+See [`AGENTS.md`](AGENTS.md) for the working agreement and safety rules.

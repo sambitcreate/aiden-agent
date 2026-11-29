@@ -4,11 +4,11 @@ Aiden Agent is a privately owned Electron application. Its only source repositor
 
 ## Project memory
 
-The `.memory/` folder contains context and history from previous work on this project. Read the relevant files there before making changes, and keep them updated when work changes the implementation, architecture, decisions, or status.
+The `.memory/` folder holds a fixed set of subsystem-scoped operational playbooks and non-obvious engineering gotchas (indexed in [`.memory/README.md`](.memory/README.md)). `.memory/` stays in `.gitignore` intentionally: do **not** create new per-PR or per-topic `.memory/*.md` files, diaries, dated audit logs, or duplicates of `docs/*.md`. Read the relevant existing playbook before making changes, and update it only for durable invariants, traps, or runbooks that cannot be read trivially from code.
 
 ## Plans
 
-The current plan inventory and status live in [`docs/plans/README.md`](docs/plans/README.md). Update that index when a plan's status changes, and move completed plans into its `completed/` archive.
+Active, unshipped, and partially shipped plans live in [`docs/plans/README.md`](docs/plans/README.md). Code and git history are the source of truth for shipped work: update `docs/plans/README.md` as milestones land, and **delete** a plan once it finishes shipping (after updating the relevant user/architecture doc in `docs/`). Do not maintain a `completed/` archive directory.
 
 ## Keeping docs current
 
@@ -16,7 +16,7 @@ Every change that alters behavior, platform support, commands, settings, version
 
 - Check at least: `README.md`, `PRODUCT.md`, the relevant `docs/*.md` guide (for example `docs/linux.md`, `docs/devices.md`, `docs/aiden-on-the-go-remote-access.md`, `docs/aiden-remote-api-v1.md`), `docs/plans/README.md` status rows, `packages/cli/README.md` for CLI changes, and `ios/` or Android docs and App Store metadata for mobile changes.
 - Platform claims (Mac-only, Linux, CLI, iOS, Android) must match `main/services/host-platform-capabilities.ts` and the feature flags; version and pin claims must match `package.json` and `packages/cli/package.json`.
-- Dated records (changelogs, TestFlight logs, completed plans) are history: add new entries instead of rewriting old ones.
+- Dated records (changelogs, TestFlight logs, release notes) are history: add new entries instead of rewriting old ones.
 - If you notice a stale claim outside your change's scope, fix it when it is a small factual correction, or note it in the PR description.
 
 ## UI design references
@@ -67,9 +67,9 @@ Anonymous usage analytics and crash reports go only to the fixed PostHog US host
 
 ## Aiden CLI (`packages/cli`)
 
-The headless Aiden server lives in `packages/cli` as a self-contained npm package with its own lockfile — it is deliberately not an npm workspace of the Electron root. It is serve-only: `aiden serve` runs the daemon that paired phones and Macs connect to, plus short admin subcommands. There is no interactive terminal UI, print mode or RPC mode; do not add one back. See `packages/cli/README.md`, `docs/plans/completed/aiden-serve-only-cli.md` and, for history, `docs/plans/aiden-cli-plan.md`.
+The headless Aiden server lives in `packages/cli` as a self-contained npm package with its own lockfile — it is deliberately not an npm workspace of the Electron root. It is serve-only: `aiden serve` runs the daemon that paired phones and Macs connect to, plus short admin subcommands. There is no interactive terminal UI, print mode or RPC mode; do not add one back. See `packages/cli/README.md`.
 
-- The rebrand depends on the bundle layout: `dist/app/cli.js` plus the generated `dist/app/package.json` (`piConfig`) must stay the nearest package.json to the bundled code. Restructure `dist/app/` only with that contract and `tests/bundle.test.mjs` in mind.
+- The rebrand depends on the bundle layout: `packages/cli/dist/app/cli.js` plus the generated `packages/cli/dist/app/package.json` (`piConfig`) must stay the nearest package.json to the bundled code. Restructure `dist/app/` only with that contract and `packages/cli/tests/bundle.test.mjs` in mind.
 - Pin pi packages exactly (matching the desktop pin line) and upgrade them through a replay evaluation rather than casually.
 - The CLI bundles `main/services` and `renderer/shared` sources directly; `aidenRelativeTsRewritePlugin` in `packages/cli/scripts/build.mjs` maps their NodeNext `.js` specifiers to `.ts`. Do not reintroduce vendored copies (the former `src/vendor/advisor/` copies and their drift test were removed); import the original instead.
 - The CLI keeps the same manual-only network posture as the desktop for models.dev.
