@@ -55,7 +55,7 @@ export function BotChatPlacesDialog({
   const started = useQuery({
     queryKey: botStartedChatsKey(botId),
     queryFn: () => api.startedChats(botId),
-    refetchInterval: (query) => (query.state.data?.some((chat) => chat.state === "running") ? 15_000 : false),
+    refetchInterval: (query) => (query.state.data?.some((chat) => startedChatWorking(chat)) ? 15_000 : false),
   });
   const navigate = useNavigate();
   const [stopping, setStopping] = React.useState<string | null>(null);
@@ -161,6 +161,11 @@ export function BotChatPlacesDialog({
           </Field>
         </FieldSet>
       )}
+      {started.isError && !started.data ? (
+        <Field label="Couldn’t load the chats it started">
+          <Button size="small" onClick={() => void started.refetch()}>Try again</Button>
+        </Field>
+      ) : null}
       {started.data && started.data.length > 0 ? (
         <FieldSet title="Chats it started">
           {started.data.map((chat) => (
