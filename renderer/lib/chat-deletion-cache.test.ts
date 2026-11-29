@@ -6,6 +6,8 @@ import { queryKeys } from "./queries.js";
 import { chatMessageQueue } from "./chat-message-queue.js";
 import { loadComposerDraft, saveComposerDraftText } from "./composer-draft-store.js";
 import { addDesignElementChip, peekDesignElementChips } from "../design/element-chip-store.js";
+import { consistencyResultsFor, consistencyTicket, runConsistencyCheck } from "../design/consistency-check.js";
+import { emptyDesignCanvas } from "../shared/design-canvas/schema.js";
 
 test("successful deletion removes the exact transcript and tombstones late terminal delivery", async () => {
   const values = new Map<string, string>();
@@ -27,12 +29,21 @@ test("successful deletion removes the exact transcript and tombstones late termi
     addDesignElementChip("deleted-chat", "ws", {
       kind: "element", id: "e1", frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: "#a", tag: "div", text: "",
     });
+    await runConsistencyCheck({
+      ticket: consistencyTicket("deleted-chat", "ws", "page-1"),
+      doc: { ...emptyDesignCanvas(), frames: [{ id: "app-1", kind: "app", title: "Pricing", pageId: "page-1", x: 0, y: 0, w: 10, h: 10, createdBy: "person", appRoot: "web", route: "/" }] },
+      frameIds: "page",
+      skippedReason: () => "not-live",
+      api: { designSystem: async () => ({ status: "missing", appRoot: "web" }), driftChecked: async () => undefined },
+    });
+    assert.notEqual(consistencyResultsFor("deleted-chat", "page-1"), null);
 
     await removeDeletedChatFromCache(queryClient, "deleted-chat");
     assert.deepEqual(queue.getSnapshot().messages, []);
     assert.equal(queue.getSnapshot().paused, true);
     assert.equal(loadComposerDraft("deleted-chat").text, "");
     assert.equal(peekDesignElementChips("deleted-chat"), null, "the chat's pointed-at elements go with it");
+    assert.equal(consistencyResultsFor("deleted-chat", "page-1"), null, "and its consistency results (5a, N2)");
 
     assert.equal(queryClient.getQueryData(deletedKey), undefined);
     assert.deepEqual(queryClient.getQueryData(retainedKey), {

@@ -157,6 +157,28 @@ test("More lists the four actions, and Add view at width offers the devices and 
   assert.deepEqual(calls, ["duplicate", { device: "tablet" }]);
 });
 
+test("5a: Check consistency shows in More only when the canvas offers it, and checks this frame", async () => {
+  const { button } = moreMenu();
+  openMenu(button);
+  await screen.findAllByRole("menuitem");
+  assert.equal(screen.queryByRole("menuitem", { name: "Check consistency" }), null, "live design off");
+  cleanup();
+  const checked: string[] = [];
+  render(
+    <AppMoreMenu
+      frame={appFrame()}
+      onAddView={() => undefined}
+      onDuplicate={() => undefined}
+      onTrash={() => undefined}
+      onRemove={() => undefined}
+      onCheckConsistency={() => checked.push("check")}
+    />,
+  );
+  openMenu(screen.getByRole("button", { name: "More actions for Pricing" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Check consistency" }));
+  assert.deepEqual(checked, ["check"]);
+});
+
 test("Add view at width ▸ Custom… adds a view of a typed size", async () => {
   const { calls, button } = moreMenu();
   openMenu(button);

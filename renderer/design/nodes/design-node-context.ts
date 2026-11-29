@@ -101,6 +101,8 @@ export type DesignNodeContextValue = {
   addAppView(id: string, size: AppViewSize): void;
   /** 3c (S95): Duplicate page as variant: main copies the page's file as name-vN and places it. */
   duplicateAppPage(id: string): void;
+  /** 5a (S224): Check consistency in an app frame's More menu; left out with live design off. */
+  checkConsistency?(id: string): void;
   /** 3c (S96): Move page file to Trash, already confirmed: every frame of the route dims until main answers. */
   trashAppPage(id: string): void;
   /** The frames dimmed while their page's file goes to the Trash. */

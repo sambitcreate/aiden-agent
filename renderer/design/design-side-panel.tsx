@@ -64,7 +64,7 @@ import { designItemName, designKindName } from "./item-names";
 import { canKeepMeasures, measureDistances, measureLabel } from "../shared/design-canvas/measures";
 import { arrangeByDraft, ReorderAnnouncer, scrollParentOf, usePointerReorder, useReorderDraft } from "../lib/reorder-draft";
 
-export type DesignPanelTab = "properties" | "layers" | "code" | "tweaks";
+export type DesignPanelTab = "properties" | "layers" | "code" | "tweaks" | "consistency";
 
 /** The height of the top bar Aiden's own window buttons sit in (h-13). */
 const WINDOW_CONTROLS_HEIGHT = 52;
@@ -76,8 +76,15 @@ const TABS = [
   { value: "tweaks", label: "Tweaks" },
 ] as const satisfies readonly { value: DesignPanelTab; label: string }[];
 
-/** Every tab, in order; a tab remembered from last time is kept only if it is one of these. */
-export const DESIGN_PANEL_TABS: readonly DesignPanelTab[] = TABS.map((entry) => entry.value);
+/** 5a (S262): the fifth option, with live design on only; short enough for five in w-88. */
+const LIVE_TABS = [...TABS, { value: "consistency", label: "Checks" }] as const satisfies readonly { value: DesignPanelTab; label: string }[];
+
+/**
+ * Every tab, in order; a tab remembered from last time is kept only if it is
+ * one of these. Checks is kept too, and shown as Properties while the panel
+ * has no Checks tab (flag off, S262).
+ */
+export const DESIGN_PANEL_TABS: readonly DesignPanelTab[] = LIVE_TABS.map((entry) => entry.value);
 
 /** Each kind of item's icon. */
 function kindIcon(frame: DesignFrame): LucideIcon {
@@ -132,6 +139,8 @@ export type DesignSidePanelProps = {
   tweaks: DesignTweakOps;
   /** The Properties tab's Arrange section (4c, live flag on only). */
   arrange?: DesignArrangeActions;
+  /** 5a (S225, S262): the Checks tab's content; left out (flag off), there is no Checks tab. */
+  checks?: React.ReactNode;
 };
 
 /** The canvas's board tools the Properties tab offers (S197). */
@@ -143,7 +152,9 @@ export type DesignArrangeActions = {
 };
 
 export function DesignSidePanel(props: DesignSidePanelProps) {
-  const { doc, pageId, selection, tab, onTab, onClose } = props;
+  const { doc, pageId, selection, onTab, onClose, checks } = props;
+  // A stored Checks tab opens Properties while there is no Checks tab (S262).
+  const tab = props.tab === "consistency" && checks === undefined ? "properties" : props.tab;
   const selected = doc.frames.filter((frame) => selection.has(frame.id) && frame.pageId === pageId);
   // On Linux without a desktop title bar, Aiden's window buttons sit at the top
   // right; the panel starts below them instead of under them.
@@ -158,7 +169,13 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
       data-typing-surface="canvas"
     >
       <div className="flex shrink-0 items-center gap-1 p-2">
-        <Segmented value={tab} onValueChange={onTab} options={TABS} aria-label="Side panel" className="min-w-0 flex-1 [&>*]:flex-auto [&>*]:px-2" />
+        <Segmented
+          value={tab}
+          onValueChange={onTab}
+          options={checks === undefined ? TABS : LIVE_TABS}
+          aria-label="Side panel"
+          className="min-w-0 flex-1 [&>*]:flex-auto [&>*]:px-2"
+        />
         <Button iconOnly size="small" variant="transparent" aria-label="Close side panel" title="Close (I)" onClick={onClose}>
           <X aria-hidden />
         </Button>
@@ -170,6 +187,8 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
           <LayersTab {...props} />
         ) : tab === "code" ? (
           <CodeTab {...props} selected={selected} />
+        ) : tab === "consistency" ? (
+          checks
         ) : (
           <TweaksTab {...props} selected={selected} />
         )}

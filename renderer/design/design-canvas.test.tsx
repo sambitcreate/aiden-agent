@@ -19,6 +19,8 @@ import { DESIGN_CANVAS_SAVE_DELAY_MS } from "./use-design-canvas";
 import { DESIGN_VIEW_REPORT_DELAY_MS } from "./use-design-view";
 import { CommandSystemProvider, useCommandHandler } from "../lib/command-system";
 import { designCanvasViewFor } from "../lib/design-mode";
+import { noteLoadFailed, resetFrameFeedbackForTests } from "./app-frame-feedback";
+import { deliverFrameReply, registerFrameProbe, type FrameProbe } from "./frame-probe";
 import { effectiveBindings, setUnavailableCommandCapabilities } from "../shared/keybindings";
 
 // The canvas imports React Flow's CSS, which Node cannot load; tests get an empty module.
@@ -1719,4 +1721,131 @@ test("4b: with the minimap on, an app frame with an error has the error class in
   act(() => noteFrameSignal("app-err", "hmr", performance.now()));
   await act(async () => new Promise((resolve) => setTimeout(resolve, PAGE_ERROR_CLEAR_MS + 100)));
   await waitFor(() => assert.equal(tinted(), 0), SAVE_WAIT);
+});
+
+// ---- 5a: Check consistency (S224, S225, S262) --------------------------------
+
+const DESIGN_MD_OK = {
+  status: "ok",
+  appRoot: ".",
+  path: "DESIGN.md",
+  hash: "h1",
+  tokens: [{ path: "spacing.md", kind: "dimension", value: "16px" }],
+};
+
+/** A page for app-1 that answers tokens-read and scan as a live page would; what it was sent is kept. */
+function fakeAppPage() {
+  const posted: Array<Record<string, unknown>> = [];
+  const probe: FrameProbe = {
+    frameId: "app-1",
+    kind: "app",
+    pageKey: "p1",
+    post(command) {
+      const message = command as Record<string, unknown> & { type: string; requestId?: string };
+      posted.push(message);
+      queueMicrotask(() => {
+        if (message.type === "tokens-read") {
+          deliverFrameReply("app-1", "p1", { type: "tokens", requestId: message.requestId!, rootFontSize: 16, vars: [], truncated: false });
+        } else if (message.type === "scan") {
+          const example = { selector: "main > .odd", tag: "div", text: "Odd", rect: { x: 0, y: 0, w: 10, h: 10 } };
+          deliverFrameReply("app-1", "p1", { type: "scanned", requestId: message.requestId!, groups: [{ property: "padding", value: "13px", count: 2, examples: [example] }], elements: 3, truncated: false });
+        }
+      });
+    },
+    pagePoint: () => null,
+    screenRect: () => null,
+  };
+  return { posted, stop: registerFrameProbe(probe) };
+}
+
+test("5a: Check consistency on this page opens the Checks tab, lists what it found, and says so once", async () => {
+  measureCanvasAt1000x800();
+  const page = fakeAppPage();
+  try {
+    const { calls } = await mountLiveApp(canvasWith(liveAppFrame()), {
+      "designCanvas:designSystem": () => DESIGN_MD_OK,
+      "designCanvas:driftChecked": () => undefined,
+    });
+    await choosePageItem("Check consistency on this page");
+    const panel = await screen.findByRole("complementary", { name: "Side panel" });
+    assert.equal(within(panel).getByRole("radio", { name: "Checks" }).getAttribute("aria-checked"), "true");
+    const checks = within(panel).getByRole("region", { name: "Consistency checks" });
+    await within(checks).findByText("used 2× · nearest spacing.md (16px)");
+    assert.ok(said("Consistency: 1 off-scale value and 0 drifts on 1 frame."));
+    assert.equal(screen.queryAllByRole("status").filter((status) => status.textContent?.includes("Consistency:")).length, 1);
+    await waitFor(() => assert.deepEqual(calledWith(calls, "designCanvas:driftChecked").map((call) => call.args[1]), [{ count: 1 }]));
+  } finally {
+    page.stop();
+  }
+});
+
+test("5a: Show selects the frame and outlines the example, with no undo step and nothing saved", async () => {
+  measureCanvasAt1000x800();
+  const page = fakeAppPage();
+  try {
+    const { saved } = await mountLiveApp(canvasWith(liveAppFrame()), {
+      "designCanvas:designSystem": () => DESIGN_MD_OK,
+      "designCanvas:driftChecked": () => undefined,
+    });
+    await choosePageItem("Check consistency on this page");
+    const show = await screen.findByRole("button", { name: "Show 13px padding on Pricing" });
+    fireEvent.click(show);
+    assert.deepEqual(
+      page.posted.filter((entry) => entry.type === "highlight"),
+      [{ type: "highlight", commentId: "aiden-consistency", selector: "main > .odd" }],
+    );
+    assert.ok(said("Showing Pricing"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+    });
+    assert.equal(saved(), undefined, "Show changes nothing on the canvas");
+  } finally {
+    page.stop();
+  }
+});
+
+test("5a: a frame whose app isn't running, or that shows an error card, is listed as not checked", async () => {
+  measureCanvasAt1000x800();
+  await mountLiveApp(canvasWith(liveAppFrame(), liveAppFrame({ id: "app-2", title: "Checkout", x: 700, route: "/checkout" })), {
+    "designCanvas:designSystem": () => DESIGN_MD_OK,
+  });
+  act(() => noteLoadFailed("app-2", "net::ERR_CONNECTION_REFUSED", Date.now()));
+  try {
+    await choosePageItem("Check consistency on this page");
+    const notChecked = await screen.findByRole("region", { name: "Not checked" });
+    const rows = within(notChecked).getAllByRole("listitem").map((row) => row.textContent);
+    assert.deepEqual(rows.sort(), ["CheckoutShowing an error", "PricingApp stopped"]);
+    assert.ok(said("Consistency: No frames could be checked."));
+  } finally {
+    resetFrameFeedbackForTests();
+  }
+});
+
+test("5a: Check consistency in an app frame's More menu checks that frame only", async () => {
+  measureCanvasAt1000x800();
+  await mountLiveApp(canvasWith(liveAppFrame(), liveAppFrame({ id: "app-2", title: "Checkout", x: 700, route: "/checkout" })), {
+    "designCanvas:designSystem": () => DESIGN_MD_OK,
+  });
+  fireEvent.click(screen.getByRole("group", { name: "Pricing" }));
+  await openMore();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Check consistency" }));
+  const notChecked = await screen.findByRole("region", { name: "Not checked" });
+  assert.deepEqual(within(notChecked).getAllByRole("listitem").map((row) => row.textContent), ["PricingApp stopped"]);
+});
+
+test("5a: flag off: no Check consistency items and no Checks tab, and a stored Checks tab opens Properties", async () => {
+  window.localStorage.setItem("aiden.design.sidePanel", JSON.stringify({ open: true, tab: "consistency" }));
+  try {
+    setup(canvasWith(liveAppFrame()));
+    await mount({ designLive: false });
+    const panel = await screen.findByRole("complementary", { name: "Side panel" });
+    assert.equal(within(panel).queryByRole("radio", { name: "Checks" }), null);
+    assert.equal(within(panel).getByRole("radio", { name: "Properties" }).getAttribute("aria-checked"), "true");
+    const trigger = screen.getByRole("button", { name: /^Page: / });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await screen.findByRole("menuitem", { name: "Move down" });
+    assert.equal(screen.queryByRole("menuitem", { name: "Check consistency on this page" }), null);
+  } finally {
+    window.localStorage.removeItem("aiden.design.sidePanel");
+  }
 });

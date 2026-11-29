@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { queryKeys } from "./queries";
 import { discardChatMessageQueue } from "./chat-message-queue";
 import { discardComposerDraft } from "./composer-draft-store";
+import { clearConsistencyResults } from "../design/consistency-check";
 import { clearDesignElementChips } from "../design/element-chip-store";
 
 // Chat ids are never reused. Retaining exact tombstones for this renderer
@@ -21,6 +22,7 @@ export async function removeDeletedChatFromCache(
   discardChatMessageQueue(chatId);
   discardComposerDraft(chatId);
   clearDesignElementChips(chatId);
+  clearConsistencyResults(chatId);
   const chatKey = queryKeys.chat(chatId);
   await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
   queryClient.removeQueries({ queryKey: chatKey, exact: true });

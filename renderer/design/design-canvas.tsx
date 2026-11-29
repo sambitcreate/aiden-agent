@@ -71,9 +71,20 @@ import { DesignToolbar, type DesignAddKind, type DesignPageAction } from "./desi
 import { appRoutePlacer, type AppRouteSource } from "./app-route-picker";
 import { useAppPageActions } from "./app-page-actions";
 import { useAppCapabilities } from "../lib/app-capabilities";
-import { selectLiveFrames } from "./live-set-core";
+import { DESIGN_LIVE_MIN_ZOOM, selectLiveFrames } from "./live-set-core";
 import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
-import { useAnyFrameError } from "./app-frame-feedback";
+import { frameFeedback, useAnyFrameError } from "./app-frame-feedback";
+import { frameProbe } from "./frame-probe";
+import {
+  clearConsistencyResults,
+  consistencyTicket,
+  invalidateConsistencyChecks,
+  type ConsistencyTicket,
+  runConsistencyCheck,
+  useConsistencyResults,
+} from "./consistency-check";
+import { DesignConsistencyPanel } from "./design-consistency-panel";
+import { consistencyAnnouncement, type OffScaleExample, type SkippedReason } from "../shared/design-canvas/consistency";
 import {
   DesignNodeContext,
   DESIGN_DEFAULT_WIDTH,
@@ -1019,6 +1030,84 @@ function LoadedDesignCanvas({
     announce(result.locked > 0 ? `${frames} · ${result.locked} locked stayed` : frames);
   };
 
+  // 5a (S224, S225): Check consistency. The ticket is taken here, at the
+  // gesture, before anything waits; the page, its frames and why one can't be
+  // checked come from the canvas, never from a page's answer.
+  const consistency = useConsistencyResults(chatId, pageId);
+  const [checking, setChecking] = React.useState(false);
+  const latestCheck = React.useRef<ConsistencyTicket | null>(null);
+  const latestViewportForCheck = React.useRef(viewport);
+  latestViewportForCheck.current = viewport;
+  const latestLive = React.useRef(live);
+  latestLive.current = live;
+  const checkConsistency = (frameIds: readonly string[] | "page") => {
+    const ticket = consistencyTicket(chatId, workspaceId, latestPage.current);
+    const doc = latestDoc.current;
+    const zoomedOut = (latestViewportForCheck.current.zoom || 1) < DESIGN_LIVE_MIN_ZOOM;
+    const liveNow = latestLive.current;
+    latestCheck.current = ticket;
+    setPanel({ open: true, tab: "consistency" });
+    setChecking(true);
+    void runConsistencyCheck({
+      ticket,
+      doc,
+      frameIds,
+      person: true,
+      api: designCanvasApi,
+      skippedReason: (frame): SkippedReason | null => {
+        const feedback = frameFeedback(frame.id);
+        if (feedback.error && !feedback.errorHidden) return "error";
+        if (zoomedOut) return "zoomed-out";
+        if (!liveNow.has(frame.id)) return "not-live";
+        // Live, but no page is showing: the app is stopped, starting or waiting to be allowed.
+        if (!frameProbe(frame.id)) return "stopped";
+        return null;
+      },
+    }).then(
+      (found) => {
+        if (latestCheck.current === ticket) setChecking(false);
+        if (found) announce(consistencyAnnouncement(found));
+      },
+      () => {
+        if (latestCheck.current === ticket) setChecking(false);
+      },
+    );
+  };
+  const checkConsistencyRef = React.useRef(checkConsistency);
+  checkConsistencyRef.current = checkConsistency;
+  const checkFrameConsistency = React.useCallback((id: string) => checkConsistencyRef.current([id]), []);
+  // A page or workspace change, or the canvas going, drops a running check;
+  // a workspace move also drops the chat's results, which named its frames (N2).
+  React.useEffect(() => () => invalidateConsistencyChecks(chatId), [chatId, pageId]);
+  const firstWorkspace = React.useRef(workspaceId);
+  React.useEffect(() => {
+    if (firstWorkspace.current === workspaceId) return;
+    firstWorkspace.current = workspaceId;
+    clearConsistencyResults(chatId);
+  }, [chatId, workspaceId]);
+  // Show: the frame, then its example outlined for 3 s; nothing is changed or saved.
+  const highlightClear = React.useRef<{ frameId: string; timer: number } | null>(null);
+  const clearHighlight = () => {
+    const current = highlightClear.current;
+    if (!current) return;
+    window.clearTimeout(current.timer);
+    highlightClear.current = null;
+    frameProbe(current.frameId)?.post({ type: "highlight", clear: true });
+  };
+  const showExample = (example: OffScaleExample) => {
+    clearHighlight();
+    showFrame(example.frameId);
+    frameProbe(example.frameId)?.post({ type: "highlight", commentId: "aiden-consistency", selector: example.selector });
+    highlightClear.current = { frameId: example.frameId, timer: window.setTimeout(clearHighlight, 3000) };
+  };
+  const clearHighlightRef = React.useRef(clearHighlight);
+  clearHighlightRef.current = clearHighlight;
+  React.useEffect(() => () => clearHighlightRef.current(), []);
+  const titleOfFrame = (frameId: string) => {
+    const frame = latestDoc.current.frames.find((entry) => entry.id === frameId);
+    return frame ? designItemName(frame) : "a frame";
+  };
+
   // Copy as image (⇧⌘C, S194): the selection as drawn, or the whole view.
   const copyImage = () => {
     // Taken now, at the keystroke (or the click), before anything waits.
@@ -1516,6 +1605,7 @@ function LoadedDesignCanvas({
       setViewport: setAppViewport,
       addAppView: pageActions.addAppView,
       duplicateAppPage: pageActions.duplicateAppPage,
+      ...(designLive ? { checkConsistency: checkFrameConsistency } : {}),
       trashAppPage: pageActions.trashAppPage,
       trashing: pageActions.trashing,
       flushCanvas: flush,
@@ -1553,6 +1643,8 @@ function LoadedDesignCanvas({
       setAppViewport,
       pageActions.addAppView,
       pageActions.duplicateAppPage,
+      designLive,
+      checkFrameConsistency,
       pageActions.trashAppPage,
       pageActions.trashing,
       flush,
@@ -1726,6 +1818,7 @@ function LoadedDesignCanvas({
                 drawTool={drawTool}
                 onDraw={chooseDrawTool}
                 appRoutes={appRoutes}
+                {...(designLive ? { onCheckConsistency: () => checkConsistency("page") } : {})}
               />
             }
           >
@@ -1768,7 +1861,21 @@ function LoadedDesignCanvas({
           step={stepOrder}
           tweaks={tweakOps}
           {...(designLive
-            ? { arrange: { onTidy: tidy, onCopyImage: copyImage, onRemoveMeasure: removeKept } }
+            ? {
+                arrange: { onTidy: tidy, onCopyImage: copyImage, onRemoveMeasure: removeKept },
+                checks: (
+                  <DesignConsistencyPanel
+                    results={consistency}
+                    running={checking}
+                    titleOf={titleOfFrame}
+                    onCheck={() => checkConsistency("page")}
+                    onShow={showExample}
+                    onDrift={() => undefined}
+                    onFixAll={() => undefined}
+                    onAddGroup={() => undefined}
+                  />
+                ),
+              }
             : {})}
         />
       ) : null}

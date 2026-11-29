@@ -1331,6 +1331,8 @@
         "renderer/design/measure-geometry.test.ts",
         "renderer/design/kept-measures.test.tsx",
         "renderer/design/app-tokens.test.ts",
+        "renderer/design/consistency-check.test.ts",
+        "renderer/design/design-consistency-panel.test.tsx",
         "renderer/design/copy-image.test.ts",
         "renderer/design/design-side-panel-arrange.test.tsx",
         "renderer/design/frame-search.test.ts",

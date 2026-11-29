@@ -98,6 +98,7 @@ export function DesignToolbar({
   drawTool,
   onDraw,
   appRoutes,
+  onCheckConsistency,
 }: {
   doc: DesignCanvas;
   /** The chat whose canvas this is; the page picker marks its own page. */
@@ -124,6 +125,8 @@ export function DesignToolbar({
   onPage(action: DesignPageAction): void;
   /** 3b (S87): Add ▸ Page from app…, shown with live app frames on. */
   appRoutes?: AppRouteSource;
+  /** 5a (S224): Check consistency on this page, in the page menu; left out with live design off. */
+  onCheckConsistency?(): void;
 }) {
   const { designLive } = useAppCapabilities();
   const snapshot = useDesignAppsSnapshot(chatId, designLive && appRoutes !== undefined);
@@ -137,7 +140,7 @@ export function DesignToolbar({
       aria-label="Canvas tools"
       className="glass-surface nodrag flex max-w-full flex-wrap items-center gap-0.5 rounded-button p-1 shadow-control"
     >
-      <DesignPageMenu doc={doc} chatId={chatId} pageId={pageId} onPage={onPage} />
+      <DesignPageMenu doc={doc} chatId={chatId} pageId={pageId} onPage={onPage} {...(onCheckConsistency ? { onCheckConsistency } : {})} />
       <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
       {TOOLS.map(({ tool: item, label, Icon }) => {
         const shortcut = CANVAS_TOOL_SHORTCUTS[item];
@@ -344,11 +347,13 @@ function DesignPageMenu({
   chatId,
   pageId,
   onPage,
+  onCheckConsistency,
 }: {
   doc: DesignCanvas;
   chatId: string;
   pageId: string;
   onPage(action: DesignPageAction): void;
+  onCheckConsistency?(): void;
 }) {
   const page = doc.pages.find((entry) => entry.id === pageId) ?? doc.pages[0]!;
   const at = doc.pages.indexOf(page);
@@ -426,6 +431,12 @@ function DesignPageMenu({
           >
             Move down
           </DropdownMenuItem>
+          {onCheckConsistency ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={onCheckConsistency}>Check consistency on this page</DropdownMenuItem>
+            </>
+          ) : null}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             color="red"
