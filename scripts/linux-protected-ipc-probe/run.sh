@@ -11,9 +11,14 @@ user=aiden-protected-ipc-probe
 installation=/usr/libexec/aiden-protected-ipc-probe
 runtime=/run/aiden-protected-ipc-probe
 [[ ! -e "$installation" && ! -e "$runtime" ]]
-if getent passwd "$user" >/dev/null; then
+getent_status=0
+getent passwd "$user" >/dev/null || getent_status=$?
+if [[ "$getent_status" -eq 0 ]]; then
   echo "Refusing to run: fixture user $user already exists" >&2
   exit 1
+elif [[ "$getent_status" -ne 2 ]]; then
+  echo "Refusing to run: getent passwd $user failed with status $getent_status" >&2
+  exit "$getent_status"
 fi
 loaded_modules="$(semodule -l)"
 if printf '%s\n' "$loaded_modules" | grep -Eq '^aiden_ipc_probe(_deny)?([[:space:]]|$)'; then

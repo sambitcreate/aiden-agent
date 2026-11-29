@@ -135,7 +135,7 @@ test("run.sh rejects existing users, loaded modules, invalid runcon contexts, an
     fs.writeFileSync(path.join(dir, "os-release"), "ID=fedora\n");
     for (const [name, body] of [
       ["getenforce", "#!/usr/bin/env bash\necho Enforcing\n"],
-      ["getent", '#!/usr/bin/env bash\nif [[ "${MOCK_USER_EXISTS:-0}" == "1" ]]; then echo "aiden-boundary-probe:x:981:981::/:/sbin/nologin"; exit 0; fi\nexit 2\n'],
+      ["getent", '#!/usr/bin/env bash\nif [[ -n "${MOCK_GETENT_EXIT:-}" ]]; then exit "$MOCK_GETENT_EXIT"; fi\nif [[ "${MOCK_USER_EXISTS:-0}" == "1" ]]; then echo "aiden-boundary-probe:x:981:981::/:/sbin/nologin"; exit 0; fi\nexit 2\n'],
       ["semodule", '#!/usr/bin/env bash\nif [[ "${MOCK_SEMODULE_EXIT:-0}" != "0" ]]; then exit "$MOCK_SEMODULE_EXIT"; fi\nprintf "%b" "${MOCK_SEMODULE_OUTPUT:-}"\n'],
       ["runuser", '#!/usr/bin/env bash\nif [[ "$*" == *"runcon"* ]]; then printf "%s\\n" "${MOCK_RUNCON_OUTPUT:-}"; exit "${MOCK_RUNCON_STATUS:-126}"; fi\nexit "${MOCK_DIRECT_STATUS:-126}"\n'],
     ]) {
@@ -163,6 +163,15 @@ test("run.sh rejects existing users, loaded modules, invalid runcon contexts, an
     const existingUser = runGuard({ MOCK_USER_EXISTS: "1", MOCK_SEMODULE_OUTPUT: "unconfined\n" });
     assert.equal(existingUser.status, 1);
     assert.match(existingUser.stderr, /fixture user aiden-boundary-probe already exists/u);
+
+    for (const status of [1, 3, 127]) {
+      const getentError = runGuard({
+        MOCK_GETENT_EXIT: String(status),
+        MOCK_SEMODULE_EXIT: "9",
+      });
+      assert.equal(getentError.status, status);
+      assert.match(getentError.stderr, new RegExp(`getent passwd aiden-boundary-probe failed with status ${status}`, "u"));
+    }
 
     for (const mod of ["aiden_boundary_probe", "aiden_boundary_probe\t1.0.0", "aiden_boundary_probe_deny"]) {
       const loaded = runGuard({ MOCK_SEMODULE_OUTPUT: `unconfined\n${mod}\n` });

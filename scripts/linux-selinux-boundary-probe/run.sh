@@ -13,9 +13,14 @@ unit=aiden-selinux-boundary-probe.service
 installation=/usr/libexec/aiden-selinux-boundary-probe
 runtime=/run/aiden-selinux-boundary-probe
 [[ ! -e "$installation" && ! -e "$runtime" && ! -e "/etc/systemd/system/$unit" ]]
-if getent passwd "$user" >/dev/null; then
+getent_status=0
+getent passwd "$user" >/dev/null || getent_status=$?
+if [[ "$getent_status" -eq 0 ]]; then
   echo "Refusing to run: fixture user $user already exists" >&2
   exit 1
+elif [[ "$getent_status" -ne 2 ]]; then
+  echo "Refusing to run: getent passwd $user failed with status $getent_status" >&2
+  exit "$getent_status"
 fi
 loaded_modules="$(semodule -l)"
 if printf '%s\n' "$loaded_modules" | grep -Eq '^aiden_boundary_probe(_deny)?([[:space:]]|$)'; then
