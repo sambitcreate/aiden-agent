@@ -302,6 +302,7 @@ export const LIVE_DESIGN_MODE_PROMPT_SECTION = flagOnSection([
   "- A route file you write or edit lands on this chat's page by itself, once, and updates live as you save. Component and style edits update every open frame. Use canvas_place_frame with kind app to show another route, or a device size with device (phone, tablet, laptop or desktop).",
   "- For a variant of a page, write a route copy such as /pricing-v2 next to the original and place it with variantOf. Keep at most three directions, then ask which to keep.",
   "- With no web app, ask for a design app with design_app scaffold; its pages are routes like any app's.",
+  '- A comment on an app frame points at an element: when you edit it, add data-aiden-comment="<commentId>" to its JSX and keep it on later edits.',
 ]);
 
 /** The design-mode section for a flag-on turn without design_app: no live apps and no design/ HTML pages (S114). Static. */

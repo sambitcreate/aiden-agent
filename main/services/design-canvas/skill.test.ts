@@ -109,15 +109,19 @@ test("3b: the prompt section is today's unless the turn offers design_app", () =
   assert.ok(designModePromptSection(true, "live").includes(LIVE_DESIGN_MD_PROMPT_BULLET), "the DESIGN.md bullet, verbatim");
   assert.ok(!designModePromptSection(false, "live").includes(LIVE_DESIGN_MD_PROMPT_BULLET));
   assert.ok(designModePromptSection(false, "live").includes(LIVE_APP_PROMPT_MARKER));
-  // JSX comment pins wait for Phase 4's source mapping.
-  assert.doesNotMatch(designModePromptSection(true, "live"), /data-aiden-comment/u);
+  // 4a (S125): app-frame comments pin to JSX elements.
+  assert.match(designModePromptSection(true, "live"), /data-aiden-comment="<commentId>" to its JSX/u);
+  assert.doesNotMatch(designModePromptSection(true, "limited"), /to its JSX/u, "no app frames, no JSX pins");
 });
 
 test("3b: the live skill claims no check DESIGN.md's linter doesn't make", () => {
   assert.equal(aidenDesignSkill(false), AIDEN_DESIGN_SKILL);
   const live = aidenDesignSkill(true);
   assert.equal(live.name, AIDEN_DESIGN_SKILL.name);
-  assert.doesNotMatch(live.instructions, /data-aiden-comment/u, "app frames take frame comments only");
+  // 4a (S125): an app frame's comment is on an element, and stays pinned through its JSX.
+  assert.ok(live.instructions.includes('When you edit an element a comment is about, add data-aiden-comment="<commentId>" to its JSX and keep it on later edits.'));
+  assert.match(live.instructions, /an app frame's comment also names its route, viewport and look, and its source when one resolved/u);
+  assert.doesNotMatch(AIDEN_DESIGN_SKILL.instructions, /to its JSX|an app frame's comment/u, "the flag-off skill is unchanged");
   for (const claim of [/(?<!not )\bchecks? (?:the )?(?:Motion|Voice)/u, /(?<!not )\bresolves? (?:an? )?@file#fragment/u, /\bmotion (?:group|tokens?) (?:is|are) (?:checked|linted)/iu]) {
     assert.doesNotMatch(live.instructions, claim);
   }

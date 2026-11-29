@@ -14,6 +14,7 @@ import {
   isDesignChatId,
   isDesignPrintable,
 } from "./schema.js";
+import { APP_DEFAULT_VIEWPORT } from "./app-frame.js";
 import { viewPageId } from "./view.js";
 
 /** A removed frame takes its comments with it. Returns the same list when none were on those frames. */
@@ -452,6 +453,12 @@ export function describeComment(doc: DesignCanvas, comment: DesignComment): Reco
     entry.frameId = frame.id;
     if (frame.path) entry.file = frame.path;
     if (isDesignPrintable(frame.kind)) entry.look = frame.dark ? "dark" : "light";
+    if (frame.kind === "app") {
+      // 4a (S125): what Aiden needs to find the page again.
+      entry.route = frame.route ?? "/";
+      entry.viewport = { ...(frame.viewport ?? APP_DEFAULT_VIEWPORT) };
+      entry.look = frame.colorScheme ?? "light";
+    }
   }
   if (comment.anchor) {
     entry.element = {

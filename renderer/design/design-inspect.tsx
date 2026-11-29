@@ -87,7 +87,8 @@ export type DesignInspectInput = {
   wrapper: React.RefObject<HTMLDivElement | null>;
   live: ReadonlySet<string>;
   /** Comment on this element: the canvas switches to the Comment tool with a draft on it (S125). */
-  onComment(frameId: string, element: DesignInspectedElement): void;
+  /** `source` is main's name for the element's file, when it resolved. */
+  onComment(frameId: string, element: DesignInspectedElement, source: ResolvedSource | null): void;
   /** Puts focus back on the canvas region (S148). */
   focusCanvas(options: { onlyIfLost: true; from: HTMLElement | null }): void;
 };
@@ -551,7 +552,7 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
         if (!open?.element) return;
         const { frameId, element } = open;
         close("comment");
-        onComment(frameId, element);
+        onComment(frameId, element, open.source ?? null);
       }}
       onCopy={(text, what) => {
         void navigator.clipboard?.writeText(text).then(

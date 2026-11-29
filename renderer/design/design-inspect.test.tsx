@@ -534,6 +534,30 @@ test("frames can't be dragged while inspecting, and can again after", async () =
   assert.equal(nodeOf("Pricing").classList.contains("draggable"), true);
 });
 
+test("Comment from the inspector on a phone-width app frame places the pin on the element, with its resolved source", async () => {
+  const phone = appFrame({ viewport: { width: 390, height: 844 }, w: 195, h: 458 });
+  const { region, calls } = await mountApp(canvasWith(phone), componentAnswer({ rect: { x: 20, y: 600, w: 350, h: 40 } }));
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect("Pricing", { clientX: 100, clientY: 100 });
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Comment" }));
+  const box = await screen.findByRole("dialog", { name: "New comment" }, WAIT);
+  fireEvent.change(within(box).getByRole("textbox", { name: "Comment" }), { target: { value: "Tighter" } });
+  fireEvent.click(within(box).getByRole("button", { name: "Save" }));
+  const saved = await waitFor(() => {
+    const saves = calls.filter((call) => call.channel === "designCanvas:save");
+    const doc = saves[saves.length - 1]?.args[1] as DesignCanvas | undefined;
+    assert.equal(doc?.comments.length, 1);
+    return doc!.comments[0]!;
+  }, WAIT);
+  // The element's top centre (195, 600) at half size, below the 36-unit header: not at a 1280-wide page's scale.
+  assert.deepEqual([saved.x, saved.y], [97.5, 336]);
+  assert.ok(saved.x >= 0 && saved.x <= phone.w && saved.y >= 0 && saved.y <= phone.h);
+  assert.equal(saved.anchor?.sourcePath, "web/src/PriceCard.tsx:12");
+  assert.equal(saved.anchor?.selector, "#main > section:nth-of-type(2)");
+});
+
 // ── Measure (S121) ──
 
 /** The page's answers, with `measure-at` answered from what the test points at. */

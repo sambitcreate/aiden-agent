@@ -136,7 +136,8 @@ test("every page string comes out as one line with control and format characters
     source: { component: hostile, owners: [hostile, "\u200b"], path: "src/Pricing.tsx", line: 4 },
   }))!;
   for (const value of [parsed.selector, parsed.text, parsed.values.font.family!, parsed.source!.component!, ...parsed.source!.owners]) {
-    assert.doesNotMatch(value, /[\n\r\u2028\u2029\u0000\u202e\u200b]/u, JSON.stringify(value));
+    const unsafe = ["\n", "\r", "\u2028", "\u2029", "\u0000", "\u202e", "\u200b"];
+    assert.equal([...value].some((char) => unsafe.includes(char)), false, JSON.stringify(value));
   }
   assert.equal(parsed.source!.component, "Price Card Next Lineevil");
   assert.deepEqual(parsed.source!.owners, ["Price Card Next Lineevil"], "an owner left empty is left out");

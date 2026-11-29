@@ -32,6 +32,7 @@ type Pending = { frameId: string; pageKey: string; settle(reply: Reply | null): 
 const probes = new Map<string, FrameProbe>();
 const scrolls = new Map<string, { x: number; y: number }>();
 const listeners = new Map<string, Set<(event: FrameEvent) => void>>();
+const everyFrame = new Set<(frameId: string, event: FrameEvent) => void>();
 const pending = new Map<string, Pending>();
 const TOP = Object.freeze({ x: 0, y: 0 });
 
@@ -72,6 +73,15 @@ export function deliverFrameEvent(frameId: string, event: FrameEvent): void {
     settleFrame(frameId, (request) => request.pageKey === event.pageKey);
   }
   for (const listener of [...(listeners.get(frameId) ?? [])]) listener(event);
+  for (const listener of [...everyFrame]) listener(frameId, event);
+}
+
+/** Every frame's events, for what follows all pages at once (comment pins). */
+export function onAnyFrameEvent(listener: (frameId: string, event: FrameEvent) => void): () => void {
+  everyFrame.add(listener);
+  return () => {
+    everyFrame.delete(listener);
+  };
 }
 
 export function onFrameEvent(frameId: string, listener: (event: FrameEvent) => void): () => void {

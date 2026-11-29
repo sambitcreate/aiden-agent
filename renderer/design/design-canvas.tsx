@@ -505,12 +505,17 @@ function LoadedDesignCanvas({
     wrapper,
     live,
     focusCanvas,
-    onComment: (frameId, element) => {
+    onComment: (frameId, element, source) => {
       inspect.setActive(false);
       setTool("select");
       setDrawTool(null);
       comments.setActive(true);
-      comments.commentOnElement(frameId, { selector: element.selector, text: element.text, tag: element.tag, rect: element.rect });
+      const sourcePath = source ? (source.line !== undefined ? `${source.path}:${source.line}` : source.path) : undefined;
+      comments.commentOnElement(
+        frameId,
+        { selector: element.selector, text: element.text, tag: element.tag, rect: element.rect, ...(sourcePath ? { sourcePath } : {}) },
+        { origin: "inspect" },
+      );
     },
   });
   const pageActions = useAppPageActions({ chatId, doc, latestDoc, flush, undo, queueOnFrame: comments.queueOnFrame, focusCanvas });

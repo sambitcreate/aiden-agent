@@ -11,6 +11,7 @@ import {
   deliverFrameReply,
   frameProbe,
   frameScroll,
+  onAnyFrameEvent,
   onFrameEvent,
   registerFrameProbe,
   requestFromFrame,
@@ -84,6 +85,8 @@ test("frameScroll is the latest scroll of the page on screen; a new page starts 
   const off = registerFrameProbe(value);
   const heard: string[] = [];
   const unlisten = onFrameEvent(value.frameId, (event) => heard.push(event.type));
+  const everywhere: string[] = [];
+  const unlistenAll = onAnyFrameEvent((frameId, event) => everywhere.push(`${frameId === value.frameId ? "this" : frameId}:${event.type}`));
   assert.deepEqual(frameScroll(value.frameId), { x: 0, y: 0 });
   deliverFrameEvent(value.frameId, { type: "scroll", x: 0, y: 340 });
   assert.deepEqual(frameScroll(value.frameId), { x: 0, y: 340 });
@@ -92,8 +95,13 @@ test("frameScroll is the latest scroll of the page on screen; a new page starts 
   deliverFrameEvent(value.frameId, { type: "ready", pageKey: "page-b" });
   assert.deepEqual(frameScroll(value.frameId), { x: 0, y: 0 });
   assert.deepEqual(heard, ["scroll", "hmr", "ready"]);
+  deliverFrameEvent("other-frame", { type: "hmr" });
+  assert.deepEqual(everywhere, ["this:scroll", "this:hmr", "this:ready", "other-frame:hmr"], "every frame's events, with the frame");
+  assert.equal(heard.length, 3, "a frame's own listener hears only its frame");
   unlisten();
+  unlistenAll();
   deliverFrameEvent(value.frameId, { type: "hmr" });
   assert.equal(heard.length, 3);
+  assert.equal(everywhere.length, 4);
   off();
 });

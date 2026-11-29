@@ -370,3 +370,42 @@ test("marks go into the block as a few rounded points per stroke", () => {
   assert.deepEqual(stroke![0], [0, 0.123]);
   assert.deepEqual(stroke![23], [1, 0.123], "both ends are kept");
 });
+
+test("4a: an app frame's comment names its route, viewport and look, and its resolved source", () => {
+  const app = {
+    id: "app-1",
+    kind: "app" as const,
+    title: "Pricing",
+    x: 0,
+    y: 0,
+    w: 195,
+    h: 458,
+    appRoot: ".",
+    route: "/pricing",
+    viewport: { width: 390, height: 844 },
+    scale: 0.5,
+    colorScheme: "dark" as const,
+    pageId: "page-1",
+    createdBy: "aiden" as const,
+  };
+  const card = { selector: "#main > section", text: "Pro plan", tag: "section", rect: { x: 20, y: 600, w: 350, h: 40 }, point: [195, 600] as [number, number], sourcePath: "web/src/PriceCard.tsx:12" };
+  let doc = addComment({ ...canvas(), frames: [app] }, { pageId: "page-1", chatId: CHAT, id: "c1", place: { frameId: "app-1", x: 97, y: 336, anchor: card }, note: "Tighter", createdAt: AT, queued: true })!;
+  const entry = () => JSON.parse(designCommentsBlock(doc, queuedComments(doc, CHAT)).match(/\[[\s\S]*\]/u)![0])[0] as Record<string, unknown>;
+  assert.deepEqual(entry(), {
+    commentId: "c1",
+    page: "Page 1",
+    note: "Tighter",
+    frame: "Pricing",
+    frameId: "app-1",
+    route: "/pricing",
+    viewport: { width: 390, height: 844 },
+    look: "dark",
+    element: { tag: "section", text: "Pro plan", selector: "#main > section", source: "web/src/PriceCard.tsx:12", found: "anchored" },
+  });
+  // A frame that names no scheme, viewport or route is drawn light, at the default size, on /.
+  doc = { ...doc, frames: [{ id: "app-1", kind: "app", title: "Pricing", x: 0, y: 0, w: 640, h: 436, appRoot: ".", pageId: "page-1", createdBy: "aiden" }] };
+  const plain = entry();
+  assert.equal(plain.look, "light");
+  assert.equal(plain.route, "/");
+  assert.deepEqual(plain.viewport, { width: 1280, height: 800 });
+});

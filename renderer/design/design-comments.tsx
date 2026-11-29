@@ -15,7 +15,8 @@ import { designCanvasApi } from "../lib/ipc";
 import { useSettings } from "../lib/queries";
 import { cn } from "../lib/ui-utils";
 import { useVoiceRecorder } from "../lib/use-voice-recorder";
-import { parseDesignBridgeMessage, postToDesignPage, type DesignBridgeMessage } from "../shared/design-canvas/bridge-messages";
+import type { AppBridgeMessage } from "../shared/design-canvas/app-bridge-messages";
+import type { DesignBridgeMessage } from "../shared/design-canvas/bridge-messages";
 import {
   addComment,
   applyAnchorReport,
@@ -37,25 +38,36 @@ import {
 } from "../shared/design-canvas/comments";
 import type { DesignCanvas, DesignComment, DesignCommentAnchor, DesignFrame } from "../shared/design-canvas/schema";
 import type { DesignNode } from "./canvas-adapter-core";
-import { commentNumbers, marksFromCanvas, marksOnCanvas, pinPlace, type FrameScroll } from "./comment-geometry";
+import { commentNumbers, elementPlace, marksFromCanvas, marksOnCanvas, pinPlace, type FrameScroll } from "./comment-geometry";
 import { forgetCommentCrops, publishDesignCommentTray, rememberCommentCrop } from "./comment-tray-store";
-import { DESIGN_DEFAULT_WIDTH } from "./nodes/design-node-context";
+import { frameProbe, frameScroll, onAnyFrameEvent, requestFromFrame } from "./frame-probe";
 import { isEscapeKey } from "../lib/dismiss-key";
 
-/** How long a page has to answer a pick. */
+/** How long a page has to answer a pick, its source included. */
 const PICK_TIMEOUT_MS = 1500;
+/** How long a page has to say where its comments' elements are. */
+const LOCATE_TIMEOUT_MS = 2000;
+/** 4a (S125): after a hot update, how long the page settles before it is asked, and the one retry's wait for what came back lost. */
+const HMR_SETTLE_MS = 250;
+const HMR_RETRY_MS = 500;
 /** The picture taken of a commented spot, in screen pixels, before it is fitted to the canvas. */
 const CROP_SIZE = { w: 520, h: 360 } as const;
 
 type Mutation = (doc: DesignCanvas) => DesignCanvas;
 type Stroke = [number, number][];
-type Picked = Extract<DesignBridgeMessage, { type: "picked" }>;
+type Picked = Extract<DesignBridgeMessage, { type: "picked" }> | Extract<AppBridgeMessage, { type: "picked" }>;
+type Anchors = Extract<DesignBridgeMessage, { type: "anchors" }>;
 
 export type CommentDraft = {
   id: string;
   place: DesignCommentPlace;
   label: string;
+  /** 4a: a draft the inspector's Comment started. */
+  origin?: "inspect";
 };
+
+/** The frames whose pages report elements: workspace pages, and live app frames (4a, S125). */
+const hasPage = (frame: DesignFrame | undefined): frame is DesignFrame => frame?.kind === "file" || frame?.kind === "app";
 
 type CommentsInput = {
   chatId: string;
@@ -125,23 +137,16 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
     }),
     [chatId],
   );
-  const picks = React.useRef(new Map<string, (picked: Picked | null) => void>());
-  const locates = React.useRef(new Map<string, { frameId: string; version: number }>());
   /** The file version each comment was sent at; a newer version that still finds its element resolves it. */
   const sentVersions = React.useRef(new Map<string, number>());
   const hovered = React.useRef<string | null>(null);
   const draftNote = React.useRef("");
 
-  const pageWindow = React.useCallback(
-    (frameId: string) => frameIframe(wrapper.current, frameId)?.contentWindow ?? null,
-    [wrapper],
-  );
-
   const clearHover = React.useCallback(() => {
     if (hovered.current === null) return;
-    postToDesignPage(pageWindow(hovered.current), { type: "hover-at", clear: true });
+    frameProbe(hovered.current)?.post({ type: "hover-at", clear: true });
     hovered.current = null;
-  }, [pageWindow]);
+  }, []);
 
   const setActive = React.useCallback(
     (next: boolean) => {
@@ -154,9 +159,10 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
     [clearHover],
   );
 
-  // Asks a page where its comments' elements are now.
+  // Asks a page where its comments' elements are now. With `keepLost`, an
+  // element that comes back lost isn't marked yet: the caller asks again.
   const locate = React.useCallback(
-    (frameId: string) => {
+    async (frameId: string, options: { keepLost?: boolean } = {}): Promise<{ lost: number }> => {
       const current = docRef.current;
       const frame = current.frames.find((entry) => entry.id === frameId);
       const items = current.comments
@@ -167,87 +173,107 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
           text: comment.anchor!.text,
           tag: comment.anchor!.tag,
         }));
-      if (!frame || items.length === 0) return;
-      const requestId = crypto.randomUUID();
-      locates.current.set(requestId, { frameId, version: versionOfRef.current(frame.path) });
-      postToDesignPage(pageWindow(frameId), { type: "locate", requestId, items });
+      if (!hasPage(frame) || items.length === 0) return { lost: 0 };
+      const version = versionOfRef.current(frame.path);
+      const reply = await requestFromFrame<Anchors>(frameId, { type: "locate", requestId: crypto.randomUUID(), items }, LOCATE_TIMEOUT_MS);
+      if (reply?.type !== "anchors") return { lost: 0 };
+      const latest = docRef.current;
+      const plain: Record<string, DesignLocated> = {};
+      const resolving: Record<string, DesignLocated> = {};
+      let lost = 0;
+      for (const comment of latest.comments) {
+        const result = reply.results[comment.id];
+        if (comment.frameId !== frameId || !comment.anchor || !result) continue;
+        const located = locateAnchor(comment.anchor, result);
+        if (located.state === "lost") {
+          lost += 1;
+          if (options.keepLost) continue;
+        }
+        // App-frame comments never resolve by themselves: an app run has no file version (S125).
+        const sentAt = sentVersions.current.get(comment.id);
+        const changedSince = frame.kind === "file" && comment.state === "sent" && sentAt !== undefined && version > sentAt;
+        (changedSince ? resolving : plain)[comment.id] = located;
+      }
+      const at = new Date().toISOString();
+      change(
+        (doc) => applyAnchorReport(applyAnchorReport(doc, frameId, plain), frameId, resolving, { resolveSent: true, at }),
+        { record: false },
+      );
+      return { lost };
     },
-    [pageWindow],
+    [change],
   );
 
+  // Every page's load, hot update and scroll, from the frame nodes' own listeners (S128).
+  const timers = React.useRef(new Set<ReturnType<typeof setTimeout>>());
+  const later = React.useCallback((ms: number, run: () => void) => {
+    const timer = setTimeout(() => {
+      timers.current.delete(timer);
+      run();
+    }, ms);
+    timers.current.add(timer);
+  }, []);
   React.useEffect(() => {
-    const receive = (event: MessageEvent) => {
-      if (!event.source) return;
-      let frameId: string | null = null;
-      for (const iframe of wrapper.current?.querySelectorAll<HTMLIFrameElement>("iframe[data-frame-id]") ?? []) {
-        if (iframe.contentWindow && iframe.contentWindow === event.source) frameId = iframe.getAttribute("data-frame-id");
-      }
-      if (!frameId) return;
-      // Only a workspace page reports to the comment layer; a live app frame never does (D16).
-      if (docRef.current.frames.find((entry) => entry.id === frameId)?.kind !== "file") return;
-      const message = parseDesignBridgeMessage(event.data);
-      if (!message) return;
-      if (message.type === "ready") {
+    const pending = timers.current;
+    const stop = onAnyFrameEvent((frameId, event) => {
+      const frame = docRef.current.frames.find((entry) => entry.id === frameId);
+      if (!hasPage(frame)) return;
+      if (event.type === "ready") {
         setScroll((current) => (current.has(frameId) ? new Map(current).set(frameId, { x: 0, y: 0 }) : current));
-        locate(frameId);
-      } else if (message.type === "scroll") {
-        setScroll((current) => new Map(current).set(frameId, { x: message.x, y: message.y }));
-      } else if (message.type === "picked") {
-        const settle = picks.current.get(message.requestId);
-        picks.current.delete(message.requestId);
-        settle?.(message);
-      } else if (message.type === "anchors") {
-        const request = locates.current.get(message.requestId);
-        if (!request || request.frameId !== frameId) return;
-        locates.current.delete(message.requestId);
-        const current = docRef.current;
-        const plain: Record<string, DesignLocated> = {};
-        const resolving: Record<string, DesignLocated> = {};
-        for (const comment of current.comments) {
-          const result = message.results[comment.id];
-          if (comment.frameId !== frameId || !comment.anchor || !result) continue;
-          const located = locateAnchor(comment.anchor, result);
-          const sentAt = sentVersions.current.get(comment.id);
-          const changedSince = comment.state === "sent" && sentAt !== undefined && request.version > sentAt;
-          (changedSince ? resolving : plain)[comment.id] = located;
-        }
-        const at = new Date().toISOString();
-        change(
-          (latest) =>
-            applyAnchorReport(applyAnchorReport(latest, frameId, plain), frameId, resolving, { resolveSent: true, at }),
-          { record: false },
-        );
-      }
-    };
-    window.addEventListener("message", receive);
-    return () => window.removeEventListener("message", receive);
-  }, [wrapper, locate, change]);
-
-  /** What a live page has under a screen point, or null when it does not answer. */
-  const pickAt = React.useCallback(
-    (frame: DesignFrame, clientX: number, clientY: number, wide: boolean): Promise<Picked | null> => {
-      const iframe = frameIframe(wrapper.current, frame.id);
-      const target = iframe?.contentWindow;
-      const rect = iframe?.getBoundingClientRect();
-      if (!target || !rect || rect.width <= 0) return Promise.resolve(null);
-      const factor = (frame.designWidth ?? DESIGN_DEFAULT_WIDTH) / rect.width;
-      const x = (clientX - rect.left) * factor;
-      const y = (clientY - rect.top) * factor;
-      if (x < 0 || y < 0 || x > rect.width * factor || y > rect.height * factor) return Promise.resolve(null);
-      const requestId = crypto.randomUUID();
-      return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          picks.current.delete(requestId);
-          resolve(null);
-        }, PICK_TIMEOUT_MS);
-        picks.current.set(requestId, (picked) => {
-          clearTimeout(timer);
-          resolve(picked);
+        void locate(frameId);
+      } else if (event.type === "scroll") {
+        setScroll((current) => new Map(current).set(frameId, { x: event.x, y: event.y }));
+      } else if (frame.kind === "app") {
+        // A hot update: React's Fast Refresh can commit after Vite's afterUpdate, so the
+        // page settles first, and what comes back lost gets one more look (S125).
+        later(HMR_SETTLE_MS, () => {
+          void locate(frameId, { keepLost: true }).then(({ lost }) => {
+            if (lost > 0) later(HMR_RETRY_MS, () => void locate(frameId));
+          });
         });
-        postToDesignPage(target, { type: "pick-at", requestId, x, y, wide });
-      });
+      }
+    });
+    return () => {
+      stop();
+      for (const timer of pending) clearTimeout(timer);
+      pending.clear();
+    };
+  }, [locate, later]);
+
+  /**
+   * What a live page has under a screen point, or null when it does not answer.
+   * An app page's source is resolved by main within the same time; one that
+   * doesn't resolve leaves the element without it (S125).
+   */
+  const pickAt = React.useCallback(
+    async (frame: DesignFrame, clientX: number, clientY: number, wide: boolean): Promise<Picked | null> => {
+      const point = frameProbe(frame.id)?.pagePoint(clientX, clientY);
+      if (!point) return null;
+      const started = Date.now();
+      const picked = await requestFromFrame<Picked>(frame.id, { type: "pick-at", requestId: crypto.randomUUID(), x: point[0], y: point[1], wide }, PICK_TIMEOUT_MS);
+      if (picked?.type !== "picked") return null;
+      const source = "source" in picked ? picked.source : undefined;
+      if (!picked.element || frame.kind !== "app" || !source?.path) return picked;
+      const left = Math.max(0, PICK_TIMEOUT_MS - (Date.now() - started));
+      const resolved = await Promise.race([
+        designCanvasApi
+          .designElementSource(chatId, {
+            frameId: frame.id,
+            path: source.path,
+            ...(source.line !== undefined ? { line: source.line } : {}),
+            ...(source.base ? { base: source.base } : {}),
+          })
+          .then(
+            (result) => (result && "path" in result ? result : null),
+            () => null,
+          ),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), left)),
+      ]);
+      if (!resolved) return picked;
+      const sourcePath = resolved.line !== undefined ? `${resolved.path}:${resolved.line}` : resolved.path;
+      return { ...picked, element: { ...picked.element, sourcePath } } as Picked;
     },
-    [wrapper],
+    [chatId],
   );
 
   const startDraft = (next: CommentDraft) => {
@@ -297,10 +323,11 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
     const x = point.x - frame.x;
     const y = point.y - frame.y;
     const { clientX, clientY, altKey } = event;
-    if (frame.kind === "file" && live.has(frame.id)) {
+    if (hasPage(frame) && live.has(frame.id) && frameProbe(frame.id)) {
       void pickAt(frame, clientX, clientY, altKey).then((picked) => {
         if (picked?.element) {
-          const { selector, text, tag, rect, sourcePath, html } = picked.element;
+          const { selector, text, tag, rect, html } = picked.element;
+          const sourcePath = "sourcePath" in picked.element ? picked.element.sourcePath : undefined;
           startDraft({
             id: crypto.randomUUID(),
             place: {
@@ -337,24 +364,14 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
   // Comments on an element of a page the person is editing words in: the
   // text bar's Comment opens the box there; an edit only Aiden can make is
   // queued there with the edit as its note.
-  const elementPlace = (frame: DesignFrame, element: DesignPageElement): DesignCommentPlace => {
-    const scale = frame.w / (frame.designWidth ?? DESIGN_DEFAULT_WIDTH);
-    const point: [number, number] = [Math.round(element.rect.x + element.rect.w / 2), Math.round(element.rect.y)];
-    const { selector, text, tag, rect, sourcePath, html } = element;
-    return {
-      frameId: frame.id,
-      x: Math.min(frame.w, Math.max(0, point[0] * scale)),
-      y: Math.min(frame.h, Math.max(0, point[1] * scale)),
-      anchor: { selector, text, tag, rect, point, ...(sourcePath ? { sourcePath } : {}), ...(html ? { html } : {}) },
-    };
-  };
-  const commentOnElement = React.useCallback((frameId: string, element: DesignPageElement) => {
+  const commentOnElement = React.useCallback((frameId: string, element: DesignPageElement, options: { origin?: "inspect" } = {}) => {
     const frame = docRef.current.frames.find((entry) => entry.id === frameId);
     if (!frame) return;
     startDraftRef.current({
       id: crypto.randomUUID(),
-      place: elementPlace(frame, element),
+      place: elementPlace(frame, element, frameScroll(frameId)),
       label: `${frame.title} › ${elementLabel(element)}`,
+      ...(options.origin ? { origin: options.origin } : {}),
     });
   }, []);
   const captureSpotRef = React.useRef<(id: string, place: PinSource) => Promise<void>>(async () => undefined);
@@ -363,7 +380,7 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
       const frame = docRef.current.frames.find((entry) => entry.id === frameId);
       if (!frame) return false;
       const id = crypto.randomUUID();
-      const place = elementPlace(frame, element);
+      const place = elementPlace(frame, element, frameScroll(frameId));
       const home = commentHome(place);
       let added = false;
       change((latest) => {
@@ -401,7 +418,8 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
   const onNodeMouseMove = (event: React.MouseEvent, node: Node) => {
     if (!active || draft) return;
     const frame = (node as DesignNode).data.frame;
-    if (!frame || frame.kind !== "file" || !live.has(frame.id)) {
+    const probe = hasPage(frame) && live.has(frame.id) ? frameProbe(frame.id) : null;
+    if (!probe) {
       clearHover();
       return;
     }
@@ -409,18 +427,11 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
     if (hoverFrame.current !== null) cancelAnimationFrame(hoverFrame.current);
     hoverFrame.current = requestAnimationFrame(() => {
       hoverFrame.current = null;
-      const iframe = frameIframe(wrapper.current, frame.id);
-      const rect = iframe?.getBoundingClientRect();
-      if (!iframe || !rect || rect.width <= 0) return;
-      if (hovered.current !== null && hovered.current !== frame.id) clearHover();
-      hovered.current = frame.id;
-      const factor = (frame.designWidth ?? DESIGN_DEFAULT_WIDTH) / rect.width;
-      postToDesignPage(iframe.contentWindow, {
-        type: "hover-at",
-        x: (clientX - rect.left) * factor,
-        y: (clientY - rect.top) * factor,
-        wide: altKey,
-      });
+      const point = probe.pagePoint(clientX, clientY);
+      if (hovered.current !== null && hovered.current !== probe.frameId) clearHover();
+      hovered.current = probe.frameId;
+      if (point) probe.post({ type: "hover-at", x: point[0], y: point[1], wide: altKey });
+      else probe.post({ type: "hover-at", clear: true });
     });
   };
   React.useEffect(
@@ -473,10 +484,10 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
   React.useEffect(() => {
     if (!highlightKey) return;
     const [frameId, commentId, selector] = highlightKey.split("\n") as [string, string, string];
-    const target = pageWindow(frameId);
-    postToDesignPage(target, { type: "highlight", commentId, ...(selector ? { selector } : {}) });
-    return () => postToDesignPage(target, { type: "highlight", clear: true });
-  }, [highlightKey, pageWindow]);
+    const probe = frameProbe(frameId);
+    probe?.post({ type: "highlight", commentId, ...(selector ? { selector } : {}) });
+    return () => probe?.post({ type: "highlight", clear: true });
+  }, [highlightKey]);
 
   /** Takes a picture of the spot a comment is about, with its box out of the way. */
   const captureSpot = async (commentId: string, comment: PinSource): Promise<void> => {
