@@ -10,12 +10,13 @@ struct AidenUsageBotSpend: Equatable, Sendable {
     let limitUsd: Double?
 
     /// Joins `GET /spending/bots` with the computer's Bot list. A row whose
-    /// Bot isn't on the list has no name to show and is left out, as is one
-    /// that spent nothing; the rest keep the Mac's order, most spent first.
+    /// Bot isn't on the list has no name to show and is left out; the rest
+    /// keep the Mac's order. (The host lists only Bots that spent, and the
+    /// decoder refuses a row without spend.)
     static func named(_ spending: AidenBotSpendingList, bots: [AidenBotSummary]) -> [AidenUsageBotSpend] {
         let byId = Dictionary(bots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return spending.bots.compactMap { row in
-            guard row.spentUsd > 0, let bot = byId[row.botId] else { return nil }
+            guard let bot = byId[row.botId] else { return nil }
             return AidenUsageBotSpend(
                 botId: row.botId,
                 name: bot.name,

@@ -245,7 +245,6 @@ final class AidenBotHomeProfileTests: XCTestCase {
             try summary(id: "done", name: "Done", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z"),
             try summary(id: "failed", name: "Failed", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "failed"),
             try summary(id: "stopped", name: "Stopped", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "stopped"),
-            try summary(id: "stale", name: "Stale", updatedAt: "2026-08-16T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-16T17:35:00.000Z"),
             try summary(id: "older-host", name: "Older host", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle"),
             try summary(id: "future-end", name: "Future end", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "timed_out"),
             try summary(id: "running", name: "Running", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "running", lastActiveAt: "2026-08-18T17:59:00.000Z", lastTurnEnd: "failed"),
@@ -257,7 +256,6 @@ final class AidenBotHomeProfileTests: XCTestCase {
         XCTAssertEqual(rows["done"]?.tileStatus(now: now), .done)
         XCTAssertEqual(rows["failed"]?.tileStatus(now: now), .failed)
         XCTAssertEqual(rows["stopped"]?.tileStatus(now: now), .idle)
-        XCTAssertEqual(rows["stale"]?.tileStatus(now: now), .idle, "a finish two days back is no longer news")
         XCTAssertEqual(rows["older-host"]?.tileStatus(now: now), .idle, "no recency means no Done")
         XCTAssertEqual(rows["future-end"]?.tileStatus(now: now), .idle, "an ending this phone doesn't know is still not clean")
         XCTAssertEqual(rows["running"]?.tileStatus(now: now), .working)

@@ -86,4 +86,39 @@ final class AidenUsageUITests: XCTestCase {
         pick("All computers", in: app)
         assertScope("All computers", in: app)
     }
+
+    private func botRows(in app: XCUIApplication) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "usage-bot-"))
+    }
+
+    /// The month leads with its hosted cost, and By Bot lists each Bot's
+    /// spend most spent first, naming its computer while two have spend;
+    /// narrowing to one computer keeps only its Bots and drops the names.
+    func testTheMonthLeadsWithCostAndByBotFollowsTheDropdown() throws {
+        let app = openUsage()
+        XCTAssertTrue(app.descendants(matching: .any)["usage-hero-cost"].waitForExistence(timeout: 10), "The month's cost isn't the large figure")
+
+        let relay = botRows(in: app).matching(NSPredicate(format: "identifier ENDSWITH %@", "/bot_relay")).firstMatch
+        for _ in 0..<4 where !(relay.exists && isClearOfTheBottom(relay, in: app)) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(relay.waitForExistence(timeout: 10), "No By Bot row for Relay")
+        XCTAssertEqual(botRows(in: app).firstMatch.identifier, relay.identifier, "The Bot that spent most leads")
+        XCTAssertTrue(relay.label.contains("Studio"), "Two computers have spend, so the row names its own: \(relay.label)")
+        XCTAssertTrue(relay.label.contains("17.40"), relay.label)
+        AidenStateMatrix.capture("24-usage-by-bot", in: self)
+
+        for _ in 0..<4 where !scopeButton(in: app).isHittable {
+            app.swipeDown()
+        }
+        pick("Laptop", in: app)
+        assertScope("Laptop", in: app)
+        let courier = botRows(in: app).matching(NSPredicate(format: "identifier ENDSWITH %@", "/bot_courier")).firstMatch
+        for _ in 0..<4 where !(courier.exists && isClearOfTheBottom(courier, in: app)) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(courier.waitForExistence(timeout: 10), "No By Bot row for the laptop's Courier")
+        XCTAssertFalse(relay.exists, "The studio's Bot left with the studio")
+        XCTAssertFalse(courier.label.contains("Laptop"), "One computer's rows don't name it: \(courier.label)")
+    }
 }
