@@ -309,6 +309,24 @@ test("design_point_used accepts inspect, ask and comment and drops anything else
   ]);
 });
 
+test("design_drift_checked accepts only count_bucket from COUNT_BUCKETS", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  for (const bucket of ["0", "1", "2-3", "4-10", "11+"] as const) reportAnalyticsEvent("design_drift_checked", { count_bucket: bucket });
+  // A token name or route is stripped, and a raw count drops the properties.
+  reportAnalyticsEvent("design_drift_checked", { count_bucket: "1", token: "colors.primary", route: "/pricing" } as never);
+  reportAnalyticsEvent("design_drift_checked", { count_bucket: "7" } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_drift_checked", props: { count_bucket: "0" } },
+    { event: "design_drift_checked", props: { count_bucket: "1" } },
+    { event: "design_drift_checked", props: { count_bucket: "2-3" } },
+    { event: "design_drift_checked", props: { count_bucket: "4-10" } },
+    { event: "design_drift_checked", props: { count_bucket: "11+" } },
+    { event: "design_drift_checked", props: { count_bucket: "1" } },
+    { event: "design_drift_checked", props: undefined },
+  ]);
+});
+
 test("design_app_started is sent with framework, manager and outcome", async (t) => {
   const events = captureAnalyticsEvents(t);
   reportAnalyticsEvent("design_app_started", { framework: "vite", manager: "pnpm", outcome: "running" });

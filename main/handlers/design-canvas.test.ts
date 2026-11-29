@@ -2552,6 +2552,57 @@ test("elementSource refuses a Bot's chat and a chat out of design mode", async (
   }
 });
 
+// ---- designCanvas:driftChecked (design mode v2 Phase 5a, S227, N4) ----
+
+async function driftCheckedFixture(t: TestContext, options: { live?: boolean } = {}) {
+  const buckets: string[] = [];
+  const result = await fixture(t, {
+    chats: {
+      "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true },
+      "chat-2": { id: "chat-2", workspaceId: "workspace-1" },
+      "chat-3": { id: "chat-3", workspaceId: "workspace-1", designMode: true, botId: "bot-1" },
+      folderless: { id: "folderless", workspaceId: "workspace-2", designMode: true },
+    },
+    roots: { "workspace-1": "/work/site", "workspace-2": null },
+    appFrames: {
+      enabled: () => options.live ?? true,
+      registry: () => null,
+      apps: {
+        snapshot: async (workspaceId): Promise<DesignAppsSnapshot> => ({ workspaceId, target: "single", apps: [], candidates: [], chosen: [] }),
+        appForOrigin: () => undefined,
+      },
+      onDriftChecked: (bucket) => buckets.push(bucket),
+    },
+  });
+  return { ...result, buckets };
+}
+
+test("driftChecked reports the bucket for 0, 1, 3, 7 and 40", async (t) => {
+  const { invoke, buckets } = await driftCheckedFixture(t);
+  for (const count of [0, 1, 3, 7, 40]) assert.equal(await invoke("designCanvas:driftChecked", "chat-1", { count }), undefined);
+  assert.deepEqual(buckets, ["0", "1", "2-3", "4-10", "11+"]);
+});
+
+test("a non-integer, negative or over-10 000 count answers unavailable and reports nothing", async (t) => {
+  const { invoke, buckets } = await driftCheckedFixture(t);
+  for (const request of [{ count: 1.5 }, { count: -1 }, { count: 10_001 }, { count: "3" }, { count: Number.NaN }, {}, null, { count: 3, token: "colors.primary" }]) {
+    assert.deepEqual(await invoke("designCanvas:driftChecked", "chat-1", request), { error: "unavailable" }, JSON.stringify(request));
+  }
+  assert.equal(await invoke("designCanvas:driftChecked", "chat-1", { count: 10_000 }), undefined);
+  assert.deepEqual(buckets, ["11+"]);
+});
+
+test("driftChecked with the flag off, for a Bot, folderless or missing chat, or a chat not in design mode answers unavailable", async (t) => {
+  const off = await driftCheckedFixture(t, { live: false });
+  assert.deepEqual(await off.invoke("designCanvas:driftChecked", "chat-1", { count: 1 }), { error: "unavailable" });
+  assert.deepEqual(off.buckets, []);
+  const { invoke, buckets } = await driftCheckedFixture(t);
+  for (const chatId of ["chat-2", "chat-3", "folderless", "missing"]) {
+    assert.deepEqual(await invoke("designCanvas:driftChecked", chatId, { count: 1 }), { error: "unavailable" }, chatId);
+  }
+  assert.deepEqual(buckets, []);
+});
+
 // ---- designCanvas:pointUsed (design mode v2 Phase 4a, S127) ----
 
 async function pointUsedFixture(t: TestContext, options: { live?: boolean } = {}) {

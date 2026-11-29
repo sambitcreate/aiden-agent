@@ -49,6 +49,8 @@ import { readCanvasConfig } from "../services/design-canvas/canvas-config.js";
 import { locateDesignMd, type DesignAppRoots } from "../services/design-canvas/design-md/locate.js";
 import type { DesignMdReader, DesignMdSummary, DesignMdToken } from "../services/design-canvas/design-md/reader.js";
 import { checkedAppRoot } from "../services/design-canvas/design-md/tool.js";
+import { countBucket } from "../services/analytics/analytics-sanitize.js";
+import type { COUNT_BUCKETS } from "../services/analytics/analytics-events.js";
 import { designTurnPages, type DesignCanvasViews } from "../services/design-canvas/views.js";
 import { validateGenerativeUiHtml } from "../services/generative-ui-html.js";
 import { replaceWorkspaceText } from "../services/design-canvas/text-write.js";
@@ -450,6 +452,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     onAppFrameAdded?(viewportWidth: number): void;
     /** 4a (S127): the person used Inspect, added a chip, or saved a comment from the inspector. */
     onPointUsed?(action: DesignPointAction): void;
+    /** 5a (S227): a consistency check the person started completed; the off-scale groups plus drifts, bucketed. */
+    onDriftChecked?(countBucket: (typeof COUNT_BUCKETS)[number]): void;
     /** 3c (S96): moves a file to the Trash. Left out, Duplicate page as variant and Move page file to Trash are unavailable. */
     trash?(absolute: string): Promise<void>;
     /** 3c (S97): sends a page-file outcome on `designCanvas:pageFile`. */
@@ -1620,6 +1624,23 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     if (!raw || Object.keys(raw).length !== 1 || !DESIGN_POINT_ACTIONS.includes(raw.action as DesignPointAction)) return;
     const asked = await liveChat(chatId).catch(() => null);
     asked?.live.onPointUsed?.(raw.action as DesignPointAction);
+  });
+
+  // Phase 5a (S227, N4): design_drift_checked, once per completed check the
+  // person started. Flag-gated, for an attended design-mode chat in a
+  // workspace folder, with nothing but a whole count from 0 to 10 000, which
+  // leaves main only as its bucket. Anything else answers unavailable.
+  deps.handle("designCanvas:driftChecked", async (_event, chatId, request): Promise<void | { error: "unavailable" }> => {
+    const unavailable = { error: "unavailable" } as const;
+    const raw = typeof request === "object" && request !== null && !Array.isArray(request) ? (request as Record<string, unknown>) : null;
+    const count = raw?.count;
+    if (!raw || Object.keys(raw).length !== 1 || typeof count !== "number" || !Number.isInteger(count) || count < 0 || count > 10_000) {
+      return unavailable;
+    }
+    const asked = await liveChat(chatId).catch(() => null);
+    if (!asked || !asked.live.onDriftChecked) return unavailable;
+    if (!(await deps.workspaceRoot(asked.chat))) return unavailable;
+    asked.live.onDriftChecked(countBucket(count));
   });
 
   // Editing a page's words in place: a plain text change is written into the

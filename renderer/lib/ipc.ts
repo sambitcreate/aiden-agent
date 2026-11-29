@@ -2973,6 +2973,9 @@ export const designCanvasApi = {
   /** Phase 4a (S127): counts Inspect, a chip or a comment from the inspector, after it happened. Never answers. */
   designPointUsed: (chatId: string, action: "inspect" | "ask" | "comment") =>
     invoke<void>("designCanvas:pointUsed", chatId, { action }),
+  /** 5a (S227): a consistency check the person started completed with `count` off-scale values and drifts. Only its bucket is sent. */
+  driftChecked: (chatId: string, count: number) =>
+    invoke<void | { error: "unavailable" }>("designCanvas:driftChecked", chatId, { count }),
   /** A PNG of this window's own page inside `rect` (CSS pixels), at most 1024 px on a side. */
   captureDesignFrame: (rect: { x: number; y: number; width: number; height: number }) =>
     invoke<{ dataUrl: string } | { error: "unavailable" }>("designCanvas:capture", rect),

@@ -117,6 +117,10 @@ export const ANALYTICS_EVENTS = {
   design_point_used: {
     action: enumProp("inspect", "ask", "comment"),
   },
+  // A consistency check the person started on the design canvas completed
+  // (5a, S227): the off-scale values plus the code drifts it found, bucketed.
+  // Never a token name, value, route, path, app root or frame count.
+  design_drift_checked: { count_bucket: enumProp(...COUNT_BUCKETS) },
   browser_element_grabbed: {
     kind: enumProp("react", "dom"),
     source: enumProp("toolbar", "shortcut"),
