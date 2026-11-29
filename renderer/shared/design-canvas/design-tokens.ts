@@ -9,6 +9,7 @@
 // scale entry and is never judged.
 
 import { cssColorToHex, type DesignInspectValues } from "./inspect-values.js";
+import { pageText } from "./page-text.js";
 import type { DesignRect } from "./schema.js";
 
 export type TokenClass = "color" | "radius" | "spacing" | "fontSize" | "lineHeight";
@@ -330,11 +331,38 @@ export function clampRootFontSize(value: unknown): number {
 
 // --- DESIGN.md tokens (S216) -------------------------------------------------
 
+const TYPOGRAPHY_PARTS = ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing"] as const;
+
+/**
+ * DESIGN.md's tokens as single-line text (S11, S216): the file is untrusted,
+ * and the reader only cuts its strings to length, so a newline, a line
+ * separator or a bidi override in a name or value would reach the inspector,
+ * the chips and `design_inspect`. A path that cleans to nothing is dropped.
+ */
+export function cleanDesignMdTokens(tokens: readonly DesignMdTokenWire[]): DesignMdTokenWire[] {
+  const out: DesignMdTokenWire[] = [];
+  for (const token of tokens) {
+    const path = pageText(token.path, TOKEN_LIMITS.varValue);
+    if (!path) continue;
+    const clean: DesignMdTokenWire = { path, kind: pageText(token.kind, 40) ?? "", value: pageText(token.value, TOKEN_LIMITS.varValue) ?? "" };
+    if (token.parts) {
+      const parts: DesignMdTypographyPartsWire = {};
+      for (const part of TYPOGRAPHY_PARTS) {
+        const value = pageText(token.parts[part], TOKEN_LIMITS.varValue);
+        if (value) parts[part] = value;
+      }
+      clean.parts = parts;
+    }
+    out.push(clean);
+  }
+  return out;
+}
+
 /** DESIGN.md's tokens by path into classes. No component tokens in 5a (S266). */
 export function designMdTokens(tokens: readonly DesignMdTokenWire[], rootFontSize: number): DesignToken[] {
   const base = clampRootFontSize(rootFontSize);
   const out: DesignToken[] = [];
-  for (const token of tokens) {
+  for (const token of cleanDesignMdTokens(tokens)) {
     const path = token.path;
     if (path.startsWith("colors.") && token.kind === "color") {
       const hex = tokenColorToHex(token.value);

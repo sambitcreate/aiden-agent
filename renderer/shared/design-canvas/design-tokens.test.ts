@@ -448,3 +448,27 @@ test("tokenSourcesLine names each source once with its classes", () => {
   assert.equal(tokenSourcesLine(split), "Tokens: DESIGN.md (font sizes), most-used values (line heights)");
   assert.equal(tokenSourcesLine(buildTokenSet({})), "Tokens: none found");
 });
+
+test("DESIGN.md token names and values come out single-line: newlines, line separators and bidi overrides are stripped (S11, S216)", () => {
+  const hostile: DesignMdTokenWire[] = [
+    { path: "spacing.m\nd", kind: "dimension", value: "16px" },
+    { path: "colors.pri\u202Emary", kind: "color", value: "#1a1c1e\u2028" },
+    { path: "typography.bo\u2028dy", kind: "typography", value: "", parts: { fontFamily: "Inter\u202E, sans-serif", fontSize: "16px" } },
+    { path: "\u202E\n", kind: "color", value: "#000000" },
+  ];
+  const tokens = designMdTokens(hostile, 16);
+  for (const token of tokens) {
+    assert.doesNotMatch(token.name, /[\n\r\u2028\u2029\u202E]/u, token.name);
+    assert.doesNotMatch(token.text, /[\n\r\u2028\u2029\u202E]/u, token.text);
+  }
+  assert.deepEqual(
+    tokens.map((token) => [token.name, token.text]),
+    [
+      ["spacing.m d", "16px"],
+      ["colors.primary", "#1a1c1e"],
+      ["typography.bo dy.fontSize", "16px"],
+      ["typography.bo dy.fontFamily", "Inter"],
+    ],
+    "a path that cleans to nothing is dropped",
+  );
+});
