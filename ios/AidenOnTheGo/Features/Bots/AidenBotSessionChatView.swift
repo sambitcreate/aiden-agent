@@ -265,7 +265,81 @@ struct AidenBotSessionChatView: View {
         canWrite && isAdvertised(AidenBotHostFeature.connectionRequests)
     }
 
+    // The body is split in three so the type checker takes each part on
+    // its own: the screen and its lifecycle, what it presents, and what
+    // it watches.
     var body: some View {
+        presenting(chatScreen)
+        .alert("Resume with an unconfirmed cost?", isPresented: Binding(
+            get: { model?.resumeModel?.needsConsent == true },
+            set: { _ in }
+        )) {
+            Button("Resume and acknowledge possible charge") { Task { await model?.confirmUnknownCostResume() } }
+            Button("Cancel", role: .cancel) { model?.resumeModel?.cancelConsent() }
+        } message: { Text(AidenBotResumeModel.confirmation) }
+        .alert(
+            "Something Went Wrong",
+            isPresented: Binding(
+                get: { alertMessage != nil },
+                set: { if !$0 { clearErrors() } }
+            )
+        ) {
+            Button("OK", role: .cancel) { clearErrors() }
+        } message: {
+            Text(alertMessage ?? "Please try again.")
+        }
+        .task(id: "\(machineID)|\(startAttempt)") {
+            await start()
+        }
+        .task(id: filesLookupKey) {
+            await loadFilesTools()
+        }
+        // Revision 47: re-read the Bot's month after each reply, send and refusal.
+        .task(id: spendingRefreshKey) {
+            await spending.refresh(owner: .bot(botID), transport: spendingTransport)
+        }
+        // Chat activity is changed in Advanced; reread the Bot when it closes.
+        .onChange(of: isShowingAdvanced) { _, showing in
+            if !showing { Task { await loadSummary() } }
+        }
+        .onChange(of: model?.isRunning == true) { _, running in
+            busyMode = aidenBotBusyMode(busyMode, isRunning: running)
+        }
+        .onChange(of: dockContent.keepsComposer) { _, keepsComposer in
+            guard !keepsComposer else { return }
+            composerSession.putAwayKeyboard()
+            attachmentPicker.dismiss()
+        }
+        // The last-known capabilities stand in until the Mac answers (R21).
+        .onChange(of: activitySupported) { _, supported in
+            model?.activitySupported = supported
+        }
+        .onChange(of: isAdvertised(AidenBotHostFeature.attachments)) { _, supported in
+            model?.attachmentsSupported = supported
+            if !supported { attachmentPicker.dismiss() }
+        }
+        // The Mac shapes the feed by the grants this phone holds when it opens
+        // (cards, Chat activity, hand-offs and the paused state). The chat can
+        // open from the saved features while the phone connects, before this
+        // connection negotiated a grant (`bot:handoffs` after the Mac updates);
+        // once it is negotiated, a feed that opened without it opens again.
+        .onChange(of: showToolActivity) { _, _ in applyWording() }
+        .onChange(of: aidenBotSessionFeedGrants(ownerConnection?.installation)) { _, grants in
+            guard let model, grants != feedOpenedWith else { return }
+            feedOpenedWith = grants
+            parts.feedOpenedWith = grants
+            model.allowedSupported = grants.contains(.botAllowed)
+            model.plansSupported = grants.contains(.botPlans)
+            model.reopenFeed()
+        }
+        // A first load that failed is a quiet hint while the chat keeps
+        // reconnecting; once a snapshot arrives it is no longer news.
+        .onChange(of: model?.hasLoaded == true) { _, loaded in
+            if loaded { model?.errorMessage = nil }
+        }
+    }
+
+    private var chatScreen: some View {
         ZStack(alignment: .bottom) {
             // The title capsule names the machine on its status line.
             AidenTranscriptScaffold(dock: dock, showsMachineSubtitle: false) { transcript }
@@ -331,6 +405,10 @@ struct AidenBotSessionChatView: View {
             // The feed remains alive for background hand-offs (G24).
             model?.setResumeForegroundVisit(active: active)
         }
+    }
+
+    private func presenting(_ content: some View) -> some View {
+        content
         .background(palette.canvas.ignoresSafeArea())
         // The header takes the title's place in a bar along the top. A side
         // rail can't hold it, so the title says whose chat this is there.
@@ -415,73 +493,6 @@ struct AidenBotSessionChatView: View {
                 },
                 onSaveFailed: { advancedSaveError = $0 }
             )
-        }
-        .alert("Resume with an unconfirmed cost?", isPresented: Binding(
-            get: { model?.resumeModel?.needsConsent == true },
-            set: { _ in }
-        )) {
-            Button("Resume and acknowledge possible charge") { Task { await model?.confirmUnknownCostResume() } }
-            Button("Cancel", role: .cancel) { model?.resumeModel?.cancelConsent() }
-        } message: { Text(AidenBotResumeModel.confirmation) }
-        .alert(
-            "Something Went Wrong",
-            isPresented: Binding(
-                get: { alertMessage != nil },
-                set: { if !$0 { clearErrors() } }
-            )
-        ) {
-            Button("OK", role: .cancel) { clearErrors() }
-        } message: {
-            Text(alertMessage ?? "Please try again.")
-        }
-        .task(id: "\(machineID)|\(startAttempt)") {
-            await start()
-        }
-        .task(id: filesLookupKey) {
-            await loadFilesTools()
-        }
-        // Revision 47: re-read the Bot's month after each reply, send and refusal.
-        .task(id: spendingRefreshKey) {
-            await spending.refresh(owner: .bot(botID), transport: spendingTransport)
-        }
-        // Chat activity is changed in Advanced; reread the Bot when it closes.
-        .onChange(of: isShowingAdvanced) { _, showing in
-            if !showing { Task { await loadSummary() } }
-        }
-        .onChange(of: model?.isRunning == true) { _, running in
-            busyMode = aidenBotBusyMode(busyMode, isRunning: running)
-        }
-        .onChange(of: dockContent.keepsComposer) { _, keepsComposer in
-            guard !keepsComposer else { return }
-            composerSession.putAwayKeyboard()
-            attachmentPicker.dismiss()
-        }
-        // The last-known capabilities stand in until the Mac answers (R21).
-        .onChange(of: activitySupported) { _, supported in
-            model?.activitySupported = supported
-        }
-        .onChange(of: isAdvertised(AidenBotHostFeature.attachments)) { _, supported in
-            model?.attachmentsSupported = supported
-            if !supported { attachmentPicker.dismiss() }
-        }
-        // The Mac shapes the feed by the grants this phone holds when it opens
-        // (cards, Chat activity, hand-offs and the paused state). The chat can
-        // open from the saved features while the phone connects, before this
-        // connection negotiated a grant (`bot:handoffs` after the Mac updates);
-        // once it is negotiated, a feed that opened without it opens again.
-        .onChange(of: showToolActivity) { _, _ in applyWording() }
-        .onChange(of: aidenBotSessionFeedGrants(ownerConnection?.installation)) { _, grants in
-            guard let model, grants != feedOpenedWith else { return }
-            feedOpenedWith = grants
-            parts.feedOpenedWith = grants
-            model.allowedSupported = grants.contains(.botAllowed)
-            model.plansSupported = grants.contains(.botPlans)
-            model.reopenFeed()
-        }
-        // A first load that failed is a quiet hint while the chat keeps
-        // reconnecting; once a snapshot arrives it is no longer news.
-        .onChange(of: model?.hasLoaded == true) { _, loaded in
-            if loaded { model?.errorMessage = nil }
         }
     }
 
