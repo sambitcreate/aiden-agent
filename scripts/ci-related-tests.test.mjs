@@ -1,9 +1,15 @@
 /* global structuredClone, URL */
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import process from "node:process";
 import test from "node:test";
-import { discoverSpecs } from "./ci-e2e-shards.mjs";
+import { fileURLToPath } from "node:url";
+import { FILE_SECONDS, discoverSpecs } from "./ci-e2e-shards.mjs";
+import { mergeTimings } from "./ci-e2e-timings.mjs";
 import {
   parseImportSpecifiers,
   planMacE2E,
@@ -598,4 +604,124 @@ test("planMacE2E covers Picture in Picture, Settings model picker, and Live surf
     weights: { "assistant-scheduled-profile.spec.ts": 2_000, "guided-setup.spec.ts": 2_000 },
   });
   assert.deepEqual(capped.macE2E.shards, [1, 2, 3]);
+});
+
+test("buildTestSelection scales macOS PR shards from cached Darwin timings and ci-e2e-shards assigns with those same weights", async () => {
+  const { buildTestSelection } = await import("./ci-select-tests.mjs");
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const tempDir = mkdtempSync(path.join(tmpdir(), "ci-macos-timings-"));
+  try {
+    const twoSpecMap = {
+      version: 1,
+      macos: ["assistant-scheduled-profile.spec.ts", "guided-setup.spec.ts"],
+      hostOnly: [],
+      full: ["tests/e2e/fixtures.ts"],
+      specs: {
+        "assistant-scheduled-profile.spec.ts": ["renderer/components/assistant"],
+        "guided-setup.spec.ts": ["renderer/components/onboarding"],
+      },
+    };
+    let store = mergeTimings(
+      null,
+      { "assistant-scheduled-profile.spec.ts": 500, "guided-setup.spec.ts": 500 },
+      { platform: "darwin", recordedAt: "2026-11-28T00:00:00.000Z" },
+    );
+    store = mergeTimings(
+      store,
+      { "assistant-scheduled-profile.spec.ts": 50, "guided-setup.spec.ts": 50 },
+      { platform: "linux", recordedAt: "2026-11-28T00:00:00.000Z" },
+    );
+    const timingsPath = path.join(tempDir, "e2e-spec-timings.json");
+    writeFileSync(timingsPath, `${JSON.stringify(store, null, 2)}\n`);
+
+    // Even when the selection runner runs on Linux with AIDEN_E2E_TIMINGS_PLATFORM=linux,
+    // macOS PR matrix sizing must read the cached Darwin weights so 1,000s allocates two runners.
+    const cachedSelection = buildTestSelection({
+      eventName: "pull_request",
+      env: { AIDEN_E2E_TIMINGS: timingsPath, AIDEN_E2E_TIMINGS_PLATFORM: "linux" },
+      detection: { desktop: true, changedPaths: ["tests/e2e/fixtures.ts"], changedCount: 1, reason: "pull-request-diff" },
+      registry: { lanes: [] },
+      specs: twoSpecMap.macos,
+      map: twoSpecMap,
+      shardCount: 5,
+    });
+    assert.deepEqual(cachedSelection.macE2E.shards, [1, 2]);
+    assert.deepEqual(cachedSelection.macE2E.weights, {
+      "assistant-scheduled-profile.spec.ts": 500,
+      "guided-setup.spec.ts": 500,
+    });
+
+    const selectionPath = path.join(tempDir, "ci-test-selection.json");
+    writeFileSync(selectionPath, `${JSON.stringify(cachedSelection, null, 2)}\n`);
+
+    const listShard = (shardSpec, extraEnv = {}) => {
+      const result = spawnSync(process.execPath, ["scripts/ci-e2e-shards.mjs", shardSpec, "--list"], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          AIDEN_CI_TEST_SELECTION: selectionPath,
+          AIDEN_E2E_RUNNER: "macos",
+          AIDEN_E2E_TIMINGS: timingsPath,
+          AIDEN_E2E_TIMINGS_PLATFORM: "darwin",
+          ...extraEnv,
+        },
+      });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      return JSON.parse(result.stdout);
+    };
+
+    const shardsWithCache = [listShard("1/2"), listShard("2/2")];
+    assert.deepEqual(shardsWithCache.flatMap((entry) => entry.files).toSorted(), twoSpecMap.macos.toSorted());
+    for (const shard of shardsWithCache) {
+      assert.equal(shard.files.length, 1);
+      assert.equal(shard.seconds, 500);
+      assert.ok(shard.seconds <= 900);
+    }
+
+    // If a runner misses the timing cache or sees drifted weights later, shard assignment
+    // still follows the snapshotted weights that sized the macOS matrix.
+    const shardsWithMissingCache = [
+      listShard("1/2", { AIDEN_E2E_TIMINGS: path.join(tempDir, "missing.json") }),
+      listShard("2/2", { AIDEN_E2E_TIMINGS: path.join(tempDir, "missing.json") }),
+    ];
+    assert.deepEqual(shardsWithMissingCache, shardsWithCache);
+
+    // When the changes job has a cache miss, it falls back to FILE_SECONDS and records those
+    // effective weights so the runner assigns with the same model even if a cache appears later.
+    const fallbackSelection = buildTestSelection({
+      eventName: "pull_request",
+      env: { AIDEN_E2E_TIMINGS: path.join(tempDir, "missing.json") },
+      detection: { desktop: true, changedPaths: ["tests/e2e/fixtures.ts"], changedCount: 1, reason: "pull-request-diff" },
+      registry: { lanes: [] },
+      specs: twoSpecMap.macos,
+      map: twoSpecMap,
+      shardCount: 5,
+    });
+    assert.deepEqual(fallbackSelection.macE2E.shards, [1]);
+    assert.deepEqual(fallbackSelection.macE2E.weights, {
+      "assistant-scheduled-profile.spec.ts": FILE_SECONDS["assistant-scheduled-profile.spec.ts"],
+      "guided-setup.spec.ts": FILE_SECONDS["guided-setup.spec.ts"],
+    });
+    const fallbackSelectionPath = path.join(tempDir, "ci-test-selection-fallback.json");
+    writeFileSync(fallbackSelectionPath, `${JSON.stringify(fallbackSelection, null, 2)}\n`);
+    const singleShard = listShard("1/1", { AIDEN_CI_TEST_SELECTION: fallbackSelectionPath });
+    assert.equal(
+      singleShard.seconds,
+      FILE_SECONDS["assistant-scheduled-profile.spec.ts"] + FILE_SECONDS["guided-setup.spec.ts"],
+    );
+
+    // When a high-weight macOS PR plan allocates more shards than specs under mode: "all",
+    // unused trailing shards exit cleanly as empty instead of failing.
+    const excessShardSelection = {
+      ...cachedSelection,
+      macE2E: { ...cachedSelection.macE2E, shards: [1, 2, 3] },
+    };
+    const excessPath = path.join(tempDir, "ci-test-selection-excess.json");
+    writeFileSync(excessPath, `${JSON.stringify(excessShardSelection, null, 2)}\n`);
+    const unusedShard = listShard("3/3", { AIDEN_CI_TEST_SELECTION: excessPath });
+    assert.deepEqual(unusedShard.files, []);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 });

@@ -1189,15 +1189,16 @@ export function planMacE2E({
   const specs = (map.macos ?? []).filter((file) => !hostOnly.has(file) && wanted.has(file));
   if (specs.length === 0) return { run: false, scope: "none", shards: [], specs: [] };
   const weightOverrides = recorded ?? weights ?? {};
-  const plannedSeconds = specs.reduce(
-    (total, file) => total + specWeight(file, weightOverrides, fallback, defaultSeconds),
-    0,
+  const plannedWeights = Object.fromEntries(
+    specs.map((file) => [file, specWeight(file, weightOverrides, fallback, defaultSeconds)]),
   );
+  const plannedSeconds = specs.reduce((total, file) => total + plannedWeights[file], 0);
   const count = Math.min(maxShards, Math.max(1, Math.ceil(plannedSeconds / MACOS_E2E_SHARD_BUDGET_SECONDS)));
   return {
     run: true,
     scope: "macos",
     shards: Array.from({ length: count }, (_, index) => index + 1),
     specs,
+    weights: plannedWeights,
   };
 }

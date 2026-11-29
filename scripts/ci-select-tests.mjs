@@ -3,7 +3,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { detectChangedAreas } from "./ci-changes.mjs";
-import { E2E_SHARD_COUNT, discoverSpecs } from "./ci-e2e-shards.mjs";
+import { E2E_SHARD_COUNT, discoverSpecs, loadRecordedWeights } from "./ci-e2e-shards.mjs";
 import { writeJson } from "./ci-e2e-timings.mjs";
 import { planMacE2E, readE2ESpecMap, selectReachableTests } from "./ci-related-tests.mjs";
 import { PROJECT_ROOT, readRegistry } from "./ci-test-registry.mjs";
@@ -27,6 +27,11 @@ export function buildTestSelection(options = {}) {
       ? "infrastructure"
       : selection.unit.reason;
   }
+  const timingsPath =
+    options.timingsPath ?? (options.env ? options.env.AIDEN_E2E_TIMINGS : process.env.AIDEN_E2E_TIMINGS);
+  const recorded =
+    options.recorded ??
+    (options.weights === undefined ? (timingsPath ? loadRecordedWeights(timingsPath, "darwin") : {}) : undefined);
   const macE2E = planMacE2E({
     eventName,
     desktop: detection.desktop === true,
@@ -34,7 +39,7 @@ export function buildTestSelection(options = {}) {
     map: options.map ?? readE2ESpecMap(),
     shardCount: options.shardCount ?? E2E_SHARD_COUNT,
     weights: options.weights,
-    recorded: options.recorded,
+    recorded,
     fallback: options.fallback,
   });
   return {

@@ -206,7 +206,7 @@ test("Linux GUI smokes force teardown without masking startup failures", async (
 
 test("desktop E2E and unit work are sharded with independent Apple and iOS checks", async () => {
   const { jobs } = parse(await readFile(workflowUrl, "utf8"));
-  // The changes job plans the macOS shards: all five off pull requests, one or none on them.
+  // The changes job plans the macOS shards: all five off pull requests, scaled by planned Darwin runtime or none on them.
   assert.equal(jobs.e2e.strategy.matrix.shard, "${{ fromJSON(needs.changes.outputs.mac-e2e-shards) }}");
   assert.equal(jobs.e2e.name, "Electron E2E (${{ matrix.shard }}/${{ strategy.job-total }})");
   for (const step of jobs.e2e.steps.filter((entry) => String(entry.run ?? "").includes("scripts/ci-e2e-shards.mjs"))) {
@@ -232,6 +232,25 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   assert.equal(runner.run, "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --summary");
   assert.equal(runner.env.AIDEN_CI_TEST_SELECTION, "${{ runner.temp }}/ci-test-selection/ci-test-selection.json");
   assert.ok(jobs.changes.steps.some((step) => String(step.run ?? "").includes("node scripts/ci-select-tests.mjs")));
+  const changesTimingsRestoreIndex = jobs.changes.steps.findIndex(
+    (step) => step.uses?.startsWith("actions/cache/restore@") && step.with?.path === "test-results/e2e-spec-timings.json",
+  );
+  const selectionStepIndex = jobs.changes.steps.findIndex((step) => step.id === "selection");
+  assert.ok(
+    changesTimingsRestoreIndex >= 0 && changesTimingsRestoreIndex < selectionStepIndex,
+    "changes must restore recorded E2E timings before selecting tests and sizing macOS shards",
+  );
+  const e2eTimingsRestore = jobs.e2e.steps.find(
+    (step) => step.uses?.startsWith("actions/cache/restore@") && step.with?.path === "test-results/e2e-spec-timings.json",
+  );
+  assert.ok(e2eTimingsRestore, "e2e job must restore recorded E2E timings");
+  const changesTimingsRestore = jobs.changes.steps[changesTimingsRestoreIndex];
+  assert.equal(changesTimingsRestore["continue-on-error"], true);
+  assert.equal(changesTimingsRestore.uses, e2eTimingsRestore.uses);
+  assert.deepEqual(changesTimingsRestore.with, e2eTimingsRestore.with);
+  const selectionStep = jobs.changes.steps[selectionStepIndex];
+  assert.equal(selectionStep.env.AIDEN_E2E_TIMINGS, "test-results/e2e-spec-timings.json");
+  assert.equal(selectionStep.env.AIDEN_E2E_TIMINGS_PLATFORM, "darwin");
   const selectionUpload = jobs.changes.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@") && String(step.with?.path ?? "").includes("ci-test-selection.json"));
   assert.equal(selectionUpload.with.name, "${{ steps.selection.outputs.artifact }}");
   for (const name of ["unit", "e2e", "linux-e2e"]) {

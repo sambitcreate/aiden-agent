@@ -124,11 +124,15 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   crash recovery in `browser-throttling.spec.ts`, `Computers & VMs` /
   `Computer Use` in `settings-model-picker.spec.ts`, and `Screen and
   Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
-  selected. `planMacE2E` computes the macOS PR shard count from
+  selected. The `changes` job restores the recorded E2E timings cache and
+  passes its Darwin weights (falling back to `FILE_SECONDS`) into `planMacE2E`,
+  which computes the macOS PR shard count from
   `Math.min(shardCount, Math.max(1, Math.ceil(plannedSeconds / 900)))` against
   the 900s net budget (20-minute timeout minus two minutes of setup/cleanup
-  reserve and three minutes of headroom), keeping one runner (`374s` net /
-  `494s` with reserve) today and scaling `Electron E2E (1/N)` shards past
+  reserve and three minutes of headroom) and records those effective weights in
+  `ci-test-selection.json` so PR macOS shard sizing and spec-to-shard assignment
+  always use the same Darwin timings. That keeps one runner (`374s` net /
+  `494s` with reserve) today and scales `Electron E2E (1/N)` shards past
   `900s`. Specs that require interactive macOS Accessibility and Screen
   Recording permissions (`AIDEN_E2E_COMPUTER_USE_HOST=1`) belong in `hostOnly`
   (`keep-going-goals-computer-use.spec.ts`); hosted CI never sets
