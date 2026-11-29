@@ -293,6 +293,22 @@ test("design_app_scaffolded carries only the kind and the outcome", async (t) =>
   ]);
 });
 
+test("design_point_used accepts inspect, ask and comment and drops anything else", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  for (const action of ["inspect", "ask", "comment"] as const) reportAnalyticsEvent("design_point_used", { action });
+  // A selector is stripped, and an action the registry doesn't name drops the properties.
+  reportAnalyticsEvent("design_point_used", { action: "ask", selector: "main > h1" } as never);
+  reportAnalyticsEvent("design_point_used", { action: "measure" } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_point_used", props: { action: "inspect" } },
+    { event: "design_point_used", props: { action: "ask" } },
+    { event: "design_point_used", props: { action: "comment" } },
+    { event: "design_point_used", props: { action: "ask" } },
+    { event: "design_point_used", props: undefined },
+  ]);
+});
+
 test("design_app_started is sent with framework, manager and outcome", async (t) => {
   const events = captureAnalyticsEvents(t);
   reportAnalyticsEvent("design_app_started", { framework: "vite", manager: "pnpm", outcome: "running" });

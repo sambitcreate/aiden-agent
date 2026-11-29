@@ -87,6 +87,8 @@ export function registerDesignCanvasIpc(): void {
       // at width and Duplicate page as variant, each after the store commit.
       onAppFrameAdded: (viewportWidth) =>
         reportAnalyticsEvent("design_app_frame_added", { source: "person", device_bucket: deviceBucket(viewportWidth) }),
+      // 4a (S127): Inspect, a chip or a comment from the inspector, after it happened.
+      onPointUsed: (action) => reportAnalyticsEvent("design_point_used", { action }),
       // 3c (S96): Move page file to Trash, and the ledger's undo of a copy. Electron has no restore from the Trash.
       trash: (absolute) => shell.trashItem(absolute),
       broadcastPageFile: (outcome) => {

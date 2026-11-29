@@ -365,6 +365,10 @@ export function designCanvasWorkspaceOf(chat: Pick<DesignCanvasChat, "workspaceI
   return persistedChatWorkspaceId(chat.workspaceId);
 }
 
+/** What design_point_used counts (S127). */
+export const DESIGN_POINT_ACTIONS = ["inspect", "ask", "comment"] as const;
+export type DesignPointAction = (typeof DESIGN_POINT_ACTIONS)[number];
+
 export function registerDesignCanvasHandlers<Event>(deps: {
   enabled: () => boolean;
   handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
@@ -441,6 +445,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     };
     /** 3b (S88, call site 4): each app frame the person's Add placed. */
     onAppFrameAdded?(viewportWidth: number): void;
+    /** 4a (S127): the person used Inspect, added a chip, or saved a comment from the inspector. */
+    onPointUsed?(action: DesignPointAction): void;
     /** 3c (S96): moves a file to the Trash. Left out, Duplicate page as variant and Move page file to Trash are unavailable. */
     trash?(absolute: string): Promise<void>;
     /** 3c (S97): sends a page-file outcome on `designCanvas:pageFile`. */
@@ -1597,6 +1603,16 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       ...(typeof raw.line === "number" ? { line: raw.line } : {}),
       ...(workspaceBased ? { base: "workspace" as const } : {}),
     });
+  });
+
+  // Phase 4a (S127): design_point_used, after the action happened. Flag-gated,
+  // for an attended chat in design mode, with nothing but a named action.
+  // Anything else is dropped silently, and it never answers.
+  deps.handle("designCanvas:pointUsed", async (_event, chatId, request): Promise<void> => {
+    const raw = typeof request === "object" && request !== null && !Array.isArray(request) ? (request as Record<string, unknown>) : null;
+    if (!raw || Object.keys(raw).length !== 1 || !DESIGN_POINT_ACTIONS.includes(raw.action as DesignPointAction)) return;
+    const asked = await liveChat(chatId).catch(() => null);
+    asked?.live.onPointUsed?.(raw.action as DesignPointAction);
   });
 
   // Editing a page's words in place: a plain text change is written into the

@@ -188,10 +188,21 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
     [setInspector],
   );
 
+  /** design_point_used (S127): sent after the action happened, never awaited. */
+  const pointUsed = React.useCallback(
+    (action: "inspect" | "ask" | "comment") => {
+      void designCanvasApi.designPointUsed(chatId, action).catch(() => undefined);
+    },
+    [chatId],
+  );
+  /** Whether this Inspect activation already counted as a use: a burst of clicks is one. */
+  const usedThisActivation = React.useRef(false);
+
   const setActive = React.useCallback(
     (next: boolean) => {
       setActiveState(next);
       if (!next) {
+        usedThisActivation.current = false;
         close();
         clearHover();
       }
@@ -253,6 +264,10 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
           }
           setInspector({ frameId, element, source: element.source?.path ? undefined : null, pending: false, error: false });
           announce(`Inspecting ${inspectedLabel(element)}`);
+          if (!usedThisActivation.current) {
+            usedThisActivation.current = true;
+            pointUsed("inspect");
+          }
           if (!element.source?.path) return;
           void resolveSource(frameId, element).then((source) => {
             if (current.current !== requestId || inspectorRef.current?.element !== element) return;
@@ -261,7 +276,7 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
         },
       );
     },
-    [announce, close, resolveSource, setInspector],
+    [announce, close, pointUsed, resolveSource, setInspector],
   );
 
   const openOn = React.useCallback(
@@ -316,6 +331,7 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
       const picture = await cropRef.current(frameId, element);
       const added = addDesignElementChip(chatId, workspaceId, chip, picture);
       const label = elementChipLabel(chip);
+      if (added === "added") pointUsed("ask");
       announce(
         added === "added"
           ? `Added ${label} to your message`
@@ -324,7 +340,7 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
             : "Your message already has 8 elements. Remove one to add another.",
       );
     },
-    [announce, chatId, resolveSource, workspaceId],
+    [announce, chatId, pointUsed, resolveSource, workspaceId],
   );
 
   // ── Measure with ⌥ (S121) ──

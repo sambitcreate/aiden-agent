@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { formatDesignInspectAnswer } from "./app-frames/app-inspect-core.ts";
+import { analyticsSettled, captureAnalyticsEvents } from "../analytics/test-support.ts";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -2583,7 +2584,10 @@ test("4a: design_inspect reads an app frame's elements, printing only the source
       ],
     };
   });
+  const events = captureAnalyticsEvents(t);
   const text = await say("design_inspect", { frameId: id, selector: "main > *", limit: 2 });
+  await analyticsSettled();
+  assert.deepEqual(events, [], "Aiden's design_inspect sends no design_point_used (S127)");
   assert.deepEqual(asked, [{ workspaceId: "ws-1", frameId: id, target: { selector: "main > *" }, limit: 2 }]);
   assert.match(text, new RegExp(`^Frame ${id}, /pricing at 1280×800 \\(light\\), a fresh load\\.`, "u"));
   assert.ok(text.includes('"source": "web/src/PriceCard.tsx:12"'));

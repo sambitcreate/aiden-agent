@@ -2963,6 +2963,9 @@ export const designCanvasApi = {
    */
   designElementSource: (chatId: string, request: { frameId: string; path: string; line?: number; base?: "workspace" }) =>
     invoke<{ path: string; line?: number } | null | { error: "unavailable" }>("designCanvas:elementSource", chatId, request),
+  /** Phase 4a (S127): counts Inspect, a chip or a comment from the inspector, after it happened. Never answers. */
+  designPointUsed: (chatId: string, action: "inspect" | "ask" | "comment") =>
+    invoke<void>("designCanvas:pointUsed", chatId, { action }),
   /** A PNG of this window's own page inside `rect` (CSS pixels), at most 1024 px on a side. */
   captureDesignFrame: (rect: { x: number; y: number; width: number; height: number }) =>
     invoke<{ dataUrl: string } | { error: "unavailable" }>("designCanvas:capture", rect),

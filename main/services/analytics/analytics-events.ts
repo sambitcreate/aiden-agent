@@ -111,6 +111,12 @@ export const ANALYTICS_EVENTS = {
     kind: enumProp("react-nonweb", "starter"),
     outcome: enumProp("added", "declined", "failed"),
   },
+  // The person pointed at a live frame's element (4a, S127): an Inspect
+  // activation that inspected something, a chip added for Aiden, or a comment
+  // saved from the inspector. Never a path, selector, component or route.
+  design_point_used: {
+    action: enumProp("inspect", "ask", "comment"),
+  },
   browser_element_grabbed: {
     kind: enumProp("react", "dom"),
     source: enumProp("toolbar", "shortcut"),

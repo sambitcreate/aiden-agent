@@ -2508,3 +2508,44 @@ test("elementSource refuses a Bot's chat and a chat out of design mode", async (
     assert.deepEqual(answer, { error: "unavailable" }, chatId);
   }
 });
+
+// ---- designCanvas:pointUsed (design mode v2 Phase 4a, S127) ----
+
+async function pointUsedFixture(t: TestContext, options: { live?: boolean } = {}) {
+  const used: string[] = [];
+  const result = await fixture(t, {
+    chats: {
+      "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true },
+      "chat-2": { id: "chat-2", workspaceId: "workspace-1" },
+      "chat-3": { id: "chat-3", workspaceId: "workspace-1", designMode: true, botId: "bot-1" },
+    },
+    appFrames: {
+      enabled: () => options.live ?? true,
+      registry: () => null,
+      apps: {
+        snapshot: async (workspaceId): Promise<DesignAppsSnapshot> => ({ workspaceId, target: "single", apps: [], candidates: [], chosen: [] }),
+        appForOrigin: () => undefined,
+      },
+      onPointUsed: (action) => used.push(action),
+    },
+  });
+  return { ...result, used };
+}
+
+test("pointUsed reports each named action for a design-mode chat and returns nothing", async (t) => {
+  const { invoke, used } = await pointUsedFixture(t);
+  for (const action of ["inspect", "ask", "comment"]) assert.equal(await invoke("designCanvas:pointUsed", "chat-1", { action }), undefined);
+  assert.deepEqual(used, ["inspect", "ask", "comment"]);
+});
+
+test("pointUsed drops the event with the flag off, for a chat out of design mode or a Bot's, and for a bad action", async (t) => {
+  const off = await pointUsedFixture(t, { live: false });
+  assert.equal(await off.invoke("designCanvas:pointUsed", "chat-1", { action: "inspect" }), undefined);
+  assert.deepEqual(off.used, []);
+  const { invoke, used } = await pointUsedFixture(t);
+  for (const chatId of ["chat-2", "chat-3", "missing"]) assert.equal(await invoke("designCanvas:pointUsed", chatId, { action: "ask" }), undefined, chatId);
+  for (const request of [null, "ask", {}, { action: "measure" }, { action: "ask", selector: "h1" }]) {
+    assert.equal(await invoke("designCanvas:pointUsed", "chat-1", request), undefined, JSON.stringify(request));
+  }
+  assert.deepEqual(used, []);
+});

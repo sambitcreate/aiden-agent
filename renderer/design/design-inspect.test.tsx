@@ -13,7 +13,7 @@ import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-c
 import { openLayer } from "../lib/layer-stack";
 import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import { DesignCanvasRegion } from "./design-canvas-region";
-import { clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
+import { addDesignElementChip, clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
 import { rawInspected } from "./inspect-test-fixtures";
 import { INSPECT_REPLY_TIMEOUT_MS } from "./design-inspect";
 
@@ -556,6 +556,87 @@ test("Comment from the inspector on a phone-width app frame places the pin on th
   assert.ok(saved.x >= 0 && saved.x <= phone.w && saved.y >= 0 && saved.y <= phone.h);
   assert.equal(saved.anchor?.sourcePath, "web/src/PriceCard.tsx:12");
   assert.equal(saved.anchor?.selector, "#main > section:nth-of-type(2)");
+});
+
+// ── design_point_used (S127) ──
+
+const pointUses = (calls: BotTestIpcCall[]) =>
+  calls.filter((call) => call.channel === "designCanvas:pointUsed").map((call) => [call.args[0], (call.args[1] as { action: string }).action]);
+
+test("three clicks in one Inspect activation send one inspect; the next activation sends another", async () => {
+  const { region, calls } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  for (let click = 0; click < 3; click += 1) {
+    await clickToInspect();
+    await waitFor(() => assert.ok(inspector()?.querySelector("h2")), WAIT);
+  }
+  assert.deepEqual(pointUses(calls), [["chat-1", "inspect"]]);
+  key(inspector()!, "Escape");
+  await waitFor(() => assert.equal(inspector(), null), WAIT);
+  key(region, "Escape");
+  assert.equal(pressed("Inspect"), "false");
+  key(region, "KeyX");
+  await flush();
+  assert.deepEqual(pointUses(calls), [["chat-1", "inspect"]], "turning it on is not a use");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.querySelector("h2")), WAIT);
+  assert.deepEqual(pointUses(calls), [["chat-1", "inspect"], ["chat-1", "inspect"]]);
+});
+
+test("each added chip sends ask; an already or full answer doesn't", async () => {
+  const { region, calls } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
+  await waitFor(() => assert.ok(status().includes("to your message")), WAIT);
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
+  await waitFor(() => assert.ok(status().includes("Already in your message")), WAIT);
+  assert.deepEqual(pointUses(calls).filter(([, action]) => action === "ask").length, 1);
+  // Fill the message to 8 with other elements: the next add is full.
+  clearDesignElementChips("chat-1");
+  for (let index = 0; index < 8; index += 1) {
+    addDesignElementChip("chat-1", "workspace-1", { id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div", crumbs: [] } as never);
+  }
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
+  await waitFor(() => assert.ok(status().includes("already has 8 elements")), WAIT);
+  assert.deepEqual(pointUses(calls).filter(([, action]) => action === "ask").length, 1);
+});
+
+test("a comment saved from the inspector's Comment sends comment; a cancelled draft or one from the C tool doesn't", async () => {
+  const { region, calls } = await mountApp();
+  const commentFromInspector = async () => {
+    region.focus();
+    key(region, "KeyX");
+    await clickToInspect();
+    await waitFor(() => assert.ok(inspector()?.querySelector("h2")), WAIT);
+    fireEvent.click(within(inspector()!).getByRole("button", { name: "Comment" }));
+    return screen.findByRole("dialog", { name: "New comment" }, WAIT);
+  };
+  const comments = () => pointUses(calls).filter(([, action]) => action === "comment").length;
+  // Cancelled.
+  let box = await commentFromInspector();
+  fireEvent.keyDown(within(box).getByRole("textbox", { name: "Comment" }), { key: "Escape", code: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "New comment" }), null), WAIT);
+  assert.equal(comments(), 0);
+  // Saved.
+  box = await commentFromInspector();
+  fireEvent.change(within(box).getByRole("textbox", { name: "Comment" }), { target: { value: "Tighter" } });
+  fireEvent.click(within(box).getByRole("button", { name: "Save" }));
+  await waitFor(() => assert.equal(comments(), 1), WAIT);
+  // The C tool's own draft.
+  region.focus();
+  key(region, "Escape");
+  key(region, "KeyC");
+  fireEvent.click(nodeOf("Pricing"), { clientX: 200, clientY: 300 });
+  box = await screen.findByRole("dialog", { name: "New comment" }, WAIT);
+  fireEvent.change(within(box).getByRole("textbox", { name: "Comment" }), { target: { value: "Bigger" } });
+  fireEvent.click(within(box).getByRole("button", { name: "Save" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "New comment" }), null), WAIT);
+  await flush();
+  assert.equal(comments(), 1);
 });
 
 // ── Measure (S121) ──

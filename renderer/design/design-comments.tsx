@@ -537,6 +537,8 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
       return;
     }
     setDraft(null);
+    // design_point_used (S127): a comment saved from the inspector's Comment.
+    if (current.origin === "inspect") void designCanvasApi.designPointUsed(chatId, "comment").catch(() => undefined);
     await captureSpot(current.id, current.place);
   };
 
