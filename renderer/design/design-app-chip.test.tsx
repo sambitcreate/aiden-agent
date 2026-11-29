@@ -579,18 +579,52 @@ test("3d: a newer snapshot replaces a missing Node or a refusal the chip was tol
   assert.deepEqual(menuItems(menu), ["Add design app…", "Connect running server…"]);
 });
 
-test("3d: a problem after Add design app… shows on the closed chip and is announced", async () => {
-  mount(NO_WEB_APP({ offer: "starter", folder: "design-app" }), { "designApp:scaffold": () => ({ status: "problem", problem: { problem: "scaffold-refused", why: "read-only" } }) }, { pageId: "page-1" });
-  await choose(await openMenu(), "Add design app…");
-  await until(() => assert.equal(screen.queryByRole("menu") === null, true));
-  const label = await until(() => {
-    const value = screen.getByRole("button", { name: /^Live app:/u }).getAttribute("aria-label") ?? "";
-    assert.match(value, /can't add a design app/u);
-    return value;
+const triggerName = () => screen.getByRole("button", { name: /^Live app:/u }).getAttribute("aria-label") ?? "";
+const liveRegion = () => document.querySelector('[role="status"][aria-live="polite"]')?.textContent ?? "";
+
+for (const order of ["before", "after"] as const) {
+  test(`3d: a refusal after Add design app… stays on the closed chip when main's broadcast of it lands ${order} the answer, and goes once the workspace is fixed`, async () => {
+    const asked = pending<unknown>();
+    mount(NO_WEB_APP({ offer: "starter", folder: "design-app" }), { "designApp:scaffold": () => asked.promise }, { pageId: "page-1" });
+    await choose(await openMenu(), "Add design app…");
+    await until(() => assert.equal(screen.queryByRole("menu") === null, true));
+    // Main announces the changed offer as it refuses, as readMockOffer does.
+    const refused = NO_WEB_APP({ offer: "refused", why: "in-workspaces", folder: "design-app-2" });
+    if (order === "before") broadcast(refused);
+    await act(async () => asked.resolve({ status: "problem", problem: { problem: "scaffold-refused", why: "in-workspaces", folder: "design-app-2" } }));
+    if (order === "after") broadcast(refused);
+    await until(() => assert.match(triggerName(), /^Live app: can't add a design app\..*!design-app-2/u));
+    assert.match(liveRegion(), /design app/iu, "the status region says it");
+    assert.equal(document.querySelector("[data-sonner-toast]") === null, true, "no toast: the chip says it");
+    // The person fixes the workspace: main's next snapshot offers a design app again.
+    broadcast(NO_WEB_APP({ offer: "starter", folder: "design-app" }));
+    await until(() => assert.equal(triggerName(), "Live app: connect a running server"));
+    assert.deepEqual(menuItems(await openMenu()), ["Add design app…", "Connect running server…"]);
   });
-  assert.match(label, /read-only|write/iu);
-  assert.match(document.querySelector('[role="status"][aria-live="polite"]')?.textContent ?? "", /design app/iu, "the status region says it");
-  assert.equal(document.querySelector("[data-sonner-toast]") === null, true, "no toast: the chip says it");
+}
+
+test("3d: a workspace that loads refused shows the refusal in the menu but no problem on the closed chip", async () => {
+  mount(NO_WEB_APP({ offer: "refused", why: "in-workspaces", folder: "design-app" }), {}, { pageId: "page-1" });
+  await trigger();
+  assert.equal(triggerName(), "Live app: connect a running server");
+  broadcast(NO_WEB_APP({ offer: "refused", why: "in-workspaces", folder: "design-app-2" }));
+  assert.equal(triggerName(), "Live app: connect a running server", "no one asked, so a broadcast raises no problem");
+  assert.match(await menuText(), /!design-app-2/u);
+});
+
+test("3d: a Retry that meets the same missing Node is announced again", async () => {
+  let answer = pending<unknown>();
+  mount(NO_WEB_APP({ offer: "starter", folder: "design-app" }), { "designApp:scaffold": () => answer.promise }, { pageId: "page-1" });
+  await choose(await openMenu(), "Add design app…");
+  await act(async () => answer.resolve({ status: "problem", problem: { problem: "node-missing", manager: "npm" } }));
+  await until(() => assert.match(liveRegion(), /Node\.js/u));
+  const said = liveRegion();
+  answer = pending<unknown>();
+  await choose(await openMenu(), "Retry");
+  // The region empties while the Retry runs, so the same words land as a change a screen reader speaks.
+  await until(() => assert.equal(liveRegion(), ""));
+  await act(async () => answer.resolve({ status: "problem", problem: { problem: "node-missing", manager: "npm" } }));
+  await until(() => assert.equal(liveRegion(), said));
 });
 
 test("3d: while a scaffold is on its way, the menu offers neither Add design app… nor Retry, and the trigger says so", async () => {

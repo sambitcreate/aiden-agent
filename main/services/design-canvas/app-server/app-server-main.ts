@@ -713,12 +713,21 @@ export class DesignAppServers {
    */
   async scaffold(input: DesignAppScaffoldInput): Promise<DesignAppScaffoldResult> {
     if (input.signal?.aborted) return { status: "problem", problem: { problem: "interrupted" } };
+    // Who may scaffold, before joining one in flight, as start and connect check first.
+    const refused = this.scaffoldRefusal(input);
+    if (refused) return { status: "problem", problem: refused };
     let entry = this.scaffolds.get(input.workspaceId);
     if (entry) {
       // A joiner hears the phase the scaffold is at, then every later one.
       if (input.onPhase) {
         entry.listeners.add(input.onPhase);
-        if (entry.phase) input.onPhase(entry.phase);
+        if (entry.phase) {
+          try {
+            input.onPhase(entry.phase);
+          } catch {
+            // A listener never changes the scaffold.
+          }
+        }
       }
     } else {
       const created: ScaffoldInFlight = { work: Promise.resolve({ status: "problem", problem: { problem: "interrupted" } }), listeners: new Set(input.onPhase ? [input.onPhase] : []) };
@@ -755,12 +764,17 @@ export class DesignAppServers {
     });
   }
 
+  private scaffoldRefusal(input: DesignAppScaffoldInput): DesignAppProblem | null {
+    if (!this.available() || !this.deps.scaffold || !this.deps.mockInputs) return { problem: "unavailable" };
+    if (!isDesktopOwner(input.owner)) return { problem: "desktop-only" };
+    if (input.permission === "none" || input.permission === "read-only") return { problem: "no-access" };
+    return null;
+  }
+
   private async runScaffold(input: DesignAppScaffoldInput): Promise<DesignAppScaffoldResult> {
     const problem = (value: DesignAppProblem): DesignAppScaffoldResult => ({ status: "problem", problem: value });
     const scaffold = this.deps.scaffold;
-    if (!this.available() || !scaffold || !this.deps.mockInputs) return problem({ problem: "unavailable" });
-    if (!isDesktopOwner(input.owner)) return problem({ problem: "desktop-only" });
-    if (input.permission === "none" || input.permission === "read-only") return problem({ problem: "no-access" });
+    if (!scaffold) return problem({ problem: "unavailable" });
     if (!(await this.recovered())) return problem({ problem: "recovery-failed" });
     const workspace = await this.deps.workspace(input.workspaceId);
     if (!runnable(workspace) || workspace.permission === "read-only") return problem({ problem: "no-access" });
@@ -858,13 +872,17 @@ export class DesignAppServers {
       // bytes give. Anything changed or added since, a script, an rc file or a
       // config, approves nothing, and the next start asks with the launch card.
       if (admission.signal.aborted) return failed("verify");
-      const fresh = await this.detectFor(workspace.id, workspacePath);
-      const app = this.resolveApp(fresh.detection, fresh.config, folder);
-      if (!app || !app.mock) return failed("verify");
-      const [surface, shown] = await Promise.all([this.deps.fingerprint(workspacePath, app), scaffold.launchFingerprint(workspacePath, folder, files)]);
-      if ("problem" in surface || shown === null) return failed("verify");
-      const stored = await this.deps.records.approveShown(workspace.id, folder, { script: app.script!, installShown: true }, shown, surface.fingerprint);
-      if (!stored) return failed("verify");
+      // A read that throws (the folder deleted, or swapped for a link out of the
+      // workspace, mid-read) approves nothing and answers verify, not a rejection.
+      const approved = await (async () => {
+        const fresh = await this.detectFor(workspace.id, workspacePath);
+        const app = this.resolveApp(fresh.detection, fresh.config, folder);
+        if (!app || !app.mock) return false;
+        const [surface, shown] = await Promise.all([this.deps.fingerprint(workspacePath, app), scaffold.launchFingerprint(workspacePath, folder, files)]);
+        if ("problem" in surface || shown === null) return false;
+        return this.deps.records.approveShown(workspace.id, folder, { script: app.script!, installShown: true }, shown, surface.fingerprint);
+      })().catch(() => false);
+      if (!approved) return failed("verify");
     } finally {
       admission.release();
     }

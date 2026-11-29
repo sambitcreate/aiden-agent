@@ -293,6 +293,8 @@ function harness(_t: test.TestContext, options: Options = {}) {
     config: options.config ?? null,
     fingerprints: new Map<string, string>(),
     surfaceProblem: undefined as LaunchSurfaceProblem | undefined,
+    /** A launch-surface read that throws, as a folder swapped or deleted mid-read does. */
+    surfaceThrows: undefined as Error | undefined,
     toolchain: { ok: true, node: NODE, manager: { name: "npm", path: MANAGER } } as AppToolchain,
     lockHash: "L1",
     calls: { detect: 0, toolchain: 0, fingerprint: 0, config: 0 },
@@ -345,6 +347,7 @@ function harness(_t: test.TestContext, options: Options = {}) {
     fingerprint: async (root, app): Promise<LaunchSurfaceRead | LaunchSurfaceProblem> => {
       state.calls.fingerprint += 1;
       if (state.surfaceProblem) return state.surfaceProblem;
+      if (state.surfaceThrows) throw state.surfaceThrows;
       const script = app.script!;
       return {
         fingerprint: state.fingerprints.get(app.root) ?? "F1",
@@ -2851,6 +2854,39 @@ test("3d: a launch file that changes between the write and the approval approves
   assert.deepEqual(calls.reports, [{ kind: "react-nonweb", outcome: "failed" }]);
   assert.deepEqual(h.jobs.jobs, [], "no npm ci, no dev server");
   assert.equal(await h.records.consentOf("ws", "design-app"), undefined, "nothing approved");
+});
+
+test("3d: a launch-surface read that throws after the write answers verify and reports the failure, approving and starting nothing", async (t) => {
+  const h = harness(t, { apps: [electronDesk()] });
+  const calls = withScaffold(h);
+  const scaffolded = h.servers.scaffold(scaffoldInput(h));
+  await settle();
+  // The folder is deleted or swapped for a link out of the workspace as main reads it back.
+  h.state.surfaceThrows = new Error("The app is outside the workspace.");
+  await h.answer("allow");
+  assert.deepEqual(await scaffolded, { status: "problem", problem: { problem: "scaffold-failed", step: "verify" } });
+  assert.deepEqual(calls.reports, [{ kind: "react-nonweb", outcome: "failed" }]);
+  assert.deepEqual(h.jobs.jobs, []);
+  assert.equal(await h.records.consentOf("ws", "design-app"), undefined, "nothing approved");
+});
+
+test("3d: a call that may not scaffold is refused even while another scaffold is in flight, and never joins it", async (t) => {
+  const h = harness(t, { apps: [electronDesk()] });
+  withScaffold(h);
+  const person = h.servers.scaffold(scaffoldInput(h));
+  await settle();
+  const phases: string[] = [];
+  assert.deepEqual(await h.servers.scaffold(scaffoldInput(h, { by: "aiden", owner: undefined, onPhase: (phase) => phases.push(phase) })), { status: "problem", problem: { problem: "desktop-only" } });
+  assert.deepEqual(await h.servers.scaffold(scaffoldInput(h, { by: "aiden", permission: "read-only" })), { status: "problem", problem: { problem: "no-access" } });
+  assert.deepEqual(phases, [], "a refused caller hears nothing of the other scaffold");
+  // A joiner whose phase listener throws still gets the one scaffold's result.
+  const joiner = h.servers.scaffold(scaffoldInput(h, { by: "aiden", onPhase: () => { throw new Error("listener"); } }));
+  await h.answer("allow");
+  await finishInstall(h);
+  await h.makeReady();
+  const [first, second] = await Promise.all([person, joiner]);
+  assert.equal(first.status, "scaffolded");
+  assert.deepEqual(second, first);
 });
 
 test("3d: the offer is checked again after the card: a web app or a workspaces entry that appeared while it was open writes nothing", async (t) => {

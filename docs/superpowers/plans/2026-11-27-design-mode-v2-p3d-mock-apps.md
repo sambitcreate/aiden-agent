@@ -1148,6 +1148,17 @@ Pushed back: a `preload.test.ts` matching `PRELOAD_NAME`. With reserved names le
 
 After the fixes, `design-mock-app.spec.ts` and `design-app-status.spec.ts` passed 16/16 in Space `aiden-p3d-2` with no retries.
 
+### Code review round 2 (2026-11-29)
+
+On `919fa115d`: main and security clean, with two minors; renderer one major and one minor. All fixed, test first:
+
+- **The chip keeps a refusal the person's ask met** through main's own broadcast of it, which round 1's clear-on-any-snapshot wiped. It stays while main's snapshot says the offer is refused, with main's newest reason, and goes with any other snapshot. A workspace that was already refused raises no problem.
+- **A Retry that meets the same missing Node is announced again**: the polite region empties as the scaffold starts.
+- **Who may scaffold is checked before joining** one in flight (unavailable, desktop-only, no-access), and a joiner's replayed phase can't throw into the call.
+- **A launch-surface read that throws after the write answers `verify`** and reports `failed`, instead of rejecting (which `design_app scaffold` read as still starting).
+
+No E2E change: the round-2 fixes are covered by the chip and service unit tests.
+
 ### Results
 
 Host (macOS), 2026-11-28 and 2026-11-29:

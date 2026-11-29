@@ -262,10 +262,18 @@ export function DesignAppStatusChip({
 
   // A broadcast with a newer revision for an app replaces its pending state and its inline problem;
   // an app no longer in the snapshot drops its pending state.
-  // 3d: what main says now replaces a scaffold problem the chip was told about; main
-  // broadcasts a changed offer or toolchain problem itself, so nothing is lost.
+  // 3d: what main says now replaces a scaffold problem the chip was told about. A
+  // refusal the person's own Add design app… met stays on the closed chip while main
+  // still says the offer is refused (main broadcasts that refusal as it answers, in
+  // either order), with main's newest reason; any other snapshot clears it. Main's
+  // snapshot carries a missing toolchain itself.
   React.useEffect(() => {
-    setMockProblem(null);
+    setMockProblem((current) => {
+      const mock = snapshot?.mock;
+      if (current?.problem !== "scaffold-refused" || mock?.offer !== "refused") return null;
+      if (current.why === mock.why && current.folder === mock.folder) return current;
+      return { problem: "scaffold-refused", why: mock.why, ...(mock.folder ? { folder: mock.folder } : {}) };
+    });
   }, [snapshot]);
 
   React.useEffect(() => {
@@ -325,6 +333,8 @@ export function DesignAppStatusChip({
   const scaffold = async () => {
     if (pageId === undefined || scaffolding) return;
     setMockProblem(null);
+    // Emptied first, so the same words after a Retry are a change the polite region speaks.
+    setAnnouncement("");
     setScaffolding(true);
     try {
       const saved = flush ? await flush().catch(() => false) : true;
