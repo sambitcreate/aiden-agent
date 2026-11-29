@@ -82,7 +82,8 @@ test("off-scale groups are grouped by property with Show and Add to chat", () =>
   const headings = within(offScale).getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent);
   assert.deepEqual(headings, ["Colour", "Font size", "Spacing"], "in the panel's order, only the groups with values");
   const spacing = within(offScale).getByRole("region", { name: "Spacing" });
-  assert.ok(within(spacing).getByText("used 3× · nearest spacing.md (16px)"));
+  assert.ok(within(spacing).getByText("used 3×"));
+  assert.ok(within(spacing).getByText("Nearest: spacing.md (16px)"), "the nearest token, named in full");
   fireEvent.click(within(spacing).getByRole("button", { name: "Show 13px padding on Pricing" }));
   assert.deepEqual(calls[0], ["show", example(), group()]);
 });

@@ -1775,7 +1775,8 @@ test("5a: Check consistency on this page opens the Checks tab, lists what it fou
     const panel = await screen.findByRole("complementary", { name: "Side panel" });
     assert.equal(within(panel).getByRole("radio", { name: "Checks" }).getAttribute("aria-checked"), "true");
     const checks = within(panel).getByRole("region", { name: "Consistency checks" });
-    await within(checks).findByText("used 2× · nearest spacing.md (16px)");
+    await within(checks).findByText("Nearest: spacing.md (16px)");
+    assert.ok(within(checks).getByText("used 2×"));
     assert.ok(said("Consistency: 1 off-scale value and 0 drifts on 1 frame."));
     assert.equal(screen.queryAllByRole("status").filter((status) => status.textContent?.includes("Consistency:")).length, 1);
     await waitFor(() => assert.deepEqual(calledWith(calls, "designCanvas:driftChecked").map((call) => call.args[1]), [{ count: 1 }]));

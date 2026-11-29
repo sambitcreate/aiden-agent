@@ -169,13 +169,7 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
       data-typing-surface="canvas"
     >
       <div className="flex shrink-0 items-center gap-1 p-2">
-        <Segmented
-          value={tab}
-          onValueChange={onTab}
-          options={checks === undefined ? TABS : LIVE_TABS}
-          aria-label="Side panel"
-          className="min-w-0 flex-1 [&>*]:flex-auto [&>*]:px-2"
-        />
+        <PanelSwitcher tab={tab} onTab={onTab} options={checks === undefined ? TABS : LIVE_TABS} />
         <Button iconOnly size="small" variant="transparent" aria-label="Close side panel" title="Close (I)" onClick={onClose}>
           <X aria-hidden />
         </Button>
@@ -194,6 +188,60 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
         )}
       </div>
     </aside>
+  );
+}
+
+const SWITCHER_FADE_PX = 16;
+
+/**
+ * The panel switcher. Every label stays whole (5a: a fifth tab, Checks, cut
+ * them all short at the panel's width): the segments share the row's width,
+ * and when they outgrow it (a larger UI font size) the strip scrolls, its
+ * scrolled-past edges fade, and the chosen tab is kept clear of the fade.
+ */
+function PanelSwitcher({ tab, onTab, options }: { tab: DesignPanelTab; onTab(tab: DesignPanelTab): void; options: readonly { value: DesignPanelTab; label: string }[] }) {
+  const strip = React.useRef<HTMLDivElement>(null);
+  const [fade, setFade] = React.useState({ start: false, end: false });
+  const measure = React.useCallback(() => {
+    const list = strip.current;
+    if (!list) return;
+    const start = list.scrollLeft > 1;
+    const end = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+    setFade((current) => (current.start === start && current.end === end ? current : { start, end }));
+  }, []);
+  React.useLayoutEffect(() => {
+    const list = strip.current;
+    const chosen = list?.querySelector<HTMLElement>('[role="radio"][data-state="checked"]');
+    if (list && chosen) {
+      const box = list.getBoundingClientRect();
+      const item = chosen.getBoundingClientRect();
+      if (item.left < box.left + SWITCHER_FADE_PX) list.scrollLeft -= box.left + SWITCHER_FADE_PX - item.left;
+      else if (item.right > box.right - SWITCHER_FADE_PX) list.scrollLeft += item.right - (box.right - SWITCHER_FADE_PX);
+    }
+    measure();
+  }, [tab, options.length, measure]);
+  React.useEffect(() => {
+    const list = strip.current;
+    if (!list || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [measure]);
+  const mask =
+    fade.start || fade.end
+      ? `linear-gradient(to right, ${fade.start ? "transparent" : "black"} 0, black ${SWITCHER_FADE_PX}px, black calc(100% - ${SWITCHER_FADE_PX}px), ${fade.end ? "transparent" : "black"} 100%)`
+      : undefined;
+  return (
+    <div
+      ref={strip}
+      onScroll={measure}
+      data-fade-start={fade.start || undefined}
+      data-fade-end={fade.end || undefined}
+      className="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
+    >
+      <Segmented whole value={tab} onValueChange={onTab} options={options} aria-label="Side panel" className="min-w-full [&>*]:flex-auto" />
+    </div>
   );
 }
 

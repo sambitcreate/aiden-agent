@@ -1440,9 +1440,10 @@ test("5a: rows render without names while the set is loading, then gain them", a
 
 test("5a: a set that arrives after the selection moved to another frame isn't applied to it", async () => {
   const other = appFrame({ id: "app-2", title: "Checkout", x: 700, route: "/checkout" });
-  let release: (value: unknown) => void = () => undefined;
-  const held = new Promise((resolve) => (release = resolve));
-  const calls = setup(canvasWith(appFrame(), other), { "designCanvas:designSystem": () => held });
+  // Each DESIGN.md read answers on its own, with its own token name.
+  const pending: Array<(value: unknown) => void> = [];
+  const named = (name: string) => ({ ...DESIGN_MD, tokens: [{ path: name, kind: "dimension", value: "16px" }] });
+  const calls = setup(canvasWith(appFrame(), other), { "designCanvas:designSystem": () => new Promise((resolve) => pending.push(resolve)) });
   const region = await mount();
   const iframes = await waitFor(() => {
     const found = [...document.querySelectorAll<HTMLIFrameElement>("iframe[data-app-frame-id]")];
@@ -1456,12 +1457,18 @@ test("5a: a set that arrives after the selection moved to another frame isn't ap
   await waitFor(() => assert.ok(inspector()), WAIT);
   await clickToInspect("Checkout");
   await waitFor(() => assert.equal(calls.filter((call) => call.channel === "designCanvas:designSystem").length, 2), WAIT);
-  // Every DESIGN.md read now answers, the first (Pricing's) included; Checkout's own is the same held one.
-  await act(async () => release(DESIGN_MD));
+  // Pricing's read lands after the move: Checkout shows none of it.
+  await act(async () => pending[0]!(named("spacing.pricing")));
   await flush();
   const dialog = inspector()!;
-  await waitFor(() => assert.match(rowText(dialog, "Padding"), /spacing\.md/u), WAIT);
-  assert.equal(within(dialog).queryAllByText(/Tokens:/u).length, 1, "one sources line, for the frame shown");
+  await waitFor(() => assert.match(rowText(dialog, "Padding"), /16px/u), WAIT);
+  assert.doesNotMatch(rowText(dialog, "Padding"), /spacing\.pricing/u, "Pricing's set isn't Checkout's");
+  assert.equal(within(dialog).queryAllByText(/Tokens:/u).length, 0, "no sources line before Checkout's own set");
+  // Checkout's own read names its token.
+  await act(async () => pending[1]!(named("spacing.checkout")));
+  await flush();
+  await waitFor(() => assert.match(rowText(inspector()!, "Padding"), /spacing\.checkout/u), WAIT);
+  assert.equal(within(inspector()!).queryAllByText(/Tokens:/u).length, 1, "one sources line, for the frame shown");
 });
 
 test("5a: a file frame shows no token names", async () => {

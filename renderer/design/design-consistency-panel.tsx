@@ -58,6 +58,7 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 
 export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onShow, onDrift, onFixAll, onAddGroup }: DesignConsistencyPanelProps) {
   const found = results ? results.groups.length + results.drifts.length : 0;
+  const offScaleId = React.useId();
   return (
     <section aria-label="Consistency checks" aria-busy={running || undefined} className="flex flex-col gap-4 py-1">
       {results ? (
@@ -92,34 +93,32 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
         <Group title="Code drift">
           {results.drifts.map((drift) => (
             <Row key={`${drift.appRoot}\u0000${drift.token}\u0000${drift.cssVar}`}>
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="min-w-0 truncate font-mono text-small text-primary">{drift.token}</span>
-                  <span className="shrink-0 rounded-[4px] bg-status-warning-surface px-1 text-mini text-status-warning">Drift</span>
-                </span>
-                <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-small text-secondary">
-                  <Value text={drift.designValue} />
-                  <span aria-hidden>≠</span>
-                  <span className="sr-only">differs from</span>
-                  <Value text={drift.liveValue} />
-                  <span className="min-w-0 truncate text-tertiary">{drift.cssVar}</span>
-                </span>
-              </div>
-              <div className="flex shrink-0 flex-col items-end gap-1">
+              <span className="flex min-w-0 items-baseline gap-1.5">
+                <span className="min-w-0 break-all font-mono text-small text-primary">{drift.token}</span>
+                <span className="shrink-0 rounded-pill bg-status-warning-surface px-1.5 text-mini text-status-warning">Drift</span>
+              </span>
+              <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-small text-secondary">
+                <Value text={drift.designValue} />
+                <span aria-hidden>≠</span>
+                <span className="sr-only">differs from</span>
+                <Value text={drift.liveValue} />
+                <span className="min-w-0 break-all text-tertiary">{drift.cssVar}</span>
+              </span>
+              <Actions>
                 <Button variant="muted" size="small" aria-label={`Update code: ${drift.token}`} onClick={() => onDrift(drift, "code")}>
                   Update code
                 </Button>
                 <Button variant="muted" size="small" aria-label={`Update DESIGN.md: ${drift.token}`} onClick={() => onDrift(drift, "design-md")}>
                   Update DESIGN.md
                 </Button>
-              </div>
+              </Actions>
             </Row>
           ))}
         </Group>
       ) : null}
       {results && results.groups.length > 0 ? (
-        <section aria-labelledby="design-consistency-off-scale" className="flex flex-col gap-2">
-          <h3 id="design-consistency-off-scale" className="px-1 text-small-strong text-secondary">
+        <section aria-labelledby={offScaleId} className="flex flex-col gap-2">
+          <h3 id={offScaleId} className="px-1 text-small-strong text-secondary">
             Off scale
           </h3>
           {PROPERTY_GROUPS.map(({ title, properties }) => {
@@ -132,17 +131,15 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
                   const what = `${group.value} ${PROPERTY_WORDS[group.property]}`;
                   return (
                     <Row key={`${group.appRoot}\u0000${group.property}\u0000${group.value}`}>
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="flex min-w-0 items-center gap-1.5 font-mono text-small text-primary">
-                          <Value text={group.value} />
-                          {properties.length > 1 ? <span className="font-sans text-tertiary">{PROPERTY_WORDS[group.property]}</span> : null}
-                        </span>
-                        <span className="min-w-0 truncate text-small text-secondary">
-                          {`used ${group.count}×`}
-                          {group.nearest ? ` · nearest ${group.nearest.name} (${group.nearest.text})` : ""}
-                        </span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
+                      <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 font-mono text-small text-primary">
+                        <Value text={group.value} />
+                        {properties.length > 1 ? <span className="font-sans text-tertiary">{PROPERTY_WORDS[group.property]}</span> : null}
+                        <span className="font-sans text-secondary">{`used ${group.count}×`}</span>
+                      </span>
+                      {group.nearest ? (
+                        <span className="min-w-0 break-all text-small text-secondary">{`Nearest: ${group.nearest.name} (${group.nearest.text})`}</span>
+                      ) : null}
+                      <Actions>
                         {group.examples[0] ? (
                           <Button variant="muted" size="small" aria-label={`Show ${what} on ${where}`} onClick={() => onShow(group.examples[0]!, group)}>
                             Show
@@ -151,7 +148,7 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
                         <Button variant="muted" size="small" aria-label={`Add to chat: ${what}`} onClick={() => onAddGroup(group)}>
                           Add to chat
                         </Button>
-                      </div>
+                      </Actions>
                     </Row>
                   );
                 })}
@@ -168,7 +165,7 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
       {results && results.skipped.length > 0 ? (
         <Group title="Not checked">
           {results.skipped.map((frame) => (
-            <Row key={frame.frameId}>
+            <Row key={frame.frameId} inline>
               <span className="min-w-0 flex-1 truncate text-small text-primary">{frame.title}</span>
               <span className="shrink-0 text-small text-secondary">{REASON_WORDS[frame.reason]}</span>
             </Row>
@@ -196,17 +193,34 @@ function Group({ title, level = 3, children }: { title: string; level?: 3 | 4; c
       <Heading id={id} className={level === 3 ? "px-1 text-small-strong text-secondary" : "px-1 text-small text-tertiary"}>
         {title}
       </Heading>
-      <ul className="flex flex-col rounded-lg bg-well">{children}</ul>
+      <ul className="flex flex-col rounded-card bg-well">{children}</ul>
     </section>
   );
 }
 
-function Row({ children }: { children: React.ReactNode }) {
+/**
+ * A row, separated by an inset line. A finding stacks its lines and its actions
+ * below them, so names and values keep the panel's whole width (Settings'
+ * narrow-row rule); `inline` keeps a short label and its value on one line.
+ */
+function Row({ inline = false, children }: { inline?: boolean; children: React.ReactNode }) {
   return (
     <li className="group px-3">
-      <div className="flex min-h-10 items-center gap-2 border-t border-separator py-2 group-first:border-t-0">{children}</div>
+      <div
+        className={
+          inline
+            ? "flex min-h-10 items-center gap-2 border-t border-separator py-2 group-first:border-t-0"
+            : "flex min-w-0 flex-col gap-1 border-t border-separator py-2.5 group-first:border-t-0"
+        }
+      >
+        {children}
+      </div>
     </li>
   );
+}
+
+function Actions({ children }: { children: React.ReactNode }) {
+  return <div className="flex flex-wrap gap-1.5 pt-1">{children}</div>;
 }
 
 /** A value, with a swatch for a colour; the swatch is hidden from assistive tech and the hex is the text. */
@@ -214,7 +228,10 @@ function Value({ text }: { text: string }) {
   const hex = tokenColorToHex(text);
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
-      {hex ? <span aria-hidden data-swatch="" className="inline-block size-3 shrink-0 rounded-[3px] shadow-control" style={{ background: hex }} /> : null}
+      {/* The inset hairline keeps a colour close to the card's own visible. */}
+      {hex ? (
+        <span aria-hidden data-swatch="" className="inline-block size-3 shrink-0 rounded-[3px] shadow-[inset_0_0_0_1px_var(--border-separator)]" style={{ background: hex }} />
+      ) : null}
       <span className="min-w-0 truncate">{text}</span>
     </span>
   );
