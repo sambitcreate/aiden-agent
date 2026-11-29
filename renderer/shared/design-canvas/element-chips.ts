@@ -166,15 +166,19 @@ export function designChipLabel(chip: DesignChip): string {
  * of its key that differ from theirs, so no two Remove buttons read alike.
  */
 export function designChipLabels(chips: readonly DesignChip[]): string[] {
+  const whole = (text: unknown) => pageText(text, 4096) ?? "";
   const labels = chips.map(designChipLabel);
   const drifts = chips.flatMap((chip, index) =>
     chip.kind === "drift"
-      ? [{ index, label: labels[index]!, appRoot: pageText(chip.appRoot, 512) ?? "", cssVar: tokenName(chip.cssVar), liveValue: value(chip.liveValue), designValue: value(chip.designValue) }]
+      ? // Compared in full (S285): a cut value could hide the difference.
+        [{ index, label: labels[index]!, appRoot: whole(chip.appRoot), cssVar: whole(chip.cssVar), liveValue: whole(chip.liveValue), designValue: whole(chip.designValue) }]
       : [],
   );
   const suffixes = splitSuffixes(drifts, (drift) => drift.label, DRIFT_FIELDS);
   drifts.forEach((drift, at) => {
-    if (suffixes[at]!.length > 0) labels[drift.index] = `${drift.label} · ${suffixes[at]!.join(" · ")}`;
+    const { words, count } = suffixes[at]!;
+    if (words.length > 0) labels[drift.index] = `${drift.label} · ${words.join(" · ")}`;
+    if (count) labels[drift.index] = `${labels[drift.index]} (${count})`;
   });
   return labels;
 }

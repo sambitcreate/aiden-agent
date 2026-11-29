@@ -10,7 +10,7 @@
 import * as React from "react";
 import { Button } from "../components/ui";
 import { driftKey } from "../shared/design-canvas/code-drift";
-import { DRIFT_FIELDS, GROUP_FIELDS, splitSuffixes } from "../shared/design-canvas/split-names";
+import { DRIFT_FIELDS, GROUP_FIELDS, splitSuffixes, type SplitSuffix } from "../shared/design-canvas/split-names";
 import { offScaleKey, type ConsistencyDrift, type ConsistencyResults, type OffScaleExample, type OffScaleGroup, type SkippedReason } from "../shared/design-canvas/consistency";
 import { tokenColorToHex, type ScanProperty } from "../shared/design-canvas/design-tokens";
 
@@ -68,7 +68,10 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
   const groups = results?.groups ?? [];
   const driftSuffixes = splitSuffixes(drifts, (drift) => drift.token, DRIFT_FIELDS);
   const groupSuffixes = splitSuffixes(groups, groupWords, GROUP_FIELDS);
-  const named = (name: string, suffix: readonly string[] | undefined) => (suffix && suffix.length > 0 ? `${name} (${suffix.join(", ")})` : name);
+  const named = (name: string, suffix: SplitSuffix | undefined) => {
+    const words = [...(suffix?.words ?? []), ...(suffix?.count ? [suffix.count] : [])];
+    return words.length > 0 ? `${name} (${words.join(", ")})` : name;
+  };
   const driftName = (drift: ConsistencyDrift) => named(drift.token, driftSuffixes[drifts.indexOf(drift)]);
   const groupName = (group: OffScaleGroup) => named(groupWords(group), groupSuffixes[groups.indexOf(group)]);
   return (

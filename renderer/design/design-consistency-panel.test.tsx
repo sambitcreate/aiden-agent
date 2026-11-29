@@ -112,6 +112,24 @@ test("5a (S284): rows split only by DESIGN.md value, app root or the nearest tok
   }
 });
 
+test("5a (S285): rows whose values share 70 characters name where they differ", () => {
+  const stack = '"Inter Display Variable", ui-sans-serif, system-ui, -apple-system, Bli';
+  const font = { ...drift, token: "typography.body.fontFamily", cssVar: "--font-body", liveValue: "Georgia, serif" };
+  const drifts: ConsistencyDrift[] = [
+    { ...font, designValue: `${stack}nkMacSystemFont, Arial` },
+    { ...font, designValue: `${stack}nkMacSystemFont, Helvetica` },
+  ];
+  const { panel } = mount({ results: results({ drifts, groups: [] }) });
+  const names = within(panel)
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label") ?? button.textContent ?? "")
+    .filter((name) => name.startsWith("Update code"));
+  assert.equal(new Set(names).size, 2, names.join(" | "));
+  assert.match(names[0]!, /Arial\)$/u);
+  assert.match(names[1]!, /Helvetica\)$/u);
+  for (const name of names) assert.ok(name.length < 140, `a short name: ${name}`);
+});
+
 test("off-scale groups are grouped by property with Show and Add to chat", () => {
   const { panel, calls } = mount();
   const offScale = within(panel).getByRole("region", { name: "Off scale" });
