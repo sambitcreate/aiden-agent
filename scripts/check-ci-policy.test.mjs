@@ -208,6 +208,8 @@ function hasCargoTestLocked(args) {
 function hasCargoClippyDenyWarnings(args) {
   const separator = args.indexOf("--");
   if (args[0] !== "clippy" || separator <= 0) return false;
+  const cargoFlags = args.slice(1, separator);
+  if (!cargoFlags.includes("--locked") || !cargoFlags.includes("--all-targets")) return false;
   const lintFlags = args.slice(separator + 1);
   if (lintFlags.includes("-Dwarnings")) return true;
   return lintFlags.some((flag, index) => flag === "-D" && lintFlags[index + 1] === "warnings");
@@ -230,12 +232,12 @@ function assertRustCrateGuardrails({ crates, surfaces }) {
     );
     assert.ok(
       invocations.some(hasCargoClippyDenyWarnings),
-      `${marker}/Cargo.toml must enforce 'cargo clippy ... -- -D warnings' in CI`,
+      `${marker}/Cargo.toml must enforce 'cargo clippy --locked --all-targets -- -D warnings' in CI`,
     );
   }
 }
 
-test("every native Rust crate enforces cargo fmt -- --check and cargo clippy with -D warnings in CI", async () => {
+test("every native Rust crate enforces cargo fmt -- --check and cargo clippy --locked --all-targets with -D warnings in CI", async () => {
   const nativeDir = new URL("../native/", import.meta.url);
   const nativeEntries = await readdir(nativeDir, { withFileTypes: true });
   const crates = nativeEntries
@@ -280,6 +282,11 @@ test("every native Rust crate enforces cargo fmt -- --check and cargo clippy wit
 
   assertRustCrateGuardrails({ crates, surfaces });
 
+  const replaceOnce = (source, before, after) => {
+    assert.ok(source.includes(before), `Expected mutation target ${JSON.stringify(before)}`);
+    return source.replace(before, after);
+  };
+
   const payloadFile = "scripts/linux-managed-payload.test.mjs";
   const payloadSource = fileTexts.get(payloadFile);
   assert.ok(payloadSource, `${payloadFile} must be part of the CI-executed test inventory`);
@@ -292,6 +299,20 @@ test("every native Rust crate enforces cargo fmt -- --check and cargo clippy wit
     );
   };
 
+  const brokerSurfaceId = "package.json#test:computer-use:native";
+  const brokerCommand = packageManifest.scripts?.["test:computer-use:native"];
+  assert.equal(typeof brokerCommand, "string", `${brokerSurfaceId} must exist`);
+  const rebuildBrokerSurface = (mutatedCommand) =>
+    surfaces.map((surface) =>
+      surface.id === brokerSurfaceId
+        ? {
+            id: brokerSurfaceId,
+            references: [mutatedCommand],
+            invocations: extractShellCargoInvocations(mutatedCommand),
+          }
+        : surface,
+    );
+
   assert.throws(
     () => assertRustCrateGuardrails({ crates: [...crates, "unguarded-crate"], surfaces }),
     /native\/unguarded-crate\/Cargo\.toml is not covered/u,
@@ -300,7 +321,7 @@ test("every native Rust crate enforces cargo fmt -- --check and cargo clippy wit
     () =>
       assertRustCrateGuardrails({
         crates,
-        surfaces: rebuildPayloadSurface(payloadSource.replace('"fmt",', '"check",')),
+        surfaces: rebuildPayloadSurface(replaceOnce(payloadSource, '"fmt",', '"check",')),
       }),
     /linux-managed-payload\/Cargo\.toml must enforce 'cargo fmt -- --check'/u,
   );
@@ -308,26 +329,80 @@ test("every native Rust crate enforces cargo fmt -- --check and cargo clippy wit
     () =>
       assertRustCrateGuardrails({
         crates,
-        surfaces: rebuildPayloadSurface(payloadSource.replace('"--check"', '"--version"')),
+        surfaces: rebuildPayloadSurface(replaceOnce(payloadSource, '"--check"', '"--version"')),
       }),
     /linux-managed-payload\/Cargo\.toml must enforce 'cargo fmt -- --check'/u,
   );
-  assert.throws(
-    () =>
-      assertRustCrateGuardrails({
-        crates,
-        surfaces: rebuildPayloadSurface(payloadSource.replace('"clippy",', '"check",')),
-      }),
-    /linux-managed-payload\/Cargo\.toml must enforce 'cargo clippy \.\.\. -- -D warnings'/u,
-  );
-  assert.throws(
-    () =>
-      assertRustCrateGuardrails({
-        crates,
-        surfaces: rebuildPayloadSurface(payloadSource.replace('"-D", "warnings"', '"-W", "warnings"')),
-      }),
-    /linux-managed-payload\/Cargo\.toml must enforce 'cargo clippy \.\.\. -- -D warnings'/u,
-  );
+  for (const [label, mutatedSource] of [
+    ["dropped clippy", replaceOnce(payloadSource, '"clippy",', '"check",')],
+    [
+      "dropped --locked on clippy",
+      replaceOnce(payloadSource, '"clippy", "--locked", "--all-targets",', '"clippy", "--all-targets",'),
+    ],
+    [
+      "dropped --all-targets on clippy",
+      replaceOnce(payloadSource, '"clippy", "--locked", "--all-targets",', '"clippy", "--locked",'),
+    ],
+    [
+      "reduced to bare clippy -D warnings",
+      replaceOnce(payloadSource, '"clippy", "--locked", "--all-targets",', '"clippy",'),
+    ],
+    [
+      "placed clippy cargo flags after --",
+      replaceOnce(
+        payloadSource,
+        '"clippy", "--locked", "--all-targets", "--manifest-path", manifest, "--", "-D", "warnings"',
+        '"clippy", "--manifest-path", manifest, "--", "--locked", "--all-targets", "-D", "warnings"',
+      ),
+    ],
+    ["weakened -D warnings", replaceOnce(payloadSource, '"-D", "warnings"', '"-W", "warnings"')],
+  ]) {
+    assert.throws(
+      () =>
+        assertRustCrateGuardrails({
+          crates,
+          surfaces: rebuildPayloadSurface(mutatedSource),
+        }),
+      /linux-managed-payload\/Cargo\.toml must enforce 'cargo clippy --locked --all-targets -- -D warnings'/u,
+      label,
+    );
+  }
+  for (const [label, mutatedCommand] of [
+    [
+      "broker dropped --locked on clippy",
+      replaceOnce(
+        brokerCommand,
+        "cargo clippy --locked --all-targets -- -D warnings",
+        "cargo clippy --all-targets -- -D warnings",
+      ),
+    ],
+    [
+      "broker dropped --all-targets on clippy",
+      replaceOnce(
+        brokerCommand,
+        "cargo clippy --locked --all-targets -- -D warnings",
+        "cargo clippy --locked -- -D warnings",
+      ),
+    ],
+    [
+      "broker reduced to bare clippy -D warnings",
+      replaceOnce(
+        brokerCommand,
+        "cargo clippy --locked --all-targets -- -D warnings",
+        "cargo clippy -- -D warnings",
+      ),
+    ],
+  ]) {
+    assert.throws(
+      () =>
+        assertRustCrateGuardrails({
+          crates,
+          surfaces: rebuildBrokerSurface(mutatedCommand),
+        }),
+      /computer-use-broker\/Cargo\.toml must enforce 'cargo clippy --locked --all-targets -- -D warnings'/u,
+      label,
+    );
+  }
 });
 
 test("Fedora installs the baseline-verified RPM instead of rebuilding native modules", async () => {
