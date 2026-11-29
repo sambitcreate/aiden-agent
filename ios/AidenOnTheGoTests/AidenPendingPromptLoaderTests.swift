@@ -331,6 +331,7 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         let once = try XCTUnwrap(try loadedApproval(loader, row).choices.last)
         loader.answer(row, choice: once)
         XCTAssertEqual(loader.answeredVersions, [row: "v1"])
+        await eventually("the answer to go out") { machine.answersOut == 1 }
         machine.settleAnswer()
         await eventually("the answer to land") { loader.entry(for: row) == .answered("Allowed once") }
 
