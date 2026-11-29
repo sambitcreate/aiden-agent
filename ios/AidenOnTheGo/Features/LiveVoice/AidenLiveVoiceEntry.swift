@@ -1,20 +1,20 @@
 import SwiftUI
 
-/// Where a Live call goes: the first paired computer that's connected now and
-/// offers Live calls to this phone. Nil hides the Live button.
+/// Where a Live call goes: the computer picked on Home, while it's connected
+/// and offers Live calls to this phone. Nil hides the Live button, so a call
+/// never lands on a computer the person didn't pick.
 struct AidenLiveVoiceTarget: Equatable {
     let instanceId: String
     let name: String
 
     @MainActor
-    static func first(in coordinator: AidenRemoteCoordinator) -> AidenLiveVoiceTarget? {
-        coordinator.hosts.ordered
-            .first { connection in
-                connection.connectionState == .connected
-                    && !connection.isRevoked
-                    && connection.installation.hasNegotiatedAccess(to: .liveVoice)
-            }
-            .map { AidenLiveVoiceTarget(instanceId: $0.instanceId, name: $0.installation.name) }
+    static func picked(by picker: AidenNewWorkPicker, in coordinator: AidenRemoteCoordinator) -> AidenLiveVoiceTarget? {
+        guard let machine = picker.pickedMachine,
+              let connection = coordinator.hosts.connection(for: machine.id),
+              connection.connectionState == .connected,
+              !connection.isRevoked,
+              connection.installation.hasNegotiatedAccess(to: .liveVoice) else { return nil }
+        return AidenLiveVoiceTarget(instanceId: connection.instanceId, name: connection.installation.name)
     }
 }
 
@@ -41,7 +41,7 @@ extension AidenLiveVoiceCallModel: Identifiable {
 }
 
 /// Home's Live call: offered in the composer's Send place while the field is
-/// empty and a connected computer offers Live calls (concept 09, as on Home's
+/// empty and the computer picked on Home offers Live calls (concept 09, as on Home's
 /// concept). A call starts only when the person taps it.
 @MainActor
 @Observable

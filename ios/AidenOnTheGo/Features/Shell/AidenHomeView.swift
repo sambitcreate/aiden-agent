@@ -751,7 +751,7 @@ struct AidenHomeComposerSlot: View {
     let flow: AidenNewWorkChatFlow
     let model: AidenHomeComposerModel
     /// Revision 72: with it, an empty field offers a Live call in Send's place
-    /// while a connected computer offers one.
+    /// while the picked computer is connected and offers one.
     var liveVoice: AidenRemoteCoordinator? = nil
 
     @Environment(\.aidenPalette) private var palette
@@ -763,7 +763,7 @@ struct AidenHomeComposerSlot: View {
 
     var body: some View {
         let picker = flow.homePicker
-        let liveTarget = liveVoice.flatMap { AidenLiveVoiceTarget.first(in: $0) }
+        let liveTarget = liveVoice.flatMap { AidenLiveVoiceTarget.picked(by: picker, in: $0) }
         AidenComposerSurface(
             session: model.session,
             config: .home(),

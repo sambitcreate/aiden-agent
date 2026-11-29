@@ -182,7 +182,7 @@ If the selected local speech model is not installed, the mobile settings can ask
 
 ## Live calls from the phone
 
-On iPhone, Home's composer shows a waveform **Live** button in Send's place, while the field is empty and a connected Mac offers Live calls (contract revision 72, `live:voice`, provisional). Tap it to start a spoken call with Aiden. The phone streams your voice to the Mac and plays the reply, with captions on screen. **Camera** sends one still to the call when the Mac allows it, and **Mute** and **End** work as on any call.
+On iPhone, Home's composer shows a waveform **Live** button in Send's place, while the field is empty and the Mac picked on Home is connected and offers Live calls (contract revision 72, `live:voice`, provisional). Tap it to start a spoken call with Aiden on that Mac; to call another Mac, pick it on Home first. The phone streams your voice to the Mac and plays the reply, with captions on screen. **Camera** sends one still to the call when the Mac allows it, and **Mute** and **End** work as on any call.
 
 - **The Mac holds the call.** The call uses the Mac's own Google API key, Live model and voice. The phone never sees the key and can't choose a model. A Google sign-in isn't used for Live; the phone says when the Mac needs an API key instead.
 - **Only when you tap.** Nothing is recorded or sent until you start a call. A call ends when you end it, close the screen or leave the app, after 15 minutes, or after a minute without audio. A phone call or Siri pauses it. A muted or paused call keeps sending silence, so it isn't ended as idle.
