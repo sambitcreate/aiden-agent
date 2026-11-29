@@ -1,16 +1,15 @@
 // Board tools end to end (design mode v2 Phase 4c, Task 13): Find a frame,
 // Tidy up, Copy as image and kept measurements. The workspace is a copy of
 // tests/fixtures/design-live-app, whose /pricing cards sit 24 px apart
-// (src/pricing.css). Aiden places the frames through the fake model; kept
-// measurements are seeded through the canvas's own save, because ⌥S, which
-// keeps one from Inspect, arrives with 4b's inspector changes.
+// (src/pricing.css). Aiden places the frames through the fake model; the
+// person keeps measurements from Inspect with ⌥S and Keep.
 
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { auditAccessibility } from "./axe-gate";
-import { frameGroup, inside, LIVE_ON, openLiveChat, savedCanvas, seedFixture, shoot } from "./design-live-helpers";
+import { frameGroup, inside, LIVE_ON, openLiveChat, over, savedCanvas, seedFixture, shoot } from "./design-live-helpers";
 import { designCanvas, setDisplayWidth, setWindowWidth } from "./design-mode-helpers";
 import { expect, finishLmStudioOnboarding, test, waitForToastsToClear, type AidenE2e } from "./fixtures";
 
@@ -195,8 +194,15 @@ live("Find a frame, Tidy up and Copy as image work from the keyboard and Propert
   const box = (await nodeOf(page, ids.Pricing!).boundingBox())!;
   const scale = await page.evaluate(() => window.devicePixelRatio);
   expect(size).not.toBeNull();
-  expect(Math.abs(size!.width - box.width * scale)).toBeLessThanOrEqual(2);
-  expect(Math.abs(size!.height - box.height * scale)).toBeLessThanOrEqual(2);
+  // Main rounds the CSS box outward to whole window points (clampCaptureRect) and
+  // captures at the screen's scale, so that is the size; 1 device px is left for
+  // rounding at a fractional scale.
+  const expected = {
+    width: (Math.ceil(box.x + box.width) - Math.floor(box.x)) * scale,
+    height: (Math.ceil(box.y + box.height) - Math.floor(box.y)) * scale,
+  };
+  expect(Math.abs(size!.width - expected.width)).toBeLessThanOrEqual(1);
+  expect(Math.abs(size!.height - expected.height)).toBeLessThanOrEqual(1);
   expect(await pngFiles([aiden.workspaceDir, aiden.userDataDir])).toEqual(pngsBefore);
   // ⌥ too, for a desktop that keeps Ctrl+Shift+C.
   await app.evaluate(({ clipboard }) => clipboard.clear());
@@ -251,24 +257,48 @@ live("kept measurements are drawn, listed by canvas_read, go stale after an edit
     });
   });
   expect(ends[1]!.rect.y - (ends[0]!.rect.y + ends[0]!.rect.h)).toBe(24);
-  await editCanvas(aiden, chatId, (doc) => ({
-    ...doc,
-    frames: doc.frames.map((frame) =>
-      frame.id === frameId
-        ? {
-            ...frame,
-            measures: [
-              { id: "m-cards", from: ends[0], to: ends[1], relation: "apart", gaps: { kind: "apart", horizontal: null, vertical: 24 }, state: "ok", createdAt: new Date().toISOString() },
-            ],
-          }
-        : frame,
-    ),
-  }));
+
+  // E. ⌥S keeps it: Inspect the first card, hold ⌥ over the second, press S.
+  const inspectButton = designCanvas(page).getByRole("button", { name: "Inspect", exact: true });
+  await inspectButton.click();
+  const first = await over(page, "Pricing", ".price-card");
+  await page.mouse.move(first.x, first.y);
+  await page.mouse.click(first.x, first.y);
+  const inspector = page.getByRole("dialog", { name: /^Inspector, / });
+  await expect(inspector).toBeVisible({ timeout: 10_000 });
+  const second = await over(page, "Pricing", ".price-card", { nth: 1 });
+  await page.mouse.move(second.x, second.y);
+  await page.keyboard.down("Alt");
+  await page.mouse.move(second.x + 1, second.y);
+  await expect(page.locator("[data-design-measure] [data-measure-label]").filter({ hasText: /^24$/u })).toHaveCount(1);
+  await page.keyboard.press("s");
+  await expect(page.locator('[role="status"]', { hasText: "Kept the measurement" })).toHaveCount(1);
+  await shoot(page, testInfo, "keep-alt-s");
+  await page.keyboard.up("Alt");
+  await expect
+    .poll(async () => ((await savedCanvas(aiden.userDataDir)) as unknown as Doc).frames.find((frame) => frame.id === frameId)?.measures)
+    .toMatchObject([{ relation: "apart", state: "ok", gaps: { vertical: 24 }, from: { selector: ends[0]!.selector, tag: "section" }, to: { selector: ends[1]!.selector, tag: "section" } }]);
+  await page.keyboard.press("Escape");
+  await expect(inspector).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(inspectButton).toHaveAttribute("aria-pressed", "false");
   const label = designCanvas(page).getByRole("button", { name: /^Measurement: 24 px apart vertically, from section "Starter/u });
   await expect(label).toBeVisible();
   await expect(label).toHaveText("24 px");
+  // The label button reads in the canvas's mini monospace type, not the button default.
+  const type = await label.evaluate((element) => {
+    const probe = document.createElement("span");
+    probe.style.cssText = "font-family: var(--font-mono); font-size: var(--text-mini)";
+    document.body.append(probe);
+    const want = getComputedStyle(probe);
+    const have = getComputedStyle(element);
+    const result = { want: [want.fontFamily, want.fontSize], have: [have.fontFamily, have.fontSize] };
+    probe.remove();
+    return result;
+  });
+  expect(type.have).toEqual(type.want);
 
-  // E. canvas_read lists it, with both selectors and the note.
+  // canvas_read lists it, with both selectors and the note.
   const composer = page.locator("textarea").first();
   const readPrompt = "Board tools: read the canvas.";
   const read = lmStudio.enqueueToolScenario!({ prompt: readPrompt, calls: [{ name: "canvas_read", arguments: {} }], finalText: "Read it." });
@@ -284,7 +314,12 @@ live("kept measurements are drawn, listed by canvas_read, go stale after an edit
   const pricingFile = path.join(aiden.workspaceDir, "src", "Pricing.tsx");
   const original = await readFile(FIXTURE_PRICING, "utf8");
   await writeFile(pricingFile, TITLE_AFTER_TAG_EDIT(original));
-  await expect(designCanvas(page).getByRole("button", { name: /^Measurement: 24 px apart vertically, .*, not found$/u })).toBeVisible({ timeout: 20_000 });
+  const staleLabel = designCanvas(page).getByRole("button", { name: /^Measurement: 24 px apart vertically, .*, not found$/u });
+  await expect(staleLabel).toBeVisible({ timeout: 20_000 });
+  // A stale label sits on an opaque surface, whatever the page under it shows.
+  const background = await staleLabel.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const alpha = Number((/\/\s*([\d.]+)\)$/u.exec(background) ?? /^rgba\(.*,\s*([\d.]+)\)$/u.exec(background))?.[1] ?? 1);
+  expect(alpha, background).toBe(1);
   await expect.poll(async () => ((await savedCanvas(aiden.userDataDir)) as unknown as Doc).frames.find((frame) => frame.id === frameId)?.measures).toMatchObject([{ state: "stale", gaps: { vertical: 24 } }]);
   await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
   await shoot(page, testInfo, "kept-stale");
@@ -312,6 +347,36 @@ live("kept measurements are drawn, listed by canvas_read, go stale after an edit
   await page.keyboard.press(`${mod}+z`);
   await expect(label).toBeVisible();
 
+  // Keep on the inspector's To parent row keeps the card inside its parent, main.
+  await inspectButton.click();
+  await page.mouse.move(first.x, first.y);
+  await page.mouse.click(first.x, first.y);
+  await expect(inspector).toBeVisible({ timeout: 10_000 });
+  const keep = inspector.getByRole("button", { name: "Keep this measurement" });
+  await expect(keep).not.toHaveAttribute("aria-disabled", "true");
+  await shoot(page, testInfo, "keep-button");
+  await keep.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[role="status"]', { hasText: "Kept the measurement" })).toHaveCount(1);
+  await expect
+    .poll(async () => {
+      const measures = ((await savedCanvas(aiden.userDataDir)) as unknown as Doc).frames.find((frame) => frame.id === frameId)?.measures as unknown[] | undefined;
+      return measures?.[measures.length - 1];
+    })
+    .toMatchObject({ relation: "inside", from: { selector: ends[0]!.selector }, to: { tag: "main" }, gaps: { kind: "inside" } });
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  // Two notes far apart, so Tidy up would have something to do if it ran with the flag off.
+  await editCanvas(aiden, chatId, (doc) => ({
+    ...doc,
+    frames: [
+      ...doc.frames,
+      { id: "note-a", kind: "note", title: "Note A", text: "A", x: 2000, y: 900, w: 200, h: 120, pageId: doc.frames[0]!.pageId, createdBy: "person" },
+      { id: "note-b", kind: "note", title: "Note B", text: "B", x: 2600, y: 1500, w: 200, h: 120, pageId: doc.frames[0]!.pageId, createdBy: "person" },
+    ],
+  }));
+
   // H. With live apps off: ⌘F is Find in chat, ⇧T and the copy keys do nothing, the measurement isn't drawn,
   // and Settings → Keyboard shortcuts has no Find a frame.
   const offPage = await aiden.relaunch(undefined, {});
@@ -320,12 +385,20 @@ live("kept measurements are drawn, listed by canvas_read, go stale after an edit
   await expect(designCanvas(offPage)).toBeVisible({ timeout: 20_000 });
   await expect(designCanvas(offPage).getByRole("button", { name: "Find a frame" })).toHaveCount(0);
   await expect(designCanvas(offPage).getByRole("button", { name: /^Measurement:/u })).toHaveCount(0);
-  const revision = ((await savedCanvas(aiden.userDataDir)) as unknown as Doc).revision;
+  const before = await settledCanvas(aiden);
+  await designCanvas(offPage).focus();
+  await offPage.keyboard.press(`${mod}+f`);
+  await expect(findDialog(offPage)).toHaveCount(0);
+  await expect(offPage.getByRole("searchbox", { name: "Find in chat" })).toBeVisible();
+  await offPage.keyboard.press("Escape");
   await designCanvas(offPage).focus();
   await offPage.keyboard.press("Shift+T");
+  await aiden.app.evaluate(({ clipboard }) => clipboard.clear());
   await offPage.keyboard.press(`${mod}+Shift+C`);
-  await offPage.waitForTimeout(1500);
-  expect(((await savedCanvas(aiden.userDataDir)) as unknown as Doc).revision).toBe(revision);
+  const after = await settledCanvas(aiden);
+  expect(content(after)).toEqual(content(before));
+  expect(after.revision).toBe(before.revision);
+  expect(await aiden.app.evaluate(({ clipboard }) => clipboard.readImage().isEmpty())).toBe(true);
   await expect(offPage.getByText("Copied as an image.")).toHaveCount(0);
   await offPage.getByRole("button", { name: "Settings", exact: true }).click();
   await offPage.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Keyboard shortcuts", exact: true }).click();

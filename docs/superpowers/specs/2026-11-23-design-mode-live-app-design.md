@@ -337,7 +337,7 @@ Without Node, design mode still opens. Notes, shapes, flows, images and existing
 - ⌘F: find a frame by title or route. *As amended for 4c (S191, S192, S202–S204): `designCanvas.find`, rebindable, lists every page's frames but lines and hidden ones, the page on screen first, 50 at most, as a combobox; Enter shows the page and selects the frame.*
 - A minimap toggle (xyflow `MiniMap`, off by default). *As amended for 4b (S164, S182): app frames with an error are tinted with the solid danger colour.*
 - **Tidy up** (⇧T, S138, S193, S208): the person's version of `canvas_arrange` on the selection, or on the page; lines, locked and hidden frames stay, and it is in Properties.
-- **Copy as image** (⇧⌘C, or ⌥⇧⌘C; Ctrl+Shift+C and Ctrl+Alt+Shift+C off a Mac; S139, S194, S209): the selection's on-screen part or the view to the clipboard, with the canvas's chrome hidden; main writes the clipboard, no file.
+- **Copy as image** (⇧⌘C, or ⌥⇧⌘C; Ctrl+Shift+C and Ctrl+Alt+Shift+C off a Mac; S139, S194, S209): the selection's on-screen part or the view to the clipboard, with the canvas's chrome hidden and kept measurements left in; main writes the clipboard, no file.
 
 ### 6.5 Agent surface
 
@@ -942,7 +942,7 @@ From the Phase 4 plan (S137–S141) as amended by the 4c plan, and the 4c plan's
 - **S206 (4c; §6.4.2).** Kept measurements follow frame scroll events and the flow's zoom.
 - **S207 (4c; §6.4.2).** Both bridges forward the ends; Keep advertises no shortcut.
 - **S208 (4c; §6.4.6).** Tidy up skips hidden frames and keeps locked groups' boxes.
-- **S209 (4c; §6.4.6).** What Copy as image hides; a counted capture attribute; the size after shrinking.
+- **S209 (4c; §6.4.6).** What Copy as image hides; a counted capture attribute; the size after shrinking. Kept measurements aren't chrome, so they stay in the picture; their popover is hidden (review round 1).
 - **S210 (4c; §6.4.6).** One polite live region on the canvas.
 - **S211 (4c; §6.4.2).** `copyFrames` drops measurements.
 - **S212 (4c).** Item names in a pure module.

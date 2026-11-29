@@ -991,23 +991,16 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-Built 2026-11-29 on `t3/design-mode-v2-p4c`, except Tasks 8 and 9.
+Built 2026-11-29 on `t3/design-mode-v2-p4c`. Tasks 1–7 and 10–14 came first, while 4b was still only a plan; Tasks 8 and 9, D4, D5 and D6 followed in review round 1, after 4b's code landed (see below).
 
-**4b at build time.** `origin/t3/design-mode-v2-p4b` was still its plan-only head `422707909` when this was built (checked with `git fetch` before the 4b-dependent tasks), so no 4b task was in the merge. `origin/t3/design-mode-v2-p4` was merged in (`b19b5bbb0`).
-
-**Left for after 4b's code merges in:**
-- Task 8 (D1, D2): both bridges and the inspect core report the measured target and the selected element's parent as `{selector, tag, text}`.
-- Task 9 (D3): ⌥S and the inspector popover's Keep, `onKeepMeasure`, and the `canvas-keep-measure` (Alt+S) row in `built-in-keys.ts`. The row and the "⌥S keeps it" phrase in canvas-inspect's description were taken out until then, so the sheet and Settings don't advertise a key that does nothing; `shortcut-sheet.test.ts` asserts Keep isn't listed.
-- D4: hiding kept measurements on a frame's error card. Its test is in `kept-measures.test.tsx`, skipped.
-- D5 and D6: the merge order for `canvas_read`'s `measures` beside 4b's `errors`, and the live-skill lines.
-- E2E cases E (keeping with ⌥S) and G (Keep in the popover). Both run here with a measurement seeded through `designCanvas:save`; switch them to the keys once Task 9 lands.
+**4b at first build.** `origin/t3/design-mode-v2-p4b` was still its plan-only head `422707909` when Tasks 1–7 and 10–14 were built (checked with `git fetch` before the 4b-dependent tasks), so no 4b task was in that merge. `origin/t3/design-mode-v2-p4` was merged in (`b19b5bbb0`). Until round 1, the `canvas-keep-measure` row and "⌥S keeps it" were held back so the sheet and Settings didn't advertise a key that did nothing, D4's test was skipped, and E2E cases E and G seeded a measurement through `designCanvas:save`.
 
 **Deviations:**
 - Task 1: two small hooks were added to the command system, `useOptionalCommandHandler` and `useOptionalShortcutBinding`, because the design canvas also renders outside `CommandSystemProvider` (in its own tests and in secondary windows), where they register nothing. S202's "⌘F in the inspector's popover opens Find" is covered by the provider-level test of portalled `data-command-scope` content, plus the kept-measurement popover case in `design-canvas.test.tsx`.
 - Task 2: Find keeps its query between opens (⌘F selects it, S204), so a second ⌘F repeats the last search.
 - Task 3: `tidyUp`'s `moved` counts frames that moved, not frames considered, so "Tidied up N frames" says what changed.
 - Task 4: the `copyImage` keymap action and the copy-image key rows landed with Tidy up (Task 4), not Task 6, since both keymap changes touched the same lines.
-- Task 6: copy outcomes are toasts ("Copied as an image.", "Copied the part on screen as an image.", the off-screen hint and the failure), not the canvas's live region; the live region stays for Tidy up. The Arrange section's Copy button title uses a fixed label per platform. Kept measurements are marked as canvas chrome, so Copy as image leaves them out (S209 didn't list them). Its tests were written alongside the code rather than strictly first.
+- Task 6: copy outcomes are toasts ("Copied as an image.", "Copied the part on screen as an image.", the off-screen hint and the failure), not the canvas's live region; the live region stays for Tidy up. The Arrange section's Copy button title uses a fixed label per platform. Kept measurements were first marked as canvas chrome, which left them out of Copy as image; review round 1 reversed that to follow S194 (see below). Its tests were written alongside the code rather than strictly first.
 - Task 7: `KeepMeasureResult` adds `"gone"` for a frame that was removed or is no longer an app or file frame when the keep lands.
 - Task 10: `KeptMeasures` reads zoom from the flow's store and takes `hidden` and `presenting`; `useKeptMeasureLocator` takes `enabled` (the flag). The interfaces above were updated to match. Its tests were written alongside the code rather than strictly first.
 - Task 12: Settings needed no code change; the two new Settings tests pass on the existing rendering. The rebind-conflict test is in `keybindings.test.ts`, where conflicts are computed.
@@ -1021,4 +1014,13 @@ Built 2026-11-29 on `t3/design-mode-v2-p4c`, except Tasks 8 and 9.
 - Final Space run with the neighbours: `design-live-board-tools`, `design-live-inspect`, `design-canvas`, `accessibility` and `chat-shell-interactions`, 55 of 55 pass, no flakes.
 - macOS host: the Find, Tidy up and Copy as image test passes (1 of 1). It runs on the host too because the copy chord is ⇧⌘C (Meta) only on darwin and the macOS clipboard is a different implementation from the Linux/Xvfb one.
 - Screenshots (1440 wide, light and dark): find popover, Tidy up before and after, the Copy as image toast, the Arrange section, a kept measurement found and stale, its popover, and Settings → Keyboard shortcuts' Find a frame row.
+
+**Review round 1 (2026-11-29).**
+- 4b merged in by union at `589e117ab` (`a25947e3e`). `canvas_read`'s description lists 4b's errors before the kept measurements (D5); the live skill keeps 4b's three lines, then the measures line (D6).
+- Task 8 (D1, D2): the inspect core's `brief()` names an element as `{selector, tag, text}`; `describe` adds `parent` beside `parentRect`, `measure` returns `element`, and both bridges forward it in `measured`. `parseInspectReply` refuses an over-long selector or a tag that isn't a plain element name, and reads `parent` only with `parentRect`.
+- Task 9 (D3): ⌥S keeps the shown measurement and the popover's Keep (on the To parent row) keeps the selected element against its parent. Each keep is one `change()`, so one undo step, and its answer is spoken in the inspector's status ("Kept the measurement", already kept, the 20-per-frame or 100-per-page cap, or a frame that can't keep measurements now). `onKeepMeasure` is passed only while `designLive` is on. The `canvas-keep-measure` (Alt+S) row and "⌥S keeps it" are back.
+- D4: kept measurements are hidden on a frame showing 4b's error card (`useFramesShowingErrorCard`); its test is no longer skipped.
+- Copy as image keeps kept measurements (S194): their layer is no longer canvas chrome; only the popover is.
+- UI fixes: labels sit on an opaque surface when stale (`bg-popover`) and render at the mini mono size whether they're a button or a span (`:root .design-kept-measure-label` beats the global button rule). Scroll offsets come from the frame probe's own `frameScroll`, redrawn only for frames with measurements. The open popover closes for good when its measurement stops being drawn. Removing a measurement is announced ("Removed the measurement.") and the Arrange section moves focus to the next Remove button, then the previous one, then Tidy up. Key hints read ⇧2 and Tidy up's title per platform. The HMR retry stops once the component is gone.
+- E2E: case D compares the copied image with the outward-rounded box that main captures (`floor` left and top, `ceil` right and bottom) times the device pixel ratio, within 1 px. Cases E and G keep with ⌥S and Keep. Case H runs on two notes, checks that ⌘F inside the chat opens Find in chat rather than the board's Find, and clears the clipboard before ⇧T and ⌘⇧C to check that neither copies.
 

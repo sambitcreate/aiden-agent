@@ -125,9 +125,10 @@ it and `Esc` puts it back). With live apps on, `⇧T` tidies up the selection
 (or the page with nothing selected) into a row or grid, leaving locked frames
 where they are, and `⇧⌘C` (or `⌥⇧⌘C`; `Ctrl+Shift+C` or `Ctrl+Alt+Shift+C`
 off a Mac) copies the selection as drawn, or the whole view, to the clipboard
-as an image. A kept measurement's label is a button: `↩` opens it, and
-**Remove**, `⌫` or `Delete` in it removes the measurement. Canvas keys are
-ignored while a menu or popover is open.
+as an image. With Inspect measuring (`⌥` held over another element), `⌥S`
+keeps the measurement on the frame. A kept measurement's label is a button:
+`↩` opens it, and **Remove**, `⌫` or `Delete` in it removes the measurement.
+Canvas keys are ignored while a menu or popover is open.
 The drawing tools: `T` text, `F` an artboard, `R` a rectangle, `O` an oval,
 `L` a line, `⇧L` an arrow, `P` the pencil and `⇧P` the pen (hold `⇧` while
 dragging for a square box or a 45° line; `↩`, `Esc` or a double-click
