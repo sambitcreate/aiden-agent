@@ -1774,14 +1774,14 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         store.stop()
     }
 
-    func testMachinesGetTheirColoursWhenTheyLoadNotFromAView() async throws {
+    func testMachinesGetTheirFinishesWhenTheyLoadNotFromAView() async throws {
         let coordinator = coordinator("studio", "laptop")
 
         _ = makeStore(coordinator)
 
         // Pairing order, whatever is asked for first afterwards.
-        XCTAssertEqual(preferences.preferences(for: "laptop").color, .teal)
-        XCTAssertEqual(preferences.preferences(for: "studio").color, .blue)
+        XCTAssertEqual(preferences.preferences(for: "laptop").finish, .orange)
+        XCTAssertEqual(preferences.preferences(for: "studio").finish, .blue)
     }
 
     // MARK: Reading the Inbox

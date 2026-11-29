@@ -75,89 +75,142 @@ final class AidenMachinePreferencesTests: XCTestCase {
 
     // MARK: Machine preferences
 
-    func testDefaultSymbolIsDesktopComputer() {
-        XCTAssertEqual(makeStore().preferences(for: "m1").symbol, .desktop)
-        XCTAssertEqual(AidenMachineSymbol.desktop.systemName, "desktopcomputer")
+    private func storeLegacy(_ json: String) {
+        defaults.set(Data(json.utf8), forKey: "aiden.machine-preferences.v1")
     }
 
-    func testNewMachineTakesTheFirstColourNotAlreadyUsed() {
+    func testANewMachineIsAnIMacInTheFirstFinish() {
+        let first = makeStore().preferences(for: "m1")
+        XCTAssertEqual(first.kind, .imac)
+        XCTAssertEqual(first.finish, .blue)
+    }
+
+    func testTheFirstElevenMachinesEachWearADifferentFinishThenItWraps() {
         let store = makeStore()
-        XCTAssertEqual(store.preferences(for: "m1").color, .blue)
-        XCTAssertEqual(store.preferences(for: "m2").color, .teal)
-        store.update("m2") { $0.color = .green }
-        // blue and green are taken, teal is free again.
-        XCTAssertEqual(store.preferences(for: "m3").color, .teal)
+        let finishes = (0..<11).map { store.preferences(for: "m\($0)").finish }
+        XCTAssertEqual(Set(finishes).count, AidenMachineFinish.allCases.count, "\(finishes)")
+        // The quiet neutrals come last, after every colour.
+        XCTAssertEqual(Array(finishes.suffix(2)), [.spaceBlack, .silver])
+        XCTAssertEqual(store.preferences(for: "twelfth").finish, finishes[0])
     }
 
-    func testColourAssignmentIsStableAcrossReads() {
+    func testTheFirstFewMachinesWearFinishesFarApartInHue() {
         let store = makeStore()
-        _ = store.preferences(for: "m1")
-        let second = store.preferences(for: "m2").color
-        XCTAssertEqual(store.preferences(for: "m2").color, second)
-        XCTAssertEqual(store.preferences(for: "m1").color, .blue)
+        let firstFour = (0..<4).map { store.preferences(for: "m\($0)").finish }
+        XCTAssertEqual(firstFour, [.blue, .orange, .green, .purple])
     }
 
-    func testAnAutoAssignedColourSurvivesANewStoreOnTheSameDefaults() {
+    func testANewMachineTakesTheLeastWornFinish() {
+        let store = makeStore()
+        XCTAssertEqual(store.preferences(for: "m1").finish, .blue)
+        XCTAssertEqual(store.preferences(for: "m2").finish, .orange)
+        store.update("m2") { $0.finish = .green }
+        // blue and green are taken, orange is free again.
+        XCTAssertEqual(store.preferences(for: "m3").finish, .orange)
+    }
+
+    func testAnAutoAssignedFinishSurvivesANewStoreOnTheSameDefaults() {
         let first = makeStore()
         _ = first.preferences(for: "m1")
-        let assigned = first.preferences(for: "m2").color
-        XCTAssertEqual(assigned, .teal)
+        let assigned = first.preferences(for: "m2").finish
         let relaunched = makeStore()
-        XCTAssertEqual(relaunched.preferences(for: "m2").color, assigned)
-        XCTAssertEqual(relaunched.preferences(for: "m1").color, .blue)
-        XCTAssertEqual(relaunched.preferences(for: "m3").color, .green)
-    }
-
-    func testColoursWrapToBlueOnceAllNineAreUsed() {
-        let store = makeStore()
-        for index in 0..<AidenMachineColor.allCases.count {
-            XCTAssertEqual(store.preferences(for: "m\(index)").color, AidenMachineColor.allCases[index])
-        }
-        XCTAssertEqual(store.preferences(for: "tenth").color, .blue)
+        XCTAssertEqual(relaunched.preferences(for: "m2").finish, assigned)
+        XCTAssertEqual(relaunched.preferences(for: "m1").finish, .blue)
+        XCTAssertEqual(relaunched.preferences(for: "m3").finish, .green)
     }
 
     func testPreferencesSurviveARelaunchAndRemoveClearsThem() {
         let first = makeStore()
         first.update("m1") {
             $0.nameOverride = "Studio"
-            $0.symbol = .studio
-            $0.color = .purple
+            $0.kind = .linuxWorkstation
+            $0.finish = .citrus
             $0.isHidden = true
         }
         let relaunched = makeStore()
         let restored = relaunched.preferences(for: "m1")
         XCTAssertEqual(restored.nameOverride, "Studio")
-        XCTAssertEqual(restored.symbol, .studio)
-        XCTAssertEqual(restored.color, .purple)
+        XCTAssertEqual(restored.kind, .linuxWorkstation)
+        XCTAssertEqual(restored.finish, .citrus)
         XCTAssertTrue(restored.isHidden)
 
         relaunched.remove("m1")
         let afterRemove = makeStore().preferences(for: "m1")
         XCTAssertNil(afterRemove.nameOverride)
-        XCTAssertEqual(afterRemove.symbol, .desktop)
+        XCTAssertEqual(afterRemove.kind, .imac)
         XCTAssertFalse(afterRemove.isHidden)
     }
 
-    func testRemoveFreesTheColourForTheNextMachine() {
+    func testRemoveFreesTheFinishForTheNextMachine() {
         let store = makeStore()
         _ = store.preferences(for: "m1")
         _ = store.preferences(for: "m2")
         store.remove("m1")
-        XCTAssertEqual(store.preferences(for: "m3").color, .blue)
+        XCTAssertEqual(store.preferences(for: "m3").finish, .blue)
     }
 
-    func testEverySymbolExistsInTheSystem() {
-        for symbol in AidenMachineSymbol.allCases {
-            XCTAssertNotNil(UIImage(systemName: symbol.systemName), symbol.systemName)
+    func testEachOldSymbolOpensAsTheNearestNewDevice() {
+        let legacy: [(String, AidenMachineKind)] = [
+            ("desktopcomputer", .imac),
+            ("macstudio", .imac),
+            ("laptopcomputer", .macbook),
+            ("macmini", .linuxMini),
+            ("server.rack", .linuxWorkstation),
+            ("house", .imac),
+            ("gamecontroller", .imac),
+        ]
+        storeLegacy("{" + legacy.enumerated().map { index, entry in
+            #""m\#(index)":{"symbol":"\#(entry.0)","color":"blue","isHidden":false}"#
+        }.joined(separator: ",") + "}")
+        let store = makeStore()
+        for (index, entry) in legacy.enumerated() {
+            XCTAssertEqual(store.saved(for: "m\(index)")?.kind, entry.1, entry.0)
         }
     }
 
-    func testEveryColourHexIsTheSpecifiedSixDigitUppercaseValue() {
-        for colour in AidenMachineColor.allCases {
-            XCTAssertNotNil(colour.hex.range(of: "^[0-9A-F]{6}$", options: .regularExpression), colour.hex)
+    func testEachOldColourOpensAsTheNearestFinish() {
+        let legacy: [(String, AidenMachineFinish)] = [
+            ("blue", .blue), ("teal", .green), ("green", .green), ("amber", .yellow),
+            ("orange", .orange), ("red", .orange), ("pink", .pink), ("purple", .purple),
+            ("slate", .spaceBlack), ("chartreuse", .silver),
+        ]
+        storeLegacy("{" + legacy.enumerated().map { index, entry in
+            #""m\#(index)":{"symbol":"desktopcomputer","color":"\#(entry.0)"}"#
+        }.joined(separator: ",") + "}")
+        let store = makeStore()
+        for (index, entry) in legacy.enumerated() {
+            XCTAssertEqual(store.saved(for: "m\(index)")?.finish, entry.1, entry.0)
         }
-        let expected = ["2F6FDE", "0E8F8F", "2E8B57", "B9770E", "D2601A", "C93C3C", "C2337F", "7B4FD0", "5A6070"]
-        XCTAssertEqual(AidenMachineColor.allCases.map(\.hex), expected)
+    }
+
+    func testAnOldEntryKeepsItsNameAndHidingAndSavesBackInTheNewWords() throws {
+        storeLegacy(#"{"studio":{"nameOverride":"Desk","symbol":"laptopcomputer","color":"teal","isHidden":true},"#
+            + #""odd":{"symbol":42,"color":null}}"#)
+        let store = makeStore()
+        let studio = try XCTUnwrap(store.saved(for: "studio"))
+        XCTAssertEqual(studio.nameOverride, "Desk")
+        XCTAssertTrue(studio.isHidden)
+        XCTAssertEqual(studio.kind, .macbook)
+        XCTAssertEqual(studio.finish, .green)
+        // A value of the wrong type falls back without losing the entry or its neighbour.
+        let odd = try XCTUnwrap(store.saved(for: "odd"))
+        XCTAssertEqual(odd.kind, .imac)
+        XCTAssertEqual(odd.finish, .silver)
+
+        store.update("studio") { $0.isHidden = false }
+        let saved = try XCTUnwrap(defaults.data(forKey: "aiden.machine-preferences.v1"))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: [String: Any]])
+        XCTAssertEqual(json["studio"]?["symbol"] as? String, "macbook")
+        XCTAssertEqual(json["studio"]?["color"] as? String, "green")
+        XCTAssertEqual(makeStore().saved(for: "studio")?.nameOverride, "Desk")
+    }
+
+    func testEveryKindAndFinishHasItsOwnName() {
+        let kinds = AidenMachineKind.allCases.map(\.title)
+        XCTAssertEqual(kinds, ["iMac", "MacBook", "Linux Mini PC", "Linux Workstation", "Linux Desktop"])
+        let finishes = AidenMachineFinish.allCases.map(\.title)
+        XCTAssertEqual(Set(finishes).count, finishes.count)
+        XCTAssertFalse(finishes.contains(where: \.isEmpty))
     }
 
     func testAnEmptyNameOverrideClearsToNil() {
@@ -177,8 +230,8 @@ final class AidenMachinePreferencesTests: XCTestCase {
     func testCorruptStoredPreferencesFallBackToEmpty() {
         defaults.set(Data("not json".utf8), forKey: "aiden.machine-preferences.v1")
         let store = makeStore()
-        XCTAssertEqual(store.preferences(for: "m1").color, .blue)
-        XCTAssertEqual(store.preferences(for: "m1").symbol, .desktop)
+        XCTAssertEqual(store.preferences(for: "m1").finish, .blue)
+        XCTAssertEqual(store.preferences(for: "m1").kind, .imac)
         store.update("m1") { $0.nameOverride = "Recovered" }
         XCTAssertEqual(makeStore().preferences(for: "m1").nameOverride, "Recovered")
     }

@@ -41,7 +41,7 @@ final class AidenUsageOverviewTests: XCTestCase {
 
     private func reading(_ id: String, _ phase: AidenUsageHostReading.Phase, _ summary: AidenUsageSummary?) -> AidenUsageHostReading {
         AidenUsageHostReading(
-            label: AidenMachineLabel(instanceId: id, name: id.capitalized, symbol: .laptop, color: .blue),
+            label: AidenMachineLabel(instanceId: id, name: id.capitalized, kind: .macbook, finish: .blue),
             phase: phase,
             summary: summary
         )
