@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { URL } from "node:url";
 import { parse } from "yaml";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { AREA_NAMES } from "./ci-changes.mjs";
-import { PLAN_DECISIONS, REQUIRED_JOB_RULES } from "./ci-required.mjs";
+import { AREA_NAMES, decideChangedAreas } from "./ci-changes.mjs";
+import { evaluateRequiredGate, PLAN_DECISIONS, REQUIRED_JOB_RULES } from "./ci-required.mjs";
 import { readRegistry } from "./ci-test-registry.mjs";
 
 const workflowUrl = new URL("../.github/workflows/ci.yml", import.meta.url);
@@ -16,6 +19,7 @@ const linuxInstallersWorkflowUrl = new URL(
   "../.github/workflows/linux-installers.yml",
   import.meta.url,
 );
+const serverBundleWorkflowUrl = new URL("../.github/workflows/server-bundle.yml", import.meta.url);
 const pullfrogWorkflowUrl = new URL("../.github/workflows/pullfrog.yml", import.meta.url);
 
 function workflowStep(workflow, name) {
@@ -444,17 +448,21 @@ test("coverage collection is enabled before positional test paths", async () => 
   assert.ok(flag > 0 && firstTest > flag, "Node coverage flags must precede test files");
 });
 
+const FORMAT_CHECK_COMMAND = /(?:^|&&|\n)\s*npm run format:check(?:\s*(?:&&|\n|$))/u;
+
 function hasBlockingFormatCheck(job, { requiredIf } = {}) {
   if (!job || job["continue-on-error"] === true) return false;
-  const steps = (job.steps ?? []).filter((step) =>
-    /(?:^|&&|\n)\s*npm run format:check(?:\s*(?:&&|\n|$))/u.test(step.run ?? ""),
-  );
+  const steps = (job.steps ?? []).filter((step) => FORMAT_CHECK_COMMAND.test(step.run ?? ""));
   if (steps.length === 0) return false;
   return steps.every(
     (step) =>
       step["continue-on-error"] !== true &&
       (requiredIf === undefined ? step.if === undefined : step.if === requiredIf),
   );
+}
+
+function formatCheckStepIndex(job) {
+  return (job?.steps ?? []).findIndex((step) => FORMAT_CHECK_COMMAND.test(step.run ?? ""));
 }
 
 function assertFormattingPolicy({
@@ -464,6 +472,7 @@ function assertFormattingPolicy({
   ciSource,
   releaseSource,
   linuxInstallersSource,
+  serverBundleSource,
 }) {
   assert.equal(manifest.scripts.format, "oxfmt .");
   assert.equal(manifest.scripts["format:check"], "oxfmt --check .");
@@ -499,9 +508,27 @@ function assertFormattingPolicy({
   const ci = parse(ciSource);
   const release = parse(releaseSource);
   const linuxInstallers = parse(linuxInstallersSource);
+  const serverBundle = parse(serverBundleSource);
   const publishGate = "${{ steps.version.outputs.publish == 'true' }}";
 
-  assert.ok(hasBlockingFormatCheck(ci.jobs.static), "CI static job must enforce format:check");
+  assert.equal(
+    ci.jobs.policy?.if,
+    undefined,
+    "CI policy job must run unconditionally so docs-only PRs still run format:check",
+  );
+  assert.equal(
+    REQUIRED_JOB_RULES.policy?.always,
+    true,
+    "CI policy job must remain always required",
+  );
+  assert.ok(
+    ci.jobs.required?.needs?.includes("policy"),
+    "CI required gate must depend on the unconditional policy job",
+  );
+  assert.ok(
+    hasBlockingFormatCheck(ci.jobs.policy),
+    "Unconditional CI policy job must enforce format:check",
+  );
   assert.ok(
     hasBlockingFormatCheck(release.jobs.release, { requiredIf: publishGate }),
     "macOS release job must enforce format:check",
@@ -514,18 +541,52 @@ function assertFormattingPolicy({
     hasBlockingFormatCheck(linuxInstallers.jobs.build),
     "Linux installers workflow must enforce format:check",
   );
+  assert.ok(
+    hasBlockingFormatCheck(serverBundle.jobs.bundle),
+    "Keyed server bundle workflow must enforce format:check",
+  );
+  const serverSteps = serverBundle.jobs.bundle.steps ?? [];
+  const serverInstallIndex = serverSteps.findIndex((step) =>
+    String(step.run ?? "").includes("npm ci"),
+  );
+  const serverFormatIndex = formatCheckStepIndex(serverBundle.jobs.bundle);
+  const serverBuildIndex = serverSteps.findIndex((step) =>
+    String(step.run ?? "").includes("npm run cli:dist"),
+  );
+  const serverPackIndex = serverSteps.findIndex((step) =>
+    String(step.run ?? "").includes("npm pack"),
+  );
+  const serverUploadIndex = serverSteps.findIndex((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  assert.ok(
+    serverInstallIndex >= 0 &&
+      serverFormatIndex > serverInstallIndex &&
+      serverBuildIndex > serverFormatIndex &&
+      serverPackIndex > serverFormatIndex &&
+      serverUploadIndex > serverFormatIndex,
+    "Keyed server bundle workflow must run format:check after dependency install and before building, packing, or uploading",
+  );
 }
 
-test("oxfmt formatting checks are enforced across CI, release, and Linux installer workflows", async () => {
-  const [manifestRaw, oxfmtRaw, blameIgnoreRevs, ciSource, releaseSource, linuxInstallersSource] =
-    await Promise.all([
-      readFile(new URL("../package.json", import.meta.url), "utf8"),
-      readFile(new URL("../.oxfmtrc.json", import.meta.url), "utf8"),
-      readFile(new URL("../.git-blame-ignore-revs", import.meta.url), "utf8"),
-      readFile(workflowUrl, "utf8"),
-      readFile(releaseWorkflowUrl, "utf8"),
-      readFile(linuxInstallersWorkflowUrl, "utf8"),
-    ]);
+test("oxfmt formatting checks are enforced across CI, release, Linux installer, and keyed server workflows", async () => {
+  const [
+    manifestRaw,
+    oxfmtRaw,
+    blameIgnoreRevs,
+    ciSource,
+    releaseSource,
+    linuxInstallersSource,
+    serverBundleSource,
+  ] = await Promise.all([
+    readFile(new URL("../package.json", import.meta.url), "utf8"),
+    readFile(new URL("../.oxfmtrc.json", import.meta.url), "utf8"),
+    readFile(new URL("../.git-blame-ignore-revs", import.meta.url), "utf8"),
+    readFile(workflowUrl, "utf8"),
+    readFile(releaseWorkflowUrl, "utf8"),
+    readFile(linuxInstallersWorkflowUrl, "utf8"),
+    readFile(serverBundleWorkflowUrl, "utf8"),
+  ]);
   const inputs = {
     manifest: JSON.parse(manifestRaw),
     oxfmtConfig: JSON.parse(oxfmtRaw),
@@ -533,6 +594,7 @@ test("oxfmt formatting checks are enforced across CI, release, and Linux install
     ciSource,
     releaseSource,
     linuxInstallersSource,
+    serverBundleSource,
   };
   assertFormattingPolicy(inputs);
 
@@ -549,6 +611,28 @@ test("oxfmt formatting checks are enforced across CI, release, and Linux install
           "- name: Verify formatting\n        run: npm run format:check",
           "- name: Verify formatting\n        continue-on-error: true\n        run: npm run format:check",
         ),
+      }),
+    ],
+    [
+      "conditional CI policy job",
+      () => ({
+        ...inputs,
+        ciSource: ciSource.replace(
+          "  policy:\n    name: CI policy and test inventory\n",
+          "  policy:\n    name: CI policy and test inventory\n    if: ${{ needs.changes.outputs.desktop == 'true' }}\n",
+        ),
+      }),
+    ],
+    [
+      "moved format:check to conditional static job",
+      () => ({
+        ...inputs,
+        ciSource: ciSource
+          .replace("      - name: Verify formatting\n        run: npm run format:check\n", "")
+          .replace(
+            "      - name: Verify lint\n        run: npm run lint",
+            "      - name: Verify formatting\n        run: npm run format:check\n      - name: Verify lint\n        run: npm run lint",
+          ),
       }),
     ],
     [
@@ -581,9 +665,114 @@ test("oxfmt formatting checks are enforced across CI, release, and Linux install
         ),
       }),
     ],
+    [
+      "removed from server-bundle.yml",
+      () => ({
+        ...inputs,
+        serverBundleSource: serverBundleSource.replaceAll("npm run format:check", "true"),
+      }),
+    ],
+    [
+      "non-blocking in server-bundle.yml",
+      () => ({
+        ...inputs,
+        serverBundleSource: serverBundleSource.replace(
+          "- name: Verify formatting\n        run: npm run format:check",
+          "- name: Verify formatting\n        continue-on-error: true\n        run: npm run format:check",
+        ),
+      }),
+    ],
+    [
+      "server-bundle.yml checks formatting after building",
+      () => {
+        const formatStep = workflowStep(serverBundleSource, "Verify formatting");
+        return {
+          ...inputs,
+          serverBundleSource: serverBundleSource
+            .replace(`${formatStep}\n`, "")
+            .replace(
+              "      - name: Pack the server",
+              `${formatStep}\n      - name: Pack the server`,
+            ),
+        };
+      },
+    ],
   ]) {
     assert.throws(() => assertFormattingPolicy(mutate()), undefined, name);
   }
+});
+
+test("docs-only PRs covered by oxfmt still execute the required formatting gate", async () => {
+  const { jobs } = parse(await readFile(workflowUrl, "utf8"));
+
+  // Safe documentation files select no conditional areas (so `static` skips),
+  // yet oxfmt still checks them.
+  const docsAreas = decideChangedAreas([
+    "README.md",
+    "docs/ci.md",
+    ".github/ISSUE_TEMPLATE/bug_report.yml",
+  ]);
+  assert.equal(
+    AREA_NAMES.every((area) => docsAreas[area] === false),
+    true,
+    "Docs-only changes must keep conditional platform jobs skipped",
+  );
+
+  // Confirm with the real oxfmt binary and repository config that README.md is
+  // covered and fails `oxfmt --check .` when unformatted.
+  const scratchDir = mkdtempSync(join(tmpdir(), "aiden-oxfmt-docs-gate-"));
+  try {
+    copyFileSync(
+      fileURLToPath(new URL("../.oxfmtrc.json", import.meta.url)),
+      join(scratchDir, ".oxfmtrc.json"),
+    );
+    writeFileSync(join(scratchDir, "README.md"), "#   Unformatted   heading\n\n*  one\n*  two\n");
+    const oxfmtBin = fileURLToPath(
+      new URL(
+        process.platform === "win32"
+          ? "../node_modules/.bin/oxfmt.cmd"
+          : "../node_modules/.bin/oxfmt",
+        import.meta.url,
+      ),
+    );
+    const result = spawnSync(oxfmtBin, ["--check", "."], {
+      cwd: scratchDir,
+      encoding: "utf8",
+    });
+    assert.equal(result.error, undefined);
+    assert.notEqual(result.status, 0, "oxfmt --check must fail on an unformatted README.md");
+    assert.match(`${result.stdout}\n${result.stderr}`, /README\.md/u);
+  } finally {
+    rmSync(scratchDir, { recursive: true, force: true });
+  }
+
+  // Because format:check runs in the unconditional `policy` job, a docs-only PR
+  // still executes it and `CI required` fails if `policy` fails or skips.
+  assert.equal(jobs.policy.if, undefined);
+  assert.ok(hasBlockingFormatCheck(jobs.policy));
+
+  const decisions = { ...docsAreas, "mac-e2e": false };
+  const docsNeeds = Object.fromEntries(
+    Object.keys(REQUIRED_JOB_RULES).map((job) => [
+      job,
+      { result: REQUIRED_JOB_RULES[job].always ? "success" : "skipped" },
+    ]),
+  );
+  assert.equal(evaluateRequiredGate(docsNeeds, decisions).ok, true);
+
+  const failedFormat = evaluateRequiredGate(
+    { ...docsNeeds, policy: { result: "failure" } },
+    decisions,
+  );
+  assert.equal(failedFormat.ok, false);
+  assert.deepEqual(failedFormat.failures, [{ job: "policy", reason: "result-failure" }]);
+
+  const skippedPolicy = evaluateRequiredGate(
+    { ...docsNeeds, policy: { result: "skipped" } },
+    decisions,
+  );
+  assert.equal(skippedPolicy.ok, false);
+  assert.deepEqual(skippedPolicy.failures, [{ job: "policy", reason: "unexpected-skip" }]);
 });
 
 function assertLinuxReleaseProvenance(workflow) {
@@ -777,9 +966,10 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
     workflow.concurrency.group,
     "ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}",
   );
+  assert.equal(workflow.jobs.policy["runs-on"], "ubuntu-24.04");
+  assert.ok(workflow.jobs.policy.steps.some((step) => step.run === "npm run format:check"));
   assert.equal(workflow.jobs.static["runs-on"], "ubuntu-24.04");
   assert.ok(workflow.jobs.static.steps.some((step) => step.run?.includes("npm run type-check")));
-  assert.ok(workflow.jobs.static.steps.some((step) => step.run === "npm run format:check"));
   assert.ok(workflow.jobs.static.steps.some((step) => step.run === "npm run lint"));
   for (const [name, job] of Object.entries(workflow.jobs))
     assert.ok(job["timeout-minutes"] > 0, name);

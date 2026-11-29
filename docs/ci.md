@@ -57,12 +57,14 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
 
 ## Execution and coverage
 
-- TypeScript (including the e2e project), formatting (`npm run format:check`,
-  configured by `.oxfmtrc.json`; `npm run format` writes fixes and
-  `.git-blame-ignore-revs` records bulk normalization commits), ESLint, and
-  Aiden design rules run on Ubuntu in `static`. `npm run format:check` also
-  gates macOS and Linux release and Linux installer workflows, and
-  `.oxfmtrc.json` changes select the full CI matrix. One macOS
+- Formatting (`npm run format:check`, configured by `.oxfmtrc.json`;
+  `npm run format` writes fixes and `.git-blame-ignore-revs` records bulk
+  normalization commits) runs unconditionally on Ubuntu in `policy` so every PR,
+  including documentation-only changes, is gated. `npm run format:check` also
+  gates the macOS and Linux release, Linux installer, and keyed server bundle
+  workflows, and `.oxfmtrc.json` changes select the full CI matrix. TypeScript
+  (including the e2e project), ESLint, and Aiden design rules run on Ubuntu in
+  `static`. One macOS
   `build` job runs `npm run build` and uploads `build/` as a tarred, one-day
   artifact; the Electron shards and `verify` download it instead of rebuilding.
   Diagnostics and branding remain in `verify`; the model-catalog suite runs in

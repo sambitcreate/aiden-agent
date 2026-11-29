@@ -85,6 +85,8 @@ jobs:
         run: npm ci
       - name: Verify workflow policy and complete test assignment
         run: npm run test:ci-policy
+      - name: Verify formatting
+        run: npm run format:check
 
   # One macOS production build feeds the E2E shards and desktop verification.
   # The tarball keeps the native helpers' executable modes, which the artifact
@@ -227,8 +229,6 @@ jobs:
         run: npm ci
       - name: Verify TypeScript
         run: npm run type-check && npm run type-check:e2e
-      - name: Verify formatting
-        run: npm run format:check
       - name: Verify lint
         run: npm run lint
       - name: Verify Aiden design rules
