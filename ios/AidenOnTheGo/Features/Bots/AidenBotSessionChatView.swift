@@ -379,7 +379,8 @@ struct AidenBotSessionChatView: View {
         .navigationDestination(isPresented: $isShowingProfile) {
             if let bot {
                 tools.profile(
-                    bot,
+                    // The chat may have seen the Bot work since the Bot list said.
+                    bot.lastActive(atLeast: AidenBotProfileGlance.lastActivity(in: model?.entries ?? [])),
                     opensMemory: profileOpensMemory,
                     onChanged: { Task { await loadSummary() } },
                     onDeleted: {
@@ -407,7 +408,7 @@ struct AidenBotSessionChatView: View {
             // change refreshes the session state.
             tools.advanced(
                 onSaved: { updated in
-                    summary = AidenBotSummary(detail: updated)
+                    summary = AidenBotSummary(detail: updated, listed: bot)
                     storedWording = updated.chatActivity?.wording
                     applyWording()
                     Task { await model?.load() }
@@ -885,8 +886,8 @@ struct AidenBotSessionChatView: View {
         switch row {
         case let .entry(entry):
             entryView(entry, model: model)
-        case .memoryUpdated:
-            AidenBotMemoryUpdatedCaption {
+        case let .memoryUpdated(_, texts):
+            AidenBotMemoryUpdatedCaption(texts: texts) {
                 profileOpensMemory = true
                 isShowingProfile = true
             }
@@ -1658,7 +1659,8 @@ struct AidenBotSessionChatView: View {
         }
         if let detail = try? await coordinator.remoteClient(for: context).bot(id: botID),
            coordinator.holds(context) {
-            summary = AidenBotSummary(detail: detail)
+            // Keep when the Bot list last saw it active for the profile line.
+            summary = AidenBotSummary(detail: detail, listed: bot)
             storedWording = detail.chatActivity?.wording
             applyWording()
         }

@@ -30,6 +30,81 @@ final class AidenBotProfileGlanceTests: XCTestCase {
         XCTAssertTrue(line.contains("4"), line)
     }
 
+    /// A Bot chat swaps the list's summary for one made from the Bot's
+    /// detail, which never says when the Bot was active. The profile opened
+    /// from that chat still has the list's time, and only for the same Bot.
+    func testASummaryFromTheDetailKeepsTheListsRecencyForTheSameBot() throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "contract", withExtension: "json"))
+        let shared = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let detailObject = try XCTUnwrap(shared["botDetail"] as? [String: Any])
+        let detail = try decode(AidenBotDetail.self, detailObject)
+        func listed(id: String) throws -> AidenBotSummary {
+            try decode(AidenBotSummary.self, [
+                "id": id, "name": "Listed", "purpose": "",
+                "avatar": ["semantic": ["version": 1, "shape": "hex", "color": "mint"]],
+                "health": "ready", "sessionState": "idle",
+                "createdAt": "2026-11-01T10:00:00.000Z", "updatedAt": "2026-11-01T10:00:00.000Z",
+                "revision": "bot_revision_listed",
+                "lastActiveAt": "2026-11-12T09:00:00.000Z", "lastTurnEnd": "failed",
+            ])
+        }
+
+        let same = AidenBotSummary(detail: detail, listed: try listed(id: detail.id))
+        let lastActive = try XCTUnwrap(same.lastActiveAt, "The list's time survives the detail")
+        XCTAssertEqual(same.lastTurnEnd, .failed)
+        XCTAssertEqual(same.name, detail.name, "Everything else comes from the detail")
+        let line = try XCTUnwrap(AidenBotProfileGlance.headerLine(
+            machineName: "Studio Mac", sessionState: .idle, paused: false,
+            lastActive: same.lastActiveAt, now: lastActive.addingTimeInterval(5 * 60), locale: locale
+        ))
+        XCTAssertTrue(line.hasPrefix("Runs on Studio Mac · active "), line)
+
+        let other = AidenBotSummary(detail: detail, listed: try listed(id: detail.id + "_other"))
+        XCTAssertNil(other.lastActiveAt, "Another Bot's time is never lent")
+        XCTAssertFalse(other.lastTurnEndedUncleanly)
+        XCTAssertNil(AidenBotSummary(detail: detail).lastActiveAt)
+    }
+
+    /// The list's time is only as new as the list. Opened from a Bot chat
+    /// that has seen the Bot at work since, the profile says the chat's time.
+    func testAProfileOpenedFromTheChatSaysTheChatsNewerTime() throws {
+        func stamp(_ text: String) throws -> AidenRemoteTimestamp {
+            try AidenRemoteJSONDecoder.decode(AidenRemoteTimestamp.self, from: Data("\"\(text)\"".utf8))
+        }
+        let entries: [AidenBotSessionEntry] = [
+            .message(AidenBotSessionMessage(
+                id: "m1", role: .user, text: "Hi", createdAt: try stamp("2026-11-29T08:00:00.000Z"), label: nil, interrupted: false
+            )),
+            .memoryUpdate(id: "u1", createdAt: try stamp("2026-11-29T10:30:00.000Z")),
+            .message(AidenBotSessionMessage(
+                id: "m2", role: .assistant, text: "Done", createdAt: try stamp("2026-11-29T10:00:00.000Z"), label: nil, interrupted: false
+            )),
+            .memoryUpdate(id: "u2", createdAt: nil),
+        ]
+        let chatTime = try XCTUnwrap(AidenBotProfileGlance.lastActivity(in: entries))
+        XCTAssertEqual(chatTime, try stamp("2026-11-29T10:30:00.000Z").date, "The newest thing the chat saw")
+        XCTAssertNil(AidenBotProfileGlance.lastActivity(in: []))
+
+        let listed = try decode(AidenBotSummary.self, [
+            "id": "bot_1", "name": "Relay", "purpose": "",
+            "avatar": ["semantic": ["version": 1, "shape": "hex", "color": "mint"]],
+            "health": "ready", "sessionState": "idle",
+            "createdAt": "2026-11-01T10:00:00.000Z", "updatedAt": "2026-11-01T10:00:00.000Z",
+            "revision": "bot_revision_1", "lastActiveAt": "2026-11-28T09:00:00.000Z",
+        ])
+        let opened = listed.lastActive(atLeast: chatTime)
+        XCTAssertEqual(opened.lastActiveAt, chatTime)
+        let line = try XCTUnwrap(AidenBotProfileGlance.headerLine(
+            machineName: "Studio Mac", sessionState: .idle, paused: false,
+            lastActive: opened.lastActiveAt, now: chatTime.addingTimeInterval(4 * 60), locale: locale
+        ))
+        XCTAssertTrue(line.contains("4"), "Minutes since the chat, not a day since the list: \(line)")
+
+        let older = try stamp("2026-11-20T09:00:00.000Z").date
+        XCTAssertEqual(listed.lastActive(atLeast: older), listed, "An older chat never moves the time back")
+        XCTAssertEqual(listed.lastActive(atLeast: nil), listed)
+    }
+
     func testAWorkingBotSaysSoInsteadOfWhenItWasLastActive() {
         let line = AidenBotProfileGlance.headerLine(
             machineName: "Studio Mac", sessionState: .running, paused: false,

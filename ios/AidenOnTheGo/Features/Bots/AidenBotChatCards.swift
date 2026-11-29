@@ -1,17 +1,23 @@
 import SwiftUI
 
-/// A quiet "Saved to memory" line with the SD-card mark, between messages.
-/// Tapping it opens Profile → Memory. The wire doesn't yet say what was
-/// saved, so the line names no fact.
+/// A quiet "Saved to memory: no mushrooms" line with the SD-card mark,
+/// between messages. Tapping it opens Profile → Memory. An older Mac doesn't
+/// say what was saved, and then the line names no fact.
 struct AidenBotMemoryUpdatedCaption: View {
+    var texts: [String] = []
     let onOpen: () -> Void
 
     var body: some View {
+        let line = AidenBotTranscriptRow.memoryLine(texts)
         Button(action: onOpen) {
-            AidenInlineActionRow(symbol: AidenBotMemorySymbol.name, text: "\(AidenBotSessionCopy.memoryUpdated)")
+            AidenInlineActionRow(symbol: AidenBotMemorySymbol.name, text: "\(line)")
+                .lineLimit(3)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line)
+        .accessibilityAddTraits(.isButton)
         .accessibilityHint("Opens what this Bot remembers")
         .accessibilityIdentifier("bot-memory-updated")
     }

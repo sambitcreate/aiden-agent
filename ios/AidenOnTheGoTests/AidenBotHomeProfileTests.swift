@@ -44,7 +44,9 @@ final class AidenBotHomeProfileTests: XCTestCase {
         purpose: String = "",
         updatedAt: String,
         sessionState: String? = nil,
-        needsYou: Bool = false
+        needsYou: Bool = false,
+        lastActiveAt: String? = nil,
+        lastTurnEnd: String? = nil
     ) throws -> AidenBotSummary {
         var object: [String: Any] = [
             "id": id,
@@ -61,6 +63,9 @@ final class AidenBotHomeProfileTests: XCTestCase {
         if sessionState == "paused" { object["paused"] = true }
         // Revision 68: only a `bot:needs-you` phone is told, and only as `true`.
         if needsYou { object["needsYou"] = true }
+        // Revision 71 (`bot:last-active`), on `GET /bots` only.
+        if let lastActiveAt { object["lastActiveAt"] = lastActiveAt }
+        if let lastTurnEnd { object["lastTurnEnd"] = lastTurnEnd }
         return try AidenRemoteJSONDecoder.decode(
             AidenBotSummary.self,
             from: JSONSerialization.data(withJSONObject: object)
@@ -228,6 +233,38 @@ final class AidenBotHomeProfileTests: XCTestCase {
         XCTAssertEqual(rows["interrupted"]?.tileStatus, .idle)
         XCTAssertEqual(rows["quiet"]?.tileStatus, .idle)
         XCTAssertEqual(AidenBotTileStatus.needsYou.tone, .warning, "a wait on the person is the one warning chip")
+    }
+
+    /// Revision 71: a quiet Bot that finished cleanly within the last day
+    /// says Done, one whose last turn failed says Failed, and a stopped turn,
+    /// an older finish or a host that sends no recency rest as Idle. A wait
+    /// or a running turn still outranks how the last turn ended.
+    func testTileStatusReadsDoneAndFailedFromRecency() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-08-18T18:00:00Z"))
+        let bots = [
+            try summary(id: "done", name: "Done", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z"),
+            try summary(id: "failed", name: "Failed", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "failed"),
+            try summary(id: "stopped", name: "Stopped", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "stopped"),
+            try summary(id: "older-host", name: "Older host", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle"),
+            try summary(id: "future-end", name: "Future end", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", lastActiveAt: "2026-08-18T17:35:00.000Z", lastTurnEnd: "timed_out"),
+            try summary(id: "running", name: "Running", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "running", lastActiveAt: "2026-08-18T17:59:00.000Z", lastTurnEnd: "failed"),
+            try summary(id: "asks", name: "Asks", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "idle", needsYou: true, lastActiveAt: "2026-08-18T17:59:00.000Z"),
+            try summary(id: "interrupted", name: "Interrupted", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "interrupted", lastActiveAt: "2026-08-18T17:59:00.000Z"),
+        ]
+        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(bots: bots, conversations: [], query: "").map { ($0.id, $0) })
+
+        XCTAssertEqual(rows["done"]?.tileStatus(now: now), .done)
+        XCTAssertEqual(rows["failed"]?.tileStatus(now: now), .failed)
+        XCTAssertEqual(rows["stopped"]?.tileStatus(now: now), .idle)
+        XCTAssertEqual(rows["older-host"]?.tileStatus(now: now), .idle, "no recency means no Done")
+        XCTAssertEqual(rows["future-end"]?.tileStatus(now: now), .idle, "an ending this phone doesn't know is still not clean")
+        XCTAssertEqual(rows["running"]?.tileStatus(now: now), .working)
+        XCTAssertEqual(rows["asks"]?.tileStatus(now: now), .needsYou)
+        XCTAssertEqual(rows["interrupted"]?.tileStatus(now: now), .idle)
+        XCTAssertEqual(rows["done"]?.tileStatus(now: now.addingTimeInterval(24 * 3_600)), .idle, "Done fades after a day")
+        XCTAssertEqual(AidenBotTileStatus.done.tone, .success)
+        XCTAssertEqual(AidenBotTileStatus.failed.tone, .danger)
+        XCTAssertEqual(rows["failed"]?.tileAccessibilityLabel(now: now).contains("Failed"), true)
     }
 
     /// A tile says what the Bot last said; a Bot nobody has talked to yet

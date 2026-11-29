@@ -28,6 +28,24 @@ struct AidenUsageHostReading: Identifiable, Equatable {
     /// left out, never counted as zero.
     var isCounted: Bool { phase != .notShared && summary != nil }
 
+    /// Over the month, a saved summary from an earlier month (from a computer
+    /// that hasn't answered since it ended) is left out: its figures are no part
+    /// of this month. The newest summary's start says which month is current.
+    /// Over 30 days nothing is dropped; the heatmap's window does that.
+    static func currentMonthOnly(_ readings: [AidenUsageHostReading], window: AidenUsageWindow) -> [AidenUsageHostReading] {
+        guard window == .month,
+              let month = readings.compactMap({ $0.summary.map { String($0.startDate.prefix(7)) } }).max() else {
+            return readings
+        }
+        return readings.map { reading in
+            // A computer that answered this time is in its own month, even
+            // one a time zone behind the others on the first.
+            guard reading.phase != .answered, let summary = reading.summary,
+                  String(summary.startDate.prefix(7)) < month else { return reading }
+            return AidenUsageHostReading(label: reading.label, phase: reading.phase, summary: nil)
+        }
+    }
+
     /// True when the figures shown are the last ones it gave because it can't
     /// answer this time. While it is still answering they aren't called out,
     /// so a reopened page doesn't flash a note for a computer that is online.
@@ -49,13 +67,20 @@ struct AidenUsageOverview: Equatable {
     static let dayCount = 30
     static let topModelCount = 3
 
+    /// The span every figure covers.
+    let window: AidenUsageWindow
     /// The tokens of the days on the heatmap, so the figure and the grid
-    /// always cover the same 30 days.
+    /// always cover the same days.
     let totalTokens: Int
     /// The runs of every summary that reaches into those days.
     let totalRequests: Int
-    /// The last 30 days, oldest first, ending on the newest day any computer reported.
+    /// The last 30 days, or this month's days so far, oldest first, ending on
+    /// the newest day any computer reported.
     let days: [AidenUsageHeatmapDay]
+    /// Hosted cost across the counted computers, in dollars.
+    let hostedCostUsd: Double
+    /// Hosted runs with no listed price, so the cost leaves them out.
+    let unpricedHostedRequests: Int
     /// The most used models, by runs.
     let models: [AidenUsageModelRow]
     /// No figures yet, and some are on the way: the page draws its outline.
@@ -63,9 +88,12 @@ struct AidenUsageOverview: Equatable {
     /// At least one computer's figures are in the totals.
     let hasFigures: Bool
 
-    static func make(_ readings: [AidenUsageHostReading]) -> AidenUsageOverview {
+    /// `readings` must all hold figures for `window`; the model only ever
+    /// passes the ones it asked for that span.
+    static func make(_ readings: [AidenUsageHostReading], window: AidenUsageWindow = .last30Days) -> AidenUsageOverview {
+        let readings = AidenUsageHostReading.currentMonthOnly(readings, window: window)
         let summaries = readings.filter(\.isCounted).compactMap(\.summary)
-        let days = AidenUsagePresentation.heatmapDays(merging: summaries, count: dayCount)
+        let days = AidenUsagePresentation.heatmapDays(merging: summaries, count: dayCount(for: window, summaries: summaries))
         // A saved summary that ended before the window adds nothing to it. Runs
         // aren't kept per model per day, so one that reaches in counts whole.
         let inWindow = days.first.map { first in summaries.filter { $0.endDate >= first.date } } ?? summaries
@@ -94,9 +122,12 @@ struct AidenUsageOverview: Equatable {
         }
 
         return AidenUsageOverview(
+            window: window,
             totalTokens: totalTokens,
             totalRequests: totalRequests,
             days: days,
+            hostedCostUsd: inWindow.reduce(0) { $0 + $1.totals.hostedCostUsd },
+            unpricedHostedRequests: inWindow.reduce(0) { $0 + $1.totals.unpricedHostedRequests },
             models: models,
             isPlaceholder: summaries.isEmpty && readings.contains { $0.phase == .loading },
             hasFigures: !summaries.isEmpty
@@ -112,10 +143,14 @@ struct AidenUsageOverview: Equatable {
     var heatmapSummary: String {
         let active = days.filter { $0.tokens > 0 }
         guard let busiest = active.max(by: { $0.tokens < $1.tokens }) else {
-            return String(localized: "No token activity in the last \(days.count) days")
+            return window == .month
+                ? String(localized: "No token activity this month")
+                : String(localized: "No token activity in the last \(days.count) days")
         }
         let day = AidenUsagePresentation.spokenDay(busiest.date)
-        return String(localized: "Active on \(active.count) of the last \(days.count) days; busiest \(day), \(busiest.tokens.formatted()) tokens")
+        return window == .month
+            ? String(localized: "Active on \(active.count) of \(days.count) days this month; busiest \(day), \(busiest.tokens.formatted()) tokens")
+            : String(localized: "Active on \(active.count) of the last \(days.count) days; busiest \(day), \(busiest.tokens.formatted()) tokens")
     }
 }
 
@@ -156,27 +191,68 @@ extension AidenUsagePresentation {
 /// The last usage each computer gave this phone, kept while the app runs, so
 /// a reopened page is filled at once and a computer that has since gone
 /// offline still shows its last figures, marked as such.
+/// Figures are kept per span, so a month is never shown as 30 days.
 @MainActor
 final class AidenUsageMemory {
     static let shared = AidenUsageMemory()
 
-    private var summaries: [String: AidenUsageSummary] = [:]
+    private struct Key: Hashable {
+        let instanceId: String
+        let range: String
+    }
+
+    private var summaries: [Key: AidenUsageSummary] = [:]
+    /// Whether each computer could give its month when last reached; kept so
+    /// an offline computer's saved month still shows as one.
+    private var monthSupport: [String: Bool] = [:]
+    /// Computers that turned the month down this run.
+    private var monthRefused: Set<String> = []
+    /// Each computer's last spend by Bot, already named from its Bot list.
+    private var botSpend: [String: [AidenUsageBotSpend]] = [:]
 
     init() {}
 
-    func summary(for instanceId: String) -> AidenUsageSummary? { summaries[instanceId] }
+    func summary(for instanceId: String, range: String = AidenUsageWindow.last30Days.range) -> AidenUsageSummary? {
+        summaries[Key(instanceId: instanceId, range: range)]
+    }
 
+    /// Kept under the span the summary says it covers.
     func remember(_ summary: AidenUsageSummary, for instanceId: String) {
-        summaries[instanceId] = summary
+        summaries[Key(instanceId: instanceId, range: summary.range)] = summary
     }
 
     func forget(_ instanceId: String) {
-        summaries[instanceId] = nil
+        summaries = summaries.filter { $0.key.instanceId != instanceId }
+        botSpend[instanceId] = nil
     }
 
     /// Drops the figures of every computer no longer paired.
     func keepOnly(_ instanceIds: Set<String>) {
-        summaries = summaries.filter { instanceIds.contains($0.key) }
+        summaries = summaries.filter { instanceIds.contains($0.key.instanceId) }
+        monthSupport = monthSupport.filter { instanceIds.contains($0.key) }
+        monthRefused.formIntersection(instanceIds)
+        botSpend = botSpend.filter { instanceIds.contains($0.key) }
+    }
+
+    /// Whether the computer can give its month: false once it turned it down,
+    /// else what its last `GET /server` said, nil when it's never been reached.
+    func supportsMonth(_ instanceId: String) -> Bool? {
+        monthRefused.contains(instanceId) ? false : monthSupport[instanceId]
+    }
+
+    func learnMonthSupport(_ supported: Bool, for instanceId: String) {
+        monthSupport[instanceId] = supported
+    }
+
+    func refuseMonth(for instanceId: String) {
+        monthRefused.insert(instanceId)
+        summaries[Key(instanceId: instanceId, range: AidenUsageWindow.month.range)] = nil
+    }
+
+    func botSpend(for instanceId: String) -> [AidenUsageBotSpend]? { botSpend[instanceId] }
+
+    func remember(botSpend rows: [AidenUsageBotSpend]?, for instanceId: String) {
+        botSpend[instanceId] = rows
     }
 }
 
@@ -188,9 +264,15 @@ final class AidenUsageMemory {
 final class AidenUsageOverviewModel {
     private enum Request: Equatable { case loading, answered, failed }
 
+    /// One computer's figures for one span.
+    private struct RequestKey: Hashable {
+        let instanceId: String
+        let window: AidenUsageWindow
+    }
+
     /// All computers, or one.
     private(set) var scope: AidenMachineFilter = .all
-    private var requests: [String: Request] = [:]
+    private var requests: [RequestKey: Request] = [:]
     /// Bumped by every change of figures, so the page redraws when memory does.
     private var revision = 0
     /// Bumped by Try again; part of `loadKey`, so the retry runs as the page's
@@ -202,6 +284,8 @@ final class AidenUsageOverviewModel {
     @ObservationIgnored private let list: AidenNewWorkPicker
     /// The newest request to each computer; an older answer that lands late is dropped.
     @ObservationIgnored private var sequence: [String: Int] = [:]
+    /// Spend by Bot for the same computers.
+    let byBot: AidenUsageBotSpendModel
 
     init(
         coordinator: AidenRemoteCoordinator,
@@ -209,8 +293,10 @@ final class AidenUsageOverviewModel {
         memory: AidenUsageMemory? = nil
     ) {
         self.coordinator = coordinator
-        self.memory = memory ?? .shared
+        let memory = memory ?? .shared
+        self.memory = memory
         list = AidenNewWorkPicker(coordinator: coordinator, kind: .reading, preferences: preferences)
+        byBot = AidenUsageBotSpendModel(coordinator: coordinator, memory: memory)
     }
 
     /// Every paired computer the Inbox shows, offline ones included.
@@ -245,14 +331,38 @@ final class AidenUsageOverviewModel {
         }
     }
 
-    /// The computers in scope, each with where its figures stand.
-    var readings: [AidenUsageHostReading] {
+    /// The computers in scope: the picked one, or every one listed.
+    var scopedMachines: [AidenNewWorkMachine] { pickedMachine.map { [$0] } ?? machines }
+
+    /// This month when every computer in scope that shares usage can give
+    /// it, else the last 30 days, so the page never adds two spans together.
+    var window: AidenUsageWindow {
         _ = revision
-        let scoped = pickedMachine.map { [$0] } ?? machines
-        return scoped.map(reading(for:))
+        let support = scopedMachines
+            .filter { AidenHomeLoadPlan(installation: coordinator.hosts.connection(for: $0.id)?.installation).loadsUsage }
+            .map { monthSupport(for: $0.id) }
+        return .pick(support)
     }
 
-    var overview: AidenUsageOverview { .make(readings) }
+    private func monthSupport(for instanceId: String) -> Bool? {
+        if memory.supportsMonth(instanceId) == false { return false }
+        let connection = coordinator.hosts.connection(for: instanceId)
+        if connection?.connectionState == .connected, let live = AidenUsageWindow.supportsMonth(connection?.server) {
+            return live
+        }
+        return memory.supportsMonth(instanceId)
+    }
+
+    /// The computers in scope, each with where its figures stand.
+    var readings: [AidenUsageHostReading] {
+        let window = window
+        return AidenUsageHostReading.currentMonthOnly(scopedMachines.map { reading(for: $0, window: window) }, window: window)
+    }
+
+    var overview: AidenUsageOverview { .make(readings, window: window) }
+
+    /// Spend by Bot for the computers in scope.
+    var botSection: AidenUsageBotSection { byBot.section(for: scopedMachines) }
 
     /// True when no computer in scope shares usage with this phone.
     var nothingShared: Bool {
@@ -260,23 +370,25 @@ final class AidenUsageOverviewModel {
         return !readings.isEmpty && readings.allSatisfy { $0.phase == .notShared }
     }
 
-    /// Changes whenever a computer in scope connects or drops, or on Try
-    /// again, so the page loads again.
+    /// Changes whenever a computer in scope connects or drops, answers
+    /// `GET /server` (which says what it can give), or on Try again, so the
+    /// page loads again.
     var loadKey: [String] {
-        (pickedMachine.map { [$0] } ?? machines).map { machine in
-            let connected = coordinator.hosts.connection(for: machine.id)?.connectionState == .connected
-            return "\(machine.id):\(connected)"
-        } + ["attempt:\(attempt)"]
+        scopedMachines.map { machine in
+            let connection = coordinator.hosts.connection(for: machine.id)
+            let connected = connection?.connectionState == .connected
+            return "\(machine.id):\(connected):\(connection?.server != nil)"
+        } + ["attempt:\(attempt)", "window:\(window.range)"]
     }
 
-    private func reading(for machine: AidenNewWorkMachine) -> AidenUsageHostReading {
+    private func reading(for machine: AidenNewWorkMachine, window: AidenUsageWindow) -> AidenUsageHostReading {
         let connection = coordinator.hosts.connection(for: machine.id)
         guard AidenHomeLoadPlan(installation: connection?.installation).loadsUsage else {
             return AidenUsageHostReading(label: machine.label, phase: .notShared, summary: nil)
         }
         let phase: AidenUsageHostReading.Phase = switch connection?.connectionState {
         case .connected:
-            switch requests[machine.id] {
+            switch requests[RequestKey(instanceId: machine.id, window: window)] {
             case .answered: .answered
             case .failed: .failed
             case .loading, nil: .loading
@@ -284,7 +396,11 @@ final class AidenUsageOverviewModel {
         case .connecting: .loading
         case .offline, .needsPairing, nil: .offline
         }
-        return AidenUsageHostReading(label: machine.label, phase: phase, summary: memory.summary(for: machine.id))
+        return AidenUsageHostReading(
+            label: machine.label,
+            phase: phase,
+            summary: memory.summary(for: machine.id, range: window.range)
+        )
     }
 
     /// Asks every reachable computer in scope that hasn't answered yet, all at
@@ -292,50 +408,74 @@ final class AidenUsageOverviewModel {
     /// until the new ones land.
     func load(refresh: Bool = false) async {
         memory.keepOnly(Set(coordinator.hosts.ordered.map(\.instanceId)))
+        for machine in machines {
+            let connection = coordinator.hosts.connection(for: machine.id)
+            if connection?.connectionState == .connected, let supported = AidenUsageWindow.supportsMonth(connection?.server) {
+                memory.learnMonthSupport(supported, for: machine.id)
+            }
+        }
+        let window = window
         var due: [String] = []
         for reading in readings where reading.phase != .notShared {
+            let key = RequestKey(instanceId: reading.id, window: window)
             guard coordinator.hosts.connection(for: reading.id)?.connectionState == .connected else {
                 // Asked again once it's back.
-                requests[reading.id] = nil
+                requests[key] = nil
                 continue
             }
-            if refresh || requests[reading.id] != .answered { due.append(reading.id) }
+            if refresh || requests[key] != .answered { due.append(reading.id) }
         }
+        let spendDue = scopedMachines.map(\.id)
+        async let spend: Void = byBot.load(spendDue, refresh: refresh)
         await withTaskGroup(of: Void.self) { group in
             for instanceId in due {
-                group.addTask { await self.fetch(instanceId) }
+                group.addTask { await self.fetch(instanceId, window: window) }
             }
         }
+        await spend
     }
 
-    private func fetch(_ instanceId: String) async {
+    private func fetch(_ instanceId: String, window: AidenUsageWindow) async {
+        let key = RequestKey(instanceId: instanceId, window: window)
         guard let owner = try? coordinator.ownerContext(for: instanceId) else {
             // Nothing to ask it through: settle it as not answering, so the
             // page doesn't wait on it.
-            requests[instanceId] = .failed
+            requests[key] = .failed
             return
         }
         let number = (sequence[instanceId] ?? 0) + 1
         sequence[instanceId] = number
-        if requests[instanceId] != .answered { requests[instanceId] = .loading }
+        if requests[key] != .answered { requests[key] = .loading }
         func isCurrent() -> Bool { sequence[instanceId] == number && coordinator.isLive(owner) }
         do {
-            let summary = try await coordinator.remoteClient(for: owner).usage()
+            let summary = try await coordinator.remoteClient(for: owner).usage(range: window.range)
             guard isCurrent() else { return }
+            // An answer for another span is never shown as this one.
+            guard summary.range == window.range else {
+                requests[key] = .failed
+                return
+            }
             memory.remember(summary, for: instanceId)
-            requests[instanceId] = .answered
+            requests[key] = .answered
             revision += 1
         } catch let error where aidenIsCancellation(error) {
-            if isCurrent(), requests[instanceId] == .loading { requests[instanceId] = nil }
+            if isCurrent(), requests[key] == .loading { requests[key] = nil }
         } catch {
             if await coordinator.handleCredentialRevocation(error, context: owner) {
                 memory.forget(instanceId)
-                requests[instanceId] = nil
+                requests = requests.filter { $0.key.instanceId != instanceId }
                 revision += 1
                 return
             }
             guard isCurrent() else { return }
-            requests[instanceId] = .failed
+            if window == .month, AidenUsageWindow.refusesMonth(error) {
+                // The page moves to 30 days, and its load task asks again.
+                memory.refuseMonth(for: instanceId)
+                requests[key] = nil
+                revision += 1
+                return
+            }
+            requests[key] = .failed
         }
     }
 }

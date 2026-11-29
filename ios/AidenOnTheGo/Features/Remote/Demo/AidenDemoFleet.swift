@@ -119,8 +119,21 @@ enum AidenDemoFleet {
 
     // MARK: Shapes
 
+    /// Revision 71 recency for the extra Bots: Ledger finished cleanly a
+    /// little while ago (a Done tile), Quill last worked yesterday before its
+    /// model went missing, and Echo and Atlas worked days ago.
+    static func recency(_ bot: ExtraBot, now: Date) -> [String: Any] {
+        let minutesAgo: Double = switch bot.id {
+        case "bot_ledger": 25
+        case "bot_quill": 26 * 60
+        case "bot_echo": 2 * 24 * 60
+        default: 4 * 24 * 60
+        }
+        return ["lastActiveAt": timestamp(now.addingTimeInterval(-minutesAgo * 60))]
+    }
+
     private static func summary(_ bot: ExtraBot, now: Date) -> [String: Any] {
-        [
+        var summary: [String: Any] = [
             "id": bot.id,
             "name": bot.name,
             "purpose": bot.purpose,
@@ -131,11 +144,16 @@ enum AidenDemoFleet {
             "updatedAt": timestamp(now.addingTimeInterval(-2 * 3_600)),
             "revision": "bot_revision_\(bot.id)",
         ]
+        summary.merge(recency(bot, now: now)) { $1 }
+        return summary
     }
 
     private static func detail(_ bot: ExtraBot, base: Data, now: Date) -> Data {
         var detail = object(base)
         detail.merge(summary(bot, now: now)) { $1 }
+        // A Bot's detail never carries the list-only recency.
+        detail["lastActiveAt"] = nil
+        detail["lastTurnEnd"] = nil
         detail["instructions"] = "\(bot.purpose). Ask before sending anything on my behalf."
         if var access = detail["access"] as? [String: Any] {
             access["botId"] = bot.id

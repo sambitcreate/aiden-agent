@@ -89,11 +89,36 @@ final class AidenBotProfileUITests: XCTestCase {
     func testCaptureTheProfileLight() { capture(.light) }
     func testCaptureTheProfileDark() { capture(.dark) }
 
+    /// Revision 71 (`bot:memory-text`): the line between messages names what
+    /// the Bot saved, and a tap opens what the Bot remembers.
+    func testTheChatNamesWhatTheBotSavedAndOpensItsMemory() {
+        let app = AidenStateMatrix.launch(scenario: .full, appearance: .light)
+        AidenStateMatrix.openArea("Bots", in: app)
+        let relay = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Relay")).firstMatch
+        XCTAssertTrue(relay.waitForExistence(timeout: 15), "No Relay on the Bots tab")
+        relay.tap()
+
+        let saved = app.descendants(matching: .any)["bot-memory-updated"].firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 15), "No memory line in Relay's chat")
+        XCTAssertTrue(saved.label.contains("No deploys after 5 PM"), saved.label)
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "04-bot-chat-memory"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        saved.tap()
+        XCTAssertTrue(app.staticTexts["Memory"].firstMatch.waitForExistence(timeout: 10), "The line didn't open Memory")
+    }
+
     // MARK: Helpers
 
     private func capture(_ appearance: AidenStateMatrix.Appearance) {
         let app = openScoutsProfile(appearance)
         XCTAssertTrue(app.staticTexts["Memory"].firstMatch.waitForExistence(timeout: 10))
+        // Revision 71: the list said when Scout was last active, and the
+        // profile pushed from its chat still says so.
+        let active = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Runs on Studio Mac · active ")).firstMatch
+        XCTAssertTrue(active.waitForExistence(timeout: 10), "The header doesn't say when Scout was last active")
         shoot("profile-\(appearance.rawValue)")
         app.swipeUp()
         shoot("profile-\(appearance.rawValue)-lower")

@@ -1,12 +1,16 @@
 import SwiftUI
 
 /// The chip on a Bot's tile. The list knows whether a turn runs, whether the
-/// person is waited on and whether the Bot is paused; it doesn't know how a
-/// turn ended, so there is no Done here yet.
+/// person is waited on and whether the Bot is paused; from revision 71
+/// (`bot:last-active`) it also knows when the Bot last did something and
+/// whether its last turn failed, which gives Done and Failed. An older host
+/// sends neither, and its quiet Bots rest as Idle.
 enum AidenBotTileStatus: Equatable {
     case working
     case needsYou
     case paused
+    case done
+    case failed
     case idle
 
     var label: String {
@@ -14,18 +18,27 @@ enum AidenBotTileStatus: Equatable {
         case .working: "Working"
         case .needsYou: "Needs you"
         case .paused: "Paused"
+        case .done: "Done"
+        case .failed: "Failed"
         case .idle: "Idle"
         }
     }
 
     var tone: AidenStatusTone {
-        self == .needsYou ? .warning : .neutral
+        switch self {
+        case .needsYou: .warning
+        case .done: .success
+        case .failed: .danger
+        case .working, .paused, .idle: .neutral
+        }
     }
 
     var symbol: String? {
         switch self {
         case .working: "circle.dotted"
         case .paused: "pause.fill"
+        case .done: "checkmark"
+        case .failed: "exclamationmark.triangle.fill"
         case .needsYou, .idle: nil
         }
     }
@@ -35,16 +48,32 @@ extension AidenBotHomeRow {
     /// The prompt a Bot with no messages yet shows.
     static let greeting = "Say hello"
 
+    /// How long a clean finish reads as Done before the tile rests as Idle.
+    static let doneWindow: TimeInterval = 24 * 60 * 60
+
+    /// The chip as of now.
+    var tileStatus: AidenBotTileStatus { tileStatus(now: .now) }
+
     /// A Bot the person paused stays paused whatever else it holds; then a
     /// wait on the person (an approval, a question, a missing model); then a
-    /// running turn. An interrupted turn rests as Idle, and its preview says so.
-    var tileStatus: AidenBotTileStatus {
+    /// running turn. A quiet Bot whose last turn failed says Failed; one that
+    /// was active in the last day and whose last turn did not fail or get
+    /// stopped says Done. Anything else rests as Idle: an interrupted turn or
+    /// a Bot that can't run (its preview says so), a turn the person stopped,
+    /// and every quiet Bot on a host older than revision 71.
+    func tileStatus(now: Date) -> AidenBotTileStatus {
         if bot.paused || bot.sessionState == .paused { return .paused }
         if bot.needsYou || bot.sessionState == .needsModel
             || conversation?.activityState == .waitingForApproval {
             return .needsYou
         }
-        return isWorking ? .working : .idle
+        if isWorking { return .working }
+        if bot.sessionState == .interrupted || bot.sessionState == .unavailable { return .idle }
+        if bot.lastTurnEnd == .failed { return .failed }
+        // A stopped turn, or an ending this client doesn't know, is no Done.
+        guard !bot.lastTurnEndedUncleanly, let lastActive = bot.lastActiveAt else { return .idle }
+        let age = now.timeIntervalSince(lastActive)
+        return age >= -60 && age < Self.doneWindow ? .done : .idle
     }
 
     /// The tile's two lines under the name: the last message or what the
@@ -57,8 +86,10 @@ extension AidenBotHomeRow {
     }
 
     /// What VoiceOver reads for a tile: "Meal Planner, Working, Planned 5 dinners".
-    var tileAccessibilityLabel: String {
-        [bot.name, tileStatus.label, tileSummary].joined(separator: ", ")
+    var tileAccessibilityLabel: String { tileAccessibilityLabel(now: .now) }
+
+    func tileAccessibilityLabel(now: Date) -> String {
+        [bot.name, tileStatus(now: now).label, tileSummary].joined(separator: ", ")
     }
 }
 

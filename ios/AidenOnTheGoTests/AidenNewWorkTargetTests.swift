@@ -1417,15 +1417,20 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertFalse(model.isConnected, "The old shell's page ends with the selection")
     }
 
+    /// Answers `GET /usage` for whichever range was asked, as a Mac does.
     private func replyToUsage(on instanceId: String, requests: Int) {
-        responder.reply(instanceId: instanceId, path: "/usage", status: 200, json: Data("""
-        {"range":"30d","startDate":"2026-07-21","endDate":"2026-08-19",
+        responder.reply(instanceId: instanceId, path: "/usage", status: 200) { url in
+            let range = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "range" }?.value ?? "30d"
+            return Data("""
+        {"range":"\(range)","startDate":"2026-07-21","endDate":"2026-08-19",
         "totals":{"requests":\(requests),"completedRequests":\(requests),"failedRequests":0,"cancelledRequests":0,
         "reportedTokenRequests":0,"unmeteredRequests":0,"localRequests":0,"costedRequests":0,
         "unpricedHostedRequests":0,"hostedCostUsd":0,"activeDays":1,"currentStreak":1,"longestStreak":1,
         "tokens":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"cacheWrite1h":0,"reasoning":0,"total":0}},
         "days":[],"models":[]}
-        """.utf8))
+        """.utf8)
+        }
     }
 
     func testAnOfflineMachineStaysPickableForReading() async throws {

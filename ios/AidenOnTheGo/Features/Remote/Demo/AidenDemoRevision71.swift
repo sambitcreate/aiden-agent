@@ -51,8 +51,10 @@ enum AidenDemoRevision71 {
         return ["lastActiveAt": timestamp(now.addingTimeInterval(-3 * 3_600)), "lastTurnEnd": "stopped"]
     }
 
-    /// This calendar month's spend: the running Bot near its limit, the other
-    /// without one.
+    /// This calendar month's spend, carved out of the same computer's hosted
+    /// cost for the month so By Bot never adds up to more than the Usage
+    /// hero: the running Bot spends most and sits near its limit, the other
+    /// spends less without one.
     private static func botSpending(host: AidenDemoFull.Host, now: Date) -> Data {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
@@ -65,11 +67,15 @@ enum AidenDemoRevision71 {
                 "limitUsd": limit.map { $0 as Any } ?? NSNull(),
             ]
         }
+        let totals = AidenDemoFull.usage(range: "month", now: now, scale: host.scale)["totals"] as? [String: Any]
+        let monthCost = totals?["hostedCostUsd"] as? Double ?? 0
+        func cents(_ value: Double) -> Double { (value * 100).rounded(.down) / 100 }
+        let running = cents(monthCost * 0.6)
         return data([
             "periodStart": timestamp(start),
             "bots": [
-                row(host.botId, spent: (17.4 * host.scale * 100).rounded() / 100, limit: 20),
-                row(AidenDemoFull.scoutBotId, spent: 3.15, limit: nil),
+                row(host.botId, spent: running, limit: max(1, (running / 0.8).rounded(.up))),
+                row(AidenDemoFull.scoutBotId, spent: cents(monthCost * 0.25), limit: nil),
             ],
         ])
     }
