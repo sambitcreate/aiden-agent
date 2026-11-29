@@ -1252,7 +1252,7 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-5a is being built on `t3/design-mode-v2-p5` in two phases, because 4b's and 4c's code wasn't on `origin/t3/design-mode-v2-p4c` when it started (that branch was still at the plan commit `a3a4feeab`).
+5a was built on `t3/design-mode-v2-p5` in two phases, because 4b's and 4c's code wasn't on `origin/t3/design-mode-v2-p4c` when it started (that branch was still at the plan commit `a3a4feeab`). Phase 2 merged `origin/t3/design-mode-v2-p4c` (4b and 4c built, then 4c's PR-review fixes) and built the rest. All of Tasks 0–14 are done.
 
 ### Phase 1 (no 4b or 4c code)
 
@@ -1287,3 +1287,28 @@ Each has the answer this plan uses. The owner may override.
 12. **The skill's third line** opens "When design_inspect is among your tools," like 4a's line, so `skill.test.ts`'s tool rule holds.
 13. **Analytics docs.** No registry-to-docs test exists (`rg -n "analytics.md" main/services/analytics/*.test.ts` finds none), so the `docs/analytics.md` row was added by hand. The registry case is in `analytics-feature-reports.test.ts`.
 14. **Long parts.** The reader's existing `cut` ends a cut part with `…` inside its 200 characters.
+
+### Phase 2 (after 4b's and 4c's code merged in)
+
+**Built:** Task 4's wiring (both cores in the bridge, `tokens-read` and `scan` answered, the parsers joined into the bridge union, `app-node.tsx` forwarding through `deliverFrameReply`, the probe's command type, `ownText`), Task 5 (`useFrameTokenSet`), Task 6 (token names and Off scale in Inspect), Task 7's runner, Checks tab and menu items, Task 8 (drift and consistency chips), Task 10 (`design_inspect`'s token fields), Task 12 (the `/tokens` fixture, `design-live-consistency.spec.ts`, the spec map, screenshots), Task 13 and Task 14. The final plan review's six minor notes are in: minors 1 and 2 are deviations 4 and 5 above; minor 3's `{report: false, signal}` read goes through `readCanvasConfig` and `locateDesignMd`; minor 4 holds (tsc is clean with the widened probe); minor 5's revision-1 leftovers were built to S253–S268; minor 6's `/tokens` route is lazy inside `<Suspense fallback={null}>`. Its 5c fd note is for 5c.
+
+**Task 13 (CLI and native guard).** `git diff origin/t3/design-mode-v2-p4c -- packages/cli/src ios android` and the Remote protocol and visible-chat-projection paths is empty, and `rg` for `attached-design`, `design_inspect` and `design_system` in `ios`, `android` and `packages/cli/src` finds nothing. `npm run cli:build` passes, and `packages/cli`'s tests pass (376 of 379, 3 skipped).
+
+**Deviations in phase 2:**
+15. **`app-tokens`** is covered through `renderHook` on the real hook rather than a separate store module, and `useFrameTokenSet` takes an extra `enabled` input so a flag-off canvas reads nothing.
+16. **The frame's scheme** is followed through the bridge's scheme event (S264), and the ready state carries `frameId`, so a reply for another frame is dropped. With no `colorScheme` set, drift uses the light group.
+17. **An HMR update** clears the frame's scan cache as well as its tokens.
+18. **The inspector's TokenNote** shows one label per row (a token name or Off scale), and the DESIGN.md note's wording is "This app has no DESIGN.md." with the sources line under it.
+19. **Labelled regions.** Only the Checks panel is a labelled section (`Consistency checks`); the other side-panel tabs aren't, so S262's "like the other four" doesn't hold and wasn't added.
+20. **`ConsistencyResults` gains `sources`,** the sources line for the frames checked, so the tab and the chip show where tokens came from.
+21. **The panel opens at check start,** on the Checks tab, rather than when results land, so the person sees Checking….
+22. **"Stopped"** is inferred from a live frame with no probe, which also covers a frame that's still starting or waiting for consent. The order is error, zoomed out, not live, stopped.
+23. **The tab label is "Checks"** (S262's option name), and a stored `consistency` tab opens Properties when the flag is off.
+24. **The chip adds** live in a new `renderer/design/consistency-chips.ts` (`addDriftChip`, `addFixAllChip`, `addConsistencyRow`), each synchronous with the ticket taken at the click. Announcements read "Added … to your message"; Add to chat past 40 groups toasts "Your message already has 40 values from this check. Send it, or use Fix all with Aiden."
+25. **Drift entries carry `direction`** (`code` or `design-md`), so Aiden knows which side to change; the other direction for the same token replaces the chip.
+26. **"Change only these elements"** shows for element and text-edit chips only, since drift and consistency chips name tokens and values, not elements.
+27. **`formatDesignInspectAnswer`** reads `result.tokenSet` rather than taking a separate input, so `canvas-tools` needs no extra wiring. It also adds `tokenScales` (class → source), so "no scale for this class" is explicit; a class with no scale is never judged off scale.
+28. **The `designMdTokens` dependency** of `runDesignInspect` is a function `(root, appRoot, signal)`, called only when the page sent tokens; tokens are used only when the read's status is ok.
+29. **Row names** in `design_inspect` are `padding.0`-style, not `padding[0]`.
+30. **E2E case G** (a stale check sends no event, and the analytics debug log) isn't in the E2E; `consistency-check.test.ts` covers both. Case D's "Add to chat on a fresh chat" is done after the send, on the now-empty message. The canvas's "design mode off clears results" test lives in `design-mode.test.tsx`, where `designModeSettled` is.
+31. **Leaving Inspect in the E2E** uses the Inspect button after Esc closes the popover, because the screenshots' theme switch moves focus off the canvas.

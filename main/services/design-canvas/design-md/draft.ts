@@ -2,7 +2,7 @@
  * A starter DESIGN.md from a token snapshot (spec §6.9, R8, S37).
  *
  * The snapshot comes from the app's own style files through v1's scanner;
- * Phase 5 adds the bridge's token collection as a second source. The front
+ * Phase 5b adds the bridge's token collection as a second source. The front
  * matter is written with the `yaml` package, never by concatenation, so a
  * value from a style file can't add keys or close the block. Token groups
  * with no evidence go under `omitted`; 0.4.0 accepts only token-group names
