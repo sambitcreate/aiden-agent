@@ -55,7 +55,7 @@ const TOOLCHAIN: ReadonlySet<DesignAppProblem["problem"]> = new Set(["node-missi
 /** What the menu says when no design app can be added yet: the refusal's or the toolchain problem's fixed text. */
 function mockMenuLine(snapshot: DesignAppsSnapshot, local: DesignAppProblem | null): { message: string; retry: boolean } | null {
   if (local) {
-    if (local.problem === "scaffold-refused") return { message: mockRefusalMessage(local.why), retry: false };
+    if (local.problem === "scaffold-refused") return { message: mockRefusalMessage(local.why, local.folder), retry: false };
     if (TOOLCHAIN.has(local.problem)) return { message: designAppProblemMessage(local), retry: true };
     return { message: designAppProblemMessage(local), retry: false };
   }
@@ -195,8 +195,11 @@ function stateWords(app: DesignAppStatus): string {
   }
 }
 
-function triggerLabel(chip: ChipModel): string {
-  if (chip.connectOnly) return "Live app: connect a running server";
+function triggerLabel(chip: ChipModel, mockProblem?: string): string {
+  if (chip.connectOnly) {
+    if (mockProblem) return `Live app: can't add a design app. ${mockProblem}`;
+    return chip.label === "Connect" ? "Live app: connect a running server" : `Live app: ${chip.label}`;
+  }
   if (chip.apps.length === 1) return `Live app: ${chip.apps[0]!.frameworkLabel}, ${stateWords(chip.apps[0]!)}`;
   return `Live app: ${chip.label}`;
 }
@@ -259,6 +262,12 @@ export function DesignAppStatusChip({
 
   // A broadcast with a newer revision for an app replaces its pending state and its inline problem;
   // an app no longer in the snapshot drops its pending state.
+  // 3d: what main says now replaces a scaffold problem the chip was told about; main
+  // broadcasts a changed offer or toolchain problem itself, so nothing is lost.
+  React.useEffect(() => {
+    setMockProblem(null);
+  }, [snapshot]);
+
   React.useEffect(() => {
     if (!snapshot) return;
     const newer = (root: string, revision: number) =>
@@ -300,10 +309,17 @@ export function DesignAppStatusChip({
   const apps = snapshot.apps.map((app) => pending.get(app.appRoot)?.status ?? app);
   const model = designAppChip({ ...snapshot, apps });
   if (!model) return null;
-  const chip: ChipModel = scaffolding && model.connectOnly ? { ...model, label: "Adding design app…", tone: "busy" } : model;
-  const mockLine = chip.connectOnly ? mockMenuLine(snapshot, mockProblem) : null;
+  const mockLine = model.connectOnly && !scaffolding ? mockMenuLine(snapshot, mockProblem) : null;
+  // A missing toolchain, or a refusal the person's own Add design app… met, shows on the closed chip too.
+  const mockTrouble = mockLine !== null && (mockLine.retry || mockProblem !== null) ? mockLine.message : undefined;
+  const chip: ChipModel =
+    scaffolding && model.connectOnly ? { ...model, label: "Adding design app…", tone: "busy" } : mockTrouble ? { ...model, tone: "problem" } : model;
   const canAdd =
-    chip.connectOnly && mockLine === null && pageId !== undefined && (snapshot.mock?.offer === "react-nonweb" || snapshot.mock?.offer === "starter");
+    chip.connectOnly &&
+    !scaffolding &&
+    mockLine === null &&
+    pageId !== undefined &&
+    (snapshot.mock?.offer === "react-nonweb" || snapshot.mock?.offer === "starter");
 
   /** Add design app… and its Retry: save the canvas, then ask main, which raises the card in this window. */
   const scaffold = async () => {
@@ -319,8 +335,11 @@ export function DesignAppStatusChip({
       const result: DesignAppScaffoldResult = await designAppApi.scaffold(chatId, pageId);
       if (result.status !== "problem" || QUIET_SCAFFOLD.has(result.problem.problem)) return;
       const problem = result.problem;
-      if (problem.problem === "scaffold-refused" || TOOLCHAIN.has(problem.problem)) setMockProblem(problem);
-      else toast.error(designAppProblemMessage(problem));
+      if (problem.problem === "scaffold-refused" || TOOLCHAIN.has(problem.problem)) {
+        // In the menu and on the closed chip, and said once for a screen reader.
+        setMockProblem(problem);
+        setAnnouncement(`Can't add a design app. ${mockMenuLine(snapshot, problem)?.message ?? ""}`.trim());
+      } else toast.error(designAppProblemMessage(problem));
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : ACTION_FAILED);
     } finally {
@@ -406,7 +425,7 @@ export function DesignAppStatusChip({
     <div role="group" aria-label="Live app" className="glass-surface flex items-center rounded-button p-1 shadow-control">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button ref={triggerRef} variant="bar" size="small" aria-label={triggerLabel(chip)} data-design-app-chip="">
+          <Button ref={triggerRef} variant="bar" size="small" aria-label={triggerLabel(chip, mockTrouble)} data-design-app-chip="">
             <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[chip.tone])} />
             <span key={chip.label} className="design-app-chip-label">
               {chip.label}
@@ -448,7 +467,7 @@ export function DesignAppStatusChip({
               <span className="text-small whitespace-normal break-words text-secondary">{mockLine.message}</span>
             </DropdownMenuLabel>
           ) : null}
-          {mockLine?.retry ? <DropdownMenuItem onSelect={() => void scaffold()}>Retry</DropdownMenuItem> : null}
+          {mockLine?.retry && pageId !== undefined ? <DropdownMenuItem onSelect={() => void scaffold()}>Retry</DropdownMenuItem> : null}
           {canAdd ? <DropdownMenuItem onSelect={() => void scaffold()}>Add design app…</DropdownMenuItem> : null}
           {chip.connectOnly && !(mockLine || canAdd) ? null : <DropdownMenuSeparator />}
           {chip.choose ? <DropdownMenuItem onSelect={() => setSheet({ kind: "choose" })}>Choose apps…</DropdownMenuItem> : null}

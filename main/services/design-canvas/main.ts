@@ -20,7 +20,7 @@ import { DesignModeConsent } from "./design-mode-tool.js";
 import { ATTACH_EXCLUDED_PORTS, designAppAttachDeps, type DesignAppAttachDeps } from "./app-server/app-attach.js";
 import { DesignAppConsent } from "./app-server/app-consent.js";
 import { detectWebApp } from "./app-server/app-detect.js";
-import { launchDirsUnchanged, readLaunchSurface } from "./app-server/app-fingerprint.js";
+import { launchDirsUnchanged, readLaunchSurface, writtenMockLaunchFingerprint } from "./app-server/app-fingerprint.js";
 import { providerKeyNames } from "./app-server/app-launch-core.js";
 import { chooseAppPort, defaultOsPort } from "./app-server/app-ports.js";
 import { createDesignAppRecords } from "./app-server/app-records.js";
@@ -359,6 +359,8 @@ function designAppScaffoldDeps(): NonNullable<ConstructorParameters<typeof Desig
     draft: (workspaceRoot, source) => draftMockDesignMd(workspaceRoot, source, { reader: designMdReader }),
     write: (workspaceRoot, folder, files, options) => writeMockApp(workspaceRoot, folder, files, options),
     ...(nodeModules ? { afterWrite: (workspaceRoot: string, folder: string) => linkDesignAppNodeModules(workspaceRoot, folder, nodeModules) } : {}),
+    // The checkout is the workspace's real path, as readLaunchSurface's is.
+    launchFingerprint: async (workspaceRoot, folder, files) => writtenMockLaunchFingerprint({ checkout: await fs.realpath(workspaceRoot), folder, files }),
     invalidateRoots: (workspaceRoot) => designAppRoots.invalidate(workspaceRoot),
     placeHome: (input) =>
       placeMockHome(

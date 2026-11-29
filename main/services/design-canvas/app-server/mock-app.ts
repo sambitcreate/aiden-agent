@@ -318,7 +318,12 @@ export async function writeMockApp(
   const aborted = () => options.admission.signal.aborted;
 
   // Nothing is removed: a path checked and then removed could be the person's file by then.
-  const rollback = async (step: "write" | "verify"): Promise<MockWriteResult> => ({ ok: false, step, kept: written.map((file) => file.rel).sort() });
+  // `kept` names every file Aiden left in the folder, a file a failed write emptied included.
+  const rollback = async (step: "write" | "verify", emptied?: string): Promise<MockWriteResult> => ({
+    ok: false,
+    step,
+    kept: [...written.map((file) => file.rel), ...(emptied ? [emptied] : [])].sort(),
+  });
 
   for (const sub of foldersOf(files.keys())) {
     if (aborted()) return rollback("write");
@@ -333,7 +338,7 @@ export async function writeMockApp(
   for (const [rel, bytes] of ordered) {
     if (aborted()) return rollback("write");
     const result = await writeConfinedFile(workspaceReal, `${folder}/${rel}`, bytes, FILE_MODE, { create: false, ...(options.fs ? { fs: options.fs } : {}) });
-    if (!result.ok) return rollback("write");
+    if (!result.ok) return rollback("write", result.empty ? rel : undefined);
     written.push({ rel, absolute: result.absolute, sha: sha256(bytes) });
   }
   await options.beforeVerify?.();

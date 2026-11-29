@@ -178,6 +178,31 @@ test("a failure halfway removes nothing, names what was written, and leaves no m
   assert.equal(await exists(path.join(ws, ".aiden/canvas.json")), false);
 });
 
+test("a file emptied and left where a failed write made it is named in kept, as it is still on disk", async (t) => {
+  const files = await template();
+  const ws = await tempDir(t);
+  const order = [...files.keys()].filter((rel) => rel !== "package.json");
+  let calls = 0;
+  const result = await writeMockApp(ws, "design-app", files, {
+    admission: admission(),
+    fs: {
+      writeFile: async (file, bytes, mode) => {
+        calls += 1;
+        if (calls === 3) {
+          // The create succeeded, then the write failed: the file stays, emptied.
+          await createPageFile(file, Buffer.alloc(0), mode);
+          throw Object.assign(new Error("disk full"), { code: "ENOSPC", aidenLeftEmpty: true });
+        }
+        await createPageFile(file, bytes, mode);
+      },
+    },
+  });
+  const onDisk = await listAll(path.join(ws, "design-app"));
+  assert.deepEqual(onDisk, order.slice(0, 3).sort());
+  assert.deepEqual(result, { ok: false, step: "write", kept: onDisk }, "kept names every file Aiden left in the folder");
+  assert.equal((await readFile(path.join(ws, "design-app", order[2]!))).length, 0);
+});
+
 test("a failed write never follows a link swapped in for a written file", async (t) => {
   const files = await template();
   const outside = await tempDir(t, { "secret.txt": "outside\n" });

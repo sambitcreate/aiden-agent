@@ -565,6 +565,43 @@ test("3d: a scaffold the service refuses shows the refusal in the menu, not a to
   await until(() => assert.equal(document.querySelectorAll("[data-sonner-toast]").length, 1));
 });
 
+test("3d: a newer snapshot replaces a missing Node or a refusal the chip was told about", async () => {
+  mount(NO_WEB_APP({ offer: "starter", folder: "design-app" }), { "designApp:scaffold": () => ({ status: "problem", problem: { problem: "node-missing", manager: "npm" } }) }, { pageId: "page-1" });
+  await choose(await openMenu(), "Add design app…");
+  await until(() => assert.match(screen.getByRole("button", { name: /^Live app:/u }).getAttribute("aria-label") ?? "", /can't add a design app/u));
+  let menu = await openMenu();
+  assert.deepEqual(menuItems(menu), ["Retry", "Connect running server…"]);
+  await closeMenu(menu);
+  // Node was installed and found elsewhere (Aiden's own scaffold): main's snapshot no longer has the problem.
+  broadcast(NO_WEB_APP({ offer: "starter", folder: "design-app" }));
+  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).getAttribute("aria-label"), "Live app: connect a running server"));
+  menu = await openMenu();
+  assert.deepEqual(menuItems(menu), ["Add design app…", "Connect running server…"]);
+});
+
+test("3d: a problem after Add design app… shows on the closed chip and is announced", async () => {
+  mount(NO_WEB_APP({ offer: "starter", folder: "design-app" }), { "designApp:scaffold": () => ({ status: "problem", problem: { problem: "scaffold-refused", why: "read-only" } }) }, { pageId: "page-1" });
+  await choose(await openMenu(), "Add design app…");
+  await until(() => assert.equal(screen.queryByRole("menu") === null, true));
+  const label = await until(() => {
+    const value = screen.getByRole("button", { name: /^Live app:/u }).getAttribute("aria-label") ?? "";
+    assert.match(value, /can't add a design app/u);
+    return value;
+  });
+  assert.match(label, /read-only|write/iu);
+  assert.match(document.querySelector('[role="status"][aria-live="polite"]')?.textContent ?? "", /design app/iu, "the status region says it");
+  assert.equal(document.querySelector("[data-sonner-toast]") === null, true, "no toast: the chip says it");
+});
+
+test("3d: while a scaffold is on its way, the menu offers neither Add design app… nor Retry, and the trigger says so", async () => {
+  const asked = pending<unknown>();
+  mount(NO_WEB_APP({ offer: "starter", folder: "design-app" }), { "designApp:scaffold": () => asked.promise }, { pageId: "page-1" });
+  await choose(await openMenu(), "Add design app…");
+  await until(() => assert.equal(screen.getByRole("button", { name: /^Live app:/u }).getAttribute("aria-label"), "Live app: Adding design app…"));
+  assert.deepEqual(menuItems(await openMenu()), ["Connect running server…"]);
+  await act(async () => asked.resolve({ status: "problem", problem: { problem: "consent-declined" } }));
+});
+
 test("3d: once the design app runs, the chip is the ordinary app chip", async () => {
   mount(NO_WEB_APP({ offer: "starter", folder: "design-app" }), {}, { pageId: "page-1" });
   assert.equal((await trigger()).textContent, "Connect");

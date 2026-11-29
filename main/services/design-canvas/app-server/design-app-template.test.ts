@@ -11,6 +11,8 @@ import { pathToFileURL } from "node:url";
 import { createServer, loadConfigFromFile } from "vite";
 import { isProtectedCredentialPath } from "../../model-file-policy.js";
 import { runDesignMdWorker } from "../design-md/lint-client.js";
+import { scanTsTokens } from "./app-routes-core.js";
+import { exposedGlobals, mockConfig } from "./mock-app-core.js";
 
 const REPO = path.resolve(import.meta.dirname, "../../../..");
 const TEMPLATE = path.join(REPO, "resources", "design-app-template");
@@ -256,6 +258,18 @@ test("server.fs.deny names the credential globs", async () => {
   } finally {
     await server.close();
   }
+});
+
+test("the globals main writes from a preload always load: a name the template refuses (window, location, constructor…) is left out", async () => {
+  const preload = [
+    "api", "window", "document", "globalThis", "self", "location", "history", "navigator", "__proto__", "constructor", "prototype", "eval", "electron",
+  ].map((name) => `contextBridge.exposeInMainWorld(${JSON.stringify(name)}, {});`).join("\n");
+  const written = mockConfig({ kind: "react-nonweb", source: ".", uiRoot: null, shell: "electron", globals: exposedGlobals(scanTsTokens(preload)!) });
+  const ws = workspace({ ...written, stubs: {} });
+  const config = await load(ws);
+  assert.equal(config.define?.__AIDEN_MOCK_GLOBALS__, JSON.stringify(["api", "electron"]));
+  // And a name that reaches mockConfig some other way is left out there too.
+  assert.deepEqual(mockConfig({ kind: "starter", source: null, uiRoot: null, globals: ["navigator", "api"] }).globals, ["api"]);
 });
 
 test("a stub outside src/stubs refuses", async () => {

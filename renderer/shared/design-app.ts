@@ -79,10 +79,14 @@ export type DesignAppProblem =
   | { problem: "already-running"; started?: true }
   /** 2c: `.aiden/canvas.json`'s `apps[].url` for this root isn't a loopback http origin. */
   | { problem: "attach-url-invalid" }
-  /** 3d (S103): this workspace gets no design app, for this reason. */
-  | { problem: "scaffold-refused"; why: MockRefusal }
-  /** 3d (S107): writing the design app failed at this step, and what Aiden wrote was rolled back. */
-  | { problem: "scaffold-failed"; step: "template" | "write" | "verify" | "design-md" };
+  /** 3d (S103): this workspace gets no design app, for this reason; `folder` is the one it would have used. */
+  | { problem: "scaffold-refused"; why: MockRefusal; folder?: string }
+  /**
+   * 3d (S104, S107): the scaffold stopped at this step. `changed`: the workspace
+   * changed while the card was open, and nothing was written. What a failed
+   * `write` wrote stays in its folder.
+   */
+  | { problem: "scaffold-failed"; step: "template" | "changed" | "write" | "verify" | "design-md" };
 
 // ---- 3d: mock apps (S102–S116) ----
 
@@ -481,11 +485,13 @@ function problemSentence(problem: DesignAppProblem): string {
     case "attach-url-invalid":
       return "The url for this app in .aiden/canvas.json can't be connected. Use http://127.0.0.1:<port>, http://localhost:<port> or http://[::1]:<port>, with no path.";
     case "scaffold-refused":
-      return mockRefusalMessage(problem.why);
+      return mockRefusalMessage(problem.why, problem.folder);
     case "scaffold-failed":
       switch (problem.step) {
         case "template":
           return "Aiden couldn't read its design app template, so nothing was written. Reinstall Aiden, then try again.";
+        case "changed":
+          return "The workspace changed while Aiden was asking, so nothing was written. Try again.";
         case "write":
           return "Aiden couldn't finish writing the design app and left what it wrote in its folder. Delete that folder, then try again.";
         case "verify":

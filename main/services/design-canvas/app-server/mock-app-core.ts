@@ -128,6 +128,9 @@ export function guessUiRoot(sourceRel: string, folderHasJsx: ReadonlyMap<string,
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/u;
 const MAX_GLOBALS = 20;
+/** The names the template's vite.config.js refuses as globals; one here would stop the design app starting. */
+const RESERVED_GLOBALS: ReadonlySet<string> = new Set(["window", "document", "globalThis", "self", "location", "history", "navigator", "__proto__", "constructor", "prototype", "eval"]);
+const stubbableGlobal = (name: string) => IDENTIFIER.test(name) && !RESERVED_GLOBALS.has(name);
 
 /** The first string argument of each `exposeInMainWorld(` call: the globals a preload script gives the renderer. */
 export function exposedGlobals(tokens: readonly TsToken[]): string[] {
@@ -140,7 +143,7 @@ export function exposedGlobals(tokens: readonly TsToken[]): string[] {
     const after = tokens[index + 3];
     if (open.kind !== "punct" || open.value !== "(" || name.kind !== "str") continue;
     if (after && !(after.kind === "punct" && (after.value === "," || after.value === ")"))) continue;
-    if (IDENTIFIER.test(name.value) && !out.includes(name.value)) out.push(name.value);
+    if (stubbableGlobal(name.value) && !out.includes(name.value)) out.push(name.value);
   }
   return out;
 }
@@ -173,6 +176,6 @@ export function mockConfig(input: {
     source: input.source,
     aliases: input.uiRoot ? { "@app": input.uiRoot } : {},
     stubs: input.shell ? { ...SHELL_STUBS[input.shell] } : {},
-    globals: input.globals.slice(0, MAX_GLOBALS),
+    globals: [...new Set(input.globals.filter(stubbableGlobal))].slice(0, MAX_GLOBALS),
   };
 }

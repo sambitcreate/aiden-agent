@@ -255,7 +255,7 @@ function scaffoldResult(answer: DesignAppScaffoldResult): Json {
     const outcome = SCAFFOLD_OUTCOMES[problem.problem];
     if (outcome) return outcome;
     if (problem.problem === "unavailable") return UNAVAILABLE;
-    if (problem.problem === "scaffold-refused") return { status: "refused", why: problem.why, message: mockRefusalMessage(problem.why) };
+    if (problem.problem === "scaffold-refused") return { status: "refused", why: problem.why, message: mockRefusalMessage(problem.why, problem.folder) };
     return { status: "failed", problem: problem.problem, message: designAppProblemMessage(problem) };
   }
   if (answer.status === "existing") {
@@ -392,7 +392,7 @@ export function createDesignAppTool(deps: DesignAppToolDeps): AgentTool {
       waits,
       signal,
     );
-    const wrote = waited !== null && (("done" in waited && waited.done.status === "scaffolded") || waited.phase === "app");
+    const wrote = waited !== null && (("done" in waited && (waited.done.status === "scaffolded" || waited.done.status === "existing")) || waited.phase === "app");
     if (wrote) deps.onScaffolded?.();
     if (waited === null) return error("The turn stopped while the design app was being added; the card and the start go on. Check status later.");
     if ("done" in waited) return result(scaffoldResult(waited.done));

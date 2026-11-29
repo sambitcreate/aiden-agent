@@ -53,6 +53,7 @@ const EVERY_PROBLEM: DesignAppProblem[] = [
   { problem: "scaffold-failed", step: "template" },
   { problem: "scaffold-failed", step: "write" },
   { problem: "scaffold-failed", step: "verify" },
+  { problem: "scaffold-failed", step: "changed" },
 ];
 
 test("every problem has a fixed message that never contains its tail", () => {
@@ -383,6 +384,8 @@ test("every refusal has a message that says what to fix", () => {
     designAppProblemMessage({ problem: "scaffold-refused", why: "no-dev-script" }),
     mockRefusalMessage("no-dev-script"),
   );
+  // …naming the folder the refusal was about.
+  assert.match(designAppProblemMessage({ problem: "scaffold-refused", why: "in-workspaces", folder: "design-app-2" }), /"!design-app-2"/u);
 });
 
 test("installFailureHint reads npm's network and auth codes", () => {

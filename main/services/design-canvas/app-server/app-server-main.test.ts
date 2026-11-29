@@ -2551,9 +2551,17 @@ const TEMPLATE_PACKAGE = { name: "design-app", aiden: { designApp: 1 }, scripts:
 /** The scaffold's disk and canvas effects, faked: a write makes `design-app` a mock app that detection then finds. */
 function withScaffold(
   h: ReturnType<typeof harness>,
-  options: { write?: "ok" | "verify"; place?: "placed" | "already" | "refused"; drafted?: boolean; folders?: Map<string, "missing" | "mock" | "taken"> } = {},
+  options: {
+    write?: "ok" | "verify";
+    place?: "placed" | "already" | "refused";
+    drafted?: boolean;
+    folders?: Map<string, "missing" | "mock" | "taken">;
+    patterns?: { include: string[]; exclude: string[] };
+  } = {},
 ) {
   const folders = options.folders ?? ALL_FREE();
+  // Read on every look, so a test can change the root's workspaces while the card is open.
+  const inputs = { patterns: options.patterns ?? { include: [] as string[], exclude: [] as string[] } };
   const calls = {
     writes: [] as Array<{ folder: string; files: string[]; mock: unknown }>,
     homes: [] as Array<{ chatId: string; appRoot: string; by: string; page: unknown }>,
@@ -2562,8 +2570,9 @@ function withScaffold(
     invalidated: [] as string[],
     templates: 0,
     afterWrite: [] as string[],
+    inputs,
   };
-  h.deps.mockInputs = async () => ({ folders: new Map(folders), patterns: { include: [], exclude: [] }, config: null });
+  h.deps.mockInputs = async () => ({ folders: new Map(folders), patterns: inputs.patterns, config: null });
   h.deps.scaffold = {
     template: async () => {
       calls.templates += 1;
@@ -2589,6 +2598,8 @@ function withScaffold(
     afterWrite: async (_root, folder) => {
       calls.afterWrite.push(folder);
     },
+    // The fake disk read (`fingerprint`) gives F1 unless a test changes it: what the card showed hashes to F1.
+    launchFingerprint: async () => "F1",
     invalidateRoots: (root) => calls.invalidated.push(root),
     placeHome: async (input) => {
       calls.homes.push({ chatId: input.chatId, appRoot: input.appRoot, by: input.by, page: input.page });
@@ -2826,6 +2837,71 @@ test("3d: a failed verification reports failed and starts nothing", async (t) =>
   assert.deepEqual(calls.reports, [{ kind: "react-nonweb", outcome: "failed" }]);
   assert.deepEqual(h.jobs.jobs, []);
   assert.equal(await h.records.consentOf("ws", "design-app"), undefined, "nothing approved");
+});
+
+test("3d: a launch file that changes between the write and the approval approves nothing and starts nothing", async (t) => {
+  const h = harness(t, { apps: [electronDesk()] });
+  const calls = withScaffold(h);
+  const scaffolded = h.servers.scaffold(scaffoldInput(h));
+  await settle();
+  // On disk, the design app's launch files no longer hash to what the card showed.
+  h.state.fingerprints.set("design-app", "F2");
+  await h.answer("allow");
+  assert.deepEqual(await scaffolded, { status: "problem", problem: { problem: "scaffold-failed", step: "verify" } });
+  assert.deepEqual(calls.reports, [{ kind: "react-nonweb", outcome: "failed" }]);
+  assert.deepEqual(h.jobs.jobs, [], "no npm ci, no dev server");
+  assert.equal(await h.records.consentOf("ws", "design-app"), undefined, "nothing approved");
+});
+
+test("3d: the offer is checked again after the card: a web app or a workspaces entry that appeared while it was open writes nothing", async (t) => {
+  const h = harness(t, { apps: [electronDesk()] });
+  const calls = withScaffold(h);
+  const appeared = h.servers.scaffold(scaffoldInput(h));
+  await settle();
+  h.state.apps = [...h.state.apps, webApp({ installed: true })];
+  await h.answer("allow");
+  assert.deepEqual(await appeared, { status: "problem", problem: { problem: "scaffold-refused", why: "has-web-app" } });
+  assert.deepEqual(calls.writes, []);
+
+  h.state.apps = [electronDesk()];
+  const covered = h.servers.scaffold(scaffoldInput(h));
+  await settle();
+  calls.inputs.patterns = { include: ["*"], exclude: [] };
+  await h.answer("allow");
+  assert.deepEqual(await covered, { status: "problem", problem: { problem: "scaffold-refused", why: "in-workspaces", folder: "design-app" } });
+  assert.deepEqual(calls.writes, []);
+  assert.deepEqual(h.jobs.jobs, []);
+  assert.deepEqual(calls.reports, [
+    { kind: "react-nonweb", outcome: "failed" },
+    { kind: "react-nonweb", outcome: "failed" },
+  ]);
+});
+
+test("3d: an in-workspaces refusal names the folder it would have used, and the chip's snapshot hears it", async (t) => {
+  const h = harness(t, { apps: [electronDesk()] });
+  withScaffold(h, { folders: new Map<string, "missing" | "mock" | "taken">([...ALL_FREE(), ["design-app", "taken"]]), patterns: { include: ["*", "!design-app"], exclude: [] } });
+  assert.deepEqual(await h.servers.scaffold(scaffoldInput(h)), { status: "problem", problem: { problem: "scaffold-refused", why: "in-workspaces", folder: "design-app-2" } });
+  assert.deepEqual(h.statuses[h.statuses.length - 1]?.mock, { offer: "refused", why: "in-workspaces", folder: "design-app-2" }, "a changed offer is broadcast, so every chip shows it");
+});
+
+test("3d: a scaffold that joins one in flight hears the phase it's at, then every later one", async (t) => {
+  const h = harness(t, { apps: [electronDesk()] });
+  withScaffold(h);
+  // The person's Add design app… opens the card, with no phase listener.
+  const person = h.servers.scaffold(scaffoldInput(h));
+  await settle();
+  const phases: string[] = [];
+  const aiden = h.servers.scaffold(scaffoldInput(h, { by: "aiden", onPhase: (phase) => phases.push(phase) }));
+  await settle();
+  assert.deepEqual(phases, ["card"], "the joiner learns the card is open");
+  await h.answer("allow");
+  await finishInstall(h);
+  await h.makeReady();
+  const [first, second] = await Promise.all([person, aiden]);
+  assert.equal(first.status, "scaffolded");
+  assert.deepEqual(second, first, "both get the one scaffold's result");
+  assert.deepEqual(phases, ["card", "writing", "app"]);
+  assert.equal(h.cards().length, 1);
 });
 
 test("3d: a drafted DESIGN.md is reported once as design_md_drafted", async (t) => {

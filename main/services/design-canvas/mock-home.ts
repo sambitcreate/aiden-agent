@@ -52,7 +52,8 @@ export async function placeMockHome(input: MockHomeInput, deps: MockHomeDeps): P
     chatId: input.chatId,
     workspaceRoot: input.workspaceRoot,
     paths: [],
-    routes: [{ appRoot: input.appRoot, route: MOCK_HOME_ROUTE }],
+    // The person asked for this design app: its `/` lands even where an earlier one in the folder was taken off.
+    routes: [{ appRoot: input.appRoot, route: MOCK_HOME_ROUTE, evenIfRemoved: true }],
     workspaceId: input.workspaceId,
     shouldSave: () => deps.inDesignMode(input.chatId),
     store: deps.store,

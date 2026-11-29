@@ -171,6 +171,12 @@ export interface DesignAppScaffoldDeps {
   write(workspaceRoot: string, folder: string, files: ReadonlyMap<string, Buffer>, options: { admission: { signal: AbortSignal } }): Promise<MockWriteResult>;
   /** E2E only, in an unpackaged build: links a prepared node_modules into the new app, so no install reaches the network. */
   afterWrite?(workspaceRoot: string, folder: string): Promise<void>;
+  /**
+   * The launch fingerprint the folder has when it holds exactly `files`, worked
+   * out from those bytes (`writtenMockLaunchFingerprint`); null for files that
+   * can't be a design app. The approval needs the disk read to match it (S107).
+   */
+  launchFingerprint(workspaceRoot: string, folder: string, files: ReadonlyMap<string, Buffer>): Promise<string | null>;
   /** DESIGN.md's roots forget the workspace's detection, so they see the new app at once (S110). */
   invalidateRoots(workspaceRoot: string): void;
   /** `/` on the canvas (S113, `placeMockHome`). */
@@ -192,6 +198,10 @@ export interface DesignAppScaffoldDeps {
 /** Where `/` goes: the person's page on screen (checked by the caller), or the turn's pages (S84). */
 export type DesignAppScaffoldPage = { pageId: string } | { pages: Pick<DesignTurnPages, "resolver" | "show"> };
 
+export type ScaffoldPhase = "card" | "writing" | "app";
+
+type ScaffoldInFlight = { work: Promise<DesignAppScaffoldResult>; phase?: ScaffoldPhase; listeners: Set<(phase: ScaffoldPhase) => void> };
+
 export interface DesignAppScaffoldInput {
   workspaceId: string;
   chatId: string;
@@ -200,7 +210,7 @@ export interface DesignAppScaffoldInput {
   permission: WorkspaceGatePermission;
   page: DesignAppScaffoldPage;
   /** The tool's wait follows these: "card" waits for the card, "writing" and "app" for the start (S102). */
-  onPhase?(phase: "card" | "writing" | "app"): void;
+  onPhase?(phase: ScaffoldPhase): void;
   /** Ends only the caller's wait: an answered card's write, install and start go on. */
   signal?: AbortSignal;
 }
@@ -436,7 +446,8 @@ export class DesignAppServers {
   /** 3d: `/` placements waiting for their app to run, by app key. */
   private readonly homes = new Map<string, PendingHome>();
   /** 3d: one scaffold at a time per workspace; a second joins it. */
-  private readonly scaffolds = new Map<string, Promise<DesignAppScaffoldResult>>();
+  /** The scaffold in flight per workspace, its phase so far, and every caller's phase listener. */
+  private readonly scaffolds = new Map<string, ScaffoldInFlight>();
   private readonly presenceTimers = new Map<string, unknown>();
   private readonly jobWaiters = new Map<string, (view: DesignJobView) => void>();
   private readonly statusListeners = new Set<(snapshot: DesignAppsSnapshot) => void>();
@@ -530,7 +541,19 @@ export class DesignAppServers {
    * 3d (S103): the design app offer for a workspace with no web app; none for
    * one that has a web app (a design app included: it's then the ordinary app).
    */
-  private async readMockOffer(workspace: DesignWorkspace & { path: string }, detection: WebAppDetection): Promise<DesignMockOffer | undefined> {
+  /** Reads the offer again; `announce` broadcasts a changed one, so every chip shows what a scaffold just found. */
+  private async readMockOffer(
+    workspace: DesignWorkspace & { path: string },
+    detection: WebAppDetection,
+    options: { announce?: boolean } = {},
+  ): Promise<DesignMockOffer | undefined> {
+    const before = this.mockOffers.get(workspace.id);
+    const offer = await this.readMockOfferNow(workspace, detection);
+    if (options.announce && JSON.stringify(before) !== JSON.stringify(offer)) this.emit(workspace.id);
+    return offer;
+  }
+
+  private async readMockOfferNow(workspace: DesignWorkspace & { path: string }, detection: WebAppDetection): Promise<DesignMockOffer | undefined> {
     const kind = designTarget(detection).kind;
     if (!this.deps.mockInputs || (kind !== "react-nonweb" && kind !== "none")) {
       this.mockOffers.delete(workspace.id);
@@ -690,11 +713,30 @@ export class DesignAppServers {
    */
   async scaffold(input: DesignAppScaffoldInput): Promise<DesignAppScaffoldResult> {
     if (input.signal?.aborted) return { status: "problem", problem: { problem: "interrupted" } };
-    let work = this.scaffolds.get(input.workspaceId);
-    if (!work) {
-      work = this.runScaffold(input).finally(() => this.scaffolds.delete(input.workspaceId));
-      this.scaffolds.set(input.workspaceId, work);
+    let entry = this.scaffolds.get(input.workspaceId);
+    if (entry) {
+      // A joiner hears the phase the scaffold is at, then every later one.
+      if (input.onPhase) {
+        entry.listeners.add(input.onPhase);
+        if (entry.phase) input.onPhase(entry.phase);
+      }
+    } else {
+      const created: ScaffoldInFlight = { work: Promise.resolve({ status: "problem", problem: { problem: "interrupted" } }), listeners: new Set(input.onPhase ? [input.onPhase] : []) };
+      const onPhase = (phase: ScaffoldPhase) => {
+        created.phase = phase;
+        for (const listener of created.listeners) {
+          try {
+            listener(phase);
+          } catch {
+            // A listener never changes the scaffold.
+          }
+        }
+      };
+      created.work = this.runScaffold({ ...input, onPhase }).finally(() => this.scaffolds.delete(input.workspaceId));
+      this.scaffolds.set(input.workspaceId, created);
+      entry = created;
     }
+    const work = entry.work;
     const signal = input.signal;
     if (!signal) return work;
     return new Promise<DesignAppScaffoldResult>((resolve, reject) => {
@@ -726,7 +768,7 @@ export class DesignAppServers {
     // The person's own ask finds a Node installed since the last look (S112).
     if (input.by === "person") this.deps.clearToolchainCache?.();
     const cached = await this.detectFor(workspace.id, workspacePath);
-    const offer = await this.readMockOffer(workspace, cached.detection);
+    const offer = await this.readMockOffer(workspace, cached.detection, { announce: true });
     if (!offer) {
       // A workspace with a web app (a design app included) is that app's.
       const existing = designTarget(cached.detection);
@@ -734,7 +776,7 @@ export class DesignAppServers {
       return problem({ problem: "scaffold-refused", why: "has-web-app" });
     }
     if (offer.offer === "existing") return { status: "existing", root: offer.folder, app: this.statusWith(workspace.id, offer.folder) };
-    if (offer.offer === "refused") return problem({ problem: "scaffold-refused", why: offer.why });
+    if (offer.offer === "refused") return problem({ problem: "scaffold-refused", why: offer.why, ...(offer.folder ? { folder: offer.folder } : {}) });
     const kind: DesignMockKind = offer.offer;
     const folder = offer.folder;
 
@@ -766,7 +808,7 @@ export class DesignAppServers {
     }
 
     input.onPhase?.("writing");
-    const failed = (step: "template" | "write" | "verify" | "design-md"): DesignAppScaffoldResult => {
+    const failed = (step: "template" | "changed" | "write" | "verify" | "design-md"): DesignAppScaffoldResult => {
       this.reportScaffold(kind, "failed");
       return problem({ problem: "scaffold-failed", step });
     };
@@ -783,6 +825,19 @@ export class DesignAppServers {
       // The workspace is still there, with the same folder and write access, after the card's wait.
       const current = await this.deps.workspace(workspace.id);
       if (!runnable(current) || current.path !== workspacePath || current.permission === "read-only") return failed("write");
+      // S103 and S104 again, under the admission (S104 checks twice): the card may have
+      // been open for minutes, and the workspace may have changed under it.
+      const recheck = await this.detectFor(workspace.id, workspacePath);
+      const again = await this.readMockOffer(current, recheck.detection, { announce: true });
+      if (!again) {
+        this.reportScaffold(kind, "failed");
+        return problem({ problem: "scaffold-refused", why: "has-web-app" });
+      }
+      if (again.offer === "refused") {
+        this.reportScaffold(kind, "failed");
+        return problem({ problem: "scaffold-refused", why: again.why, ...(again.folder ? { folder: again.folder } : {}) });
+      }
+      if (!sameMockOffer(offer, again)) return failed("changed");
       const source = offer.offer === "react-nonweb" ? offer.source : undefined;
       config = await scaffold.config(workspacePath, {
         kind,
@@ -792,22 +847,28 @@ export class DesignAppServers {
       });
       designMd = source !== undefined ? await scaffold.draft(workspacePath, source) : { designMd: "starter", styleSources: [], reason: "no-tokens" };
       if (admission.signal.aborted) return failed("write");
-      const result = await scaffold.write(workspacePath, folder, mockFiles(template.files, config, designMd), { admission });
+      const files = mockFiles(template.files, config, designMd);
+      const result = await scaffold.write(workspacePath, folder, files, { admission });
       if (!result.ok) return failed(result.step);
       written = result;
       await scaffold.afterWrite?.(workspacePath, folder);
+
+      // Approve exactly what the card showed (S107), still under the admission: the
+      // folder's launch files, read from disk now, must hash to what the written
+      // bytes give. Anything changed or added since, a script, an rc file or a
+      // config, approves nothing, and the next start asks with the launch card.
+      if (admission.signal.aborted) return failed("verify");
+      const fresh = await this.detectFor(workspace.id, workspacePath);
+      const app = this.resolveApp(fresh.detection, fresh.config, folder);
+      if (!app || !app.mock) return failed("verify");
+      const [surface, shown] = await Promise.all([this.deps.fingerprint(workspacePath, app), scaffold.launchFingerprint(workspacePath, folder, files)]);
+      if ("problem" in surface || shown === null) return failed("verify");
+      const stored = await this.deps.records.approveShown(workspace.id, folder, { script: app.script!, installShown: true }, shown, surface.fingerprint);
+      if (!stored) return failed("verify");
     } finally {
       admission.release();
     }
 
-    // Approve exactly what was written and verified (S107): the launch card won't follow.
-    const fresh = await this.detectFor(workspace.id, workspacePath);
-    const app = this.resolveApp(fresh.detection, fresh.config, folder);
-    if (!app || !app.mock) return failed("verify");
-    const surface = await this.deps.fingerprint(workspacePath, app);
-    if ("problem" in surface) return failed("verify");
-    const stored = await this.deps.records.approveShown(workspace.id, folder, { script: app.script!, installShown: true }, surface.fingerprint, surface.fingerprint);
-    if (!stored) return failed("verify");
     this.reportScaffold(kind, "added");
     if (designMd.designMd === "drafted") {
       try {
@@ -2076,6 +2137,16 @@ function mockAppFor(folder: string): DetectedApp {
 const MAX_CARD_PACKAGES = 20;
 
 /** The scaffold card (S102): the folder, the files, the install and run commands, and the template's own packages. */
+/** Whether the offer read after the card is the one the card asked about: the same kind, folder and source. */
+function sameMockOffer(
+  shown: Extract<DesignMockOffer, { offer: "react-nonweb" | "starter" }>,
+  now: Exclude<DesignMockOffer, { offer: "refused" }>,
+): boolean {
+  if (now.offer !== shown.offer || now.folder !== shown.folder) return false;
+  if (shown.offer === "react-nonweb" && now.offer === "react-nonweb") return now.source === shown.source && now.shell === shown.shell && now.reactNative === shown.reactNative;
+  return true;
+}
+
 function scaffoldCard(
   input: Pick<DesignAppScaffoldInput, "chatId">,
   workspaceId: string,

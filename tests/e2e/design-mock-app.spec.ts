@@ -279,6 +279,7 @@ mock.describe("with live apps on", () => {
     const menu = await openMenu(page);
     await expect(menu.getByRole("menuitem")).toHaveText(["Add design app…", "Connect running server…"]);
     await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
     await waitForToastsToClear(page);
     await shootMenu(page, testInfo, "design-mock-chip-add");
     const again = await openMenu(page);
@@ -304,6 +305,7 @@ mock.describe("with live apps on", () => {
     await expect(menu).toContainText("This workspace's dev script hands off to a workspace runner.");
     await expect(menu.getByRole("menuitem")).toHaveText(["Connect running server…"]);
     await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
     expect(await exists(path.join(workspaceDir, "design-app"))).toBe(false);
   });
 });
@@ -320,10 +322,13 @@ mock.describe("with live apps on and no Node.js", () => {
     const menu = await openMenu(page);
     await menu.getByRole("menuitem", { name: "Add design app…", exact: true }).click();
     await expect(menu).toHaveCount(0);
+    // The closed chip says so too, and a screen reader hears it.
+    await expect(chip(page)).toHaveAccessibleName(/^Live app: can't add a design app\. Node\.js/u, { timeout: 20_000 });
     const after = await openMenu(page);
     await expect(after).toContainText("wasn't found. Install it from nodejs.org or Homebrew, then try again.");
     await expect(after.getByRole("menuitem", { name: "Retry", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
+    await expect(after).toHaveCount(0);
     await expect(anyScaffoldCard(page)).toHaveCount(0);
     expect(await exists(path.join(workspaceDir, "design-app"))).toBe(false);
     await waitForToastsToClear(page);
@@ -362,6 +367,7 @@ mock.describe("with live apps on and an install that fails", () => {
     await expect(after).toContainText("The design app's install needs the npm registry. Check your network or proxy, then Retry.");
     await expect(after.getByRole("menuitem", { name: "Retry", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
+    await expect(after).toHaveCount(0);
     await waitForToastsToClear(page);
     await shootMenu(page, testInfo, "design-mock-chip-install-failed");
   });

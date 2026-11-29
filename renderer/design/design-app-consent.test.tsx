@@ -261,6 +261,23 @@ test("a problem status from a person-started attempt shows one toast with the fi
   assert.equal(screen.queryByText("The app wasn't started: running it wasn't approved."), null);
 });
 
+test("3d: a design app's failed install toasts its network hint, never the tail; another app's toast has no hint", async () => {
+  installBotTestIpc();
+  render(
+    <>
+      <Toaster />
+      <DesignAppProblemToasts />
+    </>,
+  );
+  const tail = "npm http fetch GET https://registry.npmjs.org/react attempt 1 failed with ECONNREFUSED SECRET-LOOKING-TAIL";
+  broadcast([status({ appRoot: "design-app", mock: true, revision: 3, problem: { problem: "install-failed", exitCode: 1, tail } })]);
+  await screen.findByText(/needs the npm registry/u);
+  broadcast([status({ appRoot: "apps/web", revision: 4, problem: { problem: "install-failed", exitCode: 1, tail } })]);
+  await waitFor(() => assert.equal(screen.getAllByText(/^Installing the app's dependencies failed \(exit code 1\)/u).length, 2));
+  assert.equal(screen.getAllByText(/needs the npm registry/u).length, 1, "only the design app's toast has the hint");
+  assert.equal(document.body.textContent?.includes("SECRET-LOOKING-TAIL"), false);
+});
+
 // ── 2c: the attach card (D10) ──
 
 type AttachRequest = Extract<DesignAppConsentRequest, { kind: "attach" }>;

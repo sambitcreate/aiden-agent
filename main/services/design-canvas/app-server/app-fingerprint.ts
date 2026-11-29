@@ -272,3 +272,54 @@ async function readSurface(workspaceRoot: string, app: DetectedApp): Promise<Lau
     dirs: { app: appDir, install: installDir, ids: { app: await dirId(appDir), install: await dirId(installDir) } },
   };
 }
+
+/**
+ * 3d (S107): the launch fingerprint a design app's folder has when it holds
+ * exactly `files`, the bytes the scaffold card showed and Aiden wrote, worked
+ * out from those bytes rather than read back from disk. It follows
+ * `readSurface` for an npm app whose lockfile is in its own folder: the dev
+ * script and its pre and post scripts, the install lifecycle scripts, the
+ * lockfile, every rc file (a missing one counts too) and the configs present.
+ * The scaffold approves the launch only when the folder on disk hashes to
+ * this, so the consent never covers a byte the card didn't show. `checkout` is
+ * the workspace's real path. Null for files that can't be a design app.
+ */
+export function writtenMockLaunchFingerprint(input: { checkout: string; folder: string; files: ReadonlyMap<string, Buffer> }): string | null {
+  const pkgBytes = input.files.get("package.json");
+  const lock = input.files.get("package-lock.json");
+  if (!pkgBytes || !lock || input.files.has(".yarnrc.yml")) return null;
+  const pkg = parsePackageJson(pkgBytes.toString("utf8"));
+  const script = "dev";
+  if (!pkg || scriptText(pkg, script) === null) return null;
+  const scripts: Record<string, string | null> = {};
+  for (const name of [script, `pre${script}`, `post${script}`, ...INSTALL_LIFECYCLE]) scripts[`app:${name}`] = scriptText(pkg, name);
+  for (const name of INSTALL_LIFECYCLE) scripts[`install:${name}`] = scriptText(pkg, name);
+  const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const named = (name: string) => `${input.folder}/${name}`;
+  const files: Array<[string, string]> = [[named("package-lock.json"), sha(lock)]];
+  for (const name of RC_FILES) {
+    const bytes = input.files.get(name);
+    files.push([named(name), bytes ? sha(bytes) : "missing"]);
+  }
+  for (const name of CONFIG_FILES) {
+    const bytes = input.files.get(name);
+    if (bytes) files.push([named(name), sha(bytes)]);
+  }
+  const info = { name: "npm" as const, source: "lockfile" as const, lockfile: "package-lock.json", lockfileLevelsUp: 0 };
+  const install = installCommand(info);
+  const run = runScriptCommand(info, script);
+  return launchFingerprint({
+    checkout: input.checkout,
+    appRoot: input.folder,
+    installRoot: input.folder,
+    lockfileLevelsUp: 0,
+    manager: "npm",
+    script,
+    scripts,
+    packageManager: { app: pkg.packageManager, install: pkg.packageManager },
+    devEngines: { app: pkg.devEngines, install: pkg.devEngines },
+    installArgv: [install.command, ...install.args],
+    runArgv: [run.command, ...run.args],
+    files,
+  });
+}

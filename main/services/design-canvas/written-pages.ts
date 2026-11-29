@@ -357,7 +357,13 @@ export async function isShowablePage(workspaceRoot: string, relativePath: string
 }
 
 /** A route an app frame shows: written-route placement's unit (S83). */
-export type WrittenAppRoute = { appRoot: string; route: string };
+/**
+ * One app route to place. `evenIfRemoved` (3d, S113: a new design app's `/`)
+ * places it although the person took that route off the canvas before: the
+ * route named an earlier app in the same folder, and the person just asked
+ * for this one.
+ */
+export type WrittenAppRoute = { appRoot: string; route: string; evenIfRemoved?: true };
 
 /** What a turn resolves written route files against (S83), read once per turn. */
 export type WrittenRouteData = {
@@ -479,11 +485,12 @@ export function placeWrittenAppRoutes(
   const placedIds: string[] = [];
   const added: number[] = [];
   const takenOff = new Set(doc.removedAppRoutes ?? []);
-  for (const { appRoot, route } of routes) {
+  for (const { appRoot, route, evenIfRemoved } of routes) {
     const shown = next.frames.some(
       (frame) => frame.kind === "app" && frame.pageId === view.pageId && (frame.appRoot ?? ".") === appRoot && (frame.route ?? "/") === route,
     );
-    if (shown || takenOff.has(appRouteKey(appRoot, route))) continue;
+    const key = appRouteKey(appRoot, route);
+    if (shown || (takenOff.has(key) && !evenIfRemoved)) continue;
     const viewport = { ...APP_DEFAULT_VIEWPORT };
     const scale = fitAppScale(viewport, 0.5, DESIGN_CANVAS_LIMITS.maxSize);
     const placed = placeFrame(
@@ -504,6 +511,12 @@ export function placeWrittenAppRoutes(
     );
     if ("error" in placed) break;
     next = placed.doc;
+    // A route a frame shows again is no longer taken off.
+    if (takenOff.has(key)) {
+      const kept = (next.removedAppRoutes ?? []).filter((entry) => entry !== key);
+      const { removedAppRoutes: _gone, ...rest } = next;
+      next = kept.length > 0 ? { ...rest, removedAppRoutes: kept } : rest;
+    }
     placedIds.push(placed.id);
     added.push(viewport.width);
   }

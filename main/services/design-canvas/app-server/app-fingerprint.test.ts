@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { detectWebApp } from "./app-detect.js";
-import { folderIdentity, hashBounded, launchDirsUnchanged, readLaunchSurface } from "./app-fingerprint.js";
+import { folderIdentity, hashBounded, launchDirsUnchanged, readLaunchSurface, writtenMockLaunchFingerprint } from "./app-fingerprint.js";
+import { readTemplate } from "./mock-app.js";
 import type { DetectedApp } from "./app-server-core.js";
 
 const skip = process.platform === "win32" ? "POSIX file types" : false;
@@ -232,4 +233,37 @@ test("hashBounded hashes a regular file and refuses links, folders and oversize 
   assert.deepEqual(await hashBounded(root, 10), { unreadable: true });
   await symlink(path.join(root, "a.txt"), path.join(root, "link.txt"));
   assert.deepEqual(await hashBounded(path.join(root, "link.txt"), 10), { unreadable: true });
+});
+
+test("a design app folder holding exactly the template reads back as the fingerprint its bytes give; any changed launch byte reads otherwise", { skip }, async (t) => {
+  const template = await readTemplate(path.resolve("resources/design-app-template"));
+  assert.ok(template.ok);
+  const root = await workspace(t);
+  await put(root, "README.md", "# desk\n");
+  for (const [rel, bytes] of template.files) {
+    await mkdir(path.dirname(path.join(root, "design-app", rel)), { recursive: true });
+    await writeFile(path.join(root, "design-app", rel), bytes);
+  }
+  const expected = writtenMockLaunchFingerprint({ checkout: root, folder: "design-app", files: template.files });
+  assert.ok(expected);
+  const read = async () => (await surfaceOf(root, await webApp(root, "design-app"))).fingerprint;
+  assert.equal(await read(), expected, "the disk read and the bytes agree");
+
+  const pkgFile = path.join(root, "design-app", "package.json");
+  const original = template.files.get("package.json")!.toString("utf8");
+  for (const [what, change, undo] of [
+    ["a predev script", () => writeFile(pkgFile, JSON.stringify({ ...JSON.parse(original), scripts: { ...JSON.parse(original).scripts, predev: "node steal.js" } })), () => writeFile(pkgFile, original)],
+    ["an .npmrc without ignore-scripts", () => writeFile(path.join(root, "design-app", ".npmrc"), "audit=false\n"), () => writeFile(path.join(root, "design-app", ".npmrc"), template.files.get(".npmrc")!)],
+    ["a vite.config.ts beside vite.config.js", () => writeFile(path.join(root, "design-app", "vite.config.ts"), "export default {}\n"), () => rm(path.join(root, "design-app", "vite.config.ts"))],
+    ["a .yarnrc", () => writeFile(path.join(root, "design-app", ".yarnrc"), "x\n"), () => rm(path.join(root, "design-app", ".yarnrc"))],
+    ["a changed lockfile", () => writeFile(path.join(root, "design-app", "package-lock.json"), "{}"), () => writeFile(path.join(root, "design-app", "package-lock.json"), template.files.get("package-lock.json")!)],
+  ] as const) {
+    await change();
+    assert.notEqual(await read(), expected, what);
+    await undo();
+    assert.equal(await read(), expected, `${what}, undone`);
+  }
+  // Another checkout with the same bytes is another consent.
+  assert.notEqual(writtenMockLaunchFingerprint({ checkout: `${root}-other`, folder: "design-app", files: template.files }), expected);
+  assert.equal(writtenMockLaunchFingerprint({ checkout: root, folder: "design-app", files: new Map([["package.json", Buffer.from("{}")]]) }), null);
 });

@@ -594,12 +594,16 @@ test("3d: scaffold counts toward four starts a turn", async () => {
 });
 
 test("3d: scaffold refuses with the refusal's message, and a decline tells Aiden not to ask again", async () => {
-  const { servers, run } = harness();
+  let resets = 0;
+  const { servers, run } = harness({ onScaffolded: () => resets++ });
   servers.scaffoldAnswer = async () => ({ status: "problem", problem: { problem: "scaffold-refused", why: "in-workspaces" } });
   const refused = await run({ action: "scaffold" });
   assert.equal(refused.status, "refused");
   assert.equal(refused.why, "in-workspaces");
-  assert.match(String(refused.message), /!design-app/u);
+  assert.match(String(refused.message), /"!design-app"/u);
+  // The folder the refusal names is the one to exclude, not the first one.
+  servers.scaffoldAnswer = async () => ({ status: "problem", problem: { problem: "scaffold-refused", why: "in-workspaces", folder: "design-app-2" } });
+  assert.match(String((await run({ action: "scaffold" })).message), /"!design-app-2"/u);
 
   servers.scaffoldAnswer = async () => ({ status: "problem", problem: { problem: "consent-declined" } });
   const declined = await run({ action: "scaffold" });
@@ -612,6 +616,8 @@ test("3d: scaffold refuses with the refusal's message, and a decline tells Aiden
   assert.equal(existing.status, "existing");
   assert.equal(existing.root, "design-app");
   assert.match(String(existing.next), /start/u);
+  // A design app the person added meanwhile is new to the turn too: its route writes find it.
+  assert.equal(resets, 1, "existing resets the turn's routes; a refusal or a decline doesn't");
 });
 
 test("3d: scaffold with stillAvailable false or no write access does nothing", async () => {

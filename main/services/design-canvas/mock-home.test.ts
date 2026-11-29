@@ -6,7 +6,7 @@ import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import type { DesignCanvas, DesignFrame } from "../../../renderer/shared/design-canvas/schema.js";
+import { appRouteKey, type DesignCanvas, type DesignFrame } from "../../../renderer/shared/design-canvas/schema.js";
 import { placeMockHome, type MockHomeDeps } from "./mock-home.js";
 import { DesignCanvasStore, DesignChatCanvases } from "./store.js";
 import { DesignCanvasViews, designTurnPages } from "./views.js";
@@ -86,4 +86,21 @@ test("a chat that left design mode before the write places nothing", async (t) =
   assert.equal(await placeMockHome(h.input(), leaving), "refused");
   assert.deepEqual(homeFrames(await h.workspaceStore.get("ws-1")), []);
   assert.deepEqual(h.added, []);
+});
+
+test("a new design app's / lands even where an earlier design-app's / was taken off the canvas", async (t) => {
+  const h = await harness(t);
+  // A design app of the same folder came and went: the person removed its / frame, then deleted the folder.
+  const frame = (id: string, route: string): DesignFrame => ({
+    id, kind: "app", title: route, appRoot: "design-app", route, viewport: { width: 1280, height: 800 }, scale: 0.5, x: 0, y: 0, w: 640, h: 418, pageId: "page-1", createdBy: "aiden",
+  });
+  await h.store.update("chat-1", (doc) => ({ ...doc, frames: [frame("old-home", "/"), frame("old-settings", "/settings")] }));
+  const placed = await h.workspaceStore.get("ws-1");
+  await h.workspaceStore.save("ws-1", { ...placed, frames: [] }, placed.revision);
+  assert.deepEqual((await h.workspaceStore.get("ws-1")).removedAppRoutes, [appRouteKey("design-app", "/"), appRouteKey("design-app", "/settings")]);
+  assert.equal(await placeMockHome(h.input(), h.deps), "placed");
+  const doc = await h.workspaceStore.get("ws-1");
+  assert.equal(homeFrames(doc).length, 1);
+  assert.deepEqual(doc.removedAppRoutes, [appRouteKey("design-app", "/settings")], "only / is shown again; another taken-off route stays off");
+  assert.deepEqual(h.added, [1280]);
 });

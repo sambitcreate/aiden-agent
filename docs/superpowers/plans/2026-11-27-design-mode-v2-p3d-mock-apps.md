@@ -1128,6 +1128,24 @@ Built 2026-11-27 on `t3/design-mode-v2-p3d`, Tasks 0–12 in order, test first, 
 
 - **The flag-on v1 run.** With `AIDEN_E2E_DESIGN_LIVE_ALL=1`, `design-canvas.spec.ts`'s "pages Aiden writes land on the canvas by themselves…" fails as S114 intends (a `design/` page no longer lands with live apps on), so it skips under that variable; `design-mock-app.spec.ts` case G covers the flag-on side.
 
+### Code review round 1 (2026-11-29)
+
+Two reviewers on `6568a4246` (main and security; renderer). Fixed, test first:
+
+- **The scaffold's approval is bound to the card (blocker).** `runScaffold` passed the disk read's fingerprint as both `shown` and `current`. Now `writtenMockLaunchFingerprint` works the fingerprint out from the written bytes, and the disk read must match it under the admission.
+- **S103 and S104 run again under the admission** after the card. A change refuses, or answers `scaffold-failed` `changed`, before anything is written.
+- **Reserved globals** are left out of `aiden.mock.json` (they made `vite.config.js` refuse to start).
+- **`scaffold-refused` carries `folder`**, so `in-workspaces` names `design-app-2`… correctly. A changed offer is broadcast, so every chip shows it.
+- **A joining scaffold hears the current phase**, then every later one.
+- **`kept` names a file a failed write left emptied.**
+- **The chip** drops a scaffold problem on any newer snapshot. It shows a toolchain problem, or a refusal the person's own ask met, on the closed chip (problem tone and the trigger's name) and announces it. It hides Add design app… and Retry while a scaffold runs, and the trigger says "Adding design app…".
+- **`design_app scaffold`'s `existing` resets the turn's written routes**, as `scaffolded` does.
+- **`/` lands past an earlier design app's taken-off `/`.**
+- **E2E** waits for each menu to close after Escape. The Node-missing case checks the closed chip's name.
+- **Docs.** A Not now holds for the workspace until a restart. A failed write's message is a notice or Aiden's reply.
+
+Pushed back: a `preload.test.ts` matching `PRELOAD_NAME`. With reserved names left out, a global from a test file only adds a stub and can't stop the start.
+
 ### Results
 
 Host (macOS), 2026-11-28 and 2026-11-29:
