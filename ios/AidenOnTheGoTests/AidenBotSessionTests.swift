@@ -1625,6 +1625,34 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(rows[3], .memoryUpdated(id: "u3"))
     }
 
+    /// Revision 71 (`bot:memory-text`): the line says what was saved, each
+    /// collapsed update's fact once and in order; without text (an older Mac)
+    /// it stays the plain "Saved to memory".
+    func testMemoryCaptionSaysWhatWasSavedWhenTheMacSends() throws {
+        let entries: [AidenBotSessionEntry] = [
+            message("m1", .user, "No mushrooms, and I eat early"),
+            .memoryUpdate(id: "u1", createdAt: nil, text: "No mushrooms"),
+            .memoryUpdate(id: "u2", createdAt: nil, text: "  "),
+            .memoryUpdate(id: "u3", createdAt: nil, text: "Dinner at 6"),
+            .memoryUpdate(id: "u4", createdAt: nil, text: "No mushrooms"),
+            message("m2", .assistant, "Noted."),
+            .memoryUpdate(id: "u5", createdAt: nil),
+        ]
+        let rows = AidenBotTranscriptRow.rows(for: entries)
+        XCTAssertEqual(rows.map(\.id), ["m1", "u1", "m2", "u5"])
+        guard case let .memoryUpdated(_, texts) = rows[1] else { return XCTFail("\(rows[1])") }
+        XCTAssertEqual(AidenBotTranscriptRow.memoryLine(texts), "Saved to memory: No mushrooms, Dinner at 6")
+        guard case let .memoryUpdated(_, olderTexts) = rows[3] else { return XCTFail("\(rows[3])") }
+        XCTAssertEqual(AidenBotTranscriptRow.memoryLine(olderTexts), "Saved to memory")
+
+        // A text-less update first still lets a later one in the run name its fact.
+        let late = AidenBotTranscriptRow.rows(for: [
+            .memoryUpdate(id: "a", createdAt: nil),
+            .memoryUpdate(id: "b", createdAt: nil, text: "Walks at noon"),
+        ])
+        XCTAssertEqual(late, [.memoryUpdated(id: "a", texts: ["Walks at noon"])])
+    }
+
     private func dated(_ id: String, _ raw: String) -> AidenBotSessionEntry {
         .message(AidenBotSessionMessage(
             id: id, role: .assistant, text: "Hi", createdAt: AidenRemoteTimestamp(rawValue: raw), label: nil, interrupted: false

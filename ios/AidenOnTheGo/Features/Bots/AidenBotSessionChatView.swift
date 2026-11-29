@@ -885,8 +885,8 @@ struct AidenBotSessionChatView: View {
         switch row {
         case let .entry(entry):
             entryView(entry, model: model)
-        case .memoryUpdated:
-            AidenBotMemoryUpdatedCaption {
+        case let .memoryUpdated(_, texts):
+            AidenBotMemoryUpdatedCaption(texts: texts) {
                 profileOpensMemory = true
                 isShowingProfile = true
             }

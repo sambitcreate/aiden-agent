@@ -157,8 +157,14 @@ enum AidenDemoFull {
             "entries": [
                 [
                     "type": "message", "id": "entry_\(host.botId)_1", "role": "user",
-                    "text": "What is left before Friday?",
+                    "text": "What is left before Friday? And no deploys after 5 PM.",
                     "createdAt": timestamp(now.addingTimeInterval(-90)),
+                ],
+                // Revision 71 (`bot:memory-text`): what the Bot saved.
+                [
+                    "type": "memory_update", "id": "entry_\(host.botId)_2",
+                    "text": "No deploys after 5 PM",
+                    "createdAt": timestamp(now.addingTimeInterval(-80)),
                 ],
             ],
             "hasOlder": false,

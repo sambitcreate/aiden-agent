@@ -1061,29 +1061,42 @@ actor AidenBotOutboxStore {
 }
 
 /// One row of the durable Bot transcript. Consecutive `memory_update` entries
-/// collapse into one quiet "Saved to memory" line.
+/// collapse into one quiet "Saved to memory" line, which carries what each
+/// saved when the Mac said (revision 71, `bot:memory-text`).
 enum AidenBotTranscriptRow: Equatable, Identifiable {
     case entry(AidenBotSessionEntry)
-    case memoryUpdated(id: String)
+    case memoryUpdated(id: String, texts: [String] = [])
 
     var id: String {
         switch self {
         case let .entry(entry): entry.id
-        case let .memoryUpdated(id): id
+        case let .memoryUpdated(id, _): id
         }
     }
 
     static func rows(for entries: [AidenBotSessionEntry]) -> [Self] {
         var rows: [Self] = []
         for entry in entries {
-            if case let .memoryUpdate(id, _, _) = entry {
-                if case .memoryUpdated = rows.last { continue }
-                rows.append(.memoryUpdated(id: id))
+            if case let .memoryUpdate(id, _, text) = entry {
+                let saved = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if case let .memoryUpdated(firstId, texts) = rows.last {
+                    guard !saved.isEmpty, !texts.contains(saved) else { continue }
+                    rows[rows.count - 1] = .memoryUpdated(id: firstId, texts: texts + [saved])
+                } else {
+                    rows.append(.memoryUpdated(id: id, texts: saved.isEmpty ? [] : [saved]))
+                }
             } else {
                 rows.append(.entry(entry))
             }
         }
         return rows
+    }
+
+    /// The line a memory row reads: "Saved to memory: no mushrooms", or just
+    /// "Saved to memory" when an older Mac sent no text.
+    static func memoryLine(_ texts: [String]) -> String {
+        guard !texts.isEmpty else { return AidenBotSessionCopy.memoryUpdated }
+        return "\(AidenBotSessionCopy.memoryUpdated): \(texts.joined(separator: ", "))"
     }
 }
 
