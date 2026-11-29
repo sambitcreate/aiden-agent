@@ -1146,6 +1146,8 @@ Two reviewers on `6568a4246` (main and security; renderer). Fixed, test first:
 
 Pushed back: a `preload.test.ts` matching `PRELOAD_NAME`. With reserved names left out, a global from a test file only adds a stub and can't stop the start.
 
+After the fixes, `design-mock-app.spec.ts` and `design-app-status.spec.ts` passed 16/16 in Space `aiden-p3d-2` with no retries.
+
 ### Results
 
 Host (macOS), 2026-11-28 and 2026-11-29:
