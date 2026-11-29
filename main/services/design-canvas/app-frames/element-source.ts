@@ -1,5 +1,5 @@
 // Resolving a page-reported source in main (design mode v2 Phase 4a, S120,
-// S143, S150, S151). A live frame's bridge reports where an element came from
+// S143, S166, S167). A live frame's bridge reports where an element came from
 // (the React walk's path and line, or a `data-aiden-src` stamp). The page runs
 // first and can say anything (S11), so a path is shown, sent or used only
 // after this resolves it to a workspace-relative file:
@@ -7,11 +7,11 @@
 // - an app-relative path is resolved inside the app root. A `base:
 //   "workspace"` path (a design app's `ws:` stamp, S111) resolves inside the
 //   workspace only when main itself finds the stored app root is a design app
-//   (S150); for any other app it refuses. A design page's stamp comes with app
+//   (S166); for any other app it refuses. A design page's stamp comes with app
 //   root ".", the workspace itself;
 // - hidden segments, `node_modules` (in any case), protected credential paths
 //   and files that aren't source or style files refuse;
-// - the file is opened once, and that open is the check (S151): macOS refuses
+// - the file is opened once, and that open is the check (S167): macOS refuses
 //   a link anywhere on the path (`O_NOFOLLOW_ANY`); elsewhere the open handle's
 //   own real path (Linux names it through `/proc/self/fd`) must be exactly the
 //   expected path under the workspace's real path. A folder swapped for a link
@@ -106,7 +106,7 @@ async function openedLineCount(expected: string, race?: ElementSourceRace): Prom
 
 /**
  * A page-reported source as a workspace-relative `{path, line?}`, or null when
- * it can't be named under S143's, S150's and S151's rules.
+ * it can't be named under S143's, S166's and S167's rules.
  */
 export async function resolveElementSource(
   workspaceRoot: string,
@@ -127,7 +127,7 @@ export async function resolveElementSource(
   } catch {
     return null;
   }
-  // S150: the page's word that a path is workspace-based counts only for a design app.
+  // S166: the page's word that a path is workspace-based counts only for a design app.
   if (request.base === "workspace" && !(await isDesignAppRoot(realRoot, request.appRoot))) return null;
 
   const count = await openedLineCount(path.join(realRoot, ...segments), race);

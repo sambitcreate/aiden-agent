@@ -1598,7 +1598,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     if (!root) return unavailable;
     // A design page's stamp is relative to the workspace, which is its root.
     // An app frame's page may claim a workspace base, which counts only for a
-    // design app main finds on disk (S150): resolveElementSource decides.
+    // design app main finds on disk (S166): resolveElementSource decides.
     return resolveElementSource(root, {
       appRoot: frame.kind === "app" ? frame.appRoot! : ".",
       path: raw.path,

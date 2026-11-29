@@ -113,7 +113,7 @@ async function mockFolderState(realRoot: string, folder: string): Promise<MockFo
 }
 
 /**
- * 4a (S150): whether an app root is a design app, from main's own look at the
+ * 4a (S166): whether an app root is a design app, from main's own look at the
  * disk: one of `MOCK_FOLDERS`, a real folder whose package.json carries the
  * marker. Only this lets a page's workspace-based source stamp resolve outside
  * its app root; what the page says about itself never does.
