@@ -43,13 +43,43 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
         XCTAssertEqual(tile("Git", in: app).value as? String, "2", "Git doesn't count the uncommitted files")
 
         tile("Git", in: app).tap()
-        XCTAssertTrue(app.navigationBars["Git"].waitForExistence(timeout: 10), "Git didn't open")
-        app.navigationBars["Git"].buttons.firstMatch.tap()
+        // The Git page is titled with the branch it is on.
+        XCTAssertTrue(app.buttons["git-more"].waitForExistence(timeout: 10), "Git didn't open")
+        app.buttons["BackButton"].firstMatch.tap()
 
         XCTAssertTrue(tile("Artifacts", in: app).waitForExistence(timeout: 10))
         tile("Artifacts", in: app).tap()
         XCTAssertTrue(app.navigationBars["Artifacts"].waitForExistence(timeout: 10), "Artifacts didn't open")
-        XCTAssertTrue(app.staticTexts["Artifacts are coming"].exists, "Artifacts doesn't say they're coming")
+    }
+
+    /// The Artifacts tile lists the workspace's pages newest first, and a page
+    /// opens in the sandboxed viewer.
+    func testArtifactsListsThePagesAndOpensOne() throws {
+        for appearance in [AidenStateMatrix.Appearance.light, .dark] {
+            let app = try openWorkspace(appearance: appearance)
+            tile("Artifacts", in: app).tap()
+            XCTAssertTrue(app.navigationBars["Artifacts"].waitForExistence(timeout: 10), "Artifacts didn't open")
+
+            let page = { (title: String) in
+                app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+            }
+            let newest = page("Release checklist")
+            XCTAssertTrue(newest.waitForExistence(timeout: 10), "The workspace's pages didn't list")
+            let older = page("Weekly metrics")
+            XCTAssertTrue(older.exists)
+            XCTAssertLessThan(newest.frame.minY, older.frame.minY, "The newest page isn't first")
+            XCTAssertTrue((newest.value as? String)?.hasPrefix("Updated") == true, "A page doesn't say when it changed")
+            AidenStateMatrix.capture("16-workspace-artifacts-\(appearance.rawValue)", in: self)
+
+            newest.tap()
+            let body = app.staticTexts["Saved by Aiden in this workspace."].firstMatch
+            XCTAssertTrue(body.waitForExistence(timeout: 20), "The page didn't open in the viewer")
+            // The page reads as present before it paints; the spinner leaves once it shows.
+            let painting = app.activityIndicators.matching(NSPredicate(format: "label BEGINSWITH %@", "Loading")).firstMatch
+            XCTAssertTrue(painting.waitForNonExistence(timeout: 10), "The page never finished drawing")
+            AidenStateMatrix.capture("16-workspace-artifact-viewer-\(appearance.rawValue)", in: self)
+            app.terminate()
+        }
     }
 
     func testChangingAccessAsksFirstAndKeepsTheChoice() throws {
@@ -120,7 +150,7 @@ final class AidenWorkspaceDetailRunUITests: XCTestCase {
 
             if !review.isHittable { app.swipeUp() }
             review.tap()
-            XCTAssertTrue(app.navigationBars["Git"].waitForExistence(timeout: 10), "Review didn't open Git")
+            XCTAssertTrue(app.buttons["git-more"].waitForExistence(timeout: 10), "Review didn't open Git")
             app.terminate()
         }
     }
