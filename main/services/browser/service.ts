@@ -57,7 +57,7 @@ import {
   browserPageCaptureBounds,
   browserCropBounds,
   browserCaptureCssViewport,
-  browserStoreFillMeasurement,
+  BrowserFillMeasurements,
   applyBrowserGuestIdentityHeaders,
   browserGuestUserAgent,
   browserLocalServers,
@@ -233,6 +233,7 @@ interface LiveTab {
   hold?: BrowserHold;
   /** Fields this tab has shown as sensitive, so a "show password" toggle can't uncover one. */
   sensitiveFields: SensitiveFieldMemory;
+  fillMeasurements: BrowserFillMeasurements;
   /** Reads the fields of a held tab while the person uses it (`watchHeldFields`). */
   heldFieldWatch?: { timer?: ReturnType<typeof setTimeout>; revision: number; observedDocument?: string; read(): void; invalidate(): void };
   /** A released document was never inspected. Later plaintext reads cannot recover its history. */
@@ -1283,6 +1284,7 @@ export class BrowserService {
         navigationSequence: 0,
         committedNavigation: 0,
         sensitiveFields: new SensitiveFieldMemory(),
+        fillMeasurements: new BrowserFillMeasurements(),
       };
       this.tabs.set(state.id, tab);
       workspace.state.tabs.push(state);
@@ -1598,7 +1600,8 @@ export class BrowserService {
       : tab.state.viewport;
   }
   private async applyEmulation(tab: LiveTab): Promise<void> {
-    const stored = tab.state.viewport;
+    // Taken before any await: a later pass or float transition supersedes this measurement.
+    const pass = tab.fillMeasurements.begin();
     const viewport = this.presentationViewport(tab);
     if (viewport.mode === "responsive")
       await this.send(tab, "Emulation.setDeviceMetricsOverride", {
@@ -1623,9 +1626,9 @@ export class BrowserService {
           : [{ name: "prefers-color-scheme", value: tab.state.appearance }],
     });
     if (viewport.mode === "fill")
-      browserStoreFillMeasurement(
+      tab.fillMeasurements.store(
+        pass,
         tab.state.viewport,
-        stored,
         await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", undefined, true),
       );
   }
@@ -2041,6 +2044,7 @@ export class BrowserService {
     // The renderer supplies bounds for either its sidebar slot or draggable chat overlay.
     // Keep the same sandboxed guest hidden until the destination slot is measured.
     this.hide(tab);
+    tab.fillMeasurements.invalidate();
     tab.floatingViewport =
       enabled && tab.state.viewport.mode === "fill"
         ? { ...tab.state.viewport, mode: "responsive" }

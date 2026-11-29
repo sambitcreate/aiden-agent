@@ -102,21 +102,31 @@ export function browserMeasuredViewport(value: unknown): { width: number; height
 }
 
 /**
- * Store a fill measurement only on the viewport it was taken for. A measurement
- * outlives its await, and by then a viewport command may have replaced the
- * viewport (a responsive preset, say); writing the old fill size into it would
- * resize that preset. Returns whether the size was stored.
+ * Decides which fill measurement may be stored. Every emulation pass takes a
+ * token before its first await, and a later pass or `invalidate()` (such as a
+ * float transition) supersedes all earlier tokens. A measurement outlives its
+ * await, so this keeps one that lands late from overwriting the size a newer
+ * presentation reported, even when both share the same saved viewport object.
  */
-export function browserStoreFillMeasurement(
-  current: { mode: string; width: number; height: number },
-  measuredFor: { mode: string; width: number; height: number },
-  measured: unknown,
-): boolean {
-  const size = browserMeasuredViewport(measured);
-  if (!size || current !== measuredFor || current.mode !== "fill") return false;
-  current.width = size.width;
-  current.height = size.height;
-  return true;
+export class BrowserFillMeasurements {
+  private latest = 0;
+  /** Start a presentation's pass; measurements from earlier passes can no longer be stored. */
+  begin(): number {
+    this.latest += 1;
+    return this.latest;
+  }
+  /** Supersede every pass in flight without starting a new one. */
+  invalidate(): void {
+    this.latest += 1;
+  }
+  /** Write `measured` into a fill `viewport` if `token` is still the latest pass. Returns whether it did. */
+  store(token: number, viewport: { mode: string; width: number; height: number }, measured: unknown): boolean {
+    const size = browserMeasuredViewport(measured);
+    if (token !== this.latest || !size || viewport.mode !== "fill") return false;
+    viewport.width = size.width;
+    viewport.height = size.height;
+    return true;
+  }
 }
 
 /** Native slot bounds include letterboxing; captures must contain only the scaled page. */

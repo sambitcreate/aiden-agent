@@ -10,7 +10,7 @@ import {
   browserRedactPreviewUrls,
   browserPageCaptureBounds,
   browserCropBounds,
-  browserStoreFillMeasurement,
+  BrowserFillMeasurements,
   browserMeasuredViewport,
   browserPartition,
   browserDeadline,
@@ -238,21 +238,40 @@ test("crops fail closed when the page size or guest zoom cannot be trusted", () 
     assert.throws(() => browserCropBounds(region, page, "fill", zoom, { width: 640, height: 480 }), /cannot be measured safely/);
 });
 
-test("a fill measurement that finishes after a viewport change leaves the new viewport's size alone", () => {
-  // present() started measuring the 560x550 fill slot; a viewport command then chose the iPhone 12 Pro preset.
-  const fill = { mode: "fill", width: 640, height: 480 };
+test("only the latest fill presentation's measurement is stored, even on the same saved viewport", () => {
+  const measurements = new BrowserFillMeasurements();
+  const viewport = { mode: "fill", width: 640, height: 480 };
+  // Two present() calls share the saved viewport object; the first one's 400x400 reading lands late.
+  const first = measurements.begin();
+  const second = measurements.begin();
+  assert.equal(measurements.store(second, viewport, { width: 912, height: 520 }), true);
+  assert.equal(measurements.store(first, viewport, { width: 400, height: 400 }), false);
+  assert.deepEqual(viewport, { mode: "fill", width: 912, height: 520 });
+});
+
+test("a float transition or a switch to a responsive preset drops a fill measurement in flight", () => {
+  const measurements = new BrowserFillMeasurements();
+  const viewport = { mode: "fill", width: 640, height: 480 };
+  const docked = measurements.begin();
+  measurements.invalidate();
+  assert.equal(measurements.store(docked, viewport, { width: 560, height: 550 }), false);
+  assert.deepEqual(viewport, { mode: "fill", width: 640, height: 480 });
+  // present() started measuring the fill slot; a viewport command then chose the iPhone 12 Pro preset.
+  const fill = measurements.begin();
   const preset = { mode: "responsive", width: 390, height: 844 };
-  assert.equal(browserStoreFillMeasurement(preset, fill, { width: 560, height: 550 }), false);
+  measurements.begin();
+  assert.equal(measurements.store(fill, preset, { width: 560, height: 550 }), false);
   assert.deepEqual(preset, { mode: "responsive", width: 390, height: 844 });
-  // A newer fill viewport keeps its own size too; only its own measurement may resize it.
-  const resized = { mode: "fill", width: 800, height: 600 };
-  assert.equal(browserStoreFillMeasurement(resized, fill, { width: 560, height: 550 }), false);
-  assert.deepEqual(resized, { mode: "fill", width: 800, height: 600 });
-  assert.equal(browserStoreFillMeasurement(fill, fill, { width: 560, height: 550 }), true);
-  assert.deepEqual(fill, { mode: "fill", width: 560, height: 550 });
-  // A hostile or malformed reading never changes the stored size.
-  assert.equal(browserStoreFillMeasurement(fill, fill, { width: 0, height: 550 }), false);
-  assert.deepEqual(fill, { mode: "fill", width: 560, height: 550 });
+});
+
+test("a fill measurement is stored only when it is a safe reading", () => {
+  const measurements = new BrowserFillMeasurements();
+  const viewport = { mode: "fill", width: 640, height: 480 };
+  for (const measured of [{ width: 0, height: 550 }, { width: 560, height: NaN }, { width: "560", height: 550 }, null])
+    assert.equal(measurements.store(measurements.begin(), viewport, measured), false);
+  assert.deepEqual(viewport, { mode: "fill", width: 640, height: 480 });
+  assert.equal(measurements.store(measurements.begin(), viewport, { width: 560, height: 550 }), true);
+  assert.deepEqual(viewport, { mode: "fill", width: 560, height: 550 });
 });
 
 test("nested accessibility and diagnostic URL properties do not expose preview capabilities", () => {
