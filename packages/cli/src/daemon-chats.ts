@@ -419,17 +419,6 @@ export function createDaemonChats(agentDir: string) {
             return { name: "aiden-memory", factory: () => undefined };
           });
         if (memory && "close" in memory && memory.close) closers.push(memory.close);
-        const extensions: InlineExtension[] = !memory ? [] : [
-          memory,
-          createTodoInlineExtension(),
-          createMcpExtension(agentDir),
-          createAdvisorInlineExtension({ agentDir }),
-          createArtifactsExtension(agentDir, { visuals }),
-        ];
-        if (!botAdmission && hasWorkspaceAccess) {
-          const web = await createWebSearchInlineExtension({ agentDir });
-          if (web) extensions.push(web);
-        }
         const agentsInstructions = botAdmission ? undefined : await createCliChatSessionInstructions({
           globalRoot: agentDir,
           workspaceRoot: hasWorkspaceAccess ? cwd : undefined,
@@ -438,8 +427,18 @@ export function createDaemonChats(agentDir: string) {
           revalidate: assertAuthority,
           onNotices: (notices) => send("chat:status", { streamId, phase: "agents_instructions_limited", notices }),
         }, entry.abort.signal);
-        const assertRequestAuthority = (signal?: AbortSignal) =>
-          agentsInstructions ? agentsInstructions.assertCurrent(signal) : assertAuthority(signal);
+        const assertRequestAuthority = agentsInstructions ? agentsInstructions.assertCurrent : assertAuthority;
+        const extensions: InlineExtension[] = !memory ? [] : [
+          memory,
+          createTodoInlineExtension(),
+          createMcpExtension(agentDir),
+          createAdvisorInlineExtension({ agentDir, assertAuthority: assertRequestAuthority }),
+          createArtifactsExtension(agentDir, { visuals }),
+        ];
+        if (!botAdmission && hasWorkspaceAccess) {
+          const web = await createWebSearchInlineExtension({ agentDir });
+          if (web) extensions.push(web);
+        }
         const additionalExtensions = extensions.map((extension): InlineExtension => ({
           name: extension.name,
           factory: (pi) => (typeof extension === "function" ? extension : extension.factory)(new Proxy(pi, { get(target, key, receiver) {

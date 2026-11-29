@@ -1968,3 +1968,184 @@ test("relocating a workspace before daemon compaction cancels both cached-prefix
   });
 });
 
+test("relocating or revoking a workspace during Advisor request preparation blocks consultation dispatch", async (t) => {
+  for (const mode of ["control", "getAuth", "onPayload"]) {
+    await t.test(`Advisor ${mode}`, async (t) => {
+      const { agentDir, wsDir: rawWsDir, relocatedDir, steps, requests } = await separatedWorkspaceFixture(t);
+      const wsDir = realpathSync(rawWsDir);
+      const runtime = await api.createCliModelRuntime(agentDir);
+      const model = runtime.getModel("cli-test", "test");
+      assert.ok(model);
+      const pinned = await api.captureCanonicalDirectoryIdentity(wsDir, { requireCanonicalPath: true });
+      const instructions = await api.createCliChatSessionInstructions({
+        globalRoot: agentDir,
+        workspaceRoot: wsDir,
+        userDataDir: agentDir,
+        chatId: `advisor-${mode}`,
+        revalidate: async () => api.assertCanonicalDirectoryIdentity(pinned),
+      });
+
+      let relocated = false;
+      const relocateWorkspace = () => {
+        if (relocated) return;
+        relocated = true;
+        renameSync(wsDir, relocatedDir);
+        symlinkSync(relocatedDir, wsDir);
+      };
+
+      let advisorOnPayloadRan = false;
+      if (mode === "onPayload") {
+        const rawProvider = runtime.getProvider("cli-test");
+        assert.ok(rawProvider);
+        const originalProviderStreamSimple = rawProvider.streamSimple.bind(rawProvider);
+        rawProvider.streamSimple = (requestModel, context, options) => {
+          if (JSON.stringify(context).includes("tool-free advisor")) {
+            return originalProviderStreamSimple(requestModel, context, {
+              ...options,
+              onPayload: async (payload, payloadModel) => {
+                advisorOnPayloadRan = true;
+                relocateWorkspace();
+                return options?.onPayload ? await options.onPayload(payload, payloadModel) : undefined;
+              },
+            });
+          }
+          return originalProviderStreamSimple(requestModel, context, options);
+        };
+      }
+
+      const settingsManager = api.daemonSettingsManager(wsDir, agentDir, { attended: true });
+      const loader = new api.DefaultResourceLoader({
+        cwd: wsDir,
+        agentDir,
+        settingsManager,
+        noContextFiles: true,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        // Intentionally omit explicit assertAuthority on Advisor to verify
+        // bindCliModelRuntimeAuthority propagates through ModelRegistry.
+        extensionFactories: [
+          instructions.extension,
+          api.createAdvisorInlineExtension({ agentDir }),
+        ],
+      });
+      await loader.reload();
+      const { session } = await api.createAgentSession({
+        cwd: wsDir,
+        agentDir,
+        settingsManager,
+        modelRuntime: runtime,
+        model,
+        sessionManager: api.SessionManager.inMemory(wsDir),
+        resourceLoader: loader,
+        tools: ["advisor"],
+      });
+      t.after(() => session.dispose());
+      await session.bindExtensions({ mode: "rpc" });
+      instructions.bindSession(session);
+
+      let getAuthCalls = 0;
+      if (mode === "getAuth") {
+        const originalGetAuth = runtime.getAuth.bind(runtime);
+        runtime.getAuth = async (...args) => {
+          getAuthCalls += 1;
+          if (getAuthCalls === 2) relocateWorkspace();
+          return originalGetAuth(...args);
+        };
+      }
+
+      steps.push(
+        callTool("advisor", { providerId: "cli-test", modelId: "test" }),
+        reply("Advisor guidance: stay the course."),
+        reply("Final answer after advisor review."),
+      );
+      await session.prompt("Please consult cli-test/test before answering.", { expandPromptTemplates: false });
+
+      if (mode === "control") {
+        assert.equal(requests.length, 3, "executor, advisor consultation, and final executor reply all ran");
+        assert.match(JSON.stringify(requests[1]), /tool-free advisor/u);
+        return;
+      }
+
+      assert.equal(relocated, true, `workspace relocation ran during Advisor ${mode}`);
+      if (mode === "getAuth") assert.ok(getAuthCalls >= 2, "Advisor credential resolution ran");
+      if (mode === "onPayload") assert.equal(advisorOnPayloadRan, true, "Advisor payload preparation ran");
+      assert.equal(requests.length, 1, `only the initial executor request ran; zero Advisor consultation requests reached the provider during ${mode}`);
+      assert.doesNotMatch(JSON.stringify(requests), /tool-free advisor/u);
+      const lastAssistant = session.messages.findLast((message) => message.role === "assistant");
+      assert.equal(lastAssistant?.stopReason, "error");
+      assert.match(lastAssistant?.errorMessage ?? "", /Workspace folder identity changed|AGENTS instruction root changed/u);
+    });
+  }
+
+  await t.test("extension runtime resolved via resolveRuntimeFromContext blocks caller transformHeaders and onPayload revocation", async (t) => {
+    for (const stage of ["transformHeaders", "onPayload"]) {
+      await t.test(`relocation during ${stage}`, async (t) => {
+        const { agentDir, wsDir: rawWsDir, relocatedDir, requests } = await separatedWorkspaceFixture(t);
+        const wsDir = realpathSync(rawWsDir);
+        const runtime = await api.createCliModelRuntime(agentDir);
+        const pinned = await api.captureCanonicalDirectoryIdentity(wsDir, { requireCanonicalPath: true });
+        api.bindCliModelRuntimeAuthority(runtime, async () => api.assertCanonicalDirectoryIdentity(pinned));
+
+        const resolved = await api.resolveRuntimeFromContext(
+          { modelRegistry: new api.ModelRegistry(runtime) },
+          "cli-test",
+          "test",
+        );
+
+        let relocated = false;
+        const relocateWorkspace = () => {
+          if (relocated) return;
+          relocated = true;
+          renameSync(wsDir, relocatedDir);
+          symlinkSync(relocatedDir, wsDir);
+        };
+
+        const context = normalizeContext({
+          systemPrompt: "tool-free advisor",
+          messages: [{ role: "user", content: [{ type: "text", text: "Review this." }], timestamp: 1 }],
+          tools: [],
+        });
+        const stream = resolved.streams.streamSimple(resolved.model, context, {
+          apiKey: resolved.apiKey,
+          headers: resolved.headers,
+          ...(stage === "transformHeaders"
+            ? { transformHeaders: async (headers) => { relocateWorkspace(); return headers; } }
+            : { onPayload: async (payload) => { relocateWorkspace(); return payload; } }),
+        });
+        const result = await stream.result();
+        assert.equal(relocated, true, `relocation ran during ${stage}`);
+        assert.equal(requests.length, 0, `no provider request sent when workspace relocated during ${stage}`);
+        assert.equal(result.stopReason, "error");
+        assert.match(result.errorMessage ?? "", /Workspace folder identity changed/u);
+      });
+    }
+  });
+
+  await t.test("revoking workspace access during a daemon chat blocks Advisor consultation", async (t) => {
+    const { agentDir, wsDir, daemon, steps, requests } = await separatedWorkspaceFixture(t);
+    const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+    await api.workspaceCommand(agentDir, ["access", workspace.id, "full"]);
+
+    steps.push(
+      (response) => {
+        void api.workspaceCommand(agentDir, ["access", workspace.id, "none"]).then(() => {
+          callTool("advisor", { providerId: "cli-test", modelId: "test" })(response);
+        });
+      },
+      reply("Unreached advisor consultation"),
+      reply("Unreached follow-up"),
+    );
+    const { owner } = await beginTurn({ daemon, workspace }, "advisor-revoke-daemon", {
+      text: "Consult cli-test/test",
+    });
+    await daemon.llmClient.waitForChatIdle("advisor-revoke-daemon");
+
+    assert.equal(requests.length, 1, "only the initial turn request ran; Advisor sent no consultation request");
+    assert.doesNotMatch(JSON.stringify(requests), /tool-free advisor/u);
+    assert.equal(owner.of("chat:error").length, 1);
+  });
+});
+
+

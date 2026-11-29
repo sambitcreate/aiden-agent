@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { lazyStream, type Api, type AssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
+import { lazyStream, type Api, type AssistantMessageEventStream, type Model, type Models, type MutableModels, type Provider, type ProviderHeaders } from "@earendil-works/pi-ai";
 import type { AgentContext, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession, InlineExtension, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
@@ -115,25 +115,66 @@ export interface CliSessionInstructions {
   bindSession(session: AgentSession): void;
 }
 
+export type CliAuthorityCheck = (signal?: AbortSignal) => Promise<void>;
+
+const boundModelRuntimeAuthority = new WeakMap<object, CliAuthorityCheck>();
+const guardedTransformHeadersByCheck = new WeakMap<CliAuthorityCheck, WeakSet<Function>>();
+const guardedOnPayloadByCheck = new WeakMap<CliAuthorityCheck, WeakSet<Function>>();
+const guardedProvidersByCheck = new WeakMap<CliAuthorityCheck, WeakMap<Provider, Provider>>();
+const isGuardedProviderByCheck = new WeakMap<CliAuthorityCheck, WeakSet<Provider>>();
+
+export function composeCliAuthorityChecks(
+  first: CliAuthorityCheck | undefined,
+  second: CliAuthorityCheck | undefined,
+): CliAuthorityCheck | undefined {
+  if (!first) return second;
+  if (!second || first === second) return first;
+  return async (signal?: AbortSignal) => {
+    await first(signal);
+    await second(signal);
+  };
+}
+
 /**
- * Revalidates session authority and pinned workspace identity at every actual
- * provider-dispatch boundary on a ModelRuntime: before request preparation,
- * after credential/header preparation, and after final payload hooks
- * immediately prior to network dispatch.
+ * Returns the authority check bound to a ModelRuntime, Models instance, or
+ * ModelRegistry wrapping one, if any.
  */
-export function bindCliModelRuntimeAuthority(
-  runtime: ModelRuntime,
-  assertCurrent: (signal?: AbortSignal) => Promise<void>,
-): void {
-  const guardedTransformHeaders = new WeakSet<Function>();
-  const guardedOnPayload = new WeakSet<Function>();
+export function getCliModelRuntimeAuthority(source: unknown): CliAuthorityCheck | undefined {
+  if (!source || typeof source !== "object") return undefined;
+  const direct = boundModelRuntimeAuthority.get(source);
+  const innerRuntime = "runtime" in source ? (source as { runtime?: unknown }).runtime : undefined;
+  const fromRuntime =
+    innerRuntime && typeof innerRuntime === "object"
+      ? boundModelRuntimeAuthority.get(innerRuntime)
+      : undefined;
+  return composeCliAuthorityChecks(direct, fromRuntime);
+}
+
+function getWeakSet<T extends object>(map: WeakMap<CliAuthorityCheck, WeakSet<T>>, key: CliAuthorityCheck): WeakSet<T> {
+  let set = map.get(key);
+  if (!set) {
+    set = new WeakSet<T>();
+    map.set(key, set);
+  }
+  return set;
+}
+
+function createAuthorityDispatchWrappers(assertCurrent: CliAuthorityCheck) {
+  const guardedTransformHeaders = getWeakSet(guardedTransformHeadersByCheck, assertCurrent);
+  const guardedOnPayload = getWeakSet(guardedOnPayloadByCheck, assertCurrent);
+  const isGuardedProvider = getWeakSet(isGuardedProviderByCheck, assertCurrent);
+  let providerCache = guardedProvidersByCheck.get(assertCurrent);
+  if (!providerCache) {
+    providerCache = new WeakMap<Provider, Provider>();
+    guardedProvidersByCheck.set(assertCurrent, providerCache);
+  }
 
   const wrapTransformHeaders = (
-    previous: ((headers: Record<string, string>) => Record<string, string> | Promise<Record<string, string>>) | undefined,
+    previous: ((headers: ProviderHeaders) => ProviderHeaders | Promise<ProviderHeaders>) | undefined,
     signal?: AbortSignal,
   ) => {
     if (previous && guardedTransformHeaders.has(previous)) return previous;
-    const wrapped = async (headers: Record<string, string>): Promise<Record<string, string>> => {
+    const wrapped = async (headers: ProviderHeaders): Promise<ProviderHeaders> => {
       const nextHeaders = previous ? await previous(headers) : headers;
       await assertCurrent(signal);
       return nextHeaders;
@@ -156,16 +197,16 @@ export function bindCliModelRuntimeAuthority(
     return wrapped;
   };
 
-  const wrapStream = <TStream extends (model: Model<Api>, context: any, options?: any) => AssistantMessageEventStream>(
+  const wrapStream = <TStream extends (model: Model<Api>, arg: any, options?: any) => AssistantMessageEventStream>(
     original: TStream,
   ): TStream =>
-    ((requestModel, context, requestOptions) =>
+    ((requestModel, arg, requestOptions) =>
       lazyStream(
         requestModel,
         async () => {
           const signal = requestOptions?.signal as AbortSignal | undefined;
           await assertCurrent(signal);
-          return original(requestModel, context, {
+          return original(requestModel, arg, {
             ...requestOptions,
             transformHeaders: wrapTransformHeaders(requestOptions?.transformHeaders, signal),
             onPayload: wrapOnPayload(requestOptions?.onPayload, signal),
@@ -175,8 +216,177 @@ export function bindCliModelRuntimeAuthority(
         requestOptions?.signal,
       )) as TStream;
 
+  const wrapProvider = (provider: Provider): Provider => {
+    if (isGuardedProvider.has(provider)) return provider;
+    const cached = providerCache!.get(provider);
+    if (cached) return cached;
+    const wrapped: Provider = {
+      ...provider,
+      streamSimple: wrapStream(provider.streamSimple.bind(provider)),
+      stream: wrapStream(provider.stream.bind(provider)),
+      ...(provider.fetchDeferred
+        ? { fetchDeferred: wrapStream(provider.fetchDeferred.bind(provider)) }
+        : {}),
+      ...(provider.cancelDeferred
+        ? {
+            cancelDeferred: async (model, handle, options) => {
+              await assertCurrent(options?.signal);
+              return provider.cancelDeferred!(model, handle, options);
+            },
+          }
+        : {}),
+      ...(provider.generateImages
+        ? {
+            generateImages: async (model, context, options) => {
+              const signal = options?.signal;
+              await assertCurrent(signal);
+              return provider.generateImages!(model, context, options);
+            },
+          }
+        : {}),
+      ...(provider.classify
+        ? {
+            classify: async (model, context, options) => {
+              const signal = options?.signal;
+              await assertCurrent(signal);
+              return provider.classify!(model, context, options);
+            },
+          }
+        : {}),
+    };
+    providerCache!.set(provider, wrapped);
+    isGuardedProvider.add(wrapped);
+    return wrapped;
+  };
+
+  return { wrapTransformHeaders, wrapOnPayload, wrapStream, wrapProvider };
+}
+
+/**
+ * Revalidates session authority and pinned workspace identity on a Pi Models
+ * collection created by extensions (such as Advisor) as well as any provider
+ * registered on it.
+ */
+export function bindCliModelsAuthority(
+  models: MutableModels,
+  assertCurrent: CliAuthorityCheck,
+): void {
+  boundModelRuntimeAuthority.set(
+    models,
+    composeCliAuthorityChecks(boundModelRuntimeAuthority.get(models), assertCurrent)!,
+  );
+  const { wrapTransformHeaders, wrapStream, wrapProvider } = createAuthorityDispatchWrappers(assertCurrent);
+
+  const originalSetProvider = models.setProvider.bind(models);
+  models.setProvider = (provider) => originalSetProvider(wrapProvider(provider));
+  for (const existing of models.getProviders()) {
+    originalSetProvider(wrapProvider(existing));
+  }
+
+  const originalGetProvider = models.getProvider.bind(models);
+  models.getProvider = (providerId) => {
+    const provider = originalGetProvider(providerId);
+    return provider ? wrapProvider(provider) : undefined;
+  };
+
+  const originalGetProviders = models.getProviders.bind(models);
+  models.getProviders = () => originalGetProviders().map((provider) => wrapProvider(provider));
+
+  const originalGetAuth = models.getAuth.bind(models);
+  models.getAuth = (async (providerOrModel: Parameters<Models["getAuth"]>[0], overrides?: Parameters<Models["getAuth"]>[1]) => {
+    await assertCurrent(overrides?.signal);
+    const resolution = await originalGetAuth(providerOrModel as never, overrides);
+    await assertCurrent(overrides?.signal);
+    return resolution;
+  }) as Models["getAuth"];
+
+  models.streamSimple = wrapStream(models.streamSimple.bind(models));
+  models.stream = wrapStream(models.stream.bind(models));
+  models.streamDeferred = wrapStream(models.streamDeferred.bind(models));
+
+  const originalCancelDeferred = models.cancelDeferred.bind(models);
+  models.cancelDeferred = async (model, handle, options) => {
+    await assertCurrent(options?.signal);
+    return originalCancelDeferred(model, handle, {
+      ...options,
+      transformHeaders: wrapTransformHeaders(options?.transformHeaders, options?.signal),
+    });
+  };
+
+  const originalGenerateImages = models.generateImages.bind(models);
+  models.generateImages = (model, context, options) =>
+    originalGenerateImages(model, context, {
+      ...options,
+      transformHeaders: wrapTransformHeaders(options?.transformHeaders, options?.signal),
+    });
+
+  const originalClassify = models.classify.bind(models);
+  models.classify = (model, context, options) =>
+    originalClassify(model, context, {
+      ...options,
+      transformHeaders: wrapTransformHeaders(options?.transformHeaders, options?.signal),
+    });
+}
+
+/**
+ * Revalidates session authority and pinned workspace identity at every actual
+ * provider-dispatch boundary on a ModelRuntime: before request preparation,
+ * around credential/header preparation, after final payload hooks immediately
+ * prior to network dispatch, and on providers retrieved by extensions.
+ */
+export function bindCliModelRuntimeAuthority(
+  runtime: ModelRuntime,
+  assertCurrent: CliAuthorityCheck,
+): void {
+  boundModelRuntimeAuthority.set(
+    runtime,
+    composeCliAuthorityChecks(boundModelRuntimeAuthority.get(runtime), assertCurrent)!,
+  );
+  const { wrapTransformHeaders, wrapStream, wrapProvider } = createAuthorityDispatchWrappers(assertCurrent);
+
   runtime.streamSimple = wrapStream(runtime.streamSimple.bind(runtime));
   runtime.stream = wrapStream(runtime.stream.bind(runtime));
+  runtime.streamDeferred = wrapStream(runtime.streamDeferred.bind(runtime));
+
+  const originalCancelDeferred = runtime.cancelDeferred.bind(runtime);
+  runtime.cancelDeferred = async (model, handle, options) => {
+    await assertCurrent(options?.signal);
+    return originalCancelDeferred(model, handle, {
+      ...options,
+      transformHeaders: wrapTransformHeaders(options?.transformHeaders, options?.signal),
+    });
+  };
+
+  const originalGenerateImages = runtime.generateImages.bind(runtime);
+  runtime.generateImages = (model, context, options) =>
+    originalGenerateImages(model, context, {
+      ...options,
+      transformHeaders: wrapTransformHeaders(options?.transformHeaders, options?.signal),
+    });
+
+  const originalClassify = runtime.classify.bind(runtime);
+  runtime.classify = (model, context, options) =>
+    originalClassify(model, context, {
+      ...options,
+      transformHeaders: wrapTransformHeaders(options?.transformHeaders, options?.signal),
+    });
+
+  const originalGetAuth = runtime.getAuth.bind(runtime);
+  runtime.getAuth = (async (providerOrModel: Parameters<ModelRuntime["getAuth"]>[0], overrides?: Parameters<ModelRuntime["getAuth"]>[1]) => {
+    await assertCurrent(overrides?.signal);
+    const resolution = await originalGetAuth(providerOrModel as never, overrides);
+    await assertCurrent(overrides?.signal);
+    return resolution;
+  }) as ModelRuntime["getAuth"];
+
+  const originalGetProvider = runtime.getProvider.bind(runtime);
+  runtime.getProvider = (providerId) => {
+    const provider = originalGetProvider(providerId);
+    return provider ? wrapProvider(provider) : undefined;
+  };
+
+  const originalGetProviders = runtime.getProviders.bind(runtime);
+  runtime.getProviders = () => originalGetProviders().map((provider) => wrapProvider(provider));
 
   const originalResolveModel = runtime.resolveModel.bind(runtime);
   runtime.resolveModel = async (model, messages, options) => {
