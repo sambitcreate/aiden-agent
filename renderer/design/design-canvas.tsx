@@ -74,7 +74,7 @@ import { useAppCapabilities } from "../lib/app-capabilities";
 import { DESIGN_LIVE_MIN_ZOOM, selectLiveFrames } from "./live-set-core";
 import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
 import { frameFeedback, useAnyFrameError } from "./app-frame-feedback";
-import { frameProbe } from "./frame-probe";
+import { frameProbe, onFrameEvent } from "./frame-probe";
 import {
   consistencyTicket,
   invalidateConsistencyChecks,
@@ -1099,13 +1099,14 @@ function LoadedDesignCanvas({
   React.useLayoutEffect(() => noteConsistencyWorkspace(chatId, workspaceId), [chatId, workspaceId]);
   // Show: the frame, then its example outlined for 3 s; nothing is changed or
   // saved, and keyboard focus stays on Show, in the panel. A frame that wasn't
-  // live gets its outline once its page is there, within those 3 s.
-  const highlightClear = React.useRef<{ frameId: string; timer: number; wait: number | null } | null>(null);
+  // live, or whose page is still loading, gets its outline when its page says
+  // it's ready, within those 3 s: a post before then reaches no bridge.
+  const highlightClear = React.useRef<{ frameId: string; timer: number; stopWaiting: () => void } | null>(null);
   const clearHighlight = () => {
     const current = highlightClear.current;
     if (!current) return;
     window.clearTimeout(current.timer);
-    if (current.wait !== null) window.clearInterval(current.wait);
+    current.stopWaiting();
     highlightClear.current = null;
     frameProbe(current.frameId)?.post({ type: "highlight", clear: true });
   };
@@ -1113,19 +1114,11 @@ function LoadedDesignCanvas({
     clearHighlight();
     showFrame(example.frameId, { keepFocus: true });
     const highlight = { type: "highlight" as const, commentId: "aiden-consistency", selector: example.selector };
-    const probe = frameProbe(example.frameId);
-    let wait: number | null = null;
-    if (probe) probe.post(highlight);
-    else {
-      wait = window.setInterval(() => {
-        const ready = frameProbe(example.frameId);
-        if (!ready || highlightClear.current?.wait !== wait) return;
-        window.clearInterval(wait!);
-        highlightClear.current.wait = null;
-        ready.post(highlight);
-      }, 100);
-    }
-    highlightClear.current = { frameId: example.frameId, timer: window.setTimeout(clearHighlight, 3000), wait };
+    frameProbe(example.frameId)?.post(highlight);
+    const stopWaiting = onFrameEvent(example.frameId, (event) => {
+      if (event.type === "ready") frameProbe(example.frameId)?.post(highlight);
+    });
+    highlightClear.current = { frameId: example.frameId, timer: window.setTimeout(clearHighlight, 3000), stopWaiting };
   };
   const clearHighlightRef = React.useRef(clearHighlight);
   clearHighlightRef.current = clearHighlight;
@@ -1875,6 +1868,10 @@ function LoadedDesignCanvas({
           selection={selection}
           tab={panel.tab}
           onTab={(tab) => setPanel((current) => ({ ...current, tab }))}
+          onClose={() => {
+            setPanel((current) => ({ ...current, open: false }));
+            wrapper.current?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true });
+          }}
           versionOf={versionOf}
           onSelect={(ids) => setSelection(new Set(ids))}
           update={update}

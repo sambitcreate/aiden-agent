@@ -20,7 +20,7 @@ import { DESIGN_VIEW_REPORT_DELAY_MS } from "./use-design-view";
 import { CommandSystemProvider, useCommandHandler } from "../lib/command-system";
 import { designCanvasViewFor } from "../lib/design-mode";
 import { noteLoadFailed, resetFrameFeedbackForTests } from "./app-frame-feedback";
-import { deliverFrameReply, registerFrameProbe, type FrameProbe } from "./frame-probe";
+import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "./frame-probe";
 import { clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
 import { designChipLabel } from "../shared/design-canvas/element-chips";
 import { effectiveBindings, setUnavailableCommandCapabilities } from "../shared/keybindings";
@@ -1517,6 +1517,40 @@ test("4c: Tidy up in Properties tidies the selection, or the page with nothing s
   await waitFor(() => assert.deepEqual(spots(saved(), ["a", "b", "c"]), [[0, 0], [164, 0], [328, 0]]), SAVE_WAIT);
 });
 
+test("5a (S279): I closes the side panel from inside it and puts focus back on the canvas; typing i in a panel field doesn't", async () => {
+  measureCanvasAt1000x800();
+  setup(canvasWith(card("a", 0, 0)));
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  if (!screen.queryByRole("complementary", { name: "Side panel" })) fireEvent.keyDown(region, { key: "i", code: "KeyI" });
+  let panel = await screen.findByRole("complementary", { name: "Side panel" });
+  // A tab in the switcher has focus: I closes the panel, and focus isn't dropped on the page.
+  const layers = within(panel).getByRole("radio", { name: "Layers" });
+  act(() => layers.focus());
+  fireEvent.keyDown(layers, { key: "i", code: "KeyI" });
+  assert.equal(screen.queryByRole("complementary", { name: "Side panel" }) === null, true, "I closed the panel");
+  assert.equal(document.activeElement === region, true, "focus goes back to the canvas");
+  // In a text field, i is typing.
+  fireEvent.keyDown(region, { key: "i", code: "KeyI" });
+  panel = await screen.findByRole("complementary", { name: "Side panel" });
+  fireEvent.click(within(panel).getByRole("radio", { name: "Layers" }));
+  fireEvent.click(within(within(panel).getByRole("list", { name: "Layers" })).getByRole("button", { name: "a" }));
+  fireEvent.click(within(panel).getByRole("radio", { name: "Properties" }));
+  const field = await waitFor(() => {
+    const input = screen.getByRole("complementary", { name: "Side panel" }).querySelector("input");
+    assert.ok(input);
+    return input;
+  });
+  act(() => field.focus());
+  fireEvent.keyDown(field, { key: "i", code: "KeyI" });
+  assert.ok(screen.queryByRole("complementary", { name: "Side panel" }), "the panel stays open while typing");
+  // Shortcuts with a modifier aren't the panel's.
+  const tab = within(screen.getByRole("complementary", { name: "Side panel" })).getByRole("radio", { name: "Properties" });
+  act(() => tab.focus());
+  fireEvent.keyDown(tab, { key: "i", code: "KeyI", metaKey: true, altKey: true });
+  assert.ok(screen.queryByRole("complementary", { name: "Side panel" }), "⌥⌘I stays the developer tools");
+});
+
 // ---- 4c: Copy as image (⇧⌘C) -----------------------------------------------
 
 const copyKey = { key: "C", code: "KeyC", shiftKey: true, ...commandKey };
@@ -1801,6 +1835,9 @@ test("5a: Show selects the frame and outlines the example, with no undo step and
       [{ type: "highlight", commentId: "aiden-consistency", selector: "main > .odd" }],
     );
     assert.ok(said("Showing Pricing"));
+    // A page that was still loading drops that post: its ready, within the 3 s, gets the outline (S274).
+    act(() => deliverFrameEvent("app-1", { type: "ready", pageKey: "p1" }));
+    assert.equal(page.posted.filter((entry) => entry.type === "highlight").length, 2, "posted again when the page is ready");
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
     });

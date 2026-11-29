@@ -58,6 +58,8 @@ import { designLayers, type DesignLayer, type DesignLayerPlace } from "./layers-
 import { designColorVar, designFillVar, DESIGN_COLOR_NAMES } from "./nodes/draw-style";
 import { DESIGN_DEFAULT_WIDTH, type DesignFramePatch } from "./nodes/design-node-context";
 import { isEscapeKey } from "../lib/dismiss-key";
+import { hasOpenLayer, isOverlayLayer } from "../lib/layer-stack";
+import { isEditableTarget } from "../canvas/canvas-keys";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { designItemName, designKindName } from "./item-names";
 import { canKeepMeasures, measureDistances, measureLabel } from "../shared/design-canvas/measures";
@@ -125,6 +127,8 @@ export type DesignSidePanelProps = {
   selection: ReadonlySet<string>;
   tab: DesignPanelTab;
   onTab(tab: DesignPanelTab): void;
+  /** Closes the panel from a key pressed inside it, and puts focus back on the canvas (S279). */
+  onClose(): void;
   /** How many times a workspace file changed since the canvas opened, so the Code tab reloads. */
   versionOf(path: string | undefined): number;
   onSelect(ids: string[]): void;
@@ -150,7 +154,7 @@ export type DesignArrangeActions = {
 };
 
 export function DesignSidePanel(props: DesignSidePanelProps) {
-  const { doc, pageId, selection, onTab, checks } = props;
+  const { doc, pageId, selection, onTab, onClose, checks } = props;
   // A stored Checks tab opens Properties while there is no Checks tab (S262).
   const tab = props.tab === "consistency" && checks === undefined ? "properties" : props.tab;
   const selected = doc.frames.filter((frame) => selection.has(frame.id) && frame.pageId === pageId);
@@ -165,8 +169,17 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
       className="flex h-full w-88 shrink-0 flex-col border-l border-separator bg-background"
       style={underControls ? { paddingTop: WINDOW_CONTROLS_HEIGHT } : undefined}
       data-typing-surface="canvas"
+      onKeyDown={(event) => {
+        // I closes the panel from inside it too (S279), as it does on the canvas: never
+        // while typing, with a modifier (⌥⌘I is the developer tools) or under a menu.
+        if (event.defaultPrevented || event.code !== "KeyI" || event.repeat || event.nativeEvent.isComposing) return;
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+        if (isEditableTarget(event.target) || hasOpenLayer(isOverlayLayer)) return;
+        event.preventDefault();
+        onClose();
+      }}
     >
-      {/* The canvas's Hide side panel button and I close it (S277): the row is the switcher's. */}
+      {/* The canvas's Hide side panel button and I close it (S277, S279): the row is the switcher's. */}
       <div className="flex shrink-0 items-center p-2">
         <PanelSwitcher tab={tab} onTab={onTab} options={checks === undefined ? TABS : LIVE_TABS} />
       </div>
@@ -222,6 +235,8 @@ function PanelSwitcher({ tab, onTab, options }: { tab: DesignPanelTab; onTab(tab
     if (!list || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(list);
+    // The tabs grow inside a strip of fixed width when the UI font size changes.
+    if (list.firstElementChild) observer.observe(list.firstElementChild);
     return () => observer.disconnect();
   }, [measure]);
   const mask =
@@ -234,7 +249,7 @@ function PanelSwitcher({ tab, onTab, options }: { tab: DesignPanelTab; onTab(tab
       onScroll={measure}
       data-fade-start={fade.start || undefined}
       data-fade-end={fade.end || undefined}
-      className="scrollbar-hidden flex min-w-0 flex-1 overflow-x-auto"
+      className="scrollbar-hidden -m-1 flex min-w-0 flex-1 overflow-x-auto p-1"
       style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
     >
       <Segmented whole value={tab} onValueChange={onTab} options={options} aria-label="Side panel" className="min-w-full [&>*]:flex-auto" />

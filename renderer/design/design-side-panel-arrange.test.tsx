@@ -24,6 +24,7 @@ function panel(selection: string[], extra: Partial<DesignSidePanelProps> = {}) {
       tab="properties"
       tweaks={noTweaks}
       onTab={() => {}}
+      onClose={() => {}}
       readSource={async () => ({ error: "unavailable" })}
       versionOf={() => 0}
       onSelect={() => {}}

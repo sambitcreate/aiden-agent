@@ -118,6 +118,31 @@ async function everyTabWhole(page: Page) {
       .map((item) => item.textContent),
   );
   expect(cut).toEqual([]);
+  // Each tab's focus ring (2 px outside a 2 px offset) fits inside the strip, which clips (S279).
+  const clipped = await tabs.evaluateAll((items) =>
+    items
+      .filter((item) => {
+        let strip = item.parentElement;
+        while (strip && getComputedStyle(strip).overflowX !== "auto") strip = strip.parentElement;
+        if (!strip) return false;
+        const box = item.getBoundingClientRect();
+        const view = strip.getBoundingClientRect();
+        return box.top - 4 < view.top - 0.5 || box.bottom + 4 > view.bottom + 0.5 || box.left - 4 < view.left - 0.5 || box.right + 4 > view.right + 0.5;
+      })
+      .map((item) => item.textContent),
+  );
+  expect(clipped).toEqual([]);
+}
+
+/** A larger UI font size, set live as Appearance does, makes the tabs scroll: the end fades at once (S279). */
+async function tabsFollowFontSize(page: Page) {
+  const strip = sidePanel(page).getByRole("radiogroup", { name: "Side panel" }).locator("xpath=..");
+  await expect(strip).not.toHaveAttribute("data-fade-end");
+  const before = await page.evaluate(() => document.documentElement.style.getPropertyValue("--ui-font-size"));
+  await page.evaluate(() => document.documentElement.style.setProperty("--ui-font-size", "20px"));
+  await expect(strip).toHaveAttribute("data-fade-end", "true");
+  await page.evaluate((value) => document.documentElement.style.setProperty("--ui-font-size", value), before);
+  await expect(strip).not.toHaveAttribute("data-fade-end");
 }
 
 function modelSaw(requests: Array<{ body: unknown }>, text: string): boolean {
@@ -171,6 +196,7 @@ live("Inspect names tokens and labels off-scale values; Check consistency lists 
   await expect(offScale.getByRole("button", { name: "Add to chat: 17px font size" })).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: /^Consistency: / })).toHaveCount(1);
   await everyTabWhole(page);
+  await tabsFollowFontSize(page);
   await shoot(page, testInfo, "tokens-checks-tab");
   expect(await auditAccessibility(page, { surface: "Checks tab", include: '[aria-label="Side panel"]' })).toEqual([]);
 
