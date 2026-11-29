@@ -543,7 +543,9 @@ private struct AidenSettingsRowToggleStyle: ToggleStyle {
                 Toggle("", isOn: configuration.$isOn)
                     .labelsHidden()
                     .toggleStyle(AidenSwitchToggleStyle(onTrack: Color(aidenHex: palette.switchOnTrackHex)))
-                    .allowsHitTesting(false)
+                    // The switch takes its own touches: the row's label is
+                    // the Button's only hit area, so a tap on the knob, where
+                    // people aim, would otherwise fall through the row.
                     .padding(.trailing, AidenSettingsTokens.rowHPadding)
                     .accessibilityHidden(true)
             }
