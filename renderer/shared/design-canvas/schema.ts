@@ -15,6 +15,7 @@ import {
   type DesignTweakVersion,
 } from "./tweaks.js";
 import { clippedUnicode } from "../unicode-prefix.js";
+import { canKeepMeasures, DESIGN_MEASURE_LIMITS, parseDesignMeasureList, type DesignMeasure } from "./measures.js";
 import {
   APP_FRAME_LIMITS,
   appFrameBox,
@@ -137,6 +138,8 @@ export type DesignFrame = {
   label?: string;
   /** app: the frame this one is a variant of (Phase 3c writes it). */
   variantOf?: string;
+  /** app and file: the measurements the person kept with ⌥S (4c, S195), in the page's CSS px. */
+  measures?: DesignMeasure[];
   /** Not drawn on the canvas (it stays in the layer list). */
   hidden?: true;
   /** Cannot be moved, resized or removed until it is unlocked. */
@@ -434,6 +437,7 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
   const frames: DesignFrame[] = [];
   const frameIds = new Set<string>();
   const perPage = new Map<string, number>();
+  const measuresPerPage = new Map<string, number>();
   for (const raw of value.frames as unknown[]) {
     const pageId = pageOf(raw);
     const room =
@@ -445,6 +449,17 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
     }
     frameIds.add(frame.id);
     perPage.set(pageId, (perPage.get(pageId) ?? 0) + 1);
+    // 4c (S195): a frame keeps its first 20 measurements and a page its first 100, frame by frame.
+    if (isRecord(raw) && raw.measures !== undefined) {
+      const used = measuresPerPage.get(pageId) ?? 0;
+      const room = canKeepMeasures(frame.kind) ? DESIGN_MEASURE_LIMITS.perPage - used : 0;
+      const { measures, dropped: droppedMeasures } = parseDesignMeasureList(raw.measures, room);
+      dropped += droppedMeasures;
+      if (measures.length > 0) {
+        frame.measures = measures;
+        measuresPerPage.set(pageId, used + measures.length);
+      }
+    }
     frames.push(frame);
   }
   // A frame belongs to a group or artboard on its own page only, and those do not nest.

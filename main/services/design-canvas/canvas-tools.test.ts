@@ -1413,7 +1413,11 @@ test("canvas_duplicate copies a frame beside it, and a group with its members an
   await store.update("chat-1", (doc) => ({
     ...doc,
     frames: [
-      { id: "page", kind: "file", title: "Home", path: "design/home.html", x: 0, y: 0, w: 640, h: 436, designWidth: 1280, pageId: "page-1", createdBy: "person", locked: true },
+      {
+        id: "page", kind: "file", title: "Home", path: "design/home.html", x: 0, y: 0, w: 640, h: 436, designWidth: 1280, pageId: "page-1", createdBy: "person", locked: true,
+        // 4c (S195): the person measured the original, not the copy.
+        measures: [{ id: "m1", from: { selector: "h1", tag: "h1", text: "", rect: { x: 0, y: 0, w: 10, h: 10 } }, to: { selector: "main", tag: "main", text: "", rect: { x: 0, y: 0, w: 100, h: 100 } }, relation: "inside", gaps: { kind: "inside", top: 0, right: 90, bottom: 90, left: 0 }, state: "ok", createdAt: "2026-11-29T00:00:00.000Z" }],
+      },
       { id: "g", kind: "group", title: "Flow", x: 0, y: 1000, w: 600, h: 300, pageId: "page-1", createdBy: "person" },
       { id: "a", kind: "shape", shape: "rect", title: "A", x: 32, y: 1048, w: 160, h: 100, groupId: "g", pageId: "page-1", createdBy: "person" },
       { id: "b", kind: "shape", shape: "rect", title: "B", x: 400, y: 1048, w: 160, h: 100, groupId: "g", pageId: "page-1", createdBy: "person" },
@@ -1422,6 +1426,9 @@ test("canvas_duplicate copies a frame beside it, and a group with its members an
   }));
   const copy = await call("canvas_duplicate", { id: "design/home.html" });
   assert.equal(copy.status, "duplicated");
+  const stored = (await store.get("chat-1")).frames;
+  assert.equal(stored.find((frame) => frame.id === copy.frame.id)?.measures, undefined, "a copy has no measures (4c)");
+  assert.equal(stored.find((frame) => frame.id === "page")?.measures?.length, 1);
   assert.notEqual(copy.frame.id, "page");
   assert.deepEqual(copy.frame.box, { x: 640 + 64, y: 0, w: 640, h: 436 });
   assert.equal(copy.frame.locked, undefined, "a copy of a locked frame is Aiden's to change");

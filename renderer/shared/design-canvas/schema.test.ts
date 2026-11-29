@@ -639,3 +639,85 @@ test("a saved comment whose anchor has a ws: stamp loads without its sourcePath"
   assert.equal(first!.anchor?.sourcePath, undefined);
   assert.equal(second!.anchor?.sourcePath, "src/Hero.tsx:4");
 });
+
+// ---- 4c: kept measurements (S195, S205) ------------------------------------
+
+function rawMeasure(id: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id,
+    from: { selector: "main > h1", tag: "h1", text: "Pricing", rect: { x: 100, y: 100, w: 400, h: 40 } },
+    to: { selector: "main > section", tag: "section", text: "Pro", rect: { x: 100, y: 164, w: 400, h: 300 } },
+    relation: "apart",
+    gaps: { kind: "apart", horizontal: null, vertical: 24 },
+    state: "ok",
+    createdAt: "2026-11-29T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+test("4c: a version-3 canvas without measures parses as before", () => {
+  const input = canvas({ frames: [appFrame(), frame({ id: "n1" })] });
+  const { doc, dropped } = parsed(input);
+  assert.equal(dropped, 0);
+  assert.ok(doc.frames.every((entry) => !("measures" in entry)));
+  assert.deepEqual(parsed(JSON.parse(JSON.stringify(doc))).doc, doc);
+});
+
+test("4c: an app frame's measures round-trip; a note's are dropped", () => {
+  const { doc, dropped } = parsed(
+    canvas({
+      frames: [
+        appFrame({ measures: [rawMeasure("m1"), rawMeasure("m2", { relation: "inside", gaps: { kind: "inside", top: 1, right: 2, bottom: 3, left: 4 }, state: "stale" })] }),
+        frame({ id: "page", kind: "file", path: "design/home.html", text: undefined, measures: [rawMeasure("m3")] }),
+        frame({ id: "n1", measures: [rawMeasure("m4")] }),
+      ],
+    }),
+  );
+  assert.equal(dropped, 1, "the note's one measurement");
+  assert.deepEqual(doc.frames[0]!.measures, [rawMeasure("m1"), rawMeasure("m2", { relation: "inside", gaps: { kind: "inside", top: 1, right: 2, bottom: 3, left: 4 }, state: "stale" })]);
+  assert.equal(doc.frames[1]!.measures?.length, 1);
+  assert.equal(doc.frames[2]!.measures, undefined);
+  assert.deepEqual(parsed(JSON.parse(JSON.stringify(doc))).doc, doc, "a fixed point");
+});
+
+test("4c: a frame keeps its first 20 measures, and a page keeps 100, counting each drop", () => {
+  const many = (frameId: string, count: number) => Array.from({ length: count }, (_, index) => rawMeasure(`${frameId}-${index}`));
+  const frames = Array.from({ length: 6 }, (_, index) => appFrame({ id: `app-${index}`, measures: many(`app-${index}`, index === 0 ? 25 : 20) }));
+  const { doc, dropped } = parsed(canvas({ frames }));
+  assert.deepEqual(doc.frames.map((entry) => entry.measures?.length ?? 0), [20, 20, 20, 20, 20, 0]);
+  assert.equal(doc.frames[0]!.measures![19]!.id, "app-0-19", "the first 20, in order");
+  assert.equal(dropped, 5 + 20);
+});
+
+test("4c: a measure whose id is over 64 characters is dropped", () => {
+  const { doc, dropped } = parsed(canvas({ frames: [appFrame({ measures: [rawMeasure("x".repeat(65)), rawMeasure("y".repeat(64))] })] }));
+  assert.deepEqual(doc.frames[0]!.measures?.map((entry) => entry.id.length), [64]);
+  assert.equal(dropped, 1);
+});
+
+test("4c: a measure with a 1 MB selector, a NaN rect, an unknown relation or a gaps shape that doesn't match its relation is dropped", () => {
+  const end = (overrides: Record<string, unknown>) => ({ selector: "h1", tag: "h1", text: "", rect: { x: 0, y: 0, w: 1, h: 1 }, ...overrides });
+  const bad = [
+    rawMeasure("huge", { from: end({ selector: "a".repeat(1_000_000) }) }),
+    rawMeasure("nan", { to: end({ rect: { x: Number.NaN, y: 0, w: 1, h: 1 } }) }),
+    rawMeasure("rel", { relation: "near" }),
+    rawMeasure("shape", { relation: "inside" }),
+    rawMeasure("dup"),
+    rawMeasure("dup"),
+  ];
+  const { doc, dropped } = parsed(canvas({ frames: [appFrame({ measures: bad })] }));
+  assert.deepEqual(doc.frames[0]!.measures?.map((entry) => entry.id), ["dup"]);
+  assert.equal(dropped, 5);
+});
+
+test("4c: selectors and text with newlines and bidi characters come back single-line and clipped", () => {
+  const sneaky = rawMeasure("m1", {
+    from: { selector: "main\n> h1‮", tag: "H1", text: `Ship faster ${"x".repeat(200)}`, rect: { x: 0, y: 0, w: 1, h: 1 } },
+  });
+  const { doc } = parsed(canvas({ frames: [appFrame({ measures: [sneaky] })] }));
+  const from = doc.frames[0]!.measures![0]!.from;
+  assert.equal(from.selector, "main > h1");
+  assert.equal(from.tag, "h1");
+  assert.equal(from.text.length <= 80, true);
+  assert.match(from.text, /^Ship faster x+$/u);
+});

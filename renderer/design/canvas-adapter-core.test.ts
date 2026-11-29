@@ -633,3 +633,19 @@ test("hidden frames never stall canvas focus or enter fitView targets", () => {
     "whole-page focus drops immediately when every frame on the page is hidden",
   );
 });
+
+test("4c: ⌘D's copy of a frame has no measures", () => {
+  const measure = {
+    id: "m1",
+    from: { selector: "h1", tag: "h1", text: "", rect: { x: 0, y: 0, w: 10, h: 10 } },
+    to: { selector: "main", tag: "main", text: "", rect: { x: 0, y: 0, w: 100, h: 100 } },
+    relation: "inside" as const,
+    gaps: { kind: "inside" as const, top: 0, right: 90, bottom: 90, left: 0 },
+    state: "ok" as const,
+    createdAt: "2026-11-29T00:00:00.000Z",
+  };
+  const doc = canvas(frame("p", { kind: "file", path: "design/home.html", measures: [measure] }));
+  const next = duplicateFrames(doc, ["p"], () => "copy");
+  assert.deepEqual(byId(next, "p")?.measures, [measure], "the original keeps them");
+  assert.equal(byId(next, "copy")?.measures, undefined);
+});
