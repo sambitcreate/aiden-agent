@@ -1870,9 +1870,9 @@ test("5a: Update code, Update DESIGN.md, Add to chat and Fix all put chips in th
     assert.ok(said("Added Update code: colors.primary to your message"));
     fireEvent.click(screen.getByRole("button", { name: "Update DESIGN.md: colors.primary" }));
     assert.deepEqual(kinds(), ["Update DESIGN.md: colors.primary"], "the other direction replaces it");
-    fireEvent.click(screen.getByRole("button", { name: "Add 13px padding to chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to chat: 13px padding" }));
     assert.deepEqual(kinds(), ["Update DESIGN.md: colors.primary", "Consistency: 1 value, 0 drifts"]);
-    fireEvent.click(screen.getByRole("button", { name: "Add 13px padding to chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to chat: 13px padding" }));
     assert.ok(said("Already in your message"));
     fireEvent.click(screen.getByRole("button", { name: "Fix all with Aiden" }));
     assert.deepEqual(kinds(), ["Update DESIGN.md: colors.primary", "Consistency: 1 value, 1 drift"], "Fix all replaces the consistency chip");
