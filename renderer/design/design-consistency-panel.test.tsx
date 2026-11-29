@@ -80,11 +80,36 @@ test("5a (S280, S281): split rows of one token or one value each name what sets 
   const pricing = { ...drift, liveValue: "#222222", frames: ["app-2"] };
   const odd = group({ source: "css-vars", nearest: { name: "--spacing-sm", text: "12px" }, examples: [example({ frameId: "app-2", route: "/odd" })] });
   const { panel, calls } = mount({ results: results({ drifts: [drift, pricing], groups: [group(), odd] }) });
-  fireEvent.click(within(panel).getByRole("button", { name: "Update code: colors.primary (--color-primary #222222)" }));
-  fireEvent.click(within(panel).getByRole("button", { name: "Update DESIGN.md: colors.primary (--color-primary #1b1c1e)" }));
-  fireEvent.click(within(panel).getByRole("button", { name: "Add to chat: 13px padding (nearest --spacing-sm)" }));
-  fireEvent.click(within(panel).getByRole("button", { name: "Show 13px padding (nearest spacing.md) on Pricing" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Update code: colors.primary (app #222222)" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Update DESIGN.md: colors.primary (app #1b1c1e)" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Add to chat: 13px padding (nearest --spacing-sm 12px, CSS variable scale)" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Show 13px padding (nearest spacing.md 16px, DESIGN.md scale) on Pricing" }));
   assert.deepEqual(calls, [["drift", pricing, "code"], ["drift", drift, "design-md"], ["add", odd], ["show", example(), group()]]);
+});
+
+test("5a (S284): rows split only by DESIGN.md value, app root or the nearest token's value still have one name per button", () => {
+  const drifts: ConsistencyDrift[] = [
+    drift,
+    { ...drift, designValue: "#000000" },
+    { ...drift, token: "spacing.md", designValue: "16px", cssVar: "--spacing-md", liveValue: "18px" },
+    { ...drift, token: "spacing.md", designValue: "16px", cssVar: "--spacing-md", liveValue: "18px", appRoot: "docs", designMdPath: "docs/DESIGN.md" },
+  ];
+  const groups = [group(), group({ nearest: { name: "spacing.md", text: "12px" } })];
+  const { panel } = mount({ results: results({ drifts, groups }) });
+  const names = within(panel)
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label") ?? button.textContent ?? "");
+  assert.equal(new Set(names).size, names.length, `every button has its own name: ${names.join(" | ")}`);
+  for (const name of [
+    "Update code: colors.primary (DESIGN.md #1a1c1e)",
+    "Update code: colors.primary (DESIGN.md #000000)",
+    "Update DESIGN.md: spacing.md (in web)",
+    "Update DESIGN.md: spacing.md (in docs)",
+    "Add to chat: 13px padding (nearest spacing.md 16px)",
+    "Show 13px padding (nearest spacing.md 12px) on Pricing",
+  ]) {
+    assert.ok(within(panel).getByRole("button", { name }), name);
+  }
 });
 
 test("off-scale groups are grouped by property with Show and Add to chat", () => {

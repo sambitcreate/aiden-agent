@@ -199,10 +199,38 @@ test("5a (S283): split drift chips of one token name their live value, in the la
   render(<Row onFocusComposer={() => {}} />);
   const list = screen.getByRole("list", { name: "Design elements for Aiden" });
   const removes = within(list).getAllByRole("button").map((button) => button.getAttribute("aria-label"));
-  assert.deepEqual(removes, ["Remove Update code: colors.primary · #1b1c1e", "Remove Update code: colors.primary · #222222"]);
-  assert.ok(within(list).getByText("Update code: colors.primary · #222222"));
-  fireEvent.click(within(list).getByRole("button", { name: "Remove Update code: colors.primary · #222222" }));
-  assert.equal(screen.getByRole("status").textContent, "Removed Update code: colors.primary · #222222");
+  assert.deepEqual(removes, ["Remove Update code: colors.primary · app #1b1c1e", "Remove Update code: colors.primary · app #222222"]);
+  assert.ok(within(list).getByText("Update code: colors.primary · app #222222"));
+  fireEvent.click(within(list).getByRole("button", { name: "Remove Update code: colors.primary · app #222222" }));
+  assert.equal(screen.getByRole("status").textContent, "Removed Update code: colors.primary · app #222222");
   // With one left, its label is the token alone again.
   assert.ok(within(screen.getByRole("list", { name: "Design elements for Aiden" })).getByRole("button", { name: "Remove Update code: colors.primary" }));
+});
+
+test("5a (S284): drift chips split only by DESIGN.md value or app root have their own labels and Remove names", () => {
+  const base: DesignDriftChip = {
+    kind: "drift",
+    id: "d1",
+    appRoot: "web",
+    direction: "code",
+    token: "colors.primary",
+    designValue: "#1a1c1e",
+    cssVar: "--color-primary",
+    liveValue: "#1b1c1e",
+    designMdPath: "web/DESIGN.md",
+  };
+  act(() => void addDesignElementChip(CHAT, "ws", base));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d2", designValue: "#000000" }));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d3", token: "spacing.md", designValue: "16px", cssVar: "--spacing-md", liveValue: "18px" }));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d4", token: "spacing.md", designValue: "16px", cssVar: "--spacing-md", liveValue: "18px", appRoot: "docs" }));
+  render(<Row onFocusComposer={() => {}} />);
+  const removes = within(screen.getByRole("list", { name: "Design elements for Aiden" }))
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label"));
+  assert.deepEqual(removes, [
+    "Remove Update code: colors.primary · DESIGN.md #1a1c1e",
+    "Remove Update code: colors.primary · DESIGN.md #000000",
+    "Remove Update code: spacing.md · in web",
+    "Remove Update code: spacing.md · in docs",
+  ]);
 });
