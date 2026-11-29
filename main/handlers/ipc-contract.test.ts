@@ -553,7 +553,6 @@ function collectReachableDesktopIpcMethods(
 
   interface ScopeBindings {
     parent: ScopeBindings | undefined;
-    initialized: boolean;
     /**
      * Local/parameter declarations in this lexical scope.
      * `null` marks a non-IPC local binding that shadows outer scopes and top-level IPC names.
@@ -602,7 +601,6 @@ function collectReachableDesktopIpcMethods(
     if (!existing) {
       existing = {
         parent,
-        initialized: false,
         values: new Map(),
         memberChains: new Map(),
         returnShapes: new Map(),
@@ -667,7 +665,10 @@ function collectReachableDesktopIpcMethods(
 
   const declarationScopeForVar = (decl: ts.VariableDeclaration, currentScope: ScopeBindings): ScopeBindings => {
     const list = decl.parent;
-    if (ts.isVariableDeclarationList(list) && (list.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) !== 0) {
+    if (
+      ts.isCatchClause(list) ||
+      (ts.isVariableDeclarationList(list) && (list.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) !== 0)
+    ) {
       return currentScope;
     }
     let ancestor: ts.Node | undefined = decl.parent;
@@ -687,25 +688,13 @@ function collectReachableDesktopIpcMethods(
   };
 
   const lookupReturnShape = (scope: ScopeBindings, fnName: string): Map<string, string[]> | undefined => {
-    let cursor: ScopeBindings | undefined = scope;
-    while (cursor) {
-      const shape = cursor.returnShapes.get(fnName);
-      if (shape) return shape;
-      cursor = cursor.parent;
-    }
-    return undefined;
+    const owner = lookupOwner(scope, fnName);
+    return owner?.returnShapes.get(fnName);
   };
 
   const lookupCallable = (scope: ScopeBindings, name: string): CallableTarget | undefined => {
-    let cursor: ScopeBindings | undefined = scope;
-    while (cursor) {
-      const target = cursor.callables.get(name);
-      if (target) return target;
-      // Stop if shadowed by a non-callable local/parameter binding in this scope.
-      if (cursor.values.has(name) && !cursor.callables.has(name)) return undefined;
-      cursor = cursor.parent;
-    }
-    return undefined;
+    const owner = lookupOwner(scope, name);
+    return owner?.callables.get(name);
   };
 
   const exportedCallables = new Map<string, Map<string, CallableTarget>>();
@@ -963,40 +952,55 @@ function collectReachableDesktopIpcMethods(
     return exportedCallables.get(imported.targetFile.fileName)?.get(imported.exportName);
   };
 
-  const initializeScopeDeclarations = (
-    sf: ts.SourceFile,
-    node: ts.Node,
-    scope: ScopeBindings,
-  ): void => {
-    if (ts.isClassLike(node)) {
-      ensureDeclared(scope, "this");
-    }
-    if (ts.isFunctionLike(node)) {
-      if (ts.isFunctionExpression(node) && node.name) {
-        ensureDeclared(scope, node.name.text);
-      }
-      for (const param of node.parameters) {
-        for (const id of collectBindingNames(param.name)) ensureDeclared(scope, id);
-      }
-    }
-    if (ts.isCatchClause(node) && node.variableDeclaration) {
-      for (const id of collectBindingNames(node.variableDeclaration.name)) ensureDeclared(scope, id);
-    }
-    if (ts.isBlock(node) || ts.isModuleBlock(node)) {
-      for (const stmt of node.statements) {
-        if (ts.isFunctionDeclaration(stmt) && stmt.name) {
-          ensureDeclared(scope, stmt.name.text);
-          scope.callables.set(stmt.name.text, { file: sf, scopeNode: stmt, params: stmt.parameters });
-        } else if (ts.isClassDeclaration(stmt) && stmt.name) {
-          ensureDeclared(scope, stmt.name.text);
-          const ctor = stmt.members.find(ts.isConstructorDeclaration);
+  const predeclareScopes = (sf: ts.SourceFile): void => {
+    const visit = (node: ts.Node, parentScope: ScopeBindings | undefined): void => {
+      if (ts.isTypeNode(node)) return;
+      const scope = isLexicalScopeNode(node) ? getOrCreateScope(node, parentScope) : parentScope!;
+
+      if (ts.isClassLike(node)) {
+        ensureDeclared(scope, "this");
+        if (ts.isClassExpression(node) && node.name) {
+          ensureDeclared(scope, node.name.text);
+        } else if (ts.isClassDeclaration(node) && node.name && parentScope) {
+          ensureDeclared(parentScope, node.name.text);
+          const ctor = node.members.find(ts.isConstructorDeclaration);
           if (ctor) {
-            scope.callables.set(stmt.name.text, { file: sf, scopeNode: ctor, params: ctor.parameters });
+            parentScope.callables.set(node.name.text, { file: sf, scopeNode: ctor, params: ctor.parameters });
           }
         }
+      } else if (ts.isFunctionLike(node)) {
+        if (ts.isFunctionExpression(node) && node.name) {
+          ensureDeclared(scope, node.name.text);
+        } else if (ts.isFunctionDeclaration(node) && node.name && parentScope) {
+          ensureDeclared(parentScope, node.name.text);
+          parentScope.callables.set(node.name.text, { file: sf, scopeNode: node, params: node.parameters });
+        }
+        for (const param of node.parameters) {
+          for (const id of collectBindingNames(param.name)) ensureDeclared(scope, id);
+        }
+      } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+        for (const id of collectBindingNames(node.variableDeclaration.name)) ensureDeclared(scope, id);
+      } else if (ts.isVariableDeclaration(node)) {
+        const declScope = declarationScopeForVar(node, scope);
+        for (const id of collectBindingNames(node.name)) ensureDeclared(declScope, id);
+        if (node.initializer && ts.isIdentifier(node.name)) {
+          const init = unwrapValueExpression(node.initializer);
+          if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+            declScope.callables.set(node.name.text, { file: sf, scopeNode: init, params: init.parameters });
+          }
+        }
+      } else if (ts.isEnumDeclaration(node)) {
+        ensureDeclared(scope, node.name.text);
+      } else if (ts.isModuleDeclaration(node) && ts.isIdentifier(node.name)) {
+        ensureDeclared(scope, node.name.text);
       }
-    }
+
+      ts.forEachChild(node, (child) => visit(child, scope));
+    };
+    visit(sf, undefined);
   };
+
+  for (const sf of callerFiles) predeclareScopes(sf);
 
   for (let pass = 0; pass < 3; pass += 1) {
     for (const sf of callerFiles) {
@@ -1007,6 +1011,7 @@ function collectReachableDesktopIpcMethods(
       ): void => {
         const body = fnNode.body;
         if (!body) return;
+        ensureDeclared(ownerScope, name);
         const fnScope = getOrCreateScope(fnNode, ownerScope);
         const evalScope = ts.isBlock(body) ? getOrCreateScope(body, fnScope) : fnScope;
         const returnedExprs: ts.Expression[] = [];
@@ -1038,21 +1043,6 @@ function collectReachableDesktopIpcMethods(
       const visit = (node: ts.Node, parentScope: ScopeBindings | undefined): void => {
         if (ts.isTypeNode(node)) return;
         const scope = isLexicalScopeNode(node) ? getOrCreateScope(node, parentScope) : parentScope!;
-        if (scope !== parentScope && !scope.initialized) {
-          scope.initialized = true;
-          initializeScopeDeclarations(sf, node, scope);
-        }
-
-        if (ts.isVariableDeclaration(node)) {
-          const declScope = declarationScopeForVar(node, scope);
-          for (const id of collectBindingNames(node.name)) ensureDeclared(declScope, id);
-          if (node.initializer && ts.isIdentifier(node.name)) {
-            const init = unwrapValueExpression(node.initializer);
-            if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
-              declScope.callables.set(node.name.text, { file: sf, scopeNode: init, params: init.parameters });
-            }
-          }
-        }
 
         if (ts.isVariableDeclaration(node) && node.initializer) {
           const declScope = declarationScopeForVar(node, scope);
@@ -1757,4 +1747,92 @@ test("caller reachability fails on uncalled ipc.ts, bot-peers-api.ts, or preload
     DESKTOP_IPC_CALLER_ALLOWLIST,
   );
   assert.deepEqual(reachableScopeReport.uncalled, []);
+
+  // Return-shape shadowing: an outer helper returning an IPC namespace or object shape
+  // must not leak through a shadowed parameter, local variable, catch binding, inner
+  // function, or later block-scoped declaration of the same name.
+  const shadowedReturnShapeCaller = ts.createSourceFile(
+    path.join(RENDERER_ROOT, "components", "shadowed-return-shape-mutation.ts"),
+    `
+      import { mutatedTestApi } from "../lib/ipc";
+      function factory() {
+        return mutatedTestApi;
+      }
+      function shapeFactory() {
+        return { api: mutatedTestApi };
+      }
+      export function shadowedByParameter(
+        factory: () => { orphanAction(): void },
+        shapeFactory: () => { api: { orphanAction(): void } },
+      ) {
+        factory().orphanAction();
+        shapeFactory().api.orphanAction();
+        const { api } = shapeFactory();
+        api.orphanAction();
+      }
+      export function shadowedByLocal() {
+        const factory = () => ({ orphanAction() {} });
+        factory().orphanAction();
+      }
+      export function shadowedByLaterBlockConst() {
+        const readShadowed = () => factory();
+        const factory = () => ({ orphanAction() {} });
+        readShadowed().orphanAction();
+      }
+      export function shadowedByCatch() {
+        try {
+          throw new Error("boom");
+        } catch (factory) {
+          (factory as () => { orphanAction(): void })().orphanAction();
+        }
+      }
+      export function shadowedByInnerFunction() {
+        function factory() {
+          return { orphanAction() {} };
+        }
+        factory().orphanAction();
+      }
+    `,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const shadowedReturnShapeReport = evaluateDesktopIpcReachability(
+    { ...desktopIpcSources, ipc: mutatedIpc },
+    [...rendererCallerSources, shadowedReturnShapeCaller],
+    DESKTOP_IPC_CALLER_ALLOWLIST,
+  );
+  assert.deepEqual(
+    shadowedReturnShapeReport.uncalled,
+    ["mutatedTestApi.orphanAction"],
+    "outer helper return shapes must not leak past shadowed parameters, locals, catch bindings, or inner functions",
+  );
+
+  // Unshadowed calls to an outer helper (including in a try block whose sibling catch
+  // binds the same name) still resolve its return shape and mark the method reachable.
+  const unshadowedReturnShapeCaller = ts.createSourceFile(
+    path.join(RENDERER_ROOT, "components", "unshadowed-return-shape-mutation.ts"),
+    `
+      import { mutatedTestApi } from "../lib/ipc";
+      function factory() {
+        return mutatedTestApi;
+      }
+      export function callOuterFactoryInTry() {
+        try {
+          factory().orphanAction();
+        } catch (factory) {
+          void factory;
+        }
+      }
+    `,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const unshadowedReturnShapeReport = evaluateDesktopIpcReachability(
+    { ...desktopIpcSources, ipc: mutatedIpc },
+    [...rendererCallerSources, unshadowedReturnShapeCaller],
+    DESKTOP_IPC_CALLER_ALLOWLIST,
+  );
+  assert.deepEqual(unshadowedReturnShapeReport.uncalled, []);
 });
