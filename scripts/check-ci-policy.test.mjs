@@ -565,21 +565,149 @@ test("Linux required contexts exist for scoped PRs and fail closed", async () =>
   }
 });
 
-test("modified workflows pin actions to 40-char SHAs, resolve dependencies, and configure toolchain caches", async () => {
-  const workflowFiles = [
-    "ci.yml",
-    "release.yml",
-    "linux-installers.yml",
-    "server-bundle.yml",
-    "aiden-on-the-go-internal-testflight.yml",
-    "aiden-on-the-go-external-testflight.yml",
-  ];
+const WORKFLOWS_DIR = new URL("../.github/workflows/", import.meta.url);
+const CACHE_ACTION = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+
+function isRootElectronInstallStep(job, step) {
+  if (typeof step.run !== "string") return false;
+  const workingDir = String(step["working-directory"] ?? job.defaults?.run?.["working-directory"] ?? "").trim();
+  if (workingDir && workingDir !== ".") return false;
+  const commands = step.run.split(/(?:\r?\n|&&|\|\||;)/u);
+  return commands.some((segment) => {
+    const trimmed = segment.trim();
+    if (!trimmed || trimmed.startsWith("#")) return false;
+    if (!/^(?:[A-Z_][A-Z0-9_]*=\S+\s+)*npm\s+(?:ci|install)(?:\s|$)/u.test(trimmed)) return false;
+    if (/(?:^|\s)--ignore-scripts(?:\s|$)/u.test(trimmed)) return false;
+    if (/(?:^|\s)(?:--prefix|-w|--workspace)(?:=|\s|$)/u.test(trimmed)) return false;
+    return true;
+  });
+}
+
+function resolveJobOsSet(job) {
+  const runners = [];
+  const runsOn = String(job["runs-on"] ?? "");
+  if (!runsOn.includes("${{")) {
+    runners.push(runsOn);
+  } else {
+    for (const match of runsOn.matchAll(/['"]([^'"]+)['"]/gu)) {
+      runners.push(match[1]);
+    }
+    const matrix = job.strategy?.matrix;
+    if (Array.isArray(matrix?.runner)) runners.push(...matrix.runner.map(String));
+    if (Array.isArray(matrix?.os)) runners.push(...matrix.os.map(String));
+    for (const entry of matrix?.include ?? []) {
+      if (entry?.runner) runners.push(String(entry.runner));
+      if (entry?.os) runners.push(String(entry.os));
+    }
+  }
+  const oses = new Set();
+  if (job.container) oses.add("linux");
+  for (const runner of runners) {
+    if (/^(?:ubuntu-|linux)/iu.test(runner)) oses.add("linux");
+    if (/^(?:macos-|xcode-)/iu.test(runner)) oses.add("macos");
+  }
+  return oses;
+}
+
+function assertElectronCacheCoverage(workflowDocs) {
+  const installerJobs = [];
+  const packagingJobs = [];
+  for (const [workflowName, doc] of workflowDocs) {
+    for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+      const steps = job.steps ?? [];
+      const label = `${workflowName}:${jobName}`;
+      const oses = resolveJobOsSet(job);
+
+      for (const [installIndex, step] of steps.entries()) {
+        if (!isRootElectronInstallStep(job, step)) continue;
+        installerJobs.push(label);
+        assert.ok(oses.size > 0, `${label}: cannot determine runner OS for root npm install`);
+        const requiredPaths = [
+          ...(oses.has("linux") ? ["~/.cache/electron"] : []),
+          ...(oses.has("macos") ? ["~/Library/Caches/electron"] : []),
+        ];
+        const precedingCache = steps.slice(0, installIndex).find((candidate) => {
+          if (candidate.uses !== CACHE_ACTION) return false;
+          const cachePaths = String(candidate.with?.path ?? "")
+            .split(/\r?\n/u)
+            .map((line) => line.trim())
+            .filter(Boolean);
+          return requiredPaths.every((expectedPath) => cachePaths.includes(expectedPath));
+        });
+        assert.ok(
+          precedingCache,
+          `${label}: root npm install step "${step.name ?? installIndex}" must be preceded by an Electron cache restore covering ${requiredPaths.join(", ")}`,
+        );
+        assert.equal(
+          precedingCache.if,
+          step.if,
+          `${label}: Electron cache restore condition must match root npm install condition`,
+        );
+        const cacheKey = String(precedingCache.with?.key ?? "");
+        assert.match(
+          cacheKey,
+          /hashFiles\(['"]package-lock\.json['"]\)/u,
+          `${label}: Electron cache key must hash package-lock.json`,
+        );
+        if (job.container) {
+          assert.doesNotMatch(
+            cacheKey,
+            /^electron-\$\{\{\s*runner\.os\s*\}\}-/u,
+            `${label}: containerized job must isolate its Electron cache key from host runner paths`,
+          );
+        } else {
+          assert.doesNotMatch(
+            cacheKey,
+            /fedora-44/u,
+            `${label}: host job must not use a container-specific Electron cache key`,
+          );
+        }
+      }
+
+      const runsPackaging = steps.some((step) => {
+        if (typeof step.run !== "string") return false;
+        return step.run
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .some((line) => line && !line.startsWith("#") && /(?:electron-builder|\bnpm\s+run\s+dist(?::linux)?(?:\s|$))/u.test(line));
+      });
+      if (runsPackaging) {
+        packagingJobs.push(label);
+        const requiredBuilderPaths = [
+          ...(oses.has("linux") ? ["~/.cache/electron-builder"] : []),
+          ...(oses.has("macos") ? ["~/Library/Caches/electron-builder"] : []),
+        ];
+        const builderCache = steps.find((candidate) => {
+          if (candidate.uses !== CACHE_ACTION) return false;
+          const cachePaths = String(candidate.with?.path ?? "")
+            .split(/\r?\n/u)
+            .map((line) => line.trim())
+            .filter(Boolean);
+          return requiredBuilderPaths.every((expectedPath) => cachePaths.includes(expectedPath));
+        });
+        assert.ok(
+          builderCache,
+          `${label}: packaging job must restore electron-builder cache covering ${requiredBuilderPaths.join(", ")}`,
+        );
+      }
+    }
+  }
+  return { installerJobs, packagingJobs };
+}
+
+test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure toolchain caches", async () => {
+  const workflowFiles = (await readdir(WORKFLOWS_DIR))
+    .filter((name) => /\.ya?ml$/u.test(name))
+    .sort();
+  assert.ok(workflowFiles.length > 0, "expected workflow files in .github/workflows/");
   const parsed = new Map();
+  const workflowDocs = new Map();
   for (const name of workflowFiles) {
-    const raw = await readFile(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+    const raw = await readFile(new URL(name, WORKFLOWS_DIR), "utf8");
     assert.doesNotMatch(raw, /ELECTRON_SKIP_BINARY_DOWNLOAD/u, `${name} must not set ELECTRON_SKIP_BINARY_DOWNLOAD`);
     const doc = parse(raw);
     parsed.set(name, { raw, doc });
+    workflowDocs.set(name, doc);
     for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
       for (const dependency of [job.needs ?? []].flat()) {
         assert.ok(doc.jobs[dependency], `${name}:${jobName} depends on missing job ${dependency}`);
@@ -592,25 +720,49 @@ test("modified workflows pin actions to 40-char SHAs, resolve dependencies, and 
     }
   }
 
-  const cacheAction = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
   const hasCachePath = (job, substring) =>
-    job.steps.some((step) => step.uses === cacheAction && String(step.with?.path ?? "").includes(substring));
+    job.steps.some((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes(substring));
 
-  // Electron & electron-builder caches across all 16 Electron job instances.
+  // Derive every root npm ci/install job across all workflows so any new job
+  // that runs electron/install.js without a preceding platform cache fails here.
+  const { installerJobs, packagingJobs } = assertElectronCacheCoverage(workflowDocs);
+  assert.deepEqual(
+    installerJobs.toSorted(),
+    [
+      "ci.yml:build",
+      "ci.yml:catalog",
+      "ci.yml:e2e",
+      "ci.yml:ios",
+      "ci.yml:linux",
+      "ci.yml:linux-build",
+      "ci.yml:linux-e2e",
+      "ci.yml:linux-rpm",
+      "ci.yml:policy",
+      "ci.yml:static",
+      "ci.yml:unit",
+      "ci.yml:verify",
+      "linux-installers.yml:build",
+      "release.yml:linux-release",
+      "release.yml:release",
+    ],
+  );
+  assert.deepEqual(
+    packagingJobs.toSorted(),
+    [
+      "ci.yml:linux",
+      "linux-installers.yml:build",
+      "release.yml:linux-release",
+      "release.yml:release",
+    ],
+  );
+
   const ciJobs = parsed.get("ci.yml").doc.jobs;
   const releaseJobs = parsed.get("release.yml").doc.jobs;
   const linuxInstallerJobs = parsed.get("linux-installers.yml").doc.jobs;
-  assert.ok(hasCachePath(ciJobs.e2e, "~/Library/Caches/electron"));
-  assert.ok(hasCachePath(ciJobs.verify, "~/Library/Caches/electron"));
-  assert.ok(hasCachePath(ciJobs.linux, "~/.cache/electron") && hasCachePath(ciJobs.linux, "~/.cache/electron-builder"));
-  assert.ok(hasCachePath(ciJobs["linux-e2e"], "~/.cache/electron"));
-  assert.ok(hasCachePath(linuxInstallerJobs.build, "~/.cache/electron") && hasCachePath(linuxInstallerJobs.build, "~/.cache/electron-builder"));
-  assert.ok(hasCachePath(releaseJobs.release, "~/Library/Caches/electron") && hasCachePath(releaseJobs.release, "~/Library/Caches/electron-builder"));
-  assert.ok(hasCachePath(releaseJobs["linux-release"], "~/.cache/electron") && hasCachePath(releaseJobs["linux-release"], "~/.cache/electron-builder"));
 
   // Playwright Chromium cache in release.yml as well as ci.yml unit.
   const releasePlaywright = releaseJobs.release.steps.find((step) => step.id === "playwright-cache");
-  assert.equal(releasePlaywright?.uses, cacheAction);
+  assert.equal(releasePlaywright?.uses, CACHE_ACTION);
   assert.ok(String(releasePlaywright?.with?.path ?? "").includes("~/Library/Caches/ms-playwright"));
 
   // Cargo caches across all 9 Rust job instances, isolating fedora:44 keys from ubuntu-24.04.
@@ -620,8 +772,8 @@ test("modified workflows pin actions to 40-char SHAs, resolve dependencies, and 
   assert.ok(hasCachePath(linuxInstallerJobs.build, "native/linux-managed-payload/target"));
   assert.ok(hasCachePath(releaseJobs.release, "build/computer-use-broker-cargo"));
   assert.ok(hasCachePath(releaseJobs["linux-release"], "native/linux-managed-payload/target"));
-  const fedoraCargo = ciJobs["linux-rpm"].steps.find((step) => step.uses === cacheAction && String(step.with?.path ?? "").includes("native/linux-managed-payload/target"));
-  const ubuntuCargo = ciJobs.linux.steps.find((step) => step.uses === cacheAction && String(step.with?.path ?? "").includes("native/linux-managed-payload/target"));
+  const fedoraCargo = ciJobs["linux-rpm"].steps.find((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("native/linux-managed-payload/target"));
+  const ubuntuCargo = ciJobs.linux.steps.find((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("native/linux-managed-payload/target"));
   assert.match(fedoraCargo.with.key, /fedora-44/u);
   assert.doesNotMatch(ubuntuCargo.with.key, /fedora-44/u);
 
@@ -645,15 +797,54 @@ test("modified workflows pin actions to 40-char SHAs, resolve dependencies, and 
   // SwiftPM caches in both TestFlight workflows (DerivedData kept uncached) and Android 36 SDK cache.
   for (const name of ["aiden-on-the-go-internal-testflight.yml", "aiden-on-the-go-external-testflight.yml"]) {
     const job = parsed.get(name).doc.jobs.upload;
-    const spmCache = job.steps.find((step) => step.uses === cacheAction);
+    const spmCache = job.steps.find((step) => step.uses === CACHE_ACTION);
     assert.ok(spmCache, name);
     assert.match(String(spmCache.with.path), /AidenOnTheGoSourcePackages/u);
     assert.doesNotMatch(String(spmCache.with.path), /DerivedData/u);
   }
   const androidCache = ciJobs.android.steps.find((step) => step.id === "android-sdk-cache");
-  assert.equal(androidCache?.uses, cacheAction);
+  assert.equal(androidCache?.uses, CACHE_ACTION);
   assert.match(String(androidCache?.with?.path ?? ""), /platforms\/android-36/u);
   assert.match(String(androidCache?.with?.path ?? ""), /system-images\/android-36\/google_apis\/x86_64/u);
+});
+
+test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mismatched-guard, and unisolated container restores", async () => {
+  const ciRaw = await readFile(workflowUrl, "utf8");
+  const cloneCi = () => new Map([["ci.yml", parse(ciRaw)]]);
+
+  const missingCache = cloneCi();
+  missingCache.get("ci.yml").jobs["linux-build"].steps = missingCache
+    .get("ci.yml")
+    .jobs["linux-build"].steps.filter((step) => step.uses !== CACHE_ACTION);
+  assert.throws(() => assertElectronCacheCoverage(missingCache), /ci\.yml:linux-build.*preceded by an Electron cache restore/u);
+
+  const cacheAfterInstall = cloneCi();
+  const buildSteps = cacheAfterInstall.get("ci.yml").jobs.build.steps;
+  const cacheIdx = buildSteps.findIndex((step) => step.uses === CACHE_ACTION);
+  const [cacheStep] = buildSteps.splice(cacheIdx, 1);
+  buildSteps.push(cacheStep);
+  assert.throws(() => assertElectronCacheCoverage(cacheAfterInstall), /ci\.yml:build.*preceded by an Electron cache restore/u);
+
+  const missingMacPathOnMultiOs = cloneCi();
+  const unitCache = missingMacPathOnMultiOs
+    .get("ci.yml")
+    .jobs.unit.steps.find((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"));
+  unitCache.with.path = "~/.cache/electron";
+  assert.throws(() => assertElectronCacheCoverage(missingMacPathOnMultiOs), /ci\.yml:unit.*~\/Library\/Caches\/electron/u);
+
+  const mismatchedGuard = cloneCi();
+  const iosCache = mismatchedGuard
+    .get("ci.yml")
+    .jobs.ios.steps.find((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"));
+  iosCache.if = undefined;
+  assert.throws(() => assertElectronCacheCoverage(mismatchedGuard), /ci\.yml:ios.*condition must match/u);
+
+  const unisolatedContainerKey = cloneCi();
+  const rpmCache = unisolatedContainerKey
+    .get("ci.yml")
+    .jobs["linux-rpm"].steps.find((step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"));
+  rpmCache.with.key = "electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}";
+  assert.throws(() => assertElectronCacheCoverage(unisolatedContainerKey), /ci\.yml:linux-rpm.*isolate its Electron cache key/u);
 });
 
 const ISSUE_TEMPLATE_DIR = new URL("../.github/ISSUE_TEMPLATE/", import.meta.url);

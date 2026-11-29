@@ -81,6 +81,11 @@ jobs:
         with:
           node-version: 22.23.4
           cache: npm
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
       - name: Install locked dependencies
         run: npm ci
       - name: Verify workflow policy and complete test assignment
@@ -106,6 +111,11 @@ jobs:
         with:
           node-version: 22.23.4
           cache: npm
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
       - name: Install locked dependencies
         run: npm ci
       - name: Build production bundles once
@@ -149,6 +159,11 @@ jobs:
           cache: npm
       - name: Install Linux native helper dependencies
         run: sudo apt-get update && sudo apt-get install --yes pkg-config libsecret-1-dev
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
       - name: Install locked dependencies
         run: npm ci
       - name: Build production bundles once
@@ -273,6 +288,11 @@ jobs:
         with:
           node-version: 22.23.4
           cache: npm
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
       - name: Install locked dependencies
         run: npm ci
       - name: Verify TypeScript
@@ -337,6 +357,11 @@ jobs:
         with:
           node-version: 22.23.4
           cache: npm
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
       - name: Install locked dependencies
         run: npm ci
       - name: Verify model catalog contracts
@@ -392,6 +417,13 @@ jobs:
           key: cargo-computer-use-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/computer-use-broker/rust-toolchain.toml', 'native/computer-use-broker/Cargo.lock') }}
           restore-keys: |
             cargo-computer-use-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cache/electron
+            ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
       - name: Install locked dependencies
         run: npm ci
       - name: Restore Playwright Chromium cache
@@ -459,6 +491,12 @@ jobs:
         with:
           node-version: 22.23.4
           cache: npm
+      - name: Restore Electron binary cache
+        if: ${{ needs.changes.outputs.desktop == 'false' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
       - name: Install iOS policy dependencies
         if: ${{ needs.changes.outputs.desktop == 'false' }}
         run: npm ci
@@ -1268,6 +1306,12 @@ jobs:
           key: cargo-linux-payload-fedora-44-${{ runner.arch }}-${{ hashFiles('native/linux-managed-payload/Cargo.lock') }}
           restore-keys: |
             cargo-linux-payload-fedora-44-${{ runner.arch }}-
+
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-fedora-44-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install locked dependencies
         run: npm ci

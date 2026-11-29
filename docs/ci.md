@@ -74,9 +74,11 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   Diagnostics and branding remain in `verify`; the model-catalog suite runs in
   its own Ubuntu `catalog` job.
 - Workflows cache toolchain downloads with 40-character SHA-pinned actions:
-  `@electron/get` (`~/.cache/electron` and `~/Library/Caches/electron`) and
-  `electron-builder` across all 16 Electron job instances (`ELECTRON_SKIP_BINARY_DOWNLOAD`
-  is never set because `electron@43.8.4` downloads lazily via `@electron/get`),
+  `@electron/get` (`~/.cache/electron` and `~/Library/Caches/electron`) before
+  every root `npm ci` that runs `electron/install.js` (isolating `fedora:44`
+  container keys from host Ubuntu runners because container `HOME` differs, and
+  never setting `ELECTRON_SKIP_BINARY_DOWNLOAD` on workflow jobs) plus
+  `electron-builder` caches on all packaging jobs,
   Playwright Chromium (`~/.cache/ms-playwright` and `~/Library/Caches/ms-playwright`,
   still running `npx playwright install-deps chromium` on Linux cache hits),
   Cargo registries, git checkouts, and crate target directories across all 9 Rust
