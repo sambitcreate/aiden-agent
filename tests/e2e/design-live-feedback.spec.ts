@@ -121,16 +121,21 @@ live("saves say which frames updated: Aiden's edit names its file, the person's 
 
   // A. Aiden edits the shared footer: its file name, both frames, and a dot on each.
   await holdDots(page, true);
+  // The toast is on screen for a few seconds from the save, so it is watched for from before the turn and
+  // Show is pressed as soon as it is seen: on a loaded machine the turn's end, the page's update or the
+  // screenshots can each outlast it.
+  const ownToast = toastWith(page, "App.tsx saved · 2 frames updated");
+  const toastSeen = expect(ownToast).toBeVisible({ timeout: 45_000 });
+  void toastSeen.catch(() => undefined);
   await turn(aiden, "Feedback test: warm up the footer.", [
     { name: "edit_file", arguments: { path: "src/App.tsx", old_string: "Made with the fixture", new_string: "Made with care" } },
   ]);
-  await expect(inside(page, "Home").locator("#site-footer")).toHaveText("Made with care", { timeout: 15_000 });
-  const ownToast = toastWith(page, "App.tsx saved · 2 frames updated");
-  await expect(ownToast).toBeVisible({ timeout: 10_000 });
-  await expect(designCanvas(page).locator("[data-updated-dot]")).toHaveCount(2);
-  await shootWithFrame(page, testInfo, "feedback-save-toast-dots", "Home");
+  await toastSeen;
   await ownToast.getByRole("button", { name: "Show" }).click();
+  await expect(inside(page, "Home").locator("#site-footer")).toHaveText("Made with care", { timeout: 15_000 });
+  await expect(designCanvas(page).locator("[data-updated-dot]")).toHaveCount(2);
   for (const title of ["Home", "Pricing"]) await expect(frameGroup(page, title)).toBeInViewport({ ratio: 0.5 });
+  await shootWithFrame(page, testInfo, "feedback-save-toast-dots", "Home");
   // Seen: once the window has focus, both dots go.
   await holdDots(page, false);
   await expect(designCanvas(page).locator("[data-updated-dot]")).toHaveCount(0, { timeout: 5_000 });

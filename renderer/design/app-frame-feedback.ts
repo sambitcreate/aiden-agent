@@ -39,6 +39,11 @@ type ServerError = Extract<DesignAppFrameError, { origin: "server" }>;
 
 /** A page error clears this long after the next ready or hmr (S156). */
 export const PAGE_ERROR_CLEAR_MS = 500;
+/**
+ * S327: a repeat error (more, or only `lastErrorAt`) is in the entry at once but tells
+ * listeners at most this often, so a page throwing in a loop doesn't redraw its frame each time.
+ */
+export const PAGE_ERROR_REPEAT_MS = 250;
 
 const EMPTY: FrameFeedback = Object.freeze({
   error: null,
@@ -55,6 +60,7 @@ const clears = new Map<string, ReturnType<typeof setTimeout>>();
 const listeners = new Set<() => void>();
 const signalListeners = new Set<(frameId: string, at: number) => void>();
 let withErrors: ReadonlySet<string> = NO_ERRORS;
+let repeatTell: ReturnType<typeof setTimeout> | null = null;
 let withCards: ReadonlySet<string> = NO_ERRORS;
 
 const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((id) => b.has(id));
@@ -71,11 +77,23 @@ function emit(): void {
   for (const listener of [...listeners]) listener();
 }
 
-function update(frameId: string, change: (current: FrameFeedback) => FrameFeedback): void {
+function update(frameId: string, change: (current: FrameFeedback) => FrameFeedback, options: { repeat?: boolean } = {}): void {
   const current = entries.get(frameId) ?? EMPTY;
   const next = change(current);
   if (next === current) return;
   entries.set(frameId, next);
+  if (options.repeat) {
+    repeatTell ??= setTimeout(() => {
+      repeatTell = null;
+      emit();
+    }, PAGE_ERROR_REPEAT_MS);
+    return;
+  }
+  // Anything else is told now, repeats with it.
+  if (repeatTell !== null) {
+    clearTimeout(repeatTell);
+    repeatTell = null;
+  }
   emit();
 }
 
@@ -93,7 +111,8 @@ export function frameFeedback(frameId: string): FrameFeedback {
   return entries.get(frameId) ?? EMPTY;
 }
 
-function subscribe(listener: () => void): () => void {
+/** Called after the store changes; repeat errors are told at most every PAGE_ERROR_REPEAT_MS (S327). */
+export function subscribeFrameFeedback(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -102,7 +121,7 @@ function subscribe(listener: () => void): () => void {
 
 export function useFrameFeedback(frameId: string): FrameFeedback {
   return React.useSyncExternalStore(
-    subscribe,
+    subscribeFrameFeedback,
     () => frameFeedback(frameId),
     () => EMPTY,
   );
@@ -111,7 +130,7 @@ export function useFrameFeedback(frameId: string): FrameFeedback {
 /** 4c (S198): the ids of frames whose error card is showing (an error the person hasn't hidden). */
 export function useFramesShowingErrorCard(): ReadonlySet<string> {
   return React.useSyncExternalStore(
-    subscribe,
+    subscribeFrameFeedback,
     () => withCards,
     () => NO_ERRORS,
   );
@@ -120,7 +139,7 @@ export function useFramesShowingErrorCard(): ReadonlySet<string> {
 /** The ids of frames with an error, for the minimap (S164). */
 export function useAnyFrameError(): ReadonlySet<string> {
   return React.useSyncExternalStore(
-    subscribe,
+    subscribeFrameFeedback,
     () => withErrors,
     () => NO_ERRORS,
   );
@@ -130,14 +149,21 @@ export function useAnyFrameError(): ReadonlySet<string> {
 export function notePageError(frameId: string, error: PageError, now: number): void {
   // An error inside the clear window replaces the old one.
   const replacing = cancelClear(frameId);
-  update(frameId, (current) => {
-    const base = { ...current, lastErrorAt: now };
-    if (current.error && current.error.origin !== "page") return base;
-    if (current.error && !replacing) {
-      return { ...base, error: { ...current.error, more: Math.min(current.error.more + 1, APP_FRAME_ERROR_LIMITS.more) } };
-    }
-    return { ...base, error: { ...error, more: 0 }, errorHidden: false };
-  });
+  const current = frameFeedback(frameId);
+  // S327: only a new error is told at once; one that adds to more, or sits under a load or server error, is a repeat.
+  const repeat = current.error !== null && (current.error.origin !== "page" || !replacing);
+  update(
+    frameId,
+    (entry) => {
+      const base = { ...entry, lastErrorAt: now };
+      if (entry.error && entry.error.origin !== "page") return base;
+      if (entry.error && !replacing) {
+        return { ...base, error: { ...entry.error, more: Math.min(entry.error.more + 1, APP_FRAME_ERROR_LIMITS.more) } };
+      }
+      return { ...base, error: { ...error, more: 0 }, errorHidden: false };
+    },
+    { repeat },
+  );
 }
 
 /** Main's `load-failed`, as its fixed sentence. */
@@ -223,6 +249,8 @@ export function forgetFrameFeedback(frameId: string): void {
 }
 
 export function resetFrameFeedbackForTests(): void {
+  if (repeatTell !== null) clearTimeout(repeatTell);
+  repeatTell = null;
   for (const timer of clears.values()) clearTimeout(timer);
   clears.clear();
   entries.clear();
