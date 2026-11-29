@@ -107,6 +107,10 @@ export const INSPECT_CORE_SOURCE = String.raw`(function (window, page, options) 
       backgroundColor: read("backgroundColor")
     };
   }
+  /** An element's name, enough to find it again (4c, S196). */
+  function brief(element) {
+    return { selector: page.selectorOf(element), tag: page.tagOf(element), text: cut(page.textOf(element), TEXT) };
+  }
   /** The raw description of one element; the source is added by the bridge. */
   function describe(element) {
     var found = {
@@ -124,7 +128,10 @@ export const INSPECT_CORE_SOURCE = String.raw`(function (window, page, options) 
       }
     };
     var parent = parentOf(element);
-    if (parent) found.parentRect = page.rectOf(parent);
+    if (parent) {
+      found.parentRect = page.rectOf(parent);
+      found.parent = brief(parent);
+    }
     var editable = false;
     try { editable = Boolean(options && typeof options.editable === "function" && options.editable(element) === true); } catch (error) { editable = false; }
     if (editable) found.editable = true;
@@ -153,13 +160,13 @@ export const INSPECT_CORE_SOURCE = String.raw`(function (window, page, options) 
       : null;
     return to ? inspect(to) : null;
   }
-  /** The hovered element's rect, and whether it contains the selected element. */
+  /** The hovered element's rect and name, and whether it contains the selected element. */
   function measure(element) {
     var from = current();
     if (!from || !usable(element) || element === from) return { target: null, contains: false };
     var contains = false;
     try { contains = element.contains(from); } catch (error) { contains = false; }
-    return { target: page.rectOf(element), contains: contains };
+    return { target: page.rectOf(element), contains: contains, element: brief(element) };
   }
   function clear() {
     hold(null);

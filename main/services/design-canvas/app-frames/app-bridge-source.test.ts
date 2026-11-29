@@ -556,9 +556,48 @@ test("measure-at reports the hovered rect and whether it contains the selected e
   view.pointAt("section:nth-of-type(1)");
   view.send({ type: "aiden-app:measure-at", requestId: "m3", x: 1, y: 1 });
   const measured = of(view, "measured");
-  assert.deepEqual(measured.find((message) => message.requestId === "m1"), { type: "measured", requestId: "m1", target: boxes["section:nth-of-type(2)"], contains: false });
-  assert.deepEqual(measured.find((message) => message.requestId === "m2"), { type: "measured", requestId: "m2", target: boxes["#main"], contains: true });
+  const answer = (requestId: string) => {
+    const found = measured.find((message) => message.requestId === requestId);
+    return found ? { target: found.target, contains: found.contains } : undefined;
+  };
+  assert.deepEqual(answer("m1"), { target: boxes["section:nth-of-type(2)"], contains: false });
+  assert.deepEqual(answer("m2"), { target: boxes["#main"], contains: true });
   assert.deepEqual(measured.find((message) => message.requestId === "m3"), { type: "measured", requestId: "m3", target: null, contains: false }, "the selected element itself measures nothing");
+});
+
+// Phase 4c (S196, S207): a kept measurement needs both ends named.
+test("4c: measure-at answers the target's selector, tag and text", async () => {
+  const view = laidOut(page(CARDS));
+  view.pointAt("section:nth-of-type(1)");
+  view.send({ type: "aiden-app:inspect-at", requestId: "i1", x: 1, y: 1 });
+  view.pointAt("section:nth-of-type(2)");
+  view.send({ type: "aiden-app:measure-at", requestId: "m1", x: 1, y: 1 });
+  await settle();
+  const measured = of(view, "measured").find((message) => message.requestId === "m1");
+  assert.deepEqual(measured?.element, { selector: "#main > section:nth-of-type(2)", tag: "section", text: "Pro" });
+  assert.deepEqual(measured?.target, boxes["section:nth-of-type(2)"]);
+});
+
+test("4c: inspect-at names the parent alongside parentRect, and body has neither", async () => {
+  const view = laidOut(page(CARDS));
+  view.pointAt("#pricing-title");
+  view.send({ type: "aiden-app:inspect-at", requestId: "i1", x: 1, y: 1 });
+  view.pointAt("#main");
+  view.send({ type: "aiden-app:inspect-at", requestId: "i2", x: 1, y: 1 });
+  view.pointAt("body");
+  view.send({ type: "aiden-app:inspect-at", requestId: "i3", x: 1, y: 1 });
+  await settle();
+  const title = inspectedOf(view, "i1")?.element;
+  assert.equal(title?.parent?.selector, "#main");
+  assert.equal(title?.parent?.tag, "main");
+  assert.deepEqual(title?.parentRect, boxes["#main"]);
+  const main = inspectedOf(view, "i2")?.element;
+  assert.equal(main?.parent?.tag, "body");
+  assert.ok(main?.parentRect, "body's rect comes with its name");
+  const body = inspectedOf(view, "i3")?.element;
+  assert.equal(body?.tag, "body");
+  assert.equal(body?.parent, undefined);
+  assert.equal(body?.parentRect, undefined);
 });
 
 test("inspect-clear forgets the selection: a step after it answers null", async () => {

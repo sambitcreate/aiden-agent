@@ -208,7 +208,7 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     } else if (type === "measure-at") {
       const element = at(data.x, data.y);
       const measured = element ? inspector.measure(element) : { target: null, contains: false };
-      send("measured", { requestId: data.requestId, target: measured.target, contains: measured.contains });
+      send("measured", { requestId: data.requestId, target: measured.target, contains: measured.contains, element: measured.element });
     } else if (type === "inspect-clear") {
       inspector.clear();
     } else return false;
