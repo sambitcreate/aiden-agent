@@ -436,7 +436,10 @@ struct AidenChatDetailView: View {
             attachmentPicker.dismiss()
         }
         .onChange(of: model.isStreaming) { _, isStreaming in
-            guard isStreaming else { return }
+            guard isStreaming else {
+                Task { await model.refreshOwnerWorkspacesAfterRun() }
+                return
+            }
             attachmentPicker.dismiss()
         }
         .onChange(of: dockContent.keepsComposer) { _, keepsComposer in

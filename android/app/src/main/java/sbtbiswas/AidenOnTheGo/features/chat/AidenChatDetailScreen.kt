@@ -297,6 +297,18 @@ fun AidenChatDetailScreen(
     LaunchedEffect(chatId, chat?.workspaceId, serverInfo?.supportsNewWorktrees, readAloudClient) {
         viewModel.refreshNewWorktreeRepository()
     }
+    // The run-changes card trusts the workspace list's uncommitted count, which a run
+    // that just settled may have made stale: a tree the list saw clean can hold edits
+    // now. So the list is read again when a run in a folder workspace ends.
+    var wasStreaming by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(isStreaming) {
+        val settled = wasStreaming && !isStreaming
+        wasStreaming = isStreaming
+        if (settled && chat?.isBotChat != true &&
+            knownWorkspaces.firstOrNull { it.id == chat?.workspaceId }?.hasFolder == true &&
+            serverInfo?.capabilities?.contains(AidenRemoteCapability.GIT_READ) == true
+        ) coordinator.refreshWorkspaces()
+    }
     val readAloud = remember(readAloudClient, chatId) {
         AidenReadAloudPlayback(context.applicationContext, scope, readAloudClient, chatId) {
             readAloudClient != null && coordinator.client.value === readAloudClient
