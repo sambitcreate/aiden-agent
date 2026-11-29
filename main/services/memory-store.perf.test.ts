@@ -12,11 +12,52 @@ import type { Chat } from "./types.js";
  * Timing budgets for MemoryStore incremental metadata diffing and indexed source-chat deletion.
  * Run it alone: `npm run test:memory:perf`.
  * It is deliberately not part of `npm test`, so parallel CPU contention cannot make it flaky.
+ *
+ * Because `MemoryStore` keeps `PRAGMA synchronous = FULL` under WAL mode to preserve power-loss
+ * durability for owner-approved `memory_facts`, every `COMMIT` executes a hardware `fdatasync` /
+ * `F_FULLFSYNC`. Each test calibrates a 1-document WAL commit baseline on the same populated
+ * store and budgets the incremental query/diff overhead above that single-commit floor.
  */
-const DELETE_SOURCE_CHAT_MEDIAN_BUDGET_MS = 2;
-const INCREMENTAL_APPEND_MEDIAN_BUDGET_MS = 5;
+const DELETE_SOURCE_CHAT_OVERHEAD_BUDGET_MS = 2;
+const INCREMENTAL_APPEND_OVERHEAD_BUDGET_MS = 5;
 
 const workspace: MemoryScope = { kind: "workspace", id: "workspace-perf" };
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)]!;
+}
+
+async function calibrateSingleCommitMedianMs(store: MemoryStore): Promise<number> {
+  const calibrationChatId = "calibration-single-commit";
+  await store.replaceChatMetadata(workspace, calibrationChatId, [
+    {
+      id: "calibration-doc-0",
+      kind: "transcript",
+      text: "Warmup single-document WAL commit calibration entry.",
+      chatId: calibrationChatId,
+      sourceId: "cal-msg-0",
+      createdAt: 1,
+    },
+  ]);
+  const samples: number[] = [];
+  for (let i = 1; i <= 15; i += 1) {
+    const start = performance.now();
+    await store.replaceChatMetadata(workspace, calibrationChatId, [
+      {
+        id: `calibration-doc-${i}`,
+        kind: "transcript",
+        text: `Calibration single-document WAL commit entry ${i} covering architecture.`,
+        chatId: calibrationChatId,
+        sourceId: `cal-msg-${i}`,
+        createdAt: i,
+      },
+    ]);
+    samples.push(performance.now() - start);
+  }
+  await store.deleteSourceChat(calibrationChatId);
+  return median(samples);
+}
 
 async function fixture(t: TestContext, now: number | (() => number) = 1_000) {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-perf-"));
@@ -28,7 +69,7 @@ async function fixture(t: TestContext, now: number | (() => number) = 1_000) {
   return { root, store };
 }
 
-test("deleteSourceChat finishes under 2 ms median over a 4,000-document workspace", async (t) => {
+test("deleteSourceChat finishes within 2 ms median overhead over a 4,000-document workspace", async (t) => {
   const { store } = await fixture(t);
   for (let c = 0; c < 4; c += 1) {
     await store.replaceChatMetadata(
@@ -61,6 +102,7 @@ test("deleteSourceChat finishes under 2 ms median over a 4,000-document workspac
       });
     }
   }
+  const singleCommitBaselineMs = await calibrateSingleCommitMedianMs(store);
 
   const durations: number[] = [];
   for (let i = 0; i < 15; i += 1) {
@@ -88,15 +130,15 @@ test("deleteSourceChat finishes under 2 ms median over a 4,000-document workspac
     durations.push(performance.now() - start);
     assert.equal(deletedFacts, 1);
   }
-  const sorted = [...durations].sort((a, b) => a - b);
-  const medianMs = sorted[Math.floor(sorted.length / 2)]!;
+  const medianMs = median(durations);
+  const overheadMs = Math.max(0, medianMs - singleCommitBaselineMs);
   assert.ok(
-    medianMs < DELETE_SOURCE_CHAT_MEDIAN_BUDGET_MS,
-    `expected deleteSourceChat median < ${DELETE_SOURCE_CHAT_MEDIAN_BUDGET_MS} ms, recorded ${medianMs.toFixed(3)} ms`,
+    overheadMs < DELETE_SOURCE_CHAT_OVERHEAD_BUDGET_MS,
+    `expected deleteSourceChat median overhead < ${DELETE_SOURCE_CHAT_OVERHEAD_BUDGET_MS} ms above 1-doc WAL+FULL commit (${singleCommitBaselineMs.toFixed(3)} ms), recorded ${medianMs.toFixed(3)} ms (${overheadMs.toFixed(3)} ms overhead)`,
   );
 });
 
-test("appending 1 message to a 1,000-message chat over a 4,000-document workspace runs under 5 ms median", async (t) => {
+test("appending 1 message to a 1,000-message chat over a 4,000-document workspace runs within 5 ms median overhead", async (t) => {
   const { store } = await fixture(t);
   for (let c = 0; c < 4; c += 1) {
     await store.replaceChatMetadata(
@@ -112,6 +154,7 @@ test("appending 1 message to a 1,000-message chat over a 4,000-document workspac
       })),
     );
   }
+  const singleCommitBaselineMs = await calibrateSingleCommitMedianMs(store);
   const messages: Chat["messages"] = Array.from({ length: 1_000 }, (_, i) => ({
     id: `active-msg-${i}`,
     role: i % 2 === 0 ? "user" : "assistant",
@@ -141,10 +184,10 @@ test("appending 1 message to a 1,000-message chat over a 4,000-document workspac
     await store.replaceChatMetadata(workspace, activeChat.id, metadata);
     appendDurations.push(performance.now() - start);
   }
-  const sorted = [...appendDurations].sort((a, b) => a - b);
-  const medianMs = sorted[Math.floor(sorted.length / 2)]!;
+  const medianMs = median(appendDurations);
+  const overheadMs = Math.max(0, medianMs - singleCommitBaselineMs);
   assert.ok(
-    medianMs < INCREMENTAL_APPEND_MEDIAN_BUDGET_MS,
-    `expected 1-message append median < ${INCREMENTAL_APPEND_MEDIAN_BUDGET_MS} ms, recorded ${medianMs.toFixed(3)} ms`,
+    overheadMs < INCREMENTAL_APPEND_OVERHEAD_BUDGET_MS,
+    `expected 1-message append median overhead < ${INCREMENTAL_APPEND_OVERHEAD_BUDGET_MS} ms above 1-doc WAL+FULL commit (${singleCommitBaselineMs.toFixed(3)} ms), recorded ${medianMs.toFixed(3)} ms (${overheadMs.toFixed(3)} ms overhead)`,
   );
 });
