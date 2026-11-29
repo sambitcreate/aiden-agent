@@ -1201,7 +1201,33 @@ Built 2026-11-29 on `t3/design-mode-v2-p5b`, no PR yet. Task 15 (docs, memory an
 **Watcher tests in the Space** (`aiden-p5b-1`). `watcher.test.ts` with `app-save-watch.test.ts`, nine runs: the first four gave 57 pass and 2 skipped three times and one failure once, and five reruns had no failure. The failure was 4b's "on Linux a new folder adds a watch, and past 2 000 folders the root closes, logs once and reports nothing" (both files in one `tsx --test`, 4 CPUs, host agents running). It is a pre-existing 4b test; 5b only exported names from `app-save-watch.ts`. It's recorded as a flake for the PR body and 4b's owner.
 
 **E2E results.**
-<!-- E2E results -->
+All in Cua Space `aiden-p5b-1` (Linux arm64) unless marked host.
+- Run 1, `design-live-styles.spec.ts`: 5 of 7 passed. Two real bugs, both fixed in `0d4379a34`:
+  - **The audit's `label-content-name-mismatch` (case J).** The type, radius and spacing items' visible spans had no whitespace between them, so their visible text wasn't part of their `aria-label`. A text node now separates the token, value and note.
+  - **The type sample.** The sample sentence moved out of the item button, beside it and `aria-hidden`, so the item's name is its words alone (WCAG 2.5.3).
+  - **Case C.** A stopped app's frame stays in the canvas's `live` set (it's still drawn), so the missing state kept showing stale variables. `StylesNode` now reads `useDesignAppsSnapshot` and passes `liveFrame` only while main says that app root is running.
+  - The case A checker and swatch-border checks moved from the unit test (a class-name check, blind without `styles.css`) to computed style in E2E. The fixture gains `colors.overlay: "#1A1C1E80"`.
+- Runs 3 and 4 (before 5a's merge): 7 of 7 each. The host (macOS) `-g "Watch"` run passed 2 of 2 (case B and H + I) through the real `macPinFolder`.
+- After merging 5a's `810d44d2a` (`927aaa439`), case C uses `/tokens` (D10).
+- Guard run on the merged tree: styles, `design-live-consistency`, `design-live-feedback`, `design-live-inspect`, `design-live-board-tools`, `design-canvas` (flag off) and `accessibility`: 32 passed, 1 failed. The failure was case C: the chat's existing `/` frame came first in reading order, which is S239's rule working.
+  - A first test fix placed `/tokens` at (-4000, -4000). The fitted zoom then fell under the live floor, and `/tokens` never ran its page.
+  - The final fix places `/tokens` with `nextTo` left of the home frame, top-aligned.
+- Final run on the merged tree:
+  - `design-live-styles.spec.ts`: 7 of 7.
+  - `design-canvas.spec.ts` with `AIDEN_E2E_DESIGN_LIVE_ALL=1`: 10 passed, 1 skipped (S114's flag-off-only case).
+- **Flake, recorded.** The run before it had `design-canvas.spec.ts:242` (all live features on), "the design canvas keeps notes and workspace pages across a reload, follows edits on disk and stops live pages when zoomed out", flaky. It hit the test's 90 s timeout at the `hero.html` double-click ("Target page, context or browser has been closed"), passed on retry, and passed on the rerun. That test has no Styles frame. 5a recorded launch and teardown flakes in the same spec.
+- Screenshots, 1440 wide in light and dark, from the final run:
+  - the frame, with a close-up;
+  - the missing state with CSS variables, with a close-up;
+  - the token and draft chips;
+  - Add ▸ Styles frame with two apps.
 
 **Final counts.**
-<!-- final counts -->
+On the merged tree (after `927aaa439`):
+- `npm run type-check`, `npm run lint` and `npm run check:aiden-rules`: clean.
+- `npm run test:ci-policy`: 132 passed, 0 failed.
+- The IPC and preload contract tests (`ipc-contract`, the pill, bot-bubbles and quick-chat preload channels, `web-search-contract`): 26 passed, 0 failed.
+- `npm run test:design-mode`: 3016 tests; 3013 passed, 0 failed, 3 skipped.
+- 12 new test files, registered in `test:design-mode` and `scripts/ci-test-registry.json`:
+  - `core-git` (9): `styles-frame`, `prose`, `live-tokens`, `styles-frames`, `app-labels`, `watcher`, `design-canvas-sender-resets`, `design-mode-exit`, `cleanup`.
+  - `renderer-other` (3): `font-availability`, `styles-frame-data`, `styles-node`.
