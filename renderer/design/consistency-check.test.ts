@@ -10,6 +10,7 @@ import {
   consistencyResultsFor,
   consistencyTicket,
   invalidateConsistencyChecks,
+  noteConsistencyWorkspace,
   resetConsistencyForTests,
   runConsistencyCheck,
   type ConsistencyApi,
@@ -232,5 +233,19 @@ test("a route whose page has no variables doesn't count DESIGN.md's tokens as un
   assert.ok(results);
   assert.equal(results.notAsVariables, 0, "both tokens are variables on /tokens");
   assert.deepEqual(results.drifts, []);
+});
+
+test("results belong to the workspace they were checked in: another workspace's page of the same id never shows them, and a move forgets them", async () => {
+  const { api } = fakeApi();
+  const fake = fakeRequest();
+  noteConsistencyWorkspace("chat-1", "workspace-1");
+  const results = await runConsistencyCheck({ ticket: consistencyTicket("chat-1", "workspace-1", "page-1"), doc: canvas(app("a")), frameIds: "page", skippedReason: live(), api, request: fake.request });
+  assert.ok(results);
+  assert.equal(consistencyResultsFor("chat-1", "page-1", "workspace-1"), results);
+  assert.equal(consistencyResultsFor("chat-1", "page-1", "workspace-2"), null, "workspace-2's page-1 isn't workspace-1's");
+  noteConsistencyWorkspace("chat-1", "workspace-1");
+  assert.equal(consistencyResultsFor("chat-1", "page-1", "workspace-1"), results, "seeing the same workspace again keeps them");
+  noteConsistencyWorkspace("chat-1", "workspace-2");
+  assert.equal(consistencyResultsFor("chat-1", "page-1"), null, "the move forgets them");
 });
 

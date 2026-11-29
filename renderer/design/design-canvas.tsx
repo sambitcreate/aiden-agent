@@ -76,9 +76,9 @@ import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedb
 import { frameFeedback, useAnyFrameError } from "./app-frame-feedback";
 import { frameProbe } from "./frame-probe";
 import {
-  clearConsistencyResults,
   consistencyTicket,
   invalidateConsistencyChecks,
+  noteConsistencyWorkspace,
   type ConsistencyTicket,
   runConsistencyCheck,
   useConsistencyResults,
@@ -722,7 +722,7 @@ function LoadedDesignCanvas({
     // The page change cleared the selection; Find's frame is selected now (S203).
     if (pendingFocus.select && decision.ids.length > 0) {
       setSelection(new Set(decision.ids));
-      focusCanvas();
+      if (!pendingFocus.keepFocus) focusCanvas();
     }
   }, [pendingFocus, nodes, showPageOfView, focusCanvas]);
 
@@ -743,11 +743,11 @@ function LoadedDesignCanvas({
     if (!findAvailable) setFindOpen(false);
   }, [findAvailable]);
   const showFrame = React.useCallback(
-    (frameId: string) => {
+    (frameId: string, options: { keepFocus?: boolean } = {}) => {
       const frame = latestDoc.current.frames.find((entry) => entry.id === frameId);
       if (!frame) return;
       // The person asked for it: it skips the quiet wait Aiden's focus keeps (own).
-      setPendingFocus({ ids: [frameId], pageId: frame.pageId, own: true, select: true, at: Date.now() });
+      setPendingFocus({ ids: [frameId], pageId: frame.pageId, own: true, select: true, ...(options.keepFocus ? { keepFocus: true as const } : {}), at: Date.now() });
       announce(`Showing ${designItemName(frame)}`);
     },
     [announce],
@@ -1034,15 +1034,18 @@ function LoadedDesignCanvas({
   // 5a (S224, S225): Check consistency. The ticket is taken here, at the
   // gesture, before anything waits; the page, its frames and why one can't be
   // checked come from the canvas, never from a page's answer.
-  const consistency = useConsistencyResults(chatId, pageId);
+  const consistency = useConsistencyResults(chatId, workspaceId, pageId);
   const [checking, setChecking] = React.useState(false);
   const latestCheck = React.useRef<ConsistencyTicket | null>(null);
   const latestViewportForCheck = React.useRef(viewport);
   latestViewportForCheck.current = viewport;
   const latestLive = React.useRef(live);
   latestLive.current = live;
+  // Check again repeats the page's last check (S224): one frame's, or the page's.
+  const lastCheck = React.useRef(new Map<string, readonly string[] | "page">());
   const checkConsistency = (frameIds: readonly string[] | "page") => {
     const ticket = consistencyTicket(chatId, workspaceId, latestPage.current);
+    lastCheck.current.set(latestPage.current, frameIds);
     const doc = latestDoc.current;
     const zoomedOut = (latestViewportForCheck.current.zoom || 1) < DESIGN_LIVE_MIN_ZOOM;
     const liveNow = latestLive.current;
@@ -1077,29 +1080,52 @@ function LoadedDesignCanvas({
   const checkConsistencyRef = React.useRef(checkConsistency);
   checkConsistencyRef.current = checkConsistency;
   const checkFrameConsistency = React.useCallback((id: string) => checkConsistencyRef.current([id]), []);
-  // A page or workspace change, or the canvas going, drops a running check;
-  // a workspace move also drops the chat's results, which named its frames (N2).
-  React.useEffect(() => () => invalidateConsistencyChecks(chatId), [chatId, pageId]);
-  const firstWorkspace = React.useRef(workspaceId);
-  React.useEffect(() => {
-    if (firstWorkspace.current === workspaceId) return;
-    firstWorkspace.current = workspaceId;
-    clearConsistencyResults(chatId);
-  }, [chatId, workspaceId]);
-  // Show: the frame, then its example outlined for 3 s; nothing is changed or saved.
-  const highlightClear = React.useRef<{ frameId: string; timer: number } | null>(null);
+  const checkAgain = () => {
+    const last = lastCheck.current.get(latestPage.current) ?? "page";
+    const onPage = (id: string) => latestDoc.current.frames.some((frame) => frame.id === id && frame.pageId === latestPage.current);
+    checkConsistency(last !== "page" && last.some(onPage) ? last.filter(onPage) : "page");
+  };
+  // A page change, or the canvas going, drops a running check before the next
+  // paint, so a late reply can't land on the new page and its tab can check at once.
+  React.useLayoutEffect(
+    () => () => {
+      invalidateConsistencyChecks(chatId);
+      latestCheck.current = null;
+      setChecking(false);
+    },
+    [chatId, pageId],
+  );
+  // The canvas remounts per workspace, so a move is seen here, at mount (N2).
+  React.useLayoutEffect(() => noteConsistencyWorkspace(chatId, workspaceId), [chatId, workspaceId]);
+  // Show: the frame, then its example outlined for 3 s; nothing is changed or
+  // saved, and keyboard focus stays on Show, in the panel. A frame that wasn't
+  // live gets its outline once its page is there, within those 3 s.
+  const highlightClear = React.useRef<{ frameId: string; timer: number; wait: number | null } | null>(null);
   const clearHighlight = () => {
     const current = highlightClear.current;
     if (!current) return;
     window.clearTimeout(current.timer);
+    if (current.wait !== null) window.clearInterval(current.wait);
     highlightClear.current = null;
     frameProbe(current.frameId)?.post({ type: "highlight", clear: true });
   };
   const showExample = (example: OffScaleExample) => {
     clearHighlight();
-    showFrame(example.frameId);
-    frameProbe(example.frameId)?.post({ type: "highlight", commentId: "aiden-consistency", selector: example.selector });
-    highlightClear.current = { frameId: example.frameId, timer: window.setTimeout(clearHighlight, 3000) };
+    showFrame(example.frameId, { keepFocus: true });
+    const highlight = { type: "highlight" as const, commentId: "aiden-consistency", selector: example.selector };
+    const probe = frameProbe(example.frameId);
+    let wait: number | null = null;
+    if (probe) probe.post(highlight);
+    else {
+      wait = window.setInterval(() => {
+        const ready = frameProbe(example.frameId);
+        if (!ready || highlightClear.current?.wait !== wait) return;
+        window.clearInterval(wait!);
+        highlightClear.current.wait = null;
+        ready.post(highlight);
+      }, 100);
+    }
+    highlightClear.current = { frameId: example.frameId, timer: window.setTimeout(clearHighlight, 3000), wait };
   };
   const clearHighlightRef = React.useRef(clearHighlight);
   clearHighlightRef.current = clearHighlight;
@@ -1764,7 +1790,7 @@ function LoadedDesignCanvas({
                       onOpenChange={(open) => (open ? openFind() : setFindOpen(false))}
                       doc={doc}
                       pageId={pageId}
-                      onShow={showFrame}
+                      onShow={(frameId) => showFrame(frameId)}
                       onClosed={() => focusCanvas()}
                     />
                   ) : null}
@@ -1869,7 +1895,7 @@ function LoadedDesignCanvas({
                     results={consistency}
                     running={checking}
                     titleOf={titleOfFrame}
-                    onCheck={() => checkConsistency("page")}
+                    onCheck={checkAgain}
                     onShow={showExample}
                     onDrift={(drift, direction) => addDriftChip({ chatId, workspaceId, announce, drift, direction })}
                     onFixAll={() => {

@@ -41,7 +41,7 @@ const DESIGN_MD: DesignSystemReply = {
 };
 
 type Posted = { type: string; requestId?: string };
-/** A probe whose page answers `tokens-read` with `vars(scheme)` and `scan` with one 13px padding group, unless held. */
+/** A probe whose page answers `tokens-read` with `vars(scheme)` and `scan` with a 13px padding and the scheme's text colour, unless held. */
 function fakePage(options: { hold?: boolean; vars?: (dark: boolean) => Array<{ name: string; value: string }> } = {}) {
   const posted: Posted[] = [];
   const held: Array<() => void> = [];
@@ -60,7 +60,7 @@ function fakePage(options: { hold?: boolean; vars?: (dark: boolean) => Array<{ n
           deliverFrameReply("app-1", key, { type: "tokens", requestId: message.requestId!, rootFontSize: 16, vars: vars(dark), truncated: false });
         } else if (message.type === "scan") {
           const example = { selector: "div", tag: "div", text: "", rect: { x: 0, y: 0, w: 10, h: 10 } };
-          deliverFrameReply("app-1", key, { type: "scanned", requestId: message.requestId!, groups: [{ property: "padding", value: "13px", count: 5, examples: [example] }], elements: 5, truncated: false });
+          deliverFrameReply("app-1", key, { type: "scanned", requestId: message.requestId!, groups: [{ property: "padding", value: "13px", count: 5, examples: [example] }, { property: "color", value: dark ? "#f5f5f5" : "#111111", count: 5, examples: [example] }], elements: 5, truncated: false });
         }
       };
       if (options.hold) held.push(answer);
@@ -160,20 +160,28 @@ test("a reply for an older page key is dropped", async () => {
   assert.equal(result.current.status, "loading", "p1's answer isn't p2's set");
 });
 
-test("withFrequency adds one lazy scan per page key", async () => {
+test("withFrequency adds one lazy scan per page key and scheme", async () => {
   const page = fakePage({ vars: () => [] });
   const { api } = fakeApi({ status: "missing", appRoot: "web" });
   const { result } = renderHook(() => useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: true, api }));
   await waitFor(() => assert.equal(result.current.status, "ready"));
   assert.equal(ready(result.current).set.scales.spacing.source, "frequency");
+  assert.deepEqual(ready(result.current).set.scales.color.tokens.map((token) => token.hex), ["#111111"]);
   assert.equal(page.count("scan"), 1);
+  // Dark mode draws other colours: its frequency scale comes from a dark scan, not the light one.
   act(() => page.setDark(true));
-  await waitFor(() => assert.equal(ready(result.current).scheme, "dark"));
-  assert.equal(page.count("scan"), 1, "the same page load isn't scanned twice");
+  await waitFor(() => assert.deepEqual(ready(result.current).set.scales.color.tokens.map((token) => token.hex), ["#f5f5f5"]));
+  assert.equal(ready(result.current).scheme, "dark");
+  assert.equal(page.count("scan"), 2);
+  act(() => page.setDark(false));
+  await waitFor(() => assert.equal(ready(result.current).scheme, "light"));
+  await flush();
+  assert.deepEqual(ready(result.current).set.scales.color.tokens.map((token) => token.hex), ["#111111"]);
+  assert.equal(page.count("scan"), 2, "the same page load and scheme isn't scanned twice");
   page.probe.pageKey = "p2";
   deliverFrameEvent("app-1", { type: "ready", pageKey: "p2" });
   await waitFor(() => assert.equal(ready(result.current).pageKey, "p2"));
-  assert.equal(page.count("scan"), 2, "a new page load is");
+  assert.equal(page.count("scan"), 3, "a new page load is");
 });
 
 test("a frame that isn't live or isn't an app frame is unavailable and asks nothing", async () => {

@@ -26,7 +26,7 @@ import {
 } from "../shared/design-canvas/consistency";
 import { buildTokenSet, type AppCssVar, type ScanGroup, type TokenSet } from "../shared/design-canvas/design-tokens";
 import type { DesignCanvas, DesignFrame } from "../shared/design-canvas/schema";
-import { designMdTokensOf, readPageTokens, scanPage } from "./app-tokens";
+import { clearFrameTokenCache, designMdTokensOf, readPageTokens, scanPage } from "./app-tokens";
 import { requestFromFrame } from "./frame-probe";
 import { designItemName } from "./item-names";
 
@@ -36,12 +36,21 @@ export type ConsistencyApi = Pick<typeof designCanvasApi, "designSystem" | "drif
 let generation = 0;
 /** Each chat's latest ticket generation; anything older is stale. */
 const latest = new Map<string, number>();
-/** Results by chat, then page. */
-const results = new Map<string, Map<string, ConsistencyResults>>();
+/** Results by chat, with the workspace they were checked in, then by page. */
+const results = new Map<string, { workspaceId: string; pages: Map<string, ConsistencyResults> }>();
+/** The workspace each chat's canvas last showed. */
+const seenWorkspaces = new Map<string, string>();
 const listeners = new Set<() => void>();
 
 function notify(): void {
   for (const listener of [...listeners]) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 /** A check's ticket, taken synchronously at the gesture (S224); it makes every earlier ticket of the chat stale. */
@@ -67,30 +76,42 @@ export function clearConsistencyResults(chatId: string): void {
   if (results.delete(chatId)) notify();
 }
 
-export function consistencyResultsFor(chatId: string, pageId: string): ConsistencyResults | null {
-  return results.get(chatId)?.get(pageId) ?? null;
+/**
+ * A chat's canvas showing `workspaceId` (N2). The canvas remounts for each
+ * workspace, and a moved chat's first page has the same id in the new one, so
+ * a change of workspace forgets the chat's results, its running check and the
+ * frames' cached token sets.
+ */
+export function noteConsistencyWorkspace(chatId: string, workspaceId: string): void {
+  const seen = seenWorkspaces.get(chatId);
+  seenWorkspaces.set(chatId, workspaceId);
+  if (seen === undefined || seen === workspaceId) return;
+  clearConsistencyResults(chatId);
+  clearFrameTokenCache();
 }
 
-function keep(chatId: string, pageId: string, value: ConsistencyResults): void {
-  let pages = results.get(chatId);
-  if (!pages) {
-    pages = new Map();
-    results.set(chatId, pages);
+/** A chat's results for a page; with `workspaceId`, only results checked in that workspace. */
+export function consistencyResultsFor(chatId: string, pageId: string, workspaceId?: string): ConsistencyResults | null {
+  const entry = results.get(chatId);
+  if (!entry || (workspaceId !== undefined && entry.workspaceId !== workspaceId)) return null;
+  return entry.pages.get(pageId) ?? null;
+}
+
+function keep(ticket: ConsistencyTicket, value: ConsistencyResults): void {
+  let entry = results.get(ticket.chatId);
+  if (!entry || entry.workspaceId !== ticket.workspaceId) {
+    entry = { workspaceId: ticket.workspaceId, pages: new Map() };
+    results.set(ticket.chatId, entry);
   }
-  pages.set(pageId, value);
+  entry.pages.set(ticket.pageId, value);
   notify();
 }
 
-/** The latest results for a chat's page, or null before any check. */
-export function useConsistencyResults(chatId: string, pageId: string): ConsistencyResults | null {
+/** The latest results for a chat's page in a workspace, or null before any check. */
+export function useConsistencyResults(chatId: string, workspaceId: string, pageId: string): ConsistencyResults | null {
   return React.useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    () => consistencyResultsFor(chatId, pageId),
+    subscribe,
+    () => consistencyResultsFor(chatId, pageId, workspaceId),
     () => null,
   );
 }
@@ -240,7 +261,7 @@ export async function runConsistencyCheck(input: {
   }
 
   const found = consistencyResults({ frames: checked, skipped, tokenSets, drifts, now: (input.now ?? Date.now)() });
-  keep(ticket.chatId, ticket.pageId, found);
+  keep(ticket, found);
   if (input.person) void Promise.resolve().then(() => api.driftChecked(ticket.chatId, driftCount(found))).catch(() => undefined);
   return found;
 }
@@ -249,5 +270,6 @@ export async function runConsistencyCheck(input: {
 export function resetConsistencyForTests(): void {
   latest.clear();
   results.clear();
+  seenWorkspaces.clear();
   notify();
 }

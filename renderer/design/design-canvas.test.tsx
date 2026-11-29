@@ -1836,6 +1836,34 @@ test("5a: Check consistency in an app frame's More menu checks that frame only",
   fireEvent.click(screen.getByRole("menuitem", { name: "Check consistency" }));
   const notChecked = await screen.findByRole("region", { name: "Not checked" });
   assert.deepEqual(within(notChecked).getAllByRole("listitem").map((row) => row.textContent), ["PricingApp stopped"]);
+  // Check again repeats that check: Pricing only, not the page (S224).
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  const again = await screen.findByRole("region", { name: "Not checked" });
+  assert.deepEqual(within(again).getAllByRole("listitem").map((row) => row.textContent), ["PricingApp stopped"]);
+});
+
+test("5a: switching pages while a check runs drops it, and the new page's Checks tab can check at once", async () => {
+  measureCanvasAt1000x800();
+  // A page that never answers: the check waits on it.
+  const stop = registerFrameProbe({ frameId: "app-1", kind: "app", pageKey: "p1", post: () => undefined, pagePoint: () => null, screenRect: () => null });
+  try {
+    await mountLiveApp({ ...canvasWith(liveAppFrame()), pages: [{ id: "page-1", name: "Home" }, { id: "p2", name: "Second" }] }, {
+      "designCanvas:designSystem": () => DESIGN_MD_OK,
+      "designCanvas:driftChecked": () => undefined,
+    });
+    await choosePageItem("Check consistency on this page");
+    const panel = await screen.findByRole("complementary", { name: "Side panel" });
+    assert.ok(within(panel).getByRole("button", { name: "Checking…" }));
+    await choosePageItem("Second", "menuitemradio");
+    await screen.findByRole("button", { name: "Page: Second" });
+    assert.ok(within(panel).getByRole("button", { name: "Check this page" }), "not stuck on Checking…");
+    assert.equal(within(panel).queryByRole("button", { name: "Checking…" }), null);
+  } finally {
+    stop();
+  }
 });
 
 test("5a: flag off: no Check consistency items and no Checks tab, and a stored Checks tab opens Properties", async () => {
