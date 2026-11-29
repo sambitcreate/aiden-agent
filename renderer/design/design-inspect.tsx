@@ -118,6 +118,7 @@ export function inspectedLabel(element: DesignInspectedElement): string {
 
 function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: ResolvedSource | null | undefined): DesignElementChip {
   const chip: DesignElementChip = {
+    kind: "element",
     id: crypto.randomUUID(),
     frameId: frame.id,
     frameTitle: frame.title,
@@ -362,8 +363,9 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       const resolved = source === undefined ? await resolveSource(frameId, element) : source;
       if (stale()) return;
       const chip = chipOf(frame, element, resolved);
-      const refused = (answer: "already" | "full") => {
-        if (answer === "already") {
+      // Element chips never replace (N3): "replace" and "replaced" are text edits' answers.
+      const refused = (answer: "already" | "full" | "replace" | "replaced") => {
+        if (answer === "already" || answer === "replace" || answer === "replaced") {
           announce("Already in your message");
           return;
         }

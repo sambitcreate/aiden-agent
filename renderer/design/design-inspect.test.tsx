@@ -740,7 +740,7 @@ test("each added chip sends ask; an already or full answer doesn't", async () =>
   // Fill the message to 8 with other elements: the next add is full.
   clearDesignElementChips("chat-1");
   for (let index = 0; index < 8; index += 1) {
-    addDesignElementChip("chat-1", "workspace-1", { id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div", crumbs: [] } as never);
+    addDesignElementChip("chat-1", "workspace-1", { kind: "element", id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div", crumbs: [] } as never);
   }
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
   await waitFor(() => assert.ok(status().includes("already has 8 elements")), WAIT);
@@ -764,7 +764,7 @@ test("a duplicate or a 9th element is refused before any picture is taken, and t
   act(() => {
     clearDesignElementChips("chat-1");
     for (let index = 0; index < 8; index += 1) {
-      addDesignElementChip("chat-1", "workspace-1", { id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div" } as never);
+      addDesignElementChip("chat-1", "workspace-1", { kind: "element", id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div" } as never);
     }
   });
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
