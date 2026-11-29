@@ -54,12 +54,24 @@ export type DesignInspectedElement = {
   /** Document CSS px, scroll included (S142). */
   rect: DesignRect;
   parentRect?: DesignRect;
+  /** Phase 4c (S196): the parent's name, present with `parentRect` (absent only for body, or a page loaded before 4c). */
+  parent?: DesignElementBrief;
   crumbs: string[];
   values: DesignInspectValues;
   source?: DesignInspectSource;
   /** Which steps can go anywhere from this element; a missing one reads as false (S122, S146). */
   steps?: Record<InspectStep, boolean>;
+  /** Phase 4b (S163, S189): only an app frame's bridge reports it, for an element Edit text can edit. */
+  editable?: true;
+  /**
+   * Phase 5a (S256): one of its direct child nodes is non-blank text. Only then
+   * are its colour, font size and line height judged; false when a page left it out.
+   */
+  ownText: boolean;
 };
+
+/** An element's name as a page reported it: enough to find it again (4c, S196). */
+export type DesignElementBrief = { selector: string; tag: string; text: string };
 
 /** A command to either bridge (both prefixes take the same shapes). */
 export type InspectCommand =
@@ -71,7 +83,7 @@ export type InspectCommand =
 export type InspectStep = "parent" | "child" | "previous" | "next";
 export type InspectReply =
   | { type: "inspected"; requestId: string; element: DesignInspectedElement | null }
-  | { type: "measured"; requestId: string; target: DesignRect | null; contains: boolean };
+  | { type: "measured"; requestId: string; target: DesignRect | null; contains: boolean; element?: DesignElementBrief };
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -357,9 +369,12 @@ export function parseInspectedElement(raw: unknown): DesignInspectedElement | nu
     rect,
     crumbs: crumbs.slice(-INSPECT_LIMITS.crumbs),
     values: parseValues(record(value.values) ?? {}, rect),
+    ownText: value.ownText === true,
   };
   const parentRect = parseInspectRect(value.parentRect);
   if (parentRect) element.parentRect = parentRect;
+  const parent = parentRect && value.parent !== undefined ? parseElementBrief(value.parent) : null;
+  if (parent) element.parent = parent;
   const steps = record(value.steps);
   if (steps) {
     element.steps = { parent: steps.parent === true, child: steps.child === true, previous: steps.previous === true, next: steps.next === true };
@@ -368,7 +383,23 @@ export function parseInspectedElement(raw: unknown): DesignInspectedElement | nu
     const source = parseInspectSource(value.source);
     if (source) element.source = source;
   }
+  if (value.editable === true) element.editable = true;
   return element;
+}
+
+/**
+ * An element's selector, tag and text, cleaned like the rest of the reply; null
+ * when it can't be read. A selector far over its cap is refused, not clipped:
+ * a clipped selector would find a different element (4c, S196).
+ */
+export function parseElementBrief(raw: unknown): DesignElementBrief | null {
+  const value = record(raw);
+  if (!value || typeof value.selector !== "string" || value.selector.length > INSPECT_LIMITS.selector * 2) return null;
+  const selector = pageText(value.selector, INSPECT_LIMITS.selector);
+  if (!selector) return null;
+  const tag = pageText(value.tag, INSPECT_LIMITS.tag)?.toLowerCase();
+  if (!tag || !/^[a-z][a-z0-9-]*$/u.test(tag)) return null;
+  return { selector, tag, text: pageText(value.text, INSPECT_LIMITS.text) ?? "" };
 }
 
 function requestIdOf(value: unknown): string | null {
@@ -389,7 +420,9 @@ export function parseInspectReply(type: string, raw: Record<string, unknown>): I
     if (!requestId || typeof raw.contains !== "boolean") return null;
     if (raw.target === null) return { type, requestId, target: null, contains: false };
     const target = parseInspectRect(raw.target);
-    return target ? { type, requestId, target, contains: raw.contains } : null;
+    if (!target) return null;
+    const element = raw.element === undefined ? null : parseElementBrief(raw.element);
+    return element ? { type, requestId, target, contains: raw.contains, element } : { type, requestId, target, contains: raw.contains };
   }
   return null;
 }

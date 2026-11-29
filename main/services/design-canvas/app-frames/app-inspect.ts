@@ -28,7 +28,15 @@ import {
   waitForQuietNetwork,
   withAppExportRegistration,
 } from "./app-export-core.js";
-import { APP_INSPECT_LIMITS, appInspectProbeScript, parseAppInspectProbe, type AppInspectResult, type AppInspectTarget } from "./app-inspect-core.js";
+import {
+  APP_INSPECT_LIMITS,
+  appInspectProbeScript,
+  appInspectTokenSet,
+  parseAppInspectProbe,
+  type AppInspectResult,
+  type AppInspectTarget,
+} from "./app-inspect-core.js";
+import type { DesignMdTokenWire } from "../../../../renderer/shared/design-canvas/design-tokens.js";
 import { resolveElementSource, type ElementSourceRequest, type ResolvedElementSource } from "./element-source.js";
 import { runningAppOrigin, type RunningAppServers } from "./running-app-origin.js";
 
@@ -211,6 +219,11 @@ export async function runDesignInspect(
     registry: () => Pick<AppFrameRegistry, "addExportContents" | "lastExportRequest"> | null;
     inspectWindow?: AppInspectWindowDeps;
     resolveSource?: (workspaceRoot: string, request: ElementSourceRequest) => Promise<ResolvedElementSource | null>;
+    /**
+     * 5a (S265): the app root's DESIGN.md tokens, read with `report: false`;
+     * undefined when it isn't ok. Left out, the answer has CSS variables only.
+     */
+    designMdTokens?: (workspaceRoot: string, appRoot: string, signal?: AbortSignal) => Promise<readonly DesignMdTokenWire[] | undefined>;
   },
 ): Promise<AppInspectResult | DesignInspectError> {
   const { frame, signal } = input;
@@ -273,7 +286,11 @@ export async function runDesignInspect(
         return resolved ? { ...element, resolved } : element;
       }),
     );
-    return { matched: parsed.matched, elements };
+    // 5a (S230): only a page that sent its variables gets token fields; DESIGN.md is read then.
+    const designMd = parsed.tokens && deps.designMdTokens ? await deps.designMdTokens(input.workspaceRoot, appRoot, signal).catch(() => undefined) : undefined;
+    if (signal?.aborted) throw abortError();
+    const tokenSet = appInspectTokenSet(designMd, parsed.tokens);
+    return { matched: parsed.matched, elements, ...(tokenSet ? { tokenSet } : {}) };
   } finally {
     release();
   }

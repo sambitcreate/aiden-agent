@@ -17,6 +17,13 @@ import { designCommentTray, type DesignCommentSend } from "./comment-tray-store"
 import { useCanvasFocusRequests } from "./canvas-focus-requests";
 import { DESIGN_CANVAS_SAVE_DELAY_MS } from "./use-design-canvas";
 import { DESIGN_VIEW_REPORT_DELAY_MS } from "./use-design-view";
+import { CommandSystemProvider, useCommandHandler } from "../lib/command-system";
+import { designCanvasViewFor } from "../lib/design-mode";
+import { noteLoadFailed, resetFrameFeedbackForTests } from "./app-frame-feedback";
+import { deliverFrameReply, registerFrameProbe, type FrameProbe } from "./frame-probe";
+import { clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
+import { designChipLabel } from "../shared/design-canvas/element-chips";
+import { effectiveBindings, setUnavailableCommandCapabilities } from "../shared/keybindings";
 
 // The canvas imports React Flow's CSS, which Node cannot load; tests get an empty module.
 registerHooks({
@@ -52,6 +59,9 @@ function setup(
     "designCanvas:capture": () => ({ error: "unavailable" }),
     "designCanvas:view:get": () => null,
     "designCanvas:view": () => undefined,
+    "shortcut:get": () => ({ overrides: undefined, effective: effectiveBindings(undefined), global: [] }),
+    "app:renderer-ready": () => null,
+    "app:setMenuCommands": () => true,
     ...extra,
   });
   const saved = () => {
@@ -68,28 +78,52 @@ function measureCanvasAt1000x800() {
   };
 }
 
-async function mount(options: { designLive?: boolean } = {}) {
-  const tree = (
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={1000} placement="split" hidden={false} />
-    </QueryClientProvider>
+async function mount(options: { designLive?: boolean; commands?: boolean; hidden?: boolean; children?: React.ReactNode } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["shortcuts"], { overrides: undefined, effective: effectiveBindings(undefined), global: [] });
+  const region = (hidden: boolean) => (
+    <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={1000} placement="split" hidden={hidden} />
   );
-  render(
-    options.designLive === undefined ? (
-      tree
+  const tree = (hidden: boolean) => {
+    const inner = (
+      <QueryClientProvider client={client}>
+        {options.commands ? (
+          <CommandSystemProvider>
+            {options.children}
+            {region(hidden)}
+          </CommandSystemProvider>
+        ) : (
+          region(hidden)
+        )}
+      </QueryClientProvider>
+    );
+    return options.designLive === undefined ? (
+      inner
     ) : (
-      <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: options.designLive }}>{tree}</AppCapabilitiesProvider>
-    ),
-  );
+      <AppCapabilitiesProvider
+        capabilities={{
+          ...DISABLED_APP_CAPABILITIES,
+          designMode: true,
+          designLive: options.designLive,
+          platform: isMacPlatform() ? "darwin" : "linux",
+        }}
+      >
+        {inner}
+      </AppCapabilitiesProvider>
+    );
+  };
+  const view = render(tree(options.hidden ?? false));
   // The landmark shows while the canvas loads; wait until the loaded canvas replaces the skeleton.
   await waitFor(() => assert.equal(screen.queryByRole("status", { name: "Loading canvas" }) === null, true), SAVE_WAIT);
-  const region = screen.getByRole("region", { name: "Design canvas" });
+  const found = screen.getByRole("region", { name: "Design canvas" });
   // Let the grant and the first live-set pass land.
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
-  return region;
+  mounted = { rerenderHidden: (hidden: boolean) => view.rerender(tree(hidden)) };
+  return found;
 }
+let mounted: { rerenderHidden(hidden: boolean): void } | null = null;
 
 async function chooseAdd(item: string) {
   const trigger = screen.getByRole("button", { name: "Add" });
@@ -1296,4 +1330,555 @@ test("3c: a page-file outcome shows a toast in its own chat only", async () => {
   assert.equal(screen.queryByText("Put src/routes/other.tsx back."), null);
   act(() => emitBotTestNotification("designCanvas:pageFile", { chatId: "chat-1", file: "src/routes/pricing.tsx", failed: "restore", reason: "exists" }));
   assert.ok(await screen.findByText("Something is already at src/routes/pricing.tsx, so it wasn't put back."));
+});
+
+// ---- 4c: Find a frame (⌘F) ---------------------------------------------------
+
+function ChatFind({ ran }: { ran: string[] }) {
+  useCommandHandler("chat.find", () => void ran.push("chat.find"));
+  return <textarea aria-label="Message" />;
+}
+
+const findKey = { key: "f", code: "KeyF", ...commandKey };
+
+async function openFindFromCanvas(region: HTMLElement) {
+  const canvas = region;
+  act(() => canvas.focus());
+  fireEvent.keyDown(canvas, findKey);
+  const dialog = await screen.findByRole("dialog", { name: "Find a frame" });
+  const field = within(dialog).getByRole("combobox", { name: "Find a frame" }) as HTMLInputElement;
+  await waitFor(() => assert.equal(document.activeElement, field));
+  return { dialog, field, canvas };
+}
+
+test("4c: ⌘F with the canvas focused opens Find a frame, and the composer's Find in chat doesn't open", async () => {
+  setup(twoPageCanvas());
+  const ran: string[] = [];
+  const region = await mount({ designLive: true, commands: true, children: <ChatFind ran={ran} /> });
+  await openFindFromCanvas(region);
+  assert.deepEqual(ran, []);
+  // In the composer, ⌘F is still Find in chat.
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), findKey);
+  assert.deepEqual(ran, ["chat.find"]);
+});
+
+test("4c: choosing a frame on another page shows that page, selects the frame and focuses the canvas, with no save", async () => {
+  const { calls } = setup(twoPageCanvas());
+  const region = await mount({ designLive: true, commands: true });
+  const { field, canvas } = await openFindFromCanvas(region);
+  // Typing is a gesture on the canvas tree; the person's own choice still shows (own).
+  fireEvent.change(field, { target: { value: "pricing" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  assert.ok(await screen.findByRole("button", { name: "Page: Pricing" }));
+  await waitFor(() => assert.deepEqual(designCanvasViewFor("chat-1")?.selection, ["n2"]), { timeout: 5000 });
+  await waitFor(() => assert.equal(document.activeElement, canvas));
+  assert.equal(screen.queryByRole("dialog", { name: "Find a frame" }), null);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+  });
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false, "showing a frame changes no document");
+});
+
+test("4c: choosing a frame on the page on screen right after typing selects it", async () => {
+  setup(twoPageCanvas());
+  const region = await mount({ designLive: true, commands: true });
+  const { field } = await openFindFromCanvas(region);
+  fireEvent.change(field, { target: { value: "home" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() => assert.deepEqual(designCanvasViewFor("chat-1")?.selection, ["n1"]), { timeout: 5000 });
+  assert.ok(screen.getByRole("button", { name: "Page: Home" }));
+});
+
+test("4c: ⌘F while the popover is open focuses the field again and selects its text", async () => {
+  setup(twoPageCanvas());
+  const region = await mount({ designLive: true, commands: true });
+  const { field } = await openFindFromCanvas(region);
+  fireEvent.change(field, { target: { value: "home" } });
+  field.setSelectionRange(4, 4);
+  fireEvent.keyDown(field, findKey);
+  await waitFor(() => assert.deepEqual([field.selectionStart, field.selectionEnd], [0, 4]));
+  assert.ok(screen.getByRole("dialog", { name: "Find a frame" }), "still open");
+});
+
+test("4c: switching to the stacked Chat pane or presenting closes the popover", async () => {
+  setup(twoPageCanvas());
+  const region = await mount({ designLive: true, commands: true });
+  await openFindFromCanvas(region);
+  mounted!.rerenderHidden(true);
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Find a frame" }), null));
+  mounted!.rerenderHidden(false);
+
+  await openFindFromCanvas(region);
+  fireEvent.click(screen.getByRole("button", { name: "Present this page" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Find a frame" }), null));
+});
+
+test("4c: flag off: no Find button, and ⌘F opens Find in chat", async (t) => {
+  setUnavailableCommandCapabilities(["designLive"]);
+  t.after(() => setUnavailableCommandCapabilities());
+  setup(twoPageCanvas());
+  const ran: string[] = [];
+  const region = await mount({ designLive: false, commands: true, children: <ChatFind ran={ran} /> });
+  assert.equal(screen.queryByRole("button", { name: "Find a frame" }), null);
+  act(() => region.focus());
+  fireEvent.keyDown(region, findKey);
+  assert.deepEqual(ran, ["chat.find"]);
+  assert.equal(screen.queryByRole("dialog", { name: "Find a frame" }), null);
+});
+
+// ---- 4c: Tidy up (⇧T) -------------------------------------------------------
+
+function card(id: string, x: number, y: number, extra: Partial<DesignFrame> = {}): DesignFrame {
+  return { id, kind: "shape", shape: "rect", title: id, x, y, w: 100, h: 80, pageId: "page-1", createdBy: "person", ...extra };
+}
+
+const spots = (doc: DesignCanvas | undefined, ids: string[]) =>
+  ids.map((id) => {
+    const frame = doc?.frames.find((entry) => entry.id === id);
+    return [frame?.x, frame?.y];
+  });
+
+const said = (text: string) => screen.queryAllByRole("status").some((status) => status.textContent?.trim() === text);
+
+const tidyKey = { key: "T", code: "KeyT", shiftKey: true };
+
+test("4c: ⇧T tidies the page in one undo step, and ⌘Z puts every frame back", async () => {
+  const { saved } = setup(canvasWith(card("a", 0, 0), card("b", 400, 300), card("c", 900, 20)));
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, tidyKey);
+  // Reading order: a and c share the first band, b is the next; one row from (0, 0).
+  await waitFor(() => assert.deepEqual(spots(saved(), ["a", "c", "b"]), [[0, 0], [164, 0], [328, 0]]), SAVE_WAIT);
+  assert.ok(said("Tidied up 2 frames"));
+  fireEvent.keyDown(region, { key: "z", code: "KeyZ", ...commandKey });
+  await waitFor(() => assert.deepEqual(spots(saved(), ["a", "b", "c"]), [[0, 0], [400, 300], [900, 20]]), SAVE_WAIT);
+});
+
+test("4c: ⇧T announces how many frames moved and how many locked ones stayed", async () => {
+  const { saved } = setup(canvasWith(card("a", 0, 0), card("b", 400, 300), card("pinned", 900, 900, { locked: true })));
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, tidyKey);
+  await waitFor(() => assert.deepEqual(spots(saved(), ["b", "pinned"]), [[164, 0], [900, 900]]), SAVE_WAIT);
+  assert.ok(said("Tidied up 1 frame · 1 locked stayed"));
+});
+
+test("4c: ⇧T with nothing to tidy announces it, both times, and records no undo step", async () => {
+  const { calls } = setup(canvasWith(card("a", 0, 0), card("b", 164, 0)));
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, tidyKey);
+  assert.ok(said("Nothing to tidy up."));
+  const first = screen.queryAllByRole("status").map((status) => status.textContent).join("|");
+  fireEvent.keyDown(region, tidyKey);
+  const second = screen.queryAllByRole("status").map((status) => status.textContent).join("|");
+  assert.ok(said("Nothing to tidy up."));
+  assert.notEqual(first, second, "the same words are said again");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+  });
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false);
+});
+
+test("4c: ⇧T in a note being edited types a T", async () => {
+  const note: DesignFrame = { id: "n1", kind: "note", title: "Sticky", x: 0, y: 0, w: 240, h: 160, text: "hi", pageId: "page-1", createdBy: "person" };
+  const { calls } = setup(canvasWith(note, card("b", 600, 400)));
+  await mount({ designLive: true });
+  fireEvent.click(screen.getByRole("group", { name: "Sticky" }));
+  const field = screen.getByRole("textbox", { name: "Note text" });
+  act(() => field.focus());
+  const event = fireEvent.keyDown(field, tidyKey);
+  assert.equal(event, true, "not default-prevented, so the T is typed");
+  assert.equal(said("Nothing to tidy up.") || said("Tidied up 1 frame"), false);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+  });
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false);
+});
+
+test("4c: flag off: ⇧T does nothing", async () => {
+  const { calls } = setup(canvasWith(card("a", 0, 0), card("b", 400, 300)));
+  const region = await mount({ designLive: false });
+  act(() => region.focus());
+  fireEvent.keyDown(region, tidyKey);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+  });
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false);
+});
+
+test("4c: Tidy up in Properties tidies the selection, or the page with nothing selected", async () => {
+  const { saved } = setup(canvasWith(card("a", 0, 0), card("b", 400, 300), card("c", 900, 600)));
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "i", code: "KeyI" });
+  const panel = await screen.findByRole("complementary", { name: "Side panel" });
+  fireEvent.click(within(panel).getByRole("button", { name: "Tidy up" }));
+  await waitFor(() => assert.deepEqual(spots(saved(), ["a", "b", "c"]), [[0, 0], [164, 0], [328, 0]]), SAVE_WAIT);
+});
+
+// ---- 4c: Copy as image (⇧⌘C) -----------------------------------------------
+
+const copyKey = { key: "C", code: "KeyC", shiftKey: true, ...commandKey };
+const copies = (calls: BotTestIpcCall[]) => calls.filter((call) => call.channel === "designCanvas:copyImage").map((call) => call.args[0]);
+
+test("4c: ⇧⌘C copies the view with nothing selected and says so; the chrome is hidden only while it's taken", async () => {
+  measureCanvasAt1000x800();
+  render(<Toaster />);
+  let capturingDuring: boolean | null = null;
+  const { calls } = setup(canvasWith(card("a", 0, 0)), {
+    "designCanvas:copyImage": () => {
+      capturingDuring = document.documentElement.hasAttribute("data-design-capturing");
+      return { ok: true, width: 1000, height: 800 };
+    },
+  });
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, copyKey);
+  assert.ok(await screen.findByText("Copied as an image.", undefined, SAVE_WAIT));
+  assert.deepEqual(copies(calls), [{ x: 0, y: 0, width: 1000, height: 800 }]);
+  assert.equal(capturingDuring, true);
+  assert.equal(document.documentElement.hasAttribute("data-design-capturing"), false);
+});
+
+test("4c: a copy main can't make says the canvas couldn't be copied", async () => {
+  measureCanvasAt1000x800();
+  render(<Toaster />);
+  setup(canvasWith(card("a", 0, 0)), { "designCanvas:copyImage": () => ({ error: "unavailable" }) });
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, copyKey);
+  assert.ok(await screen.findByText("The canvas couldn't be copied.", undefined, SAVE_WAIT));
+});
+
+test("4c: Copy as image in Properties copies too", async () => {
+  render(<Toaster />);
+  const { calls } = setup(canvasWith(card("a", 0, 0)), { "designCanvas:copyImage": () => ({ ok: true, width: 1, height: 1 }) });
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  // The panel remembers being open for this chat (the Tidy test opened it).
+  if (!screen.queryByRole("complementary", { name: "Side panel" })) fireEvent.keyDown(region, { key: "i", code: "KeyI" });
+  const panel = await screen.findByRole("complementary", { name: "Side panel" });
+  fireEvent.click(within(panel).getByRole("button", { name: /^Copy as image/ }));
+  assert.ok(await screen.findByText("Copied as an image.", undefined, SAVE_WAIT));
+  assert.equal(copies(calls).length, 1);
+});
+
+test("4c: ⇧⌘C copies nothing while presenting, inside an entered page, or with the flag off", async () => {
+  measureCanvasAt1000x800();
+  const hero: DesignFrame = { id: "f1", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const { calls } = setup(canvasWith(hero), { "designCanvas:copyImage": () => ({ ok: true, width: 1, height: 1 }) });
+  const region = await mount({ designLive: true });
+
+  fireEvent.click(screen.getByRole("group", { name: "Hero" }));
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "Enter", code: "Enter" });
+  await waitFor(() => assert.equal(document.querySelector("iframe")?.parentElement?.classList.contains("nodrag"), true));
+  fireEvent.keyDown(region, copyKey);
+  fireEvent.keyDown(region, { key: "Escape", code: "Escape" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Present this page" }));
+  fireEvent.keyDown(region, copyKey);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  assert.deepEqual(copies(calls), []);
+  cleanup();
+
+  const off = setup(canvasWith(card("a", 0, 0)), { "designCanvas:copyImage": () => ({ ok: true, width: 1, height: 1 }) });
+  const plain = await mount({ designLive: false });
+  act(() => plain.focus());
+  fireEvent.keyDown(plain, copyKey);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  assert.deepEqual(copies(off.calls), []);
+});
+
+// ---- 4c: kept measurements ---------------------------------------------------
+
+function measuredPage(): DesignFrame {
+  return {
+    id: "p1",
+    kind: "file",
+    title: "Pricing page",
+    path: "design/pricing.html",
+    designWidth: 1280,
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    pageId: "page-1",
+    createdBy: "person",
+    measures: [
+      {
+        id: "m1",
+        from: { selector: "main > h1", tag: "h1", text: "Pricing", rect: { x: 100, y: 100, w: 400, h: 40 } },
+        to: { selector: "main > section", tag: "section", text: "Pro", rect: { x: 100, y: 164, w: 400, h: 300 } },
+        relation: "apart",
+        gaps: { kind: "apart", horizontal: null, vertical: 24 },
+        state: "ok",
+        createdAt: "2026-11-29T00:00:00.000Z",
+      },
+    ],
+  };
+}
+
+const keptLabel = () => screen.queryByRole("button", { name: /^Measurement: 24 px apart vertically/ });
+const canvasSays = () => screen.queryAllByRole("status").map((element) => element.textContent ?? "").join(" | ");
+
+test("4c: Remove on a kept measurement takes it out in one undo step, ⌘Z brings it back, and focus is on the canvas", async () => {
+  const { saved } = setup(canvasWith(measuredPage()));
+  const region = await mount({ designLive: true });
+  fireEvent.click(keptLabel()!);
+  const dialog = await screen.findByRole("dialog", { name: "Kept measurement" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+  await waitFor(() => assert.equal(saved()?.frames[0]?.measures, undefined), SAVE_WAIT);
+  assert.equal(keptLabel(), null);
+  await waitFor(() => assert.match(canvasSays(), /Removed the measurement\./u));
+  await waitFor(() => assert.equal(document.activeElement, region));
+  fireEvent.keyDown(region, { key: "z", code: "KeyZ", ...commandKey });
+  await waitFor(() => assert.equal(saved()?.frames[0]?.measures?.length, 1), SAVE_WAIT);
+  assert.ok(keptLabel());
+});
+
+test("4c: the Arrange section lists the selected page's kept measurements; Remove removes one, says so, and keeps focus in the section", async () => {
+  const page = measuredPage();
+  const second = { ...page.measures![0]!, id: "m2", to: { ...page.measures![0]!.to, selector: "main > aside" }, gaps: { kind: "apart" as const, horizontal: null, vertical: 40 } };
+  const { saved } = setup(canvasWith({ ...page, measures: [...page.measures!, second] }));
+  const region = await mount({ designLive: true });
+  fireEvent.click(screen.getByRole("group", { name: "Pricing page" }));
+  act(() => region.focus());
+  if (!screen.queryByRole("complementary", { name: "Side panel" })) fireEvent.keyDown(region, { key: "i", code: "KeyI" });
+  const panel = await screen.findByRole("complementary", { name: "Side panel" });
+  const list = await within(panel).findByRole("list", { name: "Kept measurements" });
+  const first = within(list).getByRole("button", { name: /^Remove measurement: 24 px apart vertically/ });
+  act(() => first.focus());
+  fireEvent.click(first);
+  await waitFor(() => assert.equal(saved()?.frames[0]?.measures?.length, 1), SAVE_WAIT);
+  await waitFor(() => assert.match(canvasSays(), /Removed the measurement\./u));
+  const next = within(panel).getByRole("button", { name: /^Remove measurement: 40 px apart vertically/ });
+  assert.equal(document.activeElement, next, "focus moves to the next Remove");
+  fireEvent.click(next);
+  await waitFor(() => assert.equal(saved()?.frames[0]?.measures, undefined), SAVE_WAIT);
+  assert.equal(document.activeElement, within(panel).getByRole("button", { name: "Tidy up" }), "the last one: focus goes to Tidy up");
+});
+
+test("4c: ⌘F inside a measurement popover opens Find a frame", async () => {
+  setup(canvasWith(measuredPage()));
+  await mount({ designLive: true, commands: true });
+  fireEvent.click(keptLabel()!);
+  const dialog = await screen.findByRole("dialog", { name: "Kept measurement" });
+  const remove = within(dialog).getByRole("button", { name: "Remove" });
+  act(() => remove.focus());
+  fireEvent.keyDown(remove, findKey);
+  assert.ok(await screen.findByRole("dialog", { name: "Find a frame" }));
+});
+
+test("4c: flag off: kept measurements in the document aren't drawn or located", async () => {
+  const { calls } = setup(canvasWith(measuredPage()));
+  await mount({ designLive: false });
+  assert.equal(keptLabel(), null);
+  assert.equal(document.querySelector(".design-kept-measure-line"), null);
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false);
+});
+
+// ── Phase 4b (S164, S182): the minimap's error tint ──
+
+test("4b: with the minimap on, an app frame with an error has the error class in the minimap and loses it when the error clears", async () => {
+  const { notePageError, noteFrameSignal, PAGE_ERROR_CLEAR_MS } = await import("./app-frame-feedback");
+  measureCanvasAt1000x800();
+  const app: DesignFrame = {
+    id: "app-err",
+    kind: "app",
+    title: "Pricing",
+    appRoot: ".",
+    route: "/pricing",
+    viewport: { width: 1280, height: 800 },
+    scale: 0.5,
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    pageId: "page-1",
+    createdBy: "aiden",
+  } as DesignFrame;
+  const note: DesignFrame = { id: "note-1", kind: "note", title: "Note", text: "hi", x: 700, y: 0, w: 200, h: 200, pageId: "page-1", createdBy: "person" } as DesignFrame;
+  setup(canvasWith(app, note), {
+    "designApp:status:get": () => ({ workspaceId: "workspace-1", target: "single", apps: [], candidates: [], chosen: [] }),
+  });
+  const region = await mount({ designLive: true });
+  region.focus();
+  fireEvent.keyDown(region, { key: "m", code: "KeyM" });
+  const minimap = await waitFor(() => {
+    const found = document.querySelector(".react-flow__minimap");
+    assert.ok(found);
+    return found;
+  }, SAVE_WAIT);
+  const tinted = () => Array.from(minimap.querySelectorAll(".design-minimap-error")).length;
+  await waitFor(() => assert.ok(minimap.querySelectorAll(".react-flow__minimap-node").length >= 1), SAVE_WAIT);
+  assert.equal(tinted(), 0);
+  act(() => notePageError("app-err", { origin: "page", kind: "error", message: "Boom", more: 0 }, performance.now()));
+  await waitFor(() => assert.equal(tinted(), 1), SAVE_WAIT);
+  act(() => noteFrameSignal("app-err", "hmr", performance.now()));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, PAGE_ERROR_CLEAR_MS + 100)));
+  await waitFor(() => assert.equal(tinted(), 0), SAVE_WAIT);
+});
+
+// ---- 5a: Check consistency (S224, S225, S262) --------------------------------
+
+const DESIGN_MD_OK = {
+  status: "ok",
+  appRoot: ".",
+  path: "DESIGN.md",
+  hash: "h1",
+  tokens: [
+    { path: "spacing.md", kind: "dimension", value: "16px" },
+    { path: "colors.primary", kind: "color", value: "#1A1C1E" },
+  ],
+};
+
+/** A page for app-1 that answers tokens-read and scan as a live page would; what it was sent is kept. */
+function fakeAppPage(vars: Array<{ name: string; value: string }> = []) {
+  const posted: Array<Record<string, unknown>> = [];
+  const probe: FrameProbe = {
+    frameId: "app-1",
+    kind: "app",
+    pageKey: "p1",
+    post(command) {
+      const message = command as Record<string, unknown> & { type: string; requestId?: string };
+      posted.push(message);
+      queueMicrotask(() => {
+        if (message.type === "tokens-read") {
+          deliverFrameReply("app-1", "p1", { type: "tokens", requestId: message.requestId!, rootFontSize: 16, vars, truncated: false });
+        } else if (message.type === "scan") {
+          const example = { selector: "main > .odd", tag: "div", text: "Odd", rect: { x: 0, y: 0, w: 10, h: 10 } };
+          deliverFrameReply("app-1", "p1", { type: "scanned", requestId: message.requestId!, groups: [{ property: "padding", value: "13px", count: 2, examples: [example] }], elements: 3, truncated: false });
+        }
+      });
+    },
+    pagePoint: () => null,
+    screenRect: () => null,
+  };
+  return { posted, stop: registerFrameProbe(probe) };
+}
+
+test("5a: Check consistency on this page opens the Checks tab, lists what it found, and says so once", async () => {
+  measureCanvasAt1000x800();
+  const page = fakeAppPage();
+  try {
+    const { calls } = await mountLiveApp(canvasWith(liveAppFrame()), {
+      "designCanvas:designSystem": () => DESIGN_MD_OK,
+      "designCanvas:driftChecked": () => undefined,
+    });
+    await choosePageItem("Check consistency on this page");
+    const panel = await screen.findByRole("complementary", { name: "Side panel" });
+    assert.equal(within(panel).getByRole("radio", { name: "Checks" }).getAttribute("aria-checked"), "true");
+    const checks = within(panel).getByRole("region", { name: "Consistency checks" });
+    await within(checks).findByText("used 2× · nearest spacing.md (16px)");
+    assert.ok(said("Consistency: 1 off-scale value and 0 drifts on 1 frame."));
+    assert.equal(screen.queryAllByRole("status").filter((status) => status.textContent?.includes("Consistency:")).length, 1);
+    await waitFor(() => assert.deepEqual(calledWith(calls, "designCanvas:driftChecked").map((call) => call.args[1]), [{ count: 1 }]));
+  } finally {
+    page.stop();
+  }
+});
+
+test("5a: Show selects the frame and outlines the example, with no undo step and nothing saved", async () => {
+  measureCanvasAt1000x800();
+  const page = fakeAppPage();
+  try {
+    const { saved } = await mountLiveApp(canvasWith(liveAppFrame()), {
+      "designCanvas:designSystem": () => DESIGN_MD_OK,
+      "designCanvas:driftChecked": () => undefined,
+    });
+    await choosePageItem("Check consistency on this page");
+    const show = await screen.findByRole("button", { name: "Show 13px padding on Pricing" });
+    fireEvent.click(show);
+    assert.deepEqual(
+      page.posted.filter((entry) => entry.type === "highlight"),
+      [{ type: "highlight", commentId: "aiden-consistency", selector: "main > .odd" }],
+    );
+    assert.ok(said("Showing Pricing"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+    });
+    assert.equal(saved(), undefined, "Show changes nothing on the canvas");
+  } finally {
+    page.stop();
+  }
+});
+
+test("5a: a frame whose app isn't running, or that shows an error card, is listed as not checked", async () => {
+  measureCanvasAt1000x800();
+  await mountLiveApp(canvasWith(liveAppFrame(), liveAppFrame({ id: "app-2", title: "Checkout", x: 700, route: "/checkout" })), {
+    "designCanvas:designSystem": () => DESIGN_MD_OK,
+  });
+  act(() => noteLoadFailed("app-2", "net::ERR_CONNECTION_REFUSED", Date.now()));
+  try {
+    await choosePageItem("Check consistency on this page");
+    const notChecked = await screen.findByRole("region", { name: "Not checked" });
+    const rows = within(notChecked).getAllByRole("listitem").map((row) => row.textContent);
+    assert.deepEqual(rows.sort(), ["CheckoutShowing an error", "PricingApp stopped"]);
+    assert.ok(said("Consistency: No frames could be checked."));
+  } finally {
+    resetFrameFeedbackForTests();
+  }
+});
+
+test("5a: Check consistency in an app frame's More menu checks that frame only", async () => {
+  measureCanvasAt1000x800();
+  await mountLiveApp(canvasWith(liveAppFrame(), liveAppFrame({ id: "app-2", title: "Checkout", x: 700, route: "/checkout" })), {
+    "designCanvas:designSystem": () => DESIGN_MD_OK,
+  });
+  fireEvent.click(screen.getByRole("group", { name: "Pricing" }));
+  await openMore();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Check consistency" }));
+  const notChecked = await screen.findByRole("region", { name: "Not checked" });
+  assert.deepEqual(within(notChecked).getAllByRole("listitem").map((row) => row.textContent), ["PricingApp stopped"]);
+});
+
+test("5a: flag off: no Check consistency items and no Checks tab, and a stored Checks tab opens Properties", async () => {
+  window.localStorage.setItem("aiden.design.sidePanel", JSON.stringify({ open: true, tab: "consistency" }));
+  try {
+    setup(canvasWith(liveAppFrame()));
+    await mount({ designLive: false });
+    const panel = await screen.findByRole("complementary", { name: "Side panel" });
+    assert.equal(within(panel).queryByRole("radio", { name: "Checks" }), null);
+    assert.equal(within(panel).getByRole("radio", { name: "Properties" }).getAttribute("aria-checked"), "true");
+    const trigger = screen.getByRole("button", { name: /^Page: / });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await screen.findByRole("menuitem", { name: "Move down" });
+    assert.equal(screen.queryByRole("menuitem", { name: "Check consistency on this page" }), null);
+  } finally {
+    window.localStorage.removeItem("aiden.design.sidePanel");
+  }
+});
+
+test("5a: Update code, Update DESIGN.md, Add to chat and Fix all put chips in the message, and none counts as a point used", async () => {
+  measureCanvasAt1000x800();
+  const page = fakeAppPage([{ name: "--color-primary", value: "#1b1c1e" }]);
+  try {
+    const { calls } = await mountLiveApp(canvasWith(liveAppFrame()), {
+      "designCanvas:designSystem": () => DESIGN_MD_OK,
+      "designCanvas:driftChecked": () => undefined,
+    });
+    await choosePageItem("Check consistency on this page");
+    fireEvent.click(await screen.findByRole("button", { name: "Update code: colors.primary" }));
+    const kinds = () => (peekDesignElementChips("chat-1")?.chips ?? []).map((chip) => designChipLabel(chip));
+    assert.deepEqual(kinds(), ["Update code: colors.primary"]);
+    assert.ok(said("Added Update code: colors.primary to your message"));
+    fireEvent.click(screen.getByRole("button", { name: "Update DESIGN.md: colors.primary" }));
+    assert.deepEqual(kinds(), ["Update DESIGN.md: colors.primary"], "the other direction replaces it");
+    fireEvent.click(screen.getByRole("button", { name: "Add 13px padding to chat" }));
+    assert.deepEqual(kinds(), ["Update DESIGN.md: colors.primary", "Consistency: 1 value, 0 drifts"]);
+    fireEvent.click(screen.getByRole("button", { name: "Add 13px padding to chat" }));
+    assert.ok(said("Already in your message"));
+    fireEvent.click(screen.getByRole("button", { name: "Fix all with Aiden" }));
+    assert.deepEqual(kinds(), ["Update DESIGN.md: colors.primary", "Consistency: 1 value, 1 drift"], "Fix all replaces the consistency chip");
+    assert.equal(calledWith(calls, "designCanvas:pointUsed").length, 0);
+  } finally {
+    page.stop();
+    clearDesignElementChips("chat-1");
+  }
 });

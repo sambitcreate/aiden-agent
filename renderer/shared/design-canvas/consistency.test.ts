@@ -127,6 +127,7 @@ test("drifts from two app roots are kept with their root and DESIGN.md path, and
 
 const shaped = (groups: number, drifts: number, checked: number): ConsistencyResults => ({
   checkedAt: 0,
+  sources: "",
   checked,
   skipped: [],
   groups: Array.from({ length: groups }, (_, index) => ({ appRoot: ".", property: "padding", value: `${index}px`, count: 1, source: "design-md", examples: [] })),
@@ -153,4 +154,14 @@ test("the announcement reads 7 off-scale values and 1 drift on 3 frames, and No 
   assert.equal(consistencyAnnouncement(shaped(1, 2, 1)), "Consistency: 1 off-scale value and 2 drifts on 1 frame.");
   assert.equal(consistencyAnnouncement(shaped(0, 0, 2)), "Consistency: No problems found on 2 frames.");
   assert.equal(consistencyAnnouncement(shaped(0, 0, 0)), "Consistency: No frames could be checked.");
+});
+
+test("the sources line names one app root's sources, and each root's by name when there are several", () => {
+  const vars = buildTokenSet({ cssVars: [{ name: "--radius-md", value: "8px" }] });
+  assert.equal(results([frame("a", "web", [])], new Map([["web", spacingMd()]])).sources, "Tokens: DESIGN.md (spacing)");
+  assert.equal(
+    results([frame("a", "web", []), frame("b", "docs", [])], new Map([["web", spacingMd()], ["docs", vars]])).sources,
+    "web: Tokens: DESIGN.md (spacing); docs: Tokens: CSS variables (radii)",
+  );
+  assert.equal(results([], new Map()).sources, "");
 });

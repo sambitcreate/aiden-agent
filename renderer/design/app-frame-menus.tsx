@@ -231,6 +231,7 @@ export function AppMoreMenu({
   onDuplicate,
   onTrash,
   onRemove,
+  onCheckConsistency,
   folded,
 }: {
   frame: DesignFrame;
@@ -238,6 +239,8 @@ export function AppMoreMenu({
   onDuplicate(): void;
   onTrash(): void;
   onRemove(): void;
+  /** 5a (S224): checks this frame against the design system; left out, no item. */
+  onCheckConsistency?(): void;
   folded?: React.ReactNode;
 }) {
   const name = frame.title || "frame";
@@ -290,6 +293,7 @@ export function AppMoreMenu({
               <DropdownMenuItem onSelect={() => open("custom")}>Custom…</DropdownMenuItem>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
+          {onCheckConsistency ? <DropdownMenuItem onSelect={onCheckConsistency}>Check consistency</DropdownMenuItem> : null}
           <DropdownMenuItem disabled={locked} aria-keyshortcuts={ariaKeyShortcut("Command+D")} onSelect={onDuplicate}>
             <span className="flex-1">Duplicate page as variant</span>
             <span aria-hidden className="text-tertiary">

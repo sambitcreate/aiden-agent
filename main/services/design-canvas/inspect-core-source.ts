@@ -7,9 +7,12 @@
 // - the design page bridge (`bridge-source.ts`, `aiden-design:`);
 // - `design_inspect`'s probe (`app-frames/app-inspect-core.ts`).
 //
-// It is a function expression `(window, page) => core`, where `page` is the
-// pick core's helpers (`selectorOf`, `textOf`, `tagOf`, `rectOf`, `ours`, see
-// `bridge-core-source.ts`). The selected element lives in this closure, as a
+// It is a function expression `(window, page, options) => core`, where `page`
+// is the pick core's helpers (`selectorOf`, `textOf`, `tagOf`, `rectOf`,
+// `ours`, see `bridge-core-source.ts`). `options.editable(element)`, which
+// only the app bridge passes (Phase 4b, S189), marks the inspected element
+// itself `editable: true` when the text-edit core could edit it; a `file`
+// frame's element never carries the field. The selected element lives in this closure, as a
 // WeakRef where the engine has one, never in a page-visible global.
 //
 // Everything it returns is page-reported and untrusted (S11): the page runs
@@ -18,7 +21,7 @@
 // main is the boundary. Every rect is in document CSS px, scroll included
 // (S142), from the pick core's `rectOf`.
 
-export const INSPECT_CORE_SOURCE = String.raw`(function (window, page) {
+export const INSPECT_CORE_SOURCE = String.raw`(function (window, page, options) {
   "use strict";
   var VALUE = 64;
   var FAMILY = 80;
@@ -104,6 +107,19 @@ export const INSPECT_CORE_SOURCE = String.raw`(function (window, page) {
       backgroundColor: read("backgroundColor")
     };
   }
+  /** An element's name, enough to find it again (4c, S196). */
+  function brief(element) {
+    return { selector: page.selectorOf(element), tag: page.tagOf(element), text: cut(page.textOf(element), TEXT) };
+  }
+  /** One of its direct child nodes is non-blank text (5a, S256): its colour and type are its own. */
+  function ownText(element) {
+    try {
+      for (var node = element.firstChild; node; node = node.nextSibling) {
+        if (node.nodeType === 3 && /\S/.test(String(node.nodeValue || ""))) return true;
+      }
+    } catch (error) {}
+    return false;
+  }
   /** The raw description of one element; the source is added by the bridge. */
   function describe(element) {
     var found = {
@@ -113,6 +129,7 @@ export const INSPECT_CORE_SOURCE = String.raw`(function (window, page) {
       rect: page.rectOf(element),
       crumbs: crumbsOf(element),
       values: valuesOf(element),
+      ownText: ownText(element),
       steps: {
         parent: Boolean(parentOf(element)),
         child: Boolean(firstChild(element)),
@@ -121,7 +138,13 @@ export const INSPECT_CORE_SOURCE = String.raw`(function (window, page) {
       }
     };
     var parent = parentOf(element);
-    if (parent) found.parentRect = page.rectOf(parent);
+    if (parent) {
+      found.parentRect = page.rectOf(parent);
+      found.parent = brief(parent);
+    }
+    var editable = false;
+    try { editable = Boolean(options && typeof options.editable === "function" && options.editable(element) === true); } catch (error) { editable = false; }
+    if (editable) found.editable = true;
     return found;
   }
   function inspect(element) {
@@ -147,13 +170,13 @@ export const INSPECT_CORE_SOURCE = String.raw`(function (window, page) {
       : null;
     return to ? inspect(to) : null;
   }
-  /** The hovered element's rect, and whether it contains the selected element. */
+  /** The hovered element's rect and name, and whether it contains the selected element. */
   function measure(element) {
     var from = current();
     if (!from || !usable(element) || element === from) return { target: null, contains: false };
     var contains = false;
     try { contains = element.contains(from); } catch (error) { contains = false; }
-    return { target: page.rectOf(element), contains: contains };
+    return { target: page.rectOf(element), contains: contains, element: brief(element) };
   }
   function clear() {
     hold(null);

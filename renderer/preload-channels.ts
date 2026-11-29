@@ -154,6 +154,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "designCanvas:snapshot",
   /** A live app frame's blocked count, refused navigation or suppressed dialog, from main: a `DesignAppFrameEvent`. */
   "designCanvas:appFrame",
+  // Design mode 4b (S152): a running app's files were saved.
+  "designCanvas:appSaved",
   "chats:fork-summary-changed",
   "chats:btw-event",
   "chats:pull-requests-changed",

@@ -41,6 +41,7 @@
 
 import { INSPECT_CORE_PAGE_HELPERS, INSPECT_CORE_SOURCE } from "./inspect-core-source.js";
 import { DESIGN_BRIDGE_CORE_SOURCE } from "./bridge-core-source.js";
+import { TEXT_EDIT_CORE_PAGE_HELPERS, TEXT_EDIT_CORE_SOURCE } from "./text-edit-core-source.js";
 
 export const DESIGN_BRIDGE_SOURCE = `(() => {
   "use strict";
@@ -207,7 +208,7 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     } else if (type === "measure-at") {
       const element = at(data.x, data.y);
       const measured = element ? inspector.measure(element) : { target: null, contains: false };
-      send("measured", { requestId: data.requestId, target: measured.target, contains: measured.contains });
+      send("measured", { requestId: data.requestId, target: measured.target, contains: measured.contains, element: measured.element });
     } else if (type === "inspect-clear") {
       inspector.clear();
     } else return false;
@@ -217,36 +218,21 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
   // Editing words in place, only while the canvas allows it. A double-click
   // makes one element editable; Enter or a click elsewhere keeps the edit, Esc
   // throws it away. Nothing here writes a file: the canvas decides that.
-  const EDIT_CHARS = 4000;
-  const MAX_TEXT_NODES = 20;
-  const EDITABLE = /^(h[1-6]|p|a|button|li|span|strong|em|b|i|u|small|label|td|th|dt|dd|figcaption|blockquote|caption|summary|legend|q|cite|mark|time|div)$/;
+  // The helpers are the shared text-edit core's (Phase 4b, S163); the flow,
+  // retag and runEdit stay v1's own, so its behaviour doesn't change.
+  const textCore = (${TEXT_EDIT_CORE_SOURCE})(window, ${TEXT_EDIT_CORE_PAGE_HELPERS}, {});
+  const EDIT_CHARS = textCore.EDIT_CHARS;
+  const MAX_TEXT_NODES = textCore.MAX_TEXT_NODES;
+  const EDITABLE = textCore.EDITABLE;
   const INLINE = /^(strong|em|b|i|u|span|small|mark|q|cite|time|a)$/;
   const BLOCK = /^(h[1-6]|p|li|a|button|label|td|th|dt|dd|figcaption|blockquote|caption|summary|legend)$/;
-  const EDIT_STYLE = "border:2px solid rgba(60,60,67,.95);box-shadow:0 0 0 1px rgba(255,255,255,.9);";
+  const EDIT_STYLE = textCore.EDIT_STYLE;
   let editAllowed = false;
   let editing = null;
-  const textsOf = (element) => {
-    const texts = [];
-    const walker = doc.createTreeWalker(element, 4);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) texts.push(node.data);
-    return texts;
-  };
-  const shapeOf = (element) => {
-    const copy = element.cloneNode(true);
-    const walker = doc.createTreeWalker(copy, 4);
-    const nodes = [];
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node);
-    for (const node of nodes) node.data = "";
-    copy.removeAttribute("contenteditable");
-    return copy.outerHTML;
-  };
-  const outerOf = (element) => {
-    const copy = element.cloneNode(true);
-    copy.removeAttribute("contenteditable");
-    return copy.outerHTML.slice(0, EDIT_CHARS);
-  };
-  const ownText = (node) =>
-    Array.prototype.some.call(node.childNodes, (child) => child.nodeType === 3 && /\\S/.test(child.data));
+  const textsOf = textCore.textsOf;
+  const shapeOf = textCore.shapeOf;
+  const outerOf = textCore.outerOf;
+  const ownText = textCore.ownText;
   const editableFrom = (target) => {
     let node = target && target.nodeType === 1 ? target : target && target.parentElement;
     for (let depth = 0; node && depth < 6; depth += 1, node = node.parentElement) {

@@ -265,7 +265,8 @@ export function copyFrames(
       if (target) return { ...end, frameId: target };
       return { x: clampCoord(end.x + dx), y: clampCoord(end.y + dy) };
     }) as DesignFrame["ends"];
-    const { locked, groupId: _groupId, ...unlocked } = frame;
+    // A copy is a new frame the person hasn't measured (4c, S195).
+    const { locked, groupId: _groupId, measures: _measures, ...unlocked } = frame;
     added.push({
       ...unlocked,
       ...(locked && options.keepGroupLock && isDesignContainer(frame.kind) ? { locked } : {}),

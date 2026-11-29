@@ -1,0 +1,144 @@
+// The side panel's Checks tab (design mode v2 Phase 5a, S225, S263), with the
+// real components and results built by hand.
+import "../main/bots/test-dom";
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { ConsistencyDrift, ConsistencyResults, OffScaleExample, OffScaleGroup } from "../shared/design-canvas/consistency";
+import { DesignConsistencyPanel, type DesignConsistencyPanelProps } from "./design-consistency-panel";
+
+afterEach(() => cleanup());
+
+const example = (over: Partial<OffScaleExample> = {}): OffScaleExample => ({
+  selector: ".odd",
+  tag: "div",
+  text: "Odd",
+  rect: { x: 0, y: 0, w: 10, h: 10 },
+  frameId: "app-1",
+  route: "/tokens",
+  ...over,
+});
+const group = (over: Partial<OffScaleGroup> = {}): OffScaleGroup => ({
+  appRoot: "web",
+  property: "padding",
+  value: "13px",
+  count: 3,
+  source: "design-md",
+  nearest: { name: "spacing.md", text: "16px" },
+  examples: [example()],
+  ...over,
+});
+const drift: ConsistencyDrift = {
+  token: "colors.primary",
+  designValue: "#1a1c1e",
+  cssVar: "--color-primary",
+  liveValue: "#1b1c1e",
+  frames: ["app-1"],
+  appRoot: "web",
+  designMdPath: "web/DESIGN.md",
+};
+const results = (over: Partial<ConsistencyResults> = {}): ConsistencyResults => ({
+  checkedAt: 1,
+  checked: 2,
+  skipped: [],
+  groups: [group(), group({ property: "fontSize", value: "17px", count: 1, nearest: { name: "typography.body.fontSize", text: "16px" } }), group({ property: "color", value: "#c81e1e", count: 2, nearest: { name: "colors.primary", text: "#1a1c1e" } })],
+  drifts: [drift],
+  notAsVariables: 0,
+  truncated: false,
+  sources: "Tokens: DESIGN.md (colours, type, spacing)",
+  ...over,
+});
+
+function mount(over: Partial<DesignConsistencyPanelProps> = {}) {
+  const calls: Array<[string, ...unknown[]]> = [];
+  const props: DesignConsistencyPanelProps = {
+    results: results(),
+    running: false,
+    titleOf: (frameId) => (frameId === "app-1" ? "Pricing" : frameId),
+    onCheck: () => calls.push(["check"]),
+    onShow: (entry, owner) => calls.push(["show", entry, owner]),
+    onDrift: (entry, direction) => calls.push(["drift", entry, direction]),
+    onFixAll: () => calls.push(["fix-all"]),
+    onAddGroup: (entry) => calls.push(["add", entry]),
+    ...over,
+  };
+  render(<DesignConsistencyPanel {...props} />);
+  return { calls, panel: screen.getByRole("region", { name: "Consistency checks" }) };
+}
+
+test("drifts list both values, the variable, Update code and Update DESIGN.md", () => {
+  const { panel, calls } = mount();
+  const drifts = within(panel).getByRole("region", { name: "Code drift" });
+  const row = within(drifts).getByRole("listitem");
+  for (const text of ["colors.primary", "#1a1c1e", "#1b1c1e", "--color-primary"]) assert.ok(within(row).getByText(text), text);
+  fireEvent.click(within(row).getByRole("button", { name: "Update code: colors.primary" }));
+  fireEvent.click(within(row).getByRole("button", { name: "Update DESIGN.md: colors.primary" }));
+  assert.deepEqual(calls, [["drift", drift, "code"], ["drift", drift, "design-md"]]);
+});
+
+test("off-scale groups are grouped by property with Show and Add to chat", () => {
+  const { panel, calls } = mount();
+  const offScale = within(panel).getByRole("region", { name: "Off scale" });
+  const headings = within(offScale).getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent);
+  assert.deepEqual(headings, ["Colour", "Font size", "Spacing"], "in the panel's order, only the groups with values");
+  const spacing = within(offScale).getByRole("region", { name: "Spacing" });
+  assert.ok(within(spacing).getByText("used 3× · nearest spacing.md (16px)"));
+  fireEvent.click(within(spacing).getByRole("button", { name: "Show 13px padding on Pricing" }));
+  assert.deepEqual(calls[0], ["show", example(), group()]);
+});
+
+test("Add to chat on a row calls onAddGroup with that group", () => {
+  const { panel, calls } = mount();
+  fireEvent.click(within(panel).getByRole("button", { name: "Add 17px font size to chat" }));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]![0], "add");
+  assert.equal((calls[0]![1] as OffScaleGroup).value, "17px");
+});
+
+test("Fix all with Aiden shows only when something was found", () => {
+  const { panel, calls } = mount();
+  fireEvent.click(within(panel).getByRole("button", { name: "Fix all with Aiden" }));
+  assert.deepEqual(calls, [["fix-all"]]);
+  cleanup();
+  const clean = mount({ results: results({ groups: [], drifts: [] }) });
+  assert.equal(within(clean.panel).queryByRole("button", { name: "Fix all with Aiden" }), null);
+  assert.ok(within(clean.panel).getByText("No problems found on 2 frames."));
+});
+
+test("Not checked lists each skipped frame with its reason", () => {
+  const { panel } = mount({
+    results: results({
+      skipped: [
+        { frameId: "f1", title: "Checkout", reason: "zoomed-out" },
+        { frameId: "f2", title: "Login", reason: "error" },
+        { frameId: "f3", title: "Docs", reason: "over-limit" },
+      ],
+    }),
+  });
+  const rows = within(within(panel).getByRole("region", { name: "Not checked" })).getAllByRole("listitem").map((row) => row.textContent);
+  assert.deepEqual(rows, ["CheckoutZoomed out", "LoginShowing an error", "DocsOver 12 frames"]);
+});
+
+test("every button has a full accessible name; the panel is a section labelled Consistency checks; swatches are hidden from assistive tech", () => {
+  const { panel } = mount();
+  assert.equal(panel.tagName, "SECTION");
+  for (const button of within(panel).getAllByRole("button")) {
+    const name = button.getAttribute("aria-label") ?? button.textContent ?? "";
+    assert.ok(!["Show", "Add to chat", "Update code", "Update DESIGN.md"].includes(name.trim()), `${name} names its row`);
+  }
+  const swatches = panel.querySelectorAll("[data-swatch]");
+  assert.ok(swatches.length >= 3, "the drift's two colours and the colour row");
+  for (const swatch of swatches) assert.equal(swatch.getAttribute("aria-hidden"), "true");
+});
+
+test("before any check: a note and Check this page; while running it says Checking… and doesn't start another", () => {
+  const { panel, calls } = mount({ results: null });
+  fireEvent.click(within(panel).getByRole("button", { name: "Check this page" }));
+  assert.deepEqual(calls, [["check"]]);
+  cleanup();
+  const busy = mount({ results: null, running: true });
+  const button = within(busy.panel).getByRole("button", { name: "Checking…" });
+  assert.equal(button.getAttribute("aria-disabled"), "true");
+  fireEvent.click(button);
+  assert.deepEqual(busy.calls, []);
+});

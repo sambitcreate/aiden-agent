@@ -12,8 +12,11 @@ export function App() {
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
-  if (path === "/pricing") return <Pricing />;
-  if (path === "/probe") return <Probe />;
-  if (path === "/login") return <Login />;
-  return <Home />;
+  // The footer follows the route on every page (4b: one edit updates every frame); main stays #root's first child.
+  return (
+    <>
+      {path === "/pricing" ? <Pricing /> : path === "/probe" ? <Probe /> : path === "/login" ? <Login /> : <Home />}
+      <footer id="site-footer">Made with the fixture</footer>
+    </>
+  );
 }

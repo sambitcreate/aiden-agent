@@ -8,22 +8,34 @@
 // lose a chat's chips. They clear when design mode is confirmed off
 // (`design-mode.ts`), when the chat moves to another workspace, when the chat
 // is deleted or its draft discarded, and after a send that went.
+//
+// Phase 4b (S161, S180): a chip is an element, an error or a text edit, 8 of
+// any kind per chat. A text edit of an element already queued replaces that
+// chip in place, even at the cap, because the page went back to its source's
+// words after every edit.
+//
+// Phase 5a (S226, S263): a drift chip for the other direction of the same
+// token and variable replaces the first in place; a new consistency chip
+// (Fix all) replaces the chat's one; a row's Add to chat merges its group in.
 
 import * as React from "react";
 import type { Attachment } from "../lib/types";
+import type { OffScaleGroup } from "../shared/design-canvas/consistency";
 import {
   DESIGN_ELEMENT_CHIP_LIMITS,
   designElementsBlock,
-  sameElementChip,
-  type DesignElementChip,
+  sameDesignChip,
+  withConsistencyGroup,
+  type DesignChip,
+  type DesignConsistencyChip,
 } from "../shared/design-canvas/element-chips";
 import { fitDesignBlockAttachments, type DesignCommentCrop } from "./comment-tray-store";
 
-type ChatChips = { workspaceId: string | undefined; chips: DesignElementChip[]; crops: Map<string, DesignCommentCrop> };
+type ChatChips = { workspaceId: string | undefined; chips: DesignChip[]; crops: Map<string, DesignCommentCrop> };
 
 const chats = new Map<string, ChatChips>();
 const listeners = new Set<() => void>();
-const EMPTY: readonly DesignElementChip[] = Object.freeze([]);
+const EMPTY: readonly DesignChip[] = Object.freeze([]);
 
 function changed(): void {
   for (const listener of listeners) listener();
@@ -70,27 +82,36 @@ function drop(chatId: string): void {
   if (chats.delete(chatId)) changed();
 }
 
+/** Whether `chip` takes the place of `same`, the matching chip already queued, rather than being "already". */
+function replaces(same: DesignChip, chip: DesignChip): boolean {
+  if (chip.kind === "text-edit" || chip.kind === "consistency") return true;
+  return chip.kind === "drift" && same.kind === "drift" && same.direction !== chip.direction;
+}
+
 /** What adding the chip would answer, without adding it: lets the canvas skip its picture for a refusal. */
-export function designElementChipRoom(chatId: string, workspaceId: string, chip: DesignElementChip): "room" | "already" | "full" {
+export function designElementChipRoom(chatId: string, workspaceId: string, chip: DesignChip): "room" | "replace" | "already" | "full" {
   const entry = chats.get(chatId);
   // Chips from another workspace would be cleared by the add.
   if (!entry || (entry.workspaceId !== undefined && entry.workspaceId !== workspaceId)) return "room";
-  if (entry.chips.some((existing) => sameElementChip(existing, chip))) return "already";
+  // A replacement comes before the cap (S180).
+  const same = entry.chips.find((existing) => sameDesignChip(existing, chip));
+  if (same) return replaces(same, chip) ? "replace" : "already";
   return entry.chips.length >= DESIGN_ELEMENT_CHIP_LIMITS.perChat ? "full" : "room";
 }
 
 /**
- * Adds a chip; "already" when the same frame and selector is in the list,
- * "full" at the cap, and "stale" when a ticket was given and a clear or a
- * workspace move came after it was taken: that add changes nothing.
+ * Adds a chip; "already" when the same chip is in the list, "replaced" when a
+ * text edit took an earlier one's place (its crop with it), "full" at the cap,
+ * and "stale" when a ticket was given and a clear or a workspace move came
+ * after it was taken: that add changes nothing.
  */
 export function addDesignElementChip(
   chatId: string,
   workspaceId: string,
-  chip: DesignElementChip,
+  chip: DesignChip,
   cropDataUrl?: string,
   ticket?: DesignElementChipTicket,
-): "added" | "already" | "full" | "stale" {
+): "added" | "already" | "replaced" | "full" | "stale" {
   if (ticket && ticket.generation !== (generations.get(chatId) ?? 0)) return "stale";
   // A send in flight from another workspace can't come back into this one,
   // even when the chat has no chips left to say which workspace it was in.
@@ -101,7 +122,17 @@ export function addDesignElementChip(
     drop(chatId);
     entry = undefined;
   }
-  if (entry?.chips.some((existing) => sameElementChip(existing, chip))) return "already";
+  const same = entry ? entry.chips.findIndex((existing) => sameDesignChip(existing, chip)) : -1;
+  if (entry && same >= 0) {
+    const old = entry.chips[same]!;
+    if (!replaces(old, chip)) return "already";
+    entry.chips = entry.chips.map((existing, index) => (index === same ? chip : existing));
+    entry.crops.delete(old.id);
+    const crop = cropOf(cropDataUrl);
+    if (crop) entry.crops.set(chip.id, crop);
+    changed();
+    return "replaced";
+  }
   if (entry && entry.chips.length >= DESIGN_ELEMENT_CHIP_LIMITS.perChat) return "full";
   if (!entry) {
     entry = { workspaceId, chips: [], crops: new Map() };
@@ -113,6 +144,32 @@ export function addDesignElementChip(
   if (crop) entry.crops.set(chip.id, crop);
   changed();
   return "added";
+}
+
+/**
+ * A row's Add to chat (S263): merges the group into the chat's consistency
+ * chip in place, or adds one; "already" for a group it holds, "full" at 40
+ * groups or, for a first group, at the cap of 8 chips; "stale" as for adds.
+ */
+export function addDesignConsistencyGroup(
+  chatId: string,
+  workspaceId: string,
+  input: { id: string; pageId: string; group: OffScaleGroup; sources: string; titleOf(frameId: string): string },
+  ticket?: DesignElementChipTicket,
+): "added" | "merged" | "already" | "full" | "stale" {
+  if (ticket && ticket.generation !== (generations.get(chatId) ?? 0)) return "stale";
+  const entry = chats.get(chatId);
+  const sameWorkspace = entry !== undefined && (entry.workspaceId === undefined || entry.workspaceId === workspaceId);
+  const current = sameWorkspace ? (entry.chips.find((chip) => chip.kind === "consistency") as DesignConsistencyChip | undefined) : undefined;
+  const next = withConsistencyGroup(current ?? null, input);
+  if (typeof next === "string") return next;
+  if (current && entry) {
+    entry.chips = entry.chips.map((chip) => (chip === current ? next : chip));
+    changed();
+    return "merged";
+  }
+  const added = addDesignElementChip(chatId, workspaceId, next, undefined, ticket);
+  return added === "replaced" ? "merged" : added;
 }
 
 export function removeDesignElementChip(chatId: string, id: string): void {
@@ -143,7 +200,7 @@ export function noteDesignElementChipsWorkspace(chatId: string, workspaceId: str
   else if (entry.workspaceId !== workspaceId) drop(chatId);
 }
 
-export function useDesignElementChips(chatId: string): readonly DesignElementChip[] {
+export function useDesignElementChips(chatId: string): readonly DesignChip[] {
   return React.useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
@@ -155,7 +212,7 @@ export function useDesignElementChips(chatId: string): readonly DesignElementChi
 }
 
 /** The chips and crops a send would carry, without taking them, so the attachment fit and markSent can run first. */
-export function peekDesignElementChips(chatId: string): { chips: readonly DesignElementChip[]; crops: ReadonlyMap<string, DesignCommentCrop> } | null {
+export function peekDesignElementChips(chatId: string): { chips: readonly DesignChip[]; crops: ReadonlyMap<string, DesignCommentCrop> } | null {
   const entry = chats.get(chatId);
   return entry && entry.chips.length > 0 ? { chips: entry.chips, crops: entry.crops } : null;
 }
@@ -165,7 +222,7 @@ export function peekDesignElementChips(chatId: string): { chips: readonly Design
  * succeeded. A chip added meanwhile stays in the store. `undo` puts back only
  * the taken chips, after any still there, up to the cap; `done` drops their crops.
  */
-export function takeDesignElementChips(chatId: string, ids: readonly string[]): { chips: readonly DesignElementChip[]; done(): void; undo(): void } | null {
+export function takeDesignElementChips(chatId: string, ids: readonly string[]): { chips: readonly DesignChip[]; done(): void; undo(): void } | null {
   const entry = chats.get(chatId);
   if (!entry) return null;
   const wanted = new Set(ids);
@@ -207,7 +264,7 @@ export function takeDesignElementChips(chatId: string, ids: readonly string[]): 
       }
       for (const chip of taken) {
         if (current.chips.length >= DESIGN_ELEMENT_CHIP_LIMITS.perChat) break;
-        if (current.chips.some((existing) => sameElementChip(existing, chip))) continue;
+        if (current.chips.some((existing) => sameDesignChip(existing, chip))) continue;
         current.chips = [...current.chips, chip];
         const crop = crops.get(chip.id);
         if (crop) current.crops.set(chip.id, crop);
@@ -220,7 +277,7 @@ export function takeDesignElementChips(chatId: string, ids: readonly string[]): 
 
 /** "Design elements.txt" and a picture of each chip that fits, in the room the comments' attachments left (S123). */
 export function designElementAttachments(input: {
-  chips: readonly DesignElementChip[];
+  chips: readonly DesignChip[];
   crops: ReadonlyMap<string, DesignCommentCrop>;
   existing: readonly Attachment[];
   supportsImages: boolean;

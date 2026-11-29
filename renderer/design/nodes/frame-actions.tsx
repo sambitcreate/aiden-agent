@@ -124,6 +124,7 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
           onDuplicate={() => canvas.duplicateAppPage(frame.id)}
           onTrash={() => canvas.trashAppPage(frame.id)}
           onRemove={() => canvas.remove(frame.id)}
+          {...(canvas.checkConsistency ? { onCheckConsistency: () => canvas.checkConsistency!(frame.id) } : {})}
           folded={
             fold ? (
               <>

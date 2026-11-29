@@ -15,6 +15,8 @@ import {
 } from "./design-mode";
 import { queryKeys } from "./queries";
 import { addDesignElementChip, peekDesignElementChips } from "../design/element-chip-store";
+import { consistencyResultsFor, consistencyTicket, runConsistencyCheck } from "../design/consistency-check";
+import { emptyDesignCanvas } from "../shared/design-canvas/schema";
 import type { DesignElementChip } from "../shared/design-canvas/element-chips";
 import type { Chat, ChatMeta, Workspace } from "./types";
 
@@ -248,7 +250,7 @@ test("with the capability off nothing is offered and nothing is saved", () => {
 // or a broadcast deferred behind our own change. Optimistic applies and a
 // failed save's revert never clear.
 const elementChip = (id: string): DesignElementChip => ({
-  id, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", route: "/pricing", look: "light", owners: [], selector: `#${id}`, tag: "h1", text: id,
+  kind: "element", id, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", route: "/pricing", look: "light", owners: [], selector: `#${id}`, tag: "h1", text: id,
 });
 const chipIds = (chatId: string) => peekDesignElementChips(chatId)?.chips.map((entry) => entry.id) ?? [];
 
@@ -257,6 +259,9 @@ test("design mode confirmed off clears the chat's chips; another chat's stay", a
   server = chat({ designMode: true });
   addDesignElementChip("chat-1", "site", elementChip("a"));
   addDesignElementChip("chat-2", "site", elementChip("b"));
+  // 5a (N2): a consistency check's results name the chat's frames too.
+  await keepCheckResults("chat-1");
+  await keepCheckResults("chat-2");
   let answer: (saved: Chat) => void = () => undefined;
   // The real store deletes the field when design mode goes off.
   saveDesignMode = () => new Promise<Chat>((resolve) => (answer = resolve));
@@ -264,10 +269,26 @@ test("design mode confirmed off clears the chat's chips; another chat's stay", a
   act(() => result.current.set(false, "toggle"));
   await waitFor(() => assert.equal(result.current.on, false));
   assert.deepEqual(chipIds("chat-1"), ["a"], "an off still in flight keeps them");
+  assert.notEqual(consistencyResultsFor("chat-1", "page-1"), null);
   await act(async () => answer(chat()));
   assert.deepEqual(chipIds("chat-1"), []);
   assert.deepEqual(chipIds("chat-2"), ["b"]);
+  assert.equal(consistencyResultsFor("chat-1", "page-1"), null, "the chat's check results go");
+  assert.notEqual(consistencyResultsFor("chat-2", "page-1"), null);
 });
+
+/** A finished check for the chat's first page, from a page that didn't answer. */
+async function keepCheckResults(chatId: string) {
+  const app = { id: "app-1", kind: "app", title: "Pricing", pageId: "page-1", x: 0, y: 0, w: 10, h: 10, createdBy: "person", appRoot: "web", route: "/" } as const;
+  await runConsistencyCheck({
+    ticket: consistencyTicket(chatId, "workspace-1", "page-1"),
+    doc: { ...emptyDesignCanvas(), frames: [app] },
+    frameIds: "page",
+    skippedReason: () => null,
+    api: { designSystem: async () => ({ status: "missing", appRoot: "web" }), driftChecked: async () => undefined },
+    request: (async () => null) as never,
+  });
+}
 
 test("a broadcast that turns it off clears them", async () => {
   queryClient.setQueryData(queryKeys.chat("chat-1"), chat({ designMode: true }));

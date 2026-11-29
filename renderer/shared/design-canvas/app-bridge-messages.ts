@@ -8,7 +8,9 @@ import { isAppSourcePath } from "./app-frame.js";
 import { parseDesignBridgeMessage } from "./bridge-messages.js";
 import type { DesignPageElement, DesignLocateResult } from "./comments.js";
 import { parseInspectReply, parseInspectSource, type DesignInspectSource, type InspectCommand, type InspectReply } from "./inspect-values.js";
+import { parseAppTokensReply, parseScanReply, type AppScanReply, type AppTokensReply } from "./app-scan-messages.js";
 import { pageText } from "./page-text.js";
+import { DESIGN_TEXT_EDIT_LIMITS, type DesignTextChange } from "./text-edit.js";
 
 export { isAppSourcePath };
 
@@ -30,7 +32,8 @@ export const APP_BRIDGE_LIMITS = {
 export const APP_BREAKPOINT_LIMITS = { min: 1, max: 8000, count: 24 } as const;
 
 export type AppBridgeErrorKind = "error" | "rejection" | "overlay" | "module";
-export type AppBridgeSourceAt = { path: string; line: number };
+/** Where an error came from; `line` only when the module's source map mapped it (Phase 4b, S157). */
+export type AppBridgeSourceAt = { path: string; line?: number };
 
 export type AppBridgeMessage =
   | { type: "ready" }
@@ -50,6 +53,25 @@ export type AppBridgeMessage =
   | { type: "picked"; requestId: string; element: Omit<DesignPageElement, "sourcePath"> | null; point: [number, number]; source?: DesignInspectSource }
   /** Located anchors, with no `sourcePath` on `byId` or any candidate (S142). */
   | { type: "anchors"; requestId: string; results: Record<string, DesignLocateResult> }
+  /** The answer to `expect-update` (Phase 4b, S153): did the page change and settle. */
+  | { type: "settled"; requestId: string; changed: boolean }
+  /** A text edit the canvas asked for with `edit-begin`, echoing its id (Phase 4b, S173). */
+  | { type: "edit-start"; requestId: string; element: Omit<DesignPageElement, "sourcePath"> }
+  | {
+      type: "edit-end";
+      requestId: string;
+      cancelled: boolean;
+      /** Only words changed, each changed text node listed in `changes`. */
+      plain: boolean;
+      changes: DesignTextChange[];
+      /** Not plain: the element's new text. */
+      text?: string;
+      element: Omit<DesignPageElement, "sourcePath"> | null;
+    }
+  /** Phase 5a (S217): the root's CSS variables, the answer to `tokens-read`. */
+  | AppTokensReply
+  /** Phase 5a (S223): the visible-element scan, the answer to `scan`. */
+  | AppScanReply
   | InspectReply;
 
 /** A message to an app frame's bridge. */
@@ -62,6 +84,15 @@ export type AppBridgeCommand =
   | { type: "locate"; requestId: string; items: { commentId: string; selector: string; text: string; tag: string }[] }
   | { type: "highlight"; commentId: string; selector?: string }
   | { type: "highlight"; clear: true }
+  /** Phase 4b (S153): answer `settled` once the page changed and went quiet, or at 5 s. */
+  | { type: "expect-update"; requestId: string; sinceMs: number }
+  /** Phase 4b (S171): edit the inspected element's words. */
+  | { type: "edit-begin"; requestId: string }
+  | { type: "edit-finish"; cancel: boolean }
+  /** Phase 5a (S217): answer `tokens` with the root's CSS variables. */
+  | { type: "tokens-read"; requestId: string }
+  /** Phase 5a (S223): answer `scanned` with the visible elements' values. */
+  | { type: "scan"; requestId: string }
   | InspectCommand;
 
 const PREFIX = "aiden-app:";
@@ -84,8 +115,40 @@ function lineNumber(value: unknown): number | null {
 function sourceAt(value: unknown): AppBridgeSourceAt | null {
   const raw = record(value);
   if (!raw || !isAppSourcePath(raw.path)) return null;
+  // A line means nothing without its file; a bad line leaves the file (S157).
   const line = lineNumber(raw.line);
-  return line === null ? null : { path: raw.path, line };
+  return line === null ? { path: raw.path } : { path: raw.path, line };
+}
+
+/** An edit's text: raw length checked first, then one clean line (S149, S161). */
+function editText(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > DESIGN_TEXT_EDIT_LIMITS.chars) return null;
+  return pageText(value, DESIGN_TEXT_EDIT_LIMITS.chars) ?? "";
+}
+
+function editEnd(raw: Record<string, unknown>, requestId: string): AppBridgeMessage | null {
+  if (typeof raw.cancelled !== "boolean" || typeof raw.plain !== "boolean" || !Array.isArray(raw.changes)) return null;
+  if (raw.changes.length > DESIGN_TEXT_EDIT_LIMITS.changes) return null;
+  const changes: DesignTextChange[] = [];
+  for (const entry of raw.changes) {
+    const change = record(entry);
+    const before = change ? editText(change.before) : null;
+    const after = change ? editText(change.after) : null;
+    if (before === null || after === null) return null;
+    changes.push({ before, after });
+  }
+  let element: Omit<DesignPageElement, "sourcePath"> | null = null;
+  if (raw.element !== null && raw.element !== undefined) {
+    const parsed = parseDesignBridgeMessage({ type: "aiden-design:edit-start", element: raw.element });
+    element = parsed && parsed.type === "edit-start" ? withoutSourcePath(parsed.element) : null;
+  }
+  const message: Extract<AppBridgeMessage, { type: "edit-end" }> = { type: "edit-end", requestId, cancelled: raw.cancelled, plain: raw.plain, changes, element };
+  if (raw.text !== undefined) {
+    const text = editText(raw.text);
+    if (text === null) return null;
+    message.text = text;
+  }
+  return message;
 }
 
 function breakpointWidths(value: unknown): number[] | null {
@@ -117,7 +180,8 @@ export function parseAppBridgeMessage(data: unknown, origin: string): AppBridgeM
   if (type === "error") {
     if (typeof raw.kind !== "string" || !ERROR_KINDS.has(raw.kind)) return null;
     if (typeof raw.message !== "string" || raw.message.length > APP_BRIDGE_LIMITS.message) return null;
-    const message: AppBridgeMessage = { type, kind: raw.kind as AppBridgeErrorKind, message: raw.message };
+    // One clean line (4b): it shows on a card and travels in a chip and canvas_read.
+    const message: AppBridgeMessage = { type, kind: raw.kind as AppBridgeErrorKind, message: pageText(raw.message, APP_BRIDGE_LIMITS.message) ?? "" };
     // A frame outside the app's own files is left out; the error still shows.
     const at = raw.at === undefined ? null : sourceAt(raw.at);
     if (at) message.at = at;
@@ -156,6 +220,17 @@ export function parseAppBridgeMessage(data: unknown, origin: string): AppBridgeM
     }
     return source;
   }
+  if (type === "settled") {
+    const requestId = bounded(raw.requestId, APP_BRIDGE_LIMITS.requestId);
+    return requestId && typeof raw.changed === "boolean" ? { type, requestId, changed: raw.changed } : null;
+  }
+  if (type === "edit-start" || type === "edit-end") {
+    const requestId = bounded(raw.requestId, APP_BRIDGE_LIMITS.requestId);
+    if (!requestId) return null;
+    if (type === "edit-end") return editEnd(raw, requestId);
+    const parsed = parseDesignBridgeMessage({ type: "aiden-design:edit-start", element: raw.element });
+    return parsed && parsed.type === "edit-start" ? { type, requestId, element: withoutSourcePath(parsed.element) } : null;
+  }
   if (type === "scroll") {
     const parsed = parseDesignBridgeMessage({ ...raw, type: "aiden-design:scroll" });
     return parsed && parsed.type === "scroll" ? parsed : null;
@@ -184,6 +259,8 @@ export function parseAppBridgeMessage(data: unknown, origin: string): AppBridgeM
     }
     return { type, requestId: parsed.requestId, results };
   }
+  if (type === "tokens") return parseAppTokensReply(raw);
+  if (type === "scanned") return parseScanReply(raw);
   return parseInspectReply(type, raw);
 }
 

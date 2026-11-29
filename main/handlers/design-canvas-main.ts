@@ -1,6 +1,6 @@
 // Production wiring for the design canvas IPC; the handlers live in
 // design-canvas.ts and are tested there.
-import { BrowserWindow, dialog, ipcMain, shell } from "../platform.js";
+import { BrowserWindow, clipboard, dialog, ipcMain, shell } from "../platform.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import { chatStore } from "../services/chat-store.js";
 import { configStore } from "../services/config-store.js";
@@ -15,6 +15,7 @@ import {
   designAppRoots,
   designMdReader,
   designAppConsent,
+  designAppFrameErrors,
   designAppServers,
 } from "../services/design-canvas/main.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
@@ -91,6 +92,8 @@ export function registerDesignCanvasIpc(): void {
       onPointUsed: (action) => reportAnalyticsEvent("design_point_used", { action }),
       // 5a (S227): a completed consistency check the person started, as its bucket only.
       onDriftChecked: (bucket) => reportAnalyticsEvent("design_drift_checked", { count_bucket: bucket }),
+      // 4b (S162): each live frame's page or load error, for canvas_read.
+      errors: designAppFrameErrors,
       // 3c (S96): Move page file to Trash, and the ledger's undo of a copy. Electron has no restore from the Trash.
       trash: (absolute) => shell.trashItem(absolute),
       broadcastPageFile: (outcome) => {
@@ -150,6 +153,8 @@ export function registerDesignCanvasIpc(): void {
         capturePage: (rect) => window.webContents.capturePage(rect),
       };
     },
+    // Copy as image (4c): main writes the picture, so no renderer clipboard permission is involved.
+    writeClipboardImage: (image) => clipboard.writeImage(image as Electron.NativeImage),
     watcher: designFileWatcher,
     pickFile: async (event, options) => {
       const window = BrowserWindow.fromWebContents(event.sender);

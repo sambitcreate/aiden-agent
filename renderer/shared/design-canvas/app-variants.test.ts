@@ -126,3 +126,18 @@ test("a locked original, a locked group and a full page are refused", () => {
   assert.deepEqual(placeAppVariant(full, original, input("v1")), { error: "page-full" });
   assert.deepEqual(full, before, "the document is unchanged");
 });
+
+test("4c: a variant has no measures", () => {
+  const measure = {
+    id: "m1",
+    from: { selector: "h1", tag: "h1", text: "", rect: { x: 0, y: 0, w: 10, h: 10 } },
+    to: { selector: "main", tag: "main", text: "", rect: { x: 0, y: 0, w: 100, h: 100 } },
+    relation: "inside" as const,
+    gaps: { kind: "inside" as const, top: 0, right: 90, bottom: 90, left: 0 },
+    state: "ok" as const,
+    createdAt: "2026-11-29T00:00:00.000Z",
+  };
+  const original = appFrame("a", { measures: [measure] });
+  const { doc, frameId } = placed(placeAppVariant(canvas(original), original, input("v1")));
+  assert.equal(doc.frames.find((frame) => frame.id === frameId)?.measures, undefined);
+});

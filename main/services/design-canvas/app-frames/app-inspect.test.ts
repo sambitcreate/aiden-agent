@@ -293,3 +293,32 @@ test("a call that waited for its turn while the app stopped answers app-not-runn
   assert.deepEqual(live.cleared, []);
   assert.equal(appInspectQueuedWorkspaces(), 0);
 });
+
+test("5a (S265): the frame's DESIGN.md and the page's variables make the answer's token set; no page tokens, no set", async () => {
+  const tokens = { rootFontSize: 16, vars: [{ name: "--radius-md", value: "8px" }], truncated: false };
+  for (const [withTokens, expectSet] of [[true, true], [false, false]] as const) {
+    const answerText = JSON.stringify({ ...JSON.parse(probeAnswer), ...(withTokens ? { tokens } : {}) });
+    const { window } = fakeWindow({ answer: (script) => (script.startsWith("(async (window, target") ? answerText : undefined) });
+    const asked: Array<[string, string]> = [];
+    const answer = await runDesignInspect(
+      { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: "main > section" }, limit: 1 },
+      {
+        servers: servers(),
+        registry: () => ({ addExportContents: () => () => undefined, lastExportRequest: () => undefined }),
+        inspectWindow: { createWindow: () => window, zoomGate: openGate, quietMs: 1 },
+        resolveSource: async () => null,
+        designMdTokens: async (root, appRoot) => {
+          asked.push([root, appRoot]);
+          return [{ path: "spacing.md", kind: "dimension", value: "16px" }];
+        },
+      },
+    );
+    assert.ok("elements" in answer);
+    assert.equal(answer.tokenSet !== undefined, expectSet);
+    if (answer.tokenSet) {
+      assert.equal(answer.tokenSet.scales.spacing.source, "design-md");
+      assert.equal(answer.tokenSet.scales.radius.source, "css-vars");
+    }
+    assert.deepEqual(asked, withTokens ? [["/work", "web"]] : [], "DESIGN.md is read only when the page's tokens came back");
+  }
+});

@@ -37,6 +37,8 @@ import {
   type DesignAppsSnapshot,
   type DesignAppStatus,
 } from "../shared/design-app";
+import { serverStoppedSentence } from "../shared/design-canvas/app-frame-errors";
+import { addErrorChip } from "./app-error-chips";
 import { DesignAppChooseSheet, DesignAppConnectSheet } from "./design-app-sheets";
 
 const ACTION_FAILED = "Aiden couldn't do that.";
@@ -406,8 +408,22 @@ export function DesignAppStatusChip({
   };
 
   const returnFocus = () => triggerRef.current;
+  /** 4b (S161): a crashed app's server chip, with no frame or look; its last lines unless Aiden can't see them. */
+  const fixWithAiden = (app: DesignAppStatus) => {
+    const workspaceId = snapshot?.workspaceId;
+    if (!workspaceId) return;
+    void addErrorChip({
+      chatId,
+      workspaceId,
+      chip: { origin: "server", appRoot: app.appRoot, message: serverStoppedSentence(app) },
+      ...(app.source === "attached" ? {} : { logs: { appRoot: app.appRoot } }),
+      // The same words twice still change the live region, so each press is heard.
+      announce: (text) => setAnnouncement((previous) => (previous === text ? `${text}\u00a0` : text)),
+    });
+  };
   const items = (app: DesignAppStatus) => {
     const list: Array<{ label: string; run: () => void }> = [];
+    if (designLive && app.phase === "crashed") list.push({ label: "Fix with Aiden", run: () => fixWithAiden(app) });
     if (app.source === "attached") {
       if (app.phase === "running" || app.phase === "starting" || app.phase === "consent") list.push({ label: "Disconnect", run: () => void act(app, "disconnect") });
       else if (app.url !== undefined && !(app.problem?.problem === "attach-url-invalid")) list.push({ label: "Connect", run: () => void act(app, "connect") });

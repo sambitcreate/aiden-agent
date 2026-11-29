@@ -3,7 +3,7 @@ import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { DesignElementChip } from "../shared/design-canvas/element-chips";
+import type { DesignDriftChip, DesignElementChip, DesignErrorChip, DesignTextEditChip } from "../shared/design-canvas/element-chips";
 import { addDesignElementChip, clearDesignElementChips } from "./element-chip-store";
 import { DesignElementChips } from "./design-element-chips";
 
@@ -15,6 +15,7 @@ afterEach(() => {
 });
 
 const chip = (id: string, component: string, route: string): DesignElementChip => ({
+  kind: "element",
   id,
   frameId: "app-1",
   frameTitle: "Pricing",
@@ -120,4 +121,63 @@ test("two chips with the same name tell apart by their tooltip's selector, and e
   }
   assert.notEqual(said[0], said[1], "the second removal changes the live region, so it is said again");
   assert.ok(said.every((text) => text.trim() === "Removed PriceCard on /pricing"));
+});
+
+// ---- Phase 4b: error and text-edit chips (S161) ----
+
+test("an error chip is a list item labelled Error on /pricing with its message in the tooltip and a labelled remove button", () => {
+  const error: DesignErrorChip = {
+    kind: "error",
+    id: "x1",
+    origin: "page",
+    appRoot: "web",
+    frameId: "app-1",
+    frameTitle: "Pricing",
+    route: "/pricing",
+    look: "light",
+    message: "Cannot read properties of undefined",
+    source: "web/src/Pricing.tsx:12",
+  };
+  act(() => void addDesignElementChip(CHAT, "ws", error));
+  render(<Row onFocusComposer={() => {}} />);
+  const list = screen.getByRole("list", { name: "Design elements for Aiden" });
+  const [item] = within(list).getAllByRole("listitem");
+  assert.ok(within(item!).getByText("Error on /pricing"));
+  assert.match(item!.getAttribute("title") ?? "", /Cannot read properties of undefined/u);
+  assert.match(item!.getAttribute("title") ?? "", /web\/src\/Pricing\.tsx:12/u);
+  assert.ok(within(item!).getByRole("button", { name: "Remove Error on /pricing" }));
+});
+
+test("a text-edit chip is labelled Text on /pricing", () => {
+  const { kind: _kind, ...element } = chip("t1", "PriceCard", "/pricing");
+  const edit: DesignTextEditChip = { ...element, kind: "text-edit", changes: [{ before: "Pro", after: "Team" }] };
+  act(() => void addDesignElementChip(CHAT, "ws", edit));
+  render(<Row onFocusComposer={() => {}} />);
+  const [item] = within(screen.getByRole("list", { name: "Design elements for Aiden" })).getAllByRole("listitem");
+  assert.ok(within(item!).getByText("Text on /pricing"));
+  assert.match(item!.getAttribute("title") ?? "", /Pro → Team/u);
+  assert.ok(within(item!).getByRole("button", { name: "Remove Text on /pricing" }));
+});
+
+// ---- Phase 5a: drift chips (S226) ----
+
+test("a drift chip's label and tooltip name the token and the direction", () => {
+  const drift: DesignDriftChip = {
+    kind: "drift",
+    id: "d1",
+    appRoot: "web",
+    direction: "design-md",
+    token: "colors.primary",
+    designValue: "#1a1c1e",
+    cssVar: "--color-primary",
+    liveValue: "#1b1c1e",
+    designMdPath: "web/DESIGN.md",
+  };
+  act(() => void addDesignElementChip(CHAT, "ws", drift));
+  render(<Row onFocusComposer={() => {}} />);
+  const [item] = within(screen.getByRole("list", { name: "Design elements for Aiden" })).getAllByRole("listitem");
+  assert.ok(within(item!).getByText("Update DESIGN.md: colors.primary"));
+  assert.match(item!.getAttribute("title") ?? "", /Change colors\.primary to #1b1c1e/u);
+  assert.match(item!.getAttribute("title") ?? "", /DESIGN\.md #1a1c1e, the app #1b1c1e/u);
+  assert.ok(within(item!).getByRole("button", { name: "Remove Update DESIGN.md: colors.primary" }));
 });

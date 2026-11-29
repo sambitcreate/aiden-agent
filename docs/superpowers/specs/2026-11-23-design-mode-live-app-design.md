@@ -1,6 +1,6 @@
 # Design mode v2: the live app canvas
 
-Status: approved by the owner, 2026-11-23. Pre-build checks recorded in §11, and the PR split revised in §8. Phase 1a is in progress; its plan is [`2026-11-23-design-mode-v2-p1a-workspace-canvas.md`](../plans/2026-11-23-design-mode-v2-p1a-workspace-canvas.md). Phase 2a (app detection) is built from [`2026-11-24-design-mode-v2-p2a-app-detection.md`](../plans/2026-11-24-design-mode-v2-p2a-app-detection.md); its decisions are S19–S24. Phase DM (DESIGN.md) is built from [`2026-11-24-design-mode-v2-dm-design-md.md`](../plans/2026-11-24-design-mode-v2-dm-design-md.md) behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`; its decisions are S33–S44. Phase 2b (the dev server process) is built from [`2026-11-24-design-mode-v2-p2b-dev-server.md`](../plans/2026-11-24-design-mode-v2-p2b-dev-server.md) behind the same flag; its decisions are S25–S32. Phase 2c (app status, logs and attaching) is built from [`2026-11-24-design-mode-v2-p2c-app-status.md`](../plans/2026-11-24-design-mode-v2-p2c-app-status.md) behind the same flag; its decisions are S45–S56. Phase 3a (live app frames) is built from [`2026-11-24-design-mode-v2-p3a-live-frames.md`](../plans/2026-11-24-design-mode-v2-p3a-live-frames.md) behind the same flag; its decisions are S57–S77, with S75's focus guard decided on 2026-11-27. The two gaps found in its E2E were decided the same day: Blink's `BlockingFocusWithoutUserActivation` stops a page's `focus()` loop (S75), and a redirect out is refused with a toast and the frame put back (S1). Phase 3b (routes and skill) is built from [`2026-11-27-design-mode-v2-p3b-routes-skill.md`](../plans/2026-11-27-design-mode-v2-p3b-routes-skill.md) behind the same flag; its decisions are S78–S88. Phase 3c (viewports and actions) is built from [`2026-11-27-design-mode-v2-p3c-viewports-actions.md`](../plans/2026-11-27-design-mode-v2-p3c-viewports-actions.md) behind the same flag; its decisions are S89–S101. Phase 3d (mock apps) is built from [`2026-11-27-design-mode-v2-p3d-mock-apps.md`](../plans/2026-11-27-design-mode-v2-p3d-mock-apps.md) behind the same flag; its decisions are S102–S116. Phase 4 (see and point) is planned in [`2026-11-29-design-mode-v2-p4-see-and-point.md`](../plans/2026-11-29-design-mode-v2-p4-see-and-point.md), split into 4a (Inspect and point), 4b (feedback) and 4c (board tools). 4a is built behind the same flag (2026-11-29); its decisions S117–S128, S142–S149 and S166–S168 (the last three from the PR review) are recorded below as the Phase 4a amendments, with the deviations in the plan's As built. 4b's and 4c's decisions (S129–S141, and S150–S165 for 4b) are still proposed. Phase 5 (explore and consistency) is planned in [`2026-11-29-design-mode-v2-p5-explore-consistency.md`](../plans/2026-11-29-design-mode-v2-p5-explore-consistency.md), split into 5a (tokens and drift, planned in full), 5b (the Styles frame) and 5c (directions and Adopt), both outlined; its decisions S213–S268 (S253–S268 from its plan review) are still proposed and amend §6.4.1, §6.6.1–§6.6.3, S35, S37, S41, S86, S119 and S126 once built. Builds on [Design mode v1](2026-10-31-design-mode-design.md) (P0–P5 shipped, on by default). Project memory: `.memory/design-mode.md`.
+Status: approved by the owner, 2026-11-23. Pre-build checks recorded in §11, and the PR split revised in §8. Phase 1a is in progress; its plan is [`2026-11-23-design-mode-v2-p1a-workspace-canvas.md`](../plans/2026-11-23-design-mode-v2-p1a-workspace-canvas.md). Phase 2a (app detection) is built from [`2026-11-24-design-mode-v2-p2a-app-detection.md`](../plans/2026-11-24-design-mode-v2-p2a-app-detection.md); its decisions are S19–S24. Phase DM (DESIGN.md) is built from [`2026-11-24-design-mode-v2-dm-design-md.md`](../plans/2026-11-24-design-mode-v2-dm-design-md.md) behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`; its decisions are S33–S44. Phase 2b (the dev server process) is built from [`2026-11-24-design-mode-v2-p2b-dev-server.md`](../plans/2026-11-24-design-mode-v2-p2b-dev-server.md) behind the same flag; its decisions are S25–S32. Phase 2c (app status, logs and attaching) is built from [`2026-11-24-design-mode-v2-p2c-app-status.md`](../plans/2026-11-24-design-mode-v2-p2c-app-status.md) behind the same flag; its decisions are S45–S56. Phase 3a (live app frames) is built from [`2026-11-24-design-mode-v2-p3a-live-frames.md`](../plans/2026-11-24-design-mode-v2-p3a-live-frames.md) behind the same flag; its decisions are S57–S77, with S75's focus guard decided on 2026-11-27. The two gaps found in its E2E were decided the same day: Blink's `BlockingFocusWithoutUserActivation` stops a page's `focus()` loop (S75), and a redirect out is refused with a toast and the frame put back (S1). Phase 3b (routes and skill) is built from [`2026-11-27-design-mode-v2-p3b-routes-skill.md`](../plans/2026-11-27-design-mode-v2-p3b-routes-skill.md) behind the same flag; its decisions are S78–S88. Phase 3c (viewports and actions) is built from [`2026-11-27-design-mode-v2-p3c-viewports-actions.md`](../plans/2026-11-27-design-mode-v2-p3c-viewports-actions.md) behind the same flag; its decisions are S89–S101. Phase 3d (mock apps) is built from [`2026-11-27-design-mode-v2-p3d-mock-apps.md`](../plans/2026-11-27-design-mode-v2-p3d-mock-apps.md) behind the same flag; its decisions are S102–S116. Phase 4 (see and point) is planned in [`2026-11-29-design-mode-v2-p4-see-and-point.md`](../plans/2026-11-29-design-mode-v2-p4-see-and-point.md), split into 4a (Inspect and point), 4b (feedback) and 4c (board tools). 4a is built behind the same flag (2026-11-29); its decisions S117–S128, S142–S149 and S166–S168 (the last three from the PR review) are recorded below as the Phase 4a amendments, with the deviations in the plan's As built. 4b (feedback) is built behind the same flag (2026-11-29) from [`2026-11-29-design-mode-v2-p4b-feedback.md`](../plans/2026-11-29-design-mode-v2-p4b-feedback.md); its decisions S129–S136, S150–S165 and S169–S189 are recorded below as the Phase 4b amendments, with the deviations in that plan's As built. 4c (board tools) is built behind the same flag (2026-11-29) from [`2026-11-29-design-mode-v2-p4c-board-tools.md`](../plans/2026-11-29-design-mode-v2-p4c-board-tools.md); its decisions S137–S141 and S190–S212 are recorded below as the Phase 4c amendments, with the deviations in that plan's As built. Phase 5 (explore and consistency) is planned in [`2026-11-29-design-mode-v2-p5-explore-consistency.md`](../plans/2026-11-29-design-mode-v2-p5-explore-consistency.md), split into 5a (tokens and drift, planned in full), 5b (the Styles frame) and 5c (directions and Adopt), both outlined; its decisions S213–S268 (S253–S268 from its plan review) are still proposed and amend §6.4.1, §6.6.1–§6.6.3, S35, S37, S41, S86, S119 and S126 once built. Builds on [Design mode v1](2026-10-31-design-mode-design.md) (P0–P5 shipped, on by default). Project memory: `.memory/design-mode.md`.
 
 ## 1. Intent
 
@@ -315,7 +315,7 @@ Without Node, design mode still opens. Notes, shapes, flows, images and existing
   - **Copy reference**.
 - ⇧-click with Inspect adds a chip directly.
 
-**6.4.2 Measure.** With Inspect active, hold ⌥ to show distances from the selected element to the hovered one, or to the parent edges. ⌥S keeps a measurement as a canvas mark that `canvas_read` lists. *As amended for 4a (S121): inside one frame only; ⌥S kept measurements move to 4c.*
+**6.4.2 Measure.** With Inspect active, hold ⌥ to show distances from the selected element to the hovered one, or to the parent edges. ⌥S keeps a measurement as a canvas mark that `canvas_read` lists. *As amended for 4a (S121): inside one frame only; ⌥S kept measurements move to 4c.* *As amended for 4c (S195–S199, S205–S207, S211): a kept measurement is a field of its app or file frame (20 per frame, 100 per page), found again by selector and tag only, drawn in canvas units and shown stale when an end can't be found; its label opens a popover to remove it, and `canvas_read` lists the page's measurements. ⌥S and Keep arrive with 4b's inspector changes.*
 
 **6.4.3 Element chips**
 - *As amended for 4a (S123, S124, S144, S145): at most 8 per chat in memory, sent as "Design elements.txt" plus pictures, back on a failed send, cleared when design mode is confirmed off or the workspace changes.*
@@ -324,18 +324,20 @@ Without Node, design mode still opens. Notes, shapes, flows, images and existing
 - Chips clear after send. Unlike comments they are not stored on the canvas.
 
 **6.4.4 Change feedback**
+- *As amended for 4b (S150–S155, S170, S176, S184): main watches each running app's files (one recursive watch on macOS, a capped per-folder walk on Linux), skipping hidden, `node_modules` and build folders; a burst reports once with Aiden's own file name when Aiden wrote it. A frame counts when its page changed in the save's window (`hmr`, a reload's `ready`, or `settled` after `expect-update`); a frame showing an error never counts. The dot clears after a second at least half in view with the window focused.*
 - After a save that reaches app frames (HMR "updated" from their bridges, or a reload), a toast reads "`Header.tsx` saved · 3 frames updated". The file name comes from the watcher's own-write record when Aiden wrote it, otherwise "Updated 3 frames".
 - Updated frames get a dot on their title until they are next in view and focused. Clicking the toast fits them.
 
 **6.4.5 Error frames**
+- *As amended for 4b (S156–S161, S169, S177–S180, S183, S185, S188): one error per frame (server over load over page; the first page error kept with "+N more"), shown as a card over the frame's last picture with Fix with Aiden, Copy, and Show page, Reload or Retry; page sources mapped through the module's inline map and resolved by main; failed loads (network codes and HTTP ≥ 400) come from main; a crashed server's card shows its last 20 cleaned, redacted log lines, and the status chip menu adds Fix with Aiden; error chips are their own kind and carry no picture.*
 - A bridge `error`, a crashed server or a failed load turns the frame into an error state: the message, the mapped `file:line`, and **Fix with Aiden** (queues the error with its stack as an element chip with text "Fix this error") plus Copy.
 - A crashed server shows the last 20 log lines in the chip menu, with the same button.
 
 **6.4.6 Navigation**
-- ⌘F: find a frame by title or route.
-- A minimap toggle (xyflow `MiniMap`, off by default).
-- **Tidy up** (⌃⌥T): the person's version of `canvas_arrange` on the selection, or on the page.
-- **Copy as image** (⇧⌘C): the selection or view to the clipboard.
+- ⌘F: find a frame by title or route. *As amended for 4c (S191, S192, S202–S204): `designCanvas.find`, rebindable, lists every page's frames but lines and hidden ones, the page on screen first, 50 at most, as a combobox; Enter shows the page and selects the frame.*
+- A minimap toggle (xyflow `MiniMap`, off by default). *As amended for 4b (S164, S182): app frames with an error are tinted with the solid danger colour.*
+- **Tidy up** (⇧T, S138, S193, S208): the person's version of `canvas_arrange` on the selection, or on the page; lines, locked and hidden frames stay, and it is in Properties.
+- **Copy as image** (⇧⌘C, or ⌥⇧⌘C; Ctrl+Shift+C and Ctrl+Alt+Shift+C off a Mac; S139, S194, S209): the selection's on-screen part or the view to the clipboard, with the canvas's chrome hidden and kept measurements left in; main writes the clipboard, no file.
 
 ### 6.5 Agent surface
 
@@ -345,10 +347,11 @@ Without Node, design mode still opens. Notes, shapes, flows, images and existing
   - `canvas_place_frame kind app {route, viewport|device, scale?, page?, duplicate?, variantOf?}`;
   - `canvas_update_frame` takes `route`, `viewport` and `colorScheme`;
   - `canvas_page use`;
-  - `canvas_read` lists app frames with route, viewport, live state, errors and blocked count. As built (S85): `device`, `variantOf` (by id) and `label` on place; `route`, the viewport, `device` and `label` on update, keeping scale; `blocked` is a count only, and errors move to Phase 4.
+  - `canvas_read` lists app frames with route, viewport, live state, errors and blocked count. As built (S85): `device`, `variantOf` (by id) and `label` on place; `route`, the viewport, `device` and `label` on update, keeping scale; `blocked` is a count only, and errors move to Phase 4. *As amended for 4b (S162, S181): `error {origin, message, source?, more?}` from main's bounded store, fed by the canvas and cleared by run, route and removal, with server errors from the app's status and an `aboutErrors` data note.*
   - `design_app {action: "routes", root?}` lists an app's routes (S82).
   - `canvas_read {snapshot: true}` is unchanged.
 - New tool: `design_inspect {frameId, selector | point}`, which returns the inspector values and source, so Aiden can check its own work. It replaces v1's page-inspect paths for app frames; `file` frames keep the v1 behaviour. *As amended for 4a (S126, S147): app frames only, `limit` 1–5, a fresh load in an export-registered hidden window, one at a time per workspace, 10 per turn, 30 s, page-reported output fenced as data with only resolved sources, no picture, offered only where `design_app` is.*
+- App text edits (4b, S163, S171–S173, S186, S187, S189): Inspect's **Edit text** on a live app frame enters it and edits the element in place; Enter or a click away commits, Esc cancels, and the page's own nodes and words go back. The change becomes a text-edit chip (`changes` for plain text, otherwise `after`), and Aiden edits the source.
 - **Where Aiden's work lands (S84, rewritten in 3b):**
   - Every placement (the tool, written routes and entry) goes on the page the turn resolves, in S18's order: the page shown this turn, then the message's page, then the chat's kept view, then its claimed page (`chatPages[chatId]`), then the first page.
   - A tool call that names a page uses that page.
@@ -489,7 +492,7 @@ Registry additions, each with a docs row and a test. No paths, routes, URLs or n
 
 Each phase's PR updates the docs its own change makes stale (AGENTS.md). Phase 7 is left with the onboarding art and the final pass over the user guide.
 
-- Update the README feature line, `PRODUCT.md`, `docs/keyboard.md` (X Inspect, ⌥ and ⌥S measure, ⌘F, ⌃⌥T, ⇧⌘C and ⌘D on app frames) and `docs/plans/README.md`.
+- Update the README feature line, `PRODUCT.md`, `docs/keyboard.md` (X Inspect, ⌥ and ⌥S measure, ⌘F, ⇧T, ⇧⌘C and ⌘D on app frames) and `docs/plans/README.md`.
 - Add a new `docs/design-mode.md` user guide covering `.aiden/canvas.json` and the localhost-only rule.
 - The onboarding Design Mode tile and `DesignModeArt` are redrawn to show live route frames with an inspector popover.
 
@@ -536,7 +539,7 @@ Each row is one PR that leaves main shippable. A plan is written before each PR'
 | DM | DESIGN.md | §6.9: pinned `@google/design.md/linter`, lookup and `apps[].designMd`, cached lint, `design_system` tool (outputs fenced as data, S11), prompt line, Draft DESIGN.md flow, `design_md_*` events | 2a (lands before 3b) | L |
 | 4a | Inspect and point | §6.4.1–6.4.3, §6.5: Inspect (X), measure with ⌥, element chips, element comments on live app frames, `design_inspect`, `design_point_used` event (S117) | 3d | L |
 | 4b | Feedback | §6.4.4–6.4.5: change toasts, error frames with Fix with Aiden, log lines, `canvas_read` errors | 4a | M |
-| 4c | Board tools | §6.4.6, §6.4.2's ⌥S: ⌘F, Tidy up, Copy as image, kept measurements (the minimap already ships) | 4a (can run beside 4b) | M |
+| 4c | Board tools | §6.4.6, §6.4.2's ⌥S: ⌘F, Tidy up, Copy as image, kept measurements (the minimap already ships). *Built 2026-11-29; ⌥S/Keep and the bridges' ends followed in review round 1, after 4b's code merged in (S190).* | 4a, then 4b's code (S190) | M |
 | 5 | Explore and consistency | §6.6: directions and Adopt, token sources and drift, code drift against DESIGN.md, consistency check, Styles frame, `design_drift_checked` and `design_direction_adopted` events | 3b, DM, 4 | L |
 | 7 | Launch | §6.11: turn the live-app flag on by default (S6), onboarding tile and `DesignModeArt` redraw, final pass over `docs/design-mode.md` and `docs/keyboard.md` | 5 | M |
 | 6 | Component cards | §6.7: spike, own spec, build | independent, last | XL |
@@ -869,3 +872,77 @@ Phase 3b (routes and skill) is built from [`2026-11-27-design-mode-v2-p3b-routes
 - **S166 (4a; §6.4.1, S11, S111).** A workspace-relative source is followed only from an app frame whose `appRoot` is a marked design-app folder; any other frame stays inside its own `appRoot`.
 - **S167 (4a; S11, S120, S143).** Source files are opened once with no-follow, their real path checked through the handle against the workspace's real path, and their lines counted from that handle.
 - **S168 (4a; §6.4.3, S145).** A chip add (⇧-click or Ask Aiden) takes its ticket at the gesture; one that a chip clear or a workspace move overtook, even while the page was still answering, is dropped with no chip, analytics, toast or announcement.
+
+### Phase 4b amendments (2026-11-29)
+
+- **S129–S136 (4b; §6.4.4–§6.4.6, §6.5).** Built as the Phase 4 outline planned them, as amended by S150–S165 and S169–S189 below: saves (S129) by S150, S151 and S175; updated frames (S130) by S153–S155 and S176; error frames (S131) by S156–S159, S169 and S178; Fix with Aiden (S132) by S161 and S180; log lines (S133) by S160, S185 and S188; `canvas_read` errors (S134) by S162 and S181; app text edits (S135) by S163, S171–S173, S186, S187 and S189; the minimap (S136) by S164 and S182.
+- **S150 (4b; §6.4.4, S129).** Saves are watched per running app: one recursive watch on macOS and Windows, a bounded per-folder walk on Linux (2 000 folders, depth 12); hidden, `node_modules`, build output and scratch files excluded; 300 ms quiet, 2 s cap; can't watch → no toast, one log.
+- **S151 (4b; §6.4.4, S109, S129).** The watch follows the app's `running` phase, confined to the workspace with no links; mock apps add their `aiden.mock.json` aliases (≤ 20, S109's rule); own writes from `write_file`/`edit_file` count for 3 s.
+- **S152 (4b; §6.4.4, S129).** `designCanvas:appSaved {workspaceId, appRoot, elapsedMs, own?: {name, count}}`; no paths.
+- **S153 (4b; §6.4.4, S12, S63, S130).** Updated = `hmr`, a new `ready` or `settled {changed}` within a window from the burst's first event (≤ 2.5 s back) to 5 s after; `expect-update` to live frames of that root on the page shown; 400 ms quiet. A save's own `settled` reply counts until the request's 5.5 s timeout and is timed at the window's end, since the bridge answers a page that never went quiet at its own 5 s (code review round 1).
+- **S154 (4b; §6.4.4, S130).** The toast shows 600 ms after the first counted frame, is replaced by id per workspace, announced once by sonner, and Show fits the counted frames.
+- **S155 (4b; §6.4.4, S130).** Dots clear after 1 s at least half in view with the window focused and the canvas visible; hidden "Updated" text; not stored.
+- **S156 (4b; §6.4.5, S131).** One error per frame: page (first kept, +N more), load, server, in that order of precedence; page errors clear 500 ms after a clean `ready`/`hmr`; no captures while erroring.
+- **S157 (4b; §6.4.5, §11 item 5, S64, S131).** Error sources mapped in the page through the module's inline map (1 s), a line only when mapped, resolved by main.
+- **S158 (4b; §6.4.5, S131).** The error card: over the last picture with the page live underneath; Fix with Aiden, Copy, Show page, Retry; soft danger fill; one announcement per error.
+- **S159 (4b; §6.4.5, S61, S131).** Failed loads come from main for the registered frame itself: network codes and HTTP ≥ 400, with fixed sentences.
+- **S160 (4b; §6.4.5, S46, S133).** Last 20 log lines through S46's cleaner, ≤ 4 KiB each and 16 KiB in all; shown in the crashed card; the status chip menu gets Fix with Aiden, not the lines.
+- **S161 (4b; §6.4.3, §6.4.5, S132).** Chips are a union on `kind` (`element`, `error`, `text-edit`), 8 per chat in all, with per-kind duplicates (text edits replace), caps, block entries, sentences and visuals; both new kinds count as `ask`.
+- **S162 (4b; §6.5, S85, S134).** `canvas_read` lists `error {origin, message, source?, more?}` from a bounded main store fed by `designCanvas:appFrameError`, resolved again, cleared by run, route and removal; server errors from the snapshot; `aboutErrors` note instead of a fence.
+- **S163 (4b; §6.5, S68, S135).** App text edits start from Inspect's Edit text, enter the frame, commit on Enter or blur, cancel on Esc; the page's original nodes go back; plain → changes, otherwise → after; no formatting; a shared text-edit core.
+- **S164 (4b; §6.4.6, S136).** The minimap tints error frames through `nodeClassName` and the soft danger fill.
+- **S165 (4b; §6.10, S141).** No network, no new background job beyond the watcher, no analytics event, no shortcut, no Remote or native change; one invoke and one notification channel.
+- **S169 (4b; §6.4.5, S156, S159).** A document that answered ≥ 400 isn't bridged, so its own load can't clear the load card; a load's picture waits for both `load` and `ready`.
+- **S170 (4b; §6.4.4, S12, S153, S156).** Overlay, bridge-owned and edit-restore mutations don't count; `settled` never starts the error clear; a frame with an error in the save's window never counts as updated.
+- **S171 (4b; §6.5, S75, S163).** Edit text closes Inspect with an `edit` reason (no clear, no refocus), posts `edit-begin` only after the frame is entered, and leaves through `canvas.leave`.
+- **S172 (4b; §6.5, S68, S163).** App-frame edits target the inspected element itself, never `normalize()` the page, and restore the whole subtree's node objects and text before `edit-end`.
+- **S173 (4b; §6.5, S11, S163).** App `edit-start`/`edit-end` echo `edit-begin`'s `requestId`, travel as frame events with the page key, and are accepted only by the one session the person started.
+- **S174 (4b; S109, S151).** `aiden.mock.json` is read with no-follow and a 64 KiB bound; aliases pass the template's shape rule, `aliasTargetRefused` and a real-directory confinement check, at most 20.
+- **S175 (4b; §6.4.4, S151).** Own writes come from Pi and ACP turns, match at flush, and event paths are normalized; Linux watches follow new subtrees under the caps and release gone folders.
+- **S176 (4b; §6.4.4, S153).** A mount's first `ready` never counts; one signal or mutation counts for at most one save.
+- **S177 (4b; §6.4.5, §11 item 5, S157).** `mapStack` skips Vite, React-refresh and foreign frames, caps its input, posts errors in throw order, runs at most 4 mappings and caches maps per module URL.
+- **S178 (4b; §6.4.5, §7, S158).** The load card has Reload; E2E drives a fixture route that answers 500; network codes are unit-tested.
+- **S179 (4b; §6.4.5, S75, S158).** A visible error card leaves an entered frame and blocks entering, like a stuck frame.
+- **S180 (4b; §6.4.3, S132, S161).** The chip store reports room, replace, already or full; replacements win at the cap and drop old crops; duplicates need the same kind; server chips have no `look`; "replaced" sends no event.
+- **S181 (4b; §6.4.4, §6.5, S151, S156, S162).** A run is the span an app stays `running`; tool deps carry exit code and signal; cleanup and quit close the watcher and errors; feedback survives remounts and reports only changes.
+- **S182 (4b; §6.4.4, §6.4.6, S155, S164).** The updated dot and the minimap tint use the solid status colours; surfaces stay for cards and chips.
+- **S183 (4b; §6.4.5, S158).** Server crashes are announced only by the status chip.
+- **S184 (4b; §6.4.4, S155).** Frame probes accept app commands; `AppFrame` owns the dot-clear timer.
+- **S185 (4b; §6.4.5, S46, S160).** Log lines: a zero-byte probe, a partial line dropped only when there's a newline, UTF-8 byte clips on code points, and credential redaction before they're shown or sent.
+- **S186 (4b; §6.4.4, S170, S172).** Text-edit work is drained from the observer with `takeRecords()` before the core returns, and records while editing are dropped.
+- **S187 (4b; §6.5, S173).** Leaving a frame mid-edit keeps the session `finishing` for 1 s, so the resulting `edit-end` still becomes a chip.
+- **S188 (4b; §6.4.5, S46, S160, S185).** Log lines use the logs IPC as it is (one read, a second only past 64 KiB) and redact multi-line blocks, then each line, before clipping.
+- **S189 (4b; §6.5, S163).** Edit text shows only on app frames; only the app bridge's inspect core reports `editable`.
+
+### Phase 4c amendments (2026-11-29)
+
+From the Phase 4 plan (S137–S141) as amended by the 4c plan, and the 4c plan's own decisions (S190–S212). What was built differently is in the 4c plan's As built.
+
+- **S137 (4c; §6.4.6).** ⌘F on the canvas is the rebindable `designCanvas.find`, in the chat scope, overlapping every command but `chat.find`; as amended by S191–S192.
+- **S138 (4c; §6.4.6).** Tidy up is ⇧T on every platform; as amended by S193.
+- **S139 (4c; §6.4.6).** Copy as image is ⇧⌘C, with Ctrl+Shift+C and Ctrl+Alt+Shift+C off macOS; as amended by S194.
+- **S140 (4c; §6.4.2).** ⌥S keeps a measurement that `canvas_read` lists and that goes stale when an end can't be found; as amended by S195–S199.
+- **S141 (4c; §6.10).** No new analytics in 4b or 4c (S201).
+- **S190 (4c; §8).** 4c is one PR, after 4b, behind the live flag.
+- **S191 (4c; §6.4.6).** `designCanvas.find` wins by its place before `chat.find` and a `focusArea`, not by a skip; the find field keeps ⌘F; `designLive` claims no shortcut when off; it is an introduced default.
+- **S192 (4c; §6.4.6).** Find lists every page's frames but lines and hidden ones, the page on screen first, 50 at most, as a combobox; Enter shows the page and frame through the person's own focus path.
+- **S193 (4c; §6.4.6).** Tidy up uses `canvas_arrange`'s layout per parent set, leaves lines and locked frames, records no step when nothing moves, and is in Properties.
+- **S194 (4c; §6.4.6).** Both copy chords work everywhere; the selection's on-screen union or the view, with the canvas's chrome hidden; main writes the clipboard, ≤ 8 192 px, no file, no permission.
+- **S195 (4c; §6.4.2, schema).** Kept measurements are a field of app and file frames, 20 per frame and 100 per page, in version 3 with no migration; page duplicates keep them, ⌘D and variants don't.
+- **S196 (4c; §6.4.2, S11).** A measurement's ends, relation, gaps and state; the inspect core names the target and the parent; ends are found by selector and tag only, and a stale one keeps its last numbers.
+- **S197 (4c; §6.4.2).** ⌥S and Keep keep; already and full answers; labels open a popover to remove; each is one undo step; the Properties Arrange section.
+- **S198 (4c; §6.4.2).** Drawn in canvas units with 4a's tokens, stale in neutral ones; hidden below 25 %, presenting, entered, measuring and on an error card.
+- **S199 (4c; §6.5).** `canvas_read`'s page-level `measures` with `aboutMeasures`, flag on only, and one live-skill line.
+- **S200 (4c; §6.4.6, docs).** Find a frame in the sheet and Settings; three read-only canvas key rows.
+- **S201 (4c; §6.10, S5).** No analytics, network, background work, Remote, native or CLI change; one invoke.
+- **S202 (4c; §6.4.6).** A focus-area command without a handler falls through to the next match; portalled canvas popovers join the region.
+- **S203 (4c; §6.4.6).** Find's showing crosses pages with `own` and selects after the fit.
+- **S204 (4c; §6.4.6).** ⌘F refocuses an open find field; canvas popovers close when the canvas hides or presents.
+- **S205 (4c; §6.4.2, S11).** Measurement ends are found by selector and tag only, never `byId`; ids ≤ 64; one HMR retry.
+- **S206 (4c; §6.4.2).** Kept measurements follow frame scroll events and the flow's zoom.
+- **S207 (4c; §6.4.2).** Both bridges forward the ends; Keep advertises no shortcut.
+- **S208 (4c; §6.4.6).** Tidy up skips hidden frames and keeps locked groups' boxes.
+- **S209 (4c; §6.4.6).** What Copy as image hides; a counted capture attribute; the size after shrinking. Kept measurements aren't chrome, so they stay in the picture; their popover is hidden (review round 1).
+- **S210 (4c; §6.4.6).** One polite live region on the canvas.
+- **S211 (4c; §6.4.2).** `copyFrames` drops measurements.
+- **S212 (4c).** Item names in a pure module.

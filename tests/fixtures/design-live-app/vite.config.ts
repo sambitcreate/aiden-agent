@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
 import { defineConfig } from "vite";
@@ -46,6 +48,19 @@ function fixtureRoutes(): Plugin {
           response.setHeader("NEL", JSON.stringify({ report_to: "e", max_age: 60, success_fraction: 1, failure_fraction: 1 }));
           response.setHeader("Content-Security-Policy", "script-src 'none'; report-to e");
           return response.end('<!doctype html><title>Reporting</title><h1 id="reporting">Reporting</h1><script>window.blocked = 1</script>');
+        }
+        if (request.method === "GET" && url.pathname === "/broken-500" && existsSync(path.join(server.config.root, "broken-500.flag"))) {
+          response.statusCode = 500;
+          response.setHeader("Content-Type", "text/html");
+          return response.end('<!doctype html><title>Broken</title><h1 id="broken">Internal error</h1>');
+        }
+        if (request.method === "GET" && url.pathname === "/crash-server") {
+          // 4b: the crashed-server card shows these last lines.
+          console.log("fixture: crash requested");
+          console.error("Error: the fixture server stopped on purpose");
+          response.end("stopping");
+          setTimeout(() => process.exit(1), 100);
+          return;
         }
         if (request.method === "GET" && url.pathname === "/f.zip") {
           response.setHeader("Content-Type", "application/zip");

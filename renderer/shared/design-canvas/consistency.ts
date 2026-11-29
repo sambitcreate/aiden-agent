@@ -13,6 +13,7 @@ import {
   judgeLength,
   scanPx,
   tokenColorToHex,
+  tokenSourcesLine,
   type Judgement,
   type ScanExample,
   type ScanGroup,
@@ -45,6 +46,8 @@ export type ConsistencyResults = {
   drifts: ConsistencyDrift[];
   notAsVariables: number;
   truncated: boolean;
+  /** Where each checked app root's tokens came from (S221's words), one root's line alone, several by name. */
+  sources: string;
 };
 
 function judge(property: ScanProperty, value: string, set: TokenSet): { judgement: Judgement; source: TokenSource } | null {
@@ -109,7 +112,13 @@ export function consistencyResults(input: {
     drifts: drifts.slice(0, CONSISTENCY_LIMITS.drifts),
     notAsVariables,
     truncated,
+    sources: sourcesOf(input.tokenSets),
   };
+}
+
+function sourcesOf(sets: ReadonlyMap<string, TokenSet>): string {
+  const lines = [...sets].map(([root, set]) => (sets.size > 1 ? `${root}: ${tokenSourcesLine(set)}` : tokenSourcesLine(set)));
+  return lines.join("; ");
 }
 
 /** What `design_drift_checked` counts (S227): the off-scale groups plus the drifts. */

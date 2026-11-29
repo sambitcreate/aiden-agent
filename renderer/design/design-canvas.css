@@ -164,6 +164,48 @@ main:has(.design-presenting) {
   visibility: hidden;
 }
 
+/* Kept measurements (4c, S198): 1 px lines at any zoom, in the accent; a stale one is neutral. */
+.design-kept-measure-line {
+  stroke: var(--color-accent);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+.design-kept-measure-line[data-state="stale"] {
+  stroke: var(--color-tertiary);
+}
+
+/* Their labels: the button and the plain labels look the same. `:root` so the
+   shared button shape and `font: inherit` (styles.css, unlayered) don't win. */
+:root .design-kept-measure-label {
+  border-radius: 4px;
+  corner-shape: round;
+  font-family: var(--font-mono);
+  font-size: var(--text-mini);
+  line-height: var(--text-mini--line-height);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Copy as image (S209): the picture is the board, not the tools over it. */
+html[data-design-capturing] [data-design-chrome],
+html[data-design-capturing] [data-design-comments],
+html[data-design-capturing] .studio-canvas .react-flow__minimap,
+html[data-design-capturing] .studio-canvas .react-flow__resize-control,
+html[data-design-capturing] .studio-canvas .react-flow__nodesselection-rect,
+html[data-design-capturing] .studio-canvas .design-line-halo,
+html[data-design-capturing] .studio-canvas .design-line-end {
+  visibility: hidden;
+}
+
+/* A selected frame is copied in its resting fill. */
+html[data-design-capturing] .studio-canvas [data-canvas-chrome][data-selected="true"] {
+  background-color: var(--color-popover);
+}
+
+html[data-design-capturing] .studio-canvas .react-flow__node-group [data-selected="true"] {
+  background-color: color-mix(in oklab, var(--color-control) 50%, transparent);
+}
+
 /* The live app chip's label cross-fades when it changes; under Reduce Motion the token is 0 ms. */
 .design-app-chip-label {
   animation: design-app-chip-label-in var(--motion-duration) var(--motion-easing) both;
@@ -288,4 +330,18 @@ main:has(.design-presenting) {
 
 .design-inspecting .studio-canvas .react-flow__node {
   cursor: crosshair;
+}
+
+/* Design mode v2 Phase 4b (S155, S182): a save updated this app frame. */
+/* 4b (S164, S182): an app frame showing an error, in the minimap; solid, with no stroke. */
+.react-flow__minimap .design-minimap-error {
+  fill: var(--status-red);
+  stroke: none;
+}
+
+.design-updated-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-accent);
 }

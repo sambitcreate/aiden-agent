@@ -83,12 +83,12 @@ export async function startDesignChat(page: Page, title: string): Promise<{ chat
 }
 
 /** Aiden places app frames for these routes, in order. */
-export async function placeFrames(aiden: AidenE2e, frames: Array<{ title: string; route: string }>, prompt: string): Promise<void> {
+export async function placeFrames(aiden: AidenE2e, frames: Array<{ title: string; route: string }>, prompt: string, scale = 0.25): Promise<void> {
   const composer = aiden.page.locator("textarea").first();
   const scenario = aiden.lmStudio.enqueueToolScenario!({
     prompt,
-    // A quarter scale keeps four frames above the live zoom floor (25%) once fitted.
-    calls: frames.map((frame) => ({ name: "canvas_place_frame", arguments: { kind: "app", title: frame.title, route: frame.route, scale: 0.25 } })),
+    // A quarter scale (the default) keeps four frames above the live zoom floor (25%) once fitted.
+    calls: frames.map((frame) => ({ name: "canvas_place_frame", arguments: { kind: "app", title: frame.title, route: frame.route, scale } })),
     finalText: "The app is on the canvas.",
   });
   await composer.fill(prompt);
@@ -98,6 +98,31 @@ export async function placeFrames(aiden: AidenE2e, frames: Array<{ title: string
   for (const frame of frames) await expect(frameGroup(aiden.page, frame.title)).toBeVisible();
   // Only frames in view go live, so the page is fitted to the window.
   await designCanvas(aiden.page).getByRole("button", { name: "Fit to screen" }).click();
+}
+
+/**
+ * A point on the screen over an element of a frame's page, from the page's
+ * own layout: `at` is a fraction of the element's box (the centre by default).
+ */
+export async function over(
+  page: Page,
+  title: string,
+  selector: string,
+  options: { nth?: number; iframe?: Locator; at?: [number, number]; width?: number } = {},
+): Promise<{ x: number; y: number }> {
+  const iframe = options.iframe ?? appIframe(page, title);
+  const box = (await iframe.boundingBox())!;
+  const rect = await frameGroup(page, title)
+    .frameLocator("iframe")
+    .locator(selector)
+    .nth(options.nth ?? 0)
+    .evaluate((element) => {
+      const r = element.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    });
+  const scale = box.width / (options.width ?? 1280);
+  const [fx, fy] = options.at ?? [0.5, 0.5];
+  return { x: box.x + (rect.x + rect.w * fx) * scale, y: box.y + (rect.y + rect.h * fy) * scale };
 }
 
 /**

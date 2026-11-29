@@ -1,4 +1,5 @@
 import * as React from "react";
+import { clearConsistencyResults } from "../design/consistency-check";
 import { clearDesignElementChips } from "../design/element-chip-store";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "../components/ui";
@@ -126,7 +127,11 @@ export function designCanvasViewFor(chatId: string): DesignViewState | undefined
  * Optimistic applies and a failed save's revert never call it.
  */
 function designModeSettled(chatId: string, on: boolean): void {
-  if (!on) clearDesignElementChips(chatId);
+  if (!on) {
+    clearDesignElementChips(chatId);
+    // 5a (N2): the chat's consistency results, and any check still running, go with it.
+    clearConsistencyResults(chatId);
+  }
 }
 
 /** Apply another window's (or main's echo of our own) design mode change. */

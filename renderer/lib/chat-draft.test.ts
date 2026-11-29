@@ -130,7 +130,7 @@ test("successful promotion removes only the submitted draft and keeps its identi
 test("discarding a draft drops its pointed-at design elements", () => {
   const { chat } = createChatDraft("workspace-a");
   addDesignElementChip(chat.id, "workspace-a", {
-    id: "e1", frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: "#a", tag: "div", text: "",
+    kind: "element", id: "e1", frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: "#a", tag: "div", text: "",
   });
   discardChatDraft(chat.id);
   assert.equal(peekDesignElementChips(chat.id), null);

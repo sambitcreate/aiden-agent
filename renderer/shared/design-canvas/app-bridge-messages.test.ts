@@ -86,9 +86,10 @@ test("oversized strings and lists are dropped, at their limits accepted", () => 
 
 test("a bad line or a path outside the app's files is trimmed off, keeping the rest", () => {
   for (const line of [-1, 0, 1.5, Number.NaN, "13"]) {
+    // 4b (S157): an error's line is optional, so a bad one leaves the path.
     assert.deepEqual(
       parse({ type: "aiden-app:error", kind: "error", message: "boom", at: { path: "src/a.ts", line } }),
-      { type: "error", kind: "error", message: "boom" },
+      { type: "error", kind: "error", message: "boom", at: { path: "src/a.ts" } },
       String(line),
     );
     assert.deepEqual(
@@ -299,5 +300,139 @@ test("inspect commands are posted with the app prefix to the app's origin", () =
     [{ type: "aiden-app:inspect-at", requestId: "i1", x: 4, y: 5 }, ORIGIN],
     [{ type: "aiden-app:inspect-step", requestId: "i2", step: "parent" }, ORIGIN],
     [{ type: "aiden-app:inspect-clear" }, ORIGIN],
+  ]);
+});
+
+// ---- Phase 4b: feedback (S157, S173, S186) ----
+
+test("an error message comes out single-line and a 501-character one is dropped", () => {
+  assert.deepEqual(parse({ type: "aiden-app:error", kind: "error", message: "first\nsecond\u202Eevil\u2028line" }), {
+    type: "error",
+    kind: "error",
+    message: "first secondevil line",
+  });
+  assert.equal(parse({ type: "aiden-app:error", kind: "error", message: "m".repeat(501) }), null);
+});
+
+test("an error at without a line keeps its path; at .env:1 or ../x.tsx drops at and keeps the error", () => {
+  assert.deepEqual(parse({ type: "aiden-app:error", kind: "error", message: "boom", at: { path: "src/Probe.tsx" } }), {
+    type: "error",
+    kind: "error",
+    message: "boom",
+    at: { path: "src/Probe.tsx" },
+  });
+  for (const path of [".env", "../x.tsx"]) {
+    assert.deepEqual(parse({ type: "aiden-app:error", kind: "error", message: "boom", at: { path, line: 1 } }), {
+      type: "error",
+      kind: "error",
+      message: "boom",
+    });
+  }
+});
+
+test("settled parses a boolean changed and drops the rest", () => {
+  assert.deepEqual(parse({ type: "aiden-app:settled", requestId: "r1", changed: true, extra: "x" }), {
+    type: "settled",
+    requestId: "r1",
+    changed: true,
+  });
+  assert.deepEqual(parse({ type: "aiden-app:settled", requestId: "r1", changed: false }), { type: "settled", requestId: "r1", changed: false });
+  assert.equal(parse({ type: "aiden-app:settled", requestId: "r1", changed: "yes" }), null);
+  assert.equal(parse({ type: "aiden-app:settled", changed: true }), null);
+});
+
+const editEnd = (over: Record<string, unknown> = {}) => ({
+  type: "aiden-app:edit-end",
+  requestId: "e1",
+  cancelled: false,
+  plain: true,
+  changes: [{ before: "Hello", after: "Hi" }],
+  element,
+  ...over,
+});
+
+test("an app edit-end drops beforeHtml and afterHtml, keeps at most 20 changes and runs pageText on each side and on text", () => {
+  const parsed = parse(editEnd({ beforeHtml: "<b>x</b>", afterHtml: "<i>y</i>", changes: [{ before: "Hel\nlo", after: "H\u202Ei" }], text: "a\nb" }));
+  assert.deepEqual(parsed, {
+    type: "edit-end",
+    requestId: "e1",
+    cancelled: false,
+    plain: true,
+    changes: [{ before: "Hel lo", after: "Hi" }],
+    text: "a b",
+    element,
+  });
+  const many = Array.from({ length: 21 }, (_, index) => ({ before: `a${index}`, after: `b${index}` }));
+  assert.equal(parse(editEnd({ changes: many })), null);
+  assert.equal(parse(editEnd({ changes: many.slice(0, 20) }))?.type, "edit-end");
+  assert.deepEqual((parse(editEnd({ element: null })) as { element: unknown }).element, null);
+});
+
+test("an app edit-end keeps a 600-character side so the chip can refuse it, and drops one over 4 000", () => {
+  const long = parse(editEnd({ changes: [{ before: "a", after: "x".repeat(600) }] })) as { changes: { after: string }[] };
+  assert.equal(long.changes[0]!.after.length, 600);
+  assert.equal(parse(editEnd({ changes: [{ before: "a", after: "x".repeat(4001) }] })), null);
+  assert.equal(parse(editEnd({ plain: false, changes: [], text: "x".repeat(4001) })), null);
+  // Deleting every word is a change to "".
+  assert.deepEqual((parse(editEnd({ plain: false, changes: [], text: "" })) as { text: string }).text, "");
+});
+
+test("edit-start and edit-end without a requestId, or with one over 128 characters, are null", () => {
+  for (const requestId of [undefined, "", "r".repeat(129), 7]) {
+    assert.equal(parse({ type: "aiden-app:edit-start", requestId, element }), null, String(requestId));
+    assert.equal(parse(editEnd({ requestId })), null, String(requestId));
+  }
+  assert.deepEqual(parse({ type: "aiden-app:edit-start", requestId: "r".repeat(128), element }), {
+    type: "edit-start",
+    requestId: "r".repeat(128),
+    element,
+  });
+});
+
+test("edit-start from an app frame has no sourcePath", () => {
+  const parsed = parse({ type: "aiden-app:edit-start", requestId: "e1", element: { ...element, sourcePath: "src/App.tsx:3" } });
+  assert.deepEqual(parsed, { type: "edit-start", requestId: "e1", element });
+  const ended = parse(editEnd({ element: { ...element, sourcePath: "src/App.tsx:3" } })) as { element: Record<string, unknown> };
+  assert.equal("sourcePath" in ended.element, false);
+});
+
+test("the canvas's new commands reach the page with the app prefix", () => {
+  const sent: unknown[] = [];
+  const target = { postMessage: (message: unknown, origin: string) => sent.push([message, origin]) } as unknown as Window;
+  postToAppPage(target, ORIGIN, { type: "expect-update", requestId: "u1", sinceMs: 300 });
+  postToAppPage(target, ORIGIN, { type: "edit-begin", requestId: "e1" });
+  postToAppPage(target, ORIGIN, { type: "edit-finish", cancel: false });
+  assert.deepEqual(sent, [
+    [{ type: "aiden-app:expect-update", requestId: "u1", sinceMs: 300 }, ORIGIN],
+    [{ type: "aiden-app:edit-begin", requestId: "e1" }, ORIGIN],
+    [{ type: "aiden-app:edit-finish", cancel: false }, ORIGIN],
+  ]);
+});
+
+// Phase 5a (S217, S223, S253): the two request-only replies, through the same
+// parser as every other app message.
+test("5a: tokens and scanned replies parse through parseAppBridgeMessage; without a requestId or from another origin they're dropped", () => {
+  const tokens = { type: "aiden-app:tokens", requestId: "t1", rootFontSize: 16, vars: [{ name: "--color-primary", value: "#1b1c1e" }], truncated: false };
+  assert.deepEqual(parse(tokens), { type: "tokens", requestId: "t1", rootFontSize: 16, vars: [{ name: "--color-primary", value: "#1b1c1e" }], truncated: false });
+  assert.equal(parse({ ...tokens, requestId: undefined }), null);
+  assert.equal(parse(tokens, "https://example.com"), null);
+  const example = { selector: "main > div", tag: "div", text: "Card", rect: { x: 0, y: 0, w: 10, h: 10 }, frameId: "other" };
+  const scanned = { type: "aiden-app:scanned", requestId: "s1", groups: [{ property: "padding", value: "13px", count: 2, examples: [example] }], elements: 4, truncated: false };
+  const parsed = parse(scanned);
+  assert.equal(parsed?.type, "scanned");
+  assert.ok(parsed && parsed.type === "scanned");
+  assert.deepEqual(parsed.groups.map((group) => [group.property, group.value, group.count]), [["padding", "13px", 2]]);
+  assert.equal("frameId" in parsed.groups[0]!.examples[0]!, false, "a page-reported frame id is never kept");
+  assert.equal(parse({ ...scanned, requestId: "" }), null);
+});
+
+test("5a: tokens-read and scan are posted with the app prefix to the app's origin", () => {
+  const posted: Array<[unknown, string]> = [];
+  const target = { postMessage: (data: unknown, origin: string) => posted.push([data, origin]) } as unknown as Window;
+  postToAppPage(target, ORIGIN, { type: "tokens-read", requestId: "t1" });
+  postToAppPage(target, ORIGIN, { type: "scan", requestId: "s1" });
+  assert.deepEqual(posted, [
+    [{ type: "aiden-app:tokens-read", requestId: "t1" }, ORIGIN],
+    [{ type: "aiden-app:scan", requestId: "s1" }, ORIGIN],
   ]);
 });

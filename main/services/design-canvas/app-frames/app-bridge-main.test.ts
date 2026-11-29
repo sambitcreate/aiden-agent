@@ -44,8 +44,8 @@ function setup(options: { enabled?: boolean; members?: number[]; appOrigins?: st
   };
   const created = (frame: FakeFrame) => contents.emit("frame-created", {}, { frame });
   const finished = (frame: FakeFrame, isMainFrame = false) => contents.emit("did-frame-finish-load", {}, isMainFrame, frame.processId, frame.routingId);
-  const navigated = (frame: FakeFrame, isMainFrame = false) =>
-    contents.emit("did-frame-navigate", {}, `${frame.origin}/`, 200, "OK", isMainFrame, frame.processId, frame.routingId);
+  const navigated = (frame: FakeFrame, isMainFrame = false, code = 200) =>
+    contents.emit("did-frame-navigate", {}, `${frame.origin}/`, code, "", isMainFrame, frame.processId, frame.routingId);
   return { contents, add, created, finished, navigated, remove, members, appOrigins };
 }
 
@@ -139,4 +139,37 @@ test("each window gets its own injection, and with live apps off nothing is list
 
   const off = setup({ enabled: false });
   for (const event of ["frame-created", "did-frame-finish-load", "did-frame-navigate"]) assert.equal(off.contents.listenerCount(event), 0, event);
+});
+
+// Phase 4b (S169, N1): an HTTP error document is never bridged.
+test("a frame whose document answered 500 isn't injected on dom-ready or finish-load, and the next 200 document is", () => {
+  const s = setup();
+  const frame = s.add(new FakeFrame(7, ORIGIN));
+  s.created(frame);
+  s.navigated(frame, false, 500);
+  frame.emit("dom-ready");
+  s.finished(frame);
+  assert.equal(frame.calls.length, 0, "the error page posts no ready");
+  s.navigated(frame, false, 404);
+  frame.emit("dom-ready");
+  assert.equal(frame.calls.length, 0);
+  s.navigated(frame, false, 200);
+  frame.emit("dom-ready");
+  s.finished(frame);
+  assert.equal(frame.calls.length, 2);
+});
+
+test("the >= 400 set never holds more than 512 frames", () => {
+  const ids = Array.from({ length: 513 }, (_, index) => index + 1);
+  const s = setup({ members: ids });
+  const frames = ids.map((id) => s.add(new FakeFrame(id, ORIGIN)));
+  for (const frame of frames) {
+    s.created(frame);
+    s.navigated(frame, false, 500);
+  }
+  // The oldest entry went out when the 513th came in; the newest is still held.
+  frames[0]!.emit("dom-ready");
+  frames[512]!.emit("dom-ready");
+  assert.equal(frames[0]!.calls.length, 1);
+  assert.equal(frames[512]!.calls.length, 0);
 });

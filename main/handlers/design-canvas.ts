@@ -6,6 +6,8 @@
 // re-checks it the way `chats:setDesignMode` does.
 
 import { resolveElementSource } from "../services/design-canvas/app-frames/element-source.js";
+import type { DesignAppFrameErrors } from "../services/design-canvas/app-frames/app-frame-errors.js";
+import { parseAppFrameErrorReport } from "../../renderer/shared/design-canvas/app-frame-errors.js";
 import { runningAppOrigin } from "../services/design-canvas/app-frames/running-app-origin.js";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -185,6 +187,9 @@ export interface DesignCanvasCaptureWindow {
 /** `designCanvas:capture` reply. */
 export type DesignCanvasCaptureResult = { dataUrl: string } | { error: "unavailable" };
 
+/** `designCanvas:copyImage` reply (4c, S194): the size of the picture written to the clipboard. */
+export type DesignCanvasCopyImageResult = { ok: true; width: number; height: number } | { error: "unavailable" };
+
 /** What `designCanvas:pickFile` may add: a page or an image. */
 export type DesignCanvasPickKind = "file" | "image";
 
@@ -317,6 +322,8 @@ const EXPORT_FILTERS: Readonly<Record<"png" | "pdf", { name: string; extensions:
 
 /** A frame snapshot's longest side, in pixels. */
 export const DESIGN_CAPTURE_MAX_SIDE = 1024;
+/** Copy as image's longest side, in device pixels; a 6K or 8K screen's copy is shrunk to it (S194). */
+export const DESIGN_COPY_IMAGE_MAX_SIDE = 8192;
 
 const UNAVAILABLE = "Design mode is not available.";
 
@@ -399,6 +406,11 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   workspaceRoot(chat: DesignCanvasChat): Promise<string | null>;
   /** The window that sent `event`, or null when it has none (or it is gone). */
   windowFor(event: Event): DesignCanvasCaptureWindow | null;
+  /**
+   * Writes a captured picture to the system clipboard (Copy as image, 4c).
+   * Left out, `designCanvas:copyImage` answers unavailable.
+   */
+  writeClipboardImage?(image: DesignCanvasCaptureImage): void;
   watcher: Pick<DesignFileWatcher, "set" | "clear" | "ownWrite">;
   /** Shows the open dialog over the asking window; the chosen absolute path, or null. */
   pickFile(event: Event, options: DesignCanvasPickOptions): Promise<string | null>;
@@ -454,6 +466,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     onPointUsed?(action: DesignPointAction): void;
     /** 5a (S227): a consistency check the person started completed; the off-scale groups plus drifts, bucketed. */
     onDriftChecked?(countBucket: (typeof COUNT_BUCKETS)[number]): void;
+    /** 4b (S162): live app frames' errors for canvas_read. Left out, `designCanvas:appFrameError` answers unavailable. */
+    errors?: Pick<DesignAppFrameErrors, "report" | "runOf">;
     /** 3c (S96): moves a file to the Trash. Left out, Duplicate page as variant and Move page file to Trash are unavailable. */
     trash?(absolute: string): Promise<void>;
     /** 3c (S97): sends a page-file outcome on `designCanvas:pageFile`. */
@@ -1616,6 +1630,63 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     });
   });
 
+  // Phase 4b (S162, S181): a live app frame's page or load error, for
+  // canvas_read. Flag-gated, for an app frame of the chat's own canvas on the
+  // route it reports. Main resolves the page's `at` itself and keeps only what
+  // it found; a run that changed while it looked drops the report.
+  // Each frame's reports are numbered as they arrive, before any await, so a
+  // report still resolving its source never lands over a newer one (a clear included).
+  const frameErrorTurns = new Map<string, number>();
+  let frameErrorTurn = 0;
+  deps.handle("designCanvas:appFrameError", async (_event, chatId, request): Promise<"ok" | { error: "unavailable" }> => {
+    if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    const unavailable = { error: "unavailable" } as const;
+    const report = parseAppFrameErrorReport(request);
+    if (!report) return unavailable;
+    const turnKey = `${typeof chatId === "string" ? chatId : ""}\u0000${report.frameId}`;
+    const turn = ++frameErrorTurn;
+    frameErrorTurns.set(turnKey, turn);
+    try {
+      return await recordFrameError(chatId, report, () => frameErrorTurns.get(turnKey) === turn);
+    } finally {
+      if (frameErrorTurns.get(turnKey) === turn) frameErrorTurns.delete(turnKey);
+    }
+  });
+  async function recordFrameError(chatId: unknown, report: NonNullable<ReturnType<typeof parseAppFrameErrorReport>>, latest: () => boolean): Promise<"ok" | { error: "unavailable" }> {
+    const unavailable = { error: "unavailable" } as const;
+    const asked = await liveChat(chatId);
+    const errors = asked?.live.errors;
+    if (!asked || !errors) return unavailable;
+    const { workspaceId } = asked;
+    const { doc } = await deps.store.get(asked.chat.id, { workspaceId });
+    const frame = doc.frames.find((entry) => entry.id === report.frameId);
+    if (!frame || frame.kind !== "app" || frame.appRoot === undefined || (frame.route ?? "/") !== report.route) return unavailable;
+    const appRoot = frame.appRoot;
+    if (!latest()) return "ok";
+    if (report.error === null) {
+      errors.report(workspaceId, frame.id, { route: report.route, error: null });
+      return "ok";
+    }
+    const { origin, message, at, more } = report.error;
+    const run = errors.runOf(workspaceId, appRoot);
+    let source: string | undefined;
+    if (at) {
+      const root = await deps.workspaceRoot(asked.chat);
+      const found = root ? await resolveElementSource(root, { appRoot, path: at.path, ...(at.line !== undefined ? { line: at.line } : {}) }).catch(() => null) : null;
+      if (found) source = found.line !== undefined ? `${found.path}:${found.line}` : found.path;
+    }
+    if (run === null) return "ok";
+    // The canvas may have moved or removed the frame while the source resolved (PR #1015 review).
+    const now = (await deps.store.get(asked.chat.id, { workspaceId })).doc.frames.find((entry) => entry.id === frame.id);
+    if (!now || now.kind !== "app" || now.appRoot !== appRoot || (now.route ?? "/") !== report.route) return "ok";
+    if (errors.runOf(workspaceId, appRoot) !== run || !latest()) return "ok";
+    errors.report(workspaceId, frame.id, {
+      route: report.route,
+      error: { origin, message, ...(source ? { source } : {}), ...(more !== undefined && more > 0 ? { more } : {}), appRoot },
+    });
+    return "ok";
+  }
+
   // Phase 4a (S127): design_point_used, after the action happened. Flag-gated,
   // for an attended chat in design mode, with nothing but a named action.
   // Anything else is dropped silently, and it never answers.
@@ -1809,6 +1880,40 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       // The window closed or the page navigated mid-capture: the frame keeps its old picture.
       return { error: "unavailable" };
     }
+  });
+
+  // Copy as image (4c, S194): the asking window's own page inside `rect`
+  // (CSS pixels) goes to the clipboard. The picture never comes back to the
+  // renderer and nothing is written to disk.
+  deps.handle("designCanvas:copyImage", async (event, rect): Promise<DesignCanvasCopyImageResult> => {
+    if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    const write = deps.writeClipboardImage;
+    if (!write || !deps.appFrames?.enabled()) return { error: "unavailable" };
+    const area = clampCaptureRect(rect, deps.windowFor(event));
+    if (!area) return { error: "unavailable" };
+    try {
+      const captured = await area.window.capturePage(area.rect);
+      if (captured.isEmpty()) return { error: "unavailable" };
+      const image = shrinkTo(captured, DESIGN_COPY_IMAGE_MAX_SIDE);
+      const { width, height } = image.getSize();
+      write(image);
+      return { ok: true, width, height };
+    } catch {
+      // The window closed or the page navigated mid-capture.
+      return { error: "unavailable" };
+    }
+  });
+}
+
+function shrinkTo(image: DesignCanvasCaptureImage, maxSide: number): DesignCanvasCaptureImage {
+  const { width, height } = image.getSize();
+  const longest = Math.max(width, height);
+  if (longest <= maxSide) return image;
+  const ratio = maxSide / longest;
+  return image.resize({
+    width: Math.max(1, Math.round(width * ratio)),
+    height: Math.max(1, Math.round(height * ratio)),
+    quality: "good",
   });
 }
 

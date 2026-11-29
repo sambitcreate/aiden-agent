@@ -1,0 +1,191 @@
+// Running a consistency check (design mode v2 Phase 5a, S224, S227, N2), with
+// a fake bridge request and a fake DESIGN.md API.
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import type { DesignSystemReply } from "../lib/ipc";
+import type { SkippedReason } from "../shared/design-canvas/consistency";
+import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
+import {
+  clearConsistencyResults,
+  consistencyResultsFor,
+  consistencyTicket,
+  invalidateConsistencyChecks,
+  resetConsistencyForTests,
+  runConsistencyCheck,
+  type ConsistencyApi,
+} from "./consistency-check";
+
+afterEach(() => resetConsistencyForTests());
+
+const app = (id: string, over: Partial<DesignFrame> = {}): DesignFrame =>
+  ({ id, kind: "app", title: id, pageId: "page-1", x: 0, y: 0, w: 320, h: 200, createdBy: "person", appRoot: "web", route: `/${id}`, ...over }) as DesignFrame;
+const canvas = (...frames: DesignFrame[]): DesignCanvas => ({ ...emptyDesignCanvas(), revision: 1, frames });
+
+const DESIGN_MD: DesignSystemReply = {
+  status: "ok",
+  appRoot: "web",
+  path: "web/DESIGN.md",
+  hash: "h1",
+  tokens: [
+    { path: "colors.primary", kind: "color", value: "#1A1C1E" },
+    { path: "spacing.md", kind: "dimension", value: "16px" },
+  ],
+};
+
+function fakeApi(reply: DesignSystemReply = DESIGN_MD) {
+  const designCalls: string[] = [];
+  const checked: number[] = [];
+  const api: ConsistencyApi = {
+    designSystem: async (_chatId, appRoot) => {
+      designCalls.push(appRoot ?? "");
+      return reply;
+    },
+    driftChecked: async (_chatId, count) => {
+      checked.push(count);
+    },
+  };
+  return { api, designCalls, checked };
+}
+
+type Command = { type: string; requestId: string };
+const example = (over: Record<string, unknown> = {}) => ({ selector: ".odd", tag: "div", text: "Odd", rect: { x: 0, y: 0, w: 10, h: 10 }, ...over });
+/** A page for each frame: tokens-read answers `--color-primary: #1b1c1e`, scan one 13px padding group, after `delay` ms. */
+function fakeRequest(options: { delay?: number; silent?: ReadonlySet<string>; groups?: unknown[] } = {}) {
+  const asked: Array<{ frameId: string; type: string }> = [];
+  let inFlight = 0;
+  let most = 0;
+  const request = (async (frameId: string, command: Command) => {
+    asked.push({ frameId, type: command.type });
+    if (options.silent?.has(frameId)) return null;
+    const scan = command.type === "scan";
+    if (scan) inFlight += 1;
+    most = Math.max(most, inFlight);
+    await new Promise((resolve) => setTimeout(resolve, options.delay ?? 1));
+    if (scan) inFlight -= 1;
+    if (command.type === "tokens-read") {
+      return { type: "tokens", requestId: command.requestId, rootFontSize: 16, vars: [{ name: "--color-primary", value: "#1b1c1e" }], truncated: false };
+    }
+    return {
+      type: "scanned",
+      requestId: command.requestId,
+      groups: options.groups ?? [{ property: "padding", value: "13px", count: 2, examples: [example()] }],
+      elements: 4,
+      truncated: false,
+    };
+  }) as never;
+  return { request, asked, most: () => most, scans: () => asked.filter((entry) => entry.type === "scan").map((entry) => entry.frameId) };
+}
+
+const live = (reason: SkippedReason | null = null) => () => reason;
+
+test("a page check scans only live app frames, at most 4 at a time and 12 in all, and lists the rest with reasons", async () => {
+  const frames = Array.from({ length: 15 }, (_, index) => app(`a${String(index).padStart(2, "0")}`, { y: index * 10 }));
+  const zoomed = app("zoomed", { y: 500 });
+  const doc = canvas(
+    ...frames,
+    zoomed,
+    app("hidden", { hidden: true }),
+    app("other-page", { pageId: "page-2" }),
+    { id: "file-1", kind: "file", title: "Hero", pageId: "page-1", x: 0, y: 0, w: 10, h: 10, createdBy: "person", path: "hero.html" } as DesignFrame,
+  );
+  const { api, designCalls } = fakeApi();
+  const fake = fakeRequest({ delay: 5 });
+  const ticket = consistencyTicket("chat-1", "workspace-1", "page-1");
+  const results = await runConsistencyCheck({
+    ticket,
+    doc,
+    frameIds: "page",
+    skippedReason: (frame) => (frame.id === "zoomed" ? "zoomed-out" : null),
+    api,
+    request: fake.request,
+  });
+  assert.ok(results);
+  assert.deepEqual(fake.scans(), frames.slice(0, 12).map((frame) => frame.id), "12 frames, in reading order");
+  assert.equal(fake.most(), 4, "at most 4 frames scanned at a time");
+  assert.equal(results.checked, 12);
+  assert.deepEqual(
+    results.skipped.map((entry) => [entry.frameId, entry.reason]),
+    [["a12", "over-limit"], ["a13", "over-limit"], ["a14", "over-limit"], ["zoomed", "zoomed-out"]],
+  );
+  assert.deepEqual(designCalls, ["web"], "DESIGN.md once per app root");
+  assert.equal(consistencyResultsFor("chat-1", "page-1"), results);
+});
+
+test("a check overtaken by a newer check, a page change, a workspace change or design mode off resolves null and reports nothing", async () => {
+  for (const makeStale of [
+    () => consistencyTicket("chat-1", "workspace-1", "page-1"),
+    () => invalidateConsistencyChecks("chat-1"),
+    () => clearConsistencyResults("chat-1"),
+  ]) {
+    resetConsistencyForTests();
+    const { api, checked } = fakeApi();
+    const ticket = consistencyTicket("chat-1", "workspace-1", "page-1");
+    const run = runConsistencyCheck({ ticket, doc: canvas(app("a")), frameIds: "page", skippedReason: live(), api, request: fakeRequest({ delay: 5 }).request, person: true });
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    makeStale();
+    assert.equal(await run, null);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(checked, [], "no event");
+    assert.equal(consistencyResultsFor("chat-1", "page-1"), null, "no results");
+  }
+});
+
+test("the ticket is taken before the first await", async () => {
+  const { api, checked } = fakeApi();
+  const ticket = consistencyTicket("chat-1", "workspace-1", "page-1");
+  const run = runConsistencyCheck({ ticket, doc: canvas(app("a")), frameIds: "page", skippedReason: live(), api, request: fakeRequest().request, person: true });
+  // Synchronously after the call: a page change the same moment.
+  invalidateConsistencyChecks("chat-1");
+  assert.equal(await run, null);
+  assert.deepEqual(checked, []);
+});
+
+test("a completed person check calls driftChecked once with the count; one Aiden or the inspector started doesn't", async () => {
+  const { api, checked } = fakeApi();
+  const doc = canvas(app("a"), app("b", { x: 400 }));
+  const results = await runConsistencyCheck({ ticket: consistencyTicket("chat-1", "w", "page-1"), doc, frameIds: "page", skippedReason: live(), api, request: fakeRequest().request, person: true });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(results);
+  // One off-scale group (13px padding from both frames, merged) and one drift (#1A1C1E against #1b1c1e).
+  assert.equal(results.groups.length, 1);
+  assert.equal(results.groups[0]?.count, 4);
+  assert.deepEqual(results.drifts.map((drift) => [drift.token, drift.cssVar, drift.designMdPath]), [["colors.primary", "--color-primary", "web/DESIGN.md"]]);
+  assert.deepEqual(checked, [2]);
+  await runConsistencyCheck({ ticket: consistencyTicket("chat-1", "w", "page-1"), doc, frameIds: ["a"], skippedReason: live(), api, request: fakeRequest().request });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(checked, [2], "not a person's check");
+});
+
+test("a frame that doesn't answer scan within 3 s is listed as no reply", async () => {
+  const { api } = fakeApi();
+  const results = await runConsistencyCheck({
+    ticket: consistencyTicket("chat-1", "w", "page-1"),
+    doc: canvas(app("a"), app("quiet", { x: 400 })),
+    frameIds: "page",
+    skippedReason: live(),
+    api,
+    request: fakeRequest({ silent: new Set(["quiet"]) }).request,
+  });
+  assert.ok(results);
+  assert.equal(results.checked, 1);
+  assert.deepEqual(results.skipped, [{ frameId: "quiet", title: "quiet", reason: "no-reply" }]);
+});
+
+test("frames, app roots and routes come from the document even when the page reports others", async () => {
+  const { api } = fakeApi();
+  const results = await runConsistencyCheck({
+    ticket: consistencyTicket("chat-1", "w", "page-1"),
+    doc: canvas(app("a", { route: "/pricing" })),
+    frameIds: ["a"],
+    skippedReason: live(),
+    api,
+    request: fakeRequest({ groups: [{ property: "padding", value: "13px", count: 1, examples: [example({ frameId: "other", route: "/admin", appRoot: "../secret" })] }] }).request,
+  });
+  assert.ok(results);
+  const [group] = results.groups;
+  assert.equal(group?.appRoot, "web");
+  assert.deepEqual(
+    group?.examples.map((entry) => [entry.frameId, entry.route]),
+    [["a", "/pricing"]],
+  );
+});

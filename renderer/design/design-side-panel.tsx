@@ -22,6 +22,7 @@ import {
   RectangleHorizontal,
   Sparkles,
   StickyNote,
+  Trash2,
   Type,
   X,
   type LucideIcon,
@@ -58,9 +59,12 @@ import { designLayers, type DesignLayer, type DesignLayerPlace } from "./layers-
 import { designColorVar, designFillVar, DESIGN_COLOR_NAMES } from "./nodes/draw-style";
 import { DESIGN_DEFAULT_WIDTH, type DesignFramePatch } from "./nodes/design-node-context";
 import { isEscapeKey } from "../lib/dismiss-key";
+import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
+import { designItemName, designKindName } from "./item-names";
+import { canKeepMeasures, measureDistances, measureLabel } from "../shared/design-canvas/measures";
 import { arrangeByDraft, ReorderAnnouncer, scrollParentOf, usePointerReorder, useReorderDraft } from "../lib/reorder-draft";
 
-export type DesignPanelTab = "properties" | "layers" | "code" | "tweaks";
+export type DesignPanelTab = "properties" | "layers" | "code" | "tweaks" | "consistency";
 
 /** The height of the top bar Aiden's own window buttons sit in (h-13). */
 const WINDOW_CONTROLS_HEIGHT = 52;
@@ -72,37 +76,17 @@ const TABS = [
   { value: "tweaks", label: "Tweaks" },
 ] as const satisfies readonly { value: DesignPanelTab; label: string }[];
 
-/** Every tab, in order; a tab remembered from last time is kept only if it is one of these. */
-export const DESIGN_PANEL_TABS: readonly DesignPanelTab[] = TABS.map((entry) => entry.value);
+/** 5a (S262): the fifth option, with live design on only; short enough for five in w-88. */
+const LIVE_TABS = [...TABS, { value: "consistency", label: "Checks" }] as const satisfies readonly { value: DesignPanelTab; label: string }[];
 
-/** What a person calls each kind of item. */
-export function designKindName(frame: Pick<DesignFrame, "kind" | "shape" | "arrow">): string {
-  switch (frame.kind) {
-    case "file":
-      return "Page";
-    case "artifact":
-      return "Artifact";
-    case "image":
-      return "Image";
-    case "note":
-      return "Note";
-    case "group":
-      return "Group";
-    case "text":
-      return "Text";
-    case "shape":
-      return frame.shape === "oval" ? "Oval" : "Rectangle";
-    case "connector":
-      return frame.arrow ? "Arrow" : "Line";
-    case "stroke":
-      return "Drawing";
-    case "frame":
-      return "Artboard";
-    case "app":
-      return "App page";
-  }
-}
+/**
+ * Every tab, in order; a tab remembered from last time is kept only if it is
+ * one of these. Checks is kept too, and shown as Properties while the panel
+ * has no Checks tab (flag off, S262).
+ */
+export const DESIGN_PANEL_TABS: readonly DesignPanelTab[] = LIVE_TABS.map((entry) => entry.value);
 
+/** Each kind of item's icon. */
 function kindIcon(frame: DesignFrame): LucideIcon {
   switch (frame.kind) {
     case "file":
@@ -130,22 +114,7 @@ function kindIcon(frame: DesignFrame): LucideIcon {
   }
 }
 
-/**
- * An item's name in the panel: its title, or what it is. A note or text item
- * that was never renamed goes by its first words.
- */
-export function designItemName(frame: DesignFrame): string {
-  const title = frame.title.trim();
-  if ((frame.kind === "note" || frame.kind === "text") && (title === "" || title === designKindName(frame))) {
-    const words = (frame.text ?? "")
-      .split("\n")
-      .map((line) => line.replace(/^\s*(?:[-*]|\d+\.)\s+/u, "").replace(/<\/?u>|\*\*?|\[|\]\([^)]*\)/gu, "").trim())
-      .find((line) => line.length > 0);
-    if (words) return words.length > 40 ? `${words.slice(0, 39)}…` : words;
-  }
-  return title || designKindName(frame);
-}
-
+export { designItemName, designKindName } from "./item-names";
 export type { DesignFrameSourceResult } from "./frame-source";
 
 export type DesignSidePanelProps = {
@@ -168,10 +137,24 @@ export type DesignSidePanelProps = {
   step(id: string, direction: "forward" | "backward"): void;
   /** What the Tweaks tab asks of the canvas. */
   tweaks: DesignTweakOps;
+  /** The Properties tab's Arrange section (4c, live flag on only). */
+  arrange?: DesignArrangeActions;
+  /** 5a (S225, S262): the Checks tab's content; left out (flag off), there is no Checks tab. */
+  checks?: React.ReactNode;
+};
+
+/** The canvas's board tools the Properties tab offers (S197). */
+export type DesignArrangeActions = {
+  onTidy(): void;
+  onCopyImage?(): void;
+  /** Removes one of the selected frame's kept measurements (S197). */
+  onRemoveMeasure?(frameId: string, id: string): void;
 };
 
 export function DesignSidePanel(props: DesignSidePanelProps) {
-  const { doc, pageId, selection, tab, onTab, onClose } = props;
+  const { doc, pageId, selection, onTab, onClose, checks } = props;
+  // A stored Checks tab opens Properties while there is no Checks tab (S262).
+  const tab = props.tab === "consistency" && checks === undefined ? "properties" : props.tab;
   const selected = doc.frames.filter((frame) => selection.has(frame.id) && frame.pageId === pageId);
   // On Linux without a desktop title bar, Aiden's window buttons sit at the top
   // right; the panel starts below them instead of under them.
@@ -186,7 +169,13 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
       data-typing-surface="canvas"
     >
       <div className="flex shrink-0 items-center gap-1 p-2">
-        <Segmented value={tab} onValueChange={onTab} options={TABS} aria-label="Side panel" className="min-w-0 flex-1 [&>*]:flex-auto [&>*]:px-2" />
+        <Segmented
+          value={tab}
+          onValueChange={onTab}
+          options={checks === undefined ? TABS : LIVE_TABS}
+          aria-label="Side panel"
+          className="min-w-0 flex-1 [&>*]:flex-auto [&>*]:px-2"
+        />
         <Button iconOnly size="small" variant="transparent" aria-label="Close side panel" title="Close (I)" onClick={onClose}>
           <X aria-hidden />
         </Button>
@@ -198,6 +187,8 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
           <LayersTab {...props} />
         ) : tab === "code" ? (
           <CodeTab {...props} selected={selected} />
+        ) : tab === "consistency" ? (
+          checks
         ) : (
           <TweaksTab {...props} selected={selected} />
         )}
@@ -242,7 +233,77 @@ export function DesignPanelButton({ open, onToggle }: { open: boolean; onToggle(
 
 // ---- Properties -----------------------------------------------------------
 
-function PropertiesTab({
+function PropertiesTab(props: DesignSidePanelProps & { selected: DesignFrame[] }) {
+  const { arrange } = props;
+  return (
+    <>
+      <FrameProperties {...props} />
+      {arrange ? <ArrangeSection actions={arrange} selected={props.selected} /> : null}
+    </>
+  );
+}
+
+/** Tidy up and Copy as image, for the selection or, with none, the page or the view. */
+function ArrangeSection({ actions, selected }: { actions: DesignArrangeActions; selected: DesignFrame[] }) {
+  const [only] = selected;
+  const measures = selected.length === 1 && only && canKeepMeasures(only.kind) ? (only.measures ?? []) : [];
+  const tidyRef = React.useRef<HTMLButtonElement | null>(null);
+  const listRef = React.useRef<HTMLUListElement | null>(null);
+  const mac = isMacPlatform();
+  /** Removes one, and gives focus to the next Remove, the one before, or Tidy up, so it never falls to the page. */
+  const remove = (frameId: string, id: string, button: HTMLElement) => {
+    const buttons = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-remove-measure]") ?? [])];
+    const index = buttons.indexOf(button);
+    const next = (index >= 0 ? (buttons[index + 1] ?? buttons[index - 1]) : undefined) ?? tidyRef.current;
+    actions.onRemoveMeasure?.(frameId, id);
+    if (button.contains(document.activeElement)) next?.focus();
+  };
+  return (
+    <PanelSection title="Arrange">
+      <div className="flex flex-wrap gap-2">
+        <Button ref={tidyRef} variant="muted" size="small" title={`Tidy up (${mac ? "⇧T" : "Shift+T"})`} aria-keyshortcuts="Shift+T" onClick={actions.onTidy}>
+          Tidy up
+        </Button>
+        {actions.onCopyImage ? (
+          <Button
+            variant="muted"
+            size="small"
+            title={`Copy as image (${mac ? "⇧⌘C" : "Ctrl+Shift+C"})`}
+            aria-keyshortcuts={mac ? "Meta+Shift+C" : "Control+Shift+C"}
+            onClick={actions.onCopyImage}
+          >
+            Copy as image
+          </Button>
+        ) : null}
+      </div>
+      {measures.length > 0 && only && actions.onRemoveMeasure ? (
+        <ul ref={listRef} aria-label="Kept measurements" className="mt-3 flex flex-col gap-1">
+          {measures.map((measure) => (
+            <li key={measure.id} className="flex min-h-8 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-small text-primary">
+                {measureDistances(measure)}
+                {measure.state === "stale" ? <span className="text-tertiary"> · not found</span> : null}
+              </span>
+              <Button
+                variant="transparent"
+                size="small"
+                iconOnly
+                aria-label={`Remove ${measureLabel(measure).replace(/^Measurement: /u, "measurement: ")}`}
+                title="Remove"
+                data-remove-measure=""
+                onClick={(event) => remove(only.id, measure.id, event.currentTarget)}
+              >
+                <Trash2 aria-hidden />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </PanelSection>
+  );
+}
+
+function FrameProperties({
   doc,
   pageId,
   selected,

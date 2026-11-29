@@ -9,10 +9,11 @@
 // main resolved it.
 
 import { useStore, type Node } from "@xyflow/react";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, Pin } from "lucide-react";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { Button, Popover, PopoverAnchor, PopoverContent, toast } from "../components/ui";
+import { Tooltip } from "../components/ui-primitives";
 import { designCanvasApi } from "../lib/ipc";
 import { cn } from "../lib/ui-utils";
 import { APP_DEFAULT_VIEWPORT } from "../shared/design-canvas/app-frame";
@@ -21,6 +22,7 @@ import {
   elementReference,
   measureGaps,
   toParentGaps,
+  type DesignElementBrief,
   type DesignGaps,
   type DesignInspectedElement,
   type InspectCommand,
@@ -29,11 +31,16 @@ import {
   type InspectStep,
 } from "../shared/design-canvas/inspect-values";
 import type { DesignCanvas, DesignFrame, DesignRect } from "../shared/design-canvas/schema";
+import { judgeInspectValues, offScaleDescription, tokenSourcesLine, type InspectRowJudgement } from "../shared/design-canvas/design-tokens";
+import { designMdNote, useFrameTokenSet, type FrameTokenState } from "./app-tokens";
+import type { DesignMeasureInput, KeepMeasureResult } from "../shared/design-canvas/measures";
 import { isEditableTarget } from "../canvas/canvas-keys";
 import { hasOpenLayer } from "../lib/layer-stack";
 import type { DesignNode } from "./canvas-adapter-core";
 import { addDesignElementChip, designElementChipRoom, designElementChipTicket, type DesignElementChipTicket } from "./element-chip-store";
+import { startAppTextEdit } from "./app-text-edits";
 import { frameProbe, onAnyFrameEvent, onFrameEvent, onFrameProbeGone, requestFromFrame } from "./frame-probe";
+import { clipSegment, measureSegments } from "./measure-geometry";
 import { rectOf } from "./frame-geometry";
 
 /** How long a page has to answer before the popover says so (S148). */
@@ -45,6 +52,15 @@ const NOT_LIVE = "This frame isn't live. Zoom in to 25% or more, or bring it int
 const NOT_RUNNING = "Start the app to inspect this frame.";
 const NO_ANSWER = "The page didn't answer.";
 const NO_SOURCE = "Source not found in the app's files.";
+// 4c (S197): what keeping a measurement says.
+const KEEP_HINT = "Hold ⌥ over another element to measure it first.";
+const KEPT: Record<KeepMeasureResult, string> = {
+  kept: "Kept the measurement",
+  already: "That measurement is already kept",
+  "full-frame": "This frame has 20 measurements. Remove one first.",
+  "full-page": "This page has 100 measurements. Remove one first.",
+  gone: "That frame can't keep measurements now.",
+};
 const STEP_ENDS: Record<InspectStep, string> = {
   parent: "No parent",
   child: "No children",
@@ -71,11 +87,12 @@ type Inspector = {
   error: boolean;
 };
 
-type CloseReason = "comment" | "plain";
+/** `edit` (S171): Edit text took over, so the page keeps its selection and focus goes to the frame. */
+type CloseReason = "comment" | "edit" | "plain";
 /** A chip add's ticket, taken at the gesture; `stale` once a clear or workspace move overtook it. */
 type ChipGesture = { chatId: string; workspaceId: string; ticket: DesignElementChipTicket; stale(): boolean };
 /** What ⌥ measures from the selected element (S121), in the page's document px. */
-type Measure = { frameId: string; target: DesignRect; gaps: DesignGaps };
+type Measure = { frameId: string; target: DesignRect; gaps: DesignGaps; contains: boolean; element?: DesignElementBrief };
 /** What the popover asks a page; the request id is added per request. */
 type InspectAsk = { type: "inspect-at"; x: number; y: number } | { type: "inspect-root" } | { type: "inspect-step"; step: InspectStep };
 
@@ -97,6 +114,13 @@ export type DesignInspectInput = {
   onComment(frameId: string, element: DesignInspectedElement, source: ResolvedSource | null): void;
   /** Puts focus back on the canvas region (S148). */
   focusCanvas(options: { onlyIfLost: true; from: HTMLElement | null }): void;
+  /** 4b (S171): Edit text enters this app frame; the edit's end leaves it through `leaveFrame`. Left out, no Edit text. */
+  onEditText?(frameId: string): void;
+  leaveFrame?(frameId: string): void;
+  /** 4c (S197): keeps a measurement on its frame and says how it went. Left out, no ⌥S and no Keep. */
+  onKeepMeasure?(frameId: string, input: DesignMeasureInput): KeepMeasureResult;
+  /** 5a (S221): the live design flag; on, an app frame's values gain token names and Off scale labels. */
+  designLive?: boolean;
 };
 
 function nextFrame(): Promise<void> {
@@ -118,6 +142,7 @@ export function inspectedLabel(element: DesignInspectedElement): string {
 
 function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: ResolvedSource | null | undefined): DesignElementChip {
   const chip: DesignElementChip = {
+    kind: "element",
     id: crypto.randomUUID(),
     frameId: frame.id,
     frameTitle: frame.title,
@@ -141,9 +166,18 @@ function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: Res
   return chip;
 }
 
-export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wrapper, live, onComment, focusCanvas }: DesignInspectInput) {
+export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wrapper, live, onComment, focusCanvas, onEditText, leaveFrame, onKeepMeasure, designLive = false }: DesignInspectInput) {
   const [active, setActiveState] = React.useState(false);
   const [inspector, setInspectorState] = React.useState<Inspector | null>(null);
+  // 5a (S221): the inspected app frame's token set, with one lazy scan per page load for the frequency scale.
+  const inspectedFrame = inspector ? doc.frames.find((entry) => entry.id === inspector.frameId) : undefined;
+  const tokens = useFrameTokenSet({
+    chatId,
+    frame: inspectedFrame,
+    enabled: designLive,
+    live: inspector !== null && !inspector.notLive && live.has(inspector.frameId),
+    withFrequency: true,
+  });
   const [announcement, setAnnouncement] = React.useState("");
   const [capturing, setCapturing] = React.useState(false);
   // Overlapping adds each take a picture: the overlay stays hidden until the last is done.
@@ -190,7 +224,8 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       closeReason.current = reason;
       current.current = null;
       retry.current = null;
-      frameProbe(open.frameId)?.post({ type: "inspect-clear" });
+      // Edit text edits the page's selected element: its selection stays for edit-begin (S171).
+      if (reason !== "edit") frameProbe(open.frameId)?.post({ type: "inspect-clear" });
       setInspector(null);
     },
     [setInspector],
@@ -362,8 +397,9 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       const resolved = source === undefined ? await resolveSource(frameId, element) : source;
       if (stale()) return;
       const chip = chipOf(frame, element, resolved);
-      const refused = (answer: "already" | "full") => {
-        if (answer === "already") {
+      // Element chips never replace (N3): "replace" and "replaced" are text edits' answers.
+      const refused = (answer: "already" | "full" | "replace" | "replaced") => {
+        if (answer === "already" || answer === "replace" || answer === "replaced") {
           announce("Already in your message");
           return;
         }
@@ -433,12 +469,56 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
             setMeasure(null);
             return;
           }
-          setMeasure({ frameId, target: reply.target, gaps: measureGaps(now.element.rect, reply.target, reply.contains) });
+          setMeasure({
+            frameId,
+            target: reply.target,
+            gaps: measureGaps(now.element.rect, reply.target, reply.contains),
+            contains: reply.contains,
+            ...(reply.element ? { element: reply.element } : {}),
+          });
         });
       });
     },
     [stopMeasuring],
   );
+
+  // 4c (S197): keeping. Read through refs, so the window listener below needn't be rebuilt.
+  const measureNow = React.useRef<Measure | null>(null);
+  measureNow.current = measure;
+  const keepRef = React.useRef(onKeepMeasure);
+  keepRef.current = onKeepMeasure;
+  const keep = React.useCallback(
+    (frameId: string, input: DesignMeasureInput) => {
+      const result = keepRef.current?.(frameId, input);
+      if (result) announce(KEPT[result]);
+    },
+    [announce],
+  );
+  /** ⌥S: the measurement on screen, from the selected element to the one ⌥ points at. */
+  const keepShown = React.useCallback(() => {
+    const open = inspectorRef.current;
+    const shown = measureNow.current;
+    if (!open?.element || !shown?.element || shown.frameId !== open.frameId) {
+      announce(KEEP_HINT);
+      return;
+    }
+    const { selector, tag, text, rect } = open.element;
+    keep(open.frameId, {
+      from: { selector, tag, text, rect },
+      to: { ...shown.element, rect: shown.target },
+      relation: shown.contains ? "inside" : "apart",
+      gaps: shown.gaps,
+    });
+  }, [announce, keep]);
+  /** Keep on the To parent row: the selected element inside its parent. */
+  const keepToParent = React.useCallback(() => {
+    const open = inspectorRef.current;
+    const element = open?.element;
+    const gaps = element ? toParentGaps(element) : null;
+    if (!open || !element?.parent || !element.parentRect || !gaps) return;
+    const { selector, tag, text, rect } = element;
+    keep(open.frameId, { from: { selector, tag, text, rect }, to: { ...element.parent, rect: element.parentRect }, relation: "inside", gaps });
+  }, [keep]);
 
   // While the popover is open, ⌥ is tracked on window: the popover's portal sits
   // outside the canvas, and its layer keeps the canvas's own key handler out.
@@ -451,6 +531,13 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       hasOpenLayer((layer) => layer.kind === "modal" || layer.kind === "menu");
     const bareAlt = (event: KeyboardEvent) => event.key === "Alt" && !event.ctrlKey && !event.metaKey && !event.shiftKey;
     const onKeyDown = (event: KeyboardEvent) => {
+      // ⌥S keeps the measurement on screen (S197). The code, not the key: macOS reports "ß".
+      if (event.code === "KeyS" && event.altKey) {
+        if (!keepRef.current || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat || event.isComposing || guarded(event)) return;
+        event.preventDefault();
+        keepShown();
+        return;
+      }
       if (!bareAlt(event) || event.isComposing || guarded(event)) return;
       // Releasing a bare Alt would focus the window's menu bar on Linux and Windows.
       event.preventDefault();
@@ -474,7 +561,7 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       window.removeEventListener("blur", releaseAlt);
       releaseAlt();
     };
-  }, [popoverOpen, wrapper, measureAt, releaseAlt]);
+  }, [popoverOpen, wrapper, measureAt, releaseAlt, keepShown]);
   // A new selected element measures afresh.
   const selectedElement = inspector?.element ?? null;
   React.useEffect(() => stopMeasuring(), [selectedElement, stopMeasuring]);
@@ -619,6 +706,42 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
     releaseAlt();
   }, [hidden, close, clearHover, releaseAlt]);
 
+  // ── Edit text (S163, S171) ──
+  const editTextRef = React.useRef(onEditText);
+  editTextRef.current = onEditText;
+  const leaveFrameRef = React.useRef(leaveFrame);
+  leaveFrameRef.current = leaveFrame;
+  const editText = () => {
+    const open = inspectorRef.current;
+    const frame = open ? docRef.current.frames.find((entry) => entry.id === open.frameId) : undefined;
+    const pageKey = open ? frameProbe(open.frameId)?.pageKey : undefined;
+    if (!open?.element || open.element.editable !== true || frame?.kind !== "app" || !pageKey) return;
+    const { frameId, element } = open;
+    // The chip's ticket is the press's (N3); its source is the inspector's, resolved now or when the edit ends.
+    const gesture = startChip();
+    const source = open.source;
+    close("edit");
+    setActive(false);
+    startAppTextEdit({
+      frameId,
+      pageKey,
+      chatId: gesture.chatId,
+      workspaceId: gesture.workspaceId,
+      ticket: gesture.ticket,
+      stale: gesture.stale,
+      element: async () => {
+        const resolved = source === undefined ? await resolveSource(frameId, element) : source;
+        const current = docRef.current.frames.find((entry) => entry.id === frameId);
+        return current ? chipOf(current, element, resolved) : null;
+      },
+      crop: () => cropRef.current(frameId, element),
+      leave: () => leaveFrameRef.current?.(frameId),
+      announce,
+      pointUsed: () => pointUsed("ask"),
+    });
+    editTextRef.current?.(frameId);
+  };
+
   const onNodeMouseLeave = () => {
     pointer.current = null;
     clearHover();
@@ -634,13 +757,15 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       wrapper={wrapper}
       capturing={capturing}
       announcement={announcement}
+      tokens={tokens}
       onClose={() => close()}
       onCloseAutoFocus={(from) => {
         const reason = closeReason.current;
         closeReason.current = "plain";
-        if (reason !== "comment") focusCanvas({ onlyIfLost: true, from });
+        if (reason !== "comment" && reason !== "edit") focusCanvas({ onlyIfLost: true, from });
       }}
       onStep={step}
+      onKeep={onKeepMeasure ? keepToParent : undefined}
       onRetry={() => retry.current?.()}
       onAsk={() => {
         const open = inspectorRef.current;
@@ -653,6 +778,7 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
         close("comment");
         onComment(frameId, element, open.source ?? null);
       }}
+      {...(onEditText ? { onEditText: editText } : {})}
       onCopy={(text, what) => {
         void navigator.clipboard?.writeText(text).then(
           () => announce(`Copied ${what}`),
@@ -662,7 +788,20 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
     />
   );
 
-  return { active, setActive, open: inspector !== null, onNodeClick, onPaneClick, onNodeMouseMove, onNodeMouseLeave, enter, escape, layer };
+  return {
+    active,
+    setActive,
+    open: inspector !== null,
+    // 4c (S198): the frame ⌥ is measuring on, whose kept measurements step aside.
+    measuringFrameId: measure?.frameId ?? null,
+    onNodeClick,
+    onPaneClick,
+    onNodeMouseMove,
+    onNodeMouseLeave,
+    enter,
+    escape,
+    layer,
+  };
 }
 
 // ── The popover ──
@@ -681,63 +820,12 @@ function signedPx(value: number): string {
   return value < 0 ? `\u2212${-value} px` : `${value} px`;
 }
 
-type Segment = { x: number; y: number; length: number; vertical: boolean; value: number };
-
-/** The lines ⌥ draws between the selected box and the target, on screen, labelled in page px. */
-function measureSegments(selected: DOMRect, target: DOMRect, gaps: DesignGaps): Segment[] {
-  const midX = selected.left + selected.width / 2;
-  const midY = selected.top + selected.height / 2;
-  const across = (from: number, to: number) => ({ start: Math.min(from, to), length: Math.abs(to - from) });
-  if (gaps.kind === "inside") {
-    const top = across(target.top, selected.top);
-    const bottom = across(selected.bottom, target.bottom);
-    const left = across(target.left, selected.left);
-    const right = across(selected.right, target.right);
-    return [
-      { x: midX, y: top.start, length: top.length, vertical: true, value: gaps.top },
-      { x: midX, y: bottom.start, length: bottom.length, vertical: true, value: gaps.bottom },
-      { x: left.start, y: midY, length: left.length, vertical: false, value: gaps.left },
-      { x: right.start, y: midY, length: right.length, vertical: false, value: gaps.right },
-    ];
-  }
-  const segments: Segment[] = [];
-  // Where the boxes share a band, the line runs through its middle; otherwise through the selected box's.
-  const band = (startA: number, endA: number, startB: number, endB: number, fallback: number) => {
-    const start = Math.max(startA, startB);
-    const end = Math.min(endA, endB);
-    return end > start ? (start + end) / 2 : fallback;
-  };
-  if (gaps.horizontal !== null) {
-    const span = target.left >= selected.right ? across(selected.right, target.left) : across(target.right, selected.left);
-    segments.push({ x: span.start, y: band(selected.top, selected.bottom, target.top, target.bottom, midY), length: span.length, vertical: false, value: gaps.horizontal });
-  }
-  if (gaps.vertical !== null) {
-    const span = target.top >= selected.bottom ? across(selected.bottom, target.top) : across(target.bottom, selected.top);
-    segments.push({ x: band(selected.left, selected.right, target.left, target.right, midX), y: span.start, length: span.length, vertical: true, value: gaps.vertical });
-  }
-  return segments;
-}
-
-/** A segment cut to the canvas region, or null when none of it is inside. */
-function clipSegment(segment: Segment, region: Clipped): Segment | null {
-  if (segment.vertical) {
-    if (segment.x < region.left || segment.x > region.right) return null;
-    const start = Math.max(segment.y, region.top);
-    const end = Math.min(segment.y + segment.length, region.bottom);
-    return end > start ? { ...segment, y: start, length: end - start } : null;
-  }
-  if (segment.y < region.top || segment.y > region.bottom) return null;
-  const start = Math.max(segment.x, region.left);
-  const end = Math.min(segment.x + segment.length, region.right);
-  return end > start ? { ...segment, x: start, length: end - start } : null;
-}
-
 /** Decorative: the popover has the distances to the parent as text (S121). Drawn inside the canvas region only, as the outline is. */
 function MeasureOverlay({ selected, target, gaps, region }: { selected: DOMRect; target: DOMRect; gaps: DesignGaps; region: Clipped }) {
   const tint = clipBox(target, region);
   const segments = measureSegments(selected, target, gaps).flatMap((segment) => clipSegment(segment, region) ?? []);
   return (
-    <div aria-hidden="true" data-design-measure="" className="pointer-events-none fixed inset-0 z-40">
+    <div aria-hidden="true" data-design-measure="" data-design-chrome="" className="pointer-events-none fixed inset-0 z-40">
       {tint ? (
         <div className="absolute rounded-[2px] bg-accent/10" style={{ left: tint.left, top: tint.top, width: tint.right - tint.left, height: tint.bottom - tint.top }} />
       ) : null}
@@ -763,12 +851,60 @@ function MeasureOverlay({ selected, target, gaps, region }: { selected: DOMRect;
   );
 }
 
-/** A value row; `wrap` for one whose whole text matters (To parent), which would otherwise be cut short. */
-function Row({ name, wrap = false, children }: { name: string; wrap?: boolean; children: React.ReactNode }) {
+/**
+ * A value row; `wrap` for one whose whole text matters (To parent), which would otherwise be cut short.
+ * `note` (5a, S221) follows the value: its token names and an Off scale label, kept whole while the value truncates.
+ */
+function Row({ name, wrap = false, note, children }: { name: string; wrap?: boolean; note?: React.ReactNode; children: React.ReactNode }) {
+  if (note) {
+    return (
+      <>
+        <dt className="text-small text-secondary">{name}</dt>
+        <dd className="flex min-w-0 items-center gap-1 font-mono text-small text-primary">
+          <span className="min-w-0 truncate">{children}</span>
+          {note}
+        </dd>
+      </>
+    );
+  }
   return (
     <>
       <dt className="text-small text-secondary">{name}</dt>
       <dd className={cn("min-w-0 font-mono text-small text-primary", wrap ? "whitespace-normal break-words" : "truncate")}>{children}</dd>
+    </>
+  );
+}
+
+/**
+ * A row's token names and, when a value is off its scale, the Off scale label
+ * (5a, S221): text in the soft warning fill, no border, with the nearest token
+ * in its tooltip and accessible description. Null when there is nothing to say.
+ */
+function TokenNote({ judgements }: { judgements: readonly InspectRowJudgement[] }) {
+  const id = React.useId();
+  const names = [...new Set(judgements.flatMap((entry) => (entry.token ? [entry.token] : [])))];
+  const off = judgements.flatMap((entry) => (entry.offScale ? [entry.offScale] : []));
+  const descriptions = [...new Set(off.map((entry) => offScaleDescription(entry)))];
+  if (names.length === 0 && descriptions.length === 0) return null;
+  return (
+    <>
+      {names.length > 0 ? <span className="min-w-0 shrink truncate font-sans text-secondary">{`· ${names.join(", ")}`}</span> : null}
+      {descriptions.length > 0 ? (
+        <Tooltip content={descriptions.join(" ")}>
+          <span
+            tabIndex={0}
+            aria-describedby={id}
+            className="shrink-0 rounded-[4px] bg-status-warning-surface px-1 font-sans text-mini text-status-warning outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          >
+            Off scale
+          </span>
+        </Tooltip>
+      ) : null}
+      {descriptions.length > 0 ? (
+        <span id={id} className="sr-only">
+          {descriptions.join(" ")}
+        </span>
+      ) : null}
     </>
   );
 }
@@ -823,13 +959,16 @@ function InspectLayer({
   wrapper,
   capturing,
   announcement,
+  tokens,
   onClose,
   onCloseAutoFocus,
   onStep,
+  onKeep,
   onRetry,
   onAsk,
   onComment,
   onCopy,
+  onEditText,
 }: {
   inspector: Inspector | null;
   measure: Measure | null;
@@ -838,13 +977,19 @@ function InspectLayer({
   wrapper: React.RefObject<HTMLDivElement | null>;
   capturing: boolean;
   announcement: string;
+  /** 5a (S221): the inspected frame's token set; `unavailable` for a file frame or with the flag off. */
+  tokens: FrameTokenState;
   onClose(): void;
   onCloseAutoFocus(from: HTMLElement | null): void;
   onStep(step: InspectStep): void;
+  /** 4c (S197): Keep on the To parent row; left out, no button. */
+  onKeep?(): void;
   onRetry(): void;
   onAsk(): void;
   onComment(): void;
   onCopy(text: string, what: string): void;
+  /** 4b (S189): only for an editable element of an app frame. */
+  onEditText?(): void;
 }) {
   // Re-placed on every pan and zoom.
   const transform = useStore((state) => state.transform);
@@ -917,6 +1062,12 @@ function InspectLayer({
   const label = element ? inspectedLabel(element) : (frame?.title ?? "Frame");
   const source = sourceText(inspector?.source);
   const values = element?.values;
+  // 5a (S221): labels for this element from the set of the frame it's in; none while the set loads.
+  const judged = tokens.status === "ready" && element && values && frame?.kind === "app" && tokens.frameId === frame.id
+    ? judgeInspectValues(values, tokens.set, { ownText: element.ownText, display: values.box.display })
+    : null;
+  const note = (...rows: string[]) => (judged ? <TokenNote judgements={judged.filter((entry) => rows.includes(entry.row))} /> : null);
+  const sourcesLine = tokens.status === "ready" && judged ? [tokenSourcesLine(tokens.set), designMdNote(tokens.designMd)].filter(Boolean).join(". ") : null;
   const owners = element?.source?.owners ?? [];
   const reference =
     element && frame
@@ -939,6 +1090,7 @@ function InspectLayer({
             <div
               aria-hidden
               data-design-inspect-outline=""
+              data-design-chrome=""
               className="pointer-events-none fixed z-40 rounded-[2px] ring-2 ring-focus-ring"
               style={{ left: clipped.left, top: clipped.top, width: clipped.right - clipped.left, height: clipped.bottom - clipped.top }}
             />,
@@ -953,6 +1105,9 @@ function InspectLayer({
             ref={contentRef}
             role="dialog"
             aria-label={`Inspector, ${label}`}
+            // Portalled to body: ⌘F in here is still the canvas's Find a frame (S202).
+            data-command-scope="designCanvas"
+            data-design-chrome=""
             side="right"
             align="start"
             collisionPadding={12}
@@ -1021,26 +1176,44 @@ function InspectLayer({
                 {values ? (
                   <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 gap-y-1">
                     <Row name="Size">{`${Math.round(values.size.width)} × ${Math.round(values.size.height)}`}</Row>
-                    <Row name="Font">{values.font.family ?? "—"}</Row>
-                    <Row name="Text">{`${px(values.font.size)} · ${values.font.weight ?? "—"}`}</Row>
-                    <Row name="Line height">{px(values.font.lineHeight)}</Row>
+                    <Row name="Font" note={note("fontFamily")}>{values.font.family ?? "—"}</Row>
+                    <Row name="Text" note={note("fontSize", "fontWeight")}>{`${px(values.font.size)} · ${values.font.weight ?? "—"}`}</Row>
+                    <Row name="Line height" note={note("lineHeight")}>{px(values.font.lineHeight)}</Row>
                     <Row name="Letter spacing">{px(values.font.tracking)}</Row>
-                    <Row name="Padding">{sides(values.box.padding)}</Row>
+                    <Row name="Padding" note={note("padding.0", "padding.1", "padding.2", "padding.3")}>{sides(values.box.padding)}</Row>
                     <Row name="Display">{values.box.display ?? "—"}</Row>
-                    <Row name="Gap">{`${px(values.box.gap.row)} ${px(values.box.gap.column)}`}</Row>
+                    <Row name="Gap" note={note("gap.row", "gap.column")}>{`${px(values.box.gap.row)} ${px(values.box.gap.column)}`}</Row>
                     <Row name="Align">{`${values.box.align ?? "—"} · ${values.box.justify ?? "—"}`}</Row>
-                    <Row name="Radius">{sides(values.radius)}</Row>
+                    <Row name="Radius" note={note("radius.0", "radius.1", "radius.2", "radius.3")}>{sides(values.radius)}</Row>
                     {toParent?.kind === "inside" ? (
-                      <Row name="To parent" wrap>{`top ${signedPx(toParent.top)}, right ${signedPx(toParent.right)}, bottom ${signedPx(toParent.bottom)}, left ${signedPx(toParent.left)}`}</Row>
+                      <Row name="To parent" wrap>
+                        {`top ${signedPx(toParent.top)}, right ${signedPx(toParent.right)}, bottom ${signedPx(toParent.bottom)}, left ${signedPx(toParent.left)}`}
+                        {onKeep ? (
+                          // No aria-keyshortcuts: ⌥S keeps the hovered measurement, not this one (S207).
+                          <Button
+                            variant="transparent"
+                            size="small"
+                            iconOnly
+                            aria-label="Keep this measurement"
+                            title="Keep this measurement"
+                            aria-disabled={element?.parent ? undefined : "true"}
+                            className={cn("ml-1 align-middle", !element?.parent && "opacity-50")}
+                            onClick={() => (element?.parent ? onKeep() : undefined)}
+                          >
+                            <Pin />
+                          </Button>
+                        ) : null}
+                      </Row>
                     ) : null}
-                    <Row name="Colour">
+                    <Row name="Colour" note={note("color")}>
                       <Colour value={values.color} other={values.otherSpace?.color} />
                     </Row>
-                    <Row name="Background">
+                    <Row name="Background" note={note("background")}>
                       <Colour value={values.background} other={values.otherSpace?.background} />
                     </Row>
                   </dl>
                 ) : null}
+                {sourcesLine ? <p className="text-small text-tertiary">{sourcesLine}</p> : null}
               </>
             ) : null}
             {inspector.error ? (
@@ -1081,6 +1254,11 @@ function InspectLayer({
                   <Button variant="muted" size="small" onClick={onComment}>
                     Comment
                   </Button>
+                  {onEditText && frame?.kind === "app" && element.editable === true ? (
+                    <Button variant="muted" size="small" onClick={onEditText}>
+                      Edit text
+                    </Button>
+                  ) : null}
                   <Button variant="muted" size="small" onClick={() => onCopy(reference, "the reference")}>
                     Copy reference
                   </Button>

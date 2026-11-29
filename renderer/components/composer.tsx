@@ -58,7 +58,7 @@ import {
   useDesignElementChips,
 } from "../design/element-chip-store";
 import { DesignElementChips } from "../design/design-element-chips";
-import type { DesignElementChip } from "../shared/design-canvas/element-chips";
+import { emptyDesignChipsSentence, type DesignChip } from "../shared/design-canvas/element-chips";
 import { useComposerContextChips } from "./use-composer-context-chips";
 import { FollowThroughChips } from "./follow-through-chips";
 import { StartedChatsChip } from "./started-chats-chip";
@@ -247,7 +247,7 @@ const CLIPBOARD_IMAGE_MIME_TYPES = new Set([
   "image/heif",
 ]);
 const MAX_CLIPBOARD_IMAGE_BYTES = 8 * 1024 * 1024;
-const NO_ELEMENT_CHIPS: readonly DesignElementChip[] = Object.freeze([]);
+const NO_ELEMENT_CHIPS: readonly DesignChip[] = Object.freeze([]);
 
 
 /** Palette commands that run the / command of the same name, so both stay one action. */
@@ -2718,10 +2718,7 @@ export function Composer({
       }
       sendAttachments = [...sendAttachments, ...extra];
       if (!sendText) {
-        sendText =
-          peekedChips.chips.length === 1
-            ? "Please look at the design element I pointed at."
-            : "Please look at the design elements I pointed at.";
+        sendText = emptyDesignChipsSentence(peekedChips.chips);
       }
     }
     if (!trayComments && !peekedChips && !trimmed && attachments.length === 0 && grabbedElements.length === 0) {

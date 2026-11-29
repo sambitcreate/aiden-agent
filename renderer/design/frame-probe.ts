@@ -6,8 +6,14 @@
 // request from that page, or null: no probe, another page key (the page
 // reloaded), the frame went away, or no answer in time. A late reply is
 // dropped.
+//
+// Phase 4b: the probe also carries the app bridge's own commands
+// (`expect-update`, `edit-begin`, `edit-finish`, S184), and the frame's
+// events carry its errors and text-edit messages, so canvas-level hooks hear
+// them without a second message listener (S173).
 
-import type { AppBridgeMessage } from "../shared/design-canvas/app-bridge-messages";
+import type { AppBridgeCommand, AppBridgeMessage } from "../shared/design-canvas/app-bridge-messages";
+import type { DesignAppFrameError } from "../shared/design-canvas/app-frame-errors";
 import type { DesignBridgeCommand, DesignBridgeMessage } from "../shared/design-canvas/bridge-messages";
 import type { DesignRect } from "../shared/design-canvas/schema";
 import type { InspectCommand, InspectReply } from "../shared/design-canvas/inspect-values";
@@ -17,14 +23,24 @@ export type FrameProbe = {
   kind: "app" | "file";
   /** Which page load this is; a reply from another one is dropped. */
   pageKey: string;
-  post(command: InspectCommand | DesignBridgeCommand): void;
+  post(command: InspectCommand | DesignBridgeCommand | AppBridgeCommand): void;
   /** A screen point as a point of the page's viewport, in its CSS px, or null outside the page. */
   pagePoint(clientX: number, clientY: number): [number, number] | null;
   /** A rect in the page's document CSS px (scroll included) as a screen rect, or null when the page isn't on screen. */
   screenRect(page: DesignRect): DOMRect | null;
 };
 
-export type FrameEvent = { type: "ready"; pageKey: string } | { type: "hmr" } | { type: "scroll"; x: number; y: number };
+export type FrameEvent =
+  | { type: "ready"; pageKey: string }
+  | { type: "hmr" }
+  | { type: "scroll"; x: number; y: number }
+  /** Phase 4b (S156): an error the frame now shows. */
+  | { type: "error"; error: DesignAppFrameError }
+  /** Phase 4b (S173): a text edit's messages, with the page load they came from. */
+  | { type: "edit-start"; pageKey: string; message: Extract<AppBridgeMessage, { type: "edit-start" }> }
+  | { type: "edit-end"; pageKey: string; message: Extract<AppBridgeMessage, { type: "edit-end" }> }
+  /** Phase 5a (S264): the frame was just told its colour scheme; a later read sees it. */
+  | { type: "scheme"; dark: boolean };
 
 type Reply = InspectReply | DesignBridgeMessage | AppBridgeMessage;
 type Pending = { frameId: string; pageKey: string; settle(reply: Reply | null): void };
@@ -128,7 +144,7 @@ export function deliverFrameReply(frameId: string, pageKey: string, reply: Reply
 
 export function requestFromFrame<T extends Reply = Reply>(
   frameId: string,
-  command: { requestId: string } & (InspectCommand | DesignBridgeCommand),
+  command: { requestId: string } & (InspectCommand | DesignBridgeCommand | AppBridgeCommand),
   timeoutMs: number,
 ): Promise<T | null> {
   const probe = probes.get(frameId);

@@ -673,3 +673,63 @@ test("3d: once the design app runs, the chip is the ordinary app chip", async ()
   assert.equal(items.includes("Add design app…"), false);
   assert.ok(items.includes("Stop"));
 });
+
+// ── 4b (S161): Fix with Aiden for a crashed app ──
+
+test("4b: a crashed app's menu has Fix with Aiden, which adds the server chip with its last lines and says so", async () => {
+  const { clearDesignElementChips, peekDesignElementChips } = await import("./element-chip-store");
+  clearDesignElementChips("chat-1");
+  const crashed = status({ phase: "crashed", exitCode: 1, revision: 6 });
+  const calls = mount(snapshot([crashed]), {
+    "designApp:logs": () => ({ run: "r1", text: "VITE ready\nError: EADDRINUSE\n", from: 0, next: 30, end: 30, truncated: false }),
+  });
+  const menu = await openMenu();
+  assert.equal(menuItems(menu)[0], "Fix with Aiden");
+  await choose(menu, "Fix with Aiden");
+  const chips = await until(() => {
+    const found = peekDesignElementChips("chat-1")?.chips ?? [];
+    assert.equal(found.length, 1);
+    return found;
+  });
+  const { id: _id, ...chip } = chips[0] as { id: string };
+  assert.deepEqual(chip, {
+    kind: "error",
+    origin: "server",
+    appRoot: ".",
+    message: "The app's dev server stopped (exit code 1).",
+    logs: ["VITE ready", "Error: EADDRINUSE"],
+  });
+  await until(() => assert.equal(screen.getByRole("status").textContent, "Added the error to your message"));
+  assert.deepEqual(
+    calls.filter((call) => call.channel === "designCanvas:pointUsed").map((call) => call.args[1]),
+    [{ action: "ask" }],
+  );
+});
+
+test("4b: Fix with Aiden pressed again and again while its chip is queued is heard each time", async () => {
+  const { clearDesignElementChips } = await import("./element-chip-store");
+  clearDesignElementChips("chat-1");
+  mount(snapshot([status({ phase: "crashed", exitCode: 1, revision: 6 })]), {
+    "designApp:logs": () => ({ run: "r1", text: "Error\n", from: 0, next: 6, end: 6, truncated: false }),
+  });
+  await choose(await openMenu(), "Fix with Aiden");
+  await until(() => assert.equal(screen.getByRole("status").textContent, "Added the error to your message"));
+  const region = screen.getByRole("status");
+  let changes = 0;
+  const observer = new MutationObserver((records) => (changes += records.length));
+  observer.observe(region, { childList: true, characterData: true, subtree: true });
+  await choose(await openMenu(), "Fix with Aiden");
+  await until(() => assert.equal(region.textContent?.trim(), "Already in your message"));
+  changes = 0;
+  await choose(await openMenu(), "Fix with Aiden");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  observer.disconnect();
+  assert.ok(changes > 0, "the third press is heard too");
+  assert.equal(region.textContent?.trim(), "Already in your message");
+});
+
+test("4b: a running app's menu has no Fix with Aiden", async () => {
+  mount(snapshot([RUNNING]));
+  const menu = await openMenu();
+  assert.equal(menuItems(menu).includes("Fix with Aiden"), false);
+});
