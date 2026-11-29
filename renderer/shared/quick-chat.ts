@@ -2,6 +2,7 @@
 // (Quick Chat) window and IPC bridge.
 
 import type { HandoffQueuedMessage } from "./chat-handoff.js";
+import { isRecord } from "./guards.js";
 
 export type QuickChatWindowMode = "starter" | "starter-popover" | "modal";
 
@@ -64,10 +65,6 @@ export function parseQuickChatDefaultPersistence(
     return value as QuickChatDefaultPersistence;
   }
   return undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function parseQuickChatWindowMode(value: unknown): QuickChatWindowMode {

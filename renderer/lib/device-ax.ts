@@ -12,6 +12,7 @@
  */
 import type { DevicePlatform, DeviceStreamGrant } from "../shared/devices";
 import { deviceHubUrl, type DeviceOrientation } from "./device-stream";
+import { isRecord } from "../shared/guards";
 
 export interface DeviceAxRect {
   /** Normalized 0..1 on both axes. */
@@ -35,9 +36,6 @@ export interface DeviceAxTree {
 }
 
 export const DEVICE_AX_ELEMENT_LIMIT = 500;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const numberOr = (value: unknown, fallback: number) =>
   typeof value === "number" && Number.isFinite(value) ? value : fallback;

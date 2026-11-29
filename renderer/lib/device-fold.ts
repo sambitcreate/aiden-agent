@@ -14,6 +14,7 @@
 import * as React from "react";
 import type { DeviceStreamGrant } from "../shared/devices";
 import { deviceHubUrl } from "./device-stream";
+import { isRecord } from "../shared/guards";
 
 export type AndroidFoldPosture = "closed" | "opened";
 export type AndroidFoldReportedPosture = "closed" | "half_opened" | "opened" | "flipped" | "tent";
@@ -30,9 +31,6 @@ export const ANDROID_FOLD_TIMEOUT_MS = 12_000;
 export const ANDROID_FOLD_TIMEOUT_MESSAGE = "Fold command timed out.";
 
 const POSTURES: readonly AndroidFoldReportedPosture[] = ["closed", "half_opened", "opened", "flipped", "tent"];
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 export function parseAndroidFold(payload: unknown): AndroidFoldState {
   if (!isRecord(payload) || payload.ok !== true || !isRecord(payload.fold)) {
