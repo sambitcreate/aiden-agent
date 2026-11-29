@@ -502,6 +502,7 @@
         "renderer/shared/design-canvas/inspect-values.test.ts",
         "renderer/shared/design-canvas/design-tokens.test.ts",
         "renderer/shared/design-canvas/code-drift.test.ts",
+        "renderer/shared/design-canvas/consistency.test.ts",
         "renderer/shared/design-canvas/page-text.test.ts",
         "main/services/design-canvas/app-frames/element-source.test.ts",
         "main/services/design-canvas/app-frames/running-app-origin.test.ts",
