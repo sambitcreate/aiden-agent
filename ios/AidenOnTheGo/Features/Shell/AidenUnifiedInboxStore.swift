@@ -33,8 +33,12 @@ final class AidenUnifiedInboxStore {
     /// What's drawn around the rows to say which machine is which.
     private(set) var roster = AidenMachineRoster()
     /// The tab's badge. Kept apart from `inbox`, so whoever shows it redraws
-    /// when the count changes and not with every row.
+    /// when the count changes and not with every row. Rows answered from
+    /// their Inbox card no longer count, before their machine says so.
     private(set) var needsYouCount = 0
+    /// Rows answered from their Inbox card, sent or confirmed, each with the
+    /// version of the row the answer was for.
+    private(set) var answeredPrompts: [AidenHostObjectID: String] = [:]
     /// Whether the accessory has anything to show. Kept apart from `inbox` for the
     /// same reason as the badge: the shell reads it.
     private(set) var hasRunningChats = false
@@ -357,6 +361,33 @@ final class AidenUnifiedInboxStore {
         return (machine.model, connection)
     }
 
+    /// The machine that owns a row, for an Inbox card reading or answering its
+    /// prompt. Nil when the row is from an older pairing.
+    func promptHost(for id: AidenHostObjectID) -> AidenHostConnection? { owner(of: id)?.1 }
+
+    /// The Inbox cards' answers, sent or confirmed: those rows stop counting
+    /// as needing the person at once, until their machine lists a newer
+    /// version of them.
+    func setAnsweredPrompts(_ versions: [AidenHostObjectID: String]) {
+        guard versions != answeredPrompts else { return }
+        answeredPrompts = versions
+        countNeedsYou()
+    }
+
+    /// A card's answer landed: reads that row's machine now, so the row moves
+    /// on without waiting for the next poll. Joins a read already out.
+    func refreshMachine(of id: AidenHostObjectID) {
+        guard let poller = pollers[id.instanceId],
+              let connection = hosts.connection(for: id.instanceId),
+              connection.connectionState == .connected else { return }
+        _ = fetch(poller, id.instanceId, connection)
+    }
+
+    private func countNeedsYou() {
+        let count = inbox.needsYouCount(excluding: inbox.answeredRows(answeredPrompts))
+        if count != needsYouCount { needsYouCount = count }
+    }
+
     // MARK: Reading on demand
 
     /// Older chats, from every listed machine that has them, each at its own pace.
@@ -528,7 +559,7 @@ final class AidenUnifiedInboxStore {
                 showAllEarlier: showsAllEarlier
             )
             if rebuilt != inbox { inbox = rebuilt }
-            if rebuilt.needsYouCount != needsYouCount { needsYouCount = rebuilt.needsYouCount }
+            countNeedsYou()
             let hasRunning = !rebuilt.running.isEmpty
             if hasRunning != hasRunningChats { hasRunningChats = hasRunning }
         }
