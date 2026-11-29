@@ -3046,7 +3046,7 @@ export const designCanvasApi = {
 export const designAppApi = {
   /** Every known server for the chat's workspace, plus its target apps and candidates. */
   status: (chatId: string) => invoke<DesignAppsSnapshot>("designApp:status:get", chatId),
-  /** 4b (S314): the workspace's running apps whose save watch is off this run; anything malformed is left out. */
+  /** 4b (S314, S325): the workspace's running apps whose save watch is off this run, with the run's `since`; anything malformed is left out. */
   saveWatchOff: (chatId: string, workspaceId: string): Promise<DesignAppSaveWatchOff[]> =>
     invoke<unknown>("designApp:saveWatchOff:get", chatId).then((value) =>
       Array.isArray(value)

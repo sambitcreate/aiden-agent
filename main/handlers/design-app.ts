@@ -39,7 +39,7 @@ export interface DesignAppHandlerDeps<Event> {
   pageOnScreen(chatId: string, pageId: string): Promise<boolean>;
   consent: Pick<DesignAppConsent, "answer">;
   /** 4b (S314): the workspace's running apps whose save watch gave up this run. */
-  saveWatchOff(workspaceId: string): Array<{ appRoot: string; run: number }>;
+  saveWatchOff(workspaceId: string): Array<{ appRoot: string; since: number }>;
 }
 
 function chatIdOf(value: unknown): string {

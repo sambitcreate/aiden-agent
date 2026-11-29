@@ -64,7 +64,7 @@ export type DesignAppSaveWatcherDeps = {
   readMockAliases(appRootAbsolute: string): Promise<string[]>;
   onSaved(event: DesignAppSaved): void;
   /** S312: the app's watch gave up for this run (a cap, a watch error, a folder it couldn't open); once per run. */
-  onStopped?(event: { workspaceId: string; appRoot: string; run: number }): void;
+  onStopped?(event: { workspaceId: string; appRoot: string; since: number }): void;
   /** One short code, never a path. */
   log(code: string): void;
   /** The live-frames flag. */
@@ -110,6 +110,8 @@ type AppWatch = {
   workspaceId: string;
   appRoot: string;
   generation: number;
+  /** S325: the run's `since` from the status stream, the run identity main and the canvas share. */
+  since: number;
   roots: Root[];
   folders: Map<string, FolderWatch>;
   burst: Burst | null;
@@ -214,7 +216,7 @@ export class DesignAppSaveWatcher {
   private readonly phases = new Map<string, string>();
   private readonly generations = new Map<string, number>();
   /** S314: apps whose watch gave up in their current run, until that run ends. */
-  private readonly off = new Map<string, { workspaceId: string; appRoot: string; run: number }>();
+  private readonly off = new Map<string, { workspaceId: string; appRoot: string; since: number }>();
   private readonly ownWrites: Array<{ workspaceId: string; path: string; at: number }> = [];
 
   constructor(private readonly deps: DesignAppSaveWatcherDeps) {
@@ -244,7 +246,7 @@ export class DesignAppSaveWatcher {
       running.add(key);
       if (before !== "running") {
         this.close(key);
-        opening.push(this.open(workspaceId, app.appRoot, app.mock === true));
+        opening.push(this.open(workspaceId, app.appRoot, app.mock === true, app.since));
       }
     }
     // An app the snapshot no longer lists isn't running.
@@ -313,22 +315,22 @@ export class DesignAppSaveWatcher {
       this.deps.log(`save-watch-${code}`);
       const key = keyOf(app.workspaceId, app.appRoot);
       // S314: kept for the run, so a canvas that wasn't on screen can ask.
-      if (this.apps.get(key) === app) this.off.set(key, { workspaceId: app.workspaceId, appRoot: app.appRoot, run: app.generation });
-      this.deps.onStopped?.({ workspaceId: app.workspaceId, appRoot: app.appRoot, run: app.generation });
+      if (this.apps.get(key) === app) this.off.set(key, { workspaceId: app.workspaceId, appRoot: app.appRoot, since: app.since });
+      this.deps.onStopped?.({ workspaceId: app.workspaceId, appRoot: app.appRoot, since: app.since });
     }
     this.shut(app);
   }
 
-  /** S314: this workspace's running apps whose save watch gave up in their current run, with that run's number. */
-  stoppedApps(workspaceId: string): Array<{ appRoot: string; run: number }> {
-    return [...this.off.values()].filter((entry) => entry.workspaceId === workspaceId).map(({ appRoot, run }) => ({ appRoot, run }));
+  /** S314/S325: this workspace's running apps whose save watch gave up in their current run, with that run's `since`. */
+  stoppedApps(workspaceId: string): Array<{ appRoot: string; since: number }> {
+    return [...this.off.values()].filter((entry) => entry.workspaceId === workspaceId).map(({ appRoot, since }) => ({ appRoot, since }));
   }
 
-  private async open(workspaceId: string, appRoot: string, mock: boolean): Promise<void> {
+  private async open(workspaceId: string, appRoot: string, mock: boolean, since: number): Promise<void> {
     const key = keyOf(workspaceId, appRoot);
     const generation = this.generations.get(key) ?? 0;
     const current = () => !app.closed && this.generations.get(key) === generation;
-    const app: AppWatch = { workspaceId, appRoot, generation, roots: [], folders: new Map(), burst: null, closed: false, logged: false };
+    const app: AppWatch = { workspaceId, appRoot, generation, since, roots: [], folders: new Map(), burst: null, closed: false, logged: false };
     this.apps.set(key, app);
     try {
       // S314: a running app whose folder can't be resolved or held gives up out loud, like a cap.

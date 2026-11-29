@@ -95,13 +95,13 @@ function harness(
     // the same checks on the real folders; the /proc pin itself has its own test, on Linux.
     ...((options.platform ?? "darwin") === "linux" ? { pinFolder: options.pinFolder ?? pinLikeLinux } : {}),
     onSaved: (event) => saved.push(event),
-    onStopped: (event: { workspaceId: string; appRoot: string; run: number }) => stopped.push({ workspaceId: event.workspaceId, appRoot: event.appRoot }),
+    onStopped: (event: { workspaceId: string; appRoot: string; since: number }) => stopped.push({ workspaceId: event.workspaceId, appRoot: event.appRoot }),
     log: (code) => logs.push(code),
     enabled: () => enabled,
   });
   const open = () => watches.filter((entry) => !entry.closed);
-  const sync = (apps: Array<{ appRoot: string; phase: DesignAppPhase; mock?: true }>, workspaceId = "ws") =>
-    watcher.sync({ workspaceId, apps: apps.map((app) => ({ ...app })) as never });
+  const sync = (apps: Array<{ appRoot: string; phase: DesignAppPhase; mock?: true; since?: number }>, workspaceId = "ws") =>
+    watcher.sync({ workspaceId, apps: apps.map((app) => ({ since: 1, ...app })) as never });
   return { watcher, watches, open, saved, logs, stopped, sync, setEnabled: (value: boolean) => (enabled = value) };
 }
 
@@ -545,22 +545,19 @@ test("an alias that can't be read (EACCES) ends the watch; one that names a miss
   }
 });
 
-test("the apps whose watch is off are kept for their run, so a canvas opened later can ask; a new run clears them (S314)", async () => {
+test("the apps whose watch is off are kept for their run, named by the run's since, so a canvas opened later can ask; a new run clears them (S314, S325)", async () => {
   folders(temp, ["web"]);
   const h = harness({ throwOn: () => "EMFILE" });
-  await h.sync([{ appRoot: "web", phase: "running" }]);
-  const [first] = h.watcher.stoppedApps("ws");
-  assert.equal(first?.appRoot, "web");
+  await h.sync([{ appRoot: "web", phase: "running", since: 100 }]);
+  assert.deepEqual(h.watcher.stoppedApps("ws"), [{ appRoot: "web", since: 100 }]);
   assert.deepEqual(h.watcher.stoppedApps("ws-2"), []);
   // The same run's later snapshots keep it.
-  await h.sync([{ appRoot: "web", phase: "running" }]);
-  assert.deepEqual(h.watcher.stoppedApps("ws"), [first]);
-  await h.sync([{ appRoot: "web", phase: "stopped" }]);
+  await h.sync([{ appRoot: "web", phase: "running", since: 100 }]);
+  assert.deepEqual(h.watcher.stoppedApps("ws"), [{ appRoot: "web", since: 100 }]);
+  await h.sync([{ appRoot: "web", phase: "stopped", since: 150 }]);
   assert.deepEqual(h.watcher.stoppedApps("ws"), [], "the run ended");
-  await h.sync([{ appRoot: "web", phase: "running" }]);
-  const [second] = h.watcher.stoppedApps("ws");
-  assert.equal(second?.appRoot, "web");
-  assert.notEqual(second?.run, first?.run, "a new run is a new notice");
+  await h.sync([{ appRoot: "web", phase: "running", since: 200 }]);
+  assert.deepEqual(h.watcher.stoppedApps("ws"), [{ appRoot: "web", since: 200 }], "a new run is a new notice");
 });
 
 test("linuxPinFolder opens a real folder with its real path and refuses a link (Linux only)", { skip: process.platform !== "linux" }, async () => {

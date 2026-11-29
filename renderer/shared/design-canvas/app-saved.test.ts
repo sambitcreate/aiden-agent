@@ -32,18 +32,18 @@ test("an appSaved with paths or a negative count is null", () => {
   assert.equal(parseDesignAppSaved({ ...base, own: { name: "Header.tsx", count: 1.5 } }), null);
 });
 
-test("parseDesignAppSaveWatchOff keeps a workspace, an app root and the run, and nothing else (S312, S314)", () => {
-  assert.deepEqual(parseDesignAppSaveWatchOff({ workspaceId: "ws-1", appRoot: "apps/web", run: 3 }), { workspaceId: "ws-1", appRoot: "apps/web", run: 3 });
-  assert.deepEqual(parseDesignAppSaveWatchOff({ workspaceId: "ws-1", appRoot: ".", run: 0 }), { workspaceId: "ws-1", appRoot: ".", run: 0 });
+test("parseDesignAppSaveWatchOff keeps a workspace, an app root and the run's since, and nothing else (S312, S314, S325)", () => {
+  assert.deepEqual(parseDesignAppSaveWatchOff({ workspaceId: "ws-1", appRoot: "apps/web", since: 3 }), { workspaceId: "ws-1", appRoot: "apps/web", since: 3 });
+  assert.deepEqual(parseDesignAppSaveWatchOff({ workspaceId: "ws-1", appRoot: ".", since: 0 }), { workspaceId: "ws-1", appRoot: ".", since: 0 });
   for (const value of [
     null,
     {},
     { workspaceId: "ws-1", appRoot: "." },
-    { workspaceId: "", appRoot: ".", run: 1 },
-    { workspaceId: "ws-1", appRoot: "../x", run: 1 },
-    { workspaceId: "ws-1", appRoot: ".", run: -1 },
-    { workspaceId: "ws-1", appRoot: ".", run: 1.5 },
-    { workspaceId: "ws-1", appRoot: ".", run: 1, code: "EMFILE" },
+    { workspaceId: "", appRoot: ".", since: 1 },
+    { workspaceId: "ws-1", appRoot: "../x", since: 1 },
+    { workspaceId: "ws-1", appRoot: ".", since: -1 },
+    { workspaceId: "ws-1", appRoot: ".", since: 1.5 },
+    { workspaceId: "ws-1", appRoot: ".", since: 1, code: "EMFILE" },
   ]) {
     assert.equal(parseDesignAppSaveWatchOff(value), null, JSON.stringify(value));
   }

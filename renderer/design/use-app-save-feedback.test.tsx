@@ -15,6 +15,8 @@ import { DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, DESIGN_APP_SAVED_CHANNEL, type Desig
 import type { DesignFrame } from "../shared/design-canvas/schema";
 import { frameFeedback, noteFrameSignal, notePageError, resetFrameFeedbackForTests } from "./app-frame-feedback";
 import { deliverFrameReply, registerFrameProbe } from "./frame-probe";
+import type { DesignAppStatus, DesignAppsSnapshot } from "../shared/design-app";
+import { resetDesignAppChipForTests } from "./design-app-chip";
 import { resetSaveWatchNoticesForTests, useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
 
 let clock = 10_000;
@@ -30,6 +32,7 @@ afterEach(() => {
   for (const off of offs.splice(0)) off();
   resetFrameFeedbackForTests();
   resetSaveWatchNoticesForTests();
+  resetDesignAppChipForTests();
 });
 
 function frame(id: string, overrides: Partial<DesignFrame> = {}): DesignFrame {
@@ -298,11 +301,32 @@ test("without an own write the toast reads Updated 2 frames; several own files r
   await waitFor(() => assert.match(toastText()[0] ?? "", /3 files saved · 2 frames updated/u));
 });
 
-const watchOff = (workspaceId: string, appRoot: string, run: number) =>
-  act(() => emitBotTestNotification(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, { workspaceId, appRoot, run }));
+const watchOff = (workspaceId: string, appRoot: string, since: number) =>
+  act(() => emitBotTestNotification(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, { workspaceId, appRoot, since }));
 const offToasts = () => toastText().filter((text) => /Save updates are off/u.test(text));
 
+/** The workspace's app statuses as main's status stream says them: `[appRoot, phase, since]`. */
+function apps(...entries: Array<[string, DesignAppStatus["phase"], number]>): DesignAppsSnapshot {
+  return {
+    workspaceId: "ws-1",
+    target: "single",
+    apps: entries.map(([appRoot, phase, since], index) => ({
+      workspaceId: "ws-1",
+      appRoot,
+      source: "started",
+      frameworkLabel: "Vite",
+      phase,
+      since,
+      revision: since + index,
+    })),
+    candidates: [],
+    chosen: [],
+  };
+}
+const statusIs = (snapshot: DesignAppsSnapshot) => act(() => emitBotTestNotification("designApp:status", snapshot));
+
 test("an app whose save watch stopped says once that save updates are off, naming the app in a monorepo; another workspace's says nothing (S312)", async () => {
+  installBotTestIpc({ "designApp:status:get": () => apps([".", "running", 1], ["apps/web", "running", 1]) });
   mount([frame("f1")]);
   watchOff("ws-2", ".", 1);
   watchOff("ws-1", ".", 1);
@@ -316,9 +340,10 @@ test("an app whose save watch stopped says once that save updates are off, namin
 test("a canvas that opens after the watch stopped asks main and says it once; a remount or the same run's broadcast says nothing more, a new run does (S314)", async () => {
   let asked = 0;
   installBotTestIpc({
+    "designApp:status:get": () => apps([".", "running", 7]),
     "designApp:saveWatchOff:get": () => {
       asked += 1;
-      return [{ appRoot: ".", run: 7 }];
+      return [{ appRoot: ".", since: 7 }];
     },
   });
   mount([frame("f1")]);
@@ -330,8 +355,54 @@ test("a canvas that opens after the watch stopped asks main and says it once; a 
   watchOff("ws-1", ".", 7);
   await pause(50);
   assert.equal(offToasts().length, 0, "already said for this run");
+  statusIs(apps([".", "running", 8]));
   watchOff("ws-1", ".", 8);
   await waitFor(() => assert.equal(offToasts().length, 1));
+});
+
+/** A save-watch read that answers only when the test says so. */
+function lateRead() {
+  let answer: (value: unknown) => void = () => undefined;
+  const reads = new Promise((resolve) => (answer = resolve));
+  return { handler: () => reads, answer: (value: unknown) => act(async () => answer(value)) };
+}
+
+test("a read that snapshots run 100's notice but answers after the app restarted into run 200 says nothing; run 200's own notice still shows (S325)", async () => {
+  const read = lateRead();
+  installBotTestIpc({ "designApp:status:get": () => apps([".", "running", 100]), "designApp:saveWatchOff:get": read.handler });
+  mount([frame("f1")]);
+  await pause(20);
+  statusIs(apps([".", "stopped", 150]));
+  statusIs(apps([".", "running", 200]));
+  await read.answer([{ appRoot: ".", since: 100 }]);
+  await pause(50);
+  assert.deepEqual(offToasts(), [], "save updates are back on in run 200");
+  watchOff("ws-1", ".", 200);
+  await waitFor(() => assert.equal(offToasts().length, 1));
+});
+
+test("a read that answers before the canvas has the app's status waits for it, and one that answers after the canvas closed says nothing (S325)", async () => {
+  const read = lateRead();
+  let status: (value: unknown) => void = () => undefined;
+  installBotTestIpc({ "designApp:status:get": () => new Promise((resolve) => (status = resolve)), "designApp:saveWatchOff:get": read.handler });
+  mount([frame("f1")]);
+  await read.answer([{ appRoot: ".", since: 300 }]);
+  await pause(50);
+  assert.deepEqual(offToasts(), [], "not before the canvas knows run 300 is the one running");
+  await act(async () => status(apps([".", "running", 300])));
+  await waitFor(() => assert.equal(offToasts().length, 1));
+
+  resetSaveWatchNoticesForTests();
+  cleanup();
+  const closed = lateRead();
+  installBotTestIpc({ "designApp:status:get": () => apps([".", "running", 300]), "designApp:saveWatchOff:get": closed.handler });
+  mount([frame("f1")]);
+  await pause(20);
+  cleanup();
+  await closed.answer([{ appRoot: ".", since: 300 }]);
+  render(<Toaster />);
+  await pause(50);
+  assert.deepEqual(offToasts(), []);
 });
 
 test("flag off: no listener, no toast, no expect-update", async () => {
