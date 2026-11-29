@@ -1,0 +1,41 @@
+// designCanvas:appSaved (design mode v2 Phase 4b, S152): main's save watcher
+// saw a burst of saves under a running app's root. It carries no paths and no
+// names of files the person saved: only how long ago the burst began, and
+// for Aiden's own writes, the latest file's name and how many there were.
+
+import { isAppRoot } from "./app-frame.js";
+import { pageText } from "./page-text.js";
+
+export const DESIGN_APP_SAVED_CHANNEL = "designCanvas:appSaved";
+
+export const DESIGN_APP_SAVED_LIMITS = { elapsedMs: 2300, name: 120, count: 10_000, workspaceId: 256 } as const;
+
+export type DesignAppSaved = { workspaceId: string; appRoot: string; elapsedMs: number; own?: { name: string; count: number } };
+
+const KEYS = new Set(["workspaceId", "appRoot", "elapsedMs", "own"]);
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/** Checked field by field; a field it doesn't know, a path or a bad count makes it null. */
+export function parseDesignAppSaved(value: unknown): DesignAppSaved | null {
+  const raw = record(value);
+  if (!raw || Object.keys(raw).some((key) => !KEYS.has(key))) return null;
+  const { workspaceId, appRoot, elapsedMs } = raw;
+  if (typeof workspaceId !== "string" || workspaceId.length === 0 || workspaceId.length > DESIGN_APP_SAVED_LIMITS.workspaceId) return null;
+  if (!isAppRoot(appRoot)) return null;
+  if (typeof elapsedMs !== "number" || !Number.isInteger(elapsedMs) || elapsedMs < 0 || elapsedMs > DESIGN_APP_SAVED_LIMITS.elapsedMs) return null;
+  const saved: DesignAppSaved = { workspaceId, appRoot, elapsedMs };
+  if (raw.own !== undefined) {
+    const own = record(raw.own);
+    if (!own || typeof own.name !== "string" || own.name.length > DESIGN_APP_SAVED_LIMITS.name * 4) return null;
+    if (own.name.includes("/") || own.name.includes("\\")) return null;
+    const name = pageText(own.name, DESIGN_APP_SAVED_LIMITS.name + 1);
+    if (!name || name.length > DESIGN_APP_SAVED_LIMITS.name) return null;
+    const { count } = own;
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > DESIGN_APP_SAVED_LIMITS.count) return null;
+    saved.own = { name, count };
+  }
+  return saved;
+}

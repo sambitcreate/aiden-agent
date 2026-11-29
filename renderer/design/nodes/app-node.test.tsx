@@ -728,7 +728,8 @@ test("the in-app path comes only from this frame's own page, and an error label 
   label.focus();
   assert.equal(document.activeElement === label, true, "the label is a button the keyboard reaches");
   fireEvent.click(label);
-  assert.ok(await screen.findByText("Boom \\u{202E} here"));
+  // 4b: the parser drops the bidi override and squashes the space (S149, pageText).
+  assert.ok(await screen.findByText("Boom here"));
 });
 
 test("a flood of bridge messages is cut to 60 a second", async () => {

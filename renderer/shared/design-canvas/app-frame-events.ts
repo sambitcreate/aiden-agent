@@ -21,7 +21,10 @@ export type DesignAppFrameEvent =
   | { kind: "navigation-refused"; frameId: string; mountToken: string; url: string }
   /** The frame landed on Chromium's blocked page (the window's frame-src refused its way out): put it back. */
   | { kind: "navigation-restore"; frameId: string; mountToken: string }
-  | { kind: "dialog-suppressed"; frameId: string; mountToken: string; dialog: AppFrameDialogKind };
+  | { kind: "dialog-suppressed"; frameId: string; mountToken: string; dialog: AppFrameDialogKind }
+  /** Phase 4b (S159): the frame's own document didn't load, from main's navigation events, never the page. */
+  | { kind: "load-failed"; frameId: string; mountToken: string; reason: "network"; code: number }
+  | { kind: "load-failed"; frameId: string; mountToken: string; reason: "http"; status: number };
 
 export type DesignAppFrameMountError = "live-off" | "app-not-running" | "too-many-frames" | "unavailable";
 export type DesignAppFrameMountResult = { origin: string } | { error: DesignAppFrameMountError };
@@ -63,6 +66,19 @@ export function parseDesignAppFrameEvent(value: unknown): DesignAppFrameEvent | 
       const { dialog } = value;
       if (typeof dialog !== "string" || !(APP_FRAME_DIALOG_KINDS as readonly string[]).includes(dialog)) return null;
       return { kind: "dialog-suppressed", ...key, dialog: dialog as AppFrameDialogKind };
+    }
+    case "load-failed": {
+      const { reason, code, status } = value;
+      if (reason === "network" && status === undefined) {
+        // -3 is an aborted load: a navigation replaced it, so nothing failed.
+        if (typeof code !== "number" || !Number.isInteger(code) || code < -1000 || code > -1 || code === -3) return null;
+        return { kind: "load-failed", ...key, reason, code };
+      }
+      if (reason === "http" && code === undefined) {
+        if (typeof status !== "number" || !Number.isInteger(status) || status < 400 || status > 599) return null;
+        return { kind: "load-failed", ...key, reason, status };
+      }
+      return null;
     }
     default:
       return null;

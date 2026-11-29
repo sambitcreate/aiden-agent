@@ -59,6 +59,8 @@ export type DesignInspectedElement = {
   source?: DesignInspectSource;
   /** Which steps can go anywhere from this element; a missing one reads as false (S122, S146). */
   steps?: Record<InspectStep, boolean>;
+  /** Phase 4b (S163, S189): only an app frame's bridge reports it, for an element Edit text can edit. */
+  editable?: true;
 };
 
 /** A command to either bridge (both prefixes take the same shapes). */
@@ -368,6 +370,7 @@ export function parseInspectedElement(raw: unknown): DesignInspectedElement | nu
     const source = parseInspectSource(value.source);
     if (source) element.source = source;
   }
+  if (value.editable === true) element.editable = true;
   return element;
 }
 

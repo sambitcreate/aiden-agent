@@ -281,7 +281,7 @@ function useAppFrameEvents(
                 dialogs: [...(current.token === mountToken ? current.dialogs : []), event.dialog],
               },
         );
-      } else {
+      } else if (event.kind === "navigation-refused") {
         // Coalesced: at most one toast a second, and the one shown carries the latest link.
         pending = event.url;
         if (timer !== null) return;
@@ -343,7 +343,7 @@ function BlockedLabel({ blocked, hosts, dialogs }: { blocked: number; hosts: str
   );
 }
 
-function ErrorLabel({ error }: { error: { message: string; at?: { path: string; line: number } } }) {
+function ErrorLabel({ error }: { error: { message: string; at?: { path: string; line?: number } } }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -362,7 +362,7 @@ function ErrorLabel({ error }: { error: { message: string; at?: { path: string; 
           <span className="whitespace-pre-wrap break-words text-primary">{consentDisplayText(error.message)}</span>
           {error.at ? (
             <span className="text-secondary">
-              {consentDisplayText(error.at.path)}:{error.at.line}
+              {consentDisplayText(error.at.path)}{error.at.line ? `:${error.at.line}` : ""}
             </span>
           ) : null}
           <span className="text-secondary">Reported by the page.</span>
@@ -546,7 +546,7 @@ export function AppFrame({
   React.useLayoutEffect(() => (framing ? holdAppFrameFocusGuard() : undefined), [framing]);
 
   // ── The page's bridge: untrusted, bounded, 60 a second ──
-  const [page, setPage] = React.useState<{ key: string; path: string | null; error: { message: string; at?: { path: string; line: number } } | null }>({
+  const [page, setPage] = React.useState<{ key: string; path: string | null; error: { message: string; at?: { path: string; line?: number } } | null }>({
     key: "",
     path: null,
     error: null,
