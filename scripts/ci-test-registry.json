@@ -500,7 +500,8 @@
         "main/services/design-canvas/retired-design-system-offers.test.ts",
         "renderer/shared/design-canvas/inspect-values.test.ts",
         "renderer/shared/design-canvas/page-text.test.ts",
-        "main/services/design-canvas/app-frames/element-source.test.ts"
+        "main/services/design-canvas/app-frames/element-source.test.ts",
+        "renderer/shared/design-canvas/element-chips.test.ts"
       ],
       "preserved": [
         "browser"
@@ -1655,7 +1656,8 @@
         "renderer/components/settings/bot-bubbles-settings.test.tsx",
         "renderer/design/app-viewport-ruler.test.tsx",
         "renderer/design/app-frame-menus.test.tsx",
-        "renderer/design/app-page-actions.test.tsx"
+        "renderer/design/app-page-actions.test.tsx",
+        "renderer/design/element-chip-store.test.ts"
       ],
       "preserved": [
         "ios-release-policy",
