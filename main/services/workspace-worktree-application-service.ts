@@ -585,7 +585,7 @@ export function createWorkspaceWorktreeApplicationService(
             );
             // Status collapses ignored directories to `dir/` records while the
             // allowlist names provisioned files — expand to file granularity.
-            // An explicit force skips recoverability classification entirely (the
+            // An explicit force skips dirty/archival-snapshot classification entirely (the
             // Git layer does the same for its own policy), so a confirmed
             // destructive removal must not be blocked here by an advisory scan
             // that a large ignored tree can push past Git's output-buffer cap.
@@ -731,9 +731,10 @@ export function createWorkspaceWorktreeApplicationService(
             if (options?.force === true) {
               lifecycle = { force: true, provisionedIgnored };
               if (needsSnapshot) {
-                // Force still preserves what it can — a successful snapshot
-                // keeps the deletion restorable — but a failed snapshot must
-                // not block an explicitly confirmed destructive removal.
+                // Force still archives what it can — a successful snapshot
+                // preserves a local Git ref and provisioned-file copy for
+                // manual recovery — but a failed snapshot must not block an
+                // explicitly confirmed destructive removal.
                 try {
                   lifecycle.snapshot = await snapshotWorktree();
                 } catch (error) {

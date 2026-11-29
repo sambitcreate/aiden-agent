@@ -263,7 +263,7 @@ interface GitWorktreeRemovalJournal {
   gitDirQuarantine: string;
   ownershipToken: string;
   repositoryPath: string;
-  /** Version 4: "force" still verifies identity but skips recoverability guards. */
+  /** Version 4: "force" still verifies identity but skips dirty/archival-snapshot guards. */
   deletionMode?: "safe" | "force";
   /** Version 4: durable snapshot persisted before quarantine begins. */
   snapshotId?: string | null;
@@ -292,7 +292,7 @@ export interface ManagedWorktreeSnapshotCapture {
 
 /** Caller-supplied lifecycle context for a managed-worktree deletion. */
 export interface ManagedWorktreeDeletionLifecycle {
-  /** Skip recoverability guards only; ownership and identity checks still apply. */
+  /** Skip dirty/archival-snapshot guards only; ownership and identity checks still apply. */
   force?: boolean;
   snapshot?: {
     id: string;
@@ -6180,7 +6180,7 @@ export class GitService {
    * Classify a quarantine-boundary status read against the deletion policy.
    * "strict" keeps legacy behavior: any dirt blocks. A snapshot policy admits
    * snapshotted dirt but still blocks ignored files Aiden never provisioned;
-   * force skips recoverability guards entirely.
+   * force skips dirty/archival-snapshot guards entirely.
    */
   private async managedWorktreeDeletionBlocked(
     policy: ManagedWorktreeDeletionPolicy,
@@ -6791,15 +6791,16 @@ export class GitService {
                 "The managed worktree changed after its deletion scan and was preserved for review.",
               );
             }
-            // The durable snapshot tree is the recoverable-state contract:
+            // The durable snapshot tree is the archival-capture boundary:
             // recompute the captured checkout and require equality so content
             // changed after the snapshot can never be silently discarded.
             if (activePolicy.mode === "safe" && activePolicy.snapshotTree !== null) {
               // The snapshot ref is the durable Git anchor that keeps the
-              // captured commit reachable. If another Git process removed or
-              // moved it after capture, this deletion would still pass the tree
-              // comparison below while leaving nothing to restore from, so
-              // verify the anchor before discarding recoverable state.
+              // captured commit reachable for manual inspection or recovery. If
+              // another Git process removed or moved it after capture, this
+              // deletion would still pass the tree comparison below without an
+              // intact Git anchor, so verify the anchor before removing the
+              // checkout.
               if (
                 activePolicy.snapshotId !== null &&
                 (await this.managedWorktreeSnapshotAnchorTree(
@@ -7478,9 +7479,10 @@ export class GitService {
               "Remove, commit, stash, or discard every uncommitted, untracked, and ignored file before deleting this worktree.",
             );
           }
-          // A safe deletion promises a restorable snapshot, so prove the durable
-          // Git anchor that keeps the captured commit reachable still describes
-          // the captured tree before anything is quarantined or removed.
+          // A safe deletion requires a durable archival snapshot before
+          // removal, so prove the Git anchor that keeps the captured commit
+          // reachable for manual recovery still describes the captured tree
+          // before anything is quarantined or removed.
           if (
             lifecyclePolicy.mode === "safe" &&
             lifecyclePolicy.snapshotId !== null &&
@@ -8075,7 +8077,8 @@ export class GitService {
 
   /**
    * The captured tree the snapshot ref still anchors, or undefined when the ref
-   * no longer resolves. Used to prove a safe deletion remains restorable.
+   * no longer resolves. Used to prove a safe deletion's archival snapshot ref
+   * is still intact before the checkout is removed.
    */
   private async managedWorktreeSnapshotAnchorTree(
     cwd: string,

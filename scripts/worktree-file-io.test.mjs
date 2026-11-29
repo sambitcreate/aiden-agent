@@ -88,7 +88,7 @@ test("source read stays on an opened directory when its pathname becomes an outs
   await writeFile(path.join(source, "inside", "secret.txt"), "inside\n");
   await writeFile(path.join(outside, "secret.txt"), "outside\n");
   const args = ["copy", ...await identity(source), "inside/secret.txt",
-    ...await identity(destination), "copied.txt", "4096", "-", "source"];
+    ...await identity(destination), "copied.txt", "4096", "source"];
   const result = await runWithCheckpoints(args, async (marker) => {
     if (marker === "S") {
       await rename(path.join(source, "inside"), path.join(source, "moved"));
@@ -99,26 +99,41 @@ test("source read stays on an opened directory when its pathname becomes an outs
   assert.equal(await readFile(path.join(destination, "copied.txt"), "utf8"), "inside\n");
 });
 
-test("restore writes through its opened parent when the pathname becomes an outside symlink", async (t) => {
+test("copy writes through its opened destination parent when the pathname becomes an outside symlink", async (t) => {
   if (process.platform !== "darwin") return;
   const source = await directory(t);
   const destination = await directory(t);
   const outside = await directory(t);
   await mkdir(path.join(destination, "inside"));
-  const bytes = Buffer.from("captured\n");
-  const digest = createHash("sha256").update(bytes).digest("hex");
-  await writeFile(path.join(source, "blob"), bytes);
+  await writeFile(path.join(source, "blob"), "captured\n");
   await writeFile(path.join(outside, "file.txt"), "outside\n");
-  const args = ["restore", ...await identity(source), "blob",
-    ...await identity(destination), "inside/file.txt", String(bytes.length), digest, "384"];
-  await runWithCheckpoints(args, async (marker) => {
+  const args = ["copy", ...await identity(source), "blob",
+    ...await identity(destination), "inside/file.txt", "4096", "384"];
+  const result = await runWithCheckpoints(args, async (marker) => {
     if (marker === "D") {
       await rename(path.join(destination, "inside"), path.join(destination, "moved"));
       await symlink(outside, path.join(destination, "inside"));
     }
   });
+  assert.match(result, /^9 384 \d+ [0-9a-f]{64}\n$/u);
   assert.equal(await readFile(path.join(destination, "moved", "file.txt"), "utf8"), "captured\n");
   assert.equal(await readFile(path.join(outside, "file.txt"), "utf8"), "outside\n");
+});
+
+test("removed restore operation is rejected with invalid_input", async (t) => {
+  if (process.platform !== "darwin") return;
+  const source = await directory(t);
+  const destination = await directory(t);
+  const bytes = Buffer.from("captured\n");
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  await writeFile(path.join(source, "blob"), bytes);
+  const result = await runEditor([
+    "restore", ...await identity(source), "blob",
+    ...await identity(destination), "file.txt", String(bytes.length), digest, "384",
+  ]);
+  assert.notEqual(result.code, 0);
+  assert.equal(result.stderr.trim(), "invalid_input");
+  assert.equal((await readdir(destination)).length, 0);
 });
 
 test("directory listing stays on its held descriptor through a swap and swap-back", async (t) => {
@@ -275,9 +290,9 @@ test("editor refuses a seventeenth retained recovery before changing the source"
   assert.deepEqual((await readdir(source)).sort(), before);
 });
 
-test("transfers reject root and ancestor substitutions after path canonicalization", async (t) => {
+test("copy rejects source and destination root or ancestor substitutions after path canonicalization", async (t) => {
   if (process.platform !== "darwin") return;
-  for (const operation of ["copy", "restore"]) {
+  for (const side of ["source", "destination"]) {
     for (const replacement of ["root", "ancestor"]) {
       const base = await directory(t);
       const parent = path.join(base, "parent");
@@ -289,9 +304,9 @@ test("transfers reject root and ancestor substitutions after path canonicalizati
       // Identity paths are canonicalized before the local actor swaps them.
       const targetIdentity = await identity(target);
       const otherIdentity = await identity(other);
-      const args = operation === "copy"
-        ? [operation, ...targetIdentity, "file", ...otherIdentity, "result", "4096", "-", "384"]
-        : [operation, ...otherIdentity, "file", ...targetIdentity, "result", "8", createHash("sha256").update("original").digest("hex"), "384"];
+      const args = side === "source"
+        ? ["copy", ...targetIdentity, "file", ...otherIdentity, "result", "4096", "384"]
+        : ["copy", ...otherIdentity, "file", ...targetIdentity, "result", "4096", "384"];
       if (replacement === "root") {
         await rename(target, path.join(parent, "held"));
         await mkdir(target);
@@ -308,7 +323,7 @@ test("transfers reject root and ancestor substitutions after path canonicalizati
         child.on("close", resolve);
       });
       assert.notEqual(code, 0);
-      assert.equal(stderr.trim(), operation === "copy" ? "unsafe_source" : "unsafe_destination");
+      assert.equal(stderr.trim(), side === "source" ? "unsafe_source" : "unsafe_destination");
       assert.equal((await readdir(target)).includes("result"), false);
       assert.equal((await readdir(other)).includes("result"), false);
     }

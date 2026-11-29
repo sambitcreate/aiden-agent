@@ -423,7 +423,7 @@ test("dirty removal snapshots before deletion, admits Git objects on the object 
   assert.equal((await readdir(snapshotRoot)).length, snapshotsBefore.size + 1);
 });
 
-test("snapshot transfers canonicalize aliased identity paths without accepting replacement roots", async (t) => {
+test("snapshot copies canonicalize aliased identity paths without accepting replacement roots", async (t) => {
   const fs = await import("node:fs/promises");
   const path = await import("node:path");
   const { transferManagedWorktreeFile, ManagedWorktreeFileIoError } = await import("./managed-worktree-file-io.js");
@@ -438,17 +438,17 @@ test("snapshot transfers canonicalize aliased identity paths without accepting r
   await fs.writeFile(path.join(original, ".env"), "SECRET=1\n");
   const metadata = await fs.stat(original, { bigint: true });
   const identity = { path: original, device: String(metadata.dev), inode: String(metadata.ino) };
-  const copied = await transferManagedWorktreeFile({
+  await transferManagedWorktreeFile({
     operation: "copy", sourceRoot: alias, sourceIdentity: identity, sourceRelativePath: ".env",
     destinationRoot: snapshot, destinationRelativePath: "blob", byteLimit: 1024, mode: 0o600,
   });
   assert.equal(await fs.readFile(path.join(snapshot, "blob"), "utf8"), "SECRET=1\n");
   await transferManagedWorktreeFile({
-    operation: "restore", sourceRoot: snapshot, sourceRelativePath: "blob",
-    destinationRoot: alias, destinationIdentity: identity, destinationRelativePath: "restored.env",
-    byteLimit: copied.size, digest: copied.digest, mode: 0o600,
+    operation: "copy", sourceRoot: snapshot, sourceRelativePath: "blob",
+    destinationRoot: alias, destinationIdentity: identity, destinationRelativePath: "copied.env",
+    byteLimit: 1024, mode: 0o600,
   });
-  assert.equal(await fs.readFile(path.join(original, "restored.env"), "utf8"), "SECRET=1\n");
+  assert.equal(await fs.readFile(path.join(original, "copied.env"), "utf8"), "SECRET=1\n");
   // An arbitrary alias to the SAME inode must fail in the wrapper too.
   const ancestor = path.join(base, "ancestor");
   await fs.symlink(base, ancestor);
@@ -458,9 +458,9 @@ test("snapshot transfers canonicalize aliased identity paths without accepting r
       destinationRoot: snapshot, destinationRelativePath: "unsafe", byteLimit: 1024, mode: 0o600,
     }), (error: unknown) => error instanceof ManagedWorktreeFileIoError && error.code === "unsafe_source");
     await assert.rejects(transferManagedWorktreeFile({
-      operation: "restore", sourceRoot: snapshot, sourceRelativePath: "blob",
+      operation: "copy", sourceRoot: snapshot, sourceRelativePath: "blob",
       destinationRoot: unsafePath, destinationIdentity: { ...identity, path: unsafePath }, destinationRelativePath: "unsafe.env",
-      byteLimit: copied.size, digest: copied.digest, mode: 0o600,
+      byteLimit: 1024, mode: 0o600,
     }), (error: unknown) => error instanceof ManagedWorktreeFileIoError && error.code === "unsafe_destination");
   }
   await fs.rename(original, path.join(base, "held"));
@@ -471,9 +471,9 @@ test("snapshot transfers canonicalize aliased identity paths without accepting r
     destinationRoot: snapshot, destinationRelativePath: "outside", byteLimit: 1024, mode: 0o600,
   }), (error: unknown) => error instanceof ManagedWorktreeFileIoError && error.code === "unsafe_source");
   await assert.rejects(transferManagedWorktreeFile({
-    operation: "restore", sourceRoot: snapshot, sourceRelativePath: "blob",
+    operation: "copy", sourceRoot: snapshot, sourceRelativePath: "blob",
     destinationRoot: alias, destinationIdentity: identity, destinationRelativePath: "outside.env",
-    byteLimit: copied.size, digest: copied.digest, mode: 0o600,
+    byteLimit: 1024, mode: 0o600,
   }), (error: unknown) => error instanceof ManagedWorktreeFileIoError && error.code === "unsafe_destination");
   assert.deepEqual(await fs.readdir(original), [".env"]);
   assert.deepEqual(await fs.readdir(snapshot), ["blob"]);
@@ -483,9 +483,9 @@ test("snapshot transfers canonicalize aliased identity paths without accepting r
     destinationRoot: snapshot, destinationRelativePath: "missing", byteLimit: 1024, mode: 0o600,
   }), (error: unknown) => error instanceof ManagedWorktreeFileIoError && error.code === "unsafe_source");
   await assert.rejects(transferManagedWorktreeFile({
-    operation: "restore", sourceRoot: snapshot, sourceRelativePath: "blob",
+    operation: "copy", sourceRoot: snapshot, sourceRelativePath: "blob",
     destinationRoot: alias, destinationIdentity: identity, destinationRelativePath: "missing.env",
-    byteLimit: copied.size, digest: copied.digest, mode: 0o600,
+    byteLimit: 1024, mode: 0o600,
   }), (error: unknown) => error instanceof ManagedWorktreeFileIoError && error.code === "unsafe_destination");
 });
 

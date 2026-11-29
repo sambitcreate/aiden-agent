@@ -1,7 +1,8 @@
-// Managed-worktree snapshot records: a durable on-disk manifest plus the
-// byte-exact blobs of ignored files Aiden provisioned into the worktree. The
-// Git side (refs/aiden/snapshots/<id>) lives in git.ts; this module owns the
-// private storage under userData/worktree-snapshots/<snapshot-id>/.
+// Managed-worktree archival snapshot records: a durable on-disk manifest plus
+// the byte-exact blobs of ignored files Aiden provisioned into the worktree.
+// The Git side (refs/aiden/snapshots/<id>) lives in git.ts; this module owns
+// the local archival storage under userData/worktree-snapshots/<snapshot-id>/
+// (retained on disk for manual recovery only — Aiden has no in-app restore).
 
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
