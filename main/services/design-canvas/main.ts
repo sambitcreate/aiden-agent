@@ -56,6 +56,7 @@ import { DesignCanvasViews, designTurnPages } from "./views.js";
 import { DESIGN_FILES_CHANGED_CHANNEL, DesignFileWatcher } from "./watch.js";
 import { PendingEntries, RecentWrittenPages } from "./written-pages.js";
 import { installedAppNetwork } from "./app-frames/app-network-main.js";
+import { DesignAppFrameErrors } from "./app-frames/app-frame-errors.js";
 import { DesignAppSaveWatcher, readMockAliases } from "./app-frames/app-save-watch.js";
 import { DESIGN_APP_SAVED_CHANNEL } from "../../../renderer/shared/design-canvas/app-saved.js";
 
@@ -138,8 +139,9 @@ export const designCanvasWorkspaceCleanup = createDesignWorkspaceCleanup({
   views: designCanvasViews,
   apps: {
     forgetWorkspace: async (workspaceId) => {
-      // 4b (S181): the workspace's save watches go with it.
+      // 4b (S181): the workspace's save watches and its frames' errors go with it.
       designAppSaveWatcher.forgetWorkspace(workspaceId);
+      designAppFrameErrors.forgetWorkspace(workspaceId);
       await designAppServers.forgetWorkspace(workspaceId);
       // Live app frames (S76): the workspace's app service workers go with it.
       await installedAppNetwork()?.forgetWorkspace(workspaceId);
@@ -423,3 +425,7 @@ export const designAppSaveWatcher = new DesignAppSaveWatcher({
 designAppServers.onStatus((snapshot) => {
   void designAppSaveWatcher.sync(snapshot).catch(() => undefined);
 });
+
+/** 4b (S162, S181): live app frames' errors for canvas_read; a run's start or end drops its app root's. */
+export const designAppFrameErrors = new DesignAppFrameErrors();
+designAppServers.onStatus((snapshot) => designAppFrameErrors.syncStatus(snapshot));

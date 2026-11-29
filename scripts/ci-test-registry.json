@@ -38,6 +38,7 @@
         "main/services/aiden-config-dir.test.ts",
         "main/services/aiden-live-thread-store.test.ts",
         "main/services/app-controls-core.test.ts",
+        "main/services/design-canvas/app-frames/app-frame-errors.test.ts",
         "main/services/design-canvas/app-frames/app-save-watch.test.ts",
         "main/services/design-canvas/app-server/app-routes-core.test.ts",
         "main/services/design-canvas/app-server/app-routes.test.ts",

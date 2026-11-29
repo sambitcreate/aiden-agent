@@ -593,6 +593,7 @@ import {
   designModeConsent,
   designPendingEntries,
   designAppRoots,
+  designAppFrameErrors,
   designAppServers,
   designAppSaveWatcher,
   designMdOffers,
@@ -3176,6 +3177,8 @@ async function prepareGeneration(
               apps: { snapshot: (workspaceId: string) => designAppServers.snapshot(workspaceId) },
               // 3b (S85): what each live frame's guard blocked, summed over its mounts.
               blockedFor: (frameId: string) => installedAppNetwork()?.registry.blockedForFrame(frameId) ?? 0,
+              // 4b (S162): each live frame's page or load error.
+              frameErrors: designAppFrameErrors,
               // 3b (S88, call site 1): Aiden's own app frames, once saved.
               onAppFrameAdded: (viewportWidth: number) =>
                 reportAnalyticsEvent("design_app_frame_added", { source: "aiden", device_bucket: deviceBucket(viewportWidth) }),

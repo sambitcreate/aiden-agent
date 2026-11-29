@@ -29,7 +29,7 @@ import {
   isAppRoute,
 } from "../../shared/design-canvas/app-frame";
 import { APP_FRAME_BLOCKED_HOSTS, type AppFrameDialogKind, type DesignAppFrameEvent, type DesignAppFrameMountResult } from "../../shared/design-canvas/app-frame-events";
-import { errorReference, loadFailureSentence, serverStoppedSentence, type DesignAppFrameError } from "../../shared/design-canvas/app-frame-errors";
+import { errorReference, loadFailureSentence, serverStoppedSentence, type AppFrameErrorReport, type DesignAppFrameError } from "../../shared/design-canvas/app-frame-errors";
 import { designMinSize, type DesignFrame } from "../../shared/design-canvas/schema";
 import {
   consentDisplayText,
@@ -437,6 +437,41 @@ function crashLogLines(chatId: string, app: DesignAppStatus): Promise<string[]> 
 }
 
 /** The error card's source: main's name for a page error's `at`, resolved once per error (S157). */
+/** 4b (S162, S181): the last error each frame told main, so a remount never repeats it or sends a null it didn't mean. */
+const reportedErrors = new Map<string, string>();
+/** A report waits this long after the error changes, so a burst of more is one report. */
+export const APP_FRAME_ERROR_REPORT_MS = 250;
+
+export function resetReportedFrameErrorsForTests(): void {
+  reportedErrors.clear();
+}
+
+/** Tells main this frame's page or load error for canvas_read, 250 ms after it changes; null only after a non-null. */
+function useReportFrameError(chatId: string, frameId: string, route: string, enabled: boolean, error: DesignAppFrameError | null): void {
+  const report: AppFrameErrorReport["error"] =
+    enabled && error && error.origin !== "server"
+      ? {
+          origin: error.origin,
+          message: error.message,
+          ...(error.origin === "page" && error.at ? { at: error.at } : {}),
+          ...(error.origin === "page" && error.more > 0 ? { more: error.more } : {}),
+        }
+      : null;
+  const key = report === null ? null : JSON.stringify(report);
+  React.useEffect(() => {
+    if (!enabled) return;
+    const timer = setTimeout(() => {
+      const last = reportedErrors.get(frameId);
+      if (key === null ? last === undefined : last === key) return;
+      if (key === null) reportedErrors.delete(frameId);
+      else reportedErrors.set(frameId, key);
+      const sent = key === null ? null : (JSON.parse(key) as AppFrameErrorReport["error"]);
+      void designCanvasApi.reportAppFrameError(chatId, { frameId, route, error: sent }).catch(() => undefined);
+    }, APP_FRAME_ERROR_REPORT_MS);
+    return () => clearTimeout(timer);
+  }, [enabled, key, chatId, frameId, route]);
+}
+
 function useErrorSource(chatId: string, frameId: string, error: DesignAppFrameError | null): ErrorCardSource | undefined {
   const at = error?.origin === "page" ? error.at : undefined;
   const key = at ? `${at.path}\n${at.line ?? ""}` : null;
@@ -940,6 +975,7 @@ export function AppFrame({
         ? { state: "lines", lines: logs.lines }
         : { state: "loading" };
   const cardSource = useErrorSource(chatId, frameId, error);
+  useReportFrameError(chatId, frameId, route, designLive, error);
   const sourceLine = cardSource?.state === "found" ? cardSource.text : undefined;
 
   // 4b (S158): one polite announcement per new page or load error, never per "more"; a crash is the chip's (S183).

@@ -1664,3 +1664,41 @@ test("4b: an error while the frame is entered leaves it and makes the iframe ine
   fireEvent.doubleClick(iframes()[0]!);
   assert.equal(entered, 1);
 });
+
+// ── Phase 4b (S162, S181): errors told to main for canvas_read ──
+
+const errorReports = (calls: BotTestIpcCall[]) => calls.filter((call) => call.channel === "designCanvas:appFrameError").map((call) => call.args[1]);
+
+test("4b: an error reports once 250 ms after it changes, and null once after it clears; a burst of more doesn't report each time", async () => {
+  const { guest, calls, frame } = await erroringFrame({ extra: { "designCanvas:appFrameError": () => "ok" } });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 } });
+  await settle(100);
+  for (let index = 0; index < 5; index += 1) post(guest, { type: "aiden-app:error", kind: "error", message: `More ${index}` });
+  assert.deepEqual(errorReports(calls), [], "not before 250 ms");
+  await settle(350);
+  assert.deepEqual(errorReports(calls), [
+    { frameId: frame.id, route: "/pricing", error: { origin: "page", message: "Boom", at: { path: "src/App.tsx", line: 4 }, more: 5 } },
+  ]);
+  post(guest, { type: "aiden-app:hmr" });
+  await settle(900);
+  assert.deepEqual(errorReports(calls).slice(1), [{ frameId: frame.id, route: "/pricing", error: null }]);
+  await settle(300);
+  assert.equal(errorReports(calls).length, 2, "nothing more once clear");
+});
+
+test("4b: a remount with no change sends nothing, so main's error stays; a frame that never erred sends no null", async () => {
+  const first = await erroringFrame({ extra: { "designCanvas:appFrameError": () => "ok" } });
+  post(first.guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
+  await settle(350);
+  assert.equal(errorReports(first.calls).length, 1);
+  first.unmount();
+  render(<Harness frame={first.frame} />);
+  await liveIframe();
+  await settle(350);
+  assert.equal(errorReports(first.calls).length, 1, "the remount repeats nothing");
+  cleanup();
+
+  const clean = await erroringFrame({ extra: { "designCanvas:appFrameError": () => "ok" } });
+  await settle(350);
+  assert.deepEqual(errorReports(clean.calls), []);
+});

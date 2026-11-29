@@ -6,6 +6,8 @@
 // re-checks it the way `chats:setDesignMode` does.
 
 import { resolveElementSource } from "../services/design-canvas/app-frames/element-source.js";
+import type { DesignAppFrameErrors } from "../services/design-canvas/app-frames/app-frame-errors.js";
+import { parseAppFrameErrorReport } from "../../renderer/shared/design-canvas/app-frame-errors.js";
 import { runningAppOrigin } from "../services/design-canvas/app-frames/running-app-origin.js";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -447,6 +449,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     onAppFrameAdded?(viewportWidth: number): void;
     /** 4a (S127): the person used Inspect, added a chip, or saved a comment from the inspector. */
     onPointUsed?(action: DesignPointAction): void;
+    /** 4b (S162): live app frames' errors for canvas_read. Left out, `designCanvas:appFrameError` answers unavailable. */
+    errors?: Pick<DesignAppFrameErrors, "report" | "runOf">;
     /** 3c (S96): moves a file to the Trash. Left out, Duplicate page as variant and Move page file to Trash are unavailable. */
     trash?(absolute: string): Promise<void>;
     /** 3c (S97): sends a page-file outcome on `designCanvas:pageFile`. */
@@ -1605,6 +1609,43 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       ...(typeof raw.line === "number" ? { line: raw.line } : {}),
       ...(frame.kind === "app" && raw.base === "workspace" ? { base: "workspace" as const } : {}),
     });
+  });
+
+  // Phase 4b (S162, S181): a live app frame's page or load error, for
+  // canvas_read. Flag-gated, for an app frame of the chat's own canvas on the
+  // route it reports. Main resolves the page's `at` itself and keeps only what
+  // it found; a run that changed while it looked drops the report.
+  deps.handle("designCanvas:appFrameError", async (_event, chatId, request): Promise<"ok" | { error: "unavailable" }> => {
+    if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    const unavailable = { error: "unavailable" } as const;
+    const asked = await liveChat(chatId);
+    const errors = asked?.live.errors;
+    if (!asked || !errors) return unavailable;
+    const report = parseAppFrameErrorReport(request);
+    if (!report) return unavailable;
+    const { workspaceId } = asked;
+    const { doc } = await deps.store.get(asked.chat.id, { workspaceId });
+    const frame = doc.frames.find((entry) => entry.id === report.frameId);
+    if (!frame || frame.kind !== "app" || frame.appRoot === undefined || (frame.route ?? "/") !== report.route) return unavailable;
+    const appRoot = frame.appRoot;
+    if (report.error === null) {
+      errors.report(workspaceId, frame.id, { route: report.route, error: null });
+      return "ok";
+    }
+    const { origin, message, at, more } = report.error;
+    const run = errors.runOf(workspaceId, appRoot);
+    let source: string | undefined;
+    if (at) {
+      const root = await deps.workspaceRoot(asked.chat);
+      const found = root ? await resolveElementSource(root, { appRoot, path: at.path, ...(at.line !== undefined ? { line: at.line } : {}) }).catch(() => null) : null;
+      if (found) source = found.line !== undefined ? `${found.path}:${found.line}` : found.path;
+    }
+    if (run === null || errors.runOf(workspaceId, appRoot) !== run) return "ok";
+    errors.report(workspaceId, frame.id, {
+      route: report.route,
+      error: { origin, message, ...(source ? { source } : {}), ...(more !== undefined && more > 0 ? { more } : {}), appRoot },
+    });
+    return "ok";
   });
 
   // Phase 4a (S127): design_point_used, after the action happened. Flag-gated,

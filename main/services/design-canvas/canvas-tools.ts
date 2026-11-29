@@ -118,6 +118,7 @@ import {
   withAppViewport,
 } from "../../../renderer/shared/design-canvas/app-frame.js";
 import type { DesignAppCandidate, DesignAppStatus } from "../../../renderer/shared/design-app.js";
+import { DESIGN_APP_ERRORS_DATA_NOTE, serverStoppedSentence } from "../../../renderer/shared/design-canvas/app-frame-errors.js";
 import { APP_DEVICE_NAMES, APP_DEVICES, isAppDevice } from "../../../renderer/shared/design-canvas/app-devices.js";
 import { placeAppVariant } from "../../../renderer/shared/design-canvas/app-variants.js";
 import { isConcreteRoute } from "../../../renderer/shared/design-canvas/app-routes.js";
@@ -394,7 +395,7 @@ export type DesignCanvasToolDeps = {
   designLive?: boolean;
   apps?: {
     snapshot(workspaceId: string): Promise<{
-      apps: ReadonlyArray<Pick<DesignAppStatus, "appRoot" | "phase">>;
+      apps: ReadonlyArray<Pick<DesignAppStatus, "appRoot" | "phase" | "exitCode" | "signal">>;
       candidates: ReadonlyArray<Pick<DesignAppCandidate, "appRoot">>;
       chosen: readonly string[];
     }>;
@@ -404,6 +405,16 @@ export type DesignCanvasToolDeps = {
    * canvas_read lists as `blocked` when it isn't 0. A count only, never hosts.
    */
   blockedFor?(frameId: string): number;
+  /**
+   * 4b (S162, S181): live app frames' page and load errors, which canvas_read
+   * lists as `error` (main's `designAppFrameErrors`). `retain` drops the
+   * entries of frames no longer on the canvas. A crashed app's server error
+   * comes from `apps.snapshot` instead.
+   */
+  frameErrors?: {
+    errorFor(workspaceId: string, frame: { id: string; route?: string }): { origin: "page" | "load"; message: string; source?: string; more?: number } | undefined;
+    retain(workspaceId: string, frameIds: ReadonlySet<string>): void;
+  };
   /** 3b (S88): called once per new or copied app frame, after it was saved, with its viewport width. */
   onAppFrameAdded?(viewportWidth: number): void;
   /**
@@ -1460,6 +1471,25 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
     if (!appsOn || ![...answer.inView, ...answer.outsideFrames].some((frame) => frame.kind === "app")) return answer;
     const snapshot = await deps.apps!.snapshot(workspaceId);
     const running = new Set(snapshot.apps.filter((app) => app.phase === "running").map((app) => app.appRoot));
+    const crashed = new Map(snapshot.apps.filter((app) => app.phase === "crashed").map((app) => [app.appRoot, app]));
+    // 4b (S162): a frame's error, the server's from the snapshot (Aiden's own sentence) before the page's or load's.
+    const errorOf = (frame: CanvasFrameSummary): CanvasFrameSummary["error"] => {
+      const app = frame.appRoot === undefined ? undefined : crashed.get(frame.appRoot);
+      if (app) return { origin: "server", message: serverStoppedSentence(app) };
+      let stored: { origin: "page" | "load"; message: string; source?: string; more?: number } | undefined;
+      try {
+        stored = deps.frameErrors?.errorFor(workspaceId, frame);
+      } catch {
+        stored = undefined;
+      }
+      if (!stored) return undefined;
+      return {
+        origin: stored.origin,
+        message: stored.message,
+        ...(stored.source ? { source: stored.source } : {}),
+        ...(stored.more !== undefined && stored.more > 0 ? { more: stored.more } : {}),
+      };
+    };
     // 3b (S85): how many requests its live mounts blocked, as a count only (the hosts are the page's text).
     const blocked = (id: string): number => {
       try {
@@ -1472,9 +1502,19 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
     const mark = (frame: CanvasFrameSummary): CanvasFrameSummary => {
       if (frame.kind !== "app") return frame;
       const count = blocked(frame.id);
-      return { ...frame, live: frame.appRoot !== undefined && running.has(frame.appRoot), ...(count > 0 ? { blocked: count } : {}) };
+      const error = errorOf(frame);
+      return {
+        ...frame,
+        live: frame.appRoot !== undefined && running.has(frame.appRoot),
+        ...(count > 0 ? { blocked: count } : {}),
+        ...(error ? { error } : {}),
+      };
     };
-    return { ...answer, inView: answer.inView.map(mark), outsideFrames: answer.outsideFrames.map(mark) };
+    const inView = answer.inView.map(mark);
+    const outsideFrames = answer.outsideFrames.map(mark);
+    const fromPages = [...inView, ...outsideFrames].some((frame) => frame.error && frame.error.origin !== "server");
+    const marked: T = { ...answer, inView, outsideFrames };
+    return fromPages ? { ...marked, aboutErrors: DESIGN_APP_ERRORS_DATA_NOTE } : marked;
   };
 
   /** The canvas as this chat may see it: the comments its own messages sent, none of another chat's. */
@@ -1489,7 +1529,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
         name: "canvas_read",
         label: "Read design canvas",
         description:
-          `Read the design canvas: its pages, and on one page (the one on screen unless you name another) the view, the frames in it (id, kind, title, path, box, group, look, open comments), the frames outside it (outsideFrames, with ids and boxes), counts by group, the frames the person had selected when they sent their message (selected), and the page's open and sent comments with what each points at. Up to ${CANVAS_READ_FRAME_LIMIT} frames per call; for more, pass the answer's nextCursor as cursor. snapshot: true adds a picture of the canvas as the person sees it.`,
+          `Read the design canvas: its pages, and on one page (the one on screen unless you name another) the view, the frames in it (id, kind, title, path, box, group, look, open comments${appsOn ? ", app frames' errors" : ""}), the frames outside it (outsideFrames, with ids and boxes), counts by group, the frames the person had selected when they sent their message (selected), and the page's open and sent comments with what each points at. Up to ${CANVAS_READ_FRAME_LIMIT} frames per call; for more, pass the answer's nextCursor as cursor. snapshot: true adds a picture of the canvas as the person sees it.`,
         parameters: Type.Object({
           page: Type.Optional(Type.String({ maxLength: 128, description: "A page's name or id." })),
           cursor: Type.Optional(Type.String({ maxLength: 80, description: "An earlier answer's nextCursor." })),
@@ -1513,6 +1553,14 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
               const read = canvasReadCursorPage(doc, cursor, named);
               if ("error" in read) throw new CanvasToolError(read.error);
               pageId = read.pageId;
+            }
+            // 4b (S162): errors of frames no longer on the canvas go.
+            if (appsOn && deps.frameErrors) {
+              try {
+                deps.frameErrors.retain(workspaceId, new Set(doc.frames.filter((frame) => frame.kind === "app").map((frame) => frame.id)));
+              } catch {
+                // The read never fails over the error store.
+              }
             }
             const described = await withAppLiveness(
               describeCanvas(doc, {

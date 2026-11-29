@@ -381,6 +381,7 @@ import {
 } from "../shared/design-canvas/app-frame-events";
 import type { DesignChatView } from "../shared/design-canvas/view";
 import type { AppRouteList } from "../shared/design-canvas/app-routes";
+import type { AppFrameErrorReport } from "../shared/design-canvas/app-frame-errors";
 import type { AppDevice } from "../shared/design-canvas/app-devices";
 
 /** 3c (S95): why a page can't be copied or trashed (main's `AppPageRefusal`). */
@@ -2965,6 +2966,9 @@ export const designCanvasApi = {
    */
   designElementSource: (chatId: string, request: { frameId: string; path: string; line?: number; base?: "workspace" }) =>
     invoke<{ path: string; line?: number } | null | { error: "unavailable" }>("designCanvas:elementSource", chatId, request),
+  /** Phase 4b (S162): a live app frame's page or load error for canvas_read, or null once it cleared. */
+  reportAppFrameError: (chatId: string, report: AppFrameErrorReport) =>
+    invoke<"ok" | { error: "unavailable" }>("designCanvas:appFrameError", chatId, report),
   /** Phase 4a (S127): counts Inspect, a chip or a comment from the inspector, after it happened. Never answers. */
   designPointUsed: (chatId: string, action: "inspect" | "ask" | "comment") =>
     invoke<void>("designCanvas:pointUsed", chatId, { action }),
