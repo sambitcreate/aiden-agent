@@ -352,6 +352,10 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
     /// Revision 71 (`bot:last-active`): how the Bot's last turn ended when it
     /// did not finish cleanly. A value this client doesn't know reads as nil.
     let lastTurnEnd: AidenBotLastTurnEnd?
+    /// Whether the summary said the last turn did not finish cleanly at all,
+    /// even with an ending this client doesn't know, so such a Bot never reads
+    /// as Done.
+    let lastTurnEndedUncleanly: Bool
 
     init(detail: AidenBotDetail) {
         id = detail.id
@@ -369,6 +373,7 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
         needsYou = false
         lastActiveAt = nil
         lastTurnEnd = nil
+        lastTurnEndedUncleanly = false
     }
 
     init(from decoder: Decoder) throws {
@@ -396,8 +401,9 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
         issueCount = try AidenBotWire.issueCount(values, forKey: .issueCount)
         needsYou = try AidenBotWire.optional(Bool.self, from: values, forKey: .needsYou) ?? false
         lastActiveAt = try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .lastActiveAt)?.date
-        lastTurnEnd = try AidenBotWire.optional(String.self, from: values, forKey: .lastTurnEnd)
-            .flatMap(AidenBotLastTurnEnd.init(rawValue:))
+        let lastTurnEndValue = try AidenBotWire.optional(String.self, from: values, forKey: .lastTurnEnd)
+        lastTurnEnd = lastTurnEndValue.flatMap(AidenBotLastTurnEnd.init(rawValue:))
+        lastTurnEndedUncleanly = lastTurnEndValue != nil
         // Archive was replaced by Delete in revision 25 (as the host parser).
         guard try decoder.container(keyedBy: AidenBotDynamicCodingKey.self)
             .allKeys.contains(where: { $0.stringValue == "archivedAt" }) == false else {

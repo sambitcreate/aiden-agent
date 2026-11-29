@@ -1527,7 +1527,9 @@ final class AidenRemoteClientTests: XCTestCase {
         // An ending a later Mac adds reads as no ending, not as a broken list.
         var newer = raw
         newer["lastTurnEnd"] = "timed_out"
-        XCTAssertNil(try decodeJSON(AidenBotSummary.self, newer).lastTurnEnd)
+        let newerSummary = try decodeJSON(AidenBotSummary.self, newer)
+        XCTAssertNil(newerSummary.lastTurnEnd)
+        XCTAssertTrue(newerSummary.lastTurnEndedUncleanly, "an unknown ending is still not a clean finish")
 
         var plain = raw
         plain["lastActiveAt"] = nil
@@ -1535,6 +1537,7 @@ final class AidenRemoteClientTests: XCTestCase {
         let older = try decodeJSON(AidenBotSummary.self, plain)
         XCTAssertNil(older.lastActiveAt)
         XCTAssertNil(older.lastTurnEnd)
+        XCTAssertFalse(older.lastTurnEndedUncleanly)
 
         var malformed = raw
         malformed["lastActiveAt"] = "yesterday"
