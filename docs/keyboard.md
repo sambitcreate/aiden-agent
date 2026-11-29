@@ -113,7 +113,8 @@ element of a live frame inspects it and `⇧`-click adds it to your message;
 with a frame selected, `↩` inspects its first element; in the inspector `↑`
 goes to the parent, `↓` to the first child and `←` / `→` to the previous and
 next element, holding `⌥` over another element measures to it, `Esc` closes
-the inspector and `Esc` again leaves Inspect; see
+the inspector and `Esc` again leaves Inspect; after the inspector's Edit
+text on a live app frame, `↩` keeps the text change and `Esc` cancels it; see
 [design mode](design-mode.md#inspect)), `F2` renames the selected frame (as does a double-click on
 its title; `↩` keeps the name, `Esc` cancels), `M` shows the minimap and
 `I` shows or hides the side panel (in its Layers list, `F2` renames a row and
