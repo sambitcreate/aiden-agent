@@ -13,12 +13,13 @@ final class AidenRunOnSheetTests: XCTestCase {
         status: AidenMachineStatus = .online,
         symbol: AidenMachineSymbol = .desktop,
         selected: Bool = false,
-        lastConnected: Date? = nil
+        lastConnected: Date? = nil,
+        host: AidenServerHost? = nil
     ) -> AidenMachineRow {
         AidenMachineRow(
             id: id, ownName: name, name: name, identitySuffix: nil, symbol: symbol, color: .blue,
             isHidden: false, isSelected: selected, status: status, isReconnecting: false,
-            transport: "Local Network", lastConnectedAt: lastConnected, workspaceCount: 1
+            transport: "Local Network", lastConnectedAt: lastConnected, workspaceCount: 1, host: host
         )
     }
 
@@ -106,6 +107,33 @@ final class AidenRunOnSheetTests: XCTestCase {
     func testOutsideTheFleetEveryComputerIsListed() {
         XCTAssertEqual(AidenRunOnResolver.launchExclusions(arguments: ["AidenOnTheGo"]), [])
         XCTAssertEqual(AidenRunOnResolver.launchExclusions(arguments: ["AidenOnTheGo", "-AidenDemoScenario", "four"]), [])
+    }
+
+    /// A computer that says what it is (revision 71) names its platform on its
+    /// row when it isn't a Mac running the app, and `aiden serve` draws the
+    /// server glyph and says so to VoiceOver; one that doesn't say gets no label.
+    func testAServerOrLinuxComputerSaysWhatItIs() {
+        let listed = computers([
+            row("build", "Build Server", host: AidenServerHost(platform: .linux, kind: .server)),
+            row("mini", "Mini", host: AidenServerHost(platform: .darwin, kind: .server)),
+            row("box", "Box", host: AidenServerHost(platform: .other, kind: .server)),
+            row("desk", "Desk", host: AidenServerHost(platform: .linux, kind: .desktop)),
+            row("studio", "Studio Mac", host: AidenServerHost(platform: .darwin, kind: .desktop)),
+            row("old", "Old Mac"),
+        ], activity: ["build": .init(runningBots: 1)])
+        XCTAssertEqual(listed.map(\.status), [
+            "Linux · Online · 1 Bot running",
+            "Mac · Online",
+            "Online",
+            "Linux · Online",
+            "Online",
+            "Online",
+        ])
+        XCTAssertEqual(listed.map(\.systemImage), [
+            "server.rack", "server.rack", "server.rack", "desktopcomputer", "desktopcomputer", "desktopcomputer",
+        ])
+        XCTAssertEqual(listed.first?.accessibilityLabel, "Build Server, Aiden Server, Linux · Online · 1 Bot running")
+        XCTAssertEqual(listed[3].accessibilityLabel, "Desk, Linux · Online")
     }
 
     func testAComputersSpokenLabelCarriesItsStatus() {

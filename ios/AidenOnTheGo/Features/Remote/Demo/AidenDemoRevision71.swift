@@ -4,9 +4,8 @@ import Synchronization
 
 /// The `full` scenario's contract revision 71 answers, in the shapes of
 /// `contract.json`'s `phoneDirection` samples: spend by Bot, keep-awake and
-/// each workspace's saved pages. A page's document isn't served here: the
-/// responder answers JSON only, so the viewer route stays a demo 404 until a
-/// screen needs it.
+/// each workspace's saved pages, with each page's self-contained document
+/// drawn for the scheme the phone asks for.
 enum AidenDemoRevision71 {
     /// The workspaces that keep pages; the others list none.
     static let pagesByWorkspace: [String: [(id: String, title: String, hoursAgo: Double)]] = [
@@ -41,7 +40,37 @@ enum AidenDemoRevision71 {
                 ]
             }
             responder.reply(instanceId: id, path: "/workspaces/\(workspaceId)/artifacts", status: 200, json: data(["artifacts": pages]))
+            for page in pagesByWorkspace[workspaceId] ?? [] {
+                responder.replyHTML(instanceId: id, path: "/workspaces/\(workspaceId)/artifacts/\(page.id)/document") { url in
+                    document(title: page.title, dark: URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                        .queryItems?.first { $0.name == "scheme" }?.value == "dark")
+                }
+            }
         }
+    }
+
+    /// A saved page as the computer draws it for the phone: self-contained,
+    /// inline styles only, nothing fetched.
+    static func document(title: String, dark: Bool) -> String {
+        let (background, text, muted, fill) = dark
+            ? ("#1c1c1e", "#f2f2f7", "#98989f", "#2c2c2e")
+            : ("#ffffff", "#1c1c1e", "#6c6c70", "#f2f2f7")
+        let escaped = title
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let items = ["Ship the build to testers", "Check the crash list", "Write the release notes"]
+            .map { "<li>\($0)</li>" }
+            .joined()
+        return """
+        <!doctype html><html><head><meta charset="utf-8">\
+        <meta name="viewport" content="width=device-width,initial-scale=1">\
+        <style>body{margin:0;padding:24px 20px;background:\(background);color:\(text);\
+        font:17px/1.45 -apple-system,system-ui,sans-serif}h1{font-size:28px;line-height:1.15;margin:0 0 6px}\
+        p{color:\(muted);margin:0 0 20px}ul{list-style:none;padding:0;margin:0}\
+        li{background:\(fill);border-radius:14px;padding:14px 16px;margin:0 0 10px}</style></head>\
+        <body><h1>\(escaped)</h1><p>Saved by Aiden in this workspace.</p><ul>\(items)</ul></body></html>
+        """
     }
 
     /// When each Bot last worked, for `GET /bots` summaries: the running Bot

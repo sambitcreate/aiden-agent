@@ -7,6 +7,13 @@
   - The Bot chat's memory line names what was saved ("Saved to memory: no mushrooms") when the Mac sends it.
   - The Bot profile says when the Bot was last active.
   - Usage reads this month when every computer can give it, with the hosted cost as the large figure (never "$0.00"), and falls back to 30 days for all of them when one can't. A By Bot section lists each Bot's spend this spending month (its footer names the start when the computer's month does not begin on the 1st), most spent first, with its limit, following the computer dropdown.
+
+- **2026-11-29 — Revision 71 on screen: Run on, keep-awake and workspace pages.**
+  - Run on names a computer's platform when it reports itself: "Linux" on Linux, "Mac" for `aiden serve` on a Mac, and `aiden serve` draws the server glyph and is read as "Aiden Server". A Mac running the app, or a computer older than revision 71, shows its status alone.
+  - A computer's page has a **Keep awake while Aiden works** switch where the computer can keep itself awake. It moves at once and saves over the computer's revision, and leaving the page doesn't cancel the save. A refusal puts it back and says so; a change made on the computer wins and the page says it changed there. `aiden serve` answers 404, so its page has no switch.
+  - A workspace's **Artifacts** tile lists the pages Aiden saved there, newest first, behind skeleton rows. A page opens in the sandboxed visual viewer, drawn for the phone's look and theme, and shows its last copy for that look if the computer drops off. An older computer, `aiden serve` or a 404 says this computer keeps no pages.
+  - A settings row's switch now takes a tap on its knob; before, only the row's label did.
+
 - **2026-11-27 — Remote revision 71 decoding (phone direction).** Decoding and client calls only; no new screens.
   - On a Mac that lists them, the app asks for `bot:last-active` and `bot:memory-text`, each in a call of its own.
   - `GET /bots` summaries then carry `lastActiveAt` and `lastTurnEnd` (`failed` or `stopped`; an unknown ending reads as none).

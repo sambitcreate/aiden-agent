@@ -64,6 +64,11 @@ struct AidenMachineRow: Identifiable, Equatable {
     let transport: String
     let lastConnectedAt: Date?
     let workspaceCount: Int
+    /// What the computer last said it is. It stays while the computer is
+    /// offline, so it says nothing about being online: read `status` for that.
+    /// Nil before the first `/server` answer, after a disconnect or revoke,
+    /// and from a host older than contract revision 71, which doesn't say.
+    var host: AidenServerHost? = nil
 
     /// A machine that was revoked or lost its pairing can't be reconnected; it has to be paired again.
     var offersReconnect: Bool { status != .revoked && status != .needsPairing }
@@ -144,7 +149,8 @@ final class AidenMachinesModel {
                 isReconnecting: connection.isConnectInFlight,
                 transport: AidenInstallationPresentation.endpointType(connection.installation.endpoint),
                 lastConnectedAt: connection.installation.lastConnectedAt,
-                workspaceCount: connection.workspaces.count
+                workspaceCount: connection.workspaces.count,
+                host: connection.server?.host
             )
         }
     }

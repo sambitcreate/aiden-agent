@@ -69,6 +69,9 @@ final class AidenDemoResponder: @unchecked Sendable {
         case computed(status: Int, json: @Sendable (URL) -> Data)
         /// An answer that reads the request's body, such as a turn.
         case answered(status: Int, json: @Sendable (URL, Data) -> Data)
+        /// A `text/html` document built from the request's URL, such as a
+        /// page drawn for the phone's scheme and theme.
+        case html(status: Int, body: @Sendable (URL) -> Data)
         case failure(URLError.Code)
     }
 
@@ -165,6 +168,13 @@ final class AidenDemoResponder: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         outcomes[Route(instanceId: instanceId, method: method, path: path)] = .computed(status: status, json: json)
+    }
+
+    /// Answers `path` with a `text/html` document built from the request's URL.
+    func replyHTML(instanceId: String, path: String, status: Int = 200, html: @escaping @Sendable (URL) -> String) {
+        lock.lock()
+        defer { lock.unlock() }
+        outcomes[Route(instanceId: instanceId, method: "GET", path: path)] = .html(status: status) { Data(html($0).utf8) }
     }
 
     /// Answers `path` with `body`, then keeps the connection open until the
@@ -381,6 +391,11 @@ final class AidenDemoResponder: @unchecked Sendable {
             return .success(Answer(response: Self.response(url: url, status: status), data: json(url)))
         case .answered(let status, let json):
             return .success(Answer(response: Self.response(url: url, status: status), data: json(url, body)))
+        case .html(let status, let body):
+            return .success(Answer(
+                response: Self.response(url: url, status: status, contentType: "text/html; charset=utf-8"),
+                data: body(url)
+            ))
         case nil:
             return .success(Answer(response: Self.response(url: url, status: 404), data: AidenDemoContent.notFound()))
         }
@@ -408,12 +423,12 @@ final class AidenDemoResponder: @unchecked Sendable {
         return turn.text
     }
 
-    private static func response(url: URL, status: Int) -> HTTPURLResponse {
+    private static func response(url: URL, status: Int, contentType: String = "application/json") -> HTTPURLResponse {
         HTTPURLResponse(
             url: url,
             statusCode: status,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
+            headerFields: ["Content-Type": contentType]
         )!
     }
 
@@ -1019,8 +1034,11 @@ private enum AidenDemoContent {
             "serverTime": timestamp(Date()),
         ]
         if installation.serverCapabilities != nil {
-            // Revision 71: both demo machines are the Aiden app on a Mac.
-            object["host"] = ["platform": "darwin", "kind": "desktop"]
+            // Revision 71: the demo machines are the Aiden app on a Mac,
+            // unless a test asks for the Laptop as `aiden serve` on Linux.
+            object["host"] = AidenDemoRunOptions.laptopIsLinuxServer && installation.instanceId == "laptop"
+                ? ["platform": "linux", "kind": "server"]
+                : ["platform": "darwin", "kind": "desktop"]
         }
         if let serverCapabilities = installation.serverCapabilities {
             object["serverCapabilities"] = serverCapabilities.map(\.rawValue)
@@ -1501,6 +1519,12 @@ enum AidenDemoRunOptions {
     /// Each machine's first chat sits under No workspace, and can be deleted.
     static var hasNoWorkspaceChat: Bool {
         ProcessInfo.processInfo.arguments.contains("-AidenDemoNoWorkspaceChat")
+    }
+
+    /// The Laptop says it is `aiden serve` on Linux (contract revision 71),
+    /// which keeps no pages and can't keep itself awake.
+    static var laptopIsLinuxServer: Bool {
+        ProcessInfo.processInfo.arguments.contains("-AidenDemoLaptopLinuxServer")
     }
 
     /// The scenario's first machine, the default, can't be reached.

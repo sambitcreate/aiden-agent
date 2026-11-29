@@ -1660,6 +1660,11 @@ If the host cannot read recency for a list, it sends the list without the keys r
 - On a Bot tile, Done for a day after the Bot's last turn finished cleanly (by `lastActiveAt`, and no `lastTurnEnd`) and Failed after `lastTurnEnd: "failed"`; a stopped turn, an ending it does not know, and every quiet Bot on an older host read Idle. The Bot profile says "active N ago" from the list summary's `lastActiveAt` (or, opened from a Bot chat, the chat's newest entry when that is later), and leaves the time out without it.
 - In a Bot chat, the memory line names the saved fact ("Saved to memory: no mushrooms") from `memory_update.text`, and stays "Saved to memory" without it.
 - On Usage, `range=month` only when every computer it has heard from reports `host.kind` (the Aiden app or `aiden serve`); a `400 invalid_request` on the month marks that computer as older and the page asks every computer for `30d`, so spans are never mixed. Over the month the hosted cost is the large figure unless it is under half a cent. By Bot reads `GET /spending/bots?period=current` only from a `host.kind: "desktop"` computer whose device holds `bot:read`, names each row from that computer's `GET /bots`, drops rows it cannot name, and treats a `404` as a computer that does not serve it.
+- The Run on sheet names a computer from `host`: "Aiden Server · Linux", "Aiden Server · Mac" or "Aiden Server" for `aiden serve`, and "Linux" for the desktop app on Linux.
+- A computer's page offers the keep-awake switch where `supported` is true, sends it with `If-Match`, puts it back on a refusal and re-reads on a `409`.
+- A workspace's Artifacts tile lists its pages and opens one in the sandboxed visual viewer, asking only a desktop that reports `host`.
+
+A `404` from the keep-awake or workspace artifact routes reads as "not on this computer".
 
 ## Live voice on phones, revision 72 (`live:voice`, provisional)
 
