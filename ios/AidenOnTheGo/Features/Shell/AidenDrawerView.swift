@@ -434,10 +434,18 @@ final class AidenDrawerReveal {
     private(set) var drawerSpace: Space?
     /// A finger on the screen's edge is opening it, so the drawer doesn't run
     /// its own slide in when it appears.
-    var isTracking = false
+    var isTracking = false {
+        didSet { if isTracking { settlingMotion = nil } }
+    }
     /// Counts each settle, so a close that finishes after the drawer was
     /// reopened doesn't put it away.
     @ObservationIgnored private var settleID = 0
+    /// The motion of the settle in flight, if any. A settle stores its end
+    /// value at once and only the drawn offset moves toward it, so a new
+    /// measurement then moves the target under the animation; taking it
+    /// with the same motion lets the screen glide to the new target rather
+    /// than jump by the difference.
+    @ObservationIgnored private(set) var settlingMotion: Animation?
 
     /// How far the pushed screen moves for the whole drawer, and so how far
     /// a finger drags to open or close it.
@@ -459,10 +467,15 @@ final class AidenDrawerReveal {
     /// A new measurement changes `travel`, so a part-open drawer (a finger
     /// dragging, or one that came up mid-swipe) takes the progress that keeps
     /// the screen where it is, rather than jumping. Shut stays shut and open
-    /// stays open, at the new width.
+    /// stays open, at the new width; while a settle is sliding it there, the
+    /// new width rides the settle's motion.
     private func keepingTheScreenInPlace(_ change: () -> Void) {
         let before = travel
-        change()
+        if let settlingMotion {
+            withAnimation(settlingMotion, change)
+        } else {
+            change()
+        }
         let after = travel
         guard progress > 0, progress < 1, before > 0, after > 0, before != after else { return }
         progress = min(1, progress * before / after)
@@ -477,10 +490,13 @@ final class AidenDrawerReveal {
     func settle(open: Bool, reduceMotion: Bool, completion: @escaping () -> Void = {}) {
         settleID += 1
         let id = settleID
-        withAnimation(Self.motion(reduceMotion: reduceMotion)) {
+        let motion = Self.motion(reduceMotion: reduceMotion)
+        settlingMotion = motion
+        withAnimation(motion) {
             progress = open ? 1 : 0
         } completion: { [weak self] in
             guard let self, self.settleID == id else { return }
+            self.settlingMotion = nil
             completion()
         }
     }
