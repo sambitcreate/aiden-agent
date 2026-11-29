@@ -1018,5 +1018,7 @@ Built 2026-11-29 on `t3/design-mode-v2-p4c`, except Tasks 8 and 9.
 **Results.**
 - Unit: `test:design-mode` 2406 pass, 2 skipped (one is D4's error-card case); `test:command-system` 266 pass; `test:ci-policy` 132 pass. `tsc`, `type-check:e2e`, ESLint and `check:aiden-rules` are clean. `packages/cli`: `cli:build` passes and its tests pass (376). Task 14's diff for Remote, native and CLI contracts is empty.
 - E2E in the Cua Space (`CUA_SPACE=aiden-p4c-1`): `design-live-board-tools.spec.ts` 3 of 3 pass. On the first run, the relaunch step of the kept-measurements test hit `electronApplication.evaluate: Resulting promise was garbage collected` on the first `setDisplayWidth` after `aiden.relaunch` and passed on retry; the inspect and frames specs use the same pattern.
+- Final Space run with the neighbours: `design-live-board-tools`, `design-live-inspect`, `design-canvas`, `accessibility` and `chat-shell-interactions`, 55 of 55 pass, no flakes.
+- macOS host: the Find, Tidy up and Copy as image test passes (1 of 1). It runs on the host too because the copy chord is ⇧⌘C (Meta) only on darwin and the macOS clipboard is a different implementation from the Linux/Xvfb one.
 - Screenshots (1440 wide, light and dark): find popover, Tidy up before and after, the Copy as image toast, the Arrange section, a kept measurement found and stale, its popover, and Settings → Keyboard shortcuts' Find a frame row.
 
