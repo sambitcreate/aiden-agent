@@ -719,6 +719,124 @@ test("closing lazy IPC groups fences in-flight loads before subsystem teardown a
   assert.equal(untouchedImports, 0);
 });
 
+test("closing lazy IPC groups fences already-loaded groups against new invokes while letting active handler work finish", async () => {
+  const registered = new Map<string, IpcInvokeHandler>();
+  const scope = createIpcCaptureScope<IpcInvokeHandler>();
+  const registerHandle = (channel: string, listener: IpcInvokeHandler) => {
+    scope.handle(channel, listener, (targetChannel, targetListener) => {
+      registered.set(targetChannel, targetListener);
+    });
+  };
+
+  let sendCalls = 0;
+  let resumeCalls = 0;
+  let releaseInFlightSend!: () => void;
+  const inFlightSendGate = new Promise<void>((resolve) => {
+    releaseInFlightSend = resolve;
+  });
+
+  const botsGroup = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "bots",
+    ["bots:send", "bots:resume"],
+    async () => () => {
+      registerHandle("bots:send", async (_event, mode) => {
+        sendCalls += 1;
+        if (mode === "hold") {
+          await inFlightSendGate;
+          return "completed-in-flight";
+        }
+        return "sent";
+      });
+      registerHandle("bots:resume", () => {
+        resumeCalls += 1;
+        return "resumed";
+      });
+    },
+  );
+
+  // Load the group during normal operation.
+  assert.equal(await registered.get("bots:send")?.({}, "immediate"), "sent");
+  assert.equal(botsGroup.isLoaded(), true);
+  assert.equal(sendCalls, 1);
+
+  // Start a handler call before shutdown begins, then close the group while it is running.
+  const activeInvoke = Promise.resolve().then(() => registered.get("bots:send")?.({}, "hold"));
+  await Promise.resolve();
+  assert.equal(sendCalls, 2);
+
+  closeLazyIpcGroups([botsGroup]);
+  assert.equal(botsGroup.isClosed(), true);
+  assert.equal(botsGroup.isLoaded(), true);
+
+  // Every new invoke and direct load() call on the already-loaded group is rejected.
+  await assert.rejects(
+    async () => await registered.get("bots:send")?.({}, "after-close"),
+    /closed for shutdown/u,
+  );
+  await assert.rejects(
+    async () => await registered.get("bots:resume")?.({}),
+    /closed for shutdown/u,
+  );
+  await assert.rejects(
+    async () => await botsGroup.load(),
+    /closed for shutdown/u,
+  );
+  assert.equal(sendCalls, 2);
+  assert.equal(resumeCalls, 0);
+
+  // Work already started before close() still finishes cleanly into bounded teardown.
+  releaseInFlightSend();
+  assert.equal(await activeInvoke, "completed-in-flight");
+});
+
+test("closing a lazy IPC group right as its loader resolves still prevents handler dispatch", async () => {
+  const registered = new Map<string, IpcInvokeHandler>();
+  const scope = createIpcCaptureScope<IpcInvokeHandler>();
+  const registerHandle = (channel: string, listener: IpcInvokeHandler) => {
+    scope.handle(channel, listener, (targetChannel, targetListener) => {
+      registered.set(targetChannel, targetListener);
+    });
+  };
+
+  let resolveImport!: () => void;
+  const importGate = new Promise<void>((resolve) => {
+    resolveImport = resolve;
+  });
+
+  let dispatched = 0;
+  const group = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "race",
+    ["race:run"],
+    async () => {
+      await importGate;
+      return () => {
+        registerHandle("race:run", () => {
+          dispatched += 1;
+          return "ran";
+        });
+      };
+    },
+  );
+
+  // Start load() and register a close() microtask ahead of a second caller that
+  // joins the same in-flight load via the forwarder, so close() lands between
+  // load() fulfilling and the forwarder resuming after `await load()`.
+  const firstLoad = group.load();
+  const closeOnLoad = firstLoad.then(() => {
+    group.close();
+  });
+  const pendingInvoke = Promise.resolve().then(() => registered.get("race:run")?.({}));
+  await Promise.resolve();
+  assert.equal(group.peekInFlight(), firstLoad);
+
+  resolveImport();
+  await closeOnLoad;
+  await assert.rejects(pendingInvoke, /closed for shutdown/u);
+  assert.equal(dispatched, 0);
+});
+
 test("lazy LLM lifecycle client serializes chat export against concurrent exports and turns without loading llmClient", () => {
   const lifecycle = createLazyLlmLifecycleClient({
     peekLlmClient: () => undefined,

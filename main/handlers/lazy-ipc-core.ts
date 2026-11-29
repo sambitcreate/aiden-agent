@@ -123,8 +123,8 @@ export function createLazyIpcGroup<TEvent = unknown>(
   const closedError = () => new Error(`Lazy IPC group "${name}" is closed for shutdown.`);
 
   const load = (): Promise<ReadonlyMap<string, IpcInvokeHandler<TEvent>>> => {
-    if (resolved) return Promise.resolve(resolved);
     if (closed) return Promise.reject(closedError());
+    if (resolved) return Promise.resolve(resolved);
     if (inFlight) return inFlight;
     const loading = Promise.resolve()
       .then(loadRegistrar)
@@ -133,6 +133,7 @@ export function createLazyIpcGroup<TEvent = unknown>(
         if (resolved) return resolved;
         const captured = ports.capture(register);
         assertCapturedChannelsMatch(name, channels, captured);
+        if (closed) throw closedError();
         resolved = captured;
         return captured;
       })
@@ -147,7 +148,9 @@ export function createLazyIpcGroup<TEvent = unknown>(
 
   for (const channel of channels) {
     ports.handle(channel, async (event: TEvent, ...args: unknown[]) => {
+      if (closed) throw closedError();
       const handlers = resolved ?? (await load());
+      if (closed) throw closedError();
       const listener = handlers.get(channel);
       if (!listener) {
         throw new Error(`Lazy IPC group "${name}" has no handler for "${channel}".`);

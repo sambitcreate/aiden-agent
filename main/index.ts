@@ -664,9 +664,10 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     }
   }
   const disarmShutdownCeiling = armShutdownCeiling();
-  // Close lazy IPC load admission before peeking loaded subsystems so untouched
-  // handler groups are never imported during quit and in-flight imports cannot
-  // start new subsystem work after their teardown step has passed.
+  // Close lazy IPC admission before peeking loaded subsystems so untouched
+  // handler groups are never imported during quit, in-flight imports cannot
+  // register or dispatch, and already-loaded groups refuse new invokes while
+  // teardown runs.
   closeLazyIpcGroups(registeredLazyHandlerGroups);
   if (registeredLazyHandlerGroups.some((group) => group.peekInFlight() !== null)) {
     await settleShutdownStep(
