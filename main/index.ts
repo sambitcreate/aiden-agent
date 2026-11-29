@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  handleIpc,
   ipcMain,
   logger,
   powerMonitor,
@@ -2200,7 +2201,7 @@ let applicationMenuInputs: { settings: AppSettings; acceleratorsEnabled: boolean
 let applicationMenuAvailable: ReadonlySet<string> | null = null;
 
 registerWindowControlHandlers<BrowserWindow>({
-  handle: (channel, handler) => ipcMain.handle(channel, handler),
+  handle: handleIpc,
   mainWindow: () => mainWindow,
   popupMenu: (window, point) => {
     const menu = Menu.getApplicationMenu();

@@ -2,7 +2,7 @@
 
 import * as fs from "node:fs/promises";
 import type { IpcMainInvokeEvent, OpenDialogOptions } from "electron";
-import { BrowserWindow, dialog, ipcMain, shell } from "../platform.js";
+import { BrowserWindow, dialog, handleIpc, ipcMain, shell } from "../platform.js";
 import { asString } from "../shared/guards.js";
 import type { createWorkspaceMemoryFacts } from "../services/workspace-memory-facts.js";
 import { listExternalEditors, openFolderInExternalEditor } from "../services/external-editors.js";
@@ -214,7 +214,7 @@ export function registerWorkspaceHandlers(): void {
 
   // Workspace menu: typed paths and repository clones.
   registerWorkspaceIntakeHandlers<IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) => {
       const owner = rendererDocumentOwner(
         event,

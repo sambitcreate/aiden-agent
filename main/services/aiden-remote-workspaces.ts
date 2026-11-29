@@ -18,6 +18,7 @@ import type { AidenRemoteWorkspaceBrowserService } from "./aiden-remote-workspac
 import type { createWorkspaceApplicationService } from "./workspace-application-service.js";
 import type { Workspace, WorkspacePermission } from "./types.js";
 import { legacyWorkspaceTier, type ApprovalMode } from "../../renderer/shared/approval-mode.js";
+import { ownRecord } from "../shared/guards.js";
 
 const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{16,128}$/u;
@@ -41,11 +42,6 @@ export interface AidenRemoteWorkspaceProjection {
 
 type WorkspaceApplicationService = ReturnType<typeof createWorkspaceApplicationService>;
 
-function ownRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 function exactKeys(
   record: Record<string, unknown>,

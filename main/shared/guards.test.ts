@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { asString, hasExactKeys, isRecord } from "./guards.js";
+import { asString, hasExactKeys, isRecord, ownRecord } from "./guards.js";
 
 test("isRecord accepts only non-array objects", () => {
   assert.equal(isRecord({}), true);
   assert.equal(isRecord(Object.create(null)), true);
   for (const value of [null, undefined, [], "x", 1, true]) assert.equal(isRecord(value), false);
+});
+
+test("ownRecord returns the same object for records and null for everything else", () => {
+  const record = { a: 1 };
+  assert.equal(ownRecord(record), record);
+  const bare = Object.create(null) as Record<string, unknown>;
+  assert.equal(ownRecord(bare), bare);
+  for (const value of [null, undefined, [], [1], "x", 0, 1, false, true]) assert.equal(ownRecord(value), null);
 });
 
 test("hasExactKeys enforces own required keys and rejects unknown keys", () => {

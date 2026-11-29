@@ -97,7 +97,7 @@ import { initializeForkSummaries } from "../services/fork-summary-service-main.j
 import { usageLimits } from "../services/usage-limit-main.js";
 import { spending } from "../services/spending-main.js";
 
-import { ipcMain, logger } from "../platform.js";
+import { handleIpc, ipcMain, logger } from "../platform.js";
 
 export function registerHandlers(
   isMainWindow: (event: IpcMainInvokeEvent) => boolean,
@@ -127,7 +127,7 @@ export function registerHandlers(
   registerWorkspaceHandlers();
   registerPullRequestHandlers();
   registerWorkspaceArtifactHandlers({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     store: workspaceArtifactStore,
     workspaceExists: async (id) => Boolean(await configStore.getWorkspace(id)),
     notify: notifyWorkspaceArtifactsChanged,
@@ -153,7 +153,7 @@ export function registerHandlers(
   registerAttachmentHandlers();
   registerChatImageActionHandlers();
   registerTranscriptImageHandlers({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: (event) => rendererDocumentOwner(event as IpcMainInvokeEvent, () => new Error("Image loading requires the active application window.")),
     fetch: fetchTranscriptImage,
   });
@@ -167,15 +167,15 @@ export function registerHandlers(
   registerFormFillHandlers();
   registerImageGenerationHandlers();
   registerUsageLimitHandlers({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     limits: usageLimits,
   });
   registerSpendingHandlers({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     spending,
   });
   registerHookHandlers({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     service: getHookService,
     workspaces: async () =>
       (await workspaceApplicationService.list()).flatMap((workspace) =>
@@ -189,7 +189,7 @@ export function registerHandlers(
     },
   });
   registerApprovalRuleHandlers({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     page: approvalRulesPage(),
     onChange: (listener) => {
       const stops = [approvalRules.onChange(listener), toolApprovalRules.onChange(listener), toolApprovalRules.onBotChange(() => listener())];
@@ -203,7 +203,7 @@ export function registerHandlers(
       if (!isMainWindow(event)) throw inactive();
       return rendererDocumentOwner(event, inactive);
     },
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     analytics: analyticsService(),
   });
   registerDictationHandlers();
@@ -227,7 +227,7 @@ export function registerHandlers(
       if (!isMainWindow(event)) throw inactive();
       return rendererDocumentOwner(event, inactive);
     },
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     service: {
       status: aidenMcpServerStatus,
       setEnabled: setAidenMcpServerEnabled,
@@ -244,7 +244,7 @@ export function registerHandlers(
     registerBotBubbleHandlers<IpcMainInvokeEvent>({
       // An overlay may close, open, move or bring back only its own heads.
       handle: guardBotBubbleOverlayHandlers<IpcMainInvokeEvent>(
-        (channel, handler) => ipcMain.handle(channel, handler),
+        handleIpc,
         botBubbleOverlayAccess(),
       ),
       isMainWindow,
@@ -265,7 +265,7 @@ export function registerHandlers(
   registerBtwHandlers();
   registerFollowThroughHandlers();
   registerGoalHandlers({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     loop: goalLoop,
     proposals: goalProposals,
     activeDocument: (event) => {

@@ -135,6 +135,7 @@ import {
 import type { RegisteredSkill } from "./skill-registry.js";
 import { workspaceMutationGate } from "./workspace-mutation-gate.js";
 import { chatAudienceLead, isChatAudience } from "./chat-orchestration/audience.js";
+import { ownRecord } from "../shared/guards.js";
 
 /** Tools an outside MCP app's turns are never offered (Phase 5 review). */
 const OUTSIDE_APP_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([CHILD_CHATS_TOOL_NAME]);
@@ -495,11 +496,6 @@ export type AidenRemoteBotTurnAuthorityPreflight = (
   request: Readonly<AidenRemoteBotTurnAuthorityPreflightRequest>,
 ) => Promise<{ supportsCompanionImages: boolean } | void>;
 
-function ownRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 function exactKeys(record: Record<string, unknown>, required: string[], optional: string[] = []): boolean {
   const allowed = new Set([...required, ...optional]);

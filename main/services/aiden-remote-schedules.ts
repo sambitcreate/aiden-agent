@@ -18,6 +18,7 @@ import type {
   ScheduledTaskPermission,
   ScheduledTaskSettings,
 } from "./types.js";
+import { ownRecord } from "../shared/guards.js";
 
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{16,128}$/u;
 const TASK_ID_PATTERN = /^[A-Za-z0-9._:-]{1,160}$/u;
@@ -56,11 +57,6 @@ export interface AidenRemoteScheduledTaskProjection {
   updatedAt: string;
 }
 
-function ownRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
 
 function exactKeys(
   record: Record<string, unknown>,

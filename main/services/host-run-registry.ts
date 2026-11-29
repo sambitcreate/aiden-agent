@@ -11,12 +11,12 @@ import {
   isCoalescibleDelta,
   MAX_COALESCED_DELTA_EVENT_BYTES,
   mergeDeltaPayload,
-  ownRecord,
   projectApprovalDetails,
   projectRunContentNotification,
   type RunContentProjection,
   type RunProjectionState,
 } from "./run-event-projection.js";
+import { ownRecord } from "../shared/guards.js";
 
 export type HostRunOrigin = "renderer" | "remote" | "headless";
 export type HostRunState =

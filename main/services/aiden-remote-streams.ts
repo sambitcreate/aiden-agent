@@ -50,7 +50,6 @@ import {
   isCoalescibleDelta,
   MAX_COALESCED_DELTA_EVENT_BYTES,
   mergeDeltaPayload,
-  ownRecord,
   projectApprovalDetails,
   projectRunContentNotification,
   type RunProjectionState,
@@ -61,6 +60,7 @@ import {
   AidenOperationContractError,
 } from "./aiden-remote-operation-contract.js";
 import type { DataStoreOptions } from "./data-store.js";
+import { ownRecord } from "../shared/guards.js";
 
 const MAX_STREAMS = 256;
 const MAX_EVENTS_PER_STREAM = 4_096;

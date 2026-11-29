@@ -5,6 +5,11 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The value itself when it is a plain object record (see `isRecord`); otherwise null. */
+export function ownRecord(value: unknown): Record<string, unknown> | null {
+  return isRecord(value) ? value : null;
+}
+
 /**
  * True when `record` owns every `required` key and has no key outside
  * `required` and `optional`. Inherited properties never satisfy a requirement.

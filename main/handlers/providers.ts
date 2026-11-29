@@ -4,7 +4,7 @@ import { customModelThinkingLevels } from "../../renderer/shared/custom-model-op
 import { parseCompactionModelOverrides } from "../../renderer/shared/compaction.js";
 // Provider configuration + API key IPC handlers. Thin — logic lives in services.
 
-import { ipcMain, logger } from "../platform.js";
+import { handleIpc, ipcMain, logger } from "../platform.js";
 import { hostPlatformCapabilities } from "../services/host-platform-capabilities.js";
 import { activeLinuxDictationHoldShortcut, bindLinuxDictationHoldShortcut, disableLinuxDictationHoldShortcut } from "../services/shortcut.js";
 import { DictationHoldSettingsTransaction } from "../services/dictation-hold-settings.js";
@@ -249,7 +249,7 @@ export function registerProviderHandlers(): void {
   );
 
   registerProviderKeySharingHandler<Electron.IpcMainInvokeEvent>({
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     owner: providerAuthOwner,
     set: setMcpProviderKeySharing,
   });

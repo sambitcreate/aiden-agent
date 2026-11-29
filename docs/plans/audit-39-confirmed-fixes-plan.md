@@ -1,6 +1,6 @@
 # Audit (39 claims): confirmed fixes
 
-Status: In progress (2026-11-29) on `fix/audit-39-confirmed-fixes`, one PR.
+Status: In review (2026-11-29) on `fix/audit-39-confirmed-fixes`, one PR.
 
 ## Background
 
@@ -88,4 +88,12 @@ Units A–E2 own disjoint files and run in parallel. F touches files that A and 
 
 ## Outcome
 
-Filled in as units land.
+All units landed on `fix/audit-39-confirmed-fixes`, one commit per unit.
+
+- **A:** done as planned. The two recovery blocks now call `recoverStagedArtifactsAtStartup` (`main/services/staged-artifact-startup-recovery.ts`), which has its own behavioral tests. Those tests replace the source-grep test "startup marks crash-recovered image generations as interrupted", which is removed from `display-image-artifact-store.test.ts`.
+- **B:** done as planned. `settings:set` now calls `parseSettingsPatch` (`main/handlers/settings-patch.ts`, with tests), which keeps every field, error message and lenient field in the old order. Two edge cases changed. The settings read that records the approval mode before a change now happens after the whole patch is validated, so a patch that fails validation no longer reads settings first. `webSearch:existingAuth:get` no longer reads the web-search settings it never returned.
+- **C:** done as planned, except the `ownRecord` half of #12, which moved to F.
+- **D1, D2:** done as planned.
+- **E1:** done as planned. The CLI `build` script is now `node scripts/build.mjs`.
+- **E2:** done as planned. The vendored `katex.min.css` drops from 1,458,920 to 367,968 bytes. The visual viewer's `woff2OnlyFonts` Vite plugin stays, because the viewer imports KaTeX's CSS from `node_modules`, not the vendored copy.
+- **F:** done as planned. The 27 inline adapters pass `handleIpc` from `main/platform.ts`; `create-images` keeps its own wrapper, which is not a plain pass-through. The six null-returning `ownRecord` copies, which behaved identically, and the export in `run-event-projection.ts` became one `ownRecord` in `main/shared/guards.ts`, so the Remote services no longer import `run-event-projection`.

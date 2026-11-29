@@ -26,6 +26,7 @@ import {
 import type { AidenTailscaleOwnership } from "./aiden-remote-tailscale-route.js";
 import type { AidenTailscalePendingRouteOutcome } from "./aiden-remote-tailscale.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
+import { ownRecord } from "../shared/guards.js";
 
 const STATE_VERSION = 1 as const;
 const MAX_DEVICES = 32;
@@ -189,11 +190,6 @@ export interface AidenRemoteStateHostPolicy {
   botCapabilitiesSupported(): boolean;
 }
 
-function ownRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 function exactKeys(
   record: Record<string, unknown>,

@@ -27,6 +27,7 @@ import type { GitBranches, GitWorktree, Workspace } from "./types.js";
 import type { WorkspaceEnvironmentApplicationService } from "./workspace-environment-application-service.js";
 import type { WorkspaceWorktreeApplicationService } from "./workspace-worktree-application-service.js";
 import { workspaceRevision } from "./aiden-remote-workspaces.js";
+import { ownRecord } from "../shared/guards.js";
 
 const SNAPSHOT_TTL_MS = 10 * 60_000;
 const MAX_SNAPSHOTS = 4_096;
@@ -146,11 +147,6 @@ function branchesDigest(value: GitBranches): string {
   }));
 }
 
-function ownRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
 
 function exactKeys(record: Record<string, unknown>, required: string[]): boolean {
   return Object.keys(record).length === required.length && required.every(

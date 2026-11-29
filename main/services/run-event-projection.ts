@@ -11,6 +11,7 @@ import {
 import { isComputerUseAccessApprovalDetails } from "../../renderer/shared/computer-use-access.js";
 import { parseGenerationTimeline } from "../../renderer/shared/generation-timeline.js";
 import type { AidenRemoteStreamState } from "./aiden-remote-streams.js";
+import { ownRecord } from "../shared/guards.js";
 
 /** Bound on one delta event's text, whether projected or coalesced. */
 export const MAX_DELTA_TEXT_LENGTH = 200_000;
@@ -81,12 +82,6 @@ export type RunContentProjection =
   | { kind: "ignored" }
   /** Caller owns this channel (chat:approval, chat:questionnaire, anything unknown). */
   | { kind: "unhandled" };
-
-export function ownRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 const ASSISTANT_AUTOMATION_DETAIL_KEYS = [
   "kind", "action", "taskId", "enabled", "name", "prompt", "cron", "timezone", "nextRunAt",

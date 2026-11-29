@@ -11,6 +11,7 @@ import {
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import type { Attachment } from "./types.js";
 import { MAX_ATTACHMENT_INLINE_BYTES } from "../../renderer/shared/attachment-contract.js";
+import { ownRecord } from "../shared/guards.js";
 
 export const MAX_AIDEN_REMOTE_ATTACHMENTS_PER_TURN = 10;
 export const MAX_AIDEN_REMOTE_ATTACHMENT_REQUEST_BYTES = 12 * 1_048_576;
@@ -54,11 +55,6 @@ interface PendingAttachmentRecord {
   reserved?: boolean;
 }
 
-function ownRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 function exactKeys(record: Record<string, unknown>, expected: ReadonlySet<string>): boolean {
   let count = 0;
