@@ -1027,6 +1027,7 @@
       "files": [
         "main/handlers/bot-issues.test.ts",
         "main/handlers/bot-health.test.ts",
+        "renderer/design/app-frame-error-card.test.tsx",
         "renderer/design/app-frame-feedback.test.ts",
         "renderer/design/app-route-picker.test.tsx",
         "renderer/design/use-app-save-feedback.test.tsx",

@@ -181,6 +181,11 @@ export function hideFrameError(frameId: string): void {
   update(frameId, (current) => (current.error && !current.errorHidden ? { ...current, errorHidden: true } : current));
 }
 
+/** The status row's Error label: the hidden card shows again. */
+export function showFrameError(frameId: string): void {
+  update(frameId, (current) => (current.errorHidden ? { ...current, errorHidden: false } : current));
+}
+
 export function markFrameUpdated(frameId: string): void {
   update(frameId, (current) => (current.updated ? current : { ...current, updated: true }));
 }

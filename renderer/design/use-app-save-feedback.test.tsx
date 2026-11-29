@@ -15,7 +15,7 @@ import { DESIGN_APP_SAVED_CHANNEL, type DesignAppSaved } from "../shared/design-
 import type { DesignFrame } from "../shared/design-canvas/schema";
 import { frameFeedback, noteFrameSignal, notePageError, resetFrameFeedbackForTests } from "./app-frame-feedback";
 import { deliverFrameReply, registerFrameProbe } from "./frame-probe";
-import { useAppSaveFeedback } from "./use-app-save-feedback";
+import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
 
 let clock = 10_000;
 const offs: Array<() => void> = [];
@@ -293,4 +293,23 @@ test("flag off: no listener, no toast, no expect-update", async () => {
   assert.deepEqual(posted, []);
   assert.deepEqual(toastText(), []);
   assert.equal(frameFeedback("f1").updated, false);
+});
+
+function Forget({ chatId, frames }: { chatId: string; frames: DesignFrame[] }) {
+  useForgetRemovedFrames(chatId, frames);
+  return null;
+}
+
+test("an app frame removed from the canvas forgets its error; another chat's canvas coming in forgets nothing (S181)", () => {
+  const error = { origin: "page" as const, kind: "error" as const, message: "Boom", more: 0 };
+  notePageError("app-a", error, 1);
+  notePageError("app-b", error, 1);
+  const view = render(<Forget chatId="chat-1" frames={[frame("app-a"), frame("app-b")]} />);
+  view.rerender(<Forget chatId="chat-1" frames={[frame("app-b")]} />);
+  assert.equal(frameFeedback("app-a").error, null);
+  assert.equal(frameFeedback("app-b").error?.message, "Boom");
+  view.rerender(<Forget chatId="chat-2" frames={[]} />);
+  assert.equal(frameFeedback("app-b").error?.message, "Boom", "a chat switch keeps it");
+  view.rerender(<Forget chatId="chat-1" frames={[frame("app-b")]} />);
+  assert.equal(frameFeedback("app-b").error?.message, "Boom");
 });

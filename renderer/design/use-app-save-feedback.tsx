@@ -22,7 +22,15 @@ import { useAppCapabilities } from "../lib/app-capabilities";
 import { designCanvasApi } from "../lib/ipc";
 import type { DesignAppSaved } from "../shared/design-canvas/app-saved";
 import type { DesignFrame } from "../shared/design-canvas/schema";
-import { clearFrameUpdated, frameFeedback, markFrameCounted, markFrameUpdated, noteFrameSignal, onFrameSignal } from "./app-frame-feedback";
+import {
+  clearFrameUpdated,
+  forgetFrameFeedback,
+  frameFeedback,
+  markFrameCounted,
+  markFrameUpdated,
+  noteFrameSignal,
+  onFrameSignal,
+} from "./app-frame-feedback";
 import { frameProbe, requestFromFrame } from "./frame-probe";
 
 /** The toast waits this long after the first frame counts, so the frames of one HMR gather (S154). */
@@ -153,4 +161,20 @@ export function useAppSaveFeedback(input: {
       saves.clear();
     };
   }, [designLive, workspaceId]);
+}
+
+/**
+ * S181: an app frame removed from this chat's canvas forgets its error and
+ * mark. Another chat's canvas coming in isn't a removal: those entries stay
+ * for when the chat comes back.
+ */
+export function useForgetRemovedFrames(chatId: string, frames: readonly DesignFrame[]): void {
+  const previous = React.useRef<{ chatId: string; ids: ReadonlySet<string> } | null>(null);
+  React.useEffect(() => {
+    const ids = new Set(frames.filter((frame) => frame.kind === "app").map((frame) => frame.id));
+    const last = previous.current;
+    previous.current = { chatId, ids };
+    if (!last || last.chatId !== chatId) return;
+    for (const id of last.ids) if (!ids.has(id)) forgetFrameFeedback(id);
+  }, [chatId, frames]);
 }

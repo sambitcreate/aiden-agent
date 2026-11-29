@@ -399,12 +399,13 @@ test("the focus guard goes away with the last app frame", async () => {
 // ── States over the last picture (D16, S77) ──
 
 test("each phase shows its sentence over the last picture, with only the button that phase offers", async () => {
-  const cases: Array<{ status: DesignAppStatus; text: string | RegExp; button?: string }> = [
+  const cases: Array<{ status: DesignAppStatus; text: string | RegExp; button?: string; buttons?: string[] }> = [
     { status: app({ phase: "stopped", origin: undefined, port: undefined }), text: "Not running", button: "Start app" },
     { status: app({ phase: "consent", origin: undefined }), text: "Waiting for you to allow the app to run" },
     { status: app({ phase: "installing", origin: undefined }), text: "Starting…" },
     { status: app({ phase: "starting", origin: undefined }), text: "Starting…" },
-    { status: app({ phase: "crashed", origin: undefined, exitCode: 1 }), text: "The app's dev server stopped.", button: "Retry" },
+    // 4b (S158): a crash is the server card, with its actions.
+    { status: app({ phase: "crashed", origin: undefined, exitCode: 1 }), text: "The app's dev server stopped (exit code 1).", buttons: ["Fix with Aiden", "Copy", "Retry"] },
     { status: app({ phase: "stopped", origin: undefined, problem: { problem: "exposed" } }), text: /listened beyond this computer/u },
     {
       status: app({ phase: "stopped", origin: undefined, source: "attached", url: "http://127.0.0.1:4321" }),
@@ -412,7 +413,7 @@ test("each phase shows its sentence over the last picture, with only the button 
       button: "Connect",
     },
   ];
-  for (const { status, text, button } of cases) {
+  for (const { status, text, button, buttons: offered } of cases) {
     const frame = appFrame();
     designFrameSnapshots.set(frame.id, 0, "data:image/png;base64,SNAP");
     const { mounts } = setup({ apps: [status] });
@@ -420,7 +421,7 @@ test("each phase shows its sentence over the last picture, with only the button 
     assert.ok(await screen.findByText(text), `${status.phase}: ${String(text)}`);
     assert.equal(document.querySelector("img")?.getAttribute("src"), "data:image/png;base64,SNAP", "over the last picture");
     const buttons = screen.queryAllByRole("button").map((entry) => entry.textContent);
-    assert.deepEqual(buttons, button ? [button] : [], `${status.phase} offers ${button ?? "nothing"}`);
+    assert.deepEqual(buttons, offered ?? (button ? [button] : []), `${status.phase} offers ${button ?? "nothing"}`);
     assert.equal(mounts().length, 0, "nothing mounts while the app isn't running");
     assert.equal(iframes().length, 0);
     unmount();
@@ -724,12 +725,16 @@ test("the in-app path comes only from this frame's own page, and an error label 
   assert.ok(screen.getByText("/pricing/annual"));
 
   post(guest, { type: "aiden-app:error", kind: "error", message: "Boom ‮ here" });
+  // 4b (S158): the error card shows the escaped message; the parser drops the bidi override and squashes the space.
+  const card = screen.getByRole("group", { name: "Error in this page" });
+  assert.ok(within(card).getByText("Boom here"));
+  fireEvent.click(within(card).getByRole("button", { name: "Show page" }));
+  assert.equal(screen.queryByRole("group", { name: "Error in this page" }), null);
   const label = screen.getByRole("button", { name: "Error" });
   label.focus();
   assert.equal(document.activeElement === label, true, "the label is a button the keyboard reaches");
   fireEvent.click(label);
-  // 4b: the parser drops the bidi override and squashes the space (S149, pageText).
-  assert.ok(await screen.findByText("Boom here"));
+  assert.ok(screen.getByRole("group", { name: "Error in this page" }), "the label shows the card again");
 });
 
 test("a flood of bridge messages is cut to 60 a second", async () => {
@@ -822,7 +827,7 @@ test("a new mount's blocked label doesn't list the dialogs an earlier mount supp
   assert.equal(screen.queryByText(/Dialogs are turned off/u)?.textContent ?? null, null);
 });
 
-test("double-clicking the blocked or error label opens it without entering the frame", async () => {
+test("double-clicking the blocked label, the error card or the Error label doesn't enter the frame", async () => {
   const frame = appFrame();
   let entered = 0;
   const { mounts } = setup();
@@ -831,6 +836,9 @@ test("double-clicking the blocked or error label opens it without entering the f
   notify({ kind: "blocked", frameId: frame.id, mountToken: mounts()[0]!.mountToken, count: 1, hosts: ["example.com"] });
   post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
   fireEvent.doubleClick(await screen.findByRole("button", { name: "1 blocked" }));
+  // 4b: the error card, and the Error label once the card is hidden.
+  fireEvent.doubleClick(screen.getByRole("group", { name: "Error in this page" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show page" }));
   fireEvent.doubleClick(screen.getByRole("button", { name: "Error" }));
   assert.equal(entered, 0);
 });
@@ -1064,7 +1072,7 @@ test("3c: the end of a resize announces the final size once", () => {
   setup();
   const frame = appFrame();
   const view = render(<NodeHarness frame={frame} designLive />);
-  const said = () => document.querySelector('[aria-live="polite"]')!.textContent;
+  const said = () => screen.getByRole("status").textContent;
   assert.equal(said(), "");
   view.rerender(<NodeHarness frame={frame} designLive activeResize={{ frameId: frame.id, side: "right" }} />);
   const dragged = { ...frame, viewport: { width: 1180, height: 800 }, w: 590 };
@@ -1247,4 +1255,412 @@ test("4b: the dot clears after 1 s at least half in view with the window focused
   } finally {
     document.hasFocus = hasFocus;
   }
+});
+
+// ── Phase 4b (S156–S161, S179, S188, N1, N3): error frames and Fix with Aiden ──
+
+const pageCardOf = () => screen.queryByRole("group", { name: "Error in this page" });
+const settle = (ms = APP_FRAME_CAPTURE_SETTLE_MS + 150) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+const announced = () => document.querySelector("[data-app-frame-announcement]")?.textContent ?? "";
+const chipsOf = async () => (await import("../element-chip-store")).peekDesignElementChips("chat-1")?.chips ?? [];
+const pointsUsed = (calls: BotTestIpcCall[]) => calls.filter((call) => call.channel === "designCanvas:pointUsed").map((call) => call.args[1]);
+
+async function erroringFrame(options: Parameters<typeof setup>[0] = {}, props: Partial<AppFrameProps> = {}) {
+  const { clearDesignElementChips } = await import("../element-chip-store");
+  clearDesignElementChips("chat-1");
+  const frame = props.frame ?? appFrame();
+  designFrameSnapshots.set(frame.id, 0, "data:image/png;base64,SNAP");
+  const ipc = setup(options);
+  const view = render(<Harness {...props} frame={frame} />);
+  const iframe = await liveIframe();
+  const { guest } = giveWindow(iframe);
+  return { ...ipc, ...view, frame, iframe, guest };
+}
+
+function deferred<T>() {
+  let resolve: (value: T) => void = noop;
+  const promise = new Promise<T>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+function logLines(count: number, width = 40) {
+  return Array.from({ length: count }, (_, index) => `line ${index} ${"x".repeat(width)}`);
+}
+
+test("4b: a page error shows the card over the last picture with the message, +2 more after two more errors, and the first message kept", async () => {
+  const { guest } = await erroringFrame();
+  post(guest, { type: "aiden-app:error", kind: "error", message: "First" });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Second" });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Third" });
+  const card = pageCardOf()!;
+  assert.ok(within(card).getByText("First"));
+  assert.ok(within(card).getByText("+2 more"));
+  assert.equal(within(card).queryByText("Third"), null);
+  assert.equal(document.querySelector("img")?.getAttribute("src"), "data:image/png;base64,SNAP", "the last good picture stays under the card");
+});
+
+test("4b: an hmr with no error after it clears the card 500 ms later; an error within those 500 ms replaces it and resets more", async () => {
+  const { guest } = await erroringFrame();
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Old" });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Old again" });
+  assert.ok(within(pageCardOf()!).getByText("+1 more"));
+  post(guest, { type: "aiden-app:hmr" });
+  await settle(200);
+  post(guest, { type: "aiden-app:error", kind: "error", message: "New" });
+  const card = pageCardOf()!;
+  assert.ok(within(card).getByText("New"));
+  assert.equal(within(card).queryByText(/more$/u), null);
+  post(guest, { type: "aiden-app:hmr" });
+  await settle(300);
+  assert.ok(pageCardOf(), "not yet");
+  await settle(350);
+  assert.equal(pageCardOf(), null);
+});
+
+test("4b: a load-failed -102 shows The page didn't load with its fixed sentence, Reload reloads, and the next ready clears it", async () => {
+  const { frame, iframe, guest, mounts } = await erroringFrame();
+  notify({ kind: "load-failed", frameId: frame.id, mountToken: mounts()[0]!.mountToken, reason: "network", code: -102 });
+  const card = screen.getByRole("group", { name: "The page didn't load" });
+  assert.ok(within(card).getByText("The app's server refused the connection."));
+  iframe.src = "about:blank";
+  fireEvent.click(within(card).getByRole("button", { name: "Reload" }));
+  assert.equal(iframes()[0]!.src, `${ORIGIN}/pricing`);
+  assert.ok(screen.getByRole("group", { name: "The page didn't load" }), "Reload alone doesn't clear it");
+  post(guest, { type: "aiden-app:ready" });
+  assert.equal(screen.queryByRole("group", { name: "The page didn't load" }), null);
+});
+
+test("4b: an http 500 card isn't cleared by an hmr or a load, only a ready, and no picture is taken for that load", async () => {
+  onCanvasRect();
+  const { frame, iframe, guest, mounts, calls } = await erroringFrame();
+  notify({ kind: "load-failed", frameId: frame.id, mountToken: mounts()[0]!.mountToken, reason: "http", status: 500 });
+  assert.ok(screen.getByText("The app answered 500 for /pricing."));
+  fireEvent.load(iframe);
+  post(guest, { type: "aiden-app:hmr" });
+  await settle(700);
+  assert.ok(screen.getByRole("group", { name: "The page didn't load" }));
+  assert.equal(captures(calls), 0);
+  post(guest, { type: "aiden-app:ready" });
+  assert.equal(screen.queryByRole("group", { name: "The page didn't load" }), null);
+});
+
+test("4b: a frame retired from the live set while it shows an error card keeps its last good picture (N1)", async () => {
+  onCanvasRect();
+  const { frame, iframe, guest, calls, rerender } = await erroringFrame();
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
+  fireEvent.load(iframe);
+  post(guest, { type: "aiden-app:ready" });
+  await settle(100);
+  rerender(<Harness frame={frame} live={false} />);
+  await settle();
+  assert.equal(captures(calls), 0, "no picture of the card or the broken page");
+  assert.equal(iframes().length, 0);
+  assert.equal(document.querySelector("img")?.getAttribute("src"), "data:image/png;base64,SNAP");
+});
+
+test("4b: a reload's load paired with the previous document's ready takes no picture (N1)", async () => {
+  onCanvasRect();
+  const { frame, iframe, guest, mounts, calls } = await erroringFrame();
+  fireEvent.load(iframe);
+  post(guest, { type: "aiden-app:ready" });
+  await settle();
+  assert.equal(captures(calls), 1);
+  // Main puts the frame back: a new document, whose load arrives before its ready.
+  notify({ kind: "navigation-restore", frameId: frame.id, mountToken: mounts()[0]!.mountToken });
+  await settle(700);
+  fireEvent.load(iframes()[0]!);
+  await settle();
+  assert.equal(captures(calls), 1, "the old document's ready doesn't pair with the new load");
+  post(guest, { type: "aiden-app:ready" });
+  // Pictures are at least 2 s apart.
+  await waitFor(() => assert.equal(captures(calls), 2), { timeout: 2500 });
+});
+
+test("4b: while the card shows an hmr takes no picture; after it clears, the next load does", async () => {
+  onCanvasRect();
+  const { iframe, guest, calls } = await erroringFrame();
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
+  fireEvent.load(iframe);
+  post(guest, { type: "aiden-app:ready" });
+  post(guest, { type: "aiden-app:hmr" });
+  await settle(900);
+  assert.equal(pageCardOf(), null, "the ready and hmr cleared it");
+  assert.equal(captures(calls), 0);
+  iframe.src = `${ORIGIN}/pricing`;
+  fireEvent.load(iframe);
+  post(guest, { type: "aiden-app:ready" });
+  await settle();
+  assert.equal(captures(calls), 1);
+});
+
+test("4b: a remount of the frame keeps its error, and a route change clears it", async () => {
+  const { frame, guest, unmount } = await erroringFrame();
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Kept" });
+  unmount();
+  const view = render(<Harness frame={frame} />);
+  await liveIframe();
+  assert.ok(within(pageCardOf()!).getByText("Kept"));
+  view.rerender(<Harness frame={{ ...frame, route: "/about" }} />);
+  await waitFor(() => assert.equal(pageCardOf(), null));
+  const { frameFeedback } = await import("../app-frame-feedback");
+  assert.equal(frameFeedback(frame.id).error, null);
+});
+
+test("4b: Show page hides the card for that error; the Error label reopens it; a new error shows it again", async () => {
+  const { guest } = await erroringFrame();
+  post(guest, { type: "aiden-app:error", kind: "error", message: "One" });
+  fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Show page" }));
+  assert.equal(pageCardOf(), null);
+  post(guest, { type: "aiden-app:error", kind: "error", message: "One more" });
+  assert.equal(pageCardOf(), null, "a further error of the same run stays hidden");
+  fireEvent.click(screen.getByRole("button", { name: "Error" }));
+  assert.ok(within(pageCardOf()!).getByText("+1 more"));
+  fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Show page" }));
+  post(guest, { type: "aiden-app:hmr" });
+  await settle(650);
+  assert.equal(screen.queryByRole("button", { name: "Error" }), null, "cleared");
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Two" });
+  assert.ok(within(pageCardOf()!).getByText("Two"));
+});
+
+test("4b: the card shows file:line only after main resolved it, and otherwise Source not found in the app's files.", async () => {
+  const answer = deferred<unknown>();
+  const { guest, calls } = await erroringFrame({ extra: { "designCanvas:elementSource": () => answer.promise } });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/Probe.tsx", line: 12 } });
+  const card = pageCardOf()!;
+  assert.equal(within(card).queryByText("src/Probe.tsx:12"), null);
+  assert.equal(within(card).queryByText("Source not found in the app's files."), null, "nothing while main resolves it");
+  const asked = calls.find((call) => call.channel === "designCanvas:elementSource");
+  assert.deepEqual(asked?.args[1], { frameId: asked?.args[1] && (asked.args[1] as { frameId: string }).frameId, path: "src/Probe.tsx", line: 12 });
+  await act(async () => answer.resolve({ path: "src/Probe.tsx", line: 12 }));
+  assert.ok(await within(card).findByText("src/Probe.tsx:12"));
+  cleanup();
+
+  const none = await erroringFrame({ extra: { "designCanvas:elementSource": () => null } });
+  post(none.guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/Gone.tsx", line: 3 } });
+  assert.ok(await screen.findByText("Source not found in the app's files."));
+  assert.equal(screen.queryByText(/src\/Gone\.tsx/u), null);
+});
+
+test("4b: an at of .env never reaches elementSource", async () => {
+  const { guest, calls } = await erroringFrame();
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: ".env", line: 1 } });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "../../x.tsx", line: 1 } });
+  assert.ok(pageCardOf());
+  await settle(50);
+  assert.equal(calls.filter((call) => call.channel === "designCanvas:elementSource").length, 0);
+  assert.equal(screen.queryByText(/\.env/u), null);
+});
+
+test("4b: Fix with Aiden adds one error chip, announces it and sends ask once; again says Already in your message and sends nothing", async () => {
+  const { frame, guest, calls } = await erroringFrame({ extra: { "designCanvas:elementSource": () => ({ path: "src/App.tsx", line: 4 }) } });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 } });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Again" });
+  await within(pageCardOf()!).findByText("src/App.tsx:4");
+  fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Fix with Aiden" }));
+  await waitFor(async () => assert.equal((await chipsOf()).length, 1));
+  const [chip] = await chipsOf();
+  assert.deepEqual({ ...chip, id: undefined }, {
+    kind: "error",
+    id: undefined,
+    origin: "page",
+    appRoot: ".",
+    frameId: frame.id,
+    frameTitle: "Pricing",
+    route: "/pricing",
+    viewport: { width: 1280, height: 800 },
+    look: "light",
+    message: "Boom",
+    source: "src/App.tsx:4",
+    more: 1,
+  });
+  assert.equal(announced(), "Added the error to your message");
+  assert.deepEqual(pointsUsed(calls), [{ action: "ask" }]);
+  fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Fix with Aiden" }));
+  await waitFor(() => assert.equal(announced(), "Already in your message"));
+  assert.equal((await chipsOf()).length, 1);
+  assert.deepEqual(pointsUsed(calls), [{ action: "ask" }]);
+});
+
+test("4b: Copy writes the one-line reference", async () => {
+  const copied: string[] = [];
+  const clipboard = Object.getOwnPropertyDescriptor(window.navigator, "clipboard");
+  Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
+  try {
+    const { guest } = await erroringFrame({ extra: { "designCanvas:elementSource": () => ({ path: "src/App.tsx", line: 4 }) } });
+    post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 } });
+    await within(pageCardOf()!).findByText("src/App.tsx:4");
+    fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Copy" }));
+    await waitFor(() => assert.deepEqual(copied, ["Boom · src/App.tsx:4 · /pricing"]));
+    assert.equal(announced(), "Copied the error");
+  } finally {
+    if (clipboard) Object.defineProperty(window.navigator, "clipboard", clipboard);
+    else delete (window.navigator as { clipboard?: unknown }).clipboard;
+  }
+});
+
+test("4b: a crash shows the server card instead of a page error, with the last output and Retry", async () => {
+  const lines = logLines(3);
+  const { guest, calls } = await erroringFrame({
+    extra: {
+      "designApp:logs": () => ({ run: "r1", text: `${lines.join("\n")}\n`, from: 0, next: 200, end: 200, truncated: false }),
+      "designApp:retry": () => app({ phase: "starting", origin: undefined, revision: 12 }),
+    },
+  });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Page boom" });
+  assert.ok(pageCardOf());
+  act(() => emitBotTestNotification("designApp:status", snapshotOf(app({ phase: "crashed", origin: undefined, exitCode: 1, since: 501, revision: 11 }))));
+  const card = await screen.findByRole("group", { name: "The app's dev server stopped" });
+  assert.equal(pageCardOf(), null);
+  assert.ok(within(card).getByText("The app's dev server stopped (exit code 1)."));
+  const region = await within(card).findByRole("region", { name: "Last output" });
+  assert.deepEqual(
+    Array.from(region.children).map((line) => line.textContent),
+    lines,
+  );
+  assert.equal(announced(), "Error in Pricing", "the crash itself announces nothing per frame (the page error did)");
+  fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert.deepEqual(calls.find((call) => call.channel === "designApp:retry")?.args, ["chat-1", "."]));
+});
+
+test("4b: logs of 40 KiB are read once; logs of 200 KiB are read twice, the second from the last 16 KiB (S188)", async () => {
+  const small = logLines(900).join("\n");
+  const reads: unknown[] = [];
+  setup({
+    apps: [app({ phase: "crashed", origin: undefined, exitCode: 1, since: 601 })],
+    extra: {
+      "designApp:logs": (_chat, _root, options) => {
+        reads.push(options);
+        return { run: "r1", text: small, from: 0, next: small.length, end: small.length, truncated: false };
+      },
+    },
+  });
+  render(<Harness frame={appFrame()} />);
+  const region = await screen.findByRole("region", { name: "Last output" });
+  assert.equal(region.children.length, 20);
+  assert.equal(region.lastElementChild?.textContent, `line 899 ${"x".repeat(40)}`);
+  assert.deepEqual(reads, [{ after: 0 }]);
+  cleanup();
+
+  const big: unknown[] = [];
+  const tail = logLines(30, 500);
+  setup({
+    apps: [app({ phase: "crashed", origin: undefined, exitCode: 1, since: 602 })],
+    extra: {
+      "designApp:logs": (_chat, _root, options) => {
+        big.push(options);
+        return (options as { after: number }).after === 0
+          ? { run: "r2", text: "head\n".repeat(1000), from: 0, next: 65_536, end: 204_800, truncated: false }
+          : { run: "r2", text: tail.join("\n").slice(-16_384), from: 188_416, next: 204_800, end: 204_800, truncated: false };
+      },
+    },
+  });
+  render(<Harness frame={appFrame()} />);
+  const last = await screen.findByRole("region", { name: "Last output" });
+  assert.deepEqual(big, [{ after: 0 }, { after: 204_800 - 16_384, run: "r2" }]);
+  assert.equal(last.lastElementChild?.textContent, tail[tail.length - 1]);
+  assert.equal(Array.from(last.children).some((line) => line.textContent === "head"), false);
+});
+
+test("4b: the server card's Fix with Aiden carries the cleaned last lines, and Copy puts them below the line", async () => {
+  const copied: string[] = [];
+  const clipboard = Object.getOwnPropertyDescriptor(window.navigator, "clipboard");
+  Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
+  try {
+    const { clearDesignElementChips } = await import("../element-chip-store");
+    clearDesignElementChips("chat-1");
+    setup({
+      apps: [app({ phase: "crashed", origin: undefined, exitCode: 1, since: 701 })],
+      extra: { "designApp:logs": () => ({ run: "r1", text: "VITE ready\n\n\u001b[31mError: EADDRINUSE\u001b[39m\n", from: 0, next: 60, end: 60, truncated: false }) },
+    });
+    render(<Harness frame={appFrame()} />);
+    const card = await screen.findByRole("group", { name: "The app's dev server stopped" });
+    await within(card).findByRole("region", { name: "Last output" });
+    fireEvent.click(within(card).getByRole("button", { name: "Fix with Aiden" }));
+    await waitFor(async () => assert.equal((await chipsOf()).length, 1));
+    const [chip] = await chipsOf();
+    assert.equal(chip!.kind, "error");
+    assert.deepEqual((chip as { logs?: string[] }).logs, ["VITE ready", "Error: EADDRINUSE"]);
+    fireEvent.click(within(card).getByRole("button", { name: "Copy" }));
+    await waitFor(() => assert.deepEqual(copied, ["The app's dev server stopped (exit code 1). · /pricing\nVITE ready\nError: EADDRINUSE"]));
+  } finally {
+    if (clipboard) Object.defineProperty(window.navigator, "clipboard", clipboard);
+    else delete (window.navigator as { clipboard?: unknown }).clipboard;
+  }
+});
+
+test("4b: Fix with Aiden pressed, then a chip clear during the log read, adds nothing (N3)", async () => {
+  const { clearDesignElementChips } = await import("../element-chip-store");
+  clearDesignElementChips("chat-1");
+  const pending: Array<() => void> = [];
+  const answer = { run: "r1", text: "Error: boom\n", from: 0, next: 12, end: 12, truncated: false };
+  const { calls } = setup({
+    apps: [app({ phase: "crashed", origin: undefined, exitCode: 1, since: 801 })],
+    extra: { "designApp:logs": () => new Promise((resolve) => pending.push(() => resolve(answer))) },
+  });
+  render(<Harness frame={appFrame()} />);
+  const card = await screen.findByRole("group", { name: "The app's dev server stopped" });
+  fireEvent.click(within(card).getByRole("button", { name: "Fix with Aiden" }));
+  await waitFor(() => assert.ok(pending.length >= 2, "the card's read and the chip's read"));
+  clearDesignElementChips("chat-1");
+  await act(async () => {
+    for (const release of pending) release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  assert.equal((await chipsOf()).length, 0);
+  assert.deepEqual(pointsUsed(calls), []);
+  assert.notEqual(announced(), "Added the error to your message");
+});
+
+test("4b: an attached server's card says Aiden can't see its output, reads none, and its chip has no logs", async () => {
+  const { clearDesignElementChips } = await import("../element-chip-store");
+  clearDesignElementChips("chat-1");
+  const { calls } = setup({ apps: [app({ phase: "crashed", origin: undefined, source: "attached", url: ORIGIN, since: 901 })] });
+  render(<Harness frame={appFrame()} />);
+  const card = await screen.findByRole("group", { name: "The app's dev server stopped" });
+  assert.ok(within(card).getByText("Aiden can't see this server's output."));
+  fireEvent.click(within(card).getByRole("button", { name: "Fix with Aiden" }));
+  await waitFor(async () => assert.equal((await chipsOf()).length, 1));
+  assert.equal("logs" in (await chipsOf())[0]!, false);
+  assert.equal(calls.filter((call) => call.channel === "designApp:logs").length, 0);
+});
+
+test("4b: the card is a group labelled by its heading, its buttons are reachable with Tab, and a new page error announces once", async () => {
+  const { guest } = await erroringFrame();
+  assert.equal(announced(), "");
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
+  const card = pageCardOf()!;
+  for (const button of within(card).getAllByRole("button")) {
+    assert.equal((button as HTMLButtonElement).disabled, false);
+    assert.ok(button.tabIndex >= 0, `${button.textContent} is in the tab order`);
+  }
+  assert.equal(announced(), "Error in Pricing");
+  const region = document.querySelector("[data-app-frame-announcement]")!;
+  let changes = 0;
+  const observer = new MutationObserver((records) => (changes += records.length));
+  observer.observe(region, { childList: true, characterData: true, subtree: true });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "More" });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Even more" });
+  await settle(20);
+  observer.disconnect();
+  assert.equal(changes, 0, "a further error of the same run says nothing");
+});
+
+test("4b: an error while the frame is entered leaves it and makes the iframe inert; double-clicking the card doesn't enter; Show page makes it enterable again", async () => {
+  let left = 0;
+  let entered = 0;
+  const frame = appFrame();
+  setup();
+  const view = render(<Harness frame={frame} entered onLeave={() => (left += 1)} onEnter={() => (entered += 1)} />);
+  const { guest } = giveWindow(await liveIframe());
+  assert.equal(iframes()[0]!.hasAttribute("inert"), false);
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
+  await waitFor(() => assert.ok(left >= 1));
+  assert.equal(iframes()[0]!.hasAttribute("inert"), true);
+  view.rerender(<Harness frame={frame} onLeave={() => (left += 1)} onEnter={() => (entered += 1)} />);
+  fireEvent.doubleClick(pageCardOf()!);
+  assert.equal(entered, 0);
+  fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Show page" }));
+  fireEvent.doubleClick(iframes()[0]!);
+  assert.equal(entered, 1);
 });

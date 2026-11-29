@@ -65,7 +65,7 @@ import { appRoutePlacer, type AppRouteSource } from "./app-route-picker";
 import { useAppPageActions } from "./app-page-actions";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { selectLiveFrames } from "./live-set-core";
-import { useAppSaveFeedback } from "./use-app-save-feedback";
+import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
 import {
   DesignNodeContext,
   DESIGN_DEFAULT_WIDTH,
@@ -514,6 +514,7 @@ function LoadedDesignCanvas({
     [focusCanvas],
   );
   useAppSaveFeedback({ chatId, workspaceId, pageFrames: savePageFrames, live, fit: fitSaved });
+  useForgetRemovedFrames(chatId, doc.frames);
   // 4a (S118): Inspect, a canvas tool beside Comment.
   const inspect = useDesignInspect({
     chatId,

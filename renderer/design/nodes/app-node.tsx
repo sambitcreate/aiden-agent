@@ -16,7 +16,7 @@ import * as React from "react";
 import { CanvasNodeChrome } from "../../canvas";
 import { Button, Popover, PopoverContent, PopoverTrigger, toast } from "../../components/ui";
 import { useAppCapabilities } from "../../lib/app-capabilities";
-import { designAppApi, designCanvasApi } from "../../lib/ipc";
+import { designAppApi, designCanvasApi, readLastLogLines } from "../../lib/ipc";
 import { cn } from "../../lib/ui-utils";
 import { parseAppBridgeMessage, postToAppPage, type AppBridgeCommand } from "../../shared/design-canvas/app-bridge-messages";
 import {
@@ -28,7 +28,8 @@ import {
   isAppFrameId,
   isAppRoute,
 } from "../../shared/design-canvas/app-frame";
-import { APP_FRAME_BLOCKED_HOSTS, type AppFrameDialogKind, type DesignAppFrameMountResult } from "../../shared/design-canvas/app-frame-events";
+import { APP_FRAME_BLOCKED_HOSTS, type AppFrameDialogKind, type DesignAppFrameEvent, type DesignAppFrameMountResult } from "../../shared/design-canvas/app-frame-events";
+import { errorReference, loadFailureSentence, serverStoppedSentence, type DesignAppFrameError } from "../../shared/design-canvas/app-frame-errors";
 import { designMinSize, type DesignFrame } from "../../shared/design-canvas/schema";
 import {
   consentDisplayText,
@@ -42,7 +43,20 @@ import { AppViewportRulerToolbar } from "../app-viewport-ruler";
 import { useDesignAppsSnapshot } from "../design-app-chip";
 import { captureFrameSnapshot, designFrameSnapshots, useFrameSnapshot } from "../frame-snapshots";
 import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "../frame-probe";
-import { clearFrameUpdated, forgetFrameFeedback, noteFrameSignal, notePageError, useFrameFeedback } from "../app-frame-feedback";
+import {
+  clearFrameUpdated,
+  frameFeedback,
+  forgetFrameFeedback,
+  hideFrameError,
+  noteFrameSignal,
+  noteLoadFailed,
+  notePageError,
+  noteServerState,
+  showFrameError,
+  useFrameFeedback,
+} from "../app-frame-feedback";
+import { AppFrameErrorCard, type ErrorCardLogs, type ErrorCardSource } from "../app-frame-error-card";
+import { addErrorChip } from "../app-error-chips";
 import { pageGeometry } from "../frame-geometry";
 import { DESIGN_FRAME_HEADER_PX, useDesignNodeContext } from "./design-node-context";
 import { FrameActions } from "./frame-actions";
@@ -272,6 +286,7 @@ function useAppFrameEvents(
   mountToken: string | null,
   onOpenInBrowser: (url: string) => void,
   onRestore: () => void,
+  onLoadFailed: (event: Extract<DesignAppFrameEvent, { kind: "load-failed" }>) => void,
 ): { blocked: number; hosts: string[]; dialogs: AppFrameDialogKind[] } {
   const [state, setState] = React.useState<{ token: string | null; blocked: number; hosts: string[]; dialogs: AppFrameDialogKind[] }>({
     token: null,
@@ -281,9 +296,11 @@ function useAppFrameEvents(
   });
   const openRef = React.useRef(onOpenInBrowser);
   const restoreRef = React.useRef(onRestore);
+  const loadFailedRef = React.useRef(onLoadFailed);
   React.useLayoutEffect(() => {
     openRef.current = onOpenInBrowser;
     restoreRef.current = onRestore;
+    loadFailedRef.current = onLoadFailed;
   });
   React.useEffect(() => {
     if (mountToken === null) return;
@@ -303,6 +320,9 @@ function useAppFrameEvents(
       if (event.frameId !== frameId || event.mountToken !== mountToken) return;
       if (event.kind === "navigation-restore") {
         restoreRef.current();
+      } else if (event.kind === "load-failed") {
+        // 4b (S159): main saw the frame's own document fail; nothing here came from the page.
+        loadFailedRef.current(event);
       } else if (event.kind === "blocked") {
         // Main sends running totals for this mount.
         setState((current) =>
@@ -387,33 +407,64 @@ function BlockedLabel({ blocked, hosts, dialogs }: { blocked: number; hosts: str
   );
 }
 
-function ErrorLabel({ error }: { error: { message: string; at?: { path: string; line?: number } } }) {
+/** 4b (S158): the status row's Error label; it shows a card the person hid with Show page. */
+function ErrorLabel({ onShow }: { onShow(): void }) {
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button
-          variant="bar"
-          size="small"
-          className="nodrag text-status-red"
-          onPointerDown={(event) => event.stopPropagation()}
-          onDoubleClick={(event) => event.stopPropagation()}
-        >
-          Error
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 p-3">
-        <div className="flex flex-col gap-1 text-small">
-          <span className="whitespace-pre-wrap break-words text-primary">{consentDisplayText(error.message)}</span>
-          {error.at ? (
-            <span className="text-secondary">
-              {consentDisplayText(error.at.path)}{error.at.line ? `:${error.at.line}` : ""}
-            </span>
-          ) : null}
-          <span className="text-secondary">Reported by the page.</span>
-        </div>
-      </PopoverContent>
-    </Popover>
+    <Button
+      variant="bar"
+      size="small"
+      className="nodrag text-status-red"
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onClick={onShow}
+    >
+      Error
+    </Button>
   );
+}
+
+/** A crashed app's last output, read once per run and shared by every frame of it. */
+const crashLogs = new Map<string, Promise<string[]>>();
+function crashLogLines(chatId: string, app: DesignAppStatus): Promise<string[]> {
+  const key = [chatId, app.appRoot, app.since, app.revision].join("\n");
+  let lines = crashLogs.get(key);
+  if (!lines) {
+    lines = readLastLogLines(chatId, app.appRoot).catch(() => []);
+    crashLogs.set(key, lines);
+    if (crashLogs.size > 16) crashLogs.delete(crashLogs.keys().next().value as string);
+  }
+  return lines;
+}
+
+/** The error card's source: main's name for a page error's `at`, resolved once per error (S157). */
+function useErrorSource(chatId: string, frameId: string, error: DesignAppFrameError | null): ErrorCardSource | undefined {
+  const at = error?.origin === "page" ? error.at : undefined;
+  const key = at ? `${at.path}\n${at.line ?? ""}` : null;
+  const [found, setFound] = React.useState<{ key: string; source: ErrorCardSource } | null>(null);
+  React.useEffect(() => {
+    if (key === null || !at) return;
+    let alive = true;
+    void designCanvasApi
+      .designElementSource(chatId, { frameId, path: at.path, ...(at.line !== undefined ? { line: at.line } : {}) })
+      .then(
+        (result) => (result && "path" in result ? result : null),
+        () => null,
+      )
+      .then((result) => {
+        if (!alive) return;
+        setFound({
+          key,
+          source: result ? { state: "found", text: result.line !== undefined ? `${result.path}:${result.line}` : result.path } : { state: "missing" },
+        });
+      });
+    return () => {
+      alive = false;
+    };
+    // `at` is read through its key.
+  }, [chatId, frameId, key]);
+  if (error?.origin !== "page") return undefined;
+  if (key === null) return { state: "missing" };
+  return found?.key === key ? found.source : { state: "pending" };
 }
 
 export type AppFrameProps = {
@@ -464,6 +515,10 @@ export function AppFrame({
   const scale = frame.scale ?? APP_DEFAULT_SCALE;
   const contentHeight = Math.max(0, frame.h - DESIGN_FRAME_HEADER_PX);
   const { snapshot } = useFrameSnapshot(frame.id, 0);
+  // 4b (S156): the frame's error and updated mark live in the feedback store, which outlives mounts.
+  const feedback = useFrameFeedback(frame.id);
+  const error = designLive ? feedback.error : null;
+  const cardError = error && !feedback.errorHidden ? error : null;
 
   // ── The app's status, with the instant rule for Start, Connect and Retry ──
   const base = snapshotOfApps ? appStatusFor(snapshotOfApps, appRoot) : null;
@@ -549,19 +604,27 @@ export function AppFrame({
   if (iframeKey !== null && retained?.key !== iframeKey) setRetained({ key: iframeKey, origin: origin!, token: token! });
   // The iframe went while the frame stayed live (the app stopped or moved): there's nothing left to retire.
   else if (iframeKey === null && live && retained !== null) setRetained(null);
+  // N1 (S169): this document's iframe load and bridge ready have both arrived.
+  const [readyDocument, setReadyDocument] = React.useState<string | null>(null);
+  const [stuckKey, setStuckKey] = React.useState<string | null>(null);
+  const currentKey = iframeKey ?? retained?.key ?? null;
   const retiring = useRetiringFrame({
     frameId: frame.id,
     version: 0,
     live,
-    showing: loadedKey !== null && loadedKey === (iframeKey ?? retained?.key),
+    // Retiring takes a picture: never of an error card, a stuck frame or a document that didn't load (N1).
+    showing:
+      loadedKey !== null && loadedKey === currentKey && readyDocument === currentKey && error === null && stuckKey !== currentKey,
     content: contentRef,
   });
   const shown = iframeKey !== null ? { key: iframeKey, origin: origin!, token: token! } : retiring ? retained : null;
   const loaded = shown !== null && loadedKey === shown.key;
 
   // Set when the page keeps leading out of the app and the frame stops putting it back (S1).
-  const [stuckKey, setStuckKey] = React.useState<string | null>(null);
   const stuck = shown !== null && stuckKey === shown.key;
+  // S179: a page or load card over a live page blocks the frame like a stuck one.
+  const pageCard = cardError !== null && cardError.origin !== "server" && shown !== null;
+  const blocked = stuck || pageCard;
 
   // Entering holds for the page that was on screen when the person entered:
   // once it goes (the app stopped, restarted or moved), or the frame is stuck
@@ -570,8 +633,8 @@ export function AppFrame({
   const [enteredKey, setEnteredKey] = React.useState<string | null>(null);
   if (entered && enteredKey === null && iframeKey !== null) setEnteredKey(iframeKey);
   else if (!entered && enteredKey !== null) setEnteredKey(null);
-  const inside = entered && iframeKey !== null && enteredKey === iframeKey && !stuck;
-  const stale = entered && (stuck || iframeKey === null || (enteredKey !== null && enteredKey !== iframeKey));
+  const inside = entered && iframeKey !== null && enteredKey === iframeKey && !blocked;
+  const stale = entered && (blocked || iframeKey === null || (enteredKey !== null && enteredKey !== iframeKey));
   const leaveRef = React.useRef(onLeave);
   React.useLayoutEffect(() => {
     leaveRef.current = onLeave;
@@ -580,7 +643,26 @@ export function AppFrame({
     if (stale) leaveRef.current();
   }, [stale]);
 
-  const requestCapture = useAppFrameCaptures(frame.id, contentRef, loaded && !stuck);
+  // S156: no picture while the frame shows an error; the last good one stays.
+  const requestCapture = useAppFrameCaptures(frame.id, contentRef, loaded && !stuck && error === null);
+  // N1 and review note 1: a load's picture waits for both the iframe's load and the page's ready, in
+  // either order. The pair resets after it fires; `readyDocument` stays until the document changes.
+  const seen = React.useRef<{ key: string | null; load: boolean; ready: boolean }>({ key: null, load: false, ready: false });
+  const markSeen = React.useCallback(
+    (key: string, kind: "load" | "ready") => {
+      if (seen.current.key !== key) seen.current = { key, load: false, ready: false };
+      seen.current[kind] = true;
+      if (!seen.current.load || !seen.current.ready) return;
+      seen.current = { key, load: false, ready: false };
+      setReadyDocument(key);
+      requestCapture();
+    },
+    [requestCapture],
+  );
+  const forgetDocument = React.useCallback((key: string | null) => {
+    seen.current = { key, load: false, ready: false };
+    setReadyDocument(null);
+  }, []);
 
   // S75: one document-level guard while any app frame shows a page. A layout
   // effect, so it is up in the same commit that puts the iframe in the DOM:
@@ -592,7 +674,6 @@ export function AppFrame({
   // ── The page's bridge: untrusted, bounded, 60 a second ──
   const [page, setPage] = React.useState<{ key: string; path: string | null }>({ key: "", path: null });
   // 4b (S156): the frame's error and updated mark live in the feedback store, which outlives mounts.
-  const feedback = useFrameFeedback(frame.id);
   useUpdatedDotClear(frame.id, designLive && feedback.updated, contentRef, now);
   // A new route (3b: canvas_update_frame or the picker retargets the frame)
   // starts clean: the old route's path, error, load and stuck state don't carry over.
@@ -605,6 +686,7 @@ export function AppFrame({
     setPage({ key: "", path: null });
     setLoadedKey(null);
     setStuckKey(null);
+    setReadyDocument(null);
   }
   const frameId = frame.id;
   // 4b (S156, S181): a new route forgets the old route's errors and mark; a remount keeps them.
@@ -659,6 +741,7 @@ export function AppFrame({
           if (readies.current.key !== shownKey) readies.current = { key: shownKey, count: 0 };
           readies.current.count += 1;
           noteFrameSignal(frameId, "ready", performance.now(), { counts: readies.current.count > 1 });
+          markSeen(shownKey, "ready");
           deliverFrameEvent(frameId, { type: "ready", pageKey: `${shownKey}#${pageLoads.current}` });
           return;
         case "route":
@@ -671,7 +754,8 @@ export function AppFrame({
           return;
         }
         case "hmr":
-          requestCapture();
+          // S156: an update under an error card takes no picture; the next load after it clears does.
+          if (frameFeedback(frameId).error === null) requestCapture();
           noteFrameSignal(frameId, "hmr", performance.now());
           deliverFrameEvent(frameId, { type: "hmr" });
           return;
@@ -706,7 +790,7 @@ export function AppFrame({
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [shownKey, shownOrigin, requestCapture, frameId]);
+  }, [shownKey, shownOrigin, requestCapture, frameId, markSeen]);
 
   // 4a (S122): the canvas's line to this page, while it is on screen.
   React.useLayoutEffect(() => {
@@ -793,17 +877,132 @@ export function AppFrame({
       forgetPath();
     }
     restores.current = { key: shownKey, count, lastAt: at, toPath: path !== null && path !== route };
+    forgetDocument(shownKey);
     iframe.src = `${shownOrigin}${path ?? route}`;
-  }, [shownOrigin, shownKey, route, forgetPath]);
+  }, [shownOrigin, shownKey, route, forgetPath, forgetDocument]);
   const reload = () => {
     const iframe = iframeRef.current;
     restores.current = { key: shownKey, count: 0, lastAt: null, toPath: false };
     stuckRef.current = false;
     forgetPath();
     setStuckKey(null);
+    forgetDocument(shownKey);
     if (iframe && shownOrigin !== null) iframe.src = `${shownOrigin}${route}`;
   };
-  const events = useAppFrameEvents(frame.id, shown?.token ?? null, onOpenInBrowser, restore);
+  const onLoadFailed = (event: Extract<DesignAppFrameEvent, { kind: "load-failed" }>) => {
+    forgetDocument(shownKey);
+    const failure = event.reason === "http" ? { reason: event.reason, status: event.status } : { reason: event.reason, code: event.code };
+    noteLoadFailed(frameId, loadFailureSentence(failure, route), performance.now());
+  };
+  const events = useAppFrameEvents(frame.id, shown?.token ?? null, onOpenInBrowser, restore, onLoadFailed);
+
+  // 4b (S156): the app's server crashed while this frame shows it; it clears when the phase moves on.
+  const crashed = designLive && app?.phase === "crashed";
+  const exitCode = app?.exitCode;
+  const exitSignal = app?.signal;
+  // Server beats every other error, so the card follows the phase at once; the store hears it for the minimap.
+  const serverError = React.useMemo<Extract<DesignAppFrameError, { origin: "server" }> | null>(
+    () =>
+      crashed
+        ? {
+            origin: "server",
+            message: serverStoppedSentence({ exitCode, signal: exitSignal }),
+            ...(typeof exitCode === "number" ? { exitCode } : {}),
+            ...(exitSignal ? { signal: exitSignal } : {}),
+          }
+        : null,
+    [crashed, exitCode, exitSignal],
+  );
+  const hasApp = app !== null && app !== undefined;
+  React.useEffect(() => {
+    if (designLive && hasApp) noteServerState(frameId, serverError);
+  }, [designLive, hasApp, serverError, frameId]);
+  const serverCard = serverError !== null;
+  const [logs, setLogs] = React.useState<{ key: string; lines: string[] } | null>(null);
+  const logsKey = serverCard && app ? `${app.appRoot}\n${app.since}\n${app.revision}` : null;
+  const attached = app?.source === "attached";
+  React.useEffect(() => {
+    if (logsKey === null || attached || !app) return;
+    let alive = true;
+    void crashLogLines(chatId, app).then((lines) => {
+      if (alive) setLogs({ key: logsKey, lines });
+    });
+    return () => {
+      alive = false;
+    };
+    // The key names the run; `app` is read for it.
+  }, [logsKey, attached, chatId]);
+  const cardLogs: ErrorCardLogs | undefined = !serverCard
+    ? undefined
+    : attached
+      ? { state: "unseen" }
+      : logs && logs.key === logsKey
+        ? { state: "lines", lines: logs.lines }
+        : { state: "loading" };
+  const cardSource = useErrorSource(chatId, frameId, error);
+  const sourceLine = cardSource?.state === "found" ? cardSource.text : undefined;
+
+  // 4b (S158): one polite announcement per new page or load error, never per "more"; a crash is the chip's (S183).
+  const [said, setSaid] = React.useState("");
+  const announced = React.useRef<string | null>(null);
+  const errorKey = error && error.origin !== "server" ? `${error.origin}\n${error.message}` : null;
+  React.useEffect(() => {
+    if (errorKey === null) {
+      announced.current = null;
+      return;
+    }
+    if (announced.current === errorKey) return;
+    announced.current = errorKey;
+    setSaid(`Error in ${frame.title}`);
+  }, [errorKey, frame.title]);
+  const announce = React.useCallback((text: string) => setSaid((previous) => (previous === text ? `${text}\u00a0` : text)), []);
+
+  const workspaceId = snapshotOfApps?.workspaceId;
+  const fixWithAiden = (shownError: DesignAppFrameError) => {
+    if (!workspaceId) return;
+    void addErrorChip({
+      chatId,
+      workspaceId,
+      chip: {
+        origin: shownError.origin,
+        appRoot,
+        frameId,
+        frameTitle: frame.title,
+        route,
+        viewport,
+        look: frame.colorScheme === "dark" ? "dark" : "light",
+        message: shownError.message,
+        ...(sourceLine ? { source: sourceLine } : {}),
+        ...(shownError.origin === "page" && shownError.more > 0 ? { more: shownError.more } : {}),
+      },
+      ...(shownError.origin === "server" && !attached ? { logs: { appRoot } } : {}),
+      announce,
+    });
+  };
+  const copyError = (shownError: DesignAppFrameError) => {
+    const text = errorReference({
+      message: shownError.message,
+      ...(sourceLine ? { source: sourceLine } : {}),
+      route,
+      ...(cardLogs?.state === "lines" ? { logs: cardLogs.lines } : {}),
+    });
+    void navigator.clipboard?.writeText(text).then(
+      () => announce("Copied the error"),
+      () => toast.error("Couldn't copy that."),
+    );
+  };
+  const errorCard = (shownError: DesignAppFrameError, onRetry?: () => void) => (
+    <AppFrameErrorCard
+      error={shownError}
+      source={cardSource}
+      logs={cardLogs}
+      onFix={() => fixWithAiden(shownError)}
+      onCopy={() => copyError(shownError)}
+      onShowPage={() => hideFrameError(frameId)}
+      onReload={reload}
+      onRetry={onRetry}
+    />
+  );
 
   // ── What the body shows ──
   let card: React.ReactNode = null;
@@ -825,19 +1024,25 @@ export function AppFrame({
       ) : null}
       {/* 3c (S92): with design live on, the device button names the size instead. */}
       {designLive ? null : <span>{`${viewport.width} × ${viewport.height}`}</span>}
-      {feedback.error?.origin === "page" ? <ErrorLabel error={feedback.error} /> : null}
+      {error && feedback.errorHidden ? <ErrorLabel onShow={() => showFrameError(frameId)} /> : null}
       <BlockedLabel {...events} />
     </>
   );
 
   // Only a page on screen in the live set can be entered (not a card, a picture or a retiring frame).
-  const enterable = card === null && live && iframeKey !== null && !stuck;
+  const enterable = card === null && live && iframeKey !== null && !blocked;
 
   let body: React.ReactNode;
   if (card !== null) {
     body = (
       <AppFrameCard title={frame.title} snapshot={snapshot}>
         <span className="text-strong text-secondary">{card}</span>
+      </AppFrameCard>
+    );
+  } else if (overlay && !shown && serverError) {
+    body = (
+      <AppFrameCard title={frame.title} snapshot={snapshot}>
+        {errorCard(serverError, overlay.action?.run)}
       </AppFrameCard>
     );
   } else if (overlay && !shown) {
@@ -887,7 +1092,7 @@ export function AppFrame({
               tabIndex={inside ? 0 : -1}
               onLoad={() => {
                 setLoadedKey(shown.key);
-                requestCapture();
+                markSeen(shown.key, "load");
               }}
               className="block border-0 bg-background"
               style={{
@@ -899,6 +1104,13 @@ export function AppFrame({
                 colorScheme: dark ? "dark" : "light",
               }}
             />
+          </div>
+        ) : null}
+        {pageCard && cardError && !stuck ? (
+          <div className="absolute inset-0">
+            <AppFrameCard title={frame.title} snapshot={snapshot}>
+              {errorCard(cardError)}
+            </AppFrameCard>
           </div>
         ) : null}
         {stuck ? (
@@ -951,6 +1163,11 @@ export function AppFrame({
         </div>
       </CanvasNodeChrome>
       {ruler ? ruler(pageBreakpoints) : null}
+      {designLive ? (
+        <span aria-live="polite" className="sr-only" data-app-frame-announcement>
+          {said}
+        </span>
+      ) : null}
     </div>
   );
 }
