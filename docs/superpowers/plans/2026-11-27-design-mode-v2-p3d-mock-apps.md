@@ -1159,7 +1159,19 @@ On `919fa115d`: main and security clean, with two minors; renderer one major and
 
 No E2E change: the round-2 fixes are covered by the chip and service unit tests.
 
-### Results
+### PR #1012 review (Pullfrog, 2026-11-29)
+
+Two P1 findings in the template's `vite.config.js`. Both fixed, test first:
+
+- **A link inside an alias could serve any file.** `realpathSync` checked only the alias root, and Vite's allow check compares the asked-for path. The new `aiden-serve-guard` plugin adds a middleware that runs before Vite's own and a `load` hook. It `realpath`s each file and answers 403 before any read unless:
+  - the real path sits in a served folder (the mock, an alias, the mock's `node_modules` or `.vite`);
+  - neither path is protected by Aiden's credential rule (the mock's `node_modules` and `.vite` are exempt).
+  - The tests cover links in an alias and in the design app that lead out of the workspace, to a workspace `.env`, to an unserved folder, and a linked folder, all with `?import`, `?raw` and `?url`. A link to another served alias is still served.
+  - In the tests, Vite's own checks already stop an import through the alias name, so the `load` hook is defence in depth.
+- **The deny list was narrower than the rule.** For example, `auth.json` was served. The rule's lists and patterns are now `PROTECTED_CREDENTIAL_RULE` in `model-file-policy.ts`, and `npm run design-app:credential-rule` generates that data into `vite.config.js`.
+  - Keeping the data in `vite.config.js` means the config still has no local import, and the launch fingerprint already covers that file, so no new template file was needed.
+  - The template's `isProtectedCredentialPath` must agree with Aiden's over a table, generated from the rule's own lists, of 2,000+ paths times three final kinds, and its data must equal Aiden's. Drift fails CI.
+  - The refactor of `model-file-policy.ts` changed no answers: the old and new rule give the same answer on 14,220 (path, kind) checks.
 
 Host (macOS), 2026-11-28 and 2026-11-29:
 
