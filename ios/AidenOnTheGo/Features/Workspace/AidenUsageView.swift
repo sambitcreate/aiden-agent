@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Usage: one figure for the last 30 days, its days as a heatmap, and the most
-/// used models, for All computers or one of them. All computers adds up each
-/// computer's own usage on the phone; a computer that can't answer shows its
-/// last figures, marked, and one with none is left out rather than counted as zero.
+/// Usage: one figure for this month (or the last 30 days on older computers),
+/// its days as a heatmap, spend by Bot, and the most used models, for All
+/// computers or one of them. All computers adds up each computer's own usage
+/// on the phone; a computer that can't answer shows its last figures, marked,
+/// and one with none is left out rather than counted as zero.
 struct AidenUsagePage: View {
     @State private var model: AidenUsageOverviewModel
     @Environment(\.aidenPalette) private var palette
@@ -18,16 +19,23 @@ struct AidenUsagePage: View {
 
     var body: some View {
         let readings = model.readings
-        let overview = AidenUsageOverview.make(readings)
+        let overview = AidenUsageOverview.make(readings, window: model.window)
+        let botSection = model.botSection
         ScrollViewReader { scroller in
-            page(overview, readings: readings, scroller: scroller)
+            page(overview, readings: readings, botSection: botSection, scroller: scroller)
         }
         .animation(reduceMotion ? nil : .spring(duration: 0.3), value: overview)
+        .animation(reduceMotion ? nil : .spring(duration: 0.3), value: botSection)
         .refreshable { await model.load(refresh: true) }
         .task(id: model.loadKey) { await model.load() }
     }
 
-    private func page(_ overview: AidenUsageOverview, readings: [AidenUsageHostReading], scroller: ScrollViewProxy) -> some View {
+    private func page(
+        _ overview: AidenUsageOverview,
+        readings: [AidenUsageHostReading],
+        botSection: AidenUsageBotSection,
+        scroller: ScrollViewProxy
+    ) -> some View {
         AidenLargeTitlePage("Usage") {
             if model.showsScopePicker {
                 scopeMenu
@@ -45,6 +53,7 @@ struct AidenUsagePage: View {
             } else {
                 heroCard(overview, readings: readings)
                 modelsSection(overview)
+                AidenUsageByBotSection(section: botSection)
                 if model.pickedMachine == nil, readings.count > 1 {
                     computersSection(readings, scroller: scroller)
                 }
@@ -102,20 +111,30 @@ struct AidenUsagePage: View {
 
     // MARK: Hero
 
+    /// This month's hosted cost leads when there is one; tokens then follow
+    /// as a row. Otherwise tokens lead, as they always do over 30 days.
     private func heroCard(_ overview: AidenUsageOverview, readings: [AidenUsageHostReading]) -> some View {
-        AidenGroupedCard(footer: heroFooter(readings)) {
+        AidenGroupedCard(footer: heroFooter(readings, overview: overview)) {
             VStack(alignment: .leading, spacing: AidenSpacing.l) {
-                AidenStatHero(
-                    value: AidenUsagePresentation.compactTokenCount(overview.totalTokens),
-                    caption: "Tokens · last 30 days",
-                    isPlaceholder: overview.isPlaceholder
-                )
-                .accessibilityLabel(
-                    overview.isPlaceholder
-                        ? Text("Tokens, last 30 days")
-                        : Text("\(overview.totalTokens.formatted()) tokens, last 30 days")
-                )
-                .contentTransition(reduceMotion ? .identity : .numericText())
+                if overview.leadsWithCost {
+                    AidenStatHero(value: overview.formattedCost(), caption: "Hosted cost · this month")
+                        .accessibilityLabel(Text("\(overview.formattedCost()) hosted cost, this month"))
+                        .contentTransition(reduceMotion ? .identity : .numericText())
+                        .accessibilityIdentifier("usage-hero-cost")
+                } else {
+                    AidenStatHero(
+                        value: AidenUsagePresentation.compactTokenCount(overview.totalTokens),
+                        caption: "Tokens · \(overview.windowPhrase)",
+                        isPlaceholder: overview.isPlaceholder
+                    )
+                    .accessibilityLabel(
+                        overview.isPlaceholder
+                            ? Text("Tokens, \(overview.windowPhrase)")
+                            : Text("\(overview.totalTokens.formatted()) tokens, \(overview.windowPhrase)")
+                    )
+                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .accessibilityIdentifier("usage-hero-tokens")
+                }
                 AidenHeatmap(
                     days: overview.isPlaceholder ? Self.placeholderDays : overview.days,
                     columns: 10,
@@ -128,6 +147,13 @@ struct AidenUsagePage: View {
             }
             .padding(.horizontal, AidenSettingsTokens.rowHPadding)
             .padding(.vertical, AidenSpacing.l)
+            if overview.leadsWithCost {
+                AidenSettingsRow(
+                    title: "Tokens",
+                    accessory: .value(Self.verbatim(AidenUsagePresentation.compactTokenCount(overview.totalTokens)))
+                )
+                .accessibilityIdentifier("usage-tokens-row")
+            }
         }
     }
 
@@ -139,17 +165,21 @@ struct AidenUsagePage: View {
     }
 
     /// Says when the figure leans on saved figures, or leaves a computer out.
-    private func heroFooter(_ readings: [AidenUsageHostReading]) -> LocalizedStringKey? {
+    private func heroFooter(_ readings: [AidenUsageHostReading], overview: AidenUsageOverview) -> LocalizedStringKey? {
         let saved = readings.filter(\.showsSavedFigures).map(\.label.name)
         let left = readings.filter { !$0.isCounted && $0.phase != .loading && $0.phase != .notShared }.map(\.label.name)
         let savedText = saved.formatted(.list(type: .and))
         let leftText = left.formatted(.list(type: .and))
-        switch (saved.isEmpty, left.isEmpty) {
-        case (false, false): return "Last saved figures from \(savedText). \(leftText) not counted yet."
-        case (false, true): return "Last saved figures from \(savedText)."
-        case (true, false): return "\(leftText) not counted yet."
-        case (true, true): return nil
+        var lines: [String] = []
+        if !saved.isEmpty { lines.append(String(localized: "Last saved figures from \(savedText).")) }
+        if !left.isEmpty { lines.append(String(localized: "\(leftText) not counted yet.")) }
+        if overview.leadsWithCost, overview.unpricedHostedRequests > 0 {
+            let count = overview.unpricedHostedRequests
+            lines.append(count == 1
+                ? String(localized: "1 hosted run has no listed price and isn’t in the cost.")
+                : String(localized: "\(count.formatted()) hosted runs have no listed price and aren’t in the cost."))
         }
+        return lines.isEmpty ? nil : Self.verbatim(lines.joined(separator: " "))
     }
 
     // MARK: Models
@@ -162,7 +192,7 @@ struct AidenUsagePage: View {
                     AidenSkeletonRow(showsIcon: false, titleWidth: [0.5, 0.4, 0.3][index], showsSubtitle: false)
                 }
             } else if overview.models.isEmpty {
-                AidenSettingsRow(title: "No runs in the last 30 days")
+                AidenSettingsRow(title: overview.window == .month ? "No runs this month" : "No runs in the last 30 days")
             } else {
                 ForEach(overview.models) { row in
                     AidenSettingsRow(

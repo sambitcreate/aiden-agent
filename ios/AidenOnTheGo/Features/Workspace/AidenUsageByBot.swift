@@ -1,0 +1,199 @@
+import Foundation
+
+/// One Bot's spend this billing month on one computer, named from that
+/// computer's Bot list.
+struct AidenUsageBotSpend: Equatable, Sendable {
+    let botId: String
+    let name: String
+    let avatar: AidenBotSemanticAvatar
+    let spentUsd: Double
+    let limitUsd: Double?
+
+    /// Joins `GET /spending/bots` with the computer's Bot list. A row whose
+    /// Bot isn't on the list has no name to show and is left out, as is one
+    /// that spent nothing; the rest keep the Mac's order, most spent first.
+    static func named(_ spending: AidenBotSpendingList, bots: [AidenBotSummary]) -> [AidenUsageBotSpend] {
+        let byId = Dictionary(bots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return spending.bots.compactMap { row in
+            guard row.spentUsd > 0, let bot = byId[row.botId] else { return nil }
+            return AidenUsageBotSpend(
+                botId: row.botId,
+                name: bot.name,
+                avatar: bot.avatar.semantic,
+                spentUsd: row.spentUsd,
+                limitUsd: row.limitUsd
+            )
+        }
+    }
+}
+
+/// A By Bot row on the Usage page.
+struct AidenUsageBotRow: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let avatar: AidenBotSemanticAvatar
+    let spentUsd: Double
+    let limitUsd: Double?
+    /// The computer the Bot is on, given when Bots from more than one show.
+    let machine: String?
+    /// Its computer can't answer this time, so this is the last spend it gave.
+    let isSaved: Bool
+
+    func amount(locale: Locale = .current) -> String {
+        spentUsd.formatted(.currency(code: "USD").locale(locale))
+    }
+
+    /// The line under the name: the computer, the limit, and whether the
+    /// amount is a saved one.
+    func detail(locale: Locale = .current) -> String? {
+        var parts: [String] = []
+        if let machine { parts.append(machine) }
+        if let limitUsd {
+            parts.append(String(localized: "\(limitUsd.formatted(.currency(code: "USD").locale(locale))) limit"))
+        }
+        if isSaved { parts.append(String(localized: "Last saved")) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// What the By Bot section shows.
+enum AidenUsageBotSection: Equatable {
+    /// No computer in scope gives spend by Bot, or no Bot spent anything.
+    case hidden
+    /// A computer that gives it is still answering and none has yet.
+    case loading
+    case rows([AidenUsageBotRow])
+
+    /// Each computer's spend, most spent first across them all. Computers are
+    /// named on the rows only when more than one has Bots that spent.
+    static func make(
+        _ spend: [(label: AidenMachineLabel, rows: [AidenUsageBotSpend], isSaved: Bool)],
+        isLoading: Bool
+    ) -> AidenUsageBotSection {
+        let spending = spend.filter { !$0.rows.isEmpty }
+        guard !spending.isEmpty else { return isLoading ? .loading : .hidden }
+        let namesMachines = spending.count > 1
+        let rows = spending.flatMap { host in
+            host.rows.map { row in
+                AidenUsageBotRow(
+                    id: "\(host.label.instanceId)/\(row.botId)",
+                    name: row.name,
+                    avatar: row.avatar,
+                    spentUsd: row.spentUsd,
+                    limitUsd: row.limitUsd,
+                    machine: namesMachines ? host.label.name : nil,
+                    isSaved: host.isSaved
+                )
+            }
+        }
+        return .rows(rows.sorted { ($0.spentUsd, $1.name) > ($1.spentUsd, $0.name) })
+    }
+}
+
+/// Asks each computer in scope for this billing month's spend by Bot. Only a
+/// computer that says it's the Aiden app (revision 71) and lets this phone
+/// read Bots is asked: `aiden serve` and older hosts don't serve it, so the
+/// section never waits on them. A computer that answers 404 anyway, or can't
+/// name its Bots, adds nothing; one that is offline shows its last answer.
+@MainActor
+@Observable
+final class AidenUsageBotSpendModel {
+    private enum Request: Equatable { case loading, answered, failed, unsupported }
+
+    private var requests: [String: Request] = [:]
+    /// Bumped when a computer's saved spend changes, so the section redraws.
+    private var revision = 0
+
+    @ObservationIgnored private let coordinator: AidenRemoteCoordinator
+    @ObservationIgnored private let memory: AidenUsageMemory
+    @ObservationIgnored private var sequence: [String: Int] = [:]
+
+    init(coordinator: AidenRemoteCoordinator, memory: AidenUsageMemory) {
+        self.coordinator = coordinator
+        self.memory = memory
+    }
+
+    /// True when this computer is expected to give spend by Bot.
+    static func isOffered(_ connection: AidenHostConnection?) -> Bool {
+        guard let connection, connection.installation.hasNegotiatedAccess(to: .botRead) else { return false }
+        return connection.server?.host?.kind == .desktop
+    }
+
+    func section(for machines: [AidenNewWorkMachine]) -> AidenUsageBotSection {
+        _ = revision
+        var isLoading = false
+        let spend = machines.compactMap { machine -> (label: AidenMachineLabel, rows: [AidenUsageBotSpend], isSaved: Bool)? in
+            let connection = coordinator.hosts.connection(for: machine.id)
+            let connected = connection?.connectionState == .connected
+            let request = requests[machine.id]
+            if connected, Self.isOffered(connection), request == nil || request == .loading { isLoading = true }
+            guard request != .unsupported, let rows = memory.botSpend(for: machine.id) else { return nil }
+            return (machine.label, rows, !connected || request == .failed)
+        }
+        return .make(spend, isLoading: isLoading)
+    }
+
+    func load(_ instanceIds: [String], refresh: Bool) async {
+        var due: [String] = []
+        for instanceId in instanceIds {
+            let connection = coordinator.hosts.connection(for: instanceId)
+            guard connection?.connectionState == .connected else {
+                requests[instanceId] = nil
+                continue
+            }
+            guard Self.isOffered(connection) else {
+                // Nothing to ask; a saved answer from before isn't kept.
+                if memory.botSpend(for: instanceId) != nil {
+                    memory.remember(botSpend: nil, for: instanceId)
+                    revision += 1
+                }
+                requests[instanceId] = .unsupported
+                continue
+            }
+            if refresh || requests[instanceId] == nil || requests[instanceId] == .failed { due.append(instanceId) }
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for instanceId in due {
+                group.addTask { await self.fetch(instanceId) }
+            }
+        }
+    }
+
+    private func fetch(_ instanceId: String) async {
+        guard let owner = try? coordinator.ownerContext(for: instanceId),
+              let client = try? coordinator.remoteClient(for: owner) else {
+            requests[instanceId] = .failed
+            return
+        }
+        let number = (sequence[instanceId] ?? 0) + 1
+        sequence[instanceId] = number
+        if requests[instanceId] != .answered { requests[instanceId] = .loading }
+        func isCurrent() -> Bool { sequence[instanceId] == number && coordinator.isLive(owner) }
+        do {
+            async let spending = client.botSpending()
+            async let list = client.bots()
+            let named = try await AidenUsageBotSpend.named(spending, bots: list.bots)
+            guard isCurrent() else { return }
+            memory.remember(botSpend: named, for: instanceId)
+            requests[instanceId] = .answered
+            revision += 1
+        } catch let error where aidenIsCancellation(error) {
+            if isCurrent(), requests[instanceId] == .loading { requests[instanceId] = nil }
+        } catch {
+            if await coordinator.handleCredentialRevocation(error, context: owner) {
+                memory.remember(botSpend: nil, for: instanceId)
+                requests[instanceId] = nil
+                revision += 1
+                return
+            }
+            guard isCurrent() else { return }
+            if case AidenRemoteClientError.server(404, _)? = error as? AidenRemoteClientError {
+                memory.remember(botSpend: nil, for: instanceId)
+                requests[instanceId] = .unsupported
+                revision += 1
+                return
+            }
+            requests[instanceId] = .failed
+        }
+    }
+}
