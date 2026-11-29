@@ -24,7 +24,16 @@ import {
 
 export const CONSISTENCY_LIMITS = { frames: 12, concurrent: 4, groups: 80, drifts: 40, examples: 3 } as const;
 
-export type CheckedFrame = { frameId: string; appRoot: string; route: string; title: string; groups: ScanGroup[]; truncated: boolean };
+export type CheckedFrame = {
+  frameId: string;
+  appRoot: string;
+  route: string;
+  title: string;
+  groups: ScanGroup[];
+  truncated: boolean;
+  /** The set this frame is judged against (its own variables and scheme); the app root's set when absent. */
+  tokenSet?: TokenSet;
+};
 export type SkippedReason = "not-live" | "zoomed-out" | "stopped" | "error" | "over-limit" | "no-reply" | "not-app";
 export type SkippedFrame = { frameId: string; title: string; reason: SkippedReason };
 export type OffScaleExample = ScanExample & { frameId: string; route: string };
@@ -48,6 +57,8 @@ export type ConsistencyResults = {
   truncated: boolean;
   /** Where each checked app root's tokens came from (S221's words), one root's line alone, several by name. */
   sources: string;
+  /** Each checked frame's route, from the canvas document, so a frame with only drifts is named by its own route. */
+  frameRoutes?: Readonly<Record<string, string>>;
 };
 
 function judge(property: ScanProperty, value: string, set: TokenSet): { judgement: Judgement; source: TokenSource } | null {
@@ -69,30 +80,40 @@ export function consistencyResults(input: {
   drifts: ReadonlyMap<string, { path: string; drifts: CodeDrift[]; notAsVariables: number }>;
   now: number;
 }): ConsistencyResults {
-  const merged = new Map<string, { appRoot: string; property: ScanProperty; value: string; count: number; examples: OffScaleExample[] }>();
+  // Each frame's groups are judged against that frame's set (its own variables
+  // and scheme), then the off-scale ones merge by (appRoot, property, value).
+  const merged = new Map<string, OffScaleGroup>();
   let truncated = false;
   for (const frame of input.frames) {
     if (frame.truncated) truncated = true;
+    const set = frame.tokenSet ?? input.tokenSets.get(frame.appRoot);
+    if (!set) continue;
     for (const group of frame.groups) {
+      const judged = judge(group.property, group.value, set);
+      if (!judged || judged.judgement.on) continue;
       const key = `${frame.appRoot}\u0000${group.property}\u0000${group.value}`;
-      const entry = merged.get(key) ?? { appRoot: frame.appRoot, property: group.property, value: group.value, count: 0, examples: [] };
+      let entry = merged.get(key);
+      if (!entry) {
+        const nearest = judged.judgement.nearest;
+        entry = {
+          appRoot: frame.appRoot,
+          property: group.property,
+          value: group.value,
+          count: 0,
+          source: judged.source,
+          ...(nearest ? { nearest: { name: nearest.name, text: nearest.text } } : {}),
+          examples: [],
+        };
+        merged.set(key, entry);
+      }
       entry.count += group.count;
       for (const example of group.examples) {
         if (entry.examples.length >= CONSISTENCY_LIMITS.examples) break;
         entry.examples.push({ ...example, frameId: frame.frameId, route: frame.route });
       }
-      merged.set(key, entry);
     }
   }
-  const offScale: OffScaleGroup[] = [];
-  for (const entry of merged.values()) {
-    const set = input.tokenSets.get(entry.appRoot);
-    if (!set) continue;
-    const judged = judge(entry.property, entry.value, set);
-    if (!judged || judged.judgement.on) continue;
-    const nearest = judged.judgement.nearest;
-    offScale.push({ ...entry, source: judged.source, ...(nearest ? { nearest: { name: nearest.name, text: nearest.text } } : {}) });
-  }
+  const offScale = [...merged.values()];
   // A stable sort keeps the scan order between equal counts.
   offScale.sort((a, b) => b.count - a.count);
   if (offScale.length > CONSISTENCY_LIMITS.groups) truncated = true;
@@ -113,6 +134,7 @@ export function consistencyResults(input: {
     notAsVariables,
     truncated,
     sources: sourcesOf(input.tokenSets),
+    frameRoutes: Object.fromEntries(input.frames.map((frame) => [frame.frameId, frame.route])),
   };
 }
 

@@ -25,7 +25,6 @@ import {
   StickyNote,
   Trash2,
   Type,
-  X,
   type LucideIcon,
 } from "lucide-react";
 import * as React from "react";
@@ -62,6 +61,8 @@ import { designLayers, type DesignLayer, type DesignLayerPlace } from "./layers-
 import { designColorVar, designFillVar, DESIGN_COLOR_NAMES } from "./nodes/draw-style";
 import { DESIGN_DEFAULT_WIDTH, type DesignFramePatch } from "./nodes/design-node-context";
 import { isEscapeKey } from "../lib/dismiss-key";
+import { hasOpenLayer, isOverlayLayer } from "../lib/layer-stack";
+import { isEditableTarget } from "../canvas/canvas-keys";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { designItemName, designKindName } from "./item-names";
 import { canKeepMeasures, measureDistances, measureLabel } from "../shared/design-canvas/measures";
@@ -131,6 +132,7 @@ export type DesignSidePanelProps = {
   selection: ReadonlySet<string>;
   tab: DesignPanelTab;
   onTab(tab: DesignPanelTab): void;
+  /** Closes the panel from a key pressed inside it, and puts focus back on the canvas (S279). */
   onClose(): void;
   /** How many times a workspace file changed since the canvas opened, so the Code tab reloads. */
   versionOf(path: string | undefined): number;
@@ -176,18 +178,19 @@ export function DesignSidePanel(given: DesignSidePanelProps) {
       className="flex h-full w-88 shrink-0 flex-col border-l border-separator bg-background"
       style={underControls ? { paddingTop: WINDOW_CONTROLS_HEIGHT } : undefined}
       data-typing-surface="canvas"
+      onKeyDown={(event) => {
+        // I closes the panel from inside it too (S279), as it does on the canvas: never
+        // while typing, with a modifier (⌥⌘I is the developer tools) or under a menu.
+        if (event.defaultPrevented || event.code !== "KeyI" || event.repeat || event.nativeEvent.isComposing) return;
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+        if (isEditableTarget(event.target) || hasOpenLayer(isOverlayLayer)) return;
+        event.preventDefault();
+        onClose();
+      }}
     >
-      <div className="flex shrink-0 items-center gap-1 p-2">
-        <Segmented
-          value={tab}
-          onValueChange={onTab}
-          options={checks === undefined ? TABS : LIVE_TABS}
-          aria-label="Side panel"
-          className="min-w-0 flex-1 [&>*]:flex-auto [&>*]:px-2"
-        />
-        <Button iconOnly size="small" variant="transparent" aria-label="Close side panel" title="Close (I)" onClick={onClose}>
-          <X aria-hidden />
-        </Button>
+      {/* The canvas's Hide side panel button and I close it (S277, S279): the row is the switcher's. */}
+      <div className="flex shrink-0 items-center p-2">
+        <PanelSwitcher tab={tab} onTab={onTab} options={checks === undefined ? TABS : LIVE_TABS} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
         {tab === "properties" ? (
@@ -203,6 +206,63 @@ export function DesignSidePanel(given: DesignSidePanelProps) {
         )}
       </div>
     </aside>
+  );
+}
+
+const SWITCHER_FADE_PX = 16;
+
+/**
+ * The panel switcher. Every label stays whole (5a: a fifth tab, Checks, cut
+ * them all short at the panel's width, so the row is the switcher's alone):
+ * the segments share the row's width, and when they outgrow it (a larger UI
+ * font size) the strip scrolls, its
+ * scrolled-past edges fade, and the chosen tab is kept clear of the fade.
+ */
+function PanelSwitcher({ tab, onTab, options }: { tab: DesignPanelTab; onTab(tab: DesignPanelTab): void; options: readonly { value: DesignPanelTab; label: string }[] }) {
+  const strip = React.useRef<HTMLDivElement>(null);
+  const [fade, setFade] = React.useState({ start: false, end: false });
+  const measure = React.useCallback(() => {
+    const list = strip.current;
+    if (!list) return;
+    const start = list.scrollLeft > 1;
+    const end = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+    setFade((current) => (current.start === start && current.end === end ? current : { start, end }));
+  }, []);
+  React.useLayoutEffect(() => {
+    const list = strip.current;
+    const chosen = list?.querySelector<HTMLElement>('[role="radio"][data-state="checked"]');
+    if (list && chosen) {
+      const box = list.getBoundingClientRect();
+      const item = chosen.getBoundingClientRect();
+      if (item.left < box.left + SWITCHER_FADE_PX) list.scrollLeft -= box.left + SWITCHER_FADE_PX - item.left;
+      else if (item.right > box.right - SWITCHER_FADE_PX) list.scrollLeft += item.right - (box.right - SWITCHER_FADE_PX);
+    }
+    measure();
+  }, [tab, options.length, measure]);
+  React.useEffect(() => {
+    const list = strip.current;
+    if (!list || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    // The tabs grow inside a strip of fixed width when the UI font size changes.
+    if (list.firstElementChild) observer.observe(list.firstElementChild);
+    return () => observer.disconnect();
+  }, [measure]);
+  const mask =
+    fade.start || fade.end
+      ? `linear-gradient(to right, ${fade.start ? "transparent" : "black"} 0, black ${SWITCHER_FADE_PX}px, black calc(100% - ${SWITCHER_FADE_PX}px), ${fade.end ? "transparent" : "black"} 100%)`
+      : undefined;
+  return (
+    <div
+      ref={strip}
+      onScroll={measure}
+      data-fade-start={fade.start || undefined}
+      data-fade-end={fade.end || undefined}
+      className="scrollbar-hidden -m-1 flex min-w-0 flex-1 overflow-x-auto p-1"
+      style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
+    >
+      <Segmented whole value={tab} onValueChange={onTab} options={options} aria-label="Side panel" className="min-w-full [&>*]:flex-auto" />
+    </div>
   );
 }
 

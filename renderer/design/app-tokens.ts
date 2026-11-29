@@ -58,7 +58,7 @@ type Request = typeof requestFromFrame;
 const LOADING: FrameTokenState = Object.freeze({ status: "loading" });
 const UNAVAILABLE: FrameTokenState = Object.freeze({ status: "unavailable" });
 
-/** Ready sets by `frameId|pageKey|scheme`, and frequency scans by `frameId|pageKey`. */
+/** Ready sets by `frameId|appRoot|pageKey|scheme`, and frequency scans by `frameId|pageKey|scheme` (dark mode draws other colours). */
 const sets = new Map<string, Extract<FrameTokenState, { status: "ready" }>>();
 const scans = new Map<string, ScanGroup[]>();
 const CACHE_MAX = 64;
@@ -82,7 +82,7 @@ export function invalidateDesignSystemReads(appRoot: string): void {
   for (const listener of [...designMdListeners]) if (listener.appRoot === appRoot) listener.refresh();
 }
 
-/** Forgets every cached set and scan (tests; a workspace move). */
+/** Forgets every cached set and scan (tests; design mode off; a chat's workspace move, through `noteConsistencyWorkspace`). */
 export function clearFrameTokenCache(): void {
   sets.clear();
   scans.clear();
@@ -163,7 +163,9 @@ export function useFrameTokenSet(input: {
     };
   }, [available, appRoot]);
 
-  React.useEffect(() => {
+  // A layout effect, so a frame event a child sends in the same commit (its
+  // first scheme) isn't missed before the subscription exists.
+  React.useLayoutEffect(() => {
     if (!available || frameId === null || appRoot === null) {
       setState(UNAVAILABLE);
       return;
@@ -174,7 +176,7 @@ export function useFrameTokenSet(input: {
     schemeRef.current = startScheme;
     const cachedKey = () => {
       const pageKey = frameProbe(frameId)?.pageKey;
-      return pageKey === undefined ? null : `${frameId}|${pageKey}|${schemeRef.current}`;
+      return pageKey === undefined ? null : `${frameId}|${appRoot}|${pageKey}|${schemeRef.current}`;
     };
     const cached = cachedKey();
     setState((cached ? sets.get(cached) : undefined) ?? LOADING);
@@ -191,7 +193,7 @@ export function useFrameTokenSet(input: {
       const scheme = schemeRef.current;
       const pageKey = frameProbe(frameId)?.pageKey;
       if (pageKey === undefined) return;
-      const scanKey = `${frameId}|${pageKey}`;
+      const scanKey = `${frameId}|${pageKey}|${scheme}`;
       const wantsScan = withFrequency && !scans.has(scanKey);
       const [tokens, scanned] = await Promise.all([
         readFrameTokens(chatId, { ...(frame as DesignFrame), id: frameId, kind: "app", appRoot }, { designMd, ...(request ? { request } : {}) }),
@@ -207,7 +209,7 @@ export function useFrameTokenSet(input: {
         rootFontSize: tokens.rootFontSize,
       });
       const ready = { status: "ready" as const, frameId, appRoot, set, scheme, ...tokens };
-      remember(sets, `${frameId}|${pageKey}|${scheme}`, ready);
+      remember(sets, `${frameId}|${appRoot}|${pageKey}|${scheme}`, ready);
       setState(ready);
     };
     void read();
@@ -226,7 +228,7 @@ export function useFrameTokenSet(input: {
           hmrTimer = null;
           // A hot update can change the page's values: its scan is read again.
           const pageKey = frameProbe(frameId)?.pageKey;
-          if (pageKey !== undefined) scans.delete(`${frameId}|${pageKey}`);
+          if (pageKey !== undefined) for (const scheme of ["light", "dark"]) scans.delete(`${frameId}|${pageKey}|${scheme}`);
           void read();
         }, APP_TOKENS_TIMING.hmrDelayMs);
       } else if (event.type === "scheme") {

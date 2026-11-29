@@ -119,3 +119,11 @@ test("mergeDrifts joins frames by token and variable and keeps at most 40", () =
   const many = mergeDrifts([Array.from({ length: 60 }, (_, index) => drift(`colors.c${index}`, `--color-c${index}`, "a"))]);
   assert.equal(many.length, 40);
 });
+
+test("a DESIGN.md token's name and value reach the drift single-line, with bidi overrides and line separators stripped (S11)", () => {
+  const found = run([{ path: "colors.pri\u202Emary", kind: "color", value: "#1a1c1e\u2028" }], [{ name: "--color-primary", value: "#1b1c1e" }]);
+  assert.deepEqual(
+    found.drifts.map((drift) => [drift.token, drift.designValue, drift.cssVar]),
+    [["colors.primary", "#1a1c1e", "--color-primary"]],
+  );
+});

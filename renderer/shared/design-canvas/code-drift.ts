@@ -19,6 +19,7 @@ import {
   tokenUnitless,
   tokenWeight,
   clampRootFontSize,
+  cleanDesignMdTokens,
   type AppCssVar,
   type DesignMdTokenWire,
 } from "./design-tokens.js";
@@ -135,7 +136,8 @@ export function codeDrifts(input: {
   const claim = (entry: Claim) => {
     if (!claimed.has(entry.name)) claimed.set(entry.name, entry);
   };
-  const tokens = input.tokens.filter((token) => /^(?:colors|rounded|spacing|typography)\./u.test(token.path));
+  // DESIGN.md is untrusted (S11): names and values are compared and shown single-line.
+  const tokens = cleanDesignMdTokens(input.tokens).filter((token) => /^(?:colors|rounded|spacing|typography)\./u.test(token.path));
   // The scheme group goes first, for the bare names only.
   const group = `colors.${input.scheme}.`;
   for (const token of tokens) {

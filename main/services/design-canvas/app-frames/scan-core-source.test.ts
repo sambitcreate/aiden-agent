@@ -65,6 +65,15 @@ test("scan skips display none, visibility hidden, zero-size, off-viewport and th
   assert.deepEqual(paddings, ["11px"]);
 });
 
+test("a tag named like an Object.prototype member (constructor, toString) isn't skipped, nor is its subtree", () => {
+  const scan = page(`
+    <constructor style="display: block; padding: 21px">a<p style="padding: 22px">inside</p></constructor>
+    <tostring style="display: block; padding: 23px">b</tostring>
+  `).scan();
+  const paddings = scan.groups.filter((group) => group.property === "padding").map((group) => group.value).sort();
+  assert.deepEqual(paddings, ["21px", "22px", "23px"]);
+});
+
 test("scan reads gaps only for flex and grid, and colour and type only for elements with their own text", () => {
   const scan = page(`
     <div style="display: flex; row-gap: 20px; column-gap: 20px"><span style="color: rgb(255, 0, 0); font-size: 13px; line-height: 19px">red text</span></div>

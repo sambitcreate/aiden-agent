@@ -26,7 +26,7 @@ import {
 } from "../shared/design-canvas/consistency";
 import { buildTokenSet, type AppCssVar, type ScanGroup, type TokenSet } from "../shared/design-canvas/design-tokens";
 import type { DesignCanvas, DesignFrame } from "../shared/design-canvas/schema";
-import { designMdTokensOf, readPageTokens, scanPage } from "./app-tokens";
+import { clearFrameTokenCache, designMdTokensOf, readPageTokens, scanPage } from "./app-tokens";
 import { requestFromFrame } from "./frame-probe";
 import { designItemName } from "./item-names";
 
@@ -36,12 +36,21 @@ export type ConsistencyApi = Pick<typeof designCanvasApi, "designSystem" | "drif
 let generation = 0;
 /** Each chat's latest ticket generation; anything older is stale. */
 const latest = new Map<string, number>();
-/** Results by chat, then page. */
-const results = new Map<string, Map<string, ConsistencyResults>>();
+/** Results by chat, with the workspace they were checked in, then by page. */
+const results = new Map<string, { workspaceId: string; pages: Map<string, ConsistencyResults> }>();
+/** The workspace each chat's canvas last showed. */
+const seenWorkspaces = new Map<string, string>();
 const listeners = new Set<() => void>();
 
 function notify(): void {
   for (const listener of [...listeners]) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 /** A check's ticket, taken synchronously at the gesture (S224); it makes every earlier ticket of the chat stale. */
@@ -67,30 +76,42 @@ export function clearConsistencyResults(chatId: string): void {
   if (results.delete(chatId)) notify();
 }
 
-export function consistencyResultsFor(chatId: string, pageId: string): ConsistencyResults | null {
-  return results.get(chatId)?.get(pageId) ?? null;
+/**
+ * A chat's canvas showing `workspaceId` (N2). The canvas remounts for each
+ * workspace, and a moved chat's first page has the same id in the new one, so
+ * a change of workspace forgets the chat's results, its running check and the
+ * frames' cached token sets.
+ */
+export function noteConsistencyWorkspace(chatId: string, workspaceId: string): void {
+  const seen = seenWorkspaces.get(chatId);
+  seenWorkspaces.set(chatId, workspaceId);
+  if (seen === undefined || seen === workspaceId) return;
+  clearConsistencyResults(chatId);
+  clearFrameTokenCache();
 }
 
-function keep(chatId: string, pageId: string, value: ConsistencyResults): void {
-  let pages = results.get(chatId);
-  if (!pages) {
-    pages = new Map();
-    results.set(chatId, pages);
+/** A chat's results for a page; with `workspaceId`, only results checked in that workspace. */
+export function consistencyResultsFor(chatId: string, pageId: string, workspaceId?: string): ConsistencyResults | null {
+  const entry = results.get(chatId);
+  if (!entry || (workspaceId !== undefined && entry.workspaceId !== workspaceId)) return null;
+  return entry.pages.get(pageId) ?? null;
+}
+
+function keep(ticket: ConsistencyTicket, value: ConsistencyResults): void {
+  let entry = results.get(ticket.chatId);
+  if (!entry || entry.workspaceId !== ticket.workspaceId) {
+    entry = { workspaceId: ticket.workspaceId, pages: new Map() };
+    results.set(ticket.chatId, entry);
   }
-  pages.set(pageId, value);
+  entry.pages.set(ticket.pageId, value);
   notify();
 }
 
-/** The latest results for a chat's page, or null before any check. */
-export function useConsistencyResults(chatId: string, pageId: string): ConsistencyResults | null {
+/** The latest results for a chat's page in a workspace, or null before any check. */
+export function useConsistencyResults(chatId: string, workspaceId: string, pageId: string): ConsistencyResults | null {
   return React.useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    () => consistencyResultsFor(chatId, pageId),
+    subscribe,
+    () => consistencyResultsFor(chatId, pageId, workspaceId),
     () => null,
   );
 }
@@ -169,45 +190,61 @@ export async function runConsistencyCheck(input: {
   for (const [root, reply] of designMd) designReplies.set(root, await reply);
   if (!consistencyTicketCurrent(ticket)) return null;
 
-  const checked: CheckedFrame[] = [];
+  const answered = reads.filter((read) => {
+    if (read.groups !== null) return true;
+    skipped.push({ frameId: read.frame.id, title: designItemName(read.frame), reason: "no-reply" });
+    return false;
+  });
   const byRoot = new Map<string, FrameRead[]>();
-  for (const read of reads) {
-    if (read.groups === null) {
-      skipped.push({ frameId: read.frame.id, title: designItemName(read.frame), reason: "no-reply" });
-      continue;
-    }
-    checked.push({
-      frameId: read.frame.id,
-      appRoot: read.frame.appRoot,
-      route: read.frame.route ?? "/",
-      title: designItemName(read.frame),
-      groups: read.groups,
-      truncated: read.truncated,
-    });
-    byRoot.set(read.frame.appRoot, [...(byRoot.get(read.frame.appRoot) ?? []), read]);
-  }
+  for (const read of answered) byRoot.set(read.frame.appRoot, [...(byRoot.get(read.frame.appRoot) ?? []), read]);
 
+  // Each frame is judged against its own set: its page's variables, else those
+  // of another frame of the app in the same scheme, else any frame of the app;
+  // the frequency scale comes from the frames of its scheme.
+  const schemeOf = (read: FrameRead) => (read.frame.colorScheme === "dark" ? "dark" : "light");
+  const hasVars = (read: FrameRead) => (read.vars?.length ?? 0) > 0;
+  const frameSets = new Map<string, TokenSet>();
   const tokenSets = new Map<string, TokenSet>();
+  for (const [root, rootReads] of byRoot) {
+    const tokens = designMdTokensOf(designReplies.get(root));
+    for (const read of rootReads) {
+      const scheme = schemeOf(read);
+      const sameScheme = rootReads.filter((other) => schemeOf(other) === scheme);
+      const varsFrom = hasVars(read) ? read : (sameScheme.find(hasVars) ?? rootReads.find(hasVars));
+      const set = buildTokenSet({
+        designMd: tokens,
+        ...(varsFrom?.vars ? { cssVars: varsFrom.vars } : {}),
+        groups: sameScheme.flatMap((other) => other.groups ?? []),
+        rootFontSize: (varsFrom ?? read).rootFontSize,
+      });
+      frameSets.set(read.frame.id, set);
+      // The sources line names the app root's first frame's set.
+      if (!tokenSets.has(root)) tokenSets.set(root, set);
+    }
+  }
+  const checked: CheckedFrame[] = answered.map((read) => ({
+    frameId: read.frame.id,
+    appRoot: read.frame.appRoot,
+    route: read.frame.route ?? "/",
+    title: designItemName(read.frame),
+    groups: read.groups ?? [],
+    truncated: read.truncated,
+    tokenSet: frameSets.get(read.frame.id)!,
+  }));
+
   const drifts = new Map<string, { path: string; drifts: CodeDrift[]; notAsVariables: number }>();
   for (const [root, rootReads] of byRoot) {
     const reply = designReplies.get(root);
     const tokens = designMdTokensOf(reply);
-    const withVars = rootReads.find((read) => read.vars);
-    tokenSets.set(
-      root,
-      buildTokenSet({
-        designMd: tokens,
-        ...(withVars?.vars ? { cssVars: withVars.vars } : {}),
-        groups: rootReads.flatMap((read) => read.groups ?? []),
-        rootFontSize: withVars?.rootFontSize ?? 16,
-      }),
-    );
     // Drift needs an ok DESIGN.md and a page that answered tokens-read (S222).
     const path = reply && !("error" in reply) && reply.status === "ok" ? reply.path : undefined;
     if (!path || tokens.length === 0) continue;
     const lists: CodeDrift[][] = [];
-    let notAsVariables = 0;
-    for (const read of rootReads) {
+    let notAsVariables: number | null = null;
+    // A page with no variables at all (a route without the app's token CSS)
+    // says nothing about which tokens the app uses as variables.
+    const withVars = rootReads.some(hasVars) ? rootReads.filter(hasVars) : rootReads;
+    for (const read of withVars) {
       if (!read.vars) continue;
       const found = codeDrifts({
         tokens,
@@ -217,13 +254,14 @@ export async function runConsistencyCheck(input: {
         frameId: read.frame.id,
       });
       lists.push(found.drifts);
-      notAsVariables = Math.max(notAsVariables, found.notAsVariables);
+      // A token used as a variable on any checked page counts as used.
+      notAsVariables = notAsVariables === null ? found.notAsVariables : Math.min(notAsVariables, found.notAsVariables);
     }
-    if (lists.length > 0) drifts.set(root, { path, drifts: mergeDrifts(lists), notAsVariables });
+    if (lists.length > 0) drifts.set(root, { path, drifts: mergeDrifts(lists), notAsVariables: notAsVariables ?? 0 });
   }
 
   const found = consistencyResults({ frames: checked, skipped, tokenSets, drifts, now: (input.now ?? Date.now)() });
-  keep(ticket.chatId, ticket.pageId, found);
+  keep(ticket, found);
   if (input.person) void Promise.resolve().then(() => api.driftChecked(ticket.chatId, driftCount(found))).catch(() => undefined);
   return found;
 }
@@ -232,5 +270,6 @@ export async function runConsistencyCheck(input: {
 export function resetConsistencyForTests(): void {
   latest.clear();
   results.clear();
+  seenWorkspaces.clear();
   notify();
 }
