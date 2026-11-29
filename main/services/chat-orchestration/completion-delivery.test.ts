@@ -348,7 +348,7 @@ test("recovery adds older owed endings to a lead's group that is already waiting
   }
 });
 
-async function setupBot(answer: (delivery: BotChatEndingDelivery) => AgentNoticeOutcome = () => ({ kind: "queued", messageId: "s1" })) {
+async function setupBot(answer: (delivery: BotChatEndingDelivery) => AgentNoticeOutcome = () => ({ kind: "queued", messageId: "s1" }), clock = { now: 2_000 }) {
   const fixture = await setup(false, []);
   for (const [index, chatId] of ["b1", "b2"].entries()) {
     await fixture.links.add({
@@ -377,7 +377,7 @@ async function setupBot(answer: (delivery: BotChatEndingDelivery) => AgentNotice
       return timer;
     },
     clearTimer: () => undefined,
-    now: () => 2_000,
+    now: () => clock.now,
   });
   return { ...fixture, completions, told };
 }
@@ -398,6 +398,26 @@ test("a Bot is told its chats ended with one unattended turn in its conversation
   assert.deepEqual([...lead.queued, ...lead.woke, ...lead.recorded], []);
   assert.equal(links.get("b1")?.owed, undefined);
   assert.deepEqual(links.get("b1")?.delivered, ["run-b1"]);
+});
+
+test("a Bot conversation gets at most six ending turns an hour; the rest wait for the hour to pass", async () => {
+  const clock = { now: 2_000 };
+  const { links, completions, told } = await setupBot(undefined, clock);
+  const end = async (round: number) => {
+    const runId = `run-b1-${round}`;
+    await links.update("b1", (draft) => { draft.runId = runId; });
+    await completions.runEnded({ leadChatId: "bot-chat-1", chatId: "b1", runId, end: "done" });
+    await completions.flush("bot-chat-1");
+    clock.now += 60_000;
+  };
+  for (let round = 0; round < 7; round += 1) await end(round);
+  assert.equal(told.length, 6, "a Bot that answers every ending with more work stops being woken");
+  assert.equal(links.get("b1")?.owed?.runId, "run-b1-6", "the ending past the limit stays owed");
+  clock.now += 60 * 60_000;
+  await completions.recoverOwed();
+  await completions.flush("bot-chat-1");
+  assert.equal(told.length, 7, "after the hour it is told");
+  assert.equal(links.get("b1")?.owed, undefined);
 });
 
 test("the same endings always make the same request id, so telling them twice starts one turn", async () => {

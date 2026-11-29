@@ -150,7 +150,9 @@ seconds as today, then delivers one message into the Bot's conversation with
 state, and last reply or submitted result fenced as data (4,000 characters).
 That ingress is unattended and may `read`, `send`, `wait`, `list` and `stop`,
 but not `start`, so endings cannot chain into new chats. It respects the Bot's
-quiet hours and pause; a held ending is recorded and delivered later. An ending
+pause (quiet hours don't apply, since the turn notifies nobody by itself), and
+a conversation gets at most six ending turns an hour; a held ending stays owed
+and is delivered later. An ending
 `wait` already returned is not delivered again.
 
 ### Lineage and UI
@@ -215,7 +217,9 @@ Stacked PRs, each with its docs.
    their links (so their ceiling holds instead of the lost-link Ask).
    Ending turns are excluded from routine notes, routine task ids and the
    legacy routine go-ahead.
-   An ending turn can't start chats. Quiet hours don't apply: the turn
+   An ending turn can't start chats, and a Bot conversation gets at most six
+   ending turns an hour, so sending more work after each ending can't loop
+   unattended. Quiet hours don't apply: the turn
    notifies nobody by itself. Original scope: Completion delivery into the Bot,
    grouping, `wait` dedupe, quiet hours, pause hold, recovery of owed endings
    at startup, the running-chats cap. Tests in `test:chat-orchestration` and

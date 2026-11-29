@@ -20,7 +20,7 @@
 import { createHash } from "node:crypto";
 import { agentNotice, fenceAsData, type AgentNoticeTone } from "../../../renderer/shared/agent-notices.js";
 import { BOT_CHAT_ENDING_REQUEST_PREFIX, BOT_WORKSPACE_CHATS_TOOL_NAME } from "../../../renderer/shared/bot-workspace-chats.js";
-import type { AgentNoticeOutcome, AgentNoticePost } from "../follow-through/notice-delivery.js";
+import { MAX_WAKES_PER_CHAT_PER_HOUR, type AgentNoticeOutcome, type AgentNoticePost } from "../follow-through/notice-delivery.js";
 import type { ChildChatRunEnded } from "./child-chats.js";
 import type { ChatLink, ChatLinkRunEnd, ChatLinkStore } from "./links.js";
 
@@ -58,6 +58,8 @@ export interface ChildChatCompletionDeps {
   onError?(error: unknown): void;
 }
 
+const BOT_TURN_WINDOW_MS = 60 * 60 * 1000;
+
 type OwedLink = ChatLink & { owed: NonNullable<ChatLink["owed"]> };
 
 const END_WORDS: Readonly<Record<ChatLinkRunEnd, string>> = {
@@ -70,6 +72,8 @@ const END_WORDS: Readonly<Record<ChatLinkRunEnd, string>> = {
 export class ChildChatCompletions {
   private readonly groups = new Map<string, { timer: unknown; chats: Set<string> }>();
   private readonly quiet = new Set<string>();
+  /** When each Bot conversation was last given an ending turn, newest last. */
+  private readonly botTurns = new Map<string, number[]>();
 
   constructor(private readonly deps: ChildChatCompletionDeps) {}
 
@@ -165,13 +169,23 @@ export class ChildChatCompletions {
   /**
    * One turn in the Bot's conversation for these endings. After the person
    * stopped the Bot, they count as told without one: those chats stopped
-   * with it.
+   * with it. A conversation gets at most MAX_WAKES_PER_CHAT_PER_HOUR such
+   * turns an hour, like a chat lead's wakes, so a Bot that answers each
+   * ending by sending more work can't loop unattended; past that the endings
+   * stay owed and go with the first ending after the hour, or at the next
+   * start.
    */
   private async tellBot(leadChatId: string, owed: readonly OwedLink[]): Promise<AgentNoticeOutcome> {
     if (this.quiet.has(leadChatId)) {
       const outcome: AgentNoticeOutcome = { kind: "recorded", messageId: "", reason: "not-waking" };
       await this.settle(owed, outcome);
       return outcome;
+    }
+    const since = this.deps.now() - BOT_TURN_WINDOW_MS;
+    const recent = (this.botTurns.get(leadChatId) ?? []).filter((at) => at > since);
+    if (recent.length >= MAX_WAKES_PER_CHAT_PER_HOUR) {
+      this.botTurns.set(leadChatId, recent);
+      return { kind: "dropped", reason: "wake-budget" };
     }
     const replies = await Promise.all(owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)));
     const runs = owed.map((link) => `${link.childChatId}:${link.owed.runId}`).sort();
@@ -182,6 +196,7 @@ export class ChildChatCompletions {
       label: noticeFor(owed).title,
       text: noticeText(owed, replies, BOT_VOICE),
     });
+    if (outcome.kind !== "dropped") this.botTurns.set(leadChatId, [...recent, this.deps.now()]);
     await this.settle(owed, outcome);
     return outcome;
   }
