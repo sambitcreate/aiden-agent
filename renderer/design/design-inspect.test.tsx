@@ -381,6 +381,35 @@ test("⇧-click adds a chip without opening the popover", async () => {
   assert.ok(status().includes("Added PriceCard on /pricing to your message"));
 });
 
+test("⇧-click whose page answers after design mode is confirmed off adds nothing, and says and counts nothing", async () => {
+  let held: Command | undefined;
+  const answer = componentAnswer();
+  const { region, page, calls } = await mountApp(undefined, (command) => {
+    if (command.type !== "inspect-at") return answer(command);
+    held = command;
+    return undefined;
+  });
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect("Pricing", undefined, { shiftKey: true });
+  assert.ok(held, "the page was asked");
+  act(() => clearDesignElementChips("chat-1"));
+  const reply = answer(held!) as Record<string, unknown>;
+  await act(async () => {
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        data: { ...reply, type: `aiden-app:${reply.type as string}` },
+        source: page.guest as unknown as Window,
+        origin: ORIGIN,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  assert.equal(peekDesignElementChips("chat-1"), null);
+  assert.ok(!status().includes("to your message"));
+  assert.equal(pointUses(calls).filter(([, action]) => action === "ask").length, 0);
+});
+
 test("Copy reference writes the one-line reference", async () => {
   const written: string[] = [];
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (value: string) => void written.push(value) } });

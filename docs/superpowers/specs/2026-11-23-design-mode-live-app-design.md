@@ -868,4 +868,4 @@ Phase 3b (routes and skill) is built from [`2026-11-27-design-mode-v2-p3b-routes
 - **S149 (4a; S11).** Page strings are single-line with control and format characters removed; routes come from the canvas document.
 - **S166 (4a; §6.4.1, S11, S111).** A workspace-relative source is followed only from an app frame whose `appRoot` is a marked design-app folder; any other frame stays inside its own `appRoot`.
 - **S167 (4a; S11, S120, S143).** Source files are opened once with no-follow, their real path checked through the handle against the workspace's real path, and their lines counted from that handle.
-- **S168 (4a; §6.4.3, S145).** An Ask Aiden add that a chip clear or a workspace move overtook is dropped with no chip, analytics, toast or announcement.
+- **S168 (4a; §6.4.3, S145).** A chip add (⇧-click or Ask Aiden) takes its ticket at the gesture; one that a chip clear or a workspace move overtook, even while the page was still answering, is dropped with no chip, analytics, toast or announcement.

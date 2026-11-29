@@ -1348,7 +1348,7 @@ Planned in full on its own branch before its build. Expected tasks:
 | S149 | Page strings are single-line with control and format characters removed; routes come from the canvas document | S11 |
 | S166 | A workspace-relative source is followed only from an app frame whose `appRoot` is a marked design-app folder (checked on disk); any other frame stays inside its own `appRoot`, whatever the page claims. From the PR review | §6.4.1, S11, S111 |
 | S167 | A source file is opened once with no-follow (`O_NOFOLLOW_ANY` on macOS), its real path checked through that handle (`/proc/self/fd` on Linux, else a matching lstat) against the workspace's real path, and its lines counted from that handle. From the PR review | S11, S120, S143 |
-| S168 | An Ask Aiden add that a chip clear or a workspace move overtook while it looked up the source or took its picture is stale: no chip, no `design_point_used`, no toast, no announcement. From the PR review | §6.4.3, S145 |
+| S168 | A chip add (⇧-click or Ask Aiden) takes its ticket at the gesture, before any wait; one that a chip clear or a workspace move overtook while the page answered, the source was looked up or the picture was taken is stale: no chip, no `design_point_used`, no toast, no announcement. From the PR review | §6.4.3, S145 |
 
 ## Verification
 
@@ -1421,7 +1421,7 @@ Deviations and decisions made while building:
 - **PR review (Pullfrog, 2026-11-29): S166–S168.**
   - `resolveElementSource` honours `base: "workspace"` only when `isDesignAppRoot` (in `app-server/mock-app.ts`) finds the `appRoot` is a marked design-app folder. The `designCanvas:elementSource` handler also passes the base only for app frames.
   - The lstat walk was replaced by one no-follow open and a real-path check through the handle; lines are counted from that handle. A test swaps a folder for a link just before the open, and the file is never read.
-  - `addChip` takes a ticket from the chip store before it waits. `clearDesignElementChips` and a workspace move bump it, and a stale add is dropped silently.
+  - Every chip add goes through `startChip`, which takes a ticket from the chip store synchronously at the gesture: before ⇧-click's page request, and at the Ask Aiden press. `clearDesignElementChips` and a workspace move bump it, and a stale add is dropped silently.
 
 Native clients (Task 13): no Remote, projection or native contract changed (`git diff origin/t3/design-mode-v2-p3d -- main/services/aiden-remote* main/services/visible-chat-projection.ts renderer/shared/browser-element-grab.ts ios android` is empty). "Design elements.txt" is an ordinary `text` attachment, like "Design comments.txt", so iOS and Android render it through their existing attachment rows.
 
