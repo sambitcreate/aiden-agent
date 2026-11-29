@@ -7,13 +7,19 @@ struct AidenBotActionTile: Identifiable {
     let symbol: String
     let title: LocalizedStringKey
     var badge: String?
+    /// A tile that can't be used here stays in place, dimmed.
+    var isEnabled: Bool
     let action: () -> Void
 
-    init(id: String, symbol: String, title: LocalizedStringKey, badge: String? = nil, action: @escaping () -> Void) {
+    init(
+        id: String, symbol: String, title: LocalizedStringKey, badge: String? = nil,
+        isEnabled: Bool = true, action: @escaping () -> Void
+    ) {
         self.id = id
         self.symbol = symbol
         self.title = title
         self.badge = badge
+        self.isEnabled = isEnabled
         self.action = action
     }
 }
@@ -74,6 +80,8 @@ private struct AidenBotActionTileButton: View {
             }
         }
         .buttonStyle(AidenBotActionTileStyle(isStacked: isStacked))
+        .disabled(!tile.isEnabled)
+        .opacity(tile.isEnabled ? 1 : 0.45)
         .accessibilityValue(tile.badge.map { Text(verbatim: $0) } ?? Text(""))
     }
 

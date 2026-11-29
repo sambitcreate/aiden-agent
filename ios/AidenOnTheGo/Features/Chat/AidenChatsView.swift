@@ -61,10 +61,8 @@ struct AidenWorkspaceChatsView: View {
         AidenLargeTitlePage("\(workspace.name)", subtitle: branch.map { "\($0)" }) {
             VStack(alignment: .leading, spacing: AidenSpacing.s) {
                 AidenBotActionTiles(tiles)
-                    .disabled(!workspace.hasFolder)
-                    .opacity(workspace.hasFolder ? 1 : 0.45)
                 if !workspace.hasFolder {
-                    Text("This workspace has no folder.")
+                    Text("This workspace has no folder, so it has no files or Git.")
                         .aidenType(.footnote)
                         .foregroundStyle(palette.secondary)
                         .padding(.horizontal, AidenSettingsTokens.rowHPadding)
@@ -154,10 +152,13 @@ struct AidenWorkspaceChatsView: View {
 
     private var tiles: [AidenBotActionTile] {
         [
-            AidenBotActionTile(id: "files", symbol: "folder", title: "Files") { openTool = .files },
+            AidenBotActionTile(id: "files", symbol: "folder", title: "Files",
+                               isEnabled: AidenWorkspaceTool.files.isAvailable(hasFolder: workspace.hasFolder)) { openTool = .files },
             AidenBotActionTile(id: "git", symbol: "arrow.triangle.branch", title: "Git",
-                               badge: workspace.git?.uncommitted.flatMap { $0 > 0 ? "\($0)" : nil }) { openTool = .git },
-            AidenBotActionTile(id: "artifacts", symbol: "square.on.square", title: "Artifacts") { openTool = .artifacts },
+                               badge: workspace.git?.uncommitted.flatMap { $0 > 0 ? "\($0)" : nil },
+                               isEnabled: AidenWorkspaceTool.git.isAvailable(hasFolder: workspace.hasFolder)) { openTool = .git },
+            AidenBotActionTile(id: "artifacts", symbol: "square.on.square", title: "Artifacts",
+                               isEnabled: AidenWorkspaceTool.artifacts.isAvailable(hasFolder: workspace.hasFolder)) { openTool = .artifacts },
         ]
     }
 
@@ -223,6 +224,16 @@ struct AidenWorkspaceChatsView: View {
 enum AidenWorkspaceTool: String, Hashable, Identifiable {
     case files, git, artifacts
     var id: String { rawValue }
+
+    /// Files and Git read the workspace's folder. Artifacts are saved pages
+    /// the Mac serves by workspace, so a workspace without a folder still
+    /// has them (its own page still checks host and access).
+    func isAvailable(hasFolder: Bool) -> Bool {
+        switch self {
+        case .files, .git: hasFolder
+        case .artifacts: true
+        }
+    }
 }
 
 /// A chat on the workspace page: the working spinner (the kit's working mark,

@@ -236,4 +236,14 @@ final class AidenWorkspaceArtifactsModelTests: XCTestCase {
         XCTAssertEqual(message, AidenWorkspaceArtifactsModel.documentFailureMessage(for: missing))
         XCTAssertNotEqual(message, AidenWorkspaceArtifactsModel.documentFailureMessage(for: URLError(.timedOut)))
     }
+
+    /// A workspace without a folder has no files or Git, but its saved pages
+    /// are served by workspace, so Artifacts stays open from its page.
+    func testAWorkspaceWithoutAFolderStillOpensItsArtifacts() {
+        XCTAssertTrue(AidenWorkspaceTool.artifacts.isAvailable(hasFolder: false))
+        XCTAssertFalse(AidenWorkspaceTool.files.isAvailable(hasFolder: false))
+        XCTAssertFalse(AidenWorkspaceTool.git.isAvailable(hasFolder: false))
+        XCTAssertTrue(AidenWorkspaceTool.files.isAvailable(hasFolder: true))
+        XCTAssertTrue(AidenWorkspaceTool.git.isAvailable(hasFolder: true))
+    }
 }
