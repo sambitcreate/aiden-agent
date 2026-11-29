@@ -1634,5 +1634,16 @@ Built 2026-11-29 on `t3/design-mode-v2-p4b`, stacked on 4a (`t3/design-mode-v2-p
   - The remaining early returns in `open` all follow `!current()`: a closed or superseded run, which a newer open owns. `sync`'s only early return is the flag being off.
   - Main keeps the apps whose watch gave up in their current run (`stoppedApps`), cleared by `close` when the run ends.
   - A new person-gated invoke, `designApp:saveWatchOff:get (chatId) → [{appRoot, run}]`, answers them for the chat's workspace.
-  - The broadcast and the read both carry the watcher's `run` number. The canvas keeps a module-level record of the `(workspace, appRoot, run)` notices it showed: on mount it reads and shows any not yet shown, and a broadcast for a run already shown says nothing.
+  - The broadcast and the read both name the run (S325 changed this from the watcher's internal number to the run's `since`). The canvas keeps a module-level record of the `(workspace, appRoot, run)` notices it showed: on mount it reads and shows any not yet shown, and a broadcast for a run already shown says nothing.
+  - There are no network calls and no analytics.
+
+**PR #1015 follow-up (Pullfrog r4732554526, fixed, with tests that fail on the old code):**
+- **S325: a save-watch notice is checked against the run the canvas sees running.**
+  - The problem: the read could snapshot run N's notice, the app could restart into a healthy run N+1 before the answer came, and the canvas still showed that save updates were off.
+  - The fix names the run by the app status's `since`, which main and the canvas share. The watcher records the `since` of the running status that opened it, and `appSaveWatchOff`, `stoppedApps` and `designApp:saveWatchOff:get` carry `{appRoot, since}` in place of the watcher's internal run number.
+  - The canvas reads the chat's app statuses (`useDesignAppsSnapshot`). Each notice, from the read or the broadcast, waits in a per-mount set and is judged against the current status:
+    - shown once when that app is `running` with the same `since`;
+    - dropped when the app's `since` is later (a stop or a restart ended that run);
+    - otherwise kept waiting (no status yet, an older `since`, still starting).
+  - The read's ticket is the effect that sent it. A canvas that closed or moved to another workspace before the answer drops it, along with anything still waiting.
   - There are no network calls and no analytics.
