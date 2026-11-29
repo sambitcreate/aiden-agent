@@ -320,6 +320,11 @@ enum AidenBotHealth: String, Codable, Sendable {
     case ready, degraded, unavailable
 }
 
+/// Revision 71 (`bot:last-active`): a Bot's last turn that did not finish cleanly.
+enum AidenBotLastTurnEnd: String, Codable, Sendable {
+    case failed, stopped
+}
+
 struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let name: String
@@ -341,6 +346,12 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
     /// open issue waits on the person. A Mac sends it only as `true`, and only
     /// on `GET /bots` to a device holding `bot:needs-you`.
     let needsYou: Bool
+    /// Revision 71 (`bot:last-active`): when the Bot last did something (a
+    /// message, a turn, a routine run). Only on `GET /bots`.
+    let lastActiveAt: Date?
+    /// Revision 71 (`bot:last-active`): how the Bot's last turn ended when it
+    /// did not finish cleanly. A value this client doesn't know reads as nil.
+    let lastTurnEnd: AidenBotLastTurnEnd?
 
     init(detail: AidenBotDetail) {
         id = detail.id
@@ -354,8 +365,10 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
         sessionState = detail.sessionState
         paused = detail.paused
         issueCount = detail.issueCount
-        // A detail never carries it; the next Bot list says again.
+        // A detail never carries these; the next Bot list says again.
         needsYou = false
+        lastActiveAt = nil
+        lastTurnEnd = nil
     }
 
     init(from decoder: Decoder) throws {
@@ -382,6 +395,9 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
         paused = try AidenBotWire.pausedFlag(values, forKey: .paused, sessionState: sessionState)
         issueCount = try AidenBotWire.issueCount(values, forKey: .issueCount)
         needsYou = try AidenBotWire.optional(Bool.self, from: values, forKey: .needsYou) ?? false
+        lastActiveAt = try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .lastActiveAt)?.date
+        lastTurnEnd = try AidenBotWire.optional(String.self, from: values, forKey: .lastTurnEnd)
+            .flatMap(AidenBotLastTurnEnd.init(rawValue:))
         // Archive was replaced by Delete in revision 25 (as the host parser).
         guard try decoder.container(keyedBy: AidenBotDynamicCodingKey.self)
             .allKeys.contains(where: { $0.stringValue == "archivedAt" }) == false else {

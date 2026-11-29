@@ -4,6 +4,19 @@ Aiden On The Go for Android. Earlier Android changes are recorded in the pull re
 
 ## Unreleased
 
+- **2026-11-27 — Remote revision 71 decoding (phone direction).** Decoding and client calls only; no new screens.
+  - On a Mac that lists them, the app asks for `bot:last-active` and `bot:memory-text`, each in a call of its own after `approval:plain-words`.
+  - `GET /bots` summaries then carry `lastActiveAt` and `lastTurnEnd` (`failed` or `stopped`; an unknown ending reads as null).
+  - `memory_update` entries carry the saved `text`, which is at most 500 characters.
+  - `GET /server` names its `host`. A host the app can't read is null rather than failing the read.
+  - New client calls:
+    - keep-awake read and set (`GET`/`PATCH /server/keep-awake`)
+    - spend by Bot for the current period (`GET /spending/bots?period=current`, where a missing `limitUsd` key refuses the list)
+    - a workspace's saved pages and one page's sandboxed document
+    - `range=month` usage
+  - Run `--tests '*AidenRemotePhoneDirectionContractTest'`.
+  - Contract-test revision assertions now expect 71.
+
 - **2026-11-25 — Agent Slider decoding (Remote revision 70).** The app decodes `GET /models` `agentSlider`, a chat's own `thinkingLevel` and the shared fixture for `chat:agent-slider` (contract revision 70, after `approval:plain-words` took 69). It does not ask for `chat:agent-slider` yet and shows no slider; `approval:plain-words` is unchanged.
 
 - **2026-11-24 — Hi-bit sprite Bot avatars.** Every Bot without a photo is now drawn as its shape's 16×16 Hi-bit pixel sprite in its tint, pixel-exact with no smoothing, with the small cut at 24 dp and below, and props in the theme's mark tone. Eyes are dark at every size; the small cut's open eyes carry a small white glint at their top-left so they read at list size, and shut, happy and wince eyes have none. The Bot chat header shows what the Bot is doing: thinking, reading, using a tool, writing, editing or waiting on a card (a pending plan included), then a brief done after a finished turn or error after a failed or interrupted one, before resting at idle. A Stop (from this phone, the Mac or another device) or a pause settles quietly to idle, and a turn queued right after a stopped one still ends with done. Done and error show at once, and a shown error holds its moment; working changes settle for 250 ms so quick tool bursts don't flicker, and a turn that ends before any working pose shows settles quietly. Running Bot rows on the home list show thinking, waiting and error; they can't tell a finished turn from a stopped one, so done shows only in the chat header. Motion is stepped and redraws only when the picture changes; Reduce Motion, battery saver and the background show each state's still pose. Everywhere else the sprite is a still idle, and a photo still replaces it (with the working badge). The editor's shape picker shows the eight sprite bodies in the selected tint. Bodies, tones, grids and the small glint colour come from the shared `botAvatarSprite` fixture, which a unit test checks. No Remote wire or revision change.

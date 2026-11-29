@@ -971,6 +971,10 @@ private enum AidenDemoContent {
             "minimumClientVersion": "1.0.0",
             "serverTime": timestamp(Date()),
         ]
+        if installation.serverCapabilities != nil {
+            // Revision 71: both demo machines are the Aiden app on a Mac.
+            object["host"] = ["platform": "darwin", "kind": "desktop"]
+        }
         if let serverCapabilities = installation.serverCapabilities {
             object["serverCapabilities"] = serverCapabilities.map(\.rawValue)
         }

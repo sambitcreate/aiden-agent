@@ -4707,9 +4707,11 @@
                 "30d",
                 "90d",
                 "1y",
+                "month",
                 "all"
               ]
-            }
+            },
+            "description": "Contract revision 71 adds month: the host's local calendar month so far."
           }
         ],
         "responses": {
@@ -9500,6 +9502,208 @@
           }
         }
       }
+    },
+    "/spending/bots": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "listBotSpending",
+        "x-aiden-capability": "bot:read",
+        "description": "Contract revision 71. This spending period's spend for each Bot the device can see, read from the spending ledger (never the usage store). 404 on hosts without a spending ledger.",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "current"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Spend by Bot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotSpendingList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/server/keep-awake": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "getKeepAwake",
+        "x-aiden-capability": "schedule:read",
+        "description": "Contract revision 71. The keep-awake setting from scheduled task settings. 404 on hosts that don't offer it (aiden serve).",
+        "responses": {
+          "200": {
+            "description": "Keep-awake status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeepAwakeStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateKeepAwake",
+        "x-aiden-capability": "schedule:write",
+        "description": "Contract revision 71. Turns keep-awake on or off. Refused with 400 where the computer can't keep itself awake.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeepAwakeUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated keep-awake status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeepAwakeStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/workspaces/{workspaceId}/artifacts": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "listWorkspaceArtifacts",
+        "x-aiden-capability": "workspace:read",
+        "description": "Contract revision 71. The workspace's saved pages by name. 404 for a workspace the device can't see and on hosts without workspace artifacts (aiden serve).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/WorkspaceId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workspace artifacts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceArtifactList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/workspaces/{workspaceId}/artifacts/{artifactId}/document": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "getWorkspaceArtifactDocument",
+        "x-aiden-capability": "workspace:read",
+        "description": "Contract revision 71. One saved page as a read-only snapshot: a self-contained HTML document drawn with each source's last good data, sandboxed like GET /chats/{chatId}/visuals/{visualId}/document (same CSP, native message channel, no-store, strong ETag, gzip). Nothing runs a source, an action or a refresh.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/WorkspaceId"
+          },
+          {
+            "name": "artifactId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            }
+          },
+          {
+            "name": "scheme",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "light",
+                "dark"
+              ],
+              "default": "light"
+            }
+          },
+          {
+            "name": "theme",
+            "in": "query",
+            "required": false,
+            "description": "A preset id from aiden-appearance-v1.json. An id this host does not know falls back to aiden.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$",
+              "default": "aiden"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The viewer document",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 12582912
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The document matches If-None-Match"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10268,6 +10472,8 @@
                 "bot:routine-models",
                 "bot:peers",
                 "bot:needs-you",
+                "bot:last-active",
+                "bot:memory-text",
                 "schedule:cards",
                 "chat:jobs",
                 "attachments:raw",
@@ -10332,6 +10538,8 @@
                 "bot:routine-models",
                 "bot:peers",
                 "bot:needs-you",
+                "bot:last-active",
+                "bot:memory-text",
                 "schedule:cards",
                 "chat:jobs",
                 "attachments:raw",
@@ -10382,6 +10590,9 @@
           "serverTime": {
             "type": "string",
             "format": "date-time"
+          },
+          "host": {
+            "$ref": "#/components/schemas/ServerHost"
           }
         },
         "allOf": [
@@ -10499,6 +10710,8 @@
                 "bot:routine-models",
                 "bot:peers",
                 "bot:needs-you",
+                "bot:last-active",
+                "bot:memory-text",
                 "schedule:cards",
                 "chat:jobs",
                 "attachments:raw",
@@ -10572,6 +10785,8 @@
                 "bot:routine-models",
                 "bot:peers",
                 "bot:needs-you",
+                "bot:last-active",
+                "bot:memory-text",
                 "schedule:cards",
                 "chat:jobs",
                 "attachments:raw",
@@ -11105,6 +11320,7 @@
               "30d",
               "90d",
               "1y",
+              "month",
               "all"
             ]
           },
@@ -12909,6 +13125,18 @@
           "needsYou": {
             "const": true,
             "description": "Contract revision 68, only on GET /bots for devices holding bot:needs-you: an approval, a question, a hand-off or an open issue waits on the person. Sent only as true."
+          },
+          "lastActiveAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Contract revision 71, only on GET /bots for devices holding bot:last-active: when the Bot last did something."
+          },
+          "lastTurnEnd": {
+            "enum": [
+              "failed",
+              "stopped"
+            ],
+            "description": "Contract revision 71, only on GET /bots for devices holding bot:last-active: how the Bot's last turn ended when it did not finish cleanly."
           }
         },
         "additionalProperties": false
@@ -19582,6 +19810,12 @@
               "createdAt": {
                 "type": "string",
                 "format": "date-time"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "Contract revision 71, only for devices holding bot:cards and bot:memory-text: what the Bot wrote to its memory in that save."
               }
             },
             "additionalProperties": false
@@ -25673,6 +25907,202 @@
               "started",
               "gone"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ServerHost": {
+        "type": "object",
+        "description": "Contract revision 71: what kind of computer answers. desktop is the Aiden app; server is the headless aiden serve. Clients treat an unknown platform as other.",
+        "required": [
+          "platform",
+          "kind"
+        ],
+        "properties": {
+          "platform": {
+            "enum": [
+              "darwin",
+              "linux",
+              "other"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "desktop",
+              "server"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "KeepAwakeStatus": {
+        "type": "object",
+        "description": "Contract revision 71: whether this computer stays awake while Aiden works on scheduled tasks and Bots. enabled is always false where supported is false.",
+        "required": [
+          "revision",
+          "supported",
+          "enabled"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "active": {
+            "type": "boolean",
+            "description": "Present only on supported hosts that can tell: whether the computer is being held awake now."
+          }
+        },
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "supported": {
+              "const": false
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "enabled": {
+              "const": false
+            }
+          },
+          "not": {
+            "required": [
+              "active"
+            ]
+          }
+        }
+      },
+      "KeepAwakeUpdate": {
+        "type": "object",
+        "description": "Contract revision 71. confirmedForeground says the person turned the switch in the foreground; a request without it is refused with permission_confirmation_required.",
+        "required": [
+          "enabled",
+          "confirmedForeground"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "confirmedForeground": {
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "BotSpendingList": {
+        "type": "object",
+        "description": "Contract revision 71: this spending period's spend for each Bot, from the spending ledger, whether or not a limit applies. Bots with no spend are left out.",
+        "required": [
+          "bots"
+        ],
+        "properties": {
+          "periodStart": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "bots": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "required": [
+                "botId",
+                "spentUsd",
+                "periodStart",
+                "periodEnd",
+                "limitUsd"
+              ],
+              "properties": {
+                "botId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "spentUsd": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1000000000
+                },
+                "periodStart": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "periodEnd": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "limitUsd": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1000000000
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkspaceArtifactList": {
+        "type": "object",
+        "description": "Contract revision 71: a workspace's saved pages, newest first. Never a path.",
+        "required": [
+          "artifacts"
+        ],
+        "properties": {
+          "artifacts": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "title",
+                "kind",
+                "updatedAt"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "kind": {
+                  "enum": [
+                    "page"
+                  ],
+                  "description": "Clients tolerate kinds they do not know."
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "truncated": {
+            "const": true
           }
         },
         "additionalProperties": false

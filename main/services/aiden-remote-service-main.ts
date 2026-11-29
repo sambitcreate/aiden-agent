@@ -22,6 +22,8 @@ import { AidenRemoteTtsService } from "./aiden-remote-tts.js";
 import { generativeUiArtifactStore } from "./generative-ui-artifact-store.js";
 import { buildVisualViewerDocument, type VisualViewerAppearance, type VisualViewerSource } from "./visual-viewer-document.js";
 import { loadVisualViewerBundle, loadVisualViewerLibraries, visualViewerInstalled } from "./visual-viewer-main.js";
+import { AidenRemoteWorkspaceArtifactService } from "./aiden-remote-workspace-artifacts.js";
+import type { AidenRemoteBotRecency } from "./aiden-remote-protocol.js";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -1195,11 +1197,18 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             persistIdempotency: (snapshot) => operationStore.save(snapshot),
             onPushed: (result) => pullRequestBranchPushed(result.pullRequestRepository),
           });
+          const { applyKeepAwakeEnabled, keepAwakeStatus } = await import("./keep-awake/keep-awake-main.js");
           const schedules = new AidenRemoteScheduleService({
             application: scheduledTaskApplicationService,
             models,
             idempotency,
             persistIdempotency: (snapshot) => operationStore.save(snapshot),
+            // Revision 71: the Scheduled tasks keep-awake switch on phones.
+            keepAwake: {
+              supported: hostPlatformCapabilities().keepAwake,
+              holding: () => keepAwakeStatus().holding,
+              apply: applyKeepAwakeEnabled,
+            },
           });
           const hostRuns = new AidenRemoteHostRunService({
             registry: hostRunRegistry,
@@ -1370,6 +1379,21 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                     );
                     return new Set(waiting.filter((botId): botId is string => botId !== null));
                   },
+                  // Revision 71 (`bot:last-active`): the sidebar row's recency, read from the same summary.
+                  botRecency: async (botIds: readonly string[]) => {
+                    const { botLiveProjection } = await import("./bot-runtime/bot-session-main.js");
+                    const live = botLiveProjection();
+                    const rows = await mapWithConcurrency(botIds, 4, async (botId) => {
+                      const summary = await live.summary(botId).catch(() => null);
+                      if (!summary) return null;
+                      const recency: AidenRemoteBotRecency = {
+                        ...(summary.updatedAt !== null ? { lastActiveAt: summary.updatedAt } : {}),
+                        ...(summary.lastTurnEnd ? { lastTurnEnd: summary.lastTurnEnd } : {}),
+                      };
+                      return [botId, recency] as const;
+                    });
+                    return new Map(rows.filter((row): row is readonly [string, AidenRemoteBotRecency] => row !== null));
+                  },
                   botOpenWork: (await import("./bot-open-work/service-main.js")).botOpenWork,
                   botRoutineModels: { ...(await import("./bot-routine-models-main.js")).botRoutineModels, resumeStatus: async (botId: string) => (await (await import("./bot-runtime/bot-session-main.js")).botSessionRuntime()).executionResumeStatus(botId) },
                   botPeers: (await import("./bot-peers/service-main.js")).botPeers,
@@ -1378,6 +1402,16 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               : {}),
             hostFeed,
             hostRuns,
+            // Revision 71: a workspace's saved pages, opened on phones as read-only snapshots.
+            workspaceArtifacts: new AidenRemoteWorkspaceArtifactService({
+              list: async (workspaceId) => (await import("./workspace-artifacts/main.js")).workspaceArtifactStore.list(workspaceId),
+              ...(visualViewerInstalled()
+                ? {
+                    render: async (source: VisualViewerSource, appearance: VisualViewerAppearance) =>
+                      buildVisualViewerDocument(source, appearance, await loadVisualViewerBundle(), await loadVisualViewerLibraries()),
+                  }
+                : {}),
+            }),
             settle: () => { readAloud.suspend(); return streams.settlePersistence(); },
             workspaces: new AidenRemoteWorkspaceService({
               clone: workspaceIntakeService.clone,

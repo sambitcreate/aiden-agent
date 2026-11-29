@@ -78,6 +78,7 @@ import {
 import { botPhaseWord, pickActiveToolSlot, type BotActivityPhase } from "../../../renderer/shared/bot-activity.js";
 import { parseProducedFile } from "../../../renderer/shared/produced-file.js";
 import {
+  BOT_MEMORY_LIMITS,
   BOT_MEMORY_REVIEW_ENTRY_KIND,
   type BotMemorySource,
   type BotMemoryTarget,
@@ -232,6 +233,25 @@ function memorySaveOf(details: unknown): BotMemoryTarget[] | null {
   return memoryTargetsOf(record.targets);
 }
 
+/**
+ * What an in-turn `bot_memory` call wrote: the text of its add and replace
+ * operations, one per line, capped at one entry's length. Empty for a call
+ * that only removed something.
+ */
+function memoryTextOf(args: unknown): string {
+  if (typeof args !== "object" || args === null) return "";
+  const operations = (args as { operations?: unknown }).operations;
+  if (!Array.isArray(operations)) return "";
+  const written = operations.flatMap((operation) => {
+    if (typeof operation !== "object" || operation === null) return [];
+    const { action, content } = operation as { action?: unknown; content?: unknown };
+    if ((action !== "add" && action !== "replace") || typeof content !== "string") return [];
+    const text = content.trim();
+    return text ? [text] : [];
+  });
+  return [...written.join("\n")].slice(0, BOT_MEMORY_LIMITS.entryChars).join("").trim();
+}
+
 function proposalOf(data: unknown): BotRoutineProposalEntryData | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
@@ -339,6 +359,8 @@ export function projectBotTranscript(entries: readonly EntryRecord[]): BotTransc
   const homeFileCalls = new Set<string>();
   /** When the answer that made each call was written, for its duration. */
   const callStartedAt = new Map<string, number>();
+  /** What each `bot_memory` call wrote, by call id, for its "Memory updated" line. */
+  const memoryCallText = new Map<string, string>();
   let turn: Turn | null = null;
   /** The newest decision on each proposal: cards show what is true now. */
   const proposalStatus = new Map<string, BotRoutineProposalStatusEntryData>();
@@ -599,6 +621,7 @@ export function projectBotTranscript(entries: readonly EntryRecord[]): BotTransc
       }
       for (const call of calls) {
         if (typeof message.timestamp === "number") callStartedAt.set(call.id, message.timestamp);
+        if (call.name === MEMORY_TOOL_NAME) memoryCallText.set(call.id, memoryTextOf(call.arguments));
       }
       const toolCalls = calls.map((call) => ({ id: call.id, name: call.name, ...botStepDescriptor(call.name, call.arguments) }));
       const stopReason = stopReasonOf(message);
@@ -697,8 +720,16 @@ export function projectBotTranscript(entries: readonly EntryRecord[]): BotTransc
       // The Bot saved something itself: a quiet "Memory updated" line.
       const saved = message.toolName === MEMORY_TOOL_NAME && !message.isError ? memorySaveOf(message.details) : null;
       if (saved) {
+        const text = memoryCallText.get(message.toolCallId);
         mapped.push({
-          entry: { id: `${id}:memory`, type: "memory_update", targets: saved, source: "turn", at: message.timestamp },
+          entry: {
+            id: `${id}:memory`,
+            type: "memory_update",
+            targets: saved,
+            source: "turn",
+            ...(text ? { text } : {}),
+            at: message.timestamp,
+          },
           turn,
         });
       }

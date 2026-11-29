@@ -1067,7 +1067,7 @@ enum AidenBotTranscriptRow: Equatable, Identifiable {
     static func rows(for entries: [AidenBotSessionEntry]) -> [Self] {
         var rows: [Self] = []
         for entry in entries {
-            if case let .memoryUpdate(id, _) = entry {
+            if case let .memoryUpdate(id, _, _) = entry {
                 if case .memoryUpdated = rows.last { continue }
                 rows.append(.memoryUpdated(id: id))
             } else {

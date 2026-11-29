@@ -189,7 +189,7 @@ class AidenBotRevision25ContractTest {
         val entry = AidenBotSessionEntry.serializer()
         val update = raw[0].jsonObject
         val card = raw[1].jsonObject
-        rejects(entry, update.with("text" to JsonPrimitive("Saved")))
+        rejects(entry, update.with("note" to JsonPrimitive("Saved")))
         rejects(entry, card.with("proposalId" to JsonPrimitive("7D0C5C8E-2F0B-4C4E-9A59-3B6F1F0E9A11")))
         rejects(entry, card.with("status" to JsonPrimitive("expired")))
         rejects(entry, card.with("routineId" to JsonPrimitive("task_1")))

@@ -178,6 +178,22 @@ internal suspend fun aidenRequestApprovalPlainWords(
     client, stillCurrent
 )
 
+/**
+ * Revision 71: `bot:last-active` or `bot:memory-text`, asked for alone after `approval:plain-words`
+ * when the Mac lists it and [installation] doesn't hold it. A Mac that refuses it (400 or 404)
+ * leaves the pairing as it was; its Bot list and memory cards then come as before.
+ */
+internal suspend fun aidenRequestRevision71Capability(
+    capability: AidenRemoteCapability,
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (capability in AidenRemoteCapability.PHONE_REVISION_71 &&
+        aidenShouldRequestSoloCapability(capability, server, installation)
+    ) listOf(capability) else emptyList(),
+    client, stillCurrent
+)
+
 internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
 
@@ -903,6 +919,12 @@ class AidenRemoteCoordinator(
                 }
                 // Revision 69: the command's plain words, alone, after the card itself.
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestApprovalPlainWords)
+                // Revision 71: Bot recency and memory text, each alone.
+                for (capability in AidenRemoteCapability.PHONE_REVISION_71) {
+                    negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer) { c, s, i, current ->
+                        aidenRequestRevision71Capability(capability, c, s, i, current)
+                    }
+                }
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 installationStore.updateServerCapabilities(
                     instanceId = installation.instanceId,

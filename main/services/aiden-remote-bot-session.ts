@@ -98,6 +98,7 @@ import { toRemoteBotIssues } from "./aiden-remote-bot-issues.js";
 import {
   AIDEN_REMOTE_BOT_ACTIVITY_APP_MAX_CHARS,
   AIDEN_REMOTE_BOT_CARD_ENTRY_TYPES,
+  AIDEN_REMOTE_BOT_MEMORY_TEXT_MAX_CHARS,
   AIDEN_REMOTE_BOT_SHARED_IMAGE_MAX_BYTES,
   AIDEN_REMOTE_BOT_SHARED_IMAGE_MIME_TYPES,
   AIDEN_REMOTE_BOT_SHARED_IMAGE_NAME_MAX_CHARS,
@@ -653,7 +654,9 @@ export function projectBotSessionEntries(
       // Revision 27 cards; `withoutBotCards` removes them for devices without `bot:cards`.
       case "memory_update": {
         const createdAt = isoOf(entry.at);
-        output.push({ type: "memory_update", id, ...(createdAt ? { createdAt } : {}) });
+        // Revision 71: what was saved, for `bot:memory-text` devices (`entriesFor` strips it for others).
+        const text = entry.text === undefined ? "" : wireText(entry.text, AIDEN_REMOTE_BOT_MEMORY_TEXT_MAX_CHARS).trim();
+        output.push({ type: "memory_update", id, ...(createdAt ? { createdAt } : {}), ...(text ? { text } : {}) });
         break;
       }
       case "routine_proposal": {
@@ -747,15 +750,24 @@ function withoutSubmissionId(entry: AidenRemoteBotSessionEntry): AidenRemoteBotS
   return rest;
 }
 
+/** The memory line a device without `bot:memory-text` may see: revision-27 decoders are closed. */
+function withoutMemoryText(entry: AidenRemoteBotSessionEntry): AidenRemoteBotSessionEntry {
+  if (entry.type !== "memory_update" || entry.text === undefined) return entry;
+  const { text: _text, ...rest } = entry;
+  return rest;
+}
+
 /**
  * The entries one device is sent: cards for `bot:cards`, submission ids for
- * `bot:activity`, shared images for `bot:images` (a line for everyone else).
+ * `bot:activity`, shared images for `bot:images` (a line for everyone else),
+ * and the saved text on memory lines for `bot:memory-text`.
  */
 function entriesFor(entries: readonly AidenRemoteBotSessionEntry[], audience: Audience): AidenRemoteBotSessionEntry[] {
   const peered = (audience.peers ? [...entries] : entries.filter((entry) => entry.type !== "peer"))
     .filter((entry) => botUxEntryVisible(entry, audience));
   const carded = audience.cards ? peered : withoutBotCards(peered);
-  const shown = audience.images ? carded : carded.map(withoutSharedImage);
+  const imaged = audience.images ? carded : carded.map(withoutSharedImage);
+  const shown = audience.memoryText ? imaged : imaged.map(withoutMemoryText);
   return audience.activity ? shown : shown.map(withoutSubmissionId);
 }
 
@@ -924,6 +936,8 @@ interface Audience {
   settingsChanges: boolean;
   /** `bot:suggestions`: `skill_proposal`, `lesson` and `memory_tidy` entries (revision 61). */
   suggestions: boolean;
+  /** `bot:memory-text` beside `bot:cards`: the saved text on `memory_update` entries (revision 71). */
+  memoryText: boolean;
 }
 
 /**
@@ -1197,7 +1211,7 @@ class BotLiveProjector {
         // A stalled client is dropped; it reconnects and gets a fresh snapshot.
         subscriber.overflowed = true;
       } else {
-        const key = `${subscriber.cards}:${subscriber.activity}:${subscriber.handoffs}:${subscriber.notes}:${subscriber.onMac}:${subscriber.images}:${subscriber.issues}:${subscriber.accessRequests}:${subscriber.plans}:${subscriber.allowed}:${subscriber.peers}:${subscriber.approvalCards}:${subscriber.approvalPlainWords}:${subscriber.settingsChanges}:${subscriber.suggestions}`;
+        const key = `${subscriber.cards}:${subscriber.activity}:${subscriber.handoffs}:${subscriber.notes}:${subscriber.onMac}:${subscriber.images}:${subscriber.issues}:${subscriber.accessRequests}:${subscriber.plans}:${subscriber.allowed}:${subscriber.peers}:${subscriber.approvalCards}:${subscriber.approvalPlainWords}:${subscriber.settingsChanges}:${subscriber.suggestions}:${subscriber.memoryText}`;
         let text = rendered.get(key);
         if (text === undefined) {
           text = render(subscriber);
@@ -1881,7 +1895,7 @@ function routineError(error: unknown): never {
 const HOLDER_AUDIENCE: AidenRemoteBotHandoffAudience = { handoffs: true };
 
 /** The opt-ins a route was called with, from the device's grants. */
-type AudienceOptions = { cards?: boolean; activity?: boolean; handoffs?: boolean; handoffNotes?: boolean; handoffOnMac?: boolean; images?: boolean; issues?: boolean; peers?: boolean; accessRequests?: boolean; plans?: boolean; allowed?: boolean; approvalCards?: boolean; approvalPlainWords?: boolean; settingsChanges?: boolean; suggestions?: boolean };
+type AudienceOptions = { cards?: boolean; activity?: boolean; handoffs?: boolean; handoffNotes?: boolean; handoffOnMac?: boolean; images?: boolean; issues?: boolean; peers?: boolean; accessRequests?: boolean; plans?: boolean; allowed?: boolean; approvalCards?: boolean; approvalPlainWords?: boolean; settingsChanges?: boolean; suggestions?: boolean; memoryText?: boolean };
 
 /** Ledger route of each session control. */
 const CONTROL_ROUTES = {
@@ -2706,6 +2720,7 @@ export class AidenRemoteBotSessionService {
       approvalPlainWords: options.approvalCards === true && options.approvalPlainWords === true,
       settingsChanges: options.settingsChanges === true && this.options.settingsChanges !== undefined,
       suggestions: options.suggestions === true && this.options.suggestions !== undefined,
+      memoryText: options.cards === true && options.memoryText === true,
     };
   }
 

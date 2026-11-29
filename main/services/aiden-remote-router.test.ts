@@ -27,6 +27,10 @@ import {
   parseAidenRemoteChatNewWorktreeResponse,
   parseAidenRemoteBotCreateRequest,
   parseAidenRemoteBotList,
+  parseAidenRemoteBotSpendingList,
+  parseAidenRemoteKeepAwakeStatus,
+  parseAidenRemoteServerHost,
+  parseAidenRemoteWorkspaceArtifactList,
   parseAidenRemoteStreamEvent,
   type AidenRemoteCapability,
   type AidenRemoteStreamInputResult,
@@ -145,6 +149,15 @@ async function fixture(options: {
   streamsOverride?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["streams"];
   /** Contract revision 68: which Bots wait on the person. */
   botNeedsYou?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["botNeedsYou"];
+  /** Contract revision 71: when each Bot last worked, and how its last turn ended. */
+  botRecency?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["botRecency"];
+  /** Contract revision 71: a workspace's saved pages. */
+  workspaceArtifacts?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["workspaceArtifacts"];
+  /** Contract revision 71: what `/server` names as its host. */
+  hostKind?: "desktop" | "server";
+  hostOs?: NodeJS.Platform;
+  /** Contract revision 71: keep-awake methods merged into the schedule service. */
+  keepAwake?: Pick<NonNullable<import("./aiden-remote-router.js").AidenRemoteRouterDependencies["schedules"]>, "keepAwake" | "updateKeepAwake" | "supportsKeepAwake">;
 } = {}) {
   const logs: unknown[] = [];
   const calls: string[] = [];
@@ -320,6 +333,8 @@ async function fixture(options: {
               capability !== "chat:continue-in-new-chat" &&
               capability !== "stream:snapshot-reasons" &&
               capability !== "bot:needs-you" &&
+              capability !== "bot:last-active" &&
+              capability !== "bot:memory-text" &&
               capability !== "chat:agent-slider",
           )
         ) {
@@ -341,7 +356,11 @@ async function fixture(options: {
     },
     workspaces: {
       list: async () => ({ workspaces: [workspace] }),
-      get: async (id) => ({ ...workspace, id }),
+      get: async (id) => {
+        // A workspace this device can't read: its routes answer as missing.
+        if (id === "workspace-hidden") throw new AidenRemoteServiceError("not_found", "This workspace is unavailable.", 404);
+        return { ...workspace, id };
+      },
       create: async (deviceId, key) => {
         calls.push(`create:${deviceId}:${key}`);
         return workspace;
@@ -638,6 +657,10 @@ async function fixture(options: {
     ...(options.spending ? { spending: options.spending } : {}),
     ...(options.backgroundJobs ? { backgroundJobs: options.backgroundJobs } : {}),
     ...(options.botNeedsYou ? { botNeedsYou: options.botNeedsYou } : {}),
+    ...(options.botRecency ? { botRecency: options.botRecency } : {}),
+    ...(options.workspaceArtifacts ? { workspaceArtifacts: options.workspaceArtifacts } : {}),
+    ...(options.hostKind ? { hostKind: options.hostKind } : {}),
+    ...(options.hostOs ? { hostOs: options.hostOs } : {}),
     models: {
       list: async () => ({
         providers: [{
@@ -1043,6 +1066,7 @@ async function fixture(options: {
         defaultNotify: true, defaultTimezone: "UTC",
       }),
       updateSettings: async () => ({}) as never,
+      ...(options.keepAwake ?? {}),
     },
     pairing: {
       manualBootstrap: () => ({
@@ -3636,6 +3660,11 @@ test("authenticated usage returns privacy-safe Mac aggregates with a bounded ran
     assert.equal(summary.range, "30d");
     assert.equal(summary.totals.requests, 12);
     assert.equal(JSON.stringify(summary).includes("chatId"), false);
+
+    // Revision 71: the host-local calendar month so far.
+    const month = await fetch(`${app.base}/usage?range=month`, { headers });
+    assert.equal(month.status, 200);
+    assert.equal((await month.json()).range, "month");
 
     const invalid = await fetch(`${app.base}/usage?range=forever`, { headers });
     assert.equal(invalid.status, 400);
@@ -7906,5 +7935,362 @@ test("revision 68: only a device holding bot:needs-you reads needsYou on its Bot
     assert.equal((await response.json()).bots[0].needsYou, undefined);
   } finally {
     await app.close();
+  }
+});
+
+test("revision 71: Bot recency reaches only bot:last-active holders, and only where the host wires it", async () => {
+  const headers = { authorization: `Bearer ${"a".repeat(43)}`, "aiden-protocol-version": "1" };
+  const asked: string[][] = [];
+  const recency = async (botIds: readonly string[]) => {
+    asked.push([...botIds]);
+    return new Map([["bot-1", { lastActiveAt: Date.parse("2026-08-18T18:44:00.000Z"), lastTurnEnd: "failed" as const }]]);
+  };
+  for (const [label, capabilities, wired, expected] of [
+    ["holder", ["server:read", "bot:read", "bot:last-active"], true, "2026-08-18T18:44:00.000Z"],
+    ["older phone", ["server:read", "bot:read"], true, undefined],
+    ["unwired host", ["server:read", "bot:read", "bot:last-active"], false, undefined],
+  ] as Array<[string, AidenRemoteCapability[], boolean, string | undefined]>) {
+    const app = await fixture({ capabilities, acceptsBotCapabilities: true, deviceType: "iphone", ...(wired ? { botRecency: recency } : {}) });
+    try {
+      const server = await (await fetch(`${app.base}/server`, { headers })).json();
+      assert.equal(server.serverCapabilities.includes("bot:last-active"), wired, label);
+      const negotiated = await fetch(`${app.base}/device/capabilities`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ accepts: ["bot:last-active"] }),
+      });
+      assert.equal(negotiated.status, wired ? 200 : 404, label);
+      const list = parseAidenRemoteBotList(await (await fetch(`${app.base}/bots`, { headers })).json());
+      assert.equal(list.bots[0]!.lastActiveAt, expected, label);
+      assert.equal(list.bots[0]!.lastTurnEnd, expected ? "failed" : undefined, label);
+    } finally {
+      await app.close();
+    }
+  }
+  assert.deepEqual(asked, [["bot-1"]], "only the holder's list reads recency");
+
+  // A failed read lists the Bots without recency instead of failing the list.
+  const app = await fixture({
+    capabilities: ["server:read", "bot:read", "bot:last-active"],
+    acceptsBotCapabilities: true,
+    botRecency: async () => { throw new Error("transcript unavailable"); },
+  });
+  try {
+    const response = await fetch(`${app.base}/bots`, { headers });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).bots[0].lastActiveAt, undefined);
+  } finally {
+    await app.close();
+  }
+});
+
+test("revision 71: the session carries memory text only for a device holding both bot:cards and bot:memory-text", async () => {
+  const headers = { authorization: `Bearer ${"a".repeat(43)}`, "aiden-protocol-version": "1" };
+  const seen: Array<boolean | undefined> = [];
+  const session = {
+    session: async (_botId: string, options: { memoryText?: boolean }) => {
+      seen.push(options.memoryText);
+      return { botId: "bot-1", state: "idle", interrupted: false, entries: [], seq: 0 };
+    },
+  } as unknown as NonNullable<import("./aiden-remote-router.js").AidenRemoteRouterDependencies["botSessions"]>;
+  for (const capabilities of [
+    ["server:read", "bot:read", "chat:read", "bot:cards", "bot:memory-text"],
+    ["server:read", "bot:read", "chat:read", "bot:cards"],
+    ["server:read", "bot:read", "chat:read", "bot:memory-text"],
+  ] as AidenRemoteCapability[][]) {
+    const app = await fixture({ capabilities, acceptsBotCapabilities: true, botSessions: session });
+    try {
+      assert.equal((await fetch(`${app.base}/bots/bot-1/session`, { headers })).status, 200);
+    } finally {
+      await app.close();
+    }
+  }
+  assert.deepEqual(seen, [true, false, false]);
+
+  // A host without Bot sessions doesn't offer the opt-in.
+  const unwired = await fixture({ capabilities: ["server:read", "bot:read"], acceptsBotCapabilities: true });
+  try {
+    const server = await (await fetch(`${unwired.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("bot:memory-text"), false);
+    const negotiated = await fetch(`${unwired.base}/device/capabilities`, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ accepts: ["bot:memory-text"] }),
+    });
+    assert.equal(negotiated.status, 404);
+  } finally {
+    await unwired.close();
+  }
+});
+
+test("revision 71: /server names its host, a desktop unless the host says it is a server", async () => {
+  const headers = { authorization: `Bearer ${"a".repeat(43)}`, "aiden-protocol-version": "1" };
+  for (const [options, expected] of [
+    [{ hostOs: "darwin" as const }, { platform: "darwin", kind: "desktop" }],
+    [{ hostOs: "linux" as const, hostKind: "server" as const }, { platform: "linux", kind: "server" }],
+    [{ hostOs: "win32" as const }, { platform: "other", kind: "desktop" }],
+  ] as const) {
+    const app = await fixture(options);
+    try {
+      const server = await (await fetch(`${app.base}/server`, { headers })).json();
+      assert.deepEqual(parseAidenRemoteServerHost(server.host), expected);
+    } finally {
+      await app.close();
+    }
+  }
+});
+
+test("revision 71: spend by Bot comes from the ledger, lists only Bots the device can see, and needs bot:read", async () => {
+  const { AidenRemoteSpendingService } = await import("./aiden-remote-spending.js");
+  const { SpendingService } = await import("./spending-service.js");
+  const headers = { authorization: `Bearer ${"a".repeat(43)}`, "aiden-protocol-version": "1" };
+  const ledger = new SpendingService({
+    persistence: { load: async () => undefined, save: async () => {} },
+    // No chat limit and no Bot limit: the ledger still records what Bots spend.
+    settings: async () => ({}),
+    broadcast: () => {},
+  });
+  await ledger.record({ kind: "bot", id: "bot-1" }, 1.25);
+  await ledger.record({ kind: "bot", id: "bot-removed" }, 4);
+  await ledger.record({ kind: "chat", id: "chat-1" }, 9);
+  const spending = new AidenRemoteSpendingService({ spending: ledger, requireBot: async () => {} });
+  const app = await fixture({ capabilities: ["server:read", "bot:read"], acceptsBotCapabilities: true, spending });
+  try {
+    const response = await fetch(`${app.base}/spending/bots?period=current`, { headers });
+    assert.equal(response.status, 200);
+    const list = parseAidenRemoteBotSpendingList(await response.json());
+    assert.deepEqual(list.bots.map(({ botId, spentUsd, limitUsd }) => ({ botId, spentUsd, limitUsd })), [
+      { botId: "bot-1", spentUsd: 1.25, limitUsd: null },
+    ]);
+    assert.equal(list.periodStart, list.bots[0]!.periodStart);
+    assert.ok(Date.parse(list.bots[0]!.periodEnd) > Date.parse(list.bots[0]!.periodStart));
+    // Without a query the current period is meant; any other period is refused.
+    assert.equal((await fetch(`${app.base}/spending/bots`, { headers })).status, 200);
+    assert.equal((await fetch(`${app.base}/spending/bots?period=last`, { headers })).status, 400);
+    assert.equal((await fetch(`${app.base}/spending/bots?period=current&period=current`, { headers })).status, 400);
+  } finally {
+    await app.close();
+  }
+
+  const noBotRead = await fixture({ capabilities: ["server:read", "chat:read"], spending });
+  try {
+    assert.equal((await fetch(`${noBotRead.base}/spending/bots?period=current`, { headers })).status, 403);
+  } finally {
+    await noBotRead.close();
+  }
+
+  // A ledger that can't list Bots (or no spending service at all) has no route.
+  const older = new AidenRemoteSpendingService({ spending: { status: ledger.status.bind(ledger), allowMoreIf: ledger.allowMoreIf.bind(ledger) }, requireBot: async () => {} });
+  for (const options of [{ spending: older }, {}]) {
+    const unwired = await fixture({ capabilities: ["server:read", "bot:read"], acceptsBotCapabilities: true, ...options });
+    try {
+      assert.equal((await fetch(`${unwired.base}/spending/bots?period=current`, { headers })).status, 404);
+    } finally {
+      await unwired.close();
+    }
+  }
+});
+
+test("revision 71: keep-awake reads with schedule:read and changes only with schedule:write, If-Match and foreground confirmation", async () => {
+  const { AidenRemoteScheduleService } = await import("./aiden-remote-schedules.js");
+  const headers = { authorization: `Bearer ${"a".repeat(43)}`, "aiden-protocol-version": "1" };
+  let settings = {
+    enabled: true, defaultMode: "llm", defaultPermission: "read-only", defaultMcpEnabled: false,
+    defaultNotify: true, defaultTimezone: "UTC", keepAwakeWhileWorking: false,
+  } as Record<string, unknown>;
+  const writes: unknown[] = [];
+  const application = {
+    settings: async () => ({ value: settings }),
+    updateSettings: async (revision: string, patch: Record<string, unknown>, options: { revisionOf: (value: never) => string }) => {
+      if (revision !== options.revisionOf(settings as never)) {
+        throw new AidenRemoteServiceError("revision_conflict", "The settings changed.", 409);
+      }
+      writes.push(patch);
+      settings = { ...settings, ...patch };
+      return { value: settings };
+    },
+  };
+  // The real controller, with one run in progress: it holds exactly while the switch is on.
+  const { KeepAwakeController } = await import("./keep-awake/keep-awake-core.js");
+  const controller = new KeepAwakeController<number, number>({
+    blocker: { start: () => 1, stop: () => undefined },
+    clock: { now: () => 0, setTimeout: () => 0, clearTimeout: () => undefined },
+    idleSeconds: () => 0,
+    enabled: false,
+  });
+  controller.addInput({ read: () => ({ reasons: [{ kind: "chat", id: "chat_1" }] }) });
+  const makeService = (supported: boolean) => new AidenRemoteScheduleService({
+    application: application as never,
+    models: {} as never,
+    keepAwake: { supported, holding: () => controller.status().holding, apply: (enabled: boolean) => controller.setEnabled(enabled) },
+  } as never);
+  const keepAwakeOf = (service: InstanceType<typeof AidenRemoteScheduleService>) => ({
+    supportsKeepAwake: service.supportsKeepAwake,
+    keepAwake: () => service.keepAwake(),
+    updateKeepAwake: (revision: string, body: unknown) => service.updateKeepAwake(revision, body),
+  });
+  const patch = (base: string, revision: string | undefined, body: unknown) =>
+    fetch(`${base}/server/keep-awake`, {
+      method: "PATCH",
+      headers: { ...headers, "content-type": "application/json", ...(revision ? { "if-match": revision } : {}) },
+      body: JSON.stringify(body),
+    });
+
+  const app = await fixture({ capabilities: ["server:read", "schedule:read", "schedule:write"], keepAwake: keepAwakeOf(makeService(true)) });
+  try {
+    const read = parseAidenRemoteKeepAwakeStatus(await (await fetch(`${app.base}/server/keep-awake`, { headers })).json());
+    assert.deepEqual([read.supported, read.enabled, read.active], [true, false, false]);
+
+    assert.equal((await patch(app.base, read.revision, { enabled: true })).status, 409, "no foreground confirmation");
+    assert.equal((await patch(app.base, read.revision, { enabled: "yes", confirmedForeground: true })).status, 400);
+    assert.equal((await patch(app.base, read.revision, { enabled: true, confirmedForeground: true, defaultNotify: false })).status, 409, "only this one setting");
+    assert.equal((await patch(app.base, undefined, { enabled: true, confirmedForeground: true })).status, 400, "If-Match is required");
+    assert.deepEqual(writes, []);
+
+    const turnedOn = await patch(app.base, read.revision, { enabled: true, confirmedForeground: true });
+    assert.equal(turnedOn.status, 200);
+    const on = parseAidenRemoteKeepAwakeStatus(await turnedOn.json());
+    assert.equal(on.enabled, true);
+    assert.equal(on.active, true, "the answer shows the hold the switch starts, not the state before it");
+    assert.notEqual(on.revision, read.revision);
+    assert.deepEqual(writes, [{ keepAwakeWhileWorking: true }], "nothing else in the settings changes");
+    // The old revision is stale now.
+    assert.equal((await patch(app.base, read.revision, { enabled: false, confirmedForeground: true })).status, 409);
+    const off = parseAidenRemoteKeepAwakeStatus(await (await patch(app.base, on.revision, { enabled: false, confirmedForeground: true })).json());
+    assert.deepEqual([off.enabled, off.active], [false, false], "turning it off during a run lets go at once");
+  } finally {
+    await app.close();
+  }
+
+  const readOnly = await fixture({ capabilities: ["server:read", "schedule:read"], keepAwake: keepAwakeOf(makeService(true)) });
+  try {
+    assert.equal((await fetch(`${readOnly.base}/server/keep-awake`, { headers })).status, 200);
+    assert.equal((await patch(readOnly.base, "ka_any", { enabled: false, confirmedForeground: true })).status, 403);
+  } finally {
+    await readOnly.close();
+  }
+
+  // A host that can't stay awake says so, and refuses to turn it on.
+  const unsupported = await fixture({ capabilities: ["server:read", "schedule:read", "schedule:write"], keepAwake: keepAwakeOf(makeService(false)) });
+  try {
+    const read = parseAidenRemoteKeepAwakeStatus(await (await fetch(`${unsupported.base}/server/keep-awake`, { headers })).json());
+    assert.deepEqual([read.supported, read.enabled, read.active], [false, false, undefined]);
+    assert.equal((await patch(unsupported.base, read.revision, { enabled: true, confirmedForeground: true })).status, 400);
+  } finally {
+    await unsupported.close();
+  }
+
+  // The headless server wires no keep-awake: both methods are missing.
+  const headless = await fixture({ capabilities: ["server:read", "schedule:read", "schedule:write"] });
+  try {
+    assert.equal((await fetch(`${headless.base}/server/keep-awake`, { headers })).status, 404);
+    assert.equal((await patch(headless.base, "ka_any", { enabled: true, confirmedForeground: true })).status, 404);
+  } finally {
+    await headless.close();
+  }
+  controller.dispose();
+});
+
+test("revision 71: a workspace's saved pages list by name and open as sandboxed snapshots, never by path", async () => {
+  const { AidenRemoteWorkspaceArtifactService } = await import("./aiden-remote-workspace-artifacts.js");
+  const headers = { authorization: `Bearer ${"a".repeat(43)}`, "aiden-protocol-version": "1" };
+  const page = (id: string, title: string, updatedAt: number, extra: Record<string, unknown> = {}) => ({
+    artifact: {
+      version: 1, id, workspaceId: "workspace-1",
+      visual: { version: 1, id, title, markup: "<Visual />", dataJson: '{"label":"Static"}', ...extra },
+      sources: [{ name: "metrics" }], actions: [], refresh: { mode: "manual" }, updatedAt,
+    },
+    snapshot: { revision: 1, refreshedAt: updatedAt, sources: { metrics: { dataJson: '{"count":3}' } } },
+    digest: "digest",
+  });
+  const { MAX_HTML_ARTIFACT_TITLE_CHARS } = await import("../../renderer/shared/generative-ui.js");
+  const longTitle = "Quarterly revenue by region ".repeat(10).slice(0, MAX_HTML_ARTIFACT_TITLE_CHARS - 1) + "é";
+  const listed: string[] = [];
+  const rendered: Array<{ source: unknown; appearance: unknown }> = [];
+  const views = [
+    page("artifact_fixture_01", "Weekly metrics", Date.parse("2026-08-18T18:20:00.000Z")),
+    page("artifact_fixture_02", "Release checklist", Date.parse("2026-08-19T14:00:00.000Z")),
+    page("artifact/../escape", "Unsafe id", Date.parse("2026-08-20T00:00:00.000Z")),
+    // The longest title the desktop accepts for a saved page still reaches the phone.
+    page("artifact_fixture_03", longTitle, Date.parse("2026-08-17T09:00:00.000Z")),
+  ];
+  const service = (render: boolean) => new AidenRemoteWorkspaceArtifactService({
+    list: async (workspaceId) => {
+      listed.push(workspaceId);
+      return views as never;
+    },
+    ...(render
+      ? {
+          render: async (source, appearance) => {
+            rendered.push({ source, appearance });
+            return `<!DOCTYPE html><title>${source.title}</title>${"<p>page</p>".repeat(400)}`;
+          },
+        }
+      : {}),
+  });
+  const app = await fixture({ capabilities: ["server:read", "workspace:read"], workspaceArtifacts: service(true) });
+  try {
+    const response = await fetch(`${app.base}/workspaces/workspace-1/artifacts`, { headers });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    const list = parseAidenRemoteWorkspaceArtifactList(body);
+    assert.deepEqual(list.artifacts, [
+      { id: "artifact_fixture_02", title: "Release checklist", kind: "page", updatedAt: "2026-08-19T14:00:00.000Z" },
+      { id: "artifact_fixture_01", title: "Weekly metrics", kind: "page", updatedAt: "2026-08-18T18:20:00.000Z" },
+      { id: "artifact_fixture_03", title: longTitle, kind: "page", updatedAt: "2026-08-17T09:00:00.000Z" },
+    ]);
+    assert.equal(JSON.stringify(body).includes("markup"), false, "only the summary leaves the host");
+
+    const document = await fetch(`${app.base}/workspaces/workspace-1/artifacts/artifact_fixture_01/document?scheme=dark`, {
+      headers: { ...headers, "accept-encoding": "identity" },
+    });
+    assert.equal(document.status, 200);
+    assert.match(document.headers.get("content-type") ?? "", /^text\/html/u);
+    assert.equal(document.headers.get("content-security-policy"), VISUAL_VIEWER_CSP);
+    const etag = document.headers.get("etag");
+    assert.ok(etag);
+    assert.match(await document.text(), /<title>Weekly metrics<\/title>/u);
+    // The page's last good data is bound in beside its static data; nothing is refreshed.
+    const source = rendered[0]!.source as { kind: string; visual: { dataJson?: string } };
+    assert.equal(source.kind, "ui");
+    assert.deepEqual(JSON.parse(source.visual.dataJson!), { label: "Static", metrics: { count: 3 } });
+
+    const again = await fetch(`${app.base}/workspaces/workspace-1/artifacts/artifact_fixture_01/document?scheme=dark`, {
+      headers: { ...headers, "if-none-match": etag },
+    });
+    assert.equal(again.status, 304);
+
+    assert.equal((await fetch(`${app.base}/workspaces/workspace-1/artifacts/artifact_fixture_03/document`, { headers })).status, 200);
+    assert.equal((await fetch(`${app.base}/workspaces/workspace-1/artifacts/artifact_missing/document`, { headers })).status, 404);
+    assert.equal((await fetch(`${app.base}/workspaces/workspace-1/artifacts/artifact_fixture_01/document?scheme=sepia`, { headers })).status, 400);
+    // A workspace the device can't read names none of its pages.
+    const before = listed.length;
+    assert.equal((await fetch(`${app.base}/workspaces/workspace-hidden/artifacts`, { headers })).status, 404);
+    assert.equal((await fetch(`${app.base}/workspaces/workspace-hidden/artifacts/artifact_fixture_01/document`, { headers })).status, 404);
+    assert.equal(listed.length, before, "a hidden workspace's store is never read");
+  } finally {
+    await app.close();
+  }
+
+  const noRead = await fixture({ capabilities: ["server:read"], workspaceArtifacts: service(true) });
+  try {
+    assert.equal((await fetch(`${noRead.base}/workspaces/workspace-1/artifacts`, { headers })).status, 403);
+  } finally {
+    await noRead.close();
+  }
+
+  // Without a viewer the list stays but documents are missing; without the store neither route exists.
+  const listOnly = await fixture({ capabilities: ["server:read", "workspace:read"], workspaceArtifacts: service(false) });
+  try {
+    assert.equal((await fetch(`${listOnly.base}/workspaces/workspace-1/artifacts`, { headers })).status, 200);
+    assert.equal((await fetch(`${listOnly.base}/workspaces/workspace-1/artifacts/artifact_fixture_01/document`, { headers })).status, 404);
+  } finally {
+    await listOnly.close();
+  }
+  const unwired = await fixture({ capabilities: ["server:read", "workspace:read"] });
+  try {
+    assert.equal((await fetch(`${unwired.base}/workspaces/workspace-1/artifacts`, { headers })).status, 404);
+  } finally {
+    await unwired.close();
   }
 });

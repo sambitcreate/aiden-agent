@@ -251,6 +251,9 @@ struct AidenServer: Codable, Equatable, Sendable {
     /// Additive, presentation/read-path feature advertisement. Unknown valid
     /// tokens are retained so newer Macs remain compatible with this client.
     let features: [String]
+    /// Revision 71: what kind of computer answers. Nil from an older host, or
+    /// when the host's answer is one this client can't read.
+    let host: AidenServerHost?
 
     init(
         protocolVersion: Int,
@@ -263,7 +266,8 @@ struct AidenServer: Codable, Equatable, Sendable {
         connectionMode: AidenConnectionMode,
         minimumClientVersion: String?,
         serverTime: Date,
-        features: [String] = []
+        features: [String] = [],
+        host: AidenServerHost? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.instanceId = instanceId
@@ -276,6 +280,7 @@ struct AidenServer: Codable, Equatable, Sendable {
         self.minimumClientVersion = minimumClientVersion
         self.serverTime = serverTime
         self.features = features
+        self.host = host
     }
 
     init(from decoder: Decoder) throws {
@@ -305,6 +310,8 @@ struct AidenServer: Codable, Equatable, Sendable {
         } else {
             features = []
         }
+        // Presentation only, so a host this client can't read never fails `/server`.
+        host = try? values.decodeIfPresent(AidenServerHost.self, forKey: .host)
 
         guard !instanceId.isEmpty,
               instanceId.unicodeScalars.count <= AidenRemoteProtocol.maxIdentifierLength else {
@@ -540,8 +547,42 @@ struct AidenServer: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case protocolVersion, instanceId, name, appVersion, capabilities, serverCapabilities, deviceName
-        case connectionMode, minimumClientVersion, serverTime, features
+        case connectionMode, minimumClientVersion, serverTime, features, host
     }
+}
+
+/// Revision 71: the operating system and kind of the computer behind `GET /server`.
+struct AidenServerHost: Codable, Equatable, Sendable {
+    enum Platform: String, Codable, Sendable {
+        case darwin, linux, other
+    }
+
+    enum Kind: String, Codable, Sendable {
+        /// The Aiden app on a Mac or Linux desktop.
+        case desktop
+        /// The headless `aiden serve`.
+        case server
+    }
+
+    let platform: Platform
+    let kind: Kind
+
+    init(platform: Platform, kind: Kind) {
+        self.platform = platform
+        self.kind = kind
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        // A platform this client doesn't know is still a computer: `other`.
+        platform = Platform(rawValue: try values.decode(String.self, forKey: .platform)) ?? .other
+        kind = try values.decode(Kind.self, forKey: .kind)
+    }
+
+    var isMac: Bool { platform == .darwin }
+    var isHeadlessServer: Bool { kind == .server }
+
+    private enum CodingKeys: String, CodingKey { case platform, kind }
 }
 
 enum AidenWorkspacePermission: String, Codable, CaseIterable, Sendable {
@@ -1037,6 +1078,201 @@ struct AidenMemorySettings: Codable, Equatable, Sendable {
 private struct AidenMemorySettingsMutation: Encodable {
     let enabled: Bool
     let confirmedForeground = true
+}
+
+/// Revision 71: `GET /server/keep-awake`, and the answer to its `PATCH`.
+/// The setting has its own revision, separate from the scheduled settings.
+struct AidenKeepAwakeStatus: Decodable, Equatable, Sendable {
+    /// Opaque; sent back as `If-Match` to change the setting.
+    let revision: String
+    /// Whether this computer can keep itself awake at all.
+    let supported: Bool
+    /// The person's setting; always `false` where it is unsupported.
+    let enabled: Bool
+    /// Whether it is holding the computer awake now, when the host can tell.
+    let active: Bool?
+
+    init(revision: String, supported: Bool, enabled: Bool, active: Bool? = nil) {
+        self.revision = revision
+        self.supported = supported
+        self.enabled = enabled
+        self.active = active
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        revision = try AidenBotWire.requiredString(
+            values,
+            forKey: .revision,
+            maxLength: AidenRemoteProtocol.maxIdentifierLength
+        )
+        supported = try values.decode(Bool.self, forKey: .supported)
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        active = try AidenBotWire.optional(Bool.self, from: values, forKey: .active)
+        guard supported || (!enabled && active == nil) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .enabled,
+                in: values,
+                debugDescription: "Keep-awake can't be on where it is unsupported."
+            )
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case revision, supported, enabled, active }
+}
+
+/// `PATCH /server/keep-awake`: exactly the switch and the foreground confirmation.
+private struct AidenKeepAwakeMutation: Encodable {
+    let enabled: Bool
+    let confirmedForeground = true
+}
+
+/// Revision 71: one Bot's spend this spending period, from the Mac's spending
+/// ledger. Amounts are US dollars.
+struct AidenBotSpendRow: Decodable, Equatable, Identifiable, Sendable {
+    let botId: String
+    let spentUsd: Double
+    let periodStart: Date
+    let periodEnd: Date
+    /// The Bot's monthly limit, or nil when none applies.
+    let limitUsd: Double?
+
+    var id: String { botId }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        botId = try AidenBotWire.identifier(
+            values,
+            forKey: .botId,
+            maxLength: AidenRemoteProtocol.maxBotIdentifierLength
+        )
+        spentUsd = try values.decode(Double.self, forKey: .spentUsd)
+        let start = try values.decode(AidenRemoteTimestamp.self, forKey: .periodStart)
+        let end = try values.decode(AidenRemoteTimestamp.self, forKey: .periodEnd)
+        periodStart = start.date
+        periodEnd = end.date
+        // Always sent; `null` means no limit applies.
+        guard values.contains(.limitUsd) else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.limitUsd,
+                .init(codingPath: decoder.codingPath, debugDescription: "Bot spending limitUsd is required.")
+            )
+        }
+        limitUsd = try values.decodeNil(forKey: .limitUsd) ? nil : values.decode(Double.self, forKey: .limitUsd)
+        guard spentUsd.isFinite, spentUsd > 0, spentUsd <= Self.maxAmount,
+              limitUsd.map({ $0.isFinite && $0 >= 0 && $0 <= Self.maxAmount }) ?? true,
+              periodEnd > periodStart else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .spentUsd,
+                in: values,
+                debugDescription: "Invalid Bot spending row."
+            )
+        }
+    }
+
+    private static let maxAmount = 1_000_000_000.0
+    private enum CodingKeys: String, CodingKey { case botId, spentUsd, periodStart, periodEnd, limitUsd }
+}
+
+/// Revision 71: `GET /spending/bots?period=current`. Bots with no spend this
+/// period are left out, whether or not a limit applies to them.
+struct AidenBotSpendingList: Decodable, Equatable, Sendable {
+    static let maxRows = 500
+
+    /// The current spending period's start; absent only on an empty list.
+    let periodStart: Date?
+    let bots: [AidenBotSpendRow]
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        periodStart = try AidenBotWire.optional(AidenRemoteTimestamp.self, from: values, forKey: .periodStart)?.date
+        bots = try values.decode([AidenBotSpendRow].self, forKey: .bots)
+        guard bots.count <= Self.maxRows, Set(bots.map(\.botId)).count == bots.count else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .bots,
+                in: values,
+                debugDescription: "Invalid Bot spending list."
+            )
+        }
+    }
+
+    /// One Bot's row, or nil when it spent nothing this period.
+    func row(forBot botId: String) -> AidenBotSpendRow? {
+        bots.first { $0.botId == botId }
+    }
+
+    private enum CodingKeys: String, CodingKey { case periodStart, bots }
+}
+
+/// Revision 71: the kind of a saved workspace artifact. Kinds this client
+/// doesn't know are kept, so a newer Mac's list still decodes.
+struct AidenWorkspaceArtifactKind: RawRepresentable, Codable, Hashable, Sendable {
+    static let page = Self(rawValue: "page")
+
+    let rawValue: String
+
+    init(rawValue: String) { self.rawValue = rawValue }
+}
+
+/// Revision 71: one saved page in a workspace, by name. Never a path.
+struct AidenWorkspaceArtifactSummary: Decodable, Equatable, Identifiable, Sendable {
+    static let maxTitleLength = 120
+
+    let id: String
+    let title: String
+    let kind: AidenWorkspaceArtifactKind
+    let updatedAt: Date
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        guard Self.isArtifactID(id) else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: values, debugDescription: "Invalid artifact id.")
+        }
+        title = try AidenBotWire.requiredString(values, forKey: .title, maxLength: Self.maxTitleLength)
+        let rawKind = try values.decode(String.self, forKey: .kind)
+        guard !rawKind.isEmpty, rawKind.unicodeScalars.count <= 64 else {
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: values, debugDescription: "Invalid artifact kind.")
+        }
+        kind = AidenWorkspaceArtifactKind(rawValue: rawKind)
+        updatedAt = try values.decode(AidenRemoteTimestamp.self, forKey: .updatedAt).date
+    }
+
+    /// `^[A-Za-z0-9_-]{1,64}$`, the only ids that go into the document route.
+    static func isArtifactID(_ value: String) -> Bool {
+        (1...64).contains(value.unicodeScalars.count) && value.unicodeScalars.allSatisfy { scalar in
+            switch scalar.value {
+            case 48...57, 65...90, 97...122, 45, 95: true
+            default: false
+            }
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, title, kind, updatedAt }
+}
+
+/// Revision 71: `GET /workspaces/{id}/artifacts`, newest first.
+struct AidenWorkspaceArtifactList: Decodable, Equatable, Sendable {
+    static let maxArtifacts = 100
+
+    let artifacts: [AidenWorkspaceArtifactSummary]
+    /// The workspace holds more pages than the list carries.
+    let truncated: Bool
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        artifacts = try values.decode([AidenWorkspaceArtifactSummary].self, forKey: .artifacts)
+        truncated = try AidenBotWire.optional(Bool.self, from: values, forKey: .truncated) ?? false
+        guard artifacts.count <= Self.maxArtifacts, Set(artifacts.map(\.id)).count == artifacts.count else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .artifacts,
+                in: values,
+                debugDescription: "Invalid workspace artifact list."
+            )
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case artifacts, truncated }
 }
 
 struct AidenBrowserRoot: Codable, Identifiable, Equatable, Sendable {
@@ -1592,6 +1828,7 @@ final class AidenRemoteClient: @unchecked Sendable {
             .botMessaging, .botAccessRequests, .botPlans, .botAllowed,
             .appControlsRead, .appControlsRespond, .scheduleCards, .chatJobs, .attachmentsRaw, .chatNewWorktree,
             .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider,
+            .botLastActive, .botMemoryText,
         ]).union(AidenRemoteCapability.botUX)
         guard !accepts.isEmpty,
               Set(accepts).count == accepts.count,
@@ -1790,6 +2027,58 @@ final class AidenRemoteClient: @unchecked Sendable {
         )
     }
 
+    /// Revision 71: whether this computer keeps itself awake while Aiden works.
+    func keepAwake() async throws -> AidenKeepAwakeStatus {
+        try await send(method: "GET", path: ["server", "keep-awake"])
+    }
+
+    /// Revision 71: turns keep-awake on or off. Send only from a foreground
+    /// switch the person turned; a stale revision is a `revision_conflict`.
+    func updateKeepAwake(revision: String, enabled: Bool) async throws -> AidenKeepAwakeStatus {
+        try validateRevision(revision)
+        return try await send(
+            method: "PATCH",
+            path: ["server", "keep-awake"],
+            body: AidenKeepAwakeMutation(enabled: enabled),
+            headers: ["If-Match": revision]
+        )
+    }
+
+    /// Revision 71: this spending period's spend for each Bot that spent
+    /// anything, read from the Mac's spending ledger.
+    func botSpending() async throws -> AidenBotSpendingList {
+        try await send(
+            method: "GET",
+            path: ["spending", "bots"],
+            query: [URLQueryItem(name: "period", value: "current")]
+        )
+    }
+
+    /// Revision 71: the pages a workspace keeps, newest first.
+    func workspaceArtifacts(workspaceId: String) async throws -> AidenWorkspaceArtifactList {
+        try validateRemoteIdentifier(workspaceId)
+        return try await send(method: "GET", path: ["workspaces", workspaceId, "artifacts"])
+    }
+
+    /// Revision 71: one workspace page as a read-only, self-contained HTML
+    /// snapshot, drawn in the same sandboxed viewer as chat visuals.
+    func workspaceArtifactDocument(
+        workspaceId: String,
+        artifactId: String,
+        scheme: String,
+        theme: String
+    ) async throws -> String {
+        try validateRemoteIdentifier(workspaceId)
+        guard AidenWorkspaceArtifactSummary.isArtifactID(artifactId) else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        return try await sandboxedHTMLDocument(
+            path: ["workspaces", workspaceId, "artifacts", artifactId, "document"],
+            scheme: scheme,
+            theme: theme
+        )
+    }
+
     func removeWorkspace(id: String, revision: String) async throws {
         try await sendWithoutResponse(
             method: "DELETE",
@@ -1862,7 +2151,8 @@ final class AidenRemoteClient: @unchecked Sendable {
     }
 
     func usage(range: String = "30d") async throws -> AidenUsageSummary {
-        guard ["7d", "30d", "90d", "1y", "all"].contains(range) else {
+        // Revision 71 adds `month`, the host-local calendar month so far.
+        guard ["7d", "30d", "90d", "1y", "all", "month"].contains(range) else {
             throw AidenRemoteClientError.invalidResponse
         }
         return try await send(
@@ -2188,13 +2478,23 @@ final class AidenRemoteClient: @unchecked Sendable {
     ) async throws -> String {
         try validateRemoteIdentifier(chatId)
         try validateSafeIdentifier(visualId, maximumScalars: AidenRemoteProtocol.maxVisualIdentifierLength)
+        return try await sandboxedHTMLDocument(
+            path: ["chats", chatId, "visuals", visualId, "document"],
+            scheme: scheme,
+            theme: theme
+        )
+    }
+
+    /// The viewer document a visual or a workspace page draws in: HTML only,
+    /// bounded after transparent gzip decoding.
+    private func sandboxedHTMLDocument(path: [String], scheme: String, theme: String) async throws -> String {
         guard scheme == "light" || scheme == "dark",
               AidenRemoteProtocol.isVisualThemeIdentifier(theme) else {
             throw AidenRemoteClientError.invalidResponse
         }
         var request = try makeRequest(
             method: "GET",
-            path: ["chats", chatId, "visuals", visualId, "document"],
+            path: path,
             query: [
                 URLQueryItem(name: "scheme", value: scheme),
                 URLQueryItem(name: "theme", value: theme),

@@ -213,6 +213,8 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
   } });
   const lanHostnames = await aidenRemoteLanHostnames();
   const service = new AidenRemoteService({ state, appVersion: VERSION, hostname: lanHostnames.endpoint, tailscale, bonjour: options.discovery ?? bonjourPublisher(),
+    // Revision 71: `GET /server` names this as the headless server.
+    hostKind: "server",
     loadTlsIdentity: () => loadOrCreateAidenRemoteTlsIdentity({ directory: join(agentDir, "remote-tls"), hostnames: lanHostnames.certificate, opensslPath: "openssl" }),
     workspaceApi: async (instanceId) => {
       const browser = new AidenRemoteWorkspaceBrowserService({ instanceId, state, approvalStore: agentDir });

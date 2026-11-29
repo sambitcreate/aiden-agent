@@ -3,6 +3,7 @@ import { redactCredentialTokens } from "../shared/redaction.js";
 import { executeAidenDurableOperation } from "./aiden-remote-durable-operation.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import type { AidenRemoteModelService } from "./aiden-remote-models.js";
+import type { AidenRemoteKeepAwakeStatus } from "./aiden-remote-protocol.js";
 import {
   AidenIdempotencyLedger,
   AidenOperationContractError,
@@ -151,6 +152,22 @@ export function remoteScheduledSettingsRevision(value: ScheduledTaskSettings): s
   return scheduledSettingsRevision(remoteScheduledSettings(value));
 }
 
+export type { AidenRemoteKeepAwakeStatus };
+
+/** The keep-awake revision: of this one setting, so other settings changing don't invalidate it. */
+export function remoteKeepAwakeRevision(value: ScheduledTaskSettings): string {
+  return `ka_${scheduledSettingsRevision({ keepAwakeWhileWorking: value.keepAwakeWhileWorking })}`;
+}
+
+function keepAwakeView(value: ScheduledTaskSettings, keepAwake: { supported: boolean; holding?: () => boolean }): AidenRemoteKeepAwakeStatus {
+  return {
+    revision: remoteKeepAwakeRevision(value),
+    supported: keepAwake.supported,
+    enabled: keepAwake.supported && value.keepAwakeWhileWorking,
+    ...(keepAwake.supported && keepAwake.holding ? { active: keepAwake.holding() === true } : {}),
+  };
+}
+
 function mapError(error: unknown): never {
   if (error instanceof AidenRemoteServiceError) throw error;
   if (error instanceof AidenOperationContractError) {
@@ -223,6 +240,17 @@ export class AidenRemoteScheduleService {
       idempotency?: AidenIdempotencyLedger;
       persistIdempotency?: (snapshot: AidenIdempotencySnapshot) => Promise<void>;
       now?: () => number;
+      /**
+       * Contract revision 71: keep-awake on phones. `supported` is this host's
+       * platform policy (`hostPlatformCapabilities().keepAwake`); `holding`
+       * says whether a power-save hold is on right now. Absent (the headless
+       * server): `GET|PATCH /server/keep-awake` are `not_found`.
+       */
+      /**
+       * `apply` hands a saved switch to the keep-awake controller at once, so
+       * the PATCH answer's `active` is what the computer does after the change.
+       */
+      keepAwake?: { supported: boolean; holding?: () => boolean; apply?: (enabled: boolean) => void };
     },
   ) {
     this.idempotency = options.idempotency ?? new AidenIdempotencyLedger();
@@ -533,6 +561,47 @@ export class AidenRemoteScheduleService {
   async settings() {
     const current = await this.options.application.settings();
     return { revision: remoteScheduledSettingsRevision(current.value), ...remoteScheduledSettings(current.value) };
+  }
+
+  /** Revision 71: whether this host serves `GET|PATCH /server/keep-awake`. */
+  get supportsKeepAwake(): boolean {
+    return this.options.keepAwake !== undefined;
+  }
+
+  /** Revision 71: Settings → Scheduled tasks → Keep this computer awake while Aiden works. */
+  async keepAwake(): Promise<AidenRemoteKeepAwakeStatus> {
+    const keepAwake = this.options.keepAwake;
+    if (!keepAwake) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    try {
+      return keepAwakeView((await this.options.application.settings()).value, keepAwake);
+    } catch (error) { mapError(error); }
+  }
+
+  /**
+   * Revision 71: turns keep-awake on or off, with the same posture as the
+   * scheduled-task settings: `If-Match` names the keep-awake revision and the
+   * body carries `confirmedForeground: true`. Only this one setting changes.
+   */
+  async updateKeepAwake(revision: string, value: unknown): Promise<AidenRemoteKeepAwakeStatus> {
+    const keepAwake = this.options.keepAwake;
+    if (!keepAwake) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    const record = ownRecord(value);
+    if (!record || record.confirmedForeground !== true || !exactKeys(record, ["confirmedForeground"], ["enabled"])) {
+      throw new AidenRemoteServiceError("permission_confirmation_required", "Keep-awake requires explicit foreground confirmation.", 409);
+    }
+    if (typeof record.enabled !== "boolean") {
+      throw new AidenRemoteServiceError("invalid_request", "Keep-awake must be turned on or off.", 400);
+    }
+    if (!keepAwake.supported) {
+      throw new AidenRemoteServiceError("invalid_request", "This computer can't keep itself awake.", 400);
+    }
+    try {
+      const saved = await this.options.application.updateSettings(revision, { keepAwakeWhileWorking: record.enabled }, {
+        revisionOf: remoteKeepAwakeRevision,
+      });
+      keepAwake.apply?.(saved.value.keepAwakeWhileWorking);
+      return keepAwakeView(saved.value, keepAwake);
+    } catch (error) { mapError(error); }
   }
 
   async updateSettings(revision: string, value: unknown) {

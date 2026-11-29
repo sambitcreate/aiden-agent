@@ -14,6 +14,7 @@ import {
   SpendingLedger,
   spendingBlockMessage,
   spendingMonth,
+  type BotMonthSpends,
   type SpendingBlock,
   type SpendingDocument,
   type SpendingOwner,
@@ -240,6 +241,11 @@ export class SpendingService {
 
   async status(kind: "chat" | "bot", id: string): Promise<SpendingStatusView | undefined> {
     return this.serial(async () => this.ledger.status(kind, id, await this.settings(), this.now()));
+  }
+
+  /** Every Bot's spend this spending month, read from the ledger: Bots that spent $0 are left out. */
+  async botMonthSpends(): Promise<BotMonthSpends> {
+    return this.serial(async () => this.ledger.botMonthSpends(await this.settings(), this.now()));
   }
 
   async allowMore(kind: "chat" | "bot", id: string): Promise<SpendingStatusView | undefined> {

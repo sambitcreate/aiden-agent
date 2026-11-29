@@ -1131,6 +1131,11 @@ export interface Profile {
   name: string;
 }
 
+/**
+ * The ranges the desktop Profile offers. The main-process type also has
+ * `"month"`, which only Aiden Remote's `GET /usage?range=month` asks for; the
+ * Profile picker lists exactly these.
+ */
 export type UsageDateRange = "7d" | "30d" | "90d" | "1y" | "all";
 
 export interface UsageTokenBreakdown {
