@@ -174,7 +174,10 @@ export function createBotWorkspaceChatsTool(
       if (params.action === "send") {
         const refusal = await sendRefusal((rawParams as { chat_id?: unknown }).chat_id);
         if (refusal) return refuse(refusal);
-        deps.started?.(deps.leadChatId);
+        const sent = await followUp.execute(toolCallId, rawParams, signal, onUpdate);
+        // Only a send the core took clears the after-Stop hold.
+        if (sent.isError !== true) deps.started?.(deps.leadChatId);
+        return sent;
       }
       if (params.action !== "start") return followUp.execute(toolCallId, rawParams, signal, onUpdate);
       if (!Array.isArray(params.chats) || params.chats.length === 0 || params.chats.length > CHILD_CHATS_LIMITS.startChats) {
