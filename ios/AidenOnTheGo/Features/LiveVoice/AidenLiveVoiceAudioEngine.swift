@@ -15,6 +15,11 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
     /// permission prompt while another start or a stop came along builds
     /// nothing: only the newest start ever owns the microphone.
     private var generation = 0
+    /// True while a phone call or Siri holds the audio. The engine is stopped
+    /// then and the session inactive, so a route or format change in that time
+    /// waits for the interruption to end instead of restarting the microphone
+    /// into a session it can't have yet.
+    private var isInterrupted = false
     private let playbackFormat = AVAudioFormat(
         standardFormatWithSampleRate: Double(AidenLiveVoiceWire.outputSampleRate),
         channels: 1
@@ -94,6 +99,7 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
 
     func stop() {
         generation += 1
+        isInterrupted = false
         watchers.forEach { $0.cancel() }
         watchers = []
         player?.stop()
@@ -127,7 +133,9 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
             },
             Task { [weak self] in
                 for await _ in center.notifications(named: .AVAudioEngineConfigurationChange, object: engine) {
-                    self?.restartCapture()
+                    // The end of the interruption restarts on whatever route is current then.
+                    guard let self, !self.isInterrupted else { continue }
+                    self.restartCapture()
                 }
             },
             Task { [weak self] in
@@ -139,6 +147,7 @@ final class AidenLiveVoiceAudioEngine: AidenLiveVoiceAudioIO {
     }
 
     private func interruption(began: Bool) {
+        isInterrupted = began
         if began {
             player?.stop()
         } else {
