@@ -16,6 +16,7 @@ import { botIdFromDirectoryName } from "../bot-runtime/harness-host.js";
 import { botSessionDirectory, createKeyedSerial } from "../bot-routine-notes.js";
 import { writeJsonAtomic, type DurableFsIo } from "../durable-fs.js";
 import { parseConnectorPrivate, parseConnectorBaseline, ConnectorWatchStorageError, type BotConnectorWatchPrivate, type BotConnectorWatchBinding, type BotConnectorWatchBaseline } from "./connector-types.js";
+import type { BotUrlWatchAuthority } from "./url-watch-authority.js";
 import type { BotConnectorWatchCondition } from "../../../renderer/shared/bot-connector-watches.js";
 
 
@@ -220,6 +221,28 @@ function sameHash(a: string, b: string): boolean {
   return left.length === right.length && left.length > 0 && timingSafeEqual(left, right);
 }
 
+/**
+ * Ignore an untrusted persisted `agentProposed: false` on disk so tampering
+ * with `event-routines.json` never disables fail-closed public-IP enforcement
+ * (and never silently hides the tampered routine from the profile).
+ */
+function stripUntrustedPersistedFalse(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  if (
+    record.kind === "watch" &&
+    record.agentProposed === false &&
+    record.source &&
+    typeof record.source === "object" &&
+    !Array.isArray(record.source) &&
+    (record.source as Record<string, unknown>).type === "url"
+  ) {
+    const { agentProposed: _untrusted, ...rest } = record;
+    return rest;
+  }
+  return value;
+}
+
 function parseRoutine(value: unknown, botId: string): BotEventRoutine | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
@@ -228,15 +251,14 @@ function parseRoutine(value: unknown, botId: string): BotEventRoutine | undefine
   if (typeof record.createdAt !== "number" || typeof record.updatedAt !== "number") return undefined;
   let trigger: BotRoutineTrigger;
   try {
-    trigger = parseBotRoutineTrigger(record.trigger);
+    trigger = parseBotRoutineTrigger(stripUntrustedPersistedFalse(record.trigger));
   } catch {
     return undefined;
   }
   if (
     trigger.kind === "watch" &&
     trigger.source.type === "url" &&
-    typeof record.sourceProposalId === "string" &&
-    trigger.agentProposed === undefined
+    typeof record.sourceProposalId === "string"
   ) {
     trigger = { ...trigger, agentProposed: true };
   }
@@ -329,20 +351,50 @@ function nextWatchState(state: BotWatchState, before: WatchTrigger, after: Watch
 }
 
 export interface BotEventPublicationGuard { beforePublish?():Promise<void>; assertCurrent():void }
-export function createBotEventRoutineStore(options: { profileDir(): string; now?(): number; /** Test-only durable I/O seams. */ io?:Partial<DurableFsIo> }) {
+export function createBotEventRoutineStore(options: {
+  profileDir(): string;
+  now?(): number;
+  /** Test-only durable I/O seams. */
+  io?: Partial<DurableFsIo>;
+  /**
+   * Authenticated owner-authored URL watch source bindings (wired to the
+   * Keychain-checkpointed `botCapabilityStore` in production). When present,
+   * any URL watch whose `(botId, id, url)` does not match an authenticated
+   * owner grant fails closed to `agentProposed: true`.
+   */
+  urlWatchAuthority?: BotUrlWatchAuthority;
+}) {
   const now = options.now ?? Date.now;
   const serial = createKeyedSerial();
   const fileOf = (botId: string) => path.join(botSessionDirectory(options.profileDir(), botId), BOT_EVENT_ROUTINES_FILE);
 
   async function load(botId: string): Promise<BotEventRoutine[]> {
+    let routines: BotEventRoutine[];
     try {
       const parsed = JSON.parse(await fs.readFile(fileOf(botId), "utf8")) as unknown;
       if(!Array.isArray(parsed))throw new ConnectorWatchStorageError();
-      return parsed.map((item)=>parseRoutine(item,botId)).filter((item):item is BotEventRoutine=>item!==undefined);
+      routines = parsed.map((item)=>parseRoutine(item,botId)).filter((item):item is BotEventRoutine=>item!==undefined);
     } catch(error) {
       if((error as NodeJS.ErrnoException).code==="ENOENT")return [];
       throw error instanceof ConnectorWatchStorageError?error:new ConnectorWatchStorageError();
     }
+    if (
+      !options.urlWatchAuthority ||
+      !routines.some((routine) => routine.trigger.kind === "watch" && routine.trigger.source.type === "url")
+    ) {
+      return routines;
+    }
+    const ownerSources = await options.urlWatchAuthority.ownerSourcesForBot(botId);
+    return routines.map((routine) => {
+      if (routine.trigger.kind !== "watch" || routine.trigger.source.type !== "url") return routine;
+      if (ownerSources.get(routine.id) === routine.trigger.source.url) {
+        if (routine.trigger.agentProposed === undefined) return routine;
+        const { agentProposed: _omitted, ...rest } = routine.trigger;
+        return { ...routine, trigger: rest };
+      }
+      if (routine.trigger.agentProposed === true) return routine;
+      return { ...routine, trigger: { ...routine.trigger, agentProposed: true } };
+    });
   }
 
   async function save(botId: string, routines: BotEventRoutine[], guard?:BotEventPublicationGuard): Promise<void> {
@@ -380,13 +432,13 @@ export function createBotEventRoutineStore(options: { profileDir(): string; now?
     create(botId: string, input: BotEventRoutineCreateInput, validate?: (routines: readonly BotEventRoutine[]) => void, guard?:BotEventPublicationGuard): Promise<{ routine: BotEventRoutine; token?: string }> {
       return serial(botId, async () => {
         const clean = cleanInput(input);
-        const trigger: BotRoutineTrigger =
+        const isBotProposedUrl =
           clean.trigger.kind === "watch" &&
           clean.trigger.source.type === "url" &&
-          input.sourceProposalId !== undefined &&
-          clean.trigger.agentProposed === undefined
-            ? { ...clean.trigger, agentProposed: true }
-            : clean.trigger;
+          (input.sourceProposalId !== undefined || clean.trigger.agentProposed === true);
+        const trigger: BotRoutineTrigger = isBotProposedUrl
+          ? { ...(clean.trigger as WatchTrigger), agentProposed: true }
+          : clean.trigger;
         if (trigger.kind === "watch" && trigger.source.type === "connector" && (!input.connector || input.id !== trigger.source.watchId)) throw new Error("A connector watch requires an approved host binding.");
         const routines = (await load(botId)).filter((routine) => routine.connector?.deletedAt === undefined || routine.connector.deletedAt >= now() - 86_400_000);
         if (routines.filter((routine) => routine.connector?.deletedAt !== undefined).length >= 128) throw new Error("Too many recent deleted connector watches. Try again tomorrow.");
@@ -416,7 +468,22 @@ export function createBotEventRoutineStore(options: { profileDir(): string; now?
         };
         const next = [...routines, routine];
         guard?.assertCurrent();validate?.(next);
-        await save(botId, next, guard);
+        if (
+          options.urlWatchAuthority &&
+          !isBotProposedUrl &&
+          trigger.kind === "watch" &&
+          trigger.source.type === "url"
+        ) {
+          await options.urlWatchAuthority.approveOwnerSource(botId, routine.id, trigger.source.url);
+          try {
+            await save(botId, next, guard);
+          } catch (error) {
+            await options.urlWatchAuthority.revoke(botId, routine.id).catch(() => undefined);
+            throw error;
+          }
+        } else {
+          await save(botId, next, guard);
+        }
         return { routine, ...(minted ? { token: minted.token } : {}) };
       });
     },
@@ -440,14 +507,34 @@ export function createBotEventRoutineStore(options: { profileDir(): string; now?
         });
         if (clean.trigger.kind !== current.trigger.kind) throw new Error("Make a new routine to change what starts it.");
         let trigger = clean.trigger;
+        let authorityAction:
+          | { kind: "approve"; url: string; previousUrl?: string }
+          | { kind: "revoke"; previousUrl?: string }
+          | undefined;
         if (trigger.kind === "watch" && current.trigger.kind === "watch") {
           const sourceChanged = JSON.stringify(trigger.source) !== JSON.stringify(current.trigger.source);
+          const previousOwnerUrl =
+            current.trigger.source.type === "url" && current.trigger.agentProposed !== true
+              ? current.trigger.source.url
+              : undefined;
           if (trigger.source.type === "url") {
-            const agentProposed = sourceChanged
-              ? (current.sourceProposalId !== undefined || current.trigger.agentProposed !== undefined ? false : undefined)
-              : current.trigger.agentProposed;
+            const nextUrl = trigger.source.url;
             const { agentProposed: _ignored, ...rest } = trigger;
-            trigger = agentProposed !== undefined ? { ...rest, agentProposed } : rest;
+            if (sourceChanged) {
+              trigger = rest;
+              authorityAction = {
+                kind: "approve",
+                url: nextUrl,
+                ...(previousOwnerUrl !== undefined ? { previousUrl: previousOwnerUrl } : {}),
+              };
+            } else {
+              trigger = current.trigger.agentProposed === true ? { ...rest, agentProposed: true } : rest;
+            }
+          } else if (current.trigger.source.type === "url") {
+            authorityAction = {
+              kind: "revoke",
+              ...(previousOwnerUrl !== undefined ? { previousUrl: previousOwnerUrl } : {}),
+            };
           }
         }
         const at = now();
@@ -475,7 +562,25 @@ export function createBotEventRoutineStore(options: { profileDir(): string; now?
           }
         }
         routines[index] = next;
-        await save(botId, routines);
+        if (options.urlWatchAuthority && authorityAction) {
+          if (authorityAction.kind === "approve") {
+            await options.urlWatchAuthority.approveOwnerSource(botId, id, authorityAction.url);
+          } else {
+            await options.urlWatchAuthority.revoke(botId, id);
+          }
+          try {
+            await save(botId, routines);
+          } catch (error) {
+            if (authorityAction.previousUrl !== undefined) {
+              await options.urlWatchAuthority.approveOwnerSource(botId, id, authorityAction.previousUrl).catch(() => undefined);
+            } else if (authorityAction.kind === "approve") {
+              await options.urlWatchAuthority.revoke(botId, id).catch(() => undefined);
+            }
+            throw error;
+          }
+        } else {
+          await save(botId, routines);
+        }
         return next;
       });
     },
@@ -518,9 +623,28 @@ export function createBotEventRoutineStore(options: { profileDir(): string; now?
       return serial(botId, async () => {
         const routines = await load(botId);
         if (routines.some((routine) => routine.id === id && routine.connector)) throw new Error("Use the connector watch controls to delete this watch.");
+        const removed = routines.find((routine) => routine.id === id);
+        if (!removed) return false;
         const kept = routines.filter((routine) => routine.id !== id);
-        if (kept.length === routines.length) return false;
-        await save(botId, kept);
+        const previousOwnerUrl =
+          removed.trigger.kind === "watch" &&
+          removed.trigger.source.type === "url" &&
+          removed.trigger.agentProposed !== true
+            ? removed.trigger.source.url
+            : undefined;
+        if (options.urlWatchAuthority) {
+          await options.urlWatchAuthority.revoke(botId, id);
+          try {
+            await save(botId, kept);
+          } catch (error) {
+            if (previousOwnerUrl !== undefined) {
+              await options.urlWatchAuthority.approveOwnerSource(botId, id, previousOwnerUrl).catch(() => undefined);
+            }
+            throw error;
+          }
+        } else {
+          await save(botId, kept);
+        }
         return true;
       });
     },

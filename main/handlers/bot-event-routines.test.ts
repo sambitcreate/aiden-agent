@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test, { after } from "node:test";
 import { createBotEventRoutineStore } from "../services/bot-routine-events/store.js";
+import { createBotUrlWatchAuthority } from "../services/bot-routine-events/url-watch-authority.js";
 import { registerBotEventRoutineHandlers } from "./bot-event-routines.js";
 
 const roots: string[] = [];
@@ -14,7 +15,17 @@ after(() => {
 function register(link: string | null = "http://mac.local:4567") {
   const root = mkdtempSync(path.join(os.tmpdir(), "aiden-event-ipc-"));
   roots.push(root);
-  const store = createBotEventRoutineStore({ profileDir: () => root });
+  let authorityState: string | null = null;
+  const authority = createBotUrlWatchAuthority({
+    persistence: {
+      read: async () => authorityState,
+      write: async (previous, next) => {
+        if (authorityState !== previous) throw new Error("Concurrent authority write");
+        authorityState = next;
+      },
+    },
+  });
+  const store = createBotEventRoutineStore({ profileDir: () => root, urlWatchAuthority: authority });
   const handlers = new Map<string, (event: unknown, input: unknown) => unknown>();
   registerBotEventRoutineHandlers({
     handle: (channel, handler) => handlers.set(channel, handler as never),
@@ -22,7 +33,7 @@ function register(link: string | null = "http://mac.local:4567") {
     linkFor: async (token) => (link ? `${link}/hooks/bot-routines/${token}` : null),
     changed: () => undefined,
   });
-  return { invoke: (channel: string, input: unknown) => Promise.resolve(handlers.get(channel)!({}, input)), store };
+  return { invoke: (channel: string, input: unknown) => Promise.resolve(handlers.get(channel)!({}, input)), store, authority, root };
 }
 
 test("creating a link routine returns its link once; listing never shows a token or hash", async () => {
@@ -61,7 +72,7 @@ test("a watch is created and edited through IPC; its view shows status but never
   await assert.rejects(h.invoke("bots:eventRoutines:update", { botId: "bot-a", id: created.routine.id, trigger: { kind: "webhook" } }), "the kind of a routine never changes");
 });
 
-test("IPC create and update strip renderer agentProposed flags while preserving store provenance rules", async () => {
+test("IPC create and update strip renderer agentProposed flags while enforcing authenticated URL watch authority", async () => {
   const h = register();
   const created = await h.invoke("bots:eventRoutines:create", {
     botId: "bot-a",
@@ -72,6 +83,7 @@ test("IPC create and update strip renderer agentProposed flags while preserving 
   const [ownerRoutine] = await h.store.list("bot-a");
   assert.equal(ownerRoutine?.id, created.routine.id);
   assert.equal(ownerRoutine?.trigger.kind === "watch" && ownerRoutine.trigger.agentProposed, undefined, "renderer create cannot forge agentProposed");
+  assert.equal(await h.authority.isOwnerApproved("bot-a", created.routine.id, "http://127.0.0.1:8080/health"), true);
 
   const proposed = await h.store.create("bot-a", {
     name: "Bot status",
@@ -80,23 +92,37 @@ test("IPC create and update strip renderer agentProposed flags while preserving 
     sourceProposalId: "00000000-0000-4000-8000-000000000010",
   });
   assert.equal(proposed.routine.trigger.kind === "watch" && proposed.routine.trigger.agentProposed, true);
+  assert.equal(await h.authority.isOwnerApproved("bot-a", proposed.routine.id, "https://status.example.com/"), false);
 
-  // Renderer passing `agentProposed: false` without changing `source` cannot clear `agentProposed: true`.
+  // Renderer passing `agentProposed: false` is rejected outright.
+  await assert.rejects(
+    h.invoke("bots:eventRoutines:update", {
+      botId: "bot-a",
+      id: proposed.routine.id,
+      trigger: { kind: "watch", source: { type: "url", url: "https://status.example.com/" }, everyMinutes: 30, agentProposed: false },
+    }),
+  );
+
+  // Editing cadence without changing `source` preserves `agentProposed: true` and does not approve the URL.
   await h.invoke("bots:eventRoutines:update", {
     botId: "bot-a",
     id: proposed.routine.id,
-    trigger: { kind: "watch", source: { type: "url", url: "https://status.example.com/" }, everyMinutes: 30, agentProposed: false },
+    trigger: { kind: "watch", source: { type: "url", url: "https://status.example.com/" }, everyMinutes: 30 },
   });
   const unchangedSource = (await h.store.list("bot-a")).find((item) => item.id === proposed.routine.id);
   assert.equal(unchangedSource?.trigger.kind === "watch" && unchangedSource.trigger.agentProposed, true);
+  assert.equal(await h.authority.isOwnerApproved("bot-a", proposed.routine.id, "https://status.example.com/"), false);
 
-  // Changing `trigger.source` in the Bot profile clears `agentProposed` to `false` while keeping `sourceProposalId`.
+  // Changing `trigger.source` in the Bot profile clears `agentProposed`, records the new URL in
+  // authenticated authority while keeping `sourceProposalId`, and survives reload.
   await h.invoke("bots:eventRoutines:update", {
     botId: "bot-a",
     id: proposed.routine.id,
     trigger: { kind: "watch", source: { type: "url", url: "http://127.0.0.1:8080/status" }, everyMinutes: 30 },
   });
-  const replacedSource = (await h.store.list("bot-a")).find((item) => item.id === proposed.routine.id);
-  assert.equal(replacedSource?.trigger.kind === "watch" && replacedSource.trigger.agentProposed, false);
+  const freshStore = createBotEventRoutineStore({ profileDir: () => h.root, urlWatchAuthority: h.authority });
+  const replacedSource = (await freshStore.list("bot-a")).find((item) => item.id === proposed.routine.id);
+  assert.equal(replacedSource?.trigger.kind === "watch" && replacedSource.trigger.agentProposed, undefined);
   assert.equal(replacedSource?.sourceProposalId, "00000000-0000-4000-8000-000000000010");
+  assert.equal(await h.authority.isOwnerApproved("bot-a", proposed.routine.id, "http://127.0.0.1:8080/status"), true);
 });

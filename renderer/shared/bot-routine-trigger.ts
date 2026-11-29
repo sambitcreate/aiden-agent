@@ -15,10 +15,10 @@ export type BotRoutineTrigger =
       source: BotWatchSource;
       everyMinutes: number;
       /**
-       * True when a Bot proposed this URL watch (checked with publicOnlyFetch);
-       * false after the person replaces its source in the Bot's profile.
+       * True when a Bot proposed this URL watch (checked with botPublicOnlyFetch);
+       * omitted for owner-authored sources recorded in protected Bot authority.
        */
-      agentProposed?: boolean;
+      agentProposed?: true;
     };
 
 export type BotRoutineTriggerKind = BotRoutineTrigger["kind"];
@@ -82,7 +82,7 @@ export function parseBotWatchUrl(value: unknown): string | undefined {
 
 function parseWatch(record: Record<string, unknown>): BotRoutineTrigger | undefined {
   if (!Object.keys(record).every((key) => key === "kind" || key === "source" || key === "everyMinutes" || key === "agentProposed")) return undefined;
-  if (record.agentProposed !== undefined && typeof record.agentProposed !== "boolean") return undefined;
+  if (record.agentProposed !== undefined && record.agentProposed !== true) return undefined;
   const every = record.everyMinutes;
   if (typeof every !== "number" || !Number.isInteger(every)) return undefined;
   if (every < BOT_WATCH_LIMITS.minMinutes || every > BOT_WATCH_LIMITS.maxMinutes) return undefined;
@@ -97,7 +97,7 @@ function parseWatch(record: Record<string, unknown>): BotRoutineTrigger | undefi
           kind: "watch",
           source: { type: "url", url },
           everyMinutes: every,
-          ...(typeof record.agentProposed === "boolean" ? { agentProposed: record.agentProposed } : {}),
+          ...(record.agentProposed === true ? { agentProposed: true as const } : {}),
         }
       : undefined;
   }
