@@ -1439,7 +1439,7 @@ export class BrowserService {
       if (workspace.state.activeTabId === tab.state.id) {
         workspace.state.activeTabId = workspace.state.tabs[workspace.state.tabs.length - 1]?.id ?? null;
         const replacement = workspace.state.activeTabId ? this.tabs.get(workspace.state.activeTabId) : undefined;
-        if (tab.state.floating && replacement && tab.state.presentationChatId === replacement.state.presentationChatId) this.floating(replacement, true, false);
+        if (tab.state.floating && replacement && (!tab.state.presentationChatId || !replacement.state.presentationChatId || tab.state.presentationChatId === replacement.state.presentationChatId)) this.floating(replacement, true, false);
       }
       this.emit(tab.state.workspaceId);
     }
@@ -2054,11 +2054,11 @@ export class BrowserService {
       }
       // The show event tells the initiating chat which page to reveal. A
       // background chat cannot replace another chat's visible native guest.
-      if (preserveForeground && previous?.visible && previous.state.presentationChatId !== chatId) return;
+      if (preserveForeground && previous?.visible && previous.state.presentationChatId && previous.state.presentationChatId !== chatId) return;
     }
     if (previous && previous !== tab) {
       if (previous.grab) void this.stopGrab(previous, "cancelled");
-      if (previous.state.floating && previous.state.presentationChatId === chatId) {
+      if (previous.state.floating && (!previous.state.presentationChatId || !chatId || previous.state.presentationChatId === chatId)) {
         this.floating(previous, false, false);
         this.floating(tab, true, false);
       } else if (previous.visible) this.hide(previous);
@@ -2854,7 +2854,7 @@ export class BrowserService {
       case "open_link": {
         const url = browserUrl(command.url);
         const existing = this.workspace(workspaceId).state.tabs.find((candidate) =>
-          candidate.presentationChatId === context.presentationChatId && sameBrowserPage(candidate.url, url),
+          (!candidate.presentationChatId || candidate.presentationChatId === context.presentationChatId) && sameBrowserPage(candidate.url, url),
         );
         const live = existing ? this.tabs.get(existing.id) : undefined;
         if (live) {

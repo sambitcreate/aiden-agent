@@ -88,3 +88,15 @@ test("a background browser reveal restores its own chat without changing the for
   assert.equal(current().tab, "files");
   assert.equal(current().toolsOpen, true);
 });
+
+test("restoring a disabled Device tab falls back to the launcher without inventing a Changes tab", async () => {
+  const owner = JSON.stringify(["workspace", "saved-chat"]);
+  window.localStorage.setItem("aiden-agent.environment.surface-state-version", "2");
+  window.localStorage.setItem("aiden-agent.environment.open", "1");
+  window.localStorage.setItem(`aiden-agent.environment.tab.${owner}`, "devices");
+  window.localStorage.setItem(`aiden-agent.environment.open-tabs-v1.${owner}`, JSON.stringify({ version: 1, tabs: ["devices"] }));
+  const current = await renderPanel();
+  await act(async () => current().setActiveChat("saved-chat", "workspace"));
+  assert.equal(current().tab, "new-tab");
+  assert.equal(window.localStorage.getItem(`aiden-agent.environment.tab.${owner}`), "devices");
+});

@@ -188,7 +188,7 @@ export function DesignWorkbench({
   useCommandHandler("design.toggle", () => controls?.toggle("shortcut"), controls !== null);
   return (
     <DesignModeControlsContext.Provider value={controls}>
-      <EnvironmentWorkbench suppressed={suppressed} design={design.state}>
+      <EnvironmentWorkbench suppressed={suppressed} design={design.state} chatId={chatId}>
         <DesignLayout chatId={chatId} state={design.state}>
           {children}
         </DesignLayout>

@@ -198,6 +198,8 @@ export interface EnvironmentPanelContextValue {
   setContextDetails: (details: ChatContextDetails | null) => void;
   /** Chat currently presented in the main pane; drives chat-scoped PR actions. */
   activeChat: EnvironmentActiveChat;
+  /** Navigation owner whose tabs are currently loaded into the surface state. */
+  navigationOwner: string | null;
   setActiveChat: (chatId: string | null, workspaceId: string | null) => void;
   quickViewOpen: boolean;
   frontSurface: EnvironmentSurface | null;
@@ -219,6 +221,7 @@ export interface EnvironmentPanelContextValue {
   reviewMode: EnvironmentReviewMode;
   fileRequest: EnvironmentFileRequest | null;
   closeAll: () => void;
+  openTools: () => void;
   closeTools: () => void;
   closeQuickView: () => void;
   /** Tools are open and visible: open, and not hidden behind a stacked Quick View. */
@@ -496,10 +499,15 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     width: 0,
     stacked: false,
   });
+  const availableToolsTabs = availableEnvironmentPanelTabs(subagentsEnabled, devicesEnabled);
+  const availableOpenTabs =
+    surfaceState.openTabs?.filter((item) => availableToolsTabs.includes(item)) ?? [];
+  const fallbackToolsTab = availableOpenTabs[availableOpenTabs.length - 1] ?? "new-tab";
   const tab = normalizeEnvironmentPanelTab(
     surfaceState.toolsTab,
     subagentsEnabled,
     devicesEnabled,
+    fallbackToolsTab,
   );
   const [reviewMode, setReviewMode] = React.useState<EnvironmentReviewMode>("changes");
   const [fileRequest, setFileRequest] = React.useState<EnvironmentFileRequest | null>(null);
@@ -705,6 +713,10 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
           document.querySelector<HTMLElement>("[data-app-focus-root]"));
       if (returnTarget?.isConnected) returnTarget.focus();
     });
+  }, []);
+
+  const openTools = React.useCallback(() => {
+    dispatchSurface({ type: "open-tools" });
   }, []);
 
   const closeTools = React.useCallback(() => {
@@ -1423,6 +1435,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       contextDetails: contextDetails?.chat.id === activeChat.chatId ? contextDetails : null,
       setContextDetails,
       activeChat,
+      navigationOwner: surfaceState.navigationOwner ?? null,
       setActiveChat,
       quickViewOpen: surfaceState.quickViewOpen,
       frontSurface: surfaceState.frontSurface,
@@ -1438,6 +1451,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       reviewMode,
       fileRequest,
       closeAll,
+      openTools,
       closeTools,
       closeQuickView,
       reportSurfaceLayout,
@@ -1502,6 +1516,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     }),
     [
       activeChat,
+      surfaceState.navigationOwner,
       contextDetails, closeTab, surfaceState.openTabs, surfaceState.toolsTab,
       setActiveChat,
       activeEditorState,
@@ -1510,6 +1525,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       cancelAgent,
       activateSurface,
       closeAll,
+      openTools,
       closeQuickView,
       closeTools,
       createWorktree,
@@ -2446,6 +2462,8 @@ const DESIGN_SAVED_WORKBENCH_STORAGE_KEY = "aiden-agent.design.saved-workbench";
 interface SavedWorkbench {
   version: 1;
   tab: EnvironmentPanelTab;
+  /** Chat whose `tab` was captured, or null when no local chat owned navigation. */
+  tabOwner?: string | null;
   toolsOpen: boolean;
   quickViewOpen: boolean;
   width: number;
@@ -2460,7 +2478,8 @@ function readSavedWorkbench(): SavedWorkbench | null {
     if (value?.version !== 1 || !tab || typeof value.width !== "number" || !Number.isFinite(value.width)) {
       return null;
     }
-    return { version: 1, tab, toolsOpen: value.toolsOpen === true, quickViewOpen: value.quickViewOpen === true, width: value.width };
+    const tabOwner = typeof value.tabOwner === "string" ? value.tabOwner : null;
+    return { version: 1, tab, tabOwner, toolsOpen: value.toolsOpen === true, quickViewOpen: value.quickViewOpen === true, width: value.width };
   } catch {
     return null;
   }
@@ -2478,11 +2497,13 @@ export type WorkbenchDesignState = "active" | "inactive" | "pending";
  */
 function useDesignWorkbenchSuspension(
   design: WorkbenchDesignState,
+  chatId: string | undefined,
   panel: EnvironmentPanelContextValue,
   panelWidth: WorkbenchWidthState,
 ): void {
-  const { tab, toolsOpen, quickViewOpen, showTools, closeTools, showQuickView, closeQuickView } = panel;
+  const { tab, activeChat, navigationOwner, toolsOpen, quickViewOpen, openTools, showTools, closeTools, showQuickView, closeQuickView } = panel;
   const { preferredWidth, commitPreferredWidth } = panelWidth;
+  const currentChatId = chatId ?? activeChat.chatId;
   React.useLayoutEffect(() => {
     if (design === "pending") return;
     const saved = readSavedWorkbench();
@@ -2491,7 +2512,14 @@ function useDesignWorkbenchSuspension(
       // what the person had before entry only while both surfaces are still
       // closed. An open surface means it is stale, so the current state wins.
       if (!saved || toolsOpen || quickViewOpen) {
-        const snapshot: SavedWorkbench = { version: 1, tab, toolsOpen, quickViewOpen, width: preferredWidth };
+        const snapshot: SavedWorkbench = {
+          version: 1,
+          tab,
+          tabOwner: navigationOwner,
+          toolsOpen,
+          quickViewOpen,
+          width: preferredWidth,
+        };
         try {
           localStorage.setItem(DESIGN_SAVED_WORKBENCH_STORAGE_KEY, JSON.stringify(snapshot));
         } catch {
@@ -2505,12 +2533,23 @@ function useDesignWorkbenchSuspension(
     if (!saved) return;
     localStorage.removeItem(DESIGN_SAVED_WORKBENCH_STORAGE_KEY);
     if (Math.round(saved.width) !== Math.round(preferredWidth)) commitPreferredWidth(saved.width);
-    if (saved.toolsOpen) {
-      if (!toolsOpen || tab !== saved.tab) showTools(saved.tab);
-    } else if (tab !== saved.tab) {
-      // Select the saved tab without leaving the panel open.
-      showTools(saved.tab);
-      closeTools();
+    // Only apply `saved.tab` when the saved tab belonged to this same chat (or
+    // there is no chat-scoped navigation, e.g. reload into an isolated shell).
+    // Otherwise open/close the panel without overwriting per-chat navigation.
+    const expectedOwner = currentChatId ? JSON.stringify([activeChat.workspaceId, currentChatId]) : null;
+    const sameTabOwner = !saved.tabOwner || !expectedOwner || saved.tabOwner === expectedOwner;
+    if (sameTabOwner) {
+      if (saved.toolsOpen) {
+        if (!toolsOpen || tab !== saved.tab) showTools(saved.tab);
+      } else if (tab !== saved.tab) {
+        // Select the saved tab without leaving the panel open.
+        showTools(saved.tab);
+        closeTools();
+      } else if (toolsOpen) {
+        closeTools();
+      }
+    } else if (saved.toolsOpen) {
+      if (!toolsOpen) openTools();
     } else if (toolsOpen) {
       closeTools();
     }
@@ -2524,6 +2563,7 @@ export function EnvironmentWorkbench({
   children,
   suppressed = false,
   design = "inactive",
+  chatId,
 }: React.PropsWithChildren<{
   /**
    * Hides the Environment and Quick View surfaces without changing whether
@@ -2537,6 +2577,8 @@ export function EnvironmentWorkbench({
    * the canvas instead of squeezing it. `pending` waits for the chat to load.
    */
   design?: WorkbenchDesignState;
+  /** Active local chat ID so design-mode suspension preserves per-chat tabs. */
+  chatId?: string;
 }>) {
   const panel = useEnvironmentPanel();
   useBrowserSurface(!suppressed);
@@ -2545,7 +2587,7 @@ export function EnvironmentWorkbench({
   const containerRef = React.useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = React.useState(() => window.innerWidth);
   const panelWidth = useWorkbenchWidth(WIDTH_STORAGE_KEY);
-  useDesignWorkbenchSuspension(design, panel, panelWidth);
+  useDesignWorkbenchSuspension(design, chatId, panel, panelWidth);
   const resizing = panelWidth.resizing;
   const fullOpen = toolsOpen;
   const layout = resolveEnvironmentPanelLayout(panelWidth.preferredWidth, containerWidth);

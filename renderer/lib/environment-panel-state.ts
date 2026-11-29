@@ -26,6 +26,7 @@ export type EnvironmentSurfaceAction =
   | { type: "show-quick-view" }
   | { type: "close-quick-view" }
   | { type: "toggle-tools"; tab: EnvironmentPanelTab }
+  | { type: "open-tools" }
   | { type: "show-tools"; tab?: EnvironmentPanelTab }
   | { type: "close-tab"; tab: EnvironmentPanelTab }
   | { type: "close-tools" }
@@ -89,8 +90,9 @@ export function normalizeEnvironmentPanelTab(
   tab: EnvironmentPanelTab,
   subagentsEnabled: boolean,
   devicesEnabled = false,
+  fallback: EnvironmentPanelTab = "review",
 ): EnvironmentPanelTab {
-  return environmentPanelTabEnabled(tab, subagentsEnabled, devicesEnabled) ? tab : "review";
+  return environmentPanelTabEnabled(tab, subagentsEnabled, devicesEnabled) ? tab : fallback;
 }
 
 export function storedEnvironmentPanelTab(
@@ -156,6 +158,12 @@ export function reduceEnvironmentSurfaceState(
             frontSurface: state.quickViewOpen ? "quick-view" : null,
           }
         : { ...state, toolsOpen: true, toolsTab: action.tab, openTabs: openEnvironmentTab(tabs, action.tab), frontSurface: "tools" };
+    case "open-tools":
+      return {
+        ...state,
+        toolsOpen: true,
+        frontSurface: "tools",
+      };
     case "show-tools":
       return {
         ...state,
