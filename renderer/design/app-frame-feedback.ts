@@ -55,12 +55,19 @@ const clears = new Map<string, ReturnType<typeof setTimeout>>();
 const listeners = new Set<() => void>();
 const signalListeners = new Set<(frameId: string, at: number) => void>();
 let withErrors: ReadonlySet<string> = NO_ERRORS;
+let withCards: ReadonlySet<string> = NO_ERRORS;
+
+const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((id) => b.has(id));
 
 function emit(): void {
   const ids = new Set<string>();
-  for (const [frameId, entry] of entries) if (entry.error) ids.add(frameId);
-  const same = ids.size === withErrors.size && [...ids].every((id) => withErrors.has(id));
-  if (!same) withErrors = ids.size === 0 ? NO_ERRORS : ids;
+  const cards = new Set<string>();
+  for (const [frameId, entry] of entries) {
+    if (entry.error) ids.add(frameId);
+    if (entry.error && !entry.errorHidden) cards.add(frameId);
+  }
+  if (!sameIds(ids, withErrors)) withErrors = ids.size === 0 ? NO_ERRORS : ids;
+  if (!sameIds(cards, withCards)) withCards = cards.size === 0 ? NO_ERRORS : cards;
   for (const listener of [...listeners]) listener();
 }
 
@@ -98,6 +105,15 @@ export function useFrameFeedback(frameId: string): FrameFeedback {
     subscribe,
     () => frameFeedback(frameId),
     () => EMPTY,
+  );
+}
+
+/** 4c (S198): the ids of frames whose error card is showing (an error the person hasn't hidden). */
+export function useFramesShowingErrorCard(): ReadonlySet<string> {
+  return React.useSyncExternalStore(
+    subscribe,
+    () => withCards,
+    () => NO_ERRORS,
   );
 }
 
@@ -212,5 +228,6 @@ export function resetFrameFeedbackForTests(): void {
   entries.clear();
   signalListeners.clear();
   withErrors = NO_ERRORS;
+  withCards = NO_ERRORS;
   for (const listener of [...listeners]) listener();
 }

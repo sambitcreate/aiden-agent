@@ -228,18 +228,29 @@ function PropertiesTab(props: DesignSidePanelProps & { selected: DesignFrame[] }
 function ArrangeSection({ actions, selected }: { actions: DesignArrangeActions; selected: DesignFrame[] }) {
   const [only] = selected;
   const measures = selected.length === 1 && only && canKeepMeasures(only.kind) ? (only.measures ?? []) : [];
+  const tidyRef = React.useRef<HTMLButtonElement | null>(null);
+  const listRef = React.useRef<HTMLUListElement | null>(null);
+  const mac = isMacPlatform();
+  /** Removes one, and gives focus to the next Remove, the one before, or Tidy up, so it never falls to the page. */
+  const remove = (frameId: string, id: string, button: HTMLElement) => {
+    const buttons = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-remove-measure]") ?? [])];
+    const index = buttons.indexOf(button);
+    const next = (index >= 0 ? (buttons[index + 1] ?? buttons[index - 1]) : undefined) ?? tidyRef.current;
+    actions.onRemoveMeasure?.(frameId, id);
+    if (button.contains(document.activeElement)) next?.focus();
+  };
   return (
     <PanelSection title="Arrange">
       <div className="flex flex-wrap gap-2">
-        <Button variant="muted" size="small" title="Tidy up (⇧T)" aria-keyshortcuts="Shift+T" onClick={actions.onTidy}>
+        <Button ref={tidyRef} variant="muted" size="small" title={`Tidy up (${mac ? "⇧T" : "Shift+T"})`} aria-keyshortcuts="Shift+T" onClick={actions.onTidy}>
           Tidy up
         </Button>
         {actions.onCopyImage ? (
           <Button
             variant="muted"
             size="small"
-            title={`Copy as image (${isMacPlatform() ? "⇧⌘C" : "Ctrl+Shift+C"})`}
-            aria-keyshortcuts={isMacPlatform() ? "Meta+Shift+C" : "Control+Shift+C"}
+            title={`Copy as image (${mac ? "⇧⌘C" : "Ctrl+Shift+C"})`}
+            aria-keyshortcuts={mac ? "Meta+Shift+C" : "Control+Shift+C"}
             onClick={actions.onCopyImage}
           >
             Copy as image
@@ -247,7 +258,7 @@ function ArrangeSection({ actions, selected }: { actions: DesignArrangeActions; 
         ) : null}
       </div>
       {measures.length > 0 && only && actions.onRemoveMeasure ? (
-        <ul aria-label="Kept measurements" className="mt-3 flex flex-col gap-1">
+        <ul ref={listRef} aria-label="Kept measurements" className="mt-3 flex flex-col gap-1">
           {measures.map((measure) => (
             <li key={measure.id} className="flex min-h-8 items-center gap-2">
               <span className="min-w-0 flex-1 truncate text-small text-primary">
@@ -260,7 +271,8 @@ function ArrangeSection({ actions, selected }: { actions: DesignArrangeActions; 
                 iconOnly
                 aria-label={`Remove ${measureLabel(measure).replace(/^Measurement: /u, "measurement: ")}`}
                 title="Remove"
-                onClick={() => actions.onRemoveMeasure!(only.id, measure.id)}
+                data-remove-measure=""
+                onClick={(event) => remove(only.id, measure.id, event.currentTarget)}
               >
                 <Trash2 aria-hidden />
               </Button>

@@ -1211,7 +1211,7 @@ const keptMeasure = (index: number): DesignMeasure => ({
   from: { selector: `#a${index}`, tag: "div", text: "", rect: { x: 0, y: 0, w: 10, h: 10 } },
   to: { selector: `#b${index}`, tag: "div", text: "", rect: { x: 0, y: 20, w: 10, h: 10 } },
   relation: "apart",
-  gaps: { kind: "apart", vertical: 10 },
+  gaps: { kind: "apart", horizontal: null, vertical: 10 },
   state: "ok",
   createdAt: "2026-11-29T00:00:00.000Z",
 });

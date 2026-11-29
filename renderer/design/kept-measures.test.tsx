@@ -9,6 +9,7 @@ import * as React from "react";
 import { TooltipProvider } from "../components/ui";
 import type { DesignMeasure } from "../shared/design-canvas/measures";
 import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
+import { hideFrameError, notePageError, resetFrameFeedbackForTests } from "./app-frame-feedback";
 import { deliverFrameEvent, deliverFrameReply, registerFrameProbe } from "./frame-probe";
 import { KeptMeasures, useKeptMeasureLocator } from "./kept-measures";
 
@@ -144,7 +145,19 @@ test("below 25 % zoom, while presenting, on the entered frame, and while Inspect
   assert.equal(labels().length, 1, "at 25 % it is drawn");
 });
 
-test.skip("(4b) a frame with a visible error card draws none: waits for 4b's frame feedback store (D4)");
+test("a frame showing its error card draws none; hiding the card brings them back (4b, D4)", () => {
+  resetFrameFeedbackForTests();
+  try {
+    render(<Layer doc={canvas(app("a", [measure("m1")]), app("b", [measure("m2")], { x: 700 }))} />);
+    assert.equal(labels().length, 2);
+    act(() => notePageError("a", { origin: "page", kind: "error", message: "Boom", more: 0 }, performance.now()));
+    assert.equal(labels().length, 1, "only the other frame's");
+    act(() => hideFrameError("a"));
+    assert.equal(labels().length, 2, "the person hid the card");
+  } finally {
+    resetFrameFeedbackForTests();
+  }
+});
 
 test("segments outside the frame's body are clipped", () => {
   // The card's top is below the page area (800 px tall): the line from the title would leave the frame.
@@ -175,6 +188,36 @@ test("a measurement popover closes when the canvas is hidden or presenting", asy
   await screen.findByRole("dialog", { name: "Kept measurement" });
   view.rerender(<Layer doc={doc} presenting />);
   await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Kept measurement" }), null));
+});
+
+test("a scroll from before a page switch isn't used once that frame's page went away", () => {
+  const doc = canvas(app("a", [measure("m1")]));
+  const gone = registerFrameProbe({ frameId: "a", kind: "app", pageKey: "k1", pagePoint: () => null, screenRect: () => null, post: () => undefined });
+  const view = render(<Layer doc={doc} />);
+  act(() => deliverFrameEvent("a", { type: "scroll", x: 0, y: 40 }));
+  assert.deepEqual(ys(), [[86, 98]]);
+  view.rerender(<Layer doc={doc} pageId="page-2" />);
+  assert.equal(lines().length, 0);
+  act(() => gone());
+  view.rerender(<Layer doc={doc} />);
+  assert.deepEqual(ys(), [[106, 118]], "drawn from the top, as the frame's page now is");
+});
+
+test("an open measurement popover closes when its measurement stops being drawn, and doesn't reopen when it's back", async () => {
+  const doc = canvas(app("a", [measure("m1")]));
+  const without = canvas(app("a", []));
+  const view = render(<Layer doc={doc} />);
+  const dialog = () => screen.queryByRole("dialog", { name: "Kept measurement" });
+  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  for (const [away, why] of [[<Layer doc={doc} entered="a" />, "entered"], [<Layer doc={doc} hiddenFor={new Set(["a"])} />, "measuring"], [<Layer doc={without} />, "removed, then undone"]] as const) {
+    fireEvent.click(labels()[0]!);
+    await screen.findByRole("dialog", { name: "Kept measurement" });
+    view.rerender(away);
+    await waitFor(() => assert.equal(dialog(), null, why));
+    view.rerender(<Layer doc={doc} />);
+    await settle();
+    assert.equal(dialog(), null, `${why}: it doesn't come back by itself`);
+  }
 });
 
 // ---- The locator -----------------------------------------------------------

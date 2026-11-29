@@ -23,7 +23,8 @@ import {
 } from "../shared/design-canvas/measures";
 import type { DesignCanvas, DesignFrame } from "../shared/design-canvas/schema";
 import { pagePlace, type FrameScroll } from "./comment-geometry";
-import { frameScroll, onAnyFrameEvent, onFrameProbeGone, requestFromFrame } from "./frame-probe";
+import { useFramesShowingErrorCard } from "./app-frame-feedback";
+import { frameScroll, onAnyFrameEvent, onFrameEvent, onFrameProbeGone, requestFromFrame } from "./frame-probe";
 import { clipSegment, measureSegments, type Box, type MeasureSegment } from "./measure-geometry";
 import { DESIGN_FRAME_HEADER_PX } from "./nodes/design-node-context";
 
@@ -67,35 +68,30 @@ function endName(end: DesignMeasureEnd): string {
   return `${end.tag} "${text.length > 32 ? `${text.slice(0, 31).trimEnd()}…` : text}"`;
 }
 
-/** Each measured frame's page scroll, kept as state so a scroll redraws the lines (S206). */
+/**
+ * Redraws when a measured frame's page scrolls, loads anew or goes away (S206).
+ * The probe's own scroll map is the one source: it is updated before these
+ * listeners run, so `frameScroll` is read straight from it. Frames without
+ * measurements, or on another page, aren't listened to.
+ */
 function useFrameScrolls(frameIds: readonly string[]): (frameId: string) => FrameScroll {
-  const [scrolls, setScrolls] = React.useState<ReadonlyMap<string, FrameScroll>>(() => new Map());
-  React.useEffect(
-    () =>
-      onAnyFrameEvent((frameId, event) => {
-        if (event.type === "scroll") setScrolls((current) => new Map(current).set(frameId, { x: event.x, y: event.y }));
-        else if (event.type === "ready") setScrolls((current) => new Map(current).set(frameId, TOP));
-      }),
-    [],
-  );
+  const [, redraw] = React.useReducer((count: number) => count + 1, 0);
   const key = frameIds.join("\n");
   React.useEffect(() => {
     const ids = key ? key.split("\n") : [];
-    const stops = ids.map((frameId) =>
-      onFrameProbeGone(frameId, () =>
-        setScrolls((current) => {
-          if (!current.has(frameId)) return current;
-          const next = new Map(current);
-          next.delete(frameId);
-          return next;
-        }),
-      ),
-    );
+    const stops = ids.flatMap((frameId) => [
+      onFrameEvent(frameId, (event) => {
+        if (event.type === "scroll" || event.type === "ready") redraw();
+      }),
+      onFrameProbeGone(frameId, redraw),
+    ]);
+    // A scroll that came while these frames weren't listened to (another page, no measurements yet).
+    redraw();
     return () => {
       for (const stop of stops) stop();
     };
   }, [key]);
-  return (frameId) => scrolls.get(frameId) ?? frameScroll(frameId);
+  return frameScroll;
 }
 
 export function KeptMeasures({
@@ -130,12 +126,27 @@ export function KeptMeasures({
     [doc, pageId],
   );
   const scrollOf = useFrameScrolls(React.useMemo(() => frames.map((frame) => frame.id), [frames]));
+  const withCards = useFramesShowingErrorCard();
   const off = presenting || hidden || zoom < KEPT_MEASURES_MIN_ZOOM;
-  // An open measurement's popover closes with the canvas (S204).
+
+  const drawn = off
+    ? []
+    : frames.flatMap((frame) => {
+        // Not on the entered frame, the one ⌥ is measuring on, or one showing its error card (S198).
+        if (frame.id === entered || hiddenFor.has(frame.id) || withCards.has(frame.id)) return [];
+        const scroll = scrollOf(frame.id);
+        return (frame.measures ?? []).flatMap((measure) => {
+          const segments = keptSegments(frame, measure, scroll);
+          return segments.length > 0 ? [{ frame, measure, segments }] : [];
+        });
+      });
+  // An open popover closes for good when its measurement stops being drawn, for
+  // any reason (S204), so it can't pop open again by itself when it comes back.
+  const openShown = openKey !== null && drawn.some(({ frame, measure }) => `${frame.id}:${measure.id}` === openKey);
   React.useEffect(() => {
-    if (off) setOpenKey(null);
-  }, [off]);
-  if (off) return null;
+    if (openKey !== null && !openShown) setOpenKey(null);
+  }, [openKey, openShown]);
+  if (drawn.length === 0) return null;
 
   const at = (x: number, y: number): React.CSSProperties => ({
     position: "absolute",
@@ -145,19 +156,10 @@ export function KeptMeasures({
     transform: `translate(${x}px, ${y}px) scale(${1 / zoom})`,
   });
 
-  const drawn = frames.flatMap((frame) => {
-    if (frame.id === entered || hiddenFor.has(frame.id)) return [];
-    const scroll = scrollOf(frame.id);
-    return (frame.measures ?? []).flatMap((measure) => {
-      const segments = keptSegments(frame, measure, scroll);
-      return segments.length > 0 ? [{ frame, measure, segments }] : [];
-    });
-  });
-  if (drawn.length === 0) return null;
-
   return (
     <ViewportPortal>
-      <div data-design-kept-measures="" data-design-chrome="" className="contents">
+      {/* Not chrome: Copy as image keeps them, as marks on the board (S194). */}
+      <div data-design-kept-measures="" className="contents">
         <svg aria-hidden className="pointer-events-none absolute left-0 top-0 overflow-visible" width="1" height="1">
           {drawn.flatMap(({ frame, measure, segments }) =>
             segments.map((segment, index) => (
@@ -179,9 +181,11 @@ export function KeptMeasures({
             const x = segment.vertical ? segment.x : segment.x + segment.length / 2;
             const y = segment.vertical ? segment.y + segment.length / 2 : segment.y;
             const stale = measure.state === "stale";
+            // Type and corners come from design-canvas.css, which a button's global reset can't beat.
+            // A stale label sits on an opaque neutral surface: the page under it can be any colour.
             const chip = cn(
-              "absolute left-0 top-0 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-[4px] px-1 font-mono text-mini tabular-nums",
-              stale ? "bg-control text-secondary" : "bg-fill-accent text-fill-accent-foreground",
+              "design-kept-measure-label absolute left-0 top-0 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap px-1",
+              stale ? "bg-popover text-secondary shadow-control" : "bg-fill-accent text-fill-accent-foreground",
             );
             if (index > 0) {
               return (
@@ -328,7 +332,7 @@ export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: Readonly
       else if (event.type === "hmr") {
         later(HMR_SETTLE_MS, () => {
           void locate(frameId, { keepUnfound: true }).then((unfound) => {
-            if (unfound > 0) later(HMR_RETRY_MS, () => void locate(frameId));
+            if (alive && unfound > 0) later(HMR_RETRY_MS, () => void locate(frameId));
           });
         });
       }
@@ -337,6 +341,7 @@ export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: Readonly
       alive = false;
       stop();
       for (const timer of timers) clearTimeout(timer);
+      timers.clear();
     };
   }, [enabled]);
 }

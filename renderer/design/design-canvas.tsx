@@ -987,6 +987,11 @@ function LoadedDesignCanvas({
   };
 
   // Tidy up (⇧T, S193): one undo step, and none when nothing moves.
+  // 4c (S197, S210): a removal is one undo step, said in the canvas's live region.
+  const removeKept = (frameId: string, id: string) => {
+    change((current) => removeMeasure(current, frameId, id));
+    announce("Removed the measurement.");
+  };
   const tidy = () => {
     const page = latestPage.current;
     const selected = [...selection];
@@ -1013,7 +1018,7 @@ function LoadedDesignCanvas({
     void copyCanvasImage({ canvas: region, selectedIds, api: designCanvasApi }).then((outcome) => {
       if (outcome === "copied") toast.success("Copied as an image.");
       else if (outcome === "clipped") toast.success("Copied the part on screen as an image.");
-      else if (outcome === "off-screen") toast(`The selection isn't on screen. Press ⇧2 to show it, then copy again.`);
+      else if (outcome === "off-screen") toast(`The selection isn't on screen. Press ${isMacPlatform() ? "⇧2" : "Shift+2"} to show it, then copy again.`);
       else toast.error("The canvas couldn't be copied.");
     });
   };
@@ -1724,7 +1729,7 @@ function LoadedDesignCanvas({
                 hiddenFor={keptHiddenFor}
                 hidden={hidden}
                 presenting={presentation !== null}
-                onRemove={(frameId, id) => change((current) => removeMeasure(current, frameId, id))}
+                onRemove={removeKept}
                 onClosed={() => focusCanvas()}
               />
             ) : null}
@@ -1753,7 +1758,7 @@ function LoadedDesignCanvas({
           step={stepOrder}
           tweaks={tweakOps}
           {...(designLive
-            ? { arrange: { onTidy: tidy, onCopyImage: copyImage, onRemoveMeasure: (frameId: string, id: string) => change((current) => removeMeasure(current, frameId, id)) } }
+            ? { arrange: { onTidy: tidy, onCopyImage: copyImage, onRemoveMeasure: removeKept } }
             : {})}
         />
       ) : null}

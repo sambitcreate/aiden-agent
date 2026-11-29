@@ -175,6 +175,17 @@ main:has(.design-presenting) {
   stroke: var(--color-tertiary);
 }
 
+/* Their labels: the button and the plain labels look the same. `:root` so the
+   shared button shape and `font: inherit` (styles.css, unlayered) don't win. */
+:root .design-kept-measure-label {
+  border-radius: 4px;
+  corner-shape: round;
+  font-family: var(--font-mono);
+  font-size: var(--text-mini);
+  line-height: var(--text-mini--line-height);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Copy as image (S209): the picture is the board, not the tools over it. */
 html[data-design-capturing] [data-design-chrome],
 html[data-design-capturing] [data-design-comments],

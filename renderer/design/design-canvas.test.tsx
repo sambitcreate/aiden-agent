@@ -1621,6 +1621,7 @@ function measuredPage(): DesignFrame {
 }
 
 const keptLabel = () => screen.queryByRole("button", { name: /^Measurement: 24 px apart vertically/ });
+const canvasSays = () => screen.queryAllByRole("status").map((element) => element.textContent ?? "").join(" | ");
 
 test("4c: Remove on a kept measurement takes it out in one undo step, ⌘Z brings it back, and focus is on the canvas", async () => {
   const { saved } = setup(canvasWith(measuredPage()));
@@ -1630,22 +1631,33 @@ test("4c: Remove on a kept measurement takes it out in one undo step, ⌘Z bring
   fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
   await waitFor(() => assert.equal(saved()?.frames[0]?.measures, undefined), SAVE_WAIT);
   assert.equal(keptLabel(), null);
+  await waitFor(() => assert.match(canvasSays(), /Removed the measurement\./u));
   await waitFor(() => assert.equal(document.activeElement, region));
   fireEvent.keyDown(region, { key: "z", code: "KeyZ", ...commandKey });
   await waitFor(() => assert.equal(saved()?.frames[0]?.measures?.length, 1), SAVE_WAIT);
   assert.ok(keptLabel());
 });
 
-test("4c: the Arrange section lists the selected page's kept measurements, and its Remove removes one", async () => {
-  const { saved } = setup(canvasWith(measuredPage()));
+test("4c: the Arrange section lists the selected page's kept measurements; Remove removes one, says so, and keeps focus in the section", async () => {
+  const page = measuredPage();
+  const second = { ...page.measures![0]!, id: "m2", to: { ...page.measures![0]!.to, selector: "main > aside" }, gaps: { kind: "apart" as const, horizontal: null, vertical: 40 } };
+  const { saved } = setup(canvasWith({ ...page, measures: [...page.measures!, second] }));
   const region = await mount({ designLive: true });
   fireEvent.click(screen.getByRole("group", { name: "Pricing page" }));
   act(() => region.focus());
   if (!screen.queryByRole("complementary", { name: "Side panel" })) fireEvent.keyDown(region, { key: "i", code: "KeyI" });
   const panel = await screen.findByRole("complementary", { name: "Side panel" });
   const list = await within(panel).findByRole("list", { name: "Kept measurements" });
-  fireEvent.click(within(list).getByRole("button", { name: /^Remove measurement: 24 px apart vertically/ }));
+  const first = within(list).getByRole("button", { name: /^Remove measurement: 24 px apart vertically/ });
+  act(() => first.focus());
+  fireEvent.click(first);
+  await waitFor(() => assert.equal(saved()?.frames[0]?.measures?.length, 1), SAVE_WAIT);
+  await waitFor(() => assert.match(canvasSays(), /Removed the measurement\./u));
+  const next = within(panel).getByRole("button", { name: /^Remove measurement: 40 px apart vertically/ });
+  assert.equal(document.activeElement, next, "focus moves to the next Remove");
+  fireEvent.click(next);
   await waitFor(() => assert.equal(saved()?.frames[0]?.measures, undefined), SAVE_WAIT);
+  assert.equal(document.activeElement, within(panel).getByRole("button", { name: "Tidy up" }), "the last one: focus goes to Tidy up");
 });
 
 test("4c: ⌘F inside a measurement popover opens Find a frame", async () => {
