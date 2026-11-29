@@ -290,7 +290,7 @@ enum AidenMachinePixelArt {
         }
     }
 
-    /// The chip as a bitmap, for a menu row: the wash, then the art. It keeps
+    /// The art as a bitmap, for a menu row, with nothing behind it. It keeps
     /// its own colours, so a menu doesn't tint it like a symbol.
     static func image(
         _ kind: AidenMachineKind,
@@ -303,8 +303,6 @@ enum AidenMachinePixelArt {
         format.opaque = false
         let size = CGSize(width: side, height: side)
         let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            UIColor(Color(aidenRGB: finish.tones.wash)).setFill()
-            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: side * 0.29).fill()
             context.cgContext.setShouldAntialias(false)
             for (rect, rgb) in rects(kind, finish, side: side, scale: scale, fill: AidenMachineChipImage.chipFill) {
                 UIColor(Color(aidenRGB: rgb)).setFill()
@@ -359,23 +357,21 @@ struct AidenMachineArt: View {
     }
 }
 
-/// A machine's art on its finish's wash. The wash and the art are the same in
-/// every theme, so the contrast holds in all of them.
+/// A machine's art at a fixed square size, straight on whatever is behind it:
+/// no tile, so the device itself is the mark.
 struct AidenMachineChipImage: View {
-    /// How much of a chip the art fills: enough for whole cells of two or more
-    /// pixels at the smallest chip.
+    /// How much of the square the art fills: enough for whole cells of two or
+    /// more pixels at the smallest size.
     static let chipFill: CGFloat = 0.92
 
     let kind: AidenMachineKind
     let finish: AidenMachineFinish
     let size: CGFloat
-    var cornerRadius = AidenRadius.code
     var fill: CGFloat = AidenMachineChipImage.chipFill
 
     var body: some View {
         AidenMachineArt(kind: kind, finish: finish, fill: fill)
             .frame(width: size, height: size)
-            .background(Color(aidenRGB: finish.tones.wash), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .accessibilityHidden(true)
     }
 }

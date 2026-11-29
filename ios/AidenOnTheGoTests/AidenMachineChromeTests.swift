@@ -444,26 +444,30 @@ final class AidenMachineChromeTests: XCTestCase {
 
     // MARK: Chip
 
-    /// The chip keeps its own pale wash in every theme, so the dark outline of
-    /// every device must stand out from it in every finish, light or dark.
-    func testEveryDeviceInEveryFinishReadsOnItsChip() throws {
+    /// The device sits straight on the page with no tile behind it, so some
+    /// part of every device must stand out from the page in every finish,
+    /// light or dark, by at least the 3:1 a non-text graphic needs.
+    func testEveryDeviceInEveryFinishReadsOnThePage() throws {
         var checked = 0
         for finish in AidenMachineFinish.allCases {
             for kind in AidenMachineKind.allCases {
                 for scheme in [ColorScheme.light, .dark] {
+                    let palette = AidenThemeCatalog.palette(preset: .aiden, scheme: scheme)
                     let chip = AidenMachineChip(label: AidenMachineLabel(
                         instanceId: "studio",
                         name: "Studio Mac",
                         kind: kind,
                         finish: finish
                     ))
-                    .environment(\.aidenPalette, AidenThemeCatalog.palette(preset: .aiden, scheme: scheme))
+                    .padding(8)
+                    .background(palette.canvas)
+                    .environment(\.aidenPalette, palette)
                     .environment(\.colorScheme, scheme)
 
                     let contrast = try drawnContrast(of: chip)
 
                     XCTAssertGreaterThanOrEqual(
-                        contrast, 4.5,
+                        contrast, 3,
                         "\(kind) in \(finish) reads at \(contrast):1 in \(scheme)"
                     )
                     checked += 1
@@ -581,7 +585,7 @@ final class AidenMachineChromeTests: XCTestCase {
             return Set(try pixels(of: view).map(\.packed))
         }
         let foreground = Self.pixel(hex: palette.foregroundHex).packed
-        let chipFill = Self.pixel(hex: AidenMachineFinish.hex(AidenMachineFinish.purple.tones.wash)).packed
+        let chipFill = Self.pixel(hex: AidenMachineFinish.hex(AidenMachineFinish.purple.tones.body)).packed
 
         let online = try colours(isDimmed: false)
         let offline = try colours(isDimmed: true)

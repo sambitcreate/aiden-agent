@@ -48,8 +48,7 @@ struct AidenRadioListRow: View {
                     AidenMachineChipImage(
                         kind: machine.kind,
                         finish: machine.finish,
-                        size: column,
-                        cornerRadius: column * 0.29
+                        size: column
                     )
                     .frame(width: column)
                 } else if let icon {

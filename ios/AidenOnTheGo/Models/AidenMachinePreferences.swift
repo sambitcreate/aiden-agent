@@ -72,7 +72,7 @@ enum AidenMachineFinish: String, CaseIterable, Sendable {
     }
 
     /// The colours the art is drawn in, as 0xRRGGBB. They are the same in light
-    /// and dark, so the chip reads alike in every theme.
+    /// and dark, so a device looks alike in every theme.
     struct Tones: Equatable, Sendable {
         /// The pale front: the iMac's face and chin, the body of the others.
         let body: UInt32
@@ -80,25 +80,23 @@ enum AidenMachineFinish: String, CaseIterable, Sendable {
         let accent: UInt32
         /// Outlines and small dark details.
         let ink: UInt32
-        /// The tile the art sits on.
-        let wash: UInt32
         /// The screen, tinted toward the finish.
         let screen: UInt32
     }
 
     var tones: Tones {
         switch self {
-        case .green: Tones(body: 0xCDE8D2, accent: 0x4FA37E, ink: 0x24503E, wash: 0xE5F2E7, screen: 0x1B2A25)
-        case .yellow: Tones(body: 0xF9E7A8, accent: 0xEBB83C, ink: 0x5E4710, wash: 0xFBF1CF, screen: 0x2D2715)
-        case .orange: Tones(body: 0xF9CDB6, accent: 0xE8703F, ink: 0x6B2B17, wash: 0xFCE4D7, screen: 0x2E1E19)
-        case .pink: Tones(body: 0xF7CFD6, accent: 0xE2678A, ink: 0x6A2236, wash: 0xFBE5E9, screen: 0x2E1C21)
-        case .purple: Tones(body: 0xDCD4F0, accent: 0x8270C8, ink: 0x3A2F6A, wash: 0xEDE9F8, screen: 0x221F30)
-        case .blue: Tones(body: 0xC8DEF2, accent: 0x3F7FCB, ink: 0x1E3E6A, wash: 0xE3EEF8, screen: 0x18222F)
-        case .silver: Tones(body: 0xE7E8EA, accent: 0xB6B9BE, ink: 0x494C52, wash: 0xF1F2F3, screen: 0x22252A)
-        case .blush: Tones(body: 0xF2DAD4, accent: 0xD8A59B, ink: 0x5E3B35, wash: 0xF8EAE6, screen: 0x2A2122)
-        case .citrus: Tones(body: 0xE9EEC2, accent: 0xBFCB66, ink: 0x474E1C, wash: 0xF3F6DD, screen: 0x24261A)
-        case .indigo: Tones(body: 0x5C6890, accent: 0x3D4769, ink: 0x1B2033, wash: 0xE2E5EE, screen: 0x14171F)
-        case .spaceBlack: Tones(body: 0x4B4C51, accent: 0x2F3034, ink: 0x151618, wash: 0xE4E5E7, screen: 0x0E0F10)
+        case .green: Tones(body: 0xCDE8D2, accent: 0x4FA37E, ink: 0x24503E, screen: 0x1B2A25)
+        case .yellow: Tones(body: 0xF9E7A8, accent: 0xEBB83C, ink: 0x5E4710, screen: 0x2D2715)
+        case .orange: Tones(body: 0xF9CDB6, accent: 0xE8703F, ink: 0x6B2B17, screen: 0x2E1E19)
+        case .pink: Tones(body: 0xF7CFD6, accent: 0xE2678A, ink: 0x6A2236, screen: 0x2E1C21)
+        case .purple: Tones(body: 0xDCD4F0, accent: 0x8270C8, ink: 0x3A2F6A, screen: 0x221F30)
+        case .blue: Tones(body: 0xC8DEF2, accent: 0x3F7FCB, ink: 0x1E3E6A, screen: 0x18222F)
+        case .silver: Tones(body: 0xE7E8EA, accent: 0xB6B9BE, ink: 0x494C52, screen: 0x22252A)
+        case .blush: Tones(body: 0xF2DAD4, accent: 0xD8A59B, ink: 0x5E3B35, screen: 0x2A2122)
+        case .citrus: Tones(body: 0xE9EEC2, accent: 0xBFCB66, ink: 0x474E1C, screen: 0x24261A)
+        case .indigo: Tones(body: 0x5C6890, accent: 0x3D4769, ink: 0x1B2033, screen: 0x14171F)
+        case .spaceBlack: Tones(body: 0x4B4C51, accent: 0x2F3034, ink: 0x151618, screen: 0x0E0F10)
         }
     }
 

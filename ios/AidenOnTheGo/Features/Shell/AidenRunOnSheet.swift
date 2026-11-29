@@ -389,8 +389,7 @@ private struct AidenRunOnRow: View {
                         AidenMachineChipImage(
                             kind: computer.kind,
                             finish: computer.finish,
-                            size: min(iconWidth, 44),
-                            cornerRadius: min(iconWidth, 44) * 0.29
+                            size: min(iconWidth, 44)
                         )
                     }
                 }

@@ -188,9 +188,7 @@ struct AidenMachineEditSheet: View {
             AidenMachineChipImage(
                 kind: look.kind,
                 finish: look.finish,
-                size: headerSize,
-                cornerRadius: headerSize * 0.29,
-                fill: 0.8
+                size: headerSize
             )
             if draft.look != nil {
                 (Text(look.kind.title).foregroundStyle(palette.foreground)

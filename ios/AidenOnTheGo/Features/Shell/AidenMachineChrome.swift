@@ -141,8 +141,7 @@ struct AidenMachineChip: View {
             AidenMachineChipImage(
                 kind: label.kind,
                 finish: label.finish,
-                size: size,
-                cornerRadius: size * 0.29
+                size: size
             )
             if showsName {
                 Text(label.name)
