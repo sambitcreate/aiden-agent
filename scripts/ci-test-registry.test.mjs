@@ -281,6 +281,15 @@ test("workflow-owned scripts count only while a workflow still invokes them", ()
     "if: ${{ 0 }}",
     "if: ${{ false && needs.changes.outputs.desktop == 'true' }}",
     "continue-on-error: true",
+    'continue-on-error: "true"',
+    "continue-on-error: ${{ true }}",
+    "continue-on-error: ${{ github.event_name }}",
+    "continue-on-error: ${{ inputs.x }}",
+    "continue-on-error: ${{ vars.ALLOW_FAIL }}",
+    "continue-on-error: ${{ false || vars.ALLOW_FAIL }}",
+    "continue-on-error: ${{ failure() }}",
+    "continue-on-error: null",
+    `continue-on-error: "''"`,
   ]) {
     const skippedStepWorkflows = readWorkflows().replaceAll(
       "run: npm run test:foreground-file-tools:electron",
@@ -292,14 +301,35 @@ test("workflow-owned scripts count only while a workflow still invokes them", ()
     );
   }
 
-  const skippedJobWorkflows = readWorkflows().replace(
-    "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, build]\n    if: ${{ needs.changes.outputs.desktop == 'true' }}",
-    "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, build]\n    if: false",
-  );
-  assert.throws(
-    () => validateRegistry({ workflows: skippedJobWorkflows }),
-    /not invoked by any workflow: test:foreground-file-tools:electron/u,
-  );
+  // Statically false continue-on-error values stay blocking and continue to credit the step.
+  for (const blockingGuard of [
+    "continue-on-error: false",
+    'continue-on-error: "false"',
+    "continue-on-error: ${{ false }}",
+    "continue-on-error: ${{ !true }}",
+    "continue-on-error: ${{ false && vars.ALLOW_FAIL }}",
+  ]) {
+    const blockingStepWorkflows = readWorkflows().replaceAll(
+      "run: npm run test:foreground-file-tools:electron",
+      `${blockingGuard}\n        run: npm run test:foreground-file-tools:electron`,
+    );
+    assert.doesNotThrow(() => validateRegistry({ workflows: blockingStepWorkflows }));
+  }
+
+  for (const nonBlockingJobGuard of [
+    "if: false",
+    "continue-on-error: true",
+    "continue-on-error: ${{ vars.ALLOW_FAIL }}",
+  ]) {
+    const skippedJobWorkflows = readWorkflows().replace(
+      "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, build]\n    if: ${{ needs.changes.outputs.desktop == 'true' }}",
+      `  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, build]\n    ${nonBlockingJobGuard}`,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: skippedJobWorkflows }),
+      /not invoked by any workflow: test:foreground-file-tools:electron/u,
+    );
+  }
 });
 
 test("duplicate prerequisite and preserved ids are rejected", () => {
@@ -552,15 +582,37 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
     /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
   );
 
-  // Disabling the iOS UI test step or gating xcodebuild behind `false &&` fails closed.
-  const disabledIosStepWorkflows = readWorkflows().replace(
-    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-",
-    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        if: false\n        run: >-",
+  // Disabling the iOS UI test step, marking it with dynamic continue-on-error, or gating xcodebuild behind `false &&` fails closed.
+  for (const iosStepGuard of [
+    "if: false",
+    "continue-on-error: ${{ github.event_name }}",
+    "continue-on-error: ${{ vars.ALLOW_FAIL }}",
+  ]) {
+    const disabledIosStepWorkflows = readWorkflows().replace(
+      "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-",
+      `      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        ${iosStepGuard}\n        run: >-`,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: disabledIosStepWorkflows }),
+      /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+    );
+  }
+
+  // Making the blocking jobs.ios job itself continue-on-error fails closed, while statically false continue-on-error stays accepted.
+  const nonBlockingIosJobWorkflows = readWorkflows().replace(
+    "  ios:\n    name: iOS build and simulator tests",
+    "  ios:\n    name: iOS build and simulator tests\n    continue-on-error: ${{ inputs.allow_fail }}",
   );
   assert.throws(
-    () => validateRegistry({ workflows: disabledIosStepWorkflows }),
+    () => validateRegistry({ workflows: nonBlockingIosJobWorkflows }),
     /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
   );
+
+  const blockingIosStepWorkflows = readWorkflows().replace(
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-",
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        continue-on-error: ${{ false }}\n        run: >-",
+  );
+  assert.doesNotThrow(() => validateRegistry({ workflows: blockingIosStepWorkflows }));
 
   const conditionalIosRunWorkflows = readWorkflows().replace(
     "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-\n          xcodebuild test-without-building",
@@ -701,6 +753,9 @@ test("CLI test files and server-bundle packaging workflows fail closed when CLI 
     "if: ${{ false && github.ref == 'refs/heads/main' }}",
     "if: failure()",
     "continue-on-error: true",
+    "continue-on-error: ${{ github.event_name }}",
+    "continue-on-error: ${{ inputs.x }}",
+    "continue-on-error: ${{ vars.ALLOW_FAIL }}",
   ]) {
     const skippedCliStepWorkflow = readWorkflows().replace(
       "      - name: Build and test the keyless server bundle\n        run: |",
@@ -710,6 +765,17 @@ test("CLI test files and server-bundle packaging workflows fail closed when CLI 
       () => validateRegistry({ workflows: skippedCliStepWorkflow }),
       /packs packages\/cli without building a keyless bundle and running CLI tests before cli:dist and npm pack/u,
     );
+  }
+
+  for (const blockingGuard of [
+    "continue-on-error: false",
+    "continue-on-error: ${{ false }}",
+  ]) {
+    const blockingCliStepWorkflow = readWorkflows().replace(
+      "      - name: Build and test the keyless server bundle\n        run: |",
+      `      - name: Build and test the keyless server bundle\n        ${blockingGuard}\n        run: |`,
+    );
+    assert.doesNotThrow(() => validateRegistry({ workflows: blockingCliStepWorkflow }));
   }
 });
 

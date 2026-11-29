@@ -1012,12 +1012,15 @@ function tokenizeActionsExpression(source) {
 }
 
 /**
- * Statically evaluates a GitHub Actions `if:` condition under a normal passing
- * run (`success()` / `always()` true; `failure()` / `cancelled()` false).
+ * Statically evaluates a GitHub Actions expression.
+ * When `assumePassingStatus` is true (used for `if:` conditions), status-check
+ * functions are evaluated under a normal passing run (`success()` / `always()`
+ * true; `failure()` / `cancelled()` false). When false (used for
+ * `continue-on-error`), status-check functions remain runtime-dependent.
  * Returns `{ known: true, value }` when statically decidable, or
  * `{ known: false }` when runtime-dependent.
  */
-function evaluateStaticActionsExpression(condition) {
+function evaluateStaticActionsExpression(condition, { assumePassingStatus = true } = {}) {
   if (condition === undefined) return { known: true, value: true };
   if (condition === null || typeof condition === "boolean" || typeof condition === "number") {
     return { known: true, value: condition };
@@ -1175,7 +1178,7 @@ function evaluateStaticActionsExpression(condition) {
           else break;
         }
         if (peek()?.type === "op" && peek().value === ")") consume();
-        if (argCount === 0) {
+        if (assumePassingStatus && argCount === 0) {
           if (lower === "failure" || lower === "cancelled") return { known: true, value: false };
           if (lower === "success" || lower === "always") return { known: true, value: true };
         }
@@ -1200,11 +1203,22 @@ function isSkippedWorkflowCondition(condition) {
   return evaluated.known && !toActionsBoolean(evaluated.value);
 }
 
-function isContinueOnErrorStep(step) {
-  const value = step?.["continue-on-error"];
+function isContinueOnErrorEnabled(node) {
+  const value = node?.["continue-on-error"];
   if (value === undefined) return false;
-  const evaluated = evaluateStaticActionsExpression(value);
-  return evaluated.known && toActionsBoolean(evaluated.value);
+  if (typeof value === "boolean") return value;
+  if (typeof value !== "string") return true;
+
+  const trimmed = value.trim();
+  if (/^false$/iu.test(trimmed)) return false;
+  if (trimmed.startsWith("${{") && trimmed.endsWith("}}")) {
+    const inner = trimmed.slice(3, -2);
+    if (!inner.includes("}}")) {
+      const evaluated = evaluateStaticActionsExpression(trimmed, { assumePassingStatus: false });
+      return !evaluated.known || toActionsBoolean(evaluated.value);
+    }
+  }
+  return true;
 }
 
 const SHELL_CONTROL_OPENERS = new Set(["if", "for", "while", "until", "case"]);
@@ -1642,9 +1656,9 @@ function collectInvokedWorkflowNpmScripts(workflowDocs) {
   const invoked = new Set();
   for (const parsed of workflowDocs) {
     for (const job of Object.values(parsed?.jobs ?? {})) {
-      if (isSkippedWorkflowCondition(job?.if)) continue;
+      if (isSkippedWorkflowCondition(job?.if) || isContinueOnErrorEnabled(job)) continue;
       for (const step of job?.steps ?? []) {
-        if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorStep(step)) continue;
+        if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorEnabled(step)) continue;
         if (typeof step?.run !== "string") continue;
         for (const segment of extractWorkflowShellSegments(step.run)) {
           if (!segment.unconditional) continue;
@@ -1938,14 +1952,15 @@ function validateSwiftPackages({
   return [...allTargets].sort();
 }
 
-function collectJobIosUiTests(job, discoveredIosUi) {
+function collectJobIosUiTests(job, discoveredIosUi, { allowJobContinueOnError = false } = {}) {
   const knownClasses = new Set(discoveredIosUi.classes);
   const knownTests = new Set(discoveredIosUi.tests);
   const covered = new Set();
 
   if (isSkippedWorkflowCondition(job?.if)) return covered;
+  if (!allowJobContinueOnError && isContinueOnErrorEnabled(job)) return covered;
   for (const step of job?.steps ?? []) {
-    if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorStep(step)) continue;
+    if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorEnabled(step)) continue;
     if (typeof step?.run !== "string") continue;
     for (const segment of extractWorkflowShellSegments(step.run)) {
       if (!segment.unconditional) continue;
@@ -1984,7 +1999,9 @@ function collectWorkflowIosUiTests(workflowDocs, discoveredIosUi) {
 
   for (const parsed of workflowDocs) {
     for (const [jobId, job] of Object.entries(parsed?.jobs ?? {})) {
-      const jobCovered = collectJobIosUiTests(job, discoveredIosUi);
+      const jobCovered = collectJobIosUiTests(job, discoveredIosUi, {
+        allowJobContinueOnError: jobId === "ios-27",
+      });
       if (jobId === "ios") iosCovered = jobCovered;
       else if (jobId === "ios-27") ios27Covered = jobCovered;
     }
@@ -2208,7 +2225,7 @@ function validateCliInventory({ cliManifest, discoveredCliFiles, workflowDocs })
 
       for (let stepIndex = 0; stepIndex < upperBound; stepIndex += 1) {
         const step = steps[stepIndex];
-        if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorStep(step)) continue;
+        if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorEnabled(step)) continue;
         if (typeof step?.run !== "string" || step.run.length === 0) continue;
 
         const stepEnvHasPosthogKey =
