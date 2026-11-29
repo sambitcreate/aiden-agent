@@ -62,8 +62,9 @@ struct AidenInboxTabView: View {
     @State private var deleteCandidate: AidenHostObjectID?
 
     /// Rows answered from their card: they stop counting as needing the
-    /// person before their machine's next list catches up.
-    private var answered: Set<AidenHostObjectID> { prompts?.answeredIDs ?? [] }
+    /// person before their machine's next list catches up, and count again
+    /// once it lists a newer version of them.
+    private var answered: Set<AidenHostObjectID> { inbox.answeredRows(prompts?.answeredVersions ?? [:]) }
 
     private var catchUpCount: Int {
         let handled = answered
@@ -554,7 +555,11 @@ struct AidenInboxTabRootView: View {
         }
         .onDisappear { prompts?.stopReading() }
         .onChange(of: store.inbox.needsYou.map(\.id)) { _, ids in prompts?.retain(Set(ids)) }
-        .onChange(of: prompts?.answeredIDs ?? []) { _, ids in store.setAnsweredPrompts(ids) }
+        // Initially too: a list made again starts with its own answers, not
+        // the ones an earlier list left in the store.
+        .onChange(of: prompts?.answeredVersions ?? [:], initial: true) { _, versions in
+            store.setAnsweredPrompts(versions)
+        }
         .navigationTitle("Inbox")
         .toolbar {
             if showsMachineStatus {

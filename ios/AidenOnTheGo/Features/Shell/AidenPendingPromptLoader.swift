@@ -87,6 +87,8 @@ final class AidenPendingPromptLoader {
     private(set) var entries: [AidenHostObjectID: Entry] = [:]
     /// Why the last answer on a row didn't go through. Cleared by the next one.
     private(set) var failures: [AidenHostObjectID: String] = [:]
+    /// The version of each row its card's prompt was read for.
+    private var promptVersions: [AidenHostObjectID: String] = [:]
 
     @ObservationIgnored private let source: AidenPendingPromptSource
     @ObservationIgnored private let readTimeout: Duration
@@ -109,9 +111,7 @@ final class AidenPendingPromptLoader {
 
     /// The version of a row the card was read for: a new turn, prompt or state
     /// on the row reads it again.
-    static func key(for summary: AidenChatSummary) -> String {
-        "\(summary.revision)|\(summary.displayRowState.rawValue)|\(summary.updatedAt.timeIntervalSince1970)"
-    }
+    static func key(for summary: AidenChatSummary) -> String { summary.inboxPromptVersion }
 
     func entry(for id: AidenHostObjectID) -> Entry? { entries[id] }
 
@@ -124,6 +124,20 @@ final class AidenPendingPromptLoader {
             case .loading, .loaded, .unavailable: nil
             }
         })
+    }
+
+    /// The rows in `answeredIDs`, each with the version of the row its answer
+    /// was for. The Inbox counts a row as handled only while its machine still
+    /// lists that version, so a new prompt on the same chat counts again.
+    var answeredVersions: [AidenHostObjectID: String] {
+        entries.reduce(into: [:]) { versions, pair in
+            switch pair.value {
+            case .answering, .answered:
+                if let version = promptVersions[pair.key] { versions[pair.key] = version }
+            case .loading, .loaded, .unavailable:
+                break
+            }
+        }
     }
 
     /// Whether this phone may read runs on `id`'s machine right now. A card
@@ -182,6 +196,7 @@ final class AidenPendingPromptLoader {
             entries[id] = nil
             keys[id] = nil
             failures[id] = nil
+            promptVersions[id] = nil
             deferredKeys[id] = nil
         }
         startWaitingReads()
@@ -226,13 +241,14 @@ final class AidenPendingPromptLoader {
             startWaitingReads()
             return
         }
+        let version = keys[id]
         let stream: AsyncThrowingStream<AidenRemoteRunEvent, Error>
         do {
             stream = try source.events(id)
         } catch {
             // The next appearance tries again.
             keys[id] = nil
-            settle(id, token: token, with: .unavailable)
+            settle(id, token: token, version: nil, with: .unavailable)
             return
         }
         let timeout = readTimeout
@@ -244,23 +260,27 @@ final class AidenPendingPromptLoader {
             case .cancelled:
                 return
             case .prompt(let prompt):
-                self.settle(id, token: token, with: prompt.map(Entry.loaded) ?? .unavailable)
+                self.settle(id, token: token, version: version, with: prompt.map(Entry.loaded) ?? .unavailable)
             case .nothing:
-                self.settle(id, token: token, with: .unavailable)
+                self.settle(id, token: token, version: version, with: .unavailable)
             }
         }
     }
 
-    private func settle(_ id: AidenHostObjectID, token: UUID, with entry: Entry) {
+    /// `version` is the row's version the read was for.
+    private func settle(_ id: AidenHostObjectID, token: UUID, version: String?, with entry: Entry) {
         guard tokens[id] == token else { return }
         tokens[id] = nil
         reads[id] = nil
         // A card this phone answered keeps saying so when the run has
-        // nothing left open; the row leaves once its machine's list says so.
+        // nothing left open, now for this version too; the row leaves once
+        // its machine's list says so.
         if entry == .unavailable, case .answered = entries[id] {
+            if let version { promptVersions[id] = version }
             startWaitingReads()
             return
         }
+        if case .loaded = entry { promptVersions[id] = version }
         entries[id] = entry
         startWaitingReads()
     }

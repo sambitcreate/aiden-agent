@@ -46,6 +46,8 @@ struct AidenPendingPromptAccess: Equatable, Sendable {
 
 /// One answer an approval card offers.
 struct AidenPendingPromptChoice: Identifiable, Equatable, Sendable {
+    /// What the card's button says: short enough for three buttons on one
+    /// line ("Always", "This chat").
     let label: String
     let decision: AidenApprovalDecision
     /// The scope sent with an allow; nil for Deny and for a one-time allow,
@@ -55,6 +57,9 @@ struct AidenPendingPromptChoice: Identifiable, Equatable, Sendable {
     let answered: String
     /// What a remembered scope covers, for VoiceOver and the More menu.
     let detail: String?
+    /// The host's own wording when the button shortens it ("Allow in this
+    /// workspace"), which VoiceOver and the More menu say in full.
+    var fullLabel: String? = nil
 
     var id: String { "\(decision.rawValue):\(scope?.rawValue ?? "once")" }
 }
@@ -153,12 +158,17 @@ enum AidenPendingPrompt: Equatable, Sendable {
             if canAllow {
                 allows = card.allowButtons(sendable: Set(sendable)).map { button in
                     let scope = button.offeredScope
+                    // The host words a remembered allow in full ("Allow in
+                    // this workspace"); the button keeps it short, as without
+                    // a card, and says the host's words to VoiceOver.
+                    let label = scope == .once ? button.label : shortTitle(scope, kind: kind)
                     return AidenPendingPromptChoice(
-                        label: button.label,
+                        label: label,
                         decision: .allow,
                         scope: scope == .once ? nil : scope,
                         answered: button.answered,
-                        detail: AidenApprovalPresentation.scopeDetail(scope, toolName: approval.toolName)
+                        detail: AidenApprovalPresentation.scopeDetail(scope, toolName: approval.toolName),
+                        fullLabel: label == button.label ? nil : button.label
                     )
                 }
             }

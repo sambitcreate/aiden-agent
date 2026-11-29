@@ -105,7 +105,8 @@ enum AidenDemoInboxPrompts {
                 "buttons": [
                     ["label": "Deny", "decision": "deny", "answered": "Denied"],
                     ["label": "Allow once", "decision": "allow", "answered": "Allowed once"],
-                    ["label": "Always", "decision": "allow", "scope": "always", "answered": "Always allowed in this workspace"],
+                    // The Mac's own wording; the card shortens it to "Always".
+                    ["label": "Allow in this workspace", "decision": "allow", "scope": "always", "answered": "Always allowed in this workspace"],
                 ],
             ] as [String: Any],
         ]

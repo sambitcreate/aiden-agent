@@ -130,6 +130,22 @@ final class AidenInboxSegmentTests: XCTestCase {
         XCTAssertEqual(inbox.needsYouCount(excluding: [elsewhere]), 2, "A row this Inbox doesn't list took one off")
     }
 
+    func testAnAnsweredRowNeedsThePersonAgainOnceItsMachineListsANewerVersion() {
+        let asked = approval("ask-1")
+        let row = AidenHostObjectID(instanceId: "mac-a", deviceId: "phone", objectId: "ask-1")
+        let answered = [row: asked.inboxPromptVersion]
+        XCTAssertEqual(make([asked]).answeredRows(answered), [row])
+
+        // The same chat asks again: a new revision and a newer update.
+        var askedAgain = approval("ask-1")
+        askedAgain.revision = "rev-ask-1-next"
+        askedAgain.updatedAt = asked.updatedAt.addingTimeInterval(30)
+        let later = make([askedAgain])
+        XCTAssertTrue(later.answeredRows(answered).isEmpty, "The new approval was hidden as already answered")
+        XCTAssertEqual(later.needsYouCount(excluding: later.answeredRows(answered)), 1)
+        XCTAssertTrue(make([chat("recent")]).answeredRows(answered).isEmpty, "A row that left Needs you still counted as answered")
+    }
+
     func testNeedsYouCarriesItsCountOnlyWhileItHasOne() {
         XCTAssertEqual(AidenInboxSegment.needsYou.title(needsYouCount: 2), "Needs you · 2")
         XCTAssertEqual(AidenInboxSegment.needsYou.title(needsYouCount: 0), "Needs you")

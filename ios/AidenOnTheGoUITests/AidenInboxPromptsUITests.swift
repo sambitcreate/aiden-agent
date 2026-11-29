@@ -41,6 +41,10 @@ final class AidenInboxPromptsUITests: XCTestCase {
         XCTAssertTrue(command.label.contains("npm run test:remote"), "The command read \(command.label)")
         XCTAssertTrue(element("aiden.inbox-prompt.choice.deny:once", in: app).exists, "The card can't deny")
         XCTAssertTrue(element("aiden.inbox-prompt.choice.allow:always", in: app).exists, "The card can't allow always")
+        XCTAssertEqual(
+            element("aiden.inbox-prompt.choice.allow:always", in: app).label, "Allow in this workspace",
+            "VoiceOver didn't hear the Mac's own words for the shortened button"
+        )
         AidenStateMatrix.capture("inbox-prompts", in: self)
 
         let allowOnce = element("aiden.inbox-prompt.choice.allow:once", in: app)

@@ -65,10 +65,31 @@ final class AidenPendingPromptTests: XCTestCase {
         XCTAssertEqual(prompt.primaryChoiceID, prompt.choices.last?.id, "Allow once isn't the filled answer")
         XCTAssertEqual(prompt.choices[1].answered, "Always allowed in this workspace")
         XCTAssertNotNil(prompt.choices[1].detail, "Always doesn't say what it remembers")
+        XCTAssertEqual(prompt.choices[1].fullLabel, "Allow in this workspace", "VoiceOver lost the Mac's own wording")
+        XCTAssertNil(prompt.choices[2].fullLabel, "A label the card didn't shorten repeats itself")
         XCTAssertTrue(prompt.moreChoices.isEmpty)
         XCTAssertNil(prompt.note)
         XCTAssertEqual(prompt.runId, "run-1")
         XCTAssertEqual(prompt.approvalId, "approval-1")
+    }
+
+    func testACardsRememberedAllowsGetShortButtonsAndKeepTheMacsWordsInFull() throws {
+        var payload = AidenDemoInboxPrompts.approvalPayload(approvalId: "approval-1")
+        payload["scopes"] = ["once", "chat", "always"]
+        var card = try XCTUnwrap(payload["card"] as? [String: Any])
+        // As the Mac's buildApprovalCard words them.
+        card["buttons"] = [
+            ["label": "Deny", "decision": "deny", "answered": "Denied"],
+            ["label": "Allow once", "decision": "allow", "answered": "Allowed once"],
+            ["label": "Allow in this chat", "decision": "allow", "scope": "chat", "answered": "Allowed in this chat"],
+            ["label": "Allow in this workspace", "decision": "allow", "scope": "always", "answered": "Always allowed in this workspace"],
+        ]
+        payload["card"] = card
+        let prompt = AidenPendingPrompt.approvalPrompt(try approval(payload), runId: "run-1", access: full)
+        XCTAssertEqual(prompt.choices.map(\.label), ["Deny", "Always", "Allow once"])
+        XCTAssertEqual(prompt.moreChoices.map(\.label), ["This chat"])
+        XCTAssertEqual(prompt.moreChoices.map(\.fullLabel), ["Allow in this chat"])
+        XCTAssertEqual(prompt.moreChoices.map(\.answered), ["Allowed in this chat"])
     }
 
     func testWithoutACardTheBroadestAllowStaysOnTheCardAndTheRestGoBehindMore() throws {

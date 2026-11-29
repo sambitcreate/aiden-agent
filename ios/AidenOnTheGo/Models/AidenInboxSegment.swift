@@ -77,4 +77,25 @@ extension AidenUnifiedInbox {
         let handled = needsYou.lazy.filter { answered.contains($0.id) }.count
         return max(0, needsYouCount - handled)
     }
+
+    /// The Needs you rows answered from their card that still show the
+    /// version the answer was for. A row whose machine lists a newer turn,
+    /// prompt or state needs the person again, whatever this phone answered
+    /// before.
+    func answeredRows(_ answered: [AidenHostObjectID: String]) -> Set<AidenHostObjectID> {
+        guard !answered.isEmpty else { return [] }
+        return Set(needsYou.compactMap { row in
+            guard let version = answered[row.id], case .chat(let summary, _) = row.content,
+                  summary.inboxPromptVersion == version else { return nil }
+            return row.id
+        })
+    }
+}
+
+extension AidenChatSummary {
+    /// The version of a row an Inbox card reads and answers: a new turn,
+    /// prompt or state on the row is a new one.
+    var inboxPromptVersion: String {
+        "\(revision)|\(displayRowState.rawValue)|\(updatedAt.timeIntervalSince1970)"
+    }
 }

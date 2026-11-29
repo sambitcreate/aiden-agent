@@ -309,11 +309,37 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         XCTAssertEqual(machine.approvals.count, 1)
 
         XCTAssertEqual(loader.answeredIDs, [row], "The row still counted as needing the person while its answer was out")
+        XCTAssertEqual(loader.answeredVersions, [row: "v1"], "The answer lost the row version it was for")
         machine.settleAnswer()
         await eventually("the answer to land") { loader.entry(for: row) == .answered("Always allowed in this workspace") }
         XCTAssertNil(loader.failures[row])
         XCTAssertEqual(loader.answeredIDs, [row])
         XCTAssertEqual(machine.refreshed, [row], "The row's machine wasn't read again once the answer landed")
+    }
+
+    func testAnAnswerCountsForTheVersionItsPromptWasReadForAndANewPromptReplacesIt() async throws {
+        let machine = Machine(access: full)
+        let loader = AidenPendingPromptLoader(source: machine.source)
+        let row = id("chat-1")
+        loader.appear(row, key: "v1")
+        machine.send(try approvalEvent(), to: row)
+        await eventually("the approval") { loader.entry(for: row)?.prompt != nil }
+        // The machine lists a newer version while the card still shows v1's
+        // prompt: an answer now was for v1, not for whatever v2 asks.
+        loader.disappear(row)
+        loader.appear(row, key: "v2")
+        let once = try XCTUnwrap(try loadedApproval(loader, row).choices.last)
+        loader.answer(row, choice: once)
+        XCTAssertEqual(loader.answeredVersions, [row: "v1"])
+        machine.settleAnswer()
+        await eventually("the answer to land") { loader.entry(for: row) == .answered("Allowed once") }
+
+        // v2 is read once the answer lands, and asks a second approval.
+        await eventually("v2's read") { machine.readCount == 3 }
+        machine.send(try approvalEvent("approval-2"), to: row)
+        await eventually("the second approval") { loader.entry(for: row)?.prompt != nil }
+        XCTAssertTrue(loader.answeredVersions.isEmpty, "The second approval still counted as answered")
+        XCTAssertEqual(try loadedApproval(loader, row).approvalId, "approval-2")
     }
 
     func testAnAnswerTheMachineRefusesPutsThePromptBackWithWhy() async throws {

@@ -261,6 +261,7 @@ struct AidenInboxPromptCard: View {
                             kind: choice.id == prompt.primaryChoiceID ? .primary : .soft,
                             fullWidth: true
                         ))
+                        .accessibilityLabel(choice.fullLabel ?? choice.label)
                         .accessibilityHint(choice.detail.map { Text($0) } ?? Text(""))
                         .accessibilityIdentifier("aiden.inbox-prompt.choice.\(choice.id)")
                 }
@@ -269,10 +270,10 @@ struct AidenInboxPromptCard: View {
                         ForEach(prompt.moreChoices) { choice in
                             Button { choose(choice) } label: {
                                 if let detail = choice.detail {
-                                    Text(choice.label)
+                                    Text(choice.fullLabel ?? choice.label)
                                     Text(detail)
                                 } else {
-                                    Text(choice.label)
+                                    Text(choice.fullLabel ?? choice.label)
                                 }
                             }
                         }
