@@ -2969,6 +2969,9 @@ export const designCanvasApi = {
   /** A PNG of this window's own page inside `rect` (CSS pixels), at most 1024 px on a side. */
   captureDesignFrame: (rect: { x: number; y: number; width: number; height: number }) =>
     invoke<{ dataUrl: string } | { error: "unavailable" }>("designCanvas:capture", rect),
+  /** 4c (S194): copies this window's own page inside `rect` (CSS pixels) to the clipboard; the picture stays in main. */
+  copyDesignImage: (rect: { x: number; y: number; width: number; height: number }) =>
+    invoke<{ ok: true; width: number; height: number } | { error: "unavailable" }>("designCanvas:copyImage", rect),
   /** Replaces the workspace files whose changes reload this chat's frames (at most 50). */
   watchDesignFiles: (chatId: string, paths: string[]) =>
     invoke<void>("designCanvas:watch", chatId, paths),

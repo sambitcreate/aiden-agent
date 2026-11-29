@@ -1,6 +1,6 @@
 // Production wiring for the design canvas IPC; the handlers live in
 // design-canvas.ts and are tested there.
-import { BrowserWindow, dialog, ipcMain, shell } from "../platform.js";
+import { BrowserWindow, clipboard, dialog, ipcMain, shell } from "../platform.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import { chatStore } from "../services/chat-store.js";
 import { configStore } from "../services/config-store.js";
@@ -148,6 +148,8 @@ export function registerDesignCanvasIpc(): void {
         capturePage: (rect) => window.webContents.capturePage(rect),
       };
     },
+    // Copy as image (4c): main writes the picture, so no renderer clipboard permission is involved.
+    writeClipboardImage: (image) => clipboard.writeImage(image as Electron.NativeImage),
     watcher: designFileWatcher,
     pickFile: async (event, options) => {
       const window = BrowserWindow.fromWebContents(event.sender);

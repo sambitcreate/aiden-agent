@@ -183,6 +183,9 @@ export interface DesignCanvasCaptureWindow {
 /** `designCanvas:capture` reply. */
 export type DesignCanvasCaptureResult = { dataUrl: string } | { error: "unavailable" };
 
+/** `designCanvas:copyImage` reply (4c, S194): the size of the picture written to the clipboard. */
+export type DesignCanvasCopyImageResult = { ok: true; width: number; height: number } | { error: "unavailable" };
+
 /** What `designCanvas:pickFile` may add: a page or an image. */
 export type DesignCanvasPickKind = "file" | "image";
 
@@ -312,6 +315,8 @@ const EXPORT_FILTERS: Readonly<Record<"png" | "pdf", { name: string; extensions:
 
 /** A frame snapshot's longest side, in pixels. */
 export const DESIGN_CAPTURE_MAX_SIDE = 1024;
+/** Copy as image's longest side, in device pixels; a 6K or 8K screen's copy is shrunk to it (S194). */
+export const DESIGN_COPY_IMAGE_MAX_SIDE = 8192;
 
 const UNAVAILABLE = "Design mode is not available.";
 
@@ -394,6 +399,11 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   workspaceRoot(chat: DesignCanvasChat): Promise<string | null>;
   /** The window that sent `event`, or null when it has none (or it is gone). */
   windowFor(event: Event): DesignCanvasCaptureWindow | null;
+  /**
+   * Writes a captured picture to the system clipboard (Copy as image, 4c).
+   * Left out, `designCanvas:copyImage` answers unavailable.
+   */
+  writeClipboardImage?(image: DesignCanvasCaptureImage): void;
   watcher: Pick<DesignFileWatcher, "set" | "clear" | "ownWrite">;
   /** Shows the open dialog over the asking window; the chosen absolute path, or null. */
   pickFile(event: Event, options: DesignCanvasPickOptions): Promise<string | null>;
@@ -1783,6 +1793,40 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       // The window closed or the page navigated mid-capture: the frame keeps its old picture.
       return { error: "unavailable" };
     }
+  });
+
+  // Copy as image (4c, S194): the asking window's own page inside `rect`
+  // (CSS pixels) goes to the clipboard. The picture never comes back to the
+  // renderer and nothing is written to disk.
+  deps.handle("designCanvas:copyImage", async (event, rect): Promise<DesignCanvasCopyImageResult> => {
+    if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    const write = deps.writeClipboardImage;
+    if (!write || !deps.appFrames?.enabled()) return { error: "unavailable" };
+    const area = clampCaptureRect(rect, deps.windowFor(event));
+    if (!area) return { error: "unavailable" };
+    try {
+      const captured = await area.window.capturePage(area.rect);
+      if (captured.isEmpty()) return { error: "unavailable" };
+      const image = shrinkTo(captured, DESIGN_COPY_IMAGE_MAX_SIDE);
+      const { width, height } = image.getSize();
+      write(image);
+      return { ok: true, width, height };
+    } catch {
+      // The window closed or the page navigated mid-capture.
+      return { error: "unavailable" };
+    }
+  });
+}
+
+function shrinkTo(image: DesignCanvasCaptureImage, maxSide: number): DesignCanvasCaptureImage {
+  const { width, height } = image.getSize();
+  const longest = Math.max(width, height);
+  if (longest <= maxSide) return image;
+  const ratio = maxSide / longest;
+  return image.resize({
+    width: Math.max(1, Math.round(width * ratio)),
+    height: Math.max(1, Math.round(height * ratio)),
+    quality: "good",
   });
 }
 

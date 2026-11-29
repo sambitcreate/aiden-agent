@@ -18,6 +18,7 @@ import { DesignCanvasViews } from "../services/design-canvas/views.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import type { DesignAppStatus, DesignAppsSnapshot } from "../../renderer/shared/design-app.js";
 import {
+  DESIGN_COPY_IMAGE_MAX_SIDE,
   DESIGN_CAPTURE_MAX_SIDE,
   DESIGN_SOURCE_MAX_BYTES,
   registerDesignCanvasHandlers,
@@ -71,6 +72,7 @@ async function fixture(
     appFrames?: Parameters<typeof registerDesignCanvasHandlers>[0]["appFrames"];
     workspaceAccess?: Parameters<typeof registerDesignCanvasHandlers>[0]["workspaceAccess"];
     pageFs?: Parameters<typeof registerDesignCanvasHandlers>[0]["pageFs"];
+    writeClipboardImage?: Parameters<typeof registerDesignCanvasHandlers>[0]["writeClipboardImage"];
   } = {},
 ) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-design-canvas-handlers-"));
@@ -168,6 +170,7 @@ async function fixture(
     ...(options.appFrames ? { appFrames: options.appFrames } : {}),
     ...(options.workspaceAccess ? { workspaceAccess: options.workspaceAccess } : {}),
     ...(options.pageFs ? { pageFs: options.pageFs } : {}),
+    ...(options.writeClipboardImage ? { writeClipboardImage: options.writeClipboardImage } : {}),
   });
   const invokeFrom = async (event: unknown, channel: string, ...args: unknown[]) => {
     const handler = handlers.get(channel);
@@ -2558,4 +2561,96 @@ test("pointUsed drops the event with the flag off, for a chat out of design mode
     assert.equal(await invoke("designCanvas:pointUsed", "chat-1", request), undefined, JSON.stringify(request));
   }
   assert.deepEqual(used, []);
+});
+
+// ---- 4c: Copy as image --------------------------------------------------------
+
+/** Copy as image's fixture: a window, a clipboard that records what it is given, and the live flag. */
+async function copyFixture(t: TestContext, options: { window?: DesignCanvasCaptureWindow | null; live?: boolean; clipboard?: boolean } = {}) {
+  const written: Array<{ width: number; height: number }> = [];
+  let live = options.live ?? true;
+  const result = await fixture(t, {
+    windowFor: () => (options.window === undefined ? null : options.window),
+    // Copy as image reads only the live flag from the app frames' deps.
+    appFrames: { enabled: () => live } as unknown as Parameters<typeof registerDesignCanvasHandlers>[0]["appFrames"],
+    ...(options.clipboard === false ? {} : { writeClipboardImage: (image: DesignCanvasCaptureImage) => void written.push(image.getSize()) }),
+  });
+  return { ...result, written, liveOff: () => (live = false) };
+}
+
+test("4c: copies the asking window's rect, scaled by its zoom, and writes it to the clipboard", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 }, 2, 1.25);
+  const { invoke, written } = await copyFixture(t, { window: page.window });
+  const result = await invoke("designCanvas:copyImage", { x: 100, y: 100, width: 200, height: 100 });
+  assert.deepEqual(page.captured, [{ x: 125, y: 125, width: 250, height: 125 }]);
+  assert.deepEqual(written, [{ width: 500, height: 250 }]);
+  assert.deepEqual(result, { ok: true, width: 500, height: 250 });
+});
+
+test("4c: an image whose longest side is over 8192 is shrunk to 8192 before it is written, and the answer gives the shrunk size", async (t) => {
+  const huge = fakeWindow({ width: 6000, height: 3000 }, 2);
+  const { invoke, written } = await copyFixture(t, { window: huge.window });
+  assert.equal(DESIGN_COPY_IMAGE_MAX_SIDE, 8192);
+  const result = await invoke("designCanvas:copyImage", { x: 0, y: 0, width: 6000, height: 1500 });
+  // 12000 x 3000 device pixels: 8192 wide, the height in proportion.
+  assert.deepEqual(written, [{ width: 8192, height: 2048 }]);
+  assert.deepEqual(result, { ok: true, width: 8192, height: 2048 });
+});
+
+test("4c: without a clipboard writer or app frames the handler answers unavailable", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 });
+  const noWriter = await copyFixture(t, { window: page.window, clipboard: false });
+  assert.deepEqual(await noWriter.invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  const plain = await fixture(t, { windowFor: () => page.window, writeClipboardImage: () => assert.fail("nothing is written") });
+  assert.deepEqual(await plain.invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  assert.deepEqual(page.captured, []);
+});
+
+test("4c: an empty capture, a thrown capture or a closed window answers unavailable and writes nothing", async (t) => {
+  const empty = fakeWindow({ width: 1000, height: 800 }, 0);
+  const a = await copyFixture(t, { window: empty.window });
+  assert.deepEqual(await a.invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  const throwing: DesignCanvasCaptureWindow = {
+    getContentSize: () => [1000, 800],
+    capturePage: async () => {
+      throw new Error("Object has been destroyed");
+    },
+  };
+  const b = await copyFixture(t, { window: throwing });
+  assert.deepEqual(await b.invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  const c = await copyFixture(t, { window: null });
+  assert.deepEqual(await c.invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  assert.deepEqual([...a.written, ...b.written, ...c.written], []);
+});
+
+test("4c: a rect that isn't four finite numbers answers unavailable", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 });
+  const { invoke, written } = await copyFixture(t, { window: page.window });
+  for (const rect of [{ x: 0, y: 0, width: Number.NaN, height: 10 }, { x: 0, y: 0, width: 10 }, "0,0,10,10", null, { x: 0, y: 0, width: 0, height: 10 }]) {
+    assert.deepEqual(await invoke("designCanvas:copyImage", rect), { error: "unavailable" }, JSON.stringify(rect));
+  }
+  assert.deepEqual([page.captured, written], [[], []]);
+});
+
+test("4c: flag off answers unavailable and doesn't capture", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 });
+  const { invoke, written, liveOff } = await copyFixture(t, { window: page.window });
+  liveOff();
+  assert.deepEqual(await invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  assert.deepEqual([page.captured, written], [[], []]);
+});
+
+test("4c: design mode off throws like the other handlers", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 });
+  const { invoke, disable } = await copyFixture(t, { window: page.window });
+  disable();
+  await assert.rejects(invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), /Design mode is not available/u);
+});
+
+test("4c: the picture never comes back to the renderer", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 });
+  const { invoke } = await copyFixture(t, { window: page.window });
+  const result = await invoke("designCanvas:copyImage", { x: 0, y: 0, width: 300, height: 200 });
+  assert.deepEqual(Object.keys(result as object).sort(), ["height", "ok", "width"]);
+  assert.doesNotMatch(JSON.stringify(result), /data:/u);
 });
