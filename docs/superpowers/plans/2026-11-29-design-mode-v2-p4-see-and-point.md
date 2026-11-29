@@ -1395,7 +1395,7 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-Built 2026-11-29 on `t3/design-mode-v2-p4` (4a only: Tasks 0–14), stacked on 3d (PR #1012), behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`. No PR is open yet. The open questions took the plan's defaults. Builder notes applied: the composer reads `workspace?.id`; `onCloseAutoFocus` falls back from `currentTarget`; `AppExportTimeout` keeps a message matching `/too long/u`; `waitForQuietNetwork` checks `signal.aborted` in its loop; `not-settled` is mapped at the `inspectApp` boundary (`runDesignInspect`) and an AbortError is rethrown; a bare Alt keyup always resets `altHeld`. The note about a stale `bridge-source.test.ts` reference didn't apply here: the file exists on this branch, so its `test:design-mode` entry stays.
+Built 2026-11-29 on `t3/design-mode-v2-p4` (4a only: Tasks 0–14), stacked on 3d (PR #1012), behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`. In review as [PR #1014](https://github.com/sambitcreate/aiden-agent/pull/1014). The open questions took the plan's defaults. Builder notes applied: the composer reads `workspace?.id`; `onCloseAutoFocus` falls back from `currentTarget`; `AppExportTimeout` keeps a message matching `/too long/u`; `waitForQuietNetwork` checks `signal.aborted` in its loop; `not-settled` is mapped at the `inspectApp` boundary (`runDesignInspect`) and an AbortError is rethrown; a bare Alt keyup always resets `altHeld`. The note about a stale `bridge-source.test.ts` reference didn't apply here: the file exists on this branch, so its `test:design-mode` entry stays.
 
 Deviations and decisions made while building:
 
