@@ -2089,6 +2089,29 @@ test("5b: a reply after the page changed is dropped", async () => {
   assert.equal(said("Showing Web"), false);
 });
 
+test("5b: the canvas hidden while Add ▸ Styles frame waits for the pending save places nothing", async () => {
+  const held: Array<() => void> = [];
+  let revision = 1;
+  const { calls } = setup(canvasWith(), {
+    "designApp:status:get": () => APP_SNAPSHOT,
+    "designCanvas:save": () => new Promise((resolve) => held.push(() => resolve({ ok: true, revision: (revision += 1) }))),
+    "designCanvas:placeStyles": () => ({ placed: "styles-new", pageId: "page-1" }),
+  });
+  await mount({ designLive: true });
+  // An edit not yet saved, so the placement first waits for its save.
+  fireEvent.click(screen.getByRole("button", { name: "Note" }));
+  await openAdd();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Styles frame" }));
+  await waitFor(() => assert.ok(calledWith(calls, "designCanvas:save").length >= 1));
+  act(() => mounted!.rerenderHidden(true));
+  await act(async () => {
+    for (const release of held.splice(0)) release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  assert.ok(calledWith(calls, "designCanvas:save").length >= 1, "the save landed");
+  assert.equal(calledWith(calls, "designCanvas:placeStyles").length, 0, "a hidden canvas places nothing");
+});
+
 test("5b: a designSystemChanged for this workspace has that app root's token sets ask DESIGN.md again; another workspace's, or one with the flag off, asks nothing", async () => {
   for (const live of [true, false]) {
     setup(canvasWith(), { "designApp:status:get": () => APP_SNAPSHOT });
@@ -2167,6 +2190,35 @@ test("5b: double-click or Enter enters a Styles frame and Esc leaves it", async 
   act(() => region.focus());
   fireEvent.keyDown(region, { key: "Escape", code: "Escape" });
   await waitFor(() => assert.equal(stylesItems().length, 0));
+});
+
+test("5b: keys inside an entered Styles frame stay in it: the arrows move between its items and leave the frame where it is, and Backspace or Delete removes nothing", async () => {
+  const { calls } = setup(canvasWith(stylesOnCanvas()), stylesIpc());
+  const region = await mount({ designLive: true });
+  await waitFor(() => assert.ok(within(nodeOf("styles-1")!).getByText("colors.primary")));
+  fireEvent.click(nodeOf("styles-1")!);
+  await waitFor(() => assert.equal(nodeOf("styles-1")!.classList.contains("selected"), true));
+  const at = nodeOf("styles-1")!.style.transform;
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "Enter", code: "Enter" });
+  await waitFor(() => assert.equal(stylesItems().length, 2));
+  const primary = screen.getByRole("button", { name: "Change colors.primary, #1a1c1e" });
+  const accent = screen.getByRole("button", { name: "Change colors.accent, #ff0000" });
+  assert.equal(document.activeElement, primary);
+
+  fireEvent.keyDown(primary, { key: "ArrowRight", code: "ArrowRight" });
+  assert.equal(document.activeElement, accent, "the arrow moved to the next item");
+  fireEvent.keyDown(accent, { key: "ArrowDown", code: "ArrowDown" });
+  fireEvent.keyDown(accent, { key: "ArrowLeft", code: "ArrowLeft" });
+  assert.equal(nodeOf("styles-1")!.style.transform, at, "the frame didn't move");
+  fireEvent.keyDown(primary, { key: "Backspace", code: "Backspace" });
+  fireEvent.keyDown(primary, { key: "Delete", code: "Delete" });
+  assert.ok(nodeOf("styles-1"), "the frame is still on the canvas");
+  assert.equal(stylesItems().length, 2, "and still entered");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+  });
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false, "the document didn't change");
 });
 
 test("5b: a swatch in an entered Styles frame adds a token chip with the frame's app root and main's DESIGN.md path", async () => {

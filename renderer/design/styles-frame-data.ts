@@ -117,6 +117,8 @@ export function useStylesWatch(chatId: string, workspaceId: string, appRoots: re
     if (roots.length === 0) {
       if (before?.any && before.chatId === chatId) void sendStylesWatch(chatId, []).catch(() => undefined);
       sent.current = { chatId, any: false };
+      // Nothing is watched, so no failure is either: the same roots shown again wait for their new answer.
+      setFailed((current) => (current.key === "" ? current : { key: "", roots: NONE }));
       return;
     }
     sent.current = { chatId, any: true };

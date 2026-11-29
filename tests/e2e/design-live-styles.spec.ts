@@ -89,6 +89,13 @@ const announced = (page: Page, text: string | RegExp) =>
   page.getByRole("status").filter({ hasText: text });
 const draftButton = (page: Page) =>
   stylesRegion(page).getByRole("button", { name: "Draft DESIGN.md", exact: true });
+/** Draft DESIGN.md as drawn: a button only inside the entered frame (S242), so outside it is checked by its text. */
+const draftText = (scope: Locator) => scope.getByText("Draft DESIGN.md", { exact: true });
+/** The alpha of a computed `rgb()`/`rgba()` colour (1 when it has none). */
+const alphaOf = (colour: string) => {
+  const parts = /rgba?\(([^)]*)\)/u.exec(colour)?.[1]?.split(/[\s,/]+/u).filter(Boolean) ?? [];
+  return parts.length >= 4 ? Number(parts[3]) : 1;
+};
 const composer = (page: Page) => page.locator("textarea").first();
 
 /** The Styles frames in the saved canvas, in document order. */
@@ -358,6 +365,23 @@ live(
       ),
     ).toBe(true);
     expect(spacing.text).toContain("16px");
+    // The label sits in its column at the row's start and the bar starts right after it, with no gap across the row.
+    const spacingLayout = await item(region, "spacing.md").evaluate((button) => {
+      const spans = [...button.querySelectorAll("span")];
+      const label = spans.find((span) => span.textContent === "spacing.md")!;
+      const bar = spans.find((span) => {
+        const style = getComputedStyle(span);
+        return style.width === "16px" && style.backgroundColor !== "rgba(0, 0, 0, 0)";
+      })!;
+      return {
+        row: button.getBoundingClientRect().left,
+        label: label.getBoundingClientRect().left,
+        bar: bar.getBoundingClientRect().left,
+      };
+    });
+    expect(spacingLayout.label - spacingLayout.row, JSON.stringify(spacingLayout)).toBeLessThan(24);
+    expect(spacingLayout.bar, JSON.stringify(spacingLayout)).toBeGreaterThan(spacingLayout.label);
+    expect(spacingLayout.bar - spacingLayout.label, JSON.stringify(spacingLayout)).toBeLessThanOrEqual(200);
 
     // Components: button-primary's background as a swatch, and the unresolved border as its reference text.
     await expect(item(region, "components.button-primary.backgroundColor")).toHaveAccessibleName(
@@ -383,6 +407,14 @@ live(
       elements.some((element) => getComputedStyle(element).backgroundImage.includes("conic-gradient")),
     );
     expect(overlayChecker, "the alpha colour sits on the checker").toBe(true);
+    // The checker shows: an opaque card surface, and tiles of a fill strong enough to see (a well's ~3 % isn't).
+    const checker = await overlay.locator("*").evaluateAll((elements) => {
+      const found = elements.find((element) => getComputedStyle(element).backgroundImage.includes("conic-gradient"))!;
+      const style = getComputedStyle(found);
+      return { base: style.backgroundColor, tiles: style.backgroundImage.match(/rgba?\([^)]*\)/gu) ?? [] };
+    });
+    expect(alphaOf(checker.base), JSON.stringify(checker)).toBe(1);
+    expect(Math.max(...checker.tiles.map(alphaOf)), JSON.stringify(checker)).toBeGreaterThanOrEqual(0.1);
     const accentChecker = await item(region, "colors.accent").locator("*").evaluateAll((elements) =>
       elements.some((element) => getComputedStyle(element).backgroundImage.includes("conic-gradient")),
     );
@@ -420,11 +452,23 @@ live(
 
     // A. ⌘D on it says it's already here and copies nothing.
     await nodeOf(page, id).click();
+    await expect(nodeOf(page, id)).toHaveClass(/\bselected\b/u);
+    // Selected, the tint is the header's: the body keeps the card's own surface behind the swatches.
+    const surfaces = await region.evaluate((element) => {
+      const probe = document.createElement("div");
+      probe.style.backgroundColor = "var(--surface-popover)";
+      document.body.append(probe);
+      const popover = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      let node: Element | null = element;
+      while (node && getComputedStyle(node).backgroundColor === "rgba(0, 0, 0, 0)") node = node.parentElement;
+      return { popover, body: node ? getComputedStyle(node).backgroundColor : null };
+    });
+    expect(surfaces.body, JSON.stringify(surfaces)).toBe(surfaces.popover);
     await designCanvas(page).focus();
     await page.keyboard.press(`${mod}+d`);
     await expect(announced(page, "Already on this page")).toHaveCount(1);
-    await page.waitForTimeout(1_000);
-    expect((await stylesFrames(userDataDir)).map((entry) => entry.id)).toEqual([id]);
+    // A copy would be in the document the resize below saves, so its single frame is the check.
 
     // A. The corner handle stops at 480 × 360.
     await nodeOf(page, id).click();
@@ -438,15 +482,15 @@ live(
     await page.mouse.move(x - box.width, y - box.height, { steps: 12 });
     await page.mouse.up();
     await expect
-      .poll(async () => (await stylesFrames(userDataDir)).map((entry) => [entry.w, entry.h]))
-      .toEqual([[480, 360]]);
+      .poll(async () => (await stylesFrames(userDataDir)).map((entry) => [entry.id, entry.w, entry.h]))
+      .toEqual([[id, 480, 360]]);
     await fit(page);
 
     // F. Add ▸ Styles frame again shows the one already here.
     await addButton(page).click();
     await page.getByRole("menuitem", { name: "Styles frame", exact: true }).click();
+    // "Showing" is said only after main answered already, which saves nothing.
     await expect(announced(page, /Showing /u)).not.toHaveCount(0);
-    await page.waitForTimeout(1_000);
     expect((await stylesFrames(userDataDir)).map((entry) => entry.id)).toEqual([id]);
 
     // F. Aiden's canvas_place_frame answers already; canvas_read lists it with appRoot and nothing from the file.
@@ -485,11 +529,11 @@ live(
     await expect(designCanvas(page)).toHaveAttribute("data-e2e-styles-watch", "kept");
 
     await removeDesignMd(workspaceDir);
-    await expect(draftButton(page)).toBeVisible({ timeout: 2_000 });
+    await expect(draftText(region)).toBeVisible({ timeout: 2_000 });
     await expect(region).not.toContainText(/#ff3366/iu);
     await seedDesignMd(workspaceDir);
     await expect(region).toContainText(/#3366ff/iu, { timeout: 2_000 });
-    await expect(draftButton(page)).toHaveCount(0);
+    await expect(draftText(region)).toHaveCount(0);
     await expect(designCanvas(page)).toHaveAttribute("data-e2e-styles-watch", "kept");
   },
 );
@@ -535,7 +579,9 @@ live(
     await expect(region).toContainText(/#1b1c1e/iu);
     await expect(region).toContainText("--spacing-md");
     await expect(region).toContainText(/16\s?px/u);
-    await expect(draftButton(page)).toBeVisible();
+    // Drawn, but a button only once the frame is entered (S242).
+    await expect(draftText(region)).toBeVisible();
+    await expect(draftButton(page)).toHaveCount(0);
     await shot(page, "missing-css-vars", stylesRegion(page));
 
     // The app stopped: the start-the-app line instead.
@@ -546,8 +592,9 @@ live(
     );
     await expect(region).not.toContainText("--color-primary");
 
-    // Draft DESIGN.md adds a draft chip and moves to the composer; the message carries the entry.
-    await draftButton(page).focus();
+    // Entering puts focus on Draft DESIGN.md; it adds a draft chip and moves to the composer; the message carries the entry.
+    await enterStyles(page, stylesId);
+    await expect(draftButton(page)).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(chipOf(page, "draft")).toHaveCount(1);
     await expect(chipOf(page, "draft")).toContainText("Draft DESIGN.md");
@@ -595,7 +642,9 @@ live(
     await setRootApp(page, chatId, false);
     const [stopped] = await turn(aiden, "Styles test: draft with the app stopped.", [draft]);
     expect(fromPage(stopped!)).toEqual({ rounded: false, spacing: false, color: false });
-    await page.waitForTimeout(1_500);
+    // A written draft's frame is placed at its turn's end (S241); a later turn on this chat is the
+    // point by which that end has run, so its answer comes before the check.
+    await canvasRead(aiden, "Styles test: read the canvas after the stopped draft.");
     expect(await stylesFrames(userDataDir)).toEqual([]);
 
     // Running: the draft has all three, and the written draft places one Styles frame on the chat's page.
@@ -620,7 +669,9 @@ live(
     // A second identical turn (the file removed so the draft runs again) adds none.
     await removeDesignMd(workspaceDir);
     await turn(aiden, "Styles test: draft and write it once more.", [draft, write]);
-    await page.waitForTimeout(1_500);
+    // As above: by a later turn's answer, the second turn's end has run.
+    const after = await canvasRead(aiden, "Styles test: read the canvas after the second draft.");
+    expect(after).toContain(placed!.id);
     expect((await stylesFrames(userDataDir)).map((frame) => frame.id)).toEqual([placed!.id]);
   },
 );
@@ -655,8 +706,12 @@ live(
     // The file goes; the missing state's Draft DESIGN.md adds its chip beside the token chip.
     await page.keyboard.press("Escape");
     await removeDesignMd(workspaceDir);
-    await expect(draftButton(page)).toBeVisible({ timeout: 5_000 });
-    await draftButton(page).focus();
+    await expect(draftText(region)).toBeVisible({ timeout: 5_000 });
+    // The home page defines no root variables, and the frame says so rather than drawing nothing.
+    await expect(region).toContainText("No CSS variables on this page.");
+    // Entering the missing-DESIGN.md frame puts focus on Draft DESIGN.md (S242).
+    await enterStyles(page, id);
+    await expect(draftButton(page)).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(chipOf(page, "draft")).toHaveCount(1);
     await expect(chipOf(page, "draft")).toHaveAttribute(
@@ -837,11 +892,7 @@ live(
     await expect(designCanvas(page).getByRole("region", { name: /^Styles for / })).toHaveCount(2);
     // apps/web has its DESIGN.md; apps/docs has none.
     await expect(nodeOf(page, webId)).toContainText(/#3366ff/iu);
-    await expect(
-      nodeOf(page, docsId).getByRole("button", { name: /^Draft DESIGN\.md/u }),
-    ).toHaveCount(1);
-    await expect(
-      nodeOf(page, webId).getByRole("button", { name: /^Draft DESIGN\.md/u }),
-    ).toHaveCount(0);
+    await expect(draftText(nodeOf(page, docsId))).toHaveCount(1);
+    await expect(draftText(nodeOf(page, webId))).toHaveCount(0);
   },
 );

@@ -3502,10 +3502,12 @@ textarea {
 
 /*
  * Design mode v2 5b (S236): the checker a DESIGN.md colour with alpha is drawn
- * over in a Styles frame. Built from two existing surface tokens; no new colour.
+ * over in a Styles frame. Built from two existing surface tokens; no new colour:
+ * the opaque card surface, and the pressed-control fill (15-22 % of the text
+ * colour in every preset), so the tiles show in light, dark and every theme.
  */
 .design-alpha-checker {
-  background-color: var(--surface-background);
-  background-image: conic-gradient(var(--surface-well) 25%, var(--surface-background) 0 50%, var(--surface-well) 0 75%, var(--surface-background) 0);
+  background-color: var(--surface-popover);
+  background-image: conic-gradient(var(--surface-control-active) 25%, transparent 0 50%, var(--surface-control-active) 0 75%, transparent 0);
   background-size: 8px 8px;
 }

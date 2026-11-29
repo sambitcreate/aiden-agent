@@ -159,6 +159,8 @@ const APP_PLACE_SENTENCE =
 /** 5b (S235): the Styles frame, beside APP_PLACE_SENTENCE. */
 const STYLES_PLACE_SENTENCE =
   " kind styles (title, appRoot) shows that app's DESIGN.md tokens, guidance and findings, read-only; one per app on a page, so a second answers placed: \"already\" with the frame there.";
+/** Thrown inside the store's update by an `unchanged` edit, so nothing is written. */
+const NO_WRITE = Symbol("no-write");
 const STYLES_ONE_PER_PAGE = "A Styles frame is one per app on a page; it's already here. Move it or place one on another page.";
 const APP_DEFAULT_SCALE = 0.5;
 
@@ -1099,6 +1101,9 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
    * `checkedIn` names the workspace a change was checked against before an
    * await (an app frame's roots): a chat that has moved since is refused
    * rather than written into the other workspace's canvas.
+   *
+   * `unchanged` answers `value` and writes nothing: no new revision, no
+   * broadcast and no claim (a Styles frame that is already there).
    */
   const edit = async <T>(
     change: (
@@ -1110,6 +1115,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
       show?: { pageId: string; frameIds: string[] };
       landed?: null;
       answer?: (saved: DesignCanvas) => T;
+      unchanged?: true;
     },
     checkedIn?: string,
   ): Promise<T> => {
@@ -1124,28 +1130,38 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
     if (checkedIn !== undefined && checkedIn !== workspaceId) {
       throw new CanvasToolError("This chat moved to another workspace while the frame was being placed. Place it again.");
     }
-    const { doc: saved } = await deps.store.update(
-      deps.chatId,
-      (doc) => {
-        const view = viewOf(doc);
-        const next = change(doc, view);
-        report = keepPersonsMoves(doc, next.doc, seen);
-        const earlier = new Map(doc.frames.map((frame) => [frame.id, JSON.stringify(frame)]));
-        touched = new Set(
-          report.doc.frames.filter((frame) => earlier.get(frame.id) !== JSON.stringify(frame)).map((frame) => frame.id),
-        );
-        value = next.value;
-        answer = next.answer;
-        show = next.show;
-        landed = undefined;
-        if (next.doc === doc || next.landed === null) return report.doc;
-        const exists = (pageId: string | undefined): pageId is string =>
-          pageId !== undefined && report!.doc.pages.some((page) => page.id === pageId);
-        landed = exists(next.show?.pageId) ? next.show.pageId : landedPageId(doc, report.doc, view.pageId);
-        return withLazyClaim(report.doc, deps.chatId, landed);
-      },
-      { workspaceId },
-    );
+    let saved: DesignCanvas;
+    try {
+      ({ doc: saved } = await deps.store.update(
+        deps.chatId,
+        (doc) => {
+          const view = viewOf(doc);
+          const next = change(doc, view);
+          if (next.unchanged) {
+            value = next.value;
+            throw NO_WRITE;
+          }
+          report = keepPersonsMoves(doc, next.doc, seen);
+          const earlier = new Map(doc.frames.map((frame) => [frame.id, JSON.stringify(frame)]));
+          touched = new Set(
+            report.doc.frames.filter((frame) => earlier.get(frame.id) !== JSON.stringify(frame)).map((frame) => frame.id),
+          );
+          value = next.value;
+          answer = next.answer;
+          show = next.show;
+          landed = undefined;
+          if (next.doc === doc || next.landed === null) return report.doc;
+          const exists = (pageId: string | undefined): pageId is string =>
+            pageId !== undefined && report!.doc.pages.some((page) => page.id === pageId);
+          landed = exists(next.show?.pageId) ? next.show.pageId : landedPageId(doc, report.doc, view.pageId);
+          return withLazyClaim(report.doc, deps.chatId, landed);
+        },
+        { workspaceId },
+      ));
+    } catch (error) {
+      if (error === NO_WRITE) return value as T;
+      throw error;
+    }
     deps.broadcast({ workspaceId, chatId: deps.chatId, revision: saved.revision });
     await claimWithRoom({ chatId: deps.chatId, workspaceId, pageId: landed, saved, store: deps.store, isLive: deps.isLive, broadcast: deps.broadcast });
     remember(saved.frames.filter((frame) => touched.has(frame.id)));
@@ -1462,6 +1478,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
         const frame = doc.frames.find((entry) => entry.id === result.already)!;
         return {
           doc,
+          unchanged: true,
           value: {
             status: "placed",
             placed: "already",

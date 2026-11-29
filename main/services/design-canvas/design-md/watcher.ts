@@ -22,6 +22,7 @@
 
 import { constants as fsConstants, watch as fsWatch } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
+import path from "node:path";
 
 import { codeOf, confinedFolder, linuxPinFolder, PIN_RACE_CODES, type ConfineRefusal, type PinnedFolder, type Root } from "../app-frames/app-save-watch.js";
 import { O_NOFOLLOW_ANY, stillAt } from "../app-server/app-page-files.js";
@@ -34,8 +35,14 @@ export type DesignSystemChanged = { workspaceId: string; appRoot: string; watchF
 
 export const DESIGN_MD_WATCH_LIMITS = { debounceMs: 150, lookupFolders: 8, appRootsPerChat: 8, folders: 64 } as const;
 
-/** A held folder; macOS adds the second inode check that runs once the watch has started. */
-export type WatchedFolderPin = PinnedFolder & { verifyAfter?(): Promise<boolean> };
+/** A folder's identity: a folder replaced at the same path is another one. */
+export type FolderIdentity = { dev: number; ino: number };
+/**
+ * A held folder; macOS adds the second inode check that runs once the watch
+ * has started, and the held folder's identity. Without `id`, it is read
+ * through `watchPath` (on Linux, the held folder behind `/proc/self/fd/N`).
+ */
+export type WatchedFolderPin = PinnedFolder & { verifyAfter?(): Promise<boolean>; id?: FolderIdentity };
 /** `refused`: the folder isn't one to watch (a link, gone); `failed`: the pin couldn't run (EMFILE, …). */
 export type WatchedFolderPinAnswer = WatchedFolderPin | { refused: string } | { failed: string };
 
@@ -107,11 +114,29 @@ export async function macPinFolder(
     const code = codeOf(error);
     return PIN_RACE_CODES.has(code) ? { refused: code } : { failed: code };
   }
-  if (!(await stillAt(handle, folder))) {
+  let id: FolderIdentity;
+  try {
+    if (!(await stillAt(handle, folder))) {
+      await handle.close().catch(() => undefined);
+      return { refused: "moved" };
+    }
+    const held = await handle.stat();
+    id = { dev: held.dev, ino: held.ino };
+  } catch (error) {
     await handle.close().catch(() => undefined);
-    return { refused: "moved" };
+    return { failed: codeOf(error) };
   }
-  return { watchPath: folder, real: folder, verifyAfter: () => stillAt(handle, folder), close: () => handle.close() };
+  return { watchPath: folder, real: folder, id, verifyAfter: () => stillAt(handle, folder), close: () => handle.close() };
+}
+
+/** The folder's identity at `target` (through a link in its last segment only with `follow`, for Linux's `/proc/self/fd/N`); null when it can't be read or isn't a folder. */
+async function identityAt(target: string, follow: boolean): Promise<FolderIdentity | null> {
+  try {
+    const info = follow ? await fs.stat(target) : await fs.lstat(target);
+    return info.isDirectory() ? { dev: info.dev, ino: info.ino } : null;
+  } catch {
+    return null;
+  }
 }
 
 const parentOf = (relative: string) => (relative.includes("/") ? relative.slice(0, relative.lastIndexOf("/")) : ".");
@@ -146,7 +171,21 @@ const MISSING_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
 const AIDEN_FOLDER = parentOf(CANVAS_CONFIG_PATH);
 const CANVAS_CONFIG_NAME = nameOf(CANVAS_CONFIG_PATH);
 
-type FolderWatch = { relative: string; absolute: string; names: ReadonlySet<string>; handle: WatchHandle };
+/**
+ * `id` is the pinned folder's identity, `self` (Linux) the name libuv gives an
+ * event about the held folder itself (its removal or rename: the watched
+ * path's last segment), and `stale` that one came, so the next re-locate pins
+ * the folder again even if a new one took the same inode number.
+ */
+type FolderWatch = {
+  relative: string;
+  absolute: string;
+  names: ReadonlySet<string>;
+  handle: WatchHandle;
+  id: FolderIdentity | null;
+  self: string | null;
+  stale: boolean;
+};
 type AppWatch = {
   key: string;
   workspaceId: string;
@@ -341,9 +380,14 @@ export class DesignMdWatcher {
       confined.set(relative, { absolute: answer.absolute, names });
     }
 
+    // A folder is kept only while it is the one pinned: one removed and made again, or swapped by a rename,
+    // at the same path is pinned again (Linux's watch follows the old inode; S315).
     for (const [relative, folder] of [...app.folders]) {
       const next = confined.get(relative);
-      if (next && next.absolute === folder.absolute) {
+      const same = next !== undefined && next.absolute === folder.absolute && !folder.stale && (await this.stillPinned(folder));
+      if (app.closed) return null;
+      if (app.folders.get(relative) !== folder) continue;
+      if (same) {
         folder.names = next.names;
         continue;
       }
@@ -357,6 +401,12 @@ export class DesignMdWatcher {
       if (code !== null || app.closed) return code;
     }
     return null;
+  }
+
+  private async stillPinned(folder: FolderWatch): Promise<boolean> {
+    if (folder.id === null) return false;
+    const now = await identityAt(folder.absolute, false);
+    return now !== null && now.dev === folder.id.dev && now.ino === folder.id.ino;
   }
 
   /** S238's five steps: pin, check its real path, watch, verify after, close the pin. */
@@ -373,7 +423,20 @@ export class DesignMdWatcher {
     try {
       if (app.closed) return null;
       if (pin.real !== absolute) return "moved";
-      const entry: FolderWatch = { relative, absolute, names, handle: { close: () => undefined } };
+      const id = pin.id ?? (await identityAt(pin.watchPath, true));
+      if (app.closed) return null;
+      // Checked again after the pin's awaits, with none before the folder is counted, so app roots
+      // opening at once can't pass the cap together (S238).
+      if (this.folderCount() >= DESIGN_MD_WATCH_LIMITS.folders) return "cap";
+      const entry: FolderWatch = {
+        relative,
+        absolute,
+        names,
+        handle: { close: () => undefined },
+        id,
+        self: this.deps.platform === "linux" ? path.basename(pin.watchPath) : null,
+        stale: false,
+      };
       try {
         entry.handle = this.watchFn(pin.watchPath, { recursive: false, persistent: false }, (_event, name) => this.event(app, entry, name));
       } catch (error) {
@@ -396,8 +459,10 @@ export class DesignMdWatcher {
 
   private event(app: AppWatch, entry: FolderWatch, name: string | null): void {
     if (app.closed || app.folders.get(entry.relative) !== entry) return;
+    // The held folder itself went or moved: re-locate, and pin it again.
+    if (name !== null && name === entry.self) entry.stale = true;
     // Probe 1 saw no null names; one counts as a match, since it could be the file.
-    if (name !== null && !entry.names.has(name)) return;
+    else if (name !== null && !entry.names.has(name)) return;
     if (app.timer) clearTimeout(app.timer);
     app.timer = setTimeout(() => this.flush(app), DESIGN_MD_WATCH_LIMITS.debounceMs);
   }

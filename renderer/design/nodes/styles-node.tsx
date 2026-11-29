@@ -135,14 +135,24 @@ function countWords(summary: { errors: number; warnings: number; infos: number }
   return parts.length > 0 ? parts.join(", ") : "No findings";
 }
 
-/** The page's root variables for a missing DESIGN.md, read again on each page load and hot update. */
+/**
+ * The page's root variables for a missing DESIGN.md, read again on each page
+ * load, hot update and change of the frame's colour scheme. With no frame
+ * (the app stopped) they're forgotten, so a restarted app never shows the
+ * last run's values while its page answers.
+ */
 function useLiveVars(frameId: string | null, read: (frameId: string) => Promise<LiveVars | null>): CssVarSnapshot | "loading" | null {
   const [state, setState] = React.useState<{ frameId: string | null; snapshot: CssVarSnapshot | "loading" | null }>({ frameId, snapshot: "loading" });
   const readRef = React.useRef(read);
-  readRef.current = read;
+  React.useLayoutEffect(() => {
+    readRef.current = read;
+  }, [read]);
   // The page's events are bound to this mount, so they are subscribed in a layout effect.
   React.useLayoutEffect(() => {
-    if (frameId === null) return;
+    if (frameId === null) {
+      setState((current) => (current.frameId === null ? current : { frameId: null, snapshot: null }));
+      return;
+    }
     let active = true;
     let generation = 0;
     const once = () => {
@@ -158,7 +168,7 @@ function useLiveVars(frameId: string | null, read: (frameId: string) => Promise<
     };
     setState((current) => (current.frameId === frameId ? current : { frameId, snapshot: "loading" }));
     const stop = onFrameEvent(frameId, (event) => {
-      if (event.type === "ready" || event.type === "hmr") once();
+      if (event.type === "ready" || event.type === "hmr" || event.type === "scheme") once();
     });
     once();
     return () => {
@@ -190,8 +200,9 @@ function Section({ title, keys, entered, children }: { title: string; keys: read
     if (from < 0) return;
     const back = event.key === "ArrowLeft" || event.key === "ArrowUp";
     const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : Math.min(items.length - 1, Math.max(0, from + (back ? -1 : 1)));
-    // The canvas's own arrow keys never see a key the frame used.
+    // Neither the canvas nor xyflow's node (which nudges a selected node) sees a key the frame used.
     event.preventDefault();
+    event.stopPropagation();
     items[next]?.focus();
   };
   return (
@@ -328,7 +339,7 @@ function TypeSection({ model, entered, measure, add }: { model: StylesModel; ent
             const note =
               level.family.status === "refused"
                 ? REFUSED_FAMILY
-                : level.family.status === "ok" && !fontAvailable(level.family.css, measure)
+                : level.family.status === "ok" && !fontAvailable(level.family.first, measure)
                   ? NOT_INSTALLED
                   : null;
             const style: React.CSSProperties = {};
@@ -395,15 +406,17 @@ function LengthSection({
             <Item key={row.token} itemKey={row.token} label={`Change ${row.token}, ${row.text}`} onActivate={() => add(row.token, row.text)}>
               {kind === "radius" ? (
                 <span aria-hidden className="size-12 shrink-0 bg-control" style={row.px === null ? undefined : { borderRadius: `${row.px}px` }} />
-              ) : (
-                <span aria-hidden className="flex h-8 w-[480px] max-w-[50%] shrink-0 items-center">
-                  <span className="h-2 rounded-pill bg-accent" style={{ width: `${row.px ?? 0}px` }} />
-                </span>
-              )}
-              <span className="flex min-w-0 flex-col">
+              ) : null}
+              {/* Spacing: the label in a fixed column, then the bar, so every bar starts at one edge right of its label. */}
+              <span className={cn("flex min-w-0 flex-col", kind === "spacing" && "w-44 shrink-0")}>
                 <span className="min-w-0 truncate font-mono text-small text-primary">{row.token}</span>{" "}
                 <span className="min-w-0 truncate font-mono text-small text-secondary">{row.text}</span>
               </span>
+              {kind === "spacing" ? (
+                <span aria-hidden className="flex h-8 min-w-0 flex-1 items-center overflow-hidden">
+                  <span className="h-2 shrink-0 rounded-pill bg-accent" style={{ width: `${row.px ?? 0}px` }} />
+                </span>
+              ) : null}
             </Item>
           ))}
         </div>
@@ -563,6 +576,9 @@ function SectionCounts({ model }: { model: StylesModel }) {
 
 /** S239: the running app's root variables, as text and swatches; never applied, so nothing here sets a font. */
 function LiveVariables({ snapshot }: { snapshot: CssVarSnapshot }) {
+  if (snapshot.colors.length === 0 && snapshot.lengths.length === 0 && snapshot.fonts.length === 0 && snapshot.other === 0) {
+    return <Empty>No CSS variables on this page.</Empty>;
+  }
   return (
     <div className="flex flex-col gap-3">
       {snapshot.colors.length > 0 ? (
@@ -618,11 +634,16 @@ function MissingBody({
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-well p-3">
         <p className="text-regular text-primary">This app has no DESIGN.md yet.</p>
-        {target !== null ? (
-          <Button size="small" variant="muted" data-styles-entry="" tabIndex={entered ? 0 : -1} onClick={() => onDraft(target)}>
+        {target === null ? null : entered ? (
+          <Button size="small" variant="muted" data-styles-entry="" onClick={() => onDraft(target)}>
             Draft DESIGN.md
           </Button>
-        ) : null}
+        ) : (
+          // Like an item, it's a button only while the frame is entered (S242): drawn, but nothing can press it.
+          <Button asChild size="small" variant="muted">
+            <span>Draft DESIGN.md</span>
+          </Button>
+        )}
       </div>
       {liveFrame === null ? (
         <Empty>Start the app and show one of its pages to see its CSS variables.</Empty>
@@ -715,9 +736,15 @@ export function StylesFrame({
   }, [entered]);
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!entered || event.key !== "Escape" || event.nativeEvent.isComposing) return;
-    // The canvas doesn't act on keys from a focused button, so the frame's own Esc leaves it,
-    // and focus goes to the frame's node so a second Esc reaches the canvas.
+    if (!entered) return;
+    if (event.key !== "Escape" || event.nativeEvent.isComposing) {
+      // Entered, the frame's keys are its own (S319): a key without ⌘, Ctrl or ⌥ (Backspace, a letter, an
+      // arrow, Enter) never reaches xyflow's node or the canvas's shortcuts, which would move, select
+      // or delete the frame. Nothing is prevented, so Tab, Enter and Space keep their native work.
+      if (!event.metaKey && !event.ctrlKey && !event.altKey) event.stopPropagation();
+      return;
+    }
+    // The frame's own Esc leaves it, and focus goes to the frame's node so a second Esc reaches the canvas.
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.closest<HTMLElement>(".react-flow__node")?.focus({ preventScroll: true });
@@ -764,7 +791,8 @@ export function StylesFrame({
   return (
     <div className="h-full w-full" onDoubleClick={entered ? undefined : onEnter}>
       <CanvasNodeChrome title={label} titleSlot={titleSlot} selected={selected} flush status={status} toolbar={<StylesMoreMenu frame={frame} onRemove={onRemove} />}>
-        <div className="relative h-full w-full overflow-hidden rounded-b-button">
+        {/* The body keeps the card's own surface, so a selection's tint stays on the header (as app and file frames do). */}
+        <div className="relative h-full w-full overflow-hidden rounded-b-button bg-popover">
           <div
             ref={bodyRef}
             role="region"

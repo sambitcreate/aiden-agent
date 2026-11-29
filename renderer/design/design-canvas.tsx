@@ -1032,16 +1032,18 @@ function LoadedDesignCanvas({
   );
 
   // 5b (S235): Add ▸ Styles frame. The ticket is taken at the click; a page
-  // change, a workspace move or an unmount since drops the late answer.
+  // change, another chat or workspace, the canvas hidden, the live flag off or
+  // an unmount since drops the late answer, and nothing is placed.
   const stylesTicket = React.useRef(0);
   React.useLayoutEffect(
     () => () => {
       stylesTicket.current += 1;
     },
-    [pageId, workspaceId],
+    [chatId, pageId, workspaceId, hidden, designLive],
   );
   const addStyles = React.useCallback(
     async (appRoot: string) => {
+      if (hidden || !designLive) return;
       const ticket = stylesTicket.current;
       const pageAt = pageIdRef.current;
       const current = () => stylesTicket.current === ticket;
@@ -1063,7 +1065,7 @@ function LoadedDesignCanvas({
       // A new frame is shown and focused by main; the one already there is shown here too.
       else if ("already" in answer) showFrame(answer.already);
     },
-    [chatId, flush, showFrame],
+    [chatId, flush, showFrame, hidden, designLive],
   );
 
   const onAdd = (kind: DesignAddKind) => {
