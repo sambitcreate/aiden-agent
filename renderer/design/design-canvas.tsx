@@ -53,6 +53,7 @@ import { postToDesignPage } from "../shared/design-canvas/bridge-messages";
 import { useDesignDrawing, type DesignDrawTool } from "./design-drawing";
 import { DesignExpandButton } from "./design-expand";
 import { DesignFindButton } from "./design-find";
+import { copyCanvasImage } from "./copy-image";
 import { useOptionalCommandHandler } from "../lib/command-system";
 import { DesignPresentBar, DesignPresentButton, presentationKey, type DesignPresentation } from "./design-present";
 import { designItemName } from "./item-names";
@@ -964,6 +965,20 @@ function LoadedDesignCanvas({
     announce(result.locked > 0 ? `${frames} · ${result.locked} locked stayed` : frames);
   };
 
+  // Copy as image (⇧⌘C, S194): the selection as drawn, or the whole view.
+  const copyImage = () => {
+    // Taken now, at the keystroke (or the click), before anything waits.
+    const region = wrapper.current?.querySelector<HTMLElement>(".studio-canvas");
+    if (!region) return;
+    const selectedIds = [...selection];
+    void copyCanvasImage({ canvas: region, selectedIds, api: designCanvasApi }).then((outcome) => {
+      if (outcome === "copied") toast.success("Copied as an image.");
+      else if (outcome === "clipped") toast.success("Copied the part on screen as an image.");
+      else if (outcome === "off-screen") toast(`The selection isn't on screen. Press ⇧2 to show it, then copy again.`);
+      else toast.error("The canvas couldn't be copied.");
+    });
+  };
+
   const resolveKey = (event: CanvasKeyEvent, context: { editable: boolean }) => {
     if (presentation) {
       const key = presentationKey(event);
@@ -1064,6 +1079,10 @@ function LoadedDesignCanvas({
       case "tidy":
         if (!designLive) return false;
         tidy();
+        return true;
+      case "copyImage":
+        if (!designLive || entered !== null || hidden) return false;
+        copyImage();
         return true;
       case "draw":
         chooseDrawTool(command.tool);
@@ -1680,7 +1699,7 @@ function LoadedDesignCanvas({
           reorder={reorder}
           step={stepOrder}
           tweaks={tweakOps}
-          {...(designLive ? { arrange: { onTidy: tidy } } : {})}
+          {...(designLive ? { arrange: { onTidy: tidy, onCopyImage: copyImage } } : {})}
         />
       ) : null}
     </div>

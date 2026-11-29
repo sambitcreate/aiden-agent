@@ -1512,3 +1512,81 @@ test("4c: Tidy up in Properties tidies the selection, or the page with nothing s
   fireEvent.click(within(panel).getByRole("button", { name: "Tidy up" }));
   await waitFor(() => assert.deepEqual(spots(saved(), ["a", "b", "c"]), [[0, 0], [164, 0], [328, 0]]), SAVE_WAIT);
 });
+
+// ---- 4c: Copy as image (⇧⌘C) -----------------------------------------------
+
+const copyKey = { key: "C", code: "KeyC", shiftKey: true, ...commandKey };
+const copies = (calls: BotTestIpcCall[]) => calls.filter((call) => call.channel === "designCanvas:copyImage").map((call) => call.args[0]);
+
+test("4c: ⇧⌘C copies the view with nothing selected and says so; the chrome is hidden only while it's taken", async () => {
+  measureCanvasAt1000x800();
+  render(<Toaster />);
+  let capturingDuring: boolean | null = null;
+  const { calls } = setup(canvasWith(card("a", 0, 0)), {
+    "designCanvas:copyImage": () => {
+      capturingDuring = document.documentElement.hasAttribute("data-design-capturing");
+      return { ok: true, width: 1000, height: 800 };
+    },
+  });
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, copyKey);
+  assert.ok(await screen.findByText("Copied as an image.", undefined, SAVE_WAIT));
+  assert.deepEqual(copies(calls), [{ x: 0, y: 0, width: 1000, height: 800 }]);
+  assert.equal(capturingDuring, true);
+  assert.equal(document.documentElement.hasAttribute("data-design-capturing"), false);
+});
+
+test("4c: a copy main can't make says the canvas couldn't be copied", async () => {
+  measureCanvasAt1000x800();
+  render(<Toaster />);
+  setup(canvasWith(card("a", 0, 0)), { "designCanvas:copyImage": () => ({ error: "unavailable" }) });
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  fireEvent.keyDown(region, copyKey);
+  assert.ok(await screen.findByText("The canvas couldn't be copied.", undefined, SAVE_WAIT));
+});
+
+test("4c: Copy as image in Properties copies too", async () => {
+  render(<Toaster />);
+  const { calls } = setup(canvasWith(card("a", 0, 0)), { "designCanvas:copyImage": () => ({ ok: true, width: 1, height: 1 }) });
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  // The panel remembers being open for this chat (the Tidy test opened it).
+  if (!screen.queryByRole("complementary", { name: "Side panel" })) fireEvent.keyDown(region, { key: "i", code: "KeyI" });
+  const panel = await screen.findByRole("complementary", { name: "Side panel" });
+  fireEvent.click(within(panel).getByRole("button", { name: /^Copy as image/ }));
+  assert.ok(await screen.findByText("Copied as an image.", undefined, SAVE_WAIT));
+  assert.equal(copies(calls).length, 1);
+});
+
+test("4c: ⇧⌘C copies nothing while presenting, inside an entered page, or with the flag off", async () => {
+  measureCanvasAt1000x800();
+  const hero: DesignFrame = { id: "f1", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const { calls } = setup(canvasWith(hero), { "designCanvas:copyImage": () => ({ ok: true, width: 1, height: 1 }) });
+  const region = await mount({ designLive: true });
+
+  fireEvent.click(screen.getByRole("group", { name: "Hero" }));
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "Enter", code: "Enter" });
+  await waitFor(() => assert.equal(document.querySelector("iframe")?.parentElement?.classList.contains("nodrag"), true));
+  fireEvent.keyDown(region, copyKey);
+  fireEvent.keyDown(region, { key: "Escape", code: "Escape" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Present this page" }));
+  fireEvent.keyDown(region, copyKey);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  assert.deepEqual(copies(calls), []);
+  cleanup();
+
+  const off = setup(canvasWith(card("a", 0, 0)), { "designCanvas:copyImage": () => ({ ok: true, width: 1, height: 1 }) });
+  const plain = await mount({ designLive: false });
+  act(() => plain.focus());
+  fireEvent.keyDown(plain, copyKey);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  assert.deepEqual(copies(off.calls), []);
+});

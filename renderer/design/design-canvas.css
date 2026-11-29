@@ -164,6 +164,26 @@ main:has(.design-presenting) {
   visibility: hidden;
 }
 
+/* Copy as image (S209): the picture is the board, not the tools over it. */
+html[data-design-capturing] [data-design-chrome],
+html[data-design-capturing] [data-design-comments],
+html[data-design-capturing] .studio-canvas .react-flow__minimap,
+html[data-design-capturing] .studio-canvas .react-flow__resize-control,
+html[data-design-capturing] .studio-canvas .react-flow__nodesselection-rect,
+html[data-design-capturing] .studio-canvas .design-line-halo,
+html[data-design-capturing] .studio-canvas .design-line-end {
+  visibility: hidden;
+}
+
+/* A selected frame is copied in its resting fill. */
+html[data-design-capturing] .studio-canvas [data-canvas-chrome][data-selected="true"] {
+  background-color: var(--color-popover);
+}
+
+html[data-design-capturing] .studio-canvas .react-flow__node-group [data-selected="true"] {
+  background-color: color-mix(in oklab, var(--color-control) 50%, transparent);
+}
+
 /* The live app chip's label cross-fades when it changes; under Reduce Motion the token is 0 ms. */
 .design-app-chip-label {
   animation: design-app-chip-label-in var(--motion-duration) var(--motion-easing) both;

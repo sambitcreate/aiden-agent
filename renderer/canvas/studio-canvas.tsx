@@ -169,11 +169,12 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         </div>
       ) : null}
       {presenting ? null : toolbar === undefined ? (
-        <div className="absolute left-3 top-1/2 -translate-y-1/2">
+        <div data-design-chrome="" className="absolute left-3 top-1/2 -translate-y-1/2">
           <CanvasToolRail tool={tool} onToolChange={onToolChange} />
         </div>
       ) : (
         <div
+          data-design-chrome=""
           className="@container pointer-events-none absolute inset-x-3 top-2 flex items-start gap-2"
           style={trailingClearance ? { right: trailingClearance } : undefined}
         >
@@ -182,7 +183,7 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         </div>
       )}
       {presenting ? null : (
-        <div className="absolute bottom-3 right-3">
+        <div data-design-chrome="" className="absolute bottom-3 right-3">
           <CanvasZoomControls
             zoom={zoom}
             minimapVisible={minimap}
@@ -194,7 +195,11 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
           />
         </div>
       )}
-      {overlay}
+      {overlay ? (
+        <div data-design-chrome="" className="contents">
+          {overlay}
+        </div>
+      ) : null}
     </div>
   );
 }
