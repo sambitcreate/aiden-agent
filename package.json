@@ -189,7 +189,7 @@
     "test:agents-instructions": "tsx --test main/services/agents-instructions.test.ts main/services/prompt-section-secret.test.ts renderer/shared/agents-instructions-notice.test.ts",
     "type-check": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=4096\" tsc --noEmit",
     "type-check:e2e": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=4096\" tsc --noEmit --project tests/e2e/tsconfig.json",
-    "verify:static": "npm run test:ci-policy && npm run type-check && npm run type-check:e2e && npm run lint && npm run check:aiden-rules",
+    "verify:static": "node scripts/run-verify-static.mjs",
     "format": "oxfmt .",
     "package": "node scripts/prepare-macos-package-output.mjs development && npm run computer-use:vendor && npm run bot-computers:vendor && npm run generative-ui:vendor && npm run build:native && npm run build && npm run package:model-catalog && electron-builder --mac dir --config.mac.type=development --config.mac.notarize=false --config.directories.output=release/development",
     "package:verify": "node scripts/verify-macos-package.mjs --development",

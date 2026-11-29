@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -18,6 +19,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { DEFAULT_HOOKS_PATH, installGitHooks } from "./install-git-hooks.mjs";
+import { runVerifyStatic } from "./run-verify-static.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -64,7 +66,7 @@ function runGit(cwd, args, envOverrides = {}) {
 }
 
 function createTempWorkspace(t) {
-  const dir = mkdtempSync(path.join(tmpdir(), "aiden-git-hooks-"));
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "aiden-git-hooks-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -86,6 +88,7 @@ function seedHookedRepo(
     "install-git-hooks.mjs",
     "worktree-node-modules.mjs",
     "run-pre-commit.mjs",
+    "run-verify-static.mjs",
     "check-aiden-rules.mjs",
   ]) {
     cpSync(path.join(REPO_ROOT, "scripts", script), path.join(repoDir, "scripts", script));
@@ -192,6 +195,54 @@ test("prepare configures repository-local core.hooksPath only when .git exists, 
   assert.equal(
     runGit(repoDir, ["config", "--local", "--get", "core.hooksPath"]).stdout.trim(),
     ".custom-hooks",
+  );
+
+  // 5. Effective global core.hooksPath is preserved and not shadowed by a local entry.
+  const globalRepoDir = path.join(workspace, "repo-with-global-hooks");
+  mkdirSync(globalRepoDir, { recursive: true });
+  seedHookedRepo(globalRepoDir);
+  const globalConfigPath = path.join(workspace, "global.gitconfig");
+  writeFileSync(globalConfigPath, "[core]\n\thooksPath = /opt/user-global-hooks\n", "utf8");
+  const globalEnv = sanitizedEnv({ GIT_CONFIG_GLOBAL: globalConfigPath });
+  const globalResult = installGitHooks({ cwd: globalRepoDir, env: globalEnv });
+  assert.equal(globalResult.status, 0);
+  assert.equal(globalResult.action, "preserved-custom");
+  assert.equal(globalResult.hooksPath, "/opt/user-global-hooks");
+  assert.equal(
+    runGit(globalRepoDir, ["config", "--local", "--get", "core.hooksPath"], {
+      GIT_CONFIG_GLOBAL: globalConfigPath,
+    }).status,
+    1,
+  );
+  assert.equal(
+    runGit(globalRepoDir, ["config", "--get", "core.hooksPath"], {
+      GIT_CONFIG_GLOBAL: globalConfigPath,
+    }).stdout.trim(),
+    "/opt/user-global-hooks",
+  );
+
+  // 6. Effective worktree-scoped core.hooksPath is preserved and not shadowed by a local entry.
+  const wtBaseDir = path.join(workspace, "repo-with-wt-hooks");
+  const wtLinkedDir = path.join(workspace, "linked-wt-hooks");
+  mkdirSync(wtBaseDir, { recursive: true });
+  seedHookedRepo(wtBaseDir);
+  assert.equal(runGit(wtBaseDir, ["config", "--local", "extensions.worktreeConfig", "true"]).status, 0);
+  assert.equal(
+    runGit(wtBaseDir, ["worktree", "add", wtLinkedDir, "-b", "wt-custom-hooks"]).status,
+    0,
+  );
+  assert.equal(
+    runGit(wtLinkedDir, ["config", "--worktree", "core.hooksPath", ".worktree-hooks"]).status,
+    0,
+  );
+  const worktreeResult = installGitHooks({ cwd: wtLinkedDir, env: sanitizedEnv() });
+  assert.equal(worktreeResult.status, 0);
+  assert.equal(worktreeResult.action, "preserved-custom");
+  assert.equal(worktreeResult.hooksPath, ".worktree-hooks");
+  assert.equal(runGit(wtLinkedDir, ["config", "--local", "--get", "core.hooksPath"]).status, 1);
+  assert.equal(
+    runGit(wtLinkedDir, ["config", "--get", "core.hooksPath"]).stdout.trim(),
+    ".worktree-hooks",
   );
 });
 
@@ -445,4 +496,160 @@ test("managed worktree add bypasses .githooks via core.hooksPath=/dev/null and l
   assert.equal(wtPush.status, 0, wtPush.stderr);
   assert.equal(existsSync(path.join(linkedWorktree, "node_modules")), false);
   assert.equal(runGit(linkedWorktree, ["status", "--porcelain", "--ignored"]).stdout.trim(), "");
+});
+
+test("pre-commit validates staged policy, allowlist, and ESLint config against the Git index rather than unstaged working-tree edits", (t) => {
+  const workspace = createTempWorkspace(t);
+  const repoDir = path.join(workspace, "repo");
+  mkdirSync(repoDir, { recursive: true });
+
+  // Policy script inspects .github/workflows/ci.yml inside its cwd (which must be the staged snapshot).
+  seedHookedRepo(repoDir, {
+    policyCommand:
+      "node -e 'const fs = require(\"node:fs\"); const content = fs.readFileSync(\".github/workflows/ci.yml\", \"utf8\"); if (!content.includes(\"REQUIRED_GATE: true\")) { console.error(\"missing REQUIRED_GATE\"); process.exit(1); }'",
+  });
+  assert.equal(installGitHooks({ cwd: repoDir, env: sanitizedEnv() }).status, 0);
+
+  mkdirSync(path.join(repoDir, ".github/workflows"), { recursive: true });
+  const workflowPath = path.join(repoDir, ".github/workflows/ci.yml");
+
+  // 1. Staged workflow is invalid, working tree repairs it -> commit MUST fail.
+  const invalidWorkflow = "name: CI\nREQUIRED_GATE: false\n";
+  const validWorkflow = "name: CI\nREQUIRED_GATE: true\n";
+  writeFileSync(workflowPath, invalidWorkflow, "utf8");
+  assert.equal(runGit(repoDir, ["add", ".github/workflows/ci.yml"]).status, 0);
+  writeFileSync(workflowPath, validWorkflow, "utf8");
+
+  const blockedStagedPolicy = runGit(repoDir, ["commit", "-m", "staged broken workflow"]);
+  assert.equal(blockedStagedPolicy.status, 1);
+  assert.match(blockedStagedPolicy.stderr, /missing REQUIRED_GATE/u);
+  assert.equal(readFileSync(workflowPath, "utf8"), validWorkflow);
+
+  // 2. Staged workflow is valid, working tree breaks it -> commit MUST succeed.
+  assert.equal(runGit(repoDir, ["add", ".github/workflows/ci.yml"]).status, 0);
+  writeFileSync(workflowPath, invalidWorkflow, "utf8");
+
+  const allowedStagedPolicy = runGit(repoDir, ["commit", "-m", "staged valid workflow"]);
+  assert.equal(allowedStagedPolicy.status, 0, allowedStagedPolicy.stderr);
+  assert.equal(
+    runGit(repoDir, ["show", "HEAD:.github/workflows/ci.yml"]).stdout,
+    validWorkflow,
+  );
+  assert.equal(readFileSync(workflowPath, "utf8"), invalidWorkflow);
+
+  // Restore clean workflow in working tree before testing allowlist & ESLint config.
+  writeFileSync(workflowPath, validWorkflow, "utf8");
+
+  // 3. Unstaged allowlist entry cannot suppress a staged Aiden rule violation.
+  mkdirSync(path.join(repoDir, "renderer/components"), { recursive: true });
+  const badIconPath = path.join(repoDir, "renderer/components/partial-brain.tsx");
+  writeFileSync(
+    badIconPath,
+    'import { BrainCircuit } from "lucide-react";\nexport const Bad = () => <BrainCircuit />;\n',
+    "utf8",
+  );
+  assert.equal(runGit(repoDir, ["add", "renderer/components/partial-brain.tsx"]).status, 0);
+
+  const allowlistPath = path.join(repoDir, "scripts/aiden-rules-allowlist.json");
+  const unstagedAllowlist = JSON.stringify(
+    [
+      {
+        rule: "no-brain-icon",
+        file: "renderer/components/partial-brain.tsx",
+        reason: "unstaged exemption must not bypass staged check",
+      },
+    ],
+    null,
+    2,
+  );
+  writeFileSync(allowlistPath, `${unstagedAllowlist}\n`, "utf8");
+
+  const blockedByIndexAllowlist = runGit(repoDir, ["commit", "-m", "unstaged allowlist bypass"]);
+  assert.equal(blockedByIndexAllowlist.status, 1);
+  assert.match(blockedByIndexAllowlist.stderr, /renderer\/components\/partial-brain\.tsx:1 no-brain-icon/u);
+
+  // Clean up staged violation and unstaged allowlist.
+  assert.equal(runGit(repoDir, ["reset", "--hard", "HEAD"]).status, 0);
+
+  // 4. Unstaged ESLint config edits can neither hide staged lint errors nor break valid staged commits.
+  const eslintConfigPath = path.join(repoDir, "eslint.config.js");
+  const originalEslintConfig = readFileSync(eslintConfigPath, "utf8");
+  mkdirSync(path.join(repoDir, "renderer"), { recursive: true });
+  const lintTarget = path.join(repoDir, "renderer/partial-lint.ts");
+
+  writeFileSync(lintTarget, "const unusedVar = 42;\nexport const value = 1;\n", "utf8");
+  assert.equal(runGit(repoDir, ["add", "renderer/partial-lint.ts"]).status, 0);
+  // Weakened working-tree ESLint config (unstaged) must not allow the staged unused var.
+  writeFileSync(eslintConfigPath, "export default [];\n", "utf8");
+
+  const blockedWithWeakWorkingConfig = runGit(repoDir, ["commit", "-m", "unstaged weak eslint config"]);
+  assert.equal(blockedWithWeakWorkingConfig.status, 1);
+  assert.match(blockedWithWeakWorkingConfig.stderr, /renderer\/partial-lint\.ts:1:/u);
+  assert.match(blockedWithWeakWorkingConfig.stderr, /@typescript-eslint\/no-unused-vars/u);
+
+  // Valid staged file must pass even when working-tree eslint.config.js has an unstaged syntax error.
+  writeFileSync(lintTarget, "export const value = 1;\n", "utf8");
+  assert.equal(runGit(repoDir, ["add", "renderer/partial-lint.ts"]).status, 0);
+  writeFileSync(eslintConfigPath, "export default (((broken syntax;\n", "utf8");
+
+  const passedWithBrokenWorkingConfig = runGit(repoDir, ["commit", "-m", "valid file despite broken working eslint config"]);
+  assert.equal(passedWithBrokenWorkingConfig.status, 0, passedWithBrokenWorkingConfig.stderr);
+  assert.equal(readFileSync(eslintConfigPath, "utf8"), "export default (((broken syntax;\n");
+  writeFileSync(eslintConfigPath, originalEslintConfig, "utf8");
+});
+
+test("runVerifyStatic overlaps independent gates concurrently and reports failures cleanly", async (t) => {
+  const workspace = createTempWorkspace(t);
+  const markerDir = path.join(workspace, "markers");
+  mkdirSync(markerDir, { recursive: true });
+
+  // Two gates that wait for each other's start marker can only finish if they overlap concurrently.
+  const waitPeerScript = (selfName, peerName) =>
+    `node -e 'const fs = require("node:fs"); const path = require("node:path"); const dir = ${JSON.stringify(markerDir)}; fs.writeFileSync(path.join(dir, ${JSON.stringify(selfName)}), "started"); const deadline = Date.now() + 5000; const poll = () => { if (fs.existsSync(path.join(dir, ${JSON.stringify(peerName)}))) process.exit(0); if (Date.now() > deadline) { console.error("did not overlap"); process.exit(2); } setTimeout(poll, 10); }; poll();'`;
+
+  writeFileSync(
+    path.join(workspace, "package.json"),
+    `${JSON.stringify(
+      {
+        name: "verify-static-concurrency-fixture",
+        private: true,
+        scripts: {
+          "gate-a": waitPeerScript("a", "b"),
+          "gate-b": waitPeerScript("b", "a"),
+          "gate-fail": "node -e 'console.error(\"boom-from-gate-fail\"); process.exit(1);'",
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+
+  const okLogs = [];
+  const okErrors = [];
+  const passRun = await runVerifyStatic({
+    gates: ["gate-a", "gate-b"],
+    cwd: workspace,
+    env: sanitizedEnv(),
+    concurrency: 2,
+    stdout: (line) => okLogs.push(line),
+    stderr: (line) => okErrors.push(line),
+  });
+  assert.equal(passRun.exitCode, 0, okErrors.join("\n"));
+  assert.equal(passRun.results.length, 2);
+  assert.equal(okErrors.length, 0);
+
+  const failLogs = [];
+  const failErrors = [];
+  const failRun = await runVerifyStatic({
+    gates: ["gate-a", "gate-b", "gate-fail"],
+    cwd: workspace,
+    env: sanitizedEnv(),
+    concurrency: 2,
+    stdout: (line) => failLogs.push(line),
+    stderr: (line) => failErrors.push(line),
+  });
+  assert.equal(failRun.exitCode, 1);
+  assert.match(failErrors.join("\n"), /FAIL gate-fail/u);
+  assert.match(failErrors.join("\n"), /boom-from-gate-fail/u);
 });

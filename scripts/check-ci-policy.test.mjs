@@ -449,10 +449,9 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     "check:aiden-rules",
   ]);
 
-  assert.equal(
-    scripts["verify:static"],
-    ciStaticAndPolicyGates.map((gate) => `npm run ${gate}`).join(" && "),
-  );
+  const { STATIC_VERIFICATION_GATES } = await import("./run-verify-static.mjs");
+  assert.equal(scripts["verify:static"], "node scripts/run-verify-static.mjs");
+  assert.deepEqual(STATIC_VERIFICATION_GATES, ciStaticAndPolicyGates);
   assert.equal(scripts.prepare, "node scripts/install-git-hooks.mjs");
   for (const forbiddenPkg of ["husky", "lefthook", "simple-git-hooks", "lint-staged"]) {
     assert.equal(forbiddenPkg in dependencies, false, `${forbiddenPkg} must not be in dependencies`);

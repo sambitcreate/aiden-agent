@@ -10,7 +10,7 @@
 // An entry that covers nothing, or whose `max` is above the real count, fails,
 // so the list only shrinks. There is deliberately no `--update`.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -547,6 +547,26 @@ function listIndexFilesWithModes(root, env = process.env) {
   return entries;
 }
 
+export function indexHasRegularFile(root, file, env = process.env) {
+  const output = execFileSync("git", ["ls-files", "--stage", "-z", "--", file], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  for (const record of output.split("\0")) {
+    if (!record) continue;
+    const tabIndex = record.indexOf("\t");
+    if (tabIndex === -1) continue;
+    const mode = record.slice(0, tabIndex).trim().split(/\s+/u)[0] ?? "";
+    const entryPath = record.slice(tabIndex + 1);
+    if (entryPath === file && (mode === "100644" || mode === "100755")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function checkStagedAidenRules(root, { env = process.env } = {}) {
   const rawDiff = execFileSync("git", ["diff", "--cached", "--raw", "-z"], {
     cwd: root,
@@ -560,10 +580,8 @@ export function checkStagedAidenRules(root, { env = process.env } = {}) {
   }
 
   let allowlist = [];
-  if (present.has(ALLOWLIST_PATH)) {
+  if (indexHasRegularFile(root, ALLOWLIST_PATH, env)) {
     allowlist = JSON.parse(readIndexBlob(root, ALLOWLIST_PATH, env));
-  } else if (!deleted.has(ALLOWLIST_PATH) && existsSync(path.join(root, ALLOWLIST_PATH))) {
-    allowlist = JSON.parse(readFileSync(path.join(root, ALLOWLIST_PATH), "utf8"));
   }
 
   const fullIndexScan =

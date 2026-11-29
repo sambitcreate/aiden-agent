@@ -20,7 +20,7 @@ export function installGitHooks({
     return { status: 0, action: "skipped-no-git" };
   }
 
-  const current = spawnSync("git", ["config", "--local", "--get", "core.hooksPath"], {
+  const current = spawnSync("git", ["config", "--get", "core.hooksPath"], {
     cwd,
     env,
     encoding: "utf8",
