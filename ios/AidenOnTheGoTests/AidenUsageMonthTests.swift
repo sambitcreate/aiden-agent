@@ -142,7 +142,7 @@ final class AidenUsageMonthTests: XCTestCase {
 
         XCTAssertEqual(overview.hostedCostUsd, 17.4, accuracy: 0.0001)
         XCTAssertEqual(overview.unpricedHostedRequests, 3)
-        XCTAssertTrue(overview.leadsWithCost)
+        XCTAssertTrue(overview.showsCost)
         XCTAssertEqual(overview.formattedCost(locale: Locale(identifier: "en_US")), "$17.40")
     }
 
@@ -171,10 +171,10 @@ final class AidenUsageMonthTests: XCTestCase {
 
     func testTheLargeFigureIsNeverZeroDollars() {
         let free = AidenUsageOverview.make([reading("studio", summary(cost: 0.004))], window: .month)
-        XCTAssertFalse(free.leadsWithCost, "Less than a cent would read as $0.00, so tokens lead")
+        XCTAssertFalse(free.showsCost, "Less than a cent would read as $0.00, so the cost row stays hidden")
 
         let older = AidenUsageOverview.make([reading("studio", summary(range: "30d", start: "2026-10-14", cost: 40))])
-        XCTAssertFalse(older.leadsWithCost, "Over 30 days the cost isn't a month's")
+        XCTAssertFalse(older.showsCost, "Over 30 days the cost isn't a month's")
         XCTAssertEqual(older.days.count, 30)
         XCTAssertEqual(older.windowPhrase, "last 30 days")
     }

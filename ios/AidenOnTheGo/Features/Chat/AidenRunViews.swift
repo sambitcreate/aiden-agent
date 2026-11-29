@@ -44,12 +44,16 @@ struct AidenRunFoldView<Content: View>: View {
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(palette.secondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                    // One line, ending in "…" when it runs long; the label
+                    // VoiceOver reads and the open fold carry the whole line.
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 if fold.failureCount > 0 {
                     Text("\(fold.failureCount) failed")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.dangerText)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))

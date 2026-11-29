@@ -143,9 +143,10 @@ final class AidenWorkspacesGitUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 5), "No Workspace Settings")
         settings.tap()
         XCTAssertTrue(app.navigationBars["Workspace Settings"].waitForExistence(timeout: 10), "Workspace Settings did not open")
-        // Workspace tools sit at the foot of the form, below the fold.
-        let git = app.buttons.matching(NSPredicate(format: "label == %@", "Git")).firstMatch
+        // Workspace tools sit at the foot of the form, below the fold. The
+        // page under the sheet has a Git tile too, so look in the form only.
         let form = app.collectionViews.containing(NSPredicate(format: "label == %@", "Use memory")).firstMatch
+        let git = form.buttons.matching(NSPredicate(format: "label == %@", "Git")).firstMatch
         for _ in 0..<5 where !(git.exists && git.isHittable) {
             form.swipeUp()
         }

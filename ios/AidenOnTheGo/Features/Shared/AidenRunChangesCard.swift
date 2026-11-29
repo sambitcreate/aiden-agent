@@ -39,7 +39,8 @@ struct AidenRunChangesSummary: Equatable, Sendable {
 
 /// The card at the end of a run that changed files: "3 files changed +42
 /// −7", the first few files with their counts, and Review and Commit.
-/// Commit is the one solid button; Review is soft beside it.
+/// The card sits on the raised card fill; Commit is the one solid button and
+/// Review is soft beside it, as in the design.
 struct AidenRunChangesCard: View {
     let files: [AidenRunChangedFile]
     var visibleLimit = 3
@@ -99,7 +100,7 @@ struct AidenRunChangesCard: View {
             }
         }
         .padding(AidenSpacing.l)
-        .background(palette.sidebar, in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
+        .background(AidenSettingsTokens.cardFill(palette), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 
@@ -136,7 +137,7 @@ struct AidenRunChangesCard: View {
 
     @ViewBuilder private var buttons: some View {
         Button("Review", action: onReview)
-            .buttonStyle(AidenCapsuleButtonStyle(kind: .raised, fullWidth: true))
+            .buttonStyle(AidenCapsuleButtonStyle(kind: .soft, fullWidth: true))
         if let onCommit {
             Button(action: onCommit) {
                 ZStack {
@@ -151,7 +152,8 @@ struct AidenRunChangesCard: View {
     }
 }
 
-/// "+42 −7" in the palette's text-safe success and danger tints. VoiceOver
+/// "+42 −7" in the palette's own success and danger colours, as the design
+/// draws them, set semibold so the brighter tints stay legible. VoiceOver
 /// reads it in words.
 struct AidenLineCounts: View {
     let additions: Int
@@ -161,10 +163,11 @@ struct AidenLineCounts: View {
     var body: some View {
         HStack(spacing: AidenSpacing.xs) {
             Text(verbatim: "+\(additions)")
-                .foregroundStyle(Color(aidenHex: palette.successTextHex))
+                .foregroundStyle(palette.success)
             Text(verbatim: "\u{2212}\(deletions)")
-                .foregroundStyle(Color(aidenHex: palette.dangerTextHex))
+                .foregroundStyle(palette.danger)
         }
+        .fontWeight(.semibold)
         .monospacedDigit()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("\(additions) lines added, \(deletions) removed"))

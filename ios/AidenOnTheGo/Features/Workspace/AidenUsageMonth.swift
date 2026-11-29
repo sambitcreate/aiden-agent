@@ -48,13 +48,13 @@ extension AidenUsageOverview {
         return min(max(days, 1), 31)
     }
 
-    /// The large figure is this month's hosted cost only when it reads as
-    /// something: never "$0.00". Otherwise it stays on tokens.
-    var leadsWithCost: Bool {
+    /// Tokens are always the large figure. This month's hosted cost shows
+    /// as a row under them only when it reads as something: never "$0.00".
+    var showsCost: Bool {
         window == .month && hostedCostUsd >= 0.005
     }
 
-    /// The hosted cost, in dollars, as the large figure shows it.
+    /// The hosted cost, in dollars, as its row shows it.
     func formattedCost(locale: Locale = .current) -> String {
         hostedCostUsd.formatted(.currency(code: "USD").locale(locale))
     }

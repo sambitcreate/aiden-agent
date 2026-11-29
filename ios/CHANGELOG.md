@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **2026-11-29 — Usage leads with tokens; run lines and the changes card match the design.**
+  - Usage's large figure is always the token count, in the same hero the cost used, as on the desktop and the server. This month's hosted cost is a row under it when there is one.
+  - A settled run's folded "Worked … · …" line stays on one line and ends in "…" when it runs long; it used to wrap to two.
+  - A run's changes card sits on the raised card fill, its Review button is the soft gray beside the solid Commit, and its line counts are the palette's own green and red, set semibold.
+
 - **2026-11-29 — Drawer polish.**
   - Recents and the search entry use the same body text size as the Chats list; they were a step smaller.
   - Scheduled, Usage and Computers are a row of buttons that stays in view above the bar, so nothing needs a scroll to reach them. At accessibility text sizes they stack.

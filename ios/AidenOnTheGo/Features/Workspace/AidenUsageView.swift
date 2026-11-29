@@ -111,30 +111,23 @@ struct AidenUsagePage: View {
 
     // MARK: Hero
 
-    /// This month's hosted cost leads when there is one; tokens then follow
-    /// as a row. Otherwise tokens lead, as they always do over 30 days.
+    /// Tokens always lead, as they do on the desktop and the server; this
+    /// month's hosted cost, when there is one, follows as a row.
     private func heroCard(_ overview: AidenUsageOverview, readings: [AidenUsageHostReading]) -> some View {
         AidenGroupedCard(footer: heroFooter(readings, overview: overview)) {
             VStack(alignment: .leading, spacing: AidenSpacing.l) {
-                if overview.leadsWithCost {
-                    AidenStatHero(value: overview.formattedCost(), caption: "Hosted cost · this month")
-                        .accessibilityLabel(Text("\(overview.formattedCost()) hosted cost, this month"))
-                        .contentTransition(reduceMotion ? .identity : .numericText())
-                        .accessibilityIdentifier("usage-hero-cost")
-                } else {
-                    AidenStatHero(
-                        value: AidenUsagePresentation.compactTokenCount(overview.totalTokens),
-                        caption: "Tokens · \(overview.windowPhrase)",
-                        isPlaceholder: overview.isPlaceholder
-                    )
-                    .accessibilityLabel(
-                        overview.isPlaceholder
-                            ? Text("Tokens, \(overview.windowPhrase)")
-                            : Text("\(overview.totalTokens.formatted()) tokens, \(overview.windowPhrase)")
-                    )
-                    .contentTransition(reduceMotion ? .identity : .numericText())
-                    .accessibilityIdentifier("usage-hero-tokens")
-                }
+                AidenStatHero(
+                    value: AidenUsagePresentation.compactTokenCount(overview.totalTokens),
+                    caption: "Tokens · \(overview.windowPhrase)",
+                    isPlaceholder: overview.isPlaceholder
+                )
+                .accessibilityLabel(
+                    overview.isPlaceholder
+                        ? Text("Tokens, \(overview.windowPhrase)")
+                        : Text("\(overview.totalTokens.formatted()) tokens, \(overview.windowPhrase)")
+                )
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .accessibilityIdentifier("usage-hero-tokens")
                 AidenHeatmap(
                     days: overview.isPlaceholder ? Self.placeholderDays : overview.days,
                     columns: 10,
@@ -147,12 +140,13 @@ struct AidenUsagePage: View {
             }
             .padding(.horizontal, AidenSettingsTokens.rowHPadding)
             .padding(.vertical, AidenSpacing.l)
-            if overview.leadsWithCost {
+            if overview.showsCost {
                 AidenSettingsRow(
-                    title: "Tokens",
-                    accessory: .value(Self.verbatim(AidenUsagePresentation.compactTokenCount(overview.totalTokens)))
+                    title: "Hosted cost",
+                    accessory: .value(Self.verbatim(overview.formattedCost()))
                 )
-                .accessibilityIdentifier("usage-tokens-row")
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .accessibilityIdentifier("usage-cost-row")
             }
         }
     }
@@ -173,7 +167,7 @@ struct AidenUsagePage: View {
         var lines: [String] = []
         if !saved.isEmpty { lines.append(String(localized: "Last saved figures from \(savedText).")) }
         if !left.isEmpty { lines.append(String(localized: "\(leftText) not counted yet.")) }
-        if overview.leadsWithCost, overview.unpricedHostedRequests > 0 {
+        if overview.showsCost, overview.unpricedHostedRequests > 0 {
             let count = overview.unpricedHostedRequests
             lines.append(count == 1
                 ? String(localized: "1 hosted run has no listed price and isn’t in the cost.")

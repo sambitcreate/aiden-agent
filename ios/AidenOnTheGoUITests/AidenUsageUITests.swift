@@ -91,12 +91,14 @@ final class AidenUsageUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "usage-bot-"))
     }
 
-    /// The month leads with its hosted cost, and By Bot lists each Bot's
+    /// The month leads with its tokens, as the desktop and server do, with
+    /// the hosted cost as a row under them, and By Bot lists each Bot's
     /// spend most spent first, naming its computer while two have spend;
     /// narrowing to one computer keeps only its Bots and drops the names.
-    func testTheMonthLeadsWithCostAndByBotFollowsTheDropdown() throws {
+    func testTheMonthLeadsWithTokensAndByBotFollowsTheDropdown() throws {
         let app = openUsage()
-        XCTAssertTrue(app.descendants(matching: .any)["usage-hero-cost"].waitForExistence(timeout: 10), "The month's cost isn't the large figure")
+        XCTAssertTrue(app.descendants(matching: .any)["usage-hero-tokens"].waitForExistence(timeout: 10), "The month's tokens aren't the large figure")
+        XCTAssertTrue(app.descendants(matching: .any)["usage-cost-row"].waitForExistence(timeout: 10), "The month's hosted cost isn't on a row under the tokens")
 
         let relay = botRows(in: app).matching(NSPredicate(format: "identifier ENDSWITH %@", "/bot_relay")).firstMatch
         for _ in 0..<4 where !(relay.exists && isClearOfTheBottom(relay, in: app)) {

@@ -121,7 +121,7 @@ final class AidenUsageMonthLoadTests: XCTestCase {
         XCTAssertEqual(asked("laptop"), ["month"])
         let overview = model.overview
         XCTAssertEqual(overview.hostedCostUsd, 17.4, accuracy: 0.0001)
-        XCTAssertTrue(overview.leadsWithCost)
+        XCTAssertTrue(overview.showsCost)
         XCTAssertEqual(overview.totalRequests, 3)
     }
 
@@ -146,7 +146,7 @@ final class AidenUsageMonthLoadTests: XCTestCase {
         let overview = model.overview
         XCTAssertEqual(overview.window, .last30Days)
         XCTAssertEqual(overview.totalRequests, 3, "Both computers' 30 days, never one's month and the other's 30 days")
-        XCTAssertFalse(overview.leadsWithCost, "Tokens lead over 30 days")
+        XCTAssertFalse(overview.showsCost, "Over 30 days there is no month's cost to show")
         XCTAssertEqual(model.readings.map(\.phase), [.answered, .answered])
     }
 
