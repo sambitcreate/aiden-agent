@@ -56,6 +56,8 @@ import { DesignCanvasViews, designTurnPages } from "./views.js";
 import { DESIGN_FILES_CHANGED_CHANNEL, DesignFileWatcher } from "./watch.js";
 import { PendingEntries, RecentWrittenPages } from "./written-pages.js";
 import { installedAppNetwork } from "./app-frames/app-network-main.js";
+import { DesignAppSaveWatcher, readMockAliases } from "./app-frames/app-save-watch.js";
+import { DESIGN_APP_SAVED_CHANNEL } from "../../../renderer/shared/design-canvas/app-saved.js";
 
 /** One canvas file per workspace, under `userData/design-canvases/`. */
 export const designWorkspaceCanvasStore = new DesignCanvasStore({
@@ -136,6 +138,8 @@ export const designCanvasWorkspaceCleanup = createDesignWorkspaceCleanup({
   views: designCanvasViews,
   apps: {
     forgetWorkspace: async (workspaceId) => {
+      // 4b (S181): the workspace's save watches go with it.
+      designAppSaveWatcher.forgetWorkspace(workspaceId);
       await designAppServers.forgetWorkspace(workspaceId);
       // Live app frames (S76): the workspace's app service workers go with it.
       await installedAppNetwork()?.forgetWorkspace(workspaceId);
@@ -402,3 +406,20 @@ function designAppScaffoldDeps(): NonNullable<ConstructorParameters<typeof Desig
 designAppServers.onStatus((snapshot) => ipcMain.broadcast("designApp:status", snapshot));
 // D12: running design apps, started and attached, lead the browser panel's Local servers.
 designAppServers.onStatus((snapshot) => browserService.setDesignServers(snapshot.workspaceId, designBrowserServers(snapshot)));
+
+/**
+ * 4b (S150–S152, S181): one save watch per running app, broadcast on
+ * `designCanvas:appSaved`. It opens only while an app's phase is `running`
+ * and the live flag is on; it reads only the workspace's own files.
+ */
+export const designAppSaveWatcher = new DesignAppSaveWatcher({
+  platform: process.platform,
+  workspaceRoot: async (workspaceId) => (await configStore.getWorkspace(workspaceId))?.folderPath ?? null,
+  readMockAliases,
+  onSaved: (event) => ipcMain.broadcast(DESIGN_APP_SAVED_CHANNEL, event),
+  log: (code) => logger.warn("design", "The app save watcher stopped.", { code }),
+  enabled: () => designLiveEnabled(),
+});
+designAppServers.onStatus((snapshot) => {
+  void designAppSaveWatcher.sync(snapshot).catch(() => undefined);
+});

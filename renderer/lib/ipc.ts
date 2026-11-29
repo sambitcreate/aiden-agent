@@ -1,3 +1,4 @@
+import { DESIGN_APP_SAVED_CHANNEL, parseDesignAppSaved, type DesignAppSaved } from "../shared/design-canvas/app-saved";
 import { parseStartedChatViews, type StartedChatView } from "../shared/child-chats";
 import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
@@ -3006,6 +3007,12 @@ export const designCanvasApi = {
    */
   mountDesignAppFrame: (chatId: string, frameId: string, mountToken: string): Promise<DesignAppFrameMountResult> =>
     invoke<unknown>(DESIGN_APP_FRAME_MOUNT_CHANNEL, chatId, { frameId, mountToken }).then(parseDesignAppFrameMountResult),
+  /** 4b (S152): a burst of saves under a running app's root, from main's watcher. Malformed events are dropped. */
+  onDesignAppSaved: (handler: (event: DesignAppSaved) => void) =>
+    onNotification<unknown>(DESIGN_APP_SAVED_CHANNEL, (payload) => {
+      const event = parseDesignAppSaved(payload);
+      if (event) handler(event);
+    }),
   /** A live app frame's blocked count, refused navigation or suppressed dialog, from main. Malformed events are dropped. */
   onDesignAppFrame: (handler: (event: DesignAppFrameEvent) => void) =>
     onNotification<unknown>(DESIGN_APP_FRAME_CHANNEL, (payload) => {

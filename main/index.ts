@@ -186,6 +186,7 @@ import {
   designAppRecoveryDone,
   designCanvasChatCleanup,
   designAppServers,
+  designAppSaveWatcher,
   designCanvasViews,
   designWorkspaceCanvasStore,
   removeDesignCanvasWorkspace,
@@ -471,6 +472,8 @@ function cleanupApplication(): void {
   subagentRuntimeRegistry.abortAll();
   botSkillContentWatcher.dispose();
   disposeWorkspaceGitWatchers();
+  // Design mode 4b (S181): no app save watch outlives quit.
+  designAppSaveWatcher.closeAll();
   geminiLiveTranscription.dispose();
   void mcpManager.closeAll({ final: true });
 }
