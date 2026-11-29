@@ -359,6 +359,159 @@ function literalMotion(file, text) {
   return hits;
 }
 
+// shared-ipc-contracts — Shared IPC domain modules (`renderer/shared/ipc-*-contracts.ts`) stay
+// renderer-safe (type-only relative `.js` imports, no Electron/Node/package runtime imports), and
+// `renderer/lib/types.ts` re-exports unified IPC types without redeclaring main/services symbols or
+// exposing main-only `StoredProvider`.
+const SHARED_IPC_CONTRACT = /^renderer\/shared\/ipc-[a-z0-9-]+-contracts\.ts$/u;
+const RELATIVE_JS_SPECIFIER = /^\.{1,2}\/.+\.js$/u;
+const UNIFIED_MAIN_IPC_FILES = [
+  "main/services/types.ts",
+  "main/services/codex-provider.ts",
+  "main/services/provider-auth-flow-core.ts",
+  "main/services/git.ts",
+  "main/services/workspace-files.ts",
+  "main/services/hook-blocked-prompt.ts",
+  "main/services/subagents/subagent-model-selection.ts",
+];
+
+function hasExportModifier(node) {
+  return Boolean(node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword));
+}
+
+function topLevelDeclaredNodes(sourceFile) {
+  const entries = [];
+  for (const statement of sourceFile.statements) {
+    if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) {
+      entries.push({ name: statement.name.text, node: statement, exported: hasExportModifier(statement) });
+    } else if (ts.isVariableStatement(statement)) {
+      const exported = hasExportModifier(statement);
+      for (const declaration of statement.declarationList.declarations) {
+        if (ts.isIdentifier(declaration.name)) {
+          entries.push({ name: declaration.name.text, node: declaration, exported });
+        }
+      }
+    }
+  }
+  return entries;
+}
+
+function sharedIpcContracts(file, text, filesByPath) {
+  if (SHARED_IPC_CONTRACT.test(file) && !isTest(file)) {
+    const sourceFile = parse(file, text);
+    const hits = [];
+    for (const statement of sourceFile.statements) {
+      if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+        const specifier = statement.moduleSpecifier.text;
+        if (!statement.importClause?.isTypeOnly) {
+          hits.push({
+            line: lineOf(sourceFile, statement),
+            message: `imports "${specifier}" at runtime; shared IPC contract modules must use import type`,
+          });
+        }
+        if (!RELATIVE_JS_SPECIFIER.test(specifier)) {
+          hits.push({
+            line: lineOf(sourceFile, statement.moduleSpecifier),
+            message: `imports "${specifier}"; shared IPC contract modules must use relative .js specifiers (no electron, node:, or package imports)`,
+          });
+        }
+      } else if (
+        ts.isExportDeclaration(statement) &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        const specifier = statement.moduleSpecifier.text;
+        if (!statement.isTypeOnly) {
+          hits.push({
+            line: lineOf(sourceFile, statement),
+            message: `re-exports from "${specifier}" at runtime; shared IPC contract modules must use export type`,
+          });
+        }
+        if (!RELATIVE_JS_SPECIFIER.test(specifier)) {
+          hits.push({
+            line: lineOf(sourceFile, statement.moduleSpecifier),
+            message: `re-exports from "${specifier}"; shared IPC contract modules must use relative .js specifiers (no electron, node:, or package imports)`,
+          });
+        }
+      }
+    }
+    walk(sourceFile, (node) => {
+      if (ts.isCallExpression(node)) {
+        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          hits.push({
+            line: lineOf(sourceFile, node),
+            message: "uses dynamic import(); shared IPC contract modules must have no runtime imports",
+          });
+        } else if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
+          hits.push({
+            line: lineOf(sourceFile, node),
+            message: "uses require(); shared IPC contract modules must have no runtime imports",
+          });
+        }
+      }
+    });
+    return hits;
+  }
+
+  if (file !== "renderer/lib/types.ts") return [];
+
+  const sourceFile = parse(file, text);
+  const hits = [];
+
+  for (const statement of sourceFile.statements) {
+    if (!ts.isExportDeclaration(statement)) continue;
+    if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+      for (const element of statement.exportClause.elements) {
+        if (element.name.text === "StoredProvider" || element.propertyName?.text === "StoredProvider") {
+          hits.push({
+            line: lineOf(sourceFile, element),
+            message: "exports StoredProvider; StoredProvider is main-only and must stay unexported from renderer/lib/types.ts",
+          });
+        }
+      }
+    } else if (
+      (!statement.exportClause || ts.isNamespaceExport(statement.exportClause)) &&
+      statement.moduleSpecifier &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      /\/ipc-provider-contracts(?:\.js)?$/u.test(statement.moduleSpecifier.text)
+    ) {
+      hits.push({
+        line: lineOf(sourceFile, statement),
+        message: "wildcard/namespace re-export from ipc-provider-contracts.js would leak main-only StoredProvider; use explicit named exports",
+      });
+    }
+  }
+
+  const mainDeclaredByName = new Map();
+  if (filesByPath) {
+    for (const mainFile of UNIFIED_MAIN_IPC_FILES) {
+      const mainText = filesByPath.get(mainFile);
+      if (mainText === undefined) continue;
+      for (const { name } of topLevelDeclaredNodes(parse(mainFile, mainText))) {
+        if (!mainDeclaredByName.has(name)) mainDeclaredByName.set(name, mainFile);
+      }
+    }
+  }
+
+  for (const { name, node, exported } of topLevelDeclaredNodes(sourceFile)) {
+    if (exported && name === "StoredProvider") {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message: "exports StoredProvider; StoredProvider is main-only and must stay unexported from renderer/lib/types.ts",
+      });
+    }
+    const owner = mainDeclaredByName.get(name);
+    if (owner) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message: `redeclares "${name}" from ${owner}; re-export the shared IPC contract instead`,
+      });
+    }
+  }
+
+  return hits;
+}
+
 export const RULES = {
   "no-brain-icon": noBrainIcon,
   "text-input-focus-ring": textInputFocusRing,
@@ -366,6 +519,7 @@ export const RULES = {
   "network-allowlist": networkAllowlist,
   "no-source-grep-test": noSourceGrepTest,
   "literal-motion": literalMotion,
+  "shared-ipc-contracts": sharedIpcContracts,
 };
 
 // Ends as a line comment, a CSS comment, or a JSX `{/* ... */}` comment.
@@ -401,11 +555,12 @@ export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PA
     entries.set(key, { ...entry, at });
   });
 
+  const filesByPath = new Map(files.map((entry) => [entry.path, entry.text]));
   const hitsByKey = new Map();
   for (const { path: file, text } of files) {
     const lines = text.split("\n");
     for (const [rule, check] of Object.entries(RULES)) {
-      for (const hit of check(file, text)) {
+      for (const hit of check(file, text, filesByPath)) {
         const allowance = inlineAllowance(lines, hit, rule);
         if (allowance?.reason) {
           allowances += 1;

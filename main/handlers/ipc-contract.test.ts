@@ -315,9 +315,7 @@ function sorted(values: Iterable<string>): string[] {
 }
 
 const sharedSources = await productionSourceFiles(path.join(REPO_ROOT, "renderer", "shared"));
-const mainSources = await productionSourceFiles(MAIN_ROOT);
-const rendererLibSources = await productionSourceFiles(path.join(REPO_ROOT, "renderer", "lib"));
-const inventory = collectInventory(mainSources, sharedSources);
+const inventory = collectInventory(await productionSourceFiles(MAIN_ROOT), sharedSources);
 const rendererInvokes = collectRendererInvokes(
   [
     ts.createSourceFile(
@@ -958,119 +956,9 @@ function verifySharedIpcTypeContracts(): true {
   return true;
 }
 
-function topLevelDeclaredTypeAndValueNames(sourceFile: ts.SourceFile): Set<string> {
-  const names = new Set<string>();
-  for (const statement of sourceFile.statements) {
-    if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) {
-      names.add(statement.name.text);
-    } else if (ts.isVariableStatement(statement)) {
-      for (const declaration of statement.declarationList.declarations) {
-        if (ts.isIdentifier(declaration.name)) names.add(declaration.name.text);
-      }
-    }
-  }
-  return names;
-}
-
-test("shared IPC domain contract modules unify main and renderer types without cross-process duplication", () => {
+test("shared IPC domain contract modules preserve compile-time parity and cross-process narrowing", () => {
   assert.equal(verifySharedIpcTypeContracts(), true);
   assert.equal(SharedCodexProviderId, "openai-codex");
   assert.equal(MainCodexProviderId, SharedCodexProviderId);
   assert.equal(RendererCodexProviderId, SharedCodexProviderId);
-
-  const expectedSharedModules = [
-    "ipc-chat-schedule-contracts.ts",
-    "ipc-provider-contracts.ts",
-    "ipc-settings-usage-contracts.ts",
-    "ipc-workspace-git-contracts.ts",
-  ];
-  const domainModules = sharedSources.filter((sf) =>
-    expectedSharedModules.includes(path.basename(sf.fileName)),
-  );
-  assert.deepEqual(
-    sorted(domainModules.map((sf) => path.basename(sf.fileName))),
-    expectedSharedModules,
-  );
-
-  // Guardrail: domain contract modules must use relative .js specifiers and have
-  // zero runtime imports and zero imports from Electron, Node, or @earendil-works/pi-ai.
-  for (const domainModule of domainModules) {
-    const fileLabel = path.basename(domainModule.fileName);
-    for (const statement of domainModule.statements) {
-      if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
-        const specifier = statement.moduleSpecifier.text;
-        assert.equal(
-          statement.importClause?.isTypeOnly,
-          true,
-          `${fileLabel} import "${specifier}" must be import type`,
-        );
-        assert.equal(
-          /^\.{1,2}\/.+\.js$/u.test(specifier),
-          true,
-          `${fileLabel} import "${specifier}" must be a relative .js specifier`,
-        );
-        assert.equal(
-          specifier === "electron" ||
-            specifier.startsWith("node:") ||
-            specifier.startsWith("@earendil-works/pi-ai"),
-          false,
-          `${fileLabel} must not import "${specifier}"`,
-        );
-      }
-    }
-  }
-
-  const rendererTypesSource = rendererLibSources.find(
-    (sf) => path.basename(sf.fileName) === "types.ts",
-  );
-  assert.ok(rendererTypesSource, "renderer/lib/types.ts was not found");
-
-  const unifiedMainServiceFiles = new Set([
-    path.join(MAIN_ROOT, "services", "types.ts"),
-    path.join(MAIN_ROOT, "services", "codex-provider.ts"),
-    path.join(MAIN_ROOT, "services", "provider-auth-flow-core.ts"),
-    path.join(MAIN_ROOT, "services", "git.ts"),
-    path.join(MAIN_ROOT, "services", "workspace-files.ts"),
-    path.join(MAIN_ROOT, "services", "hook-blocked-prompt.ts"),
-    path.join(MAIN_ROOT, "services", "subagents", "subagent-model-selection.ts"),
-  ]);
-  const mainServiceDeclaredNames = new Set<string>();
-  for (const sf of mainSources) {
-    if (!unifiedMainServiceFiles.has(sf.fileName)) continue;
-    for (const name of topLevelDeclaredTypeAndValueNames(sf)) {
-      mainServiceDeclaredNames.add(name);
-    }
-  }
-  const rendererLocalNames = topLevelDeclaredTypeAndValueNames(rendererTypesSource);
-  const duplicatedAcrossProcesses = [...rendererLocalNames].filter((name) =>
-    mainServiceDeclaredNames.has(name),
-  );
-  assert.deepEqual(
-    sorted(duplicatedAcrossProcesses),
-    [],
-    "renderer/lib/types.ts must re-export shared IPC types rather than redeclaring main/services symbols",
-  );
-
-  // StoredProvider must stay unexported from renderer/lib/types.ts.
-  const rendererExportedSpecifiers = new Set<string>();
-  let chatMetadataAliasTarget: string | undefined;
-  for (const statement of rendererTypesSource.statements) {
-    if (
-      ts.isExportDeclaration(statement) &&
-      statement.exportClause &&
-      ts.isNamedExports(statement.exportClause)
-    ) {
-      for (const element of statement.exportClause.elements) {
-        rendererExportedSpecifiers.add(element.name.text);
-      }
-    }
-    if (ts.isTypeAliasDeclaration(statement) && statement.name.text === "ChatMetadataUpdated") {
-      if (ts.isTypeReferenceNode(statement.type) && ts.isIdentifier(statement.type.typeName)) {
-        chatMetadataAliasTarget = statement.type.typeName.text;
-      }
-    }
-  }
-  assert.equal(rendererExportedSpecifiers.has("StoredProvider"), false);
-  assert.equal(rendererExportedSpecifiers.has("AssistantConfig"), true);
-  assert.equal(chatMetadataAliasTarget, "ChatMetadataUpdatedPatch");
 });
