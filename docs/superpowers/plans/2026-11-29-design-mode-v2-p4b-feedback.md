@@ -1591,10 +1591,14 @@ Built 2026-11-29 on `t3/design-mode-v2-p4b`, stacked on 4a (`t3/design-mode-v2-p
 - `designCanvas:appFrameError` numbers each frame's reports before any await: a report still resolving its source never lands over a newer one, a clear included.
 - Overlapping `expect-update`s count one mutation once: the quiet timer checks again before it answers.
 - Mock aliases sort with the app's own folder by depth, so an alias that holds the app's folder is watched once, in its place.
-- The page card's surface is opaque (`bg-background`), so a broken page under it doesn't show through.
+- The page card's surface is opaque, so a broken page under it doesn't show through. Round 2 made this `bg-popover`, because `bg-background` is 94% alpha.
 - A save takes a `settled` reply from its own `expect-update` up to the request's 5.5 s timeout, counted at the window's end. It stays until its toast has shown.
 - A new error, or one that replaces another, announces again (the NBSP toggle), and so does Fix with Aiden pressed again in the status chip.
 - `useReportFrameError` remembers each frame's run and route along with the error. It tells main nothing between runs, and a new run or route hears the error again.
 - A replaced text-edit chip sends no `ask`, and `takePendingAppTextEdit` tells its listeners.
 - A new route on the same mount resets the ready count and the load-and-ready pair.
 - Show all is the shared `<Button>` with `aria-expanded`, and another message starts clamped.
+
+**Code review round 2** (on `d1f713ce9`, 1 major and 1 minor, both fixed, each with a test that fails on the old code):
+- `useAppFrameEvents` subscribes to main's frame events in a layout effect, like the bridge's listener. Main can tell a failed load the moment the iframe is in the page, which is before a passive effect subscribes, so the card never showed. This also made the -102 test flaky under load.
+- While a page card or the stuck card covers a live page, the iframe is `visibility: hidden`. It stays mounted, so a fix's `hmr` still arrives, and the card's surface is the opaque `bg-popover`.

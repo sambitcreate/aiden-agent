@@ -143,11 +143,12 @@ function useUpdatedDotClear(frameId: string, updated: boolean, content: React.Re
 
 /**
  * A fixed sentence over the frame's last picture: the app isn't live here. Its
- * surface is opaque, since a page card covers a still-mounted iframe (S158).
+ * surface is the opaque popover surface; over a still-mounted iframe the
+ * iframe is also hidden (S158).
  */
 export function AppFrameCard({ title, snapshot, children }: { title: string; snapshot: string | undefined; children: React.ReactNode }) {
   return (
-    <div className="relative h-full w-full overflow-hidden rounded-b-button bg-background">
+    <div className="relative h-full w-full overflow-hidden rounded-b-button bg-popover">
       <AppFramePicture title={title} snapshot={snapshot} dim />
       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-popover/80 p-4 text-center">{children}</div>
     </div>
@@ -306,7 +307,9 @@ function useAppFrameEvents(
     restoreRef.current = onRestore;
     loadFailedRef.current = onLoadFailed;
   });
-  React.useEffect(() => {
+  // A layout effect, like the bridge's listener: main may tell a failed load the
+  // moment the iframe is in the page, before a passive effect would have subscribed (S159).
+  React.useLayoutEffect(() => {
     if (mountToken === null) return;
     let lastToast = Number.NEGATIVE_INFINITY;
     let pending: string | null = null;
@@ -1186,6 +1189,8 @@ export function AppFrame({
                 transform: `scale(${scale})`,
                 transformOrigin: "0 0",
                 opacity: loaded ? 1 : 0,
+                // S158: a card covers the page; it stays mounted for a fix's hmr, but none of it shows through.
+                ...(blocked ? { visibility: "hidden" as const } : {}),
                 colorScheme: dark ? "dark" : "light",
               }}
             />

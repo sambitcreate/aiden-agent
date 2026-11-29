@@ -1349,6 +1349,26 @@ test("4b: a load-failed -102 shows The page didn't load with its fixed sentence,
   assert.equal(screen.queryByRole("group", { name: "The page didn't load" }), null);
 });
 
+test("4b: a load-failed that main sends the moment the iframe is in the page still shows its card", async () => {
+  const { mounts } = setup();
+  const frame = appFrame();
+  render(<Harness frame={frame} />);
+  // Right after the commit that inserted the iframe, before any passive effect has run.
+  await iframeAsInserted();
+  emitBotTestNotification("designCanvas:appFrame", { kind: "load-failed", frameId: frame.id, mountToken: mounts()[0]!.mountToken, reason: "network", code: -102 });
+  await waitFor(() => assert.ok(screen.getByRole("group", { name: "The page didn't load" })));
+});
+
+test("4b: while the card covers the page, none of the page shows through; Show page shows it again", async () => {
+  const { guest, iframe } = await erroringFrame();
+  assert.notEqual(iframe.style.visibility, "hidden");
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
+  assert.equal(iframes()[0]!.style.visibility, "hidden", "the page stays mounted under the card, unseen");
+  assert.equal(iframes()[0], iframe, "still the same mount, so a fix's hmr reaches it");
+  fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Show page" }));
+  assert.notEqual(iframes()[0]!.style.visibility, "hidden");
+});
+
 test("4b: an http 500 card isn't cleared by an hmr or a load, only a ready, and no picture is taken for that load", async () => {
   onCanvasRect();
   const { frame, iframe, guest, mounts, calls } = await erroringFrame();
