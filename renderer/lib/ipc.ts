@@ -2957,6 +2957,12 @@ export const designCanvasApi = {
   /** The chat's `aiden-design://<grant>/` host for framing its workspace files. */
   getDesignCanvasGrant: (chatId: string) =>
     invoke<{ grant: string } | { error: "unavailable" }>("designCanvas:grant", chatId),
+  /**
+   * Phase 4a (S120): a source a live frame's page reported, resolved by main to
+   * a workspace-relative file, or null when it doesn't resolve.
+   */
+  designElementSource: (chatId: string, request: { frameId: string; path: string; line?: number; base?: "workspace" }) =>
+    invoke<{ path: string; line?: number } | null | { error: "unavailable" }>("designCanvas:elementSource", chatId, request),
   /** A PNG of this window's own page inside `rect` (CSS pixels), at most 1024 px on a side. */
   captureDesignFrame: (rect: { x: number; y: number; width: number; height: number }) =>
     invoke<{ dataUrl: string } | { error: "unavailable" }>("designCanvas:capture", rect),

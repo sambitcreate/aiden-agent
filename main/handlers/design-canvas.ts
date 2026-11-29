@@ -5,6 +5,7 @@
 // design mode is on (it is, unless AIDEN_DESIGN_MODE=0), and every handler
 // re-checks it the way `chats:setDesignMode` does.
 
+import { resolveElementSource } from "../services/design-canvas/app-frames/element-source.js";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import * as fs from "node:fs/promises";
@@ -247,6 +248,9 @@ export type DesignAppRenderRequest = {
 export type DesignCanvasSourceResult =
   | { text: string; truncated: boolean }
   | { error: "unavailable" | "missing" };
+
+/** Phase 4a (S120): a page-reported source as a workspace-relative file, null when it doesn't resolve. */
+export type DesignCanvasElementSourceResult = { path: string; line?: number } | null | { error: "unavailable" };
 
 /** The most of a file the Code tab shows. */
 export const DESIGN_SOURCE_MAX_BYTES = 512 * 1024;
@@ -1585,6 +1589,34 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     } catch {
       return { error: "missing" };
     }
+  });
+
+  // Phase 4a (S120, S143): a page-reported source, resolved inside the frame's
+  // app root (or the workspace, for a `ws:` stamp or a design page's stamp).
+  // Flag-gated, for an attended chat in design mode, and only for an app or
+  // file frame of the chat's own canvas.
+  deps.handle("designCanvas:elementSource", async (_event, chatId, request): Promise<DesignCanvasElementSourceResult> => {
+    if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    const unavailable = { error: "unavailable" } as const;
+    const asked = await liveChat(chatId);
+    if (!asked) return unavailable;
+    const raw = typeof request === "object" && request !== null ? (request as Record<string, unknown>) : null;
+    if (!raw || typeof raw.frameId !== "string" || raw.frameId.length === 0 || raw.frameId.length > 128) return unavailable;
+    if (typeof raw.path !== "string" || raw.path.length === 0 || raw.path.length > 1024) return unavailable;
+    if (raw.line !== undefined && typeof raw.line !== "number") return unavailable;
+    const { doc } = await deps.store.get(asked.chat.id, { workspaceId: asked.workspaceId });
+    const frame = doc.frames.find((entry) => entry.id === raw.frameId);
+    if (!frame || (frame.kind !== "app" && frame.kind !== "file")) return unavailable;
+    if (frame.kind === "app" && frame.appRoot === undefined) return unavailable;
+    const root = await deps.workspaceRoot(asked.chat);
+    if (!root) return unavailable;
+    const workspaceBased = frame.kind === "file" || raw.base === "workspace";
+    return resolveElementSource(root, {
+      appRoot: frame.kind === "app" ? frame.appRoot! : ".",
+      path: raw.path,
+      ...(typeof raw.line === "number" ? { line: raw.line } : {}),
+      ...(workspaceBased ? { base: "workspace" as const } : {}),
+    });
   });
 
   // Editing a page's words in place: a plain text change is written into the

@@ -2441,3 +2441,70 @@ test("3c: with the live flag off or no Trash, both page-file actions answer unav
     assert.deepEqual(await invoke("designCanvas:appPageTrash", "chat-1", { frameId: "app-1" }), { error: "unavailable" });
   }
 });
+
+// ---- designCanvas:elementSource (design mode v2 Phase 4a, S120, S143) ----
+
+async function elementSourceFixture(t: TestContext, options: { live?: boolean; chats?: Record<string, DesignCanvasChat> } = {}) {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-element-source-handler-"));
+  t.after(() => fs.rm(workspace, { recursive: true, force: true }));
+  await fs.mkdir(path.join(workspace, "web", "src"), { recursive: true });
+  await fs.writeFile(path.join(workspace, "web", "src", "Pricing.tsx"), "a\nb\nc\nd\n");
+  await fs.mkdir(path.join(workspace, "design"), { recursive: true });
+  await fs.writeFile(path.join(workspace, "design", "hero.html"), "<h1>Hero</h1>\n<p>x</p>\n");
+  const page: DesignFrame = { id: "page-frame", kind: "file", title: "Hero", path: "design/hero.html", x: 0, y: 0, w: 100, h: 100, pageId: "page-1", createdBy: "person" };
+  const result = await fixture(t, {
+    roots: { "workspace-1": workspace },
+    ...(options.chats ? { chats: options.chats } : {}),
+    appFrames: {
+      enabled: () => options.live ?? true,
+      registry: () => null,
+      apps: {
+        snapshot: async (workspaceId): Promise<DesignAppsSnapshot> => ({ workspaceId, target: "single", apps: [], candidates: [], chosen: [] }),
+        appForOrigin: () => undefined,
+      },
+    },
+  });
+  await result.invoke("designCanvas:save", "chat-1", { ...appPage, frames: [...appPage.frames, page] }, 0);
+  return result;
+}
+
+test("elementSource resolves an app frame's path inside its app root", async (t) => {
+  const { invoke } = await elementSourceFixture(t);
+  assert.deepEqual(await invoke("designCanvas:elementSource", "chat-1", { frameId: "app-1", path: "src/Pricing.tsx", line: 3 }), { path: "web/src/Pricing.tsx", line: 3 });
+  assert.deepEqual(await invoke("designCanvas:elementSource", "chat-1", { frameId: "app-1", path: "src/Pricing.tsx", line: 99 }), { path: "web/src/Pricing.tsx" });
+  assert.equal(await invoke("designCanvas:elementSource", "chat-1", { frameId: "app-1", path: ".env" }), null);
+  assert.equal(await invoke("designCanvas:elementSource", "chat-1", { frameId: "app-1", path: "src/Missing.tsx" }), null);
+});
+
+test("a file frame's stamp resolves from the workspace", async (t) => {
+  const { invoke } = await elementSourceFixture(t);
+  assert.deepEqual(await invoke("designCanvas:elementSource", "chat-1", { frameId: "page-frame", path: "design/hero.html", line: 2 }), { path: "design/hero.html", line: 2 });
+});
+
+test("elementSource answers unavailable with the flag off", async (t) => {
+  const { invoke } = await elementSourceFixture(t, { live: false });
+  assert.deepEqual(await invoke("designCanvas:elementSource", "chat-1", { frameId: "app-1", path: "src/Pricing.tsx" }), { error: "unavailable" });
+});
+
+test("a frame that isn't on the chat's canvas, a note, or a malformed request refuses", async (t) => {
+  const { invoke } = await elementSourceFixture(t);
+  assert.deepEqual(await invoke("designCanvas:elementSource", "chat-1", { frameId: "elsewhere", path: "src/Pricing.tsx" }), { error: "unavailable" });
+  assert.deepEqual(await invoke("designCanvas:elementSource", "chat-1", { frameId: "n", path: "src/Pricing.tsx" }), { error: "unavailable" });
+  for (const request of [null, "x", { frameId: "app-1" }, { frameId: "app-1", path: 3 }, { frameId: "app-1", path: "src/Pricing.tsx", line: "3" }]) {
+    assert.deepEqual(await invoke("designCanvas:elementSource", "chat-1", request), { error: "unavailable" }, JSON.stringify(request));
+  }
+});
+
+test("elementSource refuses a Bot's chat and a chat out of design mode", async (t) => {
+  const { invoke } = await elementSourceFixture(t, {
+    chats: {
+      "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true },
+      "chat-2": { id: "chat-2", workspaceId: "workspace-1", designMode: false },
+      "chat-3": { id: "chat-3", workspaceId: "workspace-1", designMode: true, botId: "bot-1" },
+    },
+  });
+  for (const chatId of ["chat-2", "chat-3"]) {
+    const answer = await invoke("designCanvas:elementSource", chatId, { frameId: "app-1", path: "src/Pricing.tsx" }).catch(() => ({ error: "unavailable" }));
+    assert.deepEqual(answer, { error: "unavailable" }, chatId);
+  }
+});
