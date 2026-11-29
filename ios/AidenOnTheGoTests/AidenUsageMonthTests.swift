@@ -43,10 +43,28 @@ final class AidenUsageMonthTests: XCTestCase {
         AidenUsageHostReading(label: label(id), phase: phase, summary: summary)
     }
 
-    private func spend(_ botId: String, _ name: String, _ usd: Double, limit: Double? = nil) -> AidenUsageBotSpend {
+    private var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }
+
+    private func day(_ text: String) -> Date {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate]
+        return formatter.date(from: text)!
+    }
+
+    private func spend(
+        _ botId: String,
+        _ name: String,
+        _ usd: Double,
+        limit: Double? = nil,
+        since start: String = "2026-11-01"
+    ) -> AidenUsageBotSpend {
         AidenUsageBotSpend(
             botId: botId, name: name, avatar: .recipe(AidenBotAvatarRecipe(shape: .hex, color: .mint)),
-            spentUsd: usd, limitUsd: limit
+            spentUsd: usd, limitUsd: limit, periodStart: day(start)
         )
     }
 
@@ -128,12 +146,35 @@ final class AidenUsageMonthTests: XCTestCase {
         XCTAssertEqual(overview.formattedCost(locale: Locale(identifier: "en_US")), "$17.40")
     }
 
+    func testAnOfflineComputersMonthFromBeforeTheTurnIsNotThisMonth() {
+        let overview = AidenUsageOverview.make(
+            [
+                reading("studio", summary(start: "2026-12-01", end: "2026-12-02", cost: 2, days: ["2026-12-02": 100])),
+                reading("mini", summary(start: "2026-11-01", end: "2026-11-30", cost: 30, days: ["2026-11-30": 900]), phase: .offline),
+            ],
+            window: .month
+        )
+
+        XCTAssertEqual(overview.hostedCostUsd, 2, accuracy: 0.0001, "November's saved cost isn't December's")
+        XCTAssertEqual(overview.totalTokens, 100)
+        XCTAssertEqual(overview.days.first?.date, "2026-12-01")
+
+        let answered = AidenUsageOverview.make(
+            [
+                reading("studio", summary(start: "2026-12-01", end: "2026-12-01", cost: 2, days: ["2026-12-01": 100])),
+                reading("laptop", summary(start: "2026-11-01", end: "2026-11-30", cost: 3, days: ["2026-11-30": 50])),
+            ],
+            window: .month
+        )
+        XCTAssertEqual(answered.hostedCostUsd, 5, accuracy: 0.0001, "A computer that just answered is in its own month, even a time zone behind")
+    }
+
     func testTheLargeFigureIsNeverZeroDollars() {
         let free = AidenUsageOverview.make([reading("studio", summary(cost: 0.004))], window: .month)
         XCTAssertFalse(free.leadsWithCost, "Less than a cent would read as $0.00, so tokens lead")
 
         let older = AidenUsageOverview.make([reading("studio", summary(range: "30d", start: "2026-10-14", cost: 40))])
-        XCTAssertFalse(older.leadsWithCost, "Over 30 days the cost isn't a billing month's")
+        XCTAssertFalse(older.leadsWithCost, "Over 30 days the cost isn't a month's")
         XCTAssertEqual(older.days.count, 30)
         XCTAssertEqual(older.windowPhrase, "last 30 days")
     }
@@ -192,6 +233,31 @@ final class AidenUsageMonthTests: XCTestCase {
         guard case let .rows(rows) = section else { return XCTFail("\(section)") }
         XCTAssertEqual(rows.map(\.id), ["laptop/relay", "studio/relay"], "Two Bots with one name on two computers stay apart")
         XCTAssertEqual(rows.map { $0.detail(locale: Locale(identifier: "en_US")) }, ["Laptop · Last saved", "Studio"])
+    }
+
+    func testTheFooterNamesTheSpanTheAmountsCover() throws {
+        let english = Locale(identifier: "en_US")
+        func rows(_ spends: [(String, AidenUsageBotSpend)]) throws -> [AidenUsageBotRow] {
+            let section = AidenUsageBotSection.make(spends.map { (label($0.0), [$0.1], false) }, isLoading: false)
+            guard case let .rows(rows) = section else { throw XCTSkip("\(section)") }
+            return rows
+        }
+
+        let calendarMonth = try rows([("studio", spend("relay", "Relay", 4))])
+        XCTAssertEqual(AidenUsageBotSection.footer(for: calendarMonth, calendar: utc, locale: english), "Each Bot’s spend this month.")
+
+        let moved = try rows([("studio", spend("relay", "Relay", 4, since: "2026-11-12"))])
+        XCTAssertEqual(AidenUsageBotSection.footer(for: moved, calendar: utc, locale: english), "Each Bot’s spend since Nov 12.")
+
+        let mixed = try rows([
+            ("studio", spend("relay", "Relay", 4, since: "2026-11-12")),
+            ("laptop", spend("scout", "Scout", 2)),
+        ])
+        XCTAssertEqual(
+            AidenUsageBotSection.footer(for: mixed, calendar: utc, locale: english),
+            "Each Bot’s spend since its computer’s spending month began.",
+            "Two computers' months that start on different days aren't one span"
+        )
     }
 
     func testTheSectionWaitsOnlyWhileAComputerThatGivesItIsAnswering() {

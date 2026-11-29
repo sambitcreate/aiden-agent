@@ -1,6 +1,6 @@
 import Foundation
 
-/// One Bot's spend this billing month on one computer, named from that
+/// One Bot's spend this spending month on one computer, named from that
 /// computer's Bot list.
 struct AidenUsageBotSpend: Equatable, Sendable {
     let botId: String
@@ -8,6 +8,9 @@ struct AidenUsageBotSpend: Equatable, Sendable {
     let avatar: AidenBotSemanticAvatar
     let spentUsd: Double
     let limitUsd: Double?
+    /// When the computer's spending month began: the first of the month unless
+    /// the person moved its start day.
+    let periodStart: Date
 
     /// Joins `GET /spending/bots` with the computer's Bot list. A row whose
     /// Bot isn't on the list has no name to show and is left out; the rest
@@ -22,7 +25,8 @@ struct AidenUsageBotSpend: Equatable, Sendable {
                 name: bot.name,
                 avatar: bot.avatar.semantic,
                 spentUsd: row.spentUsd,
-                limitUsd: row.limitUsd
+                limitUsd: row.limitUsd,
+                periodStart: row.periodStart
             )
         }
     }
@@ -35,6 +39,8 @@ struct AidenUsageBotRow: Identifiable, Equatable {
     let avatar: AidenBotSemanticAvatar
     let spentUsd: Double
     let limitUsd: Double?
+    /// When its computer's spending month began.
+    let periodStart: Date
     /// The computer the Bot is on, given when Bots from more than one show.
     let machine: String?
     /// Its computer can't answer this time, so this is the last spend it gave.
@@ -82,6 +88,7 @@ enum AidenUsageBotSection: Equatable {
                     avatar: row.avatar,
                     spentUsd: row.spentUsd,
                     limitUsd: row.limitUsd,
+                    periodStart: row.periodStart,
                     machine: namesMachines ? host.label.name : nil,
                     isSaved: host.isSaved
                 )
@@ -89,9 +96,30 @@ enum AidenUsageBotSection: Equatable {
         }
         return .rows(rows.sorted { ($0.spentUsd, $1.name) > ($1.spentUsd, $0.name) })
     }
+
+    /// The section's footer, naming the span the amounts cover. A spending
+    /// month that starts on the first is this month, as the page's hero; one
+    /// the person moved says the day it began, so the two figures never read
+    /// as one span when they aren't.
+    static func footer(
+        for rows: [AidenUsageBotRow],
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> String {
+        let starts = Set(rows.map { calendar.startOfDay(for: $0.periodStart) })
+        if starts.allSatisfy({ calendar.component(.day, from: $0) == 1 }) {
+            return String(localized: "Each Bot’s spend this month.")
+        }
+        guard starts.count == 1, let start = starts.first else {
+            return String(localized: "Each Bot’s spend since its computer’s spending month began.")
+        }
+        var style = Date.FormatStyle.dateTime.month(.abbreviated).day().locale(locale)
+        style.timeZone = calendar.timeZone
+        return String(localized: "Each Bot’s spend since \(start.formatted(style)).")
+    }
 }
 
-/// Asks each computer in scope for this billing month's spend by Bot. Only a
+/// Asks each computer in scope for this spending month's spend by Bot. Only a
 /// computer that says it's the Aiden app (revision 71) and lets this phone
 /// read Bots is asked: `aiden serve` and older hosts don't serve it, so the
 /// section never waits on them. A computer that answers 404 anyway, or can't
@@ -114,10 +142,12 @@ final class AidenUsageBotSpendModel {
         self.memory = memory
     }
 
-    /// True when this computer is expected to give spend by Bot.
-    static func isOffered(_ connection: AidenHostConnection?) -> Bool {
+    /// True when this computer is expected to give spend by Bot; nil while
+    /// it hasn't answered `GET /server` yet, so there's no telling.
+    static func isOffered(_ connection: AidenHostConnection?) -> Bool? {
         guard let connection, connection.installation.hasNegotiatedAccess(to: .botRead) else { return false }
-        return connection.server?.host?.kind == .desktop
+        guard let server = connection.server else { return nil }
+        return server.host?.kind == .desktop
     }
 
     func section(for machines: [AidenNewWorkMachine]) -> AidenUsageBotSection {
@@ -127,7 +157,7 @@ final class AidenUsageBotSpendModel {
             let connection = coordinator.hosts.connection(for: machine.id)
             let connected = connection?.connectionState == .connected
             let request = requests[machine.id]
-            if connected, Self.isOffered(connection), request == nil || request == .loading { isLoading = true }
+            if connected, Self.isOffered(connection) == true, request == nil || request == .loading { isLoading = true }
             guard request != .unsupported, let rows = memory.botSpend(for: machine.id) else { return nil }
             return (machine.label, rows, !connected || request == .failed)
         }
@@ -142,7 +172,13 @@ final class AidenUsageBotSpendModel {
                 requests[instanceId] = nil
                 continue
             }
-            guard Self.isOffered(connection) else {
+            switch Self.isOffered(connection) {
+            case nil:
+                // Not known yet: its saved spend stays, and the page loads
+                // again once `GET /server` answers (it's part of `loadKey`).
+                requests[instanceId] = nil
+                continue
+            case false?:
                 // Nothing to ask; a saved answer from before isn't kept.
                 if memory.botSpend(for: instanceId) != nil {
                     memory.remember(botSpend: nil, for: instanceId)
@@ -150,6 +186,8 @@ final class AidenUsageBotSpendModel {
                 }
                 requests[instanceId] = .unsupported
                 continue
+            case true?:
+                break
             }
             if refresh || requests[instanceId] == nil || requests[instanceId] == .failed { due.append(instanceId) }
         }

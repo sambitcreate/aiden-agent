@@ -28,6 +28,24 @@ struct AidenUsageHostReading: Identifiable, Equatable {
     /// left out, never counted as zero.
     var isCounted: Bool { phase != .notShared && summary != nil }
 
+    /// Over the month, a saved summary from an earlier month (from a computer
+    /// that hasn't answered since it ended) is left out: its figures are no part
+    /// of this month. The newest summary's start says which month is current.
+    /// Over 30 days nothing is dropped; the heatmap's window does that.
+    static func currentMonthOnly(_ readings: [AidenUsageHostReading], window: AidenUsageWindow) -> [AidenUsageHostReading] {
+        guard window == .month,
+              let month = readings.compactMap({ $0.summary.map { String($0.startDate.prefix(7)) } }).max() else {
+            return readings
+        }
+        return readings.map { reading in
+            // A computer that answered this time is in its own month, even
+            // one a time zone behind the others on the first.
+            guard reading.phase != .answered, let summary = reading.summary,
+                  String(summary.startDate.prefix(7)) < month else { return reading }
+            return AidenUsageHostReading(label: reading.label, phase: reading.phase, summary: nil)
+        }
+    }
+
     /// True when the figures shown are the last ones it gave because it can't
     /// answer this time. While it is still answering they aren't called out,
     /// so a reopened page doesn't flash a note for a computer that is online.
@@ -73,6 +91,7 @@ struct AidenUsageOverview: Equatable {
     /// `readings` must all hold figures for `window`; the model only ever
     /// passes the ones it asked for that span.
     static func make(_ readings: [AidenUsageHostReading], window: AidenUsageWindow = .last30Days) -> AidenUsageOverview {
+        let readings = AidenUsageHostReading.currentMonthOnly(readings, window: window)
         let summaries = readings.filter(\.isCounted).compactMap(\.summary)
         let days = AidenUsagePresentation.heatmapDays(merging: summaries, count: dayCount(for: window, summaries: summaries))
         // A saved summary that ended before the window adds nothing to it. Runs
@@ -337,7 +356,7 @@ final class AidenUsageOverviewModel {
     /// The computers in scope, each with where its figures stand.
     var readings: [AidenUsageHostReading] {
         let window = window
-        return scopedMachines.map { reading(for: $0, window: window) }
+        return AidenUsageHostReading.currentMonthOnly(scopedMachines.map { reading(for: $0, window: window) }, window: window)
     }
 
     var overview: AidenUsageOverview { .make(readings, window: window) }
@@ -351,12 +370,14 @@ final class AidenUsageOverviewModel {
         return !readings.isEmpty && readings.allSatisfy { $0.phase == .notShared }
     }
 
-    /// Changes whenever a computer in scope connects or drops, or on Try
-    /// again, so the page loads again.
+    /// Changes whenever a computer in scope connects or drops, answers
+    /// `GET /server` (which says what it can give), or on Try again, so the
+    /// page loads again.
     var loadKey: [String] {
         scopedMachines.map { machine in
-            let connected = coordinator.hosts.connection(for: machine.id)?.connectionState == .connected
-            return "\(machine.id):\(connected)"
+            let connection = coordinator.hosts.connection(for: machine.id)
+            let connected = connection?.connectionState == .connected
+            return "\(machine.id):\(connected):\(connection?.server != nil)"
         } + ["attempt:\(attempt)", "window:\(window.range)"]
     }
 

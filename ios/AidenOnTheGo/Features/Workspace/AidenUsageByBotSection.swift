@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// By Bot on the Usage page: each Bot's spend this billing month, with its
+/// By Bot on the Usage page: each Bot's spend this spending month, with its
 /// avatar, most spent first. It shows only where a computer in scope gives
 /// spend by Bot, and holds skeleton rows while the first answer is on its way.
 struct AidenUsageByBotSection: View {
@@ -11,7 +11,7 @@ struct AidenUsageByBotSection: View {
         case .hidden:
             EmptyView()
         case .loading:
-            AidenSettingsSection("By Bot", footer: "Each Bot’s spend this billing month.") {
+            AidenSettingsSection("By Bot", footer: "Each Bot’s spend this month.") {
                 ForEach(0..<2, id: \.self) { index in
                     AidenSkeletonRow(showsIcon: true, titleWidth: [0.45, 0.35][index], showsSubtitle: false)
                 }
@@ -19,7 +19,7 @@ struct AidenUsageByBotSection: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Loading spend by Bot")
         case let .rows(rows):
-            AidenSettingsSection("By Bot", footer: "Each Bot’s spend this billing month.") {
+            AidenSettingsSection("By Bot", footer: "\(AidenUsageBotSection.footer(for: rows))") {
                 ForEach(rows) { row in
                     AidenAvatarValueRow(
                         avatar: row.avatar,

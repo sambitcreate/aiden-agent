@@ -3,7 +3,7 @@ import XCTest
 @testable import AidenOnTheGo
 
 /// The Usage page against computers of each kind: a revision 71 Mac gives
-/// its month and spend by Bot, an older one or `aiden serve` doesn't, and the
+/// its month and spend by Bot, an older one gives neither, and the
 /// page never mixes their spans or waits on what they can't give.
 @MainActor
 final class AidenUsageMonthLoadTests: XCTestCase {
@@ -198,6 +198,39 @@ final class AidenUsageMonthLoadTests: XCTestCase {
         XCTAssertEqual(model.botSection, .hidden, "Both answered 404, so nothing is left loading")
         await model.load()
         XCTAssertEqual(spendingRequests(on: "studio"), 1, "A Mac that doesn't serve it isn't asked again")
+    }
+
+    func testAMacNotYetSayingWhatItIsIsAskedOnceItAnswersAndKeepsItsSavedSpend() async throws {
+        replyToUsage(on: "studio", requests: 2, cost: 12.5)
+        replyToUsage(on: "laptop", requests: 1, cost: 4.9)
+        try replyWithBots(on: "studio", [("relay", "Relay", 6, nil)])
+        await connectAll()
+        let studio = try XCTUnwrap(coordinator.hosts.connection(for: "studio"))
+        let server = try XCTUnwrap(studio.server)
+        let memory = AidenUsageMemory()
+
+        // Connected, but `GET /server` hasn't answered yet.
+        studio.adopt(server: nil)
+        let first = AidenUsageOverviewModel(coordinator: coordinator, preferences: preferences, memory: memory)
+        let unknownKey = first.loadKey
+        await first.load()
+        XCTAssertEqual(spendingRequests(on: "studio"), 0, "Nothing is asked of a computer whose kind isn't known")
+        XCTAssertNotEqual(first.botSection, .loading, "Nor is the section left waiting on it")
+
+        studio.adopt(server: server)
+        XCTAssertNotEqual(first.loadKey, unknownKey, "Its answer starts the page's load again")
+        await first.load()
+        XCTAssertEqual(spendingRequests(on: "studio"), 1, "Not written off as a computer that doesn't serve it")
+        guard case let .rows(rows) = first.botSection else { return XCTFail("\(first.botSection)") }
+        XCTAssertEqual(rows.map(\.name), ["Relay"])
+
+        // Back on the page later, reconnected but not yet answered again.
+        studio.adopt(server: nil)
+        let later = AidenUsageOverviewModel(coordinator: coordinator, preferences: preferences, memory: memory)
+        await later.load()
+        XCTAssertEqual(spendingRequests(on: "studio"), 1)
+        guard case let .rows(saved) = later.botSection else { return XCTFail("The saved spend was dropped: \(later.botSection)") }
+        XCTAssertEqual(saved.map(\.name), ["Relay"])
     }
 
     func testAnOfflineMacKeepsItsLastSpendMarkedAsSaved() async throws {
