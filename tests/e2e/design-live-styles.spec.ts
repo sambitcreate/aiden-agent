@@ -502,11 +502,20 @@ live(
     await seedFixture(workspaceDir, FIXTURE);
     const { chatId } = await openLiveChat(aiden, "Styles: no DESIGN.md");
     // 5a's /tokens route (D10): its tokens.css sets --color-primary, --spacing-md and --radius-md on :root.
-    // It goes above and left of the page's other app frames, so it's first in reading order (S239).
+    // It goes left of the page's home frame, top-aligned, so it's first in reading order (S239).
+    const home = ((await savedCanvas(aiden.userDataDir))?.frames ?? []).find(
+      (frame) => frame.kind === "app",
+    );
     await turn(aiden, "Styles test: put the tokens route on the canvas.", [
       {
         name: "canvas_place_frame",
-        arguments: { kind: "app", title: "/tokens", route: "/tokens", scale: 0.25, x: -4000, y: -4000 },
+        arguments: {
+          kind: "app",
+          title: "/tokens",
+          route: "/tokens",
+          scale: 0.25,
+          ...(home ? { nextTo: { frameId: home.id, side: "left" } } : {}),
+        },
       },
     ]);
     await fit(page);
