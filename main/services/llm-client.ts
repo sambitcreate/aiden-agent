@@ -629,6 +629,7 @@ import {
   writtenRouteData,
 } from "./design-canvas/written-pages.js";
 import { readCanvasConfig } from "./design-canvas/canvas-config.js";
+import { locateDesignMd } from "./design-canvas/design-md/locate.js";
 import { inspectDesignFrame } from "./design-canvas/frame-render.js";
 import { inspectDesignPage } from "./design-canvas/inspect.js";
 import {
@@ -3199,6 +3200,15 @@ async function prepareGeneration(
                       },
                     },
                     registry: () => installedAppNetwork()?.registry ?? null,
+                    // 5a (S265): the app root's DESIGN.md tokens, through the same pinned reader, with no event.
+                    designMdTokens: async (root, appRoot, readSignal) => {
+                      const config = await readCanvasConfig(root);
+                      const state = await designMdReader.read(root, await locateDesignMd(root, appRoot, config), {
+                        report: false,
+                        ...(readSignal ? { signal: readSignal } : {}),
+                      });
+                      return state.status === "ok" ? state.tokens : undefined;
+                    },
                   },
                 ),
             }

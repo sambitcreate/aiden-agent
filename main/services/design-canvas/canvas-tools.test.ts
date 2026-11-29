@@ -30,6 +30,7 @@ import {
   LIVE_APP_PROMPT_MARKER as LIVE_MARKER,
   LIVE_DESIGN_MD_PROMPT_BULLET,
 } from "./canvas-tools.js";
+import { buildTokenSet } from "../../../renderer/shared/design-canvas/design-tokens.js";
 
 type ToolDeps = Parameters<typeof createDesignCanvasTools>[0];
 type FocusRequest = Parameters<NonNullable<ToolDeps["focus"]>>[0];
@@ -2685,6 +2686,23 @@ test("4a: design_inspect reads an app frame's elements, printing only the source
   assert.match(text, new RegExp(`^Frame ${id}, /pricing at 1280×800 \\(light\\), a fresh load\\.`, "u"));
   assert.ok(text.includes('"source": "web/src/PriceCard.tsx:12"'));
   assert.equal(text.includes("src/Footer.tsx"), false, "an unresolved source isn't printed");
+});
+
+test("5a (S230): design_inspect names each value's token and lists off-scale ones, inside the data fence", async (t) => {
+  const padded = {
+    ...priceCard,
+    ownText: true,
+    values: { ...priceCard.values, box: { ...priceCard.values.box, padding: [16, 13, 16, 13] as [number, number, number, number] } },
+  } as typeof priceCard;
+  const tokenSet = buildTokenSet({ designMd: [{ path: "spacing.md", kind: "dimension", value: "16px" }], cssVars: [], rootFontSize: 16 });
+  const { say, id, tools } = await inspectTurn(t, async () => ({ matched: 1, elements: [padded], tokenSet }));
+  assert.match(tools.find((tool) => tool.name === "design_inspect")!.description, /with token names and off-scale values/u);
+  const text = await say("design_inspect", { frameId: id, selector: "main > section" });
+  const fenced = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
+  const json = JSON.parse(fenced) as { tokenSources: string; elements: Array<{ tokens: Record<string, string>; offScale: Array<{ row: string; value: string }> }> };
+  assert.equal(json.tokenSources, "Tokens: DESIGN.md (spacing)");
+  assert.deepEqual(json.elements[0]!.tokens, { "padding.0": "spacing.md", "padding.2": "spacing.md" });
+  assert.deepEqual(json.elements[0]!.offScale.map((entry) => [entry.row, entry.value]), [["padding.1", "13px"], ["padding.3", "13px"]]);
 });
 
 test("4a: design_inspect refuses a file frame toward canvas_inspect, and canvas_inspect an app frame toward design_inspect", async (t) => {

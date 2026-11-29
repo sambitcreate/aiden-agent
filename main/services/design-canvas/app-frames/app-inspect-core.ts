@@ -7,6 +7,12 @@
 // the person read the same values the same way. Everything the probe returns
 // is page-reported and untrusted (S11): main parses it with
 // `parseInspectedElement` and fences it as data.
+//
+// Phase 5a (S230, S265): the probe also reads the page's CSS variables with
+// the same tokens core and sheet walk as the bridge, within 16 KiB of its
+// 64 KiB answer, and main judges each element's values against DESIGN.md and
+// those variables. A single element's read has no frame-wide counts, so a
+// class with neither source has no scale ("source": "none").
 
 import { fenceAsData } from "../../../../renderer/shared/agent-notices.js";
 import {
@@ -20,6 +26,20 @@ import { DESIGN_BRIDGE_CORE_SOURCE } from "../bridge-core-source.js";
 import { INSPECT_CORE_PAGE_HELPERS, INSPECT_CORE_SOURCE } from "../inspect-core-source.js";
 import { DESIGN_INSPECT_PAGE_DATA_LINE } from "../inspect.js";
 import { REACT_SOURCE_WALK_SOURCE } from "./react-source-walk.js";
+import { APP_SHEET_WALK_SOURCE } from "./sheet-walk-source.js";
+import { TOKENS_CORE_SOURCE } from "./tokens-core-source.js";
+import { parseAppTokensReply } from "../../../../renderer/shared/design-canvas/app-scan-messages.js";
+import {
+  TOKEN_CLASSES,
+  buildTokenSet,
+  judgeInspectValues,
+  tokenSourcesLine,
+  type AppCssVar,
+  type DesignMdTokenWire,
+  type InspectRow,
+  type TokenSet,
+} from "../../../../renderer/shared/design-canvas/design-tokens.js";
+import type { DesignInspectValues } from "../../../../renderer/shared/design-canvas/inspect-values.js";
 
 export const APP_INSPECT_LIMITS = {
   /** The probe's answer, in UTF-8 bytes; main refuses anything larger as unreadable. */
@@ -30,12 +50,19 @@ export const APP_INSPECT_LIMITS = {
   timeoutMs: 30_000,
   selector: 300,
   maxMatches: 5,
+  /** 5a (S265): the page's CSS variables, within the answer's bytes. */
+  tokensBytes: 16_384,
 } as const;
+
+/** The page's CSS variables as the probe read them, through the bridge's parser. */
+export type AppInspectTokens = { rootFontSize: number; vars: AppCssVar[]; truncated: boolean };
 
 export type AppInspectTarget = { selector: string } | { point: { x: number; y: number } };
 export type AppInspectResult = {
   matched: number;
   elements: (DesignInspectedElement & { resolved?: { path: string; line?: number } })[];
+  /** 5a (S265): DESIGN.md's tokens and the page's variables; absent when the page's tokens didn't come back. */
+  tokenSet?: TokenSet;
 };
 
 /** C0 and C1 controls, and the two Unicode line breaks. */
@@ -96,6 +123,7 @@ export function appInspectProbeScript(target: AppInspectTarget, limit: number, m
   const send = () => {};
 ${DESIGN_BRIDGE_CORE_SOURCE}
   const inspector = (${INSPECT_CORE_SOURCE})(window, ${INSPECT_CORE_PAGE_HELPERS});
+  const tokensCore = (${TOKENS_CORE_SOURCE})(window, ${APP_SHEET_WALK_SOURCE});
   const reactWalk = ${REACT_SOURCE_WALK_SOURCE};
   const fetchText = (url, signal) =>
     window.fetch(url, signal ? { credentials: "same-origin", signal } : { credentials: "same-origin" }).then((response) => response.text());
@@ -122,10 +150,26 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
   }
   inspector.clear();
   const size = (text) => (typeof TextEncoder === "function" ? new TextEncoder().encode(text).length : text.length * 3);
-  let text = JSON.stringify({ matched: found.length, elements });
+  // 5a (S265): the variables get at most 16 KiB, trimmed from the end before any element goes.
+  let tokens = null;
+  try { tokens = tokensCore.read(); } catch (error) { tokens = null; }
+  if (tokens && Array.isArray(tokens.vars)) {
+    while (tokens.vars.length > 0 && size(JSON.stringify(tokens)) > ${APP_INSPECT_LIMITS.tokensBytes}) {
+      tokens.vars.pop();
+      tokens.truncated = true;
+    }
+    if (size(JSON.stringify(tokens)) > ${APP_INSPECT_LIMITS.tokensBytes}) tokens = null;
+  } else tokens = null;
+  const answer = () => JSON.stringify(tokens ? { matched: found.length, elements, tokens } : { matched: found.length, elements });
+  let text = answer();
   while (size(text) > maxBytes && elements.length > 0) {
     elements.pop();
-    text = JSON.stringify({ matched: found.length, elements });
+    text = answer();
+  }
+  // Still too large with no elements: the tokens part goes whole.
+  if (size(text) > maxBytes && tokens) {
+    tokens = null;
+    text = answer();
   }
   return text;
 })(window, ${JSON.stringify(target)}, ${JSON.stringify(limit)}, ${JSON.stringify(maxBytes)})`;
@@ -134,7 +178,7 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
 /** The probe's answer as main reads it: over 64 KiB is unreadable, never sliced; at most 5 parsed elements. */
 export function parseAppInspectProbe(
   text: unknown,
-): { matched: number; elements: DesignInspectedElement[] } | { error: "invalid-selector" | "no-page" | "unreadable" } {
+): { matched: number; elements: DesignInspectedElement[]; tokens?: AppInspectTokens } | { error: "invalid-selector" | "no-page" | "unreadable" } {
   if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > APP_INSPECT_LIMITS.resultBytes) return { error: "unreadable" };
   let raw: unknown;
   try {
@@ -153,7 +197,54 @@ export function parseAppInspectProbe(
     const element = parseInspectedElement(entry);
     if (element) elements.push(element);
   }
-  return { matched: value.matched, elements };
+  // 5a: the page's variables through the bridge's own parser; anything malformed leaves no token fields.
+  const tokens =
+    typeof value.tokens === "object" && value.tokens !== null && !Array.isArray(value.tokens)
+      ? parseAppTokensReply({ ...(value.tokens as Record<string, unknown>), requestId: "design-inspect" })
+      : null;
+  return { matched: value.matched, elements, ...(tokens ? { tokens: { rootFontSize: tokens.rootFontSize, vars: tokens.vars, truncated: tokens.truncated } } : {}) };
+}
+
+/** 5a (S230): the token set for an answer: DESIGN.md's tokens and the page's variables, never frequency. None without the page's tokens. */
+export function appInspectTokenSet(designMd: readonly DesignMdTokenWire[] | undefined, tokens: AppInspectTokens | undefined): TokenSet | undefined {
+  if (!tokens) return undefined;
+  return buildTokenSet({ ...(designMd ? { designMd } : {}), cssVars: tokens.vars, rootFontSize: tokens.rootFontSize });
+}
+
+const px = (value: number | "normal" | null) => (typeof value === "number" ? `${value}px` : value === "normal" ? "normal" : "");
+
+/** A row's value as the answer prints it. */
+function rowValue(values: DesignInspectValues, row: InspectRow): string {
+  if (row === "fontFamily") return values.font.family ?? "";
+  if (row === "fontWeight") return values.font.weight === null ? "" : String(values.font.weight);
+  if (row === "fontSize") return px(values.font.size);
+  if (row === "lineHeight") return px(values.font.lineHeight);
+  if (row === "gap.row") return px(values.box.gap.row);
+  if (row === "gap.column") return px(values.box.gap.column);
+  if (row === "color") return values.color ?? "";
+  if (row === "background") return values.background ?? "";
+  const [kind, index] = row.split(".") as ["padding" | "radius", string];
+  return px((kind === "padding" ? values.box.padding : values.radius)[Number(index)] ?? null);
+}
+
+/** An element's token names and off-scale values (S230), or nothing to add. */
+function tokenFields(element: DesignInspectedElement, set: TokenSet): Record<string, unknown> {
+  const judged = judgeInspectValues(element.values, set, { ownText: element.ownText, display: element.values.box.display });
+  const tokens: Record<string, string> = {};
+  const offScale: Array<Record<string, unknown>> = [];
+  for (const entry of judged) {
+    if (entry.token) tokens[entry.row] = entry.token;
+    if (entry.offScale) {
+      offScale.push({
+        row: entry.row,
+        value: rowValue(element.values, entry.row),
+        source: entry.offScale.source,
+        ...(entry.offScale.nearest ? { nearest: { name: entry.offScale.nearest.name, value: entry.offScale.nearest.text } } : {}),
+        ...(entry.offScale.transparent ? { transparent: true } : {}),
+      });
+    }
+  }
+  return { ...(Object.keys(tokens).length > 0 ? { tokens } : {}), ...(offScale.length > 0 ? { offScale } : {}) };
 }
 
 /**
@@ -185,11 +276,22 @@ export function formatDesignInspectAnswer(input: { frame: DesignFrame; target: A
       ...(element.source?.component ? { component: element.source.component } : {}),
       ...(element.source?.owners.length ? { owners: element.source.owners } : {}),
       ...(resolved ? { source: resolved.line !== undefined ? `${resolved.path}:${resolved.line}` : resolved.path } : {}),
+      ...(result.tokenSet ? tokenFields(element, result.tokenSet) : {}),
     };
   });
+  const set = result.tokenSet;
+  // Each class's source; "none" means no scale, so its values aren't judged (S230).
+  const body = set
+    ? {
+        matched: result.matched,
+        tokenSources: tokenSourcesLine(set),
+        tokenScales: Object.fromEntries(TOKEN_CLASSES.map((cls) => [cls, set.scales[cls].source])),
+        elements,
+      }
+    : { matched: result.matched, elements };
   return [
     `Frame ${frame.id}, ${route} at ${viewport.width}×${viewport.height} (${look}), a fresh load.`,
-    fenceAsData("Page-reported element values", JSON.stringify({ matched: result.matched, elements }, null, 2)),
+    fenceAsData("Page-reported element values", JSON.stringify(body, null, 2)),
     DESIGN_INSPECT_PAGE_DATA_LINE,
   ].join("\n");
 }
