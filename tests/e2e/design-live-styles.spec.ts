@@ -4,8 +4,8 @@
 // its root DESIGN.md (light and dark primaries, an accent, a generic, a
 // missing and a hostile font family, one radius, one spacing, a component
 // with an unresolved reference, two prose sections and a `motion` key).
-// Cases C and D seed root CSS variables that only exist while the page runs
-// (`seedRuntimeRootStyle`). Aiden's calls come from the fake model; the
+// Case C reads 5a's /tokens route's root CSS variables; case D seeds root CSS
+// variables that only exist while the page runs (`seedRuntimeRootStyle`). Aiden's calls come from the fake model; the
 // person's gestures are pressed from the keyboard where the frame needs it.
 //
 // Screenshots: set AIDEN_DESIGN_SCREENSHOTS to a folder, and each shot is
@@ -500,16 +500,14 @@ live(
     live.slow();
     const { page, workspaceDir, lmStudio } = aiden;
     await seedFixture(workspaceDir, FIXTURE);
-    await seedRuntimeRootStyle(workspaceDir);
     const { chatId } = await openLiveChat(aiden, "Styles: no DESIGN.md");
-    // C uses `/` with case D's runtime-only :root style, because 5a's `/tokens`
-    // fixture route isn't on this branch (dependency D10).
+    // 5a's /tokens route (D10): its tokens.css sets --color-primary, --spacing-md and --radius-md on :root.
     await placeFrames(
       aiden,
-      [{ title: "/", route: "/" }],
-      "Styles test: put the home route on the canvas.",
+      [{ title: "/tokens", route: "/tokens" }],
+      "Styles test: put the tokens route on the canvas.",
     );
-    await expect(inside(page, "/").locator("#site-footer")).toHaveText("Made with the fixture", {
+    await expect(inside(page, "/tokens").locator("#tokens-title")).toHaveText("Tokens", {
       timeout: 30_000,
     });
     await waitForToastsToClear(page);
@@ -518,11 +516,11 @@ live(
 
     // The header names the live frame the variables come from, by its title (S239).
     await expect(nodeOf(page, stylesId)).toContainText(
-      /From the running app[’']s CSS variables \(\/\)/u,
+      /From the running app[’']s CSS variables \(\/tokens\)/u,
       { timeout: 15_000 },
     );
-    await expect(region).toContainText("--color-live");
-    await expect(region).toContainText(/#123456/iu);
+    await expect(region).toContainText("--color-primary");
+    await expect(region).toContainText(/#1b1c1e/iu);
     await expect(region).toContainText("--spacing-md");
     await expect(region).toContainText(/16\s?px/u);
     await expect(draftButton(page)).toBeVisible();
@@ -534,7 +532,7 @@ live(
       "Start the app and show one of its pages to see its CSS variables.",
       { timeout: 15_000 },
     );
-    await expect(region).not.toContainText("--color-live");
+    await expect(region).not.toContainText("--color-primary");
 
     // Draft DESIGN.md adds a draft chip and moves to the composer; the message carries the entry.
     await draftButton(page).focus();

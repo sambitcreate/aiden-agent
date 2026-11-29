@@ -1189,7 +1189,7 @@ Built 2026-11-29 on `t3/design-mode-v2-p5b`, no PR yet. Task 15 (docs, memory an
   - A frame saved just before leaving design mode isn't taken back (S241): frames aren't files.
   - The placement runs inside `settle`, right after the first written target's report.
 - **Task 13.** `tests/e2e/design-live-styles.spec.ts`, 7 tests: A + F + G + J, B (Watch), C, D, E, H + I, and two apps.
-  - Case C runs on `/`, with case D's runtime `:root` seed, because D10 isn't built.
+  - Case C first ran on `/` with case D's runtime `:root` seed, because D10 wasn't built; after 5a's `810d44d2a` merged in (`927aaa439`), it uses `/tokens` as planned.
   - 0.4.0 reports the `motion` key as `token-like-ignored`, not `unknown-key`. Hex is lowercase in the frame.
   - Case D: the fake model can't write the draft's text, so the turn runs `design_system draft`, then `write_file` of the fixture `DESIGN.md`, and the draft's text is checked from the tool result. Its second turn deletes `DESIGN.md` first.
   - The path, the lint counts and the CSS-variables line sit in the frame's title row (its chrome).
