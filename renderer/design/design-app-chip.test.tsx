@@ -627,6 +627,29 @@ test("3d: a Retry that meets the same missing Node is announced again", async ()
   await until(() => assert.equal(liveRegion(), said));
 });
 
+test("3d: the scaffold card that Add design app… raises keeps focus once the menu has closed", async () => {
+  const asked = pending<unknown>();
+  mount(NO_WEB_APP({ offer: "starter", folder: "design-app" }), {
+    "designApp:scaffold": () => {
+      // Main raises the card in this window, and the card takes focus on Not now as it mounts.
+      queueMicrotask(() => {
+        const notNow = document.createElement("button");
+        notNow.textContent = "Not now";
+        document.body.append(notNow);
+        notNow.focus();
+      });
+      return asked.promise;
+    },
+  }, { pageId: "page-1" });
+  await choose(await openMenu(), "Add design app…");
+  await until(() => assert.equal(screen.queryByRole("menu") === null, true));
+  // The menu's return-focus runs in a timeout once it has unmounted.
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+  assert.equal(document.activeElement?.textContent, "Not now", "Enter presses the card's Not now, not the chip");
+  await act(async () => asked.resolve({ status: "problem", problem: { problem: "consent-declined" } }));
+  for (const stray of document.querySelectorAll("body > button")) stray.remove();
+});
+
 test("3d: while a scaffold is on its way, the menu offers neither Add design app… nor Retry, and the trigger says so", async () => {
   const asked = pending<unknown>();
   mount(NO_WEB_APP({ offer: "starter", folder: "design-app" }), { "designApp:scaffold": () => asked.promise }, { pageId: "page-1" });
