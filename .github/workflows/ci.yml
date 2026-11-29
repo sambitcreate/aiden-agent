@@ -844,7 +844,10 @@ jobs:
 
       - name: Run Pi extension, Linux contract, and native helper tests
         if: ${{ needs.changes.outputs.linux == 'true' }}
-        run: npm run test:pi-extensions && npm run test:linux-contracts && npm run test:linux-native
+        run: |
+          npm run test:pi-extensions
+          npm run test:linux-contracts
+          npm run test:linux-native
 
       - name: Verify Bot authority with an isolated persistent keyring
         if: ${{ needs.changes.outputs.linux == 'true' }}
@@ -1095,7 +1098,11 @@ jobs:
         run: npm ci
 
       - name: Verify Fedora Pi extensions, contracts, and native helpers
-        run: npm run type-check && npm run test:pi-extensions && npm run test:linux-contracts && npm run test:linux-native
+        run: |
+          npm run type-check
+          npm run test:pi-extensions
+          npm run test:linux-contracts
+          npm run test:linux-native
 
       - name: Download baseline-verified RPM
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e

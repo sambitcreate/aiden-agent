@@ -235,12 +235,20 @@ test("workflow-owned scripts count only while a workflow still invokes them", ()
   const workflows = readWorkflows().replaceAll("npm run test:linux-native", "npm run test:linux-native-removed");
   assert.throws(() => validateRegistry({ workflows }), /not invoked by any workflow: test:linux-native/u);
 
-  // Comments, echo commands, failure-only steps, and `||` fallbacks do not count as workflow execution.
+  // Comments, echo commands, conditional/fallback/pipeline/subshell/background/dead-code
+  // shell constructs, and non-executing Actions step/job conditions do not count as execution.
   for (const replacement of [
     "# npm run test:form-fill:native",
     "echo npm run test:form-fill:native",
     "true || npm run test:form-fill:native",
+    "npm run test:form-fill:native || true",
+    "false && npm run test:form-fill:native",
+    "npm run test:form-fill:native | true",
+    "npm run test:form-fill:native &",
+    "(npm run test:form-fill:native)",
     "if false; then npm run test:form-fill:native; fi",
+    "exit 0; npm run test:form-fill:native",
+    "set +e; npm run test:form-fill:native",
   ]) {
     const spoofedWorkflows = readWorkflows().replaceAll("npm run test:form-fill:native", replacement);
     assert.throws(
@@ -249,12 +257,47 @@ test("workflow-owned scripts count only while a workflow still invokes them", ()
     );
   }
 
-  const failureStepWorkflows = readWorkflows().replaceAll(
-    "run: npm run test:foreground-file-tools:electron",
-    "if: failure()\n        run: npm run test:foreground-file-tools:electron",
+  for (const multilineRun of [
+    "          false &&\n            npm run test:form-fill:native",
+    "          { npm run test:form-fill:native; } || true",
+    "          f() {\n            npm run test:form-fill:native\n          }",
+  ]) {
+    const multilineWorkflows = readWorkflows().replaceAll(
+      "run: npm run test:form-fill:native",
+      `run: |\n${multilineRun}`,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: multilineWorkflows }),
+      /not invoked by any workflow: test:form-fill:native/u,
+    );
+  }
+
+  for (const skippedStepGuard of [
+    "if: failure()",
+    "if: false",
+    'if: "false"',
+    "if: ${{ false }}",
+    "if: ${{ !true }}",
+    "if: ${{ 0 }}",
+    "if: ${{ false && needs.changes.outputs.desktop == 'true' }}",
+    "continue-on-error: true",
+  ]) {
+    const skippedStepWorkflows = readWorkflows().replaceAll(
+      "run: npm run test:foreground-file-tools:electron",
+      `${skippedStepGuard}\n        run: npm run test:foreground-file-tools:electron`,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: skippedStepWorkflows }),
+      /not invoked by any workflow: test:foreground-file-tools:electron/u,
+    );
+  }
+
+  const skippedJobWorkflows = readWorkflows().replace(
+    "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, build]\n    if: ${{ needs.changes.outputs.desktop == 'true' }}",
+    "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, build]\n    if: false",
   );
   assert.throws(
-    () => validateRegistry({ workflows: failureStepWorkflows }),
+    () => validateRegistry({ workflows: skippedJobWorkflows }),
     /not invoked by any workflow: test:foreground-file-tools:electron/u,
   );
 });
@@ -509,6 +552,25 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
     /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
   );
 
+  // Disabling the iOS UI test step or gating xcodebuild behind `false &&` fails closed.
+  const disabledIosStepWorkflows = readWorkflows().replace(
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-",
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        if: false\n        run: >-",
+  );
+  assert.throws(
+    () => validateRegistry({ workflows: disabledIosStepWorkflows }),
+    /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+  );
+
+  const conditionalIosRunWorkflows = readWorkflows().replace(
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-\n          xcodebuild test-without-building",
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-\n          false && xcodebuild test-without-building",
+  );
+  assert.throws(
+    () => validateRegistry({ workflows: conditionalIosRunWorkflows }),
+    /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+  );
+
   // Removing -only-testing for AidenWorkspaceHTMLUITests from both iOS jobs fails closed as unrun.
   const withoutHtmlWorkflows = readWorkflows().replaceAll(
     "-only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests",
@@ -609,11 +671,18 @@ test("CLI test files and server-bundle packaging workflows fail closed when CLI 
     /packs packages\/cli without building a keyless bundle and running CLI tests before cli:dist and npm pack/u,
   );
 
-  // Shell comments, echo commands, and fallback branches cannot spoof the keyless CLI build/test gate.
+  // Shell comments, echo commands, conditional/fallback/pipeline/dead-code branches,
+  // and statically skipped Actions steps cannot spoof the keyless CLI build/test gate.
   for (const spoofedRun of [
     "          # npm run cli:build\n          # npm --prefix packages/cli test",
     "          echo npm run cli:build\n          echo npm --prefix packages/cli test",
     "          npm run cli:build\n          true || npm --prefix packages/cli test",
+    "          npm run cli:build\n          npm --prefix packages/cli test || true",
+    "          false && npm run cli:build\n          false && npm --prefix packages/cli test\n          true",
+    "          npm run cli:build\n          false && npm --prefix packages/cli test\n          true",
+    "          false && npm run cli:build\n          npm --prefix packages/cli test",
+    "          npm run cli:build\n          exit 0\n          npm --prefix packages/cli test",
+    "          npm run cli:build\n          set +e\n          npm --prefix packages/cli test",
   ]) {
     const spoofedCliWorkflow = readWorkflows().replace(
       "          npm run cli:build\n          npm --prefix packages/cli test",
@@ -621,6 +690,24 @@ test("CLI test files and server-bundle packaging workflows fail closed when CLI 
     );
     assert.throws(
       () => validateRegistry({ workflows: spoofedCliWorkflow }),
+      /packs packages\/cli without building a keyless bundle and running CLI tests before cli:dist and npm pack/u,
+    );
+  }
+
+  for (const skippedStepGuard of [
+    "if: false",
+    'if: "false"',
+    "if: ${{ false }}",
+    "if: ${{ false && github.ref == 'refs/heads/main' }}",
+    "if: failure()",
+    "continue-on-error: true",
+  ]) {
+    const skippedCliStepWorkflow = readWorkflows().replace(
+      "      - name: Build and test the keyless server bundle\n        run: |",
+      `      - name: Build and test the keyless server bundle\n        ${skippedStepGuard}\n        run: |`,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: skippedCliStepWorkflow }),
       /packs packages\/cli without building a keyless bundle and running CLI tests before cli:dist and npm pack/u,
     );
   }

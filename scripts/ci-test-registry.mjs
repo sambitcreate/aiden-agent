@@ -929,14 +929,313 @@ function parseWorkflowDocuments(workflows) {
   return parsedDocs;
 }
 
-function isFailureOnlyCondition(condition) {
-  if (typeof condition !== "string") return false;
-  return /\b(?:failure|cancelled)\s*\(\s*\)/u.test(condition);
+function toActionsBoolean(value) {
+  if (value === null || value === false || value === 0 || value === "") return false;
+  if (typeof value === "number" && Number.isNaN(value)) return false;
+  return true;
+}
+
+function toActionsNumber(value) {
+  if (value === null || value === false || value === "") return 0;
+  if (value === true) return 1;
+  if (typeof value === "number") return value;
+  const parsed = Number(value);
+  return Number.isNaN(parsed) ? Number.NaN : parsed;
+}
+
+function actionsEquals(left, right) {
+  if (typeof left === "string" && typeof right === "string") {
+    return left.toLowerCase() === right.toLowerCase();
+  }
+  if (typeof left === typeof right) {
+    return left === right;
+  }
+  return toActionsNumber(left) === toActionsNumber(right);
+}
+
+function tokenizeActionsExpression(source) {
+  const tokens = [];
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    if (/\s/u.test(ch)) {
+      i += 1;
+      continue;
+    }
+    const two = source.slice(i, i + 2);
+    if (two === "&&" || two === "||" || two === "==" || two === "!=" || two === "<=" || two === ">=") {
+      tokens.push({ type: "op", value: two });
+      i += 2;
+      continue;
+    }
+    if ("!<>()[],.*-".includes(ch)) {
+      tokens.push({ type: "op", value: ch });
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      let value = "";
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === "'") {
+          if (source[i + 1] === "'") {
+            value += "'";
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        value += source[i];
+        i += 1;
+      }
+      tokens.push({ type: "string", value });
+      continue;
+    }
+    if (/\d/u.test(ch)) {
+      const match = /^(?:0x[0-9a-f]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?)/iu.exec(source.slice(i));
+      if (!match) return null;
+      tokens.push({ type: "number", value: Number(match[0]) });
+      i += match[0].length;
+      continue;
+    }
+    if (/[A-Za-z_]/u.test(ch)) {
+      const match = /^[A-Za-z_][A-Za-z0-9_-]*/u.exec(source.slice(i));
+      if (!match) return null;
+      tokens.push({ type: "ident", value: match[0] });
+      i += match[0].length;
+      continue;
+    }
+    return null;
+  }
+  return tokens;
+}
+
+/**
+ * Statically evaluates a GitHub Actions `if:` condition under a normal passing
+ * run (`success()` / `always()` true; `failure()` / `cancelled()` false).
+ * Returns `{ known: true, value }` when statically decidable, or
+ * `{ known: false }` when runtime-dependent.
+ */
+function evaluateStaticActionsExpression(condition) {
+  if (condition === undefined) return { known: true, value: true };
+  if (condition === null || typeof condition === "boolean" || typeof condition === "number") {
+    return { known: true, value: condition };
+  }
+  if (typeof condition !== "string") return { known: false };
+
+  let expr = condition.trim();
+  if (expr.length === 0) return { known: true, value: false };
+  if (expr.startsWith("${{") && expr.endsWith("}}")) {
+    const inner = expr.slice(3, -2);
+    if (!inner.includes("}}")) {
+      expr = inner.trim();
+    }
+  }
+  if (expr.length === 0) return { known: true, value: false };
+
+  const tokens = tokenizeActionsExpression(expr);
+  if (!tokens || tokens.length === 0) return { known: false };
+
+  let pos = 0;
+  const peek = () => tokens[pos] ?? null;
+  const consume = () => tokens[pos++] ?? null;
+
+  const parseOr = () => {
+    let left = parseAnd();
+    while (peek()?.type === "op" && peek().value === "||") {
+      consume();
+      const right = parseAnd();
+      if (left.known && toActionsBoolean(left.value)) {
+        left = { known: true, value: left.value };
+      } else if (right.known && toActionsBoolean(right.value)) {
+        left = { known: true, value: right.value };
+      } else if (left.known && right.known) {
+        left = { known: true, value: false };
+      } else {
+        left = { known: false };
+      }
+    }
+    return left;
+  };
+
+  const parseAnd = () => {
+    let left = parseEquality();
+    while (peek()?.type === "op" && peek().value === "&&") {
+      consume();
+      const right = parseEquality();
+      if (left.known && !toActionsBoolean(left.value)) {
+        left = { known: true, value: false };
+      } else if (right.known && !toActionsBoolean(right.value)) {
+        left = { known: true, value: false };
+      } else if (left.known && right.known) {
+        left = { known: true, value: right.value };
+      } else {
+        left = { known: false };
+      }
+    }
+    return left;
+  };
+
+  const parseEquality = () => {
+    let left = parseRelational();
+    while (peek()?.type === "op" && (peek().value === "==" || peek().value === "!=")) {
+      const op = consume().value;
+      const right = parseRelational();
+      if (left.known && right.known) {
+        const equal = actionsEquals(left.value, right.value);
+        left = { known: true, value: op === "==" ? equal : !equal };
+      } else {
+        left = { known: false };
+      }
+    }
+    return left;
+  };
+
+  const parseRelational = () => {
+    let left = parseUnary();
+    while (peek()?.type === "op" && (peek().value === "<" || peek().value === "<=" || peek().value === ">" || peek().value === ">=")) {
+      const op = consume().value;
+      const right = parseUnary();
+      if (left.known && right.known) {
+        const a = toActionsNumber(left.value);
+        const b = toActionsNumber(right.value);
+        const result =
+          op === "<" ? a < b :
+          op === "<=" ? a <= b :
+          op === ">" ? a > b :
+          a >= b;
+        left = { known: true, value: result };
+      } else {
+        left = { known: false };
+      }
+    }
+    return left;
+  };
+
+  const parseUnary = () => {
+    if (peek()?.type === "op" && peek().value === "!") {
+      consume();
+      const operand = parseUnary();
+      return operand.known
+        ? { known: true, value: !toActionsBoolean(operand.value) }
+        : { known: false };
+    }
+    if (peek()?.type === "op" && peek().value === "-") {
+      consume();
+      const operand = parseUnary();
+      return operand.known
+        ? { known: true, value: -toActionsNumber(operand.value) }
+        : { known: false };
+    }
+    return parsePostfix();
+  };
+
+  const parsePostfix = () => {
+    let result = parsePrimary();
+    while (peek()?.type === "op" && (peek().value === "." || peek().value === "[")) {
+      const op = consume().value;
+      if (op === ".") {
+        if (peek()?.type === "ident" || (peek()?.type === "op" && peek().value === "*")) {
+          consume();
+        }
+        result = { known: false };
+      } else {
+        parseOr();
+        if (peek()?.type === "op" && peek().value === "]") consume();
+        result = { known: false };
+      }
+    }
+    return result;
+  };
+
+  const parsePrimary = () => {
+    const tok = peek();
+    if (!tok) return { known: false };
+    if (tok.type === "string" || tok.type === "number") {
+      consume();
+      return { known: true, value: tok.value };
+    }
+    if (tok.type === "op" && tok.value === "(") {
+      consume();
+      const inner = parseOr();
+      if (peek()?.type === "op" && peek().value === ")") consume();
+      return inner;
+    }
+    if (tok.type === "ident") {
+      consume();
+      const lower = tok.value.toLowerCase();
+      if (peek()?.type === "op" && peek().value === "(") {
+        consume();
+        let argCount = 0;
+        while (peek() && !(peek().type === "op" && peek().value === ")")) {
+          parseOr();
+          argCount += 1;
+          if (peek()?.type === "op" && peek().value === ",") consume();
+          else break;
+        }
+        if (peek()?.type === "op" && peek().value === ")") consume();
+        if (argCount === 0) {
+          if (lower === "failure" || lower === "cancelled") return { known: true, value: false };
+          if (lower === "success" || lower === "always") return { known: true, value: true };
+        }
+        return { known: false };
+      }
+      if (lower === "true") return { known: true, value: true };
+      if (lower === "false") return { known: true, value: false };
+      if (lower === "null") return { known: true, value: null };
+      return { known: false };
+    }
+    consume();
+    return { known: false };
+  };
+
+  const result = parseOr();
+  if (pos !== tokens.length) return { known: false };
+  return result;
+}
+
+function isSkippedWorkflowCondition(condition) {
+  const evaluated = evaluateStaticActionsExpression(condition);
+  return evaluated.known && !toActionsBoolean(evaluated.value);
+}
+
+function isContinueOnErrorStep(step) {
+  const value = step?.["continue-on-error"];
+  if (value === undefined) return false;
+  const evaluated = evaluateStaticActionsExpression(value);
+  return evaluated.known && toActionsBoolean(evaluated.value);
 }
 
 const SHELL_CONTROL_OPENERS = new Set(["if", "for", "while", "until", "case"]);
 const SHELL_CONTROL_CLOSERS = new Set(["fi", "done", "esac"]);
 const SHELL_CLAUSE_KEYWORDS = new Set(["then", "elif", "else", "do"]);
+
+function updateErrexitState(args, currentDisabled) {
+  let disabled = currentDisabled;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === "--") break;
+    if (arg === "+o" && args[i + 1] === "errexit") {
+      disabled = true;
+      i += 1;
+      continue;
+    }
+    if (arg === "-o" && args[i + 1] === "errexit") {
+      disabled = false;
+      i += 1;
+      continue;
+    }
+    if (/^\+[A-Za-z]*e[A-Za-z]*$/u.test(arg)) {
+      disabled = true;
+      continue;
+    }
+    if (/^-[A-Za-z]*e[A-Za-z]*$/u.test(arg)) {
+      disabled = false;
+    }
+  }
+  return disabled;
+}
 
 function consumeCommandSubstitution(source, startIndex) {
   let cursor = startIndex + 2;
@@ -982,16 +1281,24 @@ function consumeCommandSubstitution(source, startIndex) {
 
 /**
  * Extracts shell command segments from a GitHub Actions `step.run` script.
- * Strips `#` comments and heredoc bodies, respects quotes/escapes/`$(...)`,
- * and marks fallback (`||`), background (`&`), and shell conditional (`if`,
- * `for`, `while`, `case`) branches as `unconditional: false`.
+ * Strips `#` comments and heredoc bodies, respects quotes/escapes/`$(...)`/backticks,
+ * and marks segments in `&&`/`||` lists, pipelines (`|`), background (`&`),
+ * subshells (`(...)`), brace groups (`{ ... }`), shell conditionals (`if`,
+ * `for`, `while`, `until`, `case`), unreachable commands after `exit`/`return`/`exec`,
+ * and commands run under `set +e` as `unconditional: false`.
  */
 function extractWorkflowShellSegments(runSource) {
   const segments = [];
+  let listSegments = [];
+  let listHasOperator = false;
+  let pendingBinaryOp = false;
   let current = [];
   let token = "";
-  let afterOrFallback = false;
   let controlDepth = 0;
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let terminated = false;
+  let errexitDisabled = false;
   const pendingHeredocs = [];
   let index = 0;
 
@@ -1004,40 +1311,85 @@ function extractWorkflowShellSegments(runSource) {
 
   const pushSegment = () => {
     pushToken();
-    while (current.length > 0 && SHELL_CLAUSE_KEYWORDS.has(current[0])) {
-      current.shift();
-    }
-    while (current.length > 0 && (current[0] === "{" || current[0] === "}")) {
-      current.shift();
+    while (current.length > 0) {
+      if (SHELL_CLAUSE_KEYWORDS.has(current[0])) {
+        current.shift();
+        continue;
+      }
+      if (current[0] === "{") {
+        braceDepth += 1;
+        current.shift();
+        continue;
+      }
+      if (current[0] === "}") {
+        braceDepth = Math.max(0, braceDepth - 1);
+        current.shift();
+        continue;
+      }
+      if (SHELL_CONTROL_CLOSERS.has(current[0])) {
+        controlDepth = Math.max(0, controlDepth - 1);
+        current.shift();
+        continue;
+      }
+      break;
     }
     if (current.length === 0) return;
 
-    const head = current[0];
-    if (SHELL_CONTROL_CLOSERS.has(head)) {
-      controlDepth = Math.max(0, controlDepth - 1);
-      current.shift();
-      while (current.length > 0 && (current[0] === "{" || current[0] === "}")) {
-        current.shift();
-      }
-      if (current.length === 0) return;
+    let closesBraceAfter = false;
+    let opensBraceAfter = false;
+    if (current[current.length - 1] === "{") {
+      current.pop();
+      opensBraceAfter = true;
+    } else if (current[current.length - 1] === "}") {
+      current.pop();
+      closesBraceAfter = true;
     }
 
-    const segmentUnconditional = !afterOrFallback && controlDepth === 0;
-    if (SHELL_CONTROL_OPENERS.has(current[0])) {
+    if (current.length > 0 && SHELL_CONTROL_OPENERS.has(current[0])) {
       controlDepth += 1;
       current = [];
+      if (opensBraceAfter) braceDepth += 1;
+      if (closesBraceAfter) braceDepth = Math.max(0, braceDepth - 1);
       return;
     }
-    if (current[current.length - 1] === "}") {
-      current.pop();
-    }
+
+    const baseUnconditional =
+      controlDepth === 0 &&
+      parenDepth === 0 &&
+      braceDepth === 0 &&
+      !terminated &&
+      !errexitDisabled;
+
     if (current.length > 0) {
-      segments.push({
+      listSegments.push({
         tokens: current,
-        unconditional: segmentUnconditional,
+        baseUnconditional,
       });
     }
     current = [];
+    if (opensBraceAfter) braceDepth += 1;
+    if (closesBraceAfter) braceDepth = Math.max(0, braceDepth - 1);
+  };
+
+  const flushList = () => {
+    for (const entry of listSegments) {
+      const unconditional = entry.baseUnconditional && !listHasOperator;
+      segments.push({
+        tokens: entry.tokens,
+        unconditional,
+      });
+      if (unconditional) {
+        const { index: cmdIndex } = splitEnvironmentAssignments(entry.tokens);
+        const cmd = entry.tokens.slice(cmdIndex);
+        if (cmd[0] === "exit" || cmd[0] === "return" || cmd[0] === "exec") {
+          terminated = true;
+        } else if (cmd[0] === "set") {
+          errexitDisabled = updateErrexitState(cmd.slice(1), errexitDisabled);
+        }
+      }
+    }
+    listSegments = [];
+    listHasOperator = false;
   };
 
   const consumePendingHeredocs = () => {
@@ -1066,12 +1418,14 @@ function extractWorkflowShellSegments(runSource) {
         index += 3;
         continue;
       }
+      pendingBinaryOp = false;
       token += next ?? "";
       index += 2;
       continue;
     }
 
     if (ch === "'") {
+      pendingBinaryOp = false;
       index += 1;
       while (index < runSource.length && runSource[index] !== "'") {
         token += runSource[index];
@@ -1082,6 +1436,7 @@ function extractWorkflowShellSegments(runSource) {
     }
 
     if (ch === '"') {
+      pendingBinaryOp = false;
       index += 1;
       while (index < runSource.length && runSource[index] !== '"') {
         if (runSource[index] === "\\") {
@@ -1106,7 +1461,28 @@ function extractWorkflowShellSegments(runSource) {
       continue;
     }
 
+    if (ch === "`") {
+      pendingBinaryOp = false;
+      token += "`";
+      index += 1;
+      while (index < runSource.length && runSource[index] !== "`") {
+        if (runSource[index] === "\\") {
+          token += runSource.slice(index, index + 2);
+          index += 2;
+          continue;
+        }
+        token += runSource[index];
+        index += 1;
+      }
+      if (runSource[index] === "`") {
+        token += "`";
+        index += 1;
+      }
+      continue;
+    }
+
     if (ch === "$" && next === "(") {
+      pendingBinaryOp = false;
       const endSub = consumeCommandSubstitution(runSource, index);
       token += runSource.slice(index, endSub);
       index = endSub;
@@ -1120,7 +1496,9 @@ function extractWorkflowShellSegments(runSource) {
 
     if (ch === "\n") {
       pushSegment();
-      afterOrFallback = false;
+      if (!pendingBinaryOp) {
+        flushList();
+      }
       index += 1;
       consumePendingHeredocs();
       continue;
@@ -1134,32 +1512,55 @@ function extractWorkflowShellSegments(runSource) {
 
     if (ch === ";") {
       pushSegment();
-      afterOrFallback = false;
+      flushList();
+      pendingBinaryOp = false;
+      index += 1;
+      continue;
+    }
+
+    if (ch === "(") {
+      pushSegment();
+      pendingBinaryOp = false;
+      parenDepth += 1;
+      index += 1;
+      continue;
+    }
+
+    if (ch === ")") {
+      pushSegment();
+      pendingBinaryOp = false;
+      parenDepth = Math.max(0, parenDepth - 1);
       index += 1;
       continue;
     }
 
     if (ch === "&" && next === "&") {
       pushSegment();
+      listHasOperator = true;
+      pendingBinaryOp = true;
       index += 2;
       continue;
     }
 
     if (ch === "|" && next === "|") {
       pushSegment();
-      afterOrFallback = true;
+      listHasOperator = true;
+      pendingBinaryOp = true;
       index += 2;
       continue;
     }
 
     if (ch === "|") {
       pushSegment();
+      listHasOperator = true;
+      pendingBinaryOp = true;
       index += 1;
       continue;
     }
 
     if (ch === "<" && next === "<" && runSource[index + 2] !== "<") {
       pushToken();
+      pendingBinaryOp = false;
       index += 2;
       let stripTabs = false;
       if (runSource[index] === "-") {
@@ -1170,7 +1571,7 @@ function extractWorkflowShellSegments(runSource) {
         index += 1;
       }
       let delimiter = "";
-      while (index < runSource.length && !/[\s;|&<>]/u.test(runSource[index])) {
+      while (index < runSource.length && !/[\s;|&<>()]/u.test(runSource[index])) {
         if (runSource[index] === "'" || runSource[index] === '"') {
           const quote = runSource[index];
           index += 1;
@@ -1198,6 +1599,7 @@ function extractWorkflowShellSegments(runSource) {
     if (ch === ">" || ch === "<") {
       if (/^\d+$/u.test(token)) token = "";
       else pushToken();
+      pendingBinaryOp = false;
       if (runSource.startsWith("<<<", index)) index += 3;
       else if (next === ">" || next === "<" || next === "&") index += 2;
       else index += 1;
@@ -1206,16 +1608,20 @@ function extractWorkflowShellSegments(runSource) {
 
     if (ch === "&") {
       pushSegment();
-      afterOrFallback = true;
+      listHasOperator = true;
+      flushList();
+      pendingBinaryOp = false;
       index += 1;
       continue;
     }
 
+    pendingBinaryOp = false;
     token += ch;
     index += 1;
   }
 
   pushSegment();
+  flushList();
   return segments;
 }
 
@@ -1236,9 +1642,9 @@ function collectInvokedWorkflowNpmScripts(workflowDocs) {
   const invoked = new Set();
   for (const parsed of workflowDocs) {
     for (const job of Object.values(parsed?.jobs ?? {})) {
-      if (isFailureOnlyCondition(job?.if)) continue;
+      if (isSkippedWorkflowCondition(job?.if)) continue;
       for (const step of job?.steps ?? []) {
-        if (isFailureOnlyCondition(step?.if)) continue;
+        if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorStep(step)) continue;
         if (typeof step?.run !== "string") continue;
         for (const segment of extractWorkflowShellSegments(step.run)) {
           if (!segment.unconditional) continue;
@@ -1537,9 +1943,9 @@ function collectJobIosUiTests(job, discoveredIosUi) {
   const knownTests = new Set(discoveredIosUi.tests);
   const covered = new Set();
 
-  if (isFailureOnlyCondition(job?.if)) return covered;
+  if (isSkippedWorkflowCondition(job?.if)) return covered;
   for (const step of job?.steps ?? []) {
-    if (isFailureOnlyCondition(step?.if)) continue;
+    if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorStep(step)) continue;
     if (typeof step?.run !== "string") continue;
     for (const segment of extractWorkflowShellSegments(step.run)) {
       if (!segment.unconditional) continue;
@@ -1802,7 +2208,7 @@ function validateCliInventory({ cliManifest, discoveredCliFiles, workflowDocs })
 
       for (let stepIndex = 0; stepIndex < upperBound; stepIndex += 1) {
         const step = steps[stepIndex];
-        if (isFailureOnlyCondition(step?.if)) continue;
+        if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorStep(step)) continue;
         if (typeof step?.run !== "string" || step.run.length === 0) continue;
 
         const stepEnvHasPosthogKey =
