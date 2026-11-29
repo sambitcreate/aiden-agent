@@ -22,10 +22,20 @@ struct AidenWorkspaceGitView: View {
     @State private var worktreeBranch = ""
     @State private var worktreeName = ""
     @State private var isShowingNewWorktree = false
+    /// Opened from a run's Commit: the message field takes the caret once the
+    /// first review lands and can be committed, never before it.
+    let opensCommitWhenReady: Bool
+    @State private var focusesMessage = false
 
-    init(coordinator: AidenRemoteCoordinator, workspace: AidenWorkspace, context: AidenRemoteRequestContext) {
+    init(
+        coordinator: AidenRemoteCoordinator,
+        workspace: AidenWorkspace,
+        context: AidenRemoteRequestContext,
+        opensCommitWhenReady: Bool = false
+    ) {
         self.coordinator = coordinator
         self.workspace = workspace
+        self.opensCommitWhenReady = opensCommitWhenReady
         target = AidenWorkspaceGitTarget(coordinator: coordinator, context: context)
         _model = State(initialValue: AidenWorkspaceGitModel(haptics: coordinator.haptics))
     }
@@ -77,10 +87,14 @@ struct AidenWorkspaceGitView: View {
             onRetry: { Task { await refresh() } },
             notice: notice,
             onOpenFile: { file in openDiff(fileId: file.id, comparisonMode: false) },
+            focusesMessage: focusesMessage,
             onCommit: { isConfirmingCommit = true }
         )
         .refreshable { await refresh() }
-        .task { await refresh() }
+        .task {
+            await refresh()
+            if opensCommitWhenReady, model.canCommitReviewedChanges { focusesMessage = true }
+        }
         .onAppear { model.setHapticsActive(true) }
         .onDisappear { model.setHapticsActive(false) }
         .onChange(of: files) { _, files in scope = AidenGitCommitScope.resolved(scope, for: files) }
@@ -358,9 +372,13 @@ struct AidenWorkspaceGitView: View {
             // Clear only the message that was committed: a refresh that failed
             // afterwards doesn't undo the commit, and words typed while it ran
             // are a new message.
-            guard committed, coordinator.holds(context),
-                  commitMessage.trimmingCharacters(in: .whitespacesAndNewlines) == message else { return }
-            commitMessage = ""
+            guard coordinator.holds(context) else { return }
+            if committed, commitMessage.trimmingCharacters(in: .whitespacesAndNewlines) == message {
+                commitMessage = ""
+            }
+            // The workspace's uncommitted count drives the Git badge and a
+            // chat's run-changes card.
+            await target.refreshWorkspaces()
         }
     }
 

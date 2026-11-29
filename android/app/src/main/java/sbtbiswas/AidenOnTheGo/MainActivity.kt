@@ -391,6 +391,9 @@ class MainActivity : ComponentActivity() {
                                     onNavigateToChat = { chatId -> push(AidenScreen.ChatDetail(chatId)) },
                                     onNavigateToBotProfile = { botId -> push(AidenScreen.BotProfile(botId)) },
                                     botDeleter = AidenRemoteBotDeleter,
+                                    onNavigateToGit = { workspaceId, opensCommit ->
+                                        push(AidenScreen.WorkspaceGit(workspaceId, opensCommit))
+                                    },
                                     onNavigateBack = navigator::back
                                 )
                             }
@@ -490,6 +493,7 @@ class MainActivity : ComponentActivity() {
                             is AidenScreen.WorkspaceGit -> {
                                 AidenGitScreen(
                                     workspaceId = screen.workspaceId,
+                                    opensCommitWhenReady = screen.opensCommit,
                                     coordinator = coordinator,
                                     onNavigateBack = navigator::back
                                 )

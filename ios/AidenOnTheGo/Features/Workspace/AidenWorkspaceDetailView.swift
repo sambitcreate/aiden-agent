@@ -5,6 +5,8 @@ struct AidenWorkspaceDetailView: View {
     let workspace: AidenWorkspace
     /// The workspace's own machine, which its chats and Settings read and write.
     let owner: AidenRemoteRequestContext
+    /// What each of the workspace's chats is doing, from the Inbox.
+    let chatRowStates: [String: AidenChatRowState]
     let onRemoved: () -> Void
     let onChatUpdated: @MainActor (AidenChat) -> Void
     let onChatRemoved: @MainActor (String) -> Void
@@ -15,6 +17,7 @@ struct AidenWorkspaceDetailView: View {
         coordinator: AidenRemoteCoordinator,
         workspace: AidenWorkspace,
         owner: AidenRemoteRequestContext,
+        chatRowStates: [String: AidenChatRowState] = [:],
         onRemoved: @escaping () -> Void,
         onChatUpdated: @escaping @MainActor (AidenChat) -> Void = { _ in },
         onChatRemoved: @escaping @MainActor (String) -> Void = { _ in },
@@ -23,6 +26,7 @@ struct AidenWorkspaceDetailView: View {
         self.coordinator = coordinator
         self.workspace = workspace
         self.owner = owner
+        self.chatRowStates = chatRowStates
         self.onRemoved = onRemoved
         self.onChatUpdated = onChatUpdated
         self.onChatRemoved = onChatRemoved
@@ -38,12 +42,11 @@ struct AidenWorkspaceDetailView: View {
             coordinator: coordinator,
             workspace: workspace,
             owner: owner,
+            rowStates: chatRowStates,
             onChatUpdated: onChatUpdated,
             onChatRemoved: onChatRemoved,
             onOpenChat: onOpenChat
         )
-        .navigationTitle(workspace.name)
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {

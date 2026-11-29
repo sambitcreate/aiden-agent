@@ -104,6 +104,10 @@ struct AidenComposerPrimaryAction: View {
     var onTalkTap: () -> Void = {}
     var onHoldBegan: () -> Void = {}
     var onHoldEnded: () -> Void = {}
+    /// The surface's own VoiceOver name for Send ("Send message") or Stop
+    /// ("Stop response"), in place of the plain one.
+    var sendLabel: String? = nil
+    var stopLabel: String? = nil
 
     @AidenComposerActionSize private var actionSize
     @Environment(\.aidenPalette) private var palette
@@ -147,8 +151,8 @@ struct AidenComposerPrimaryAction: View {
 
     private var label: Text {
         switch state {
-        case .send: Text("Send")
-        case .stop: Text("Stop")
+        case .send: sendLabel.map { Text($0) } ?? Text("Send")
+        case .stop: stopLabel.map { Text($0) } ?? Text("Stop")
         case .talk: Text("Talk")
         case .recording: Text("Stop recording")
         }

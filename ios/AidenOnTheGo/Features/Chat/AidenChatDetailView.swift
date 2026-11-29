@@ -261,6 +261,8 @@ struct AidenChatDetailView: View {
     @Environment(\.aidenConversationMachine) private var conversationMachine
     @State private var workspaceFileReference: String?
     @State private var showsWorkspaceFile = false
+    /// The latest run's Review or Commit, opened over the chat.
+    @State private var runGitSheet: AidenRunGitSheet?
     @State private var progressSheet: AidenProgressSheet?
     @State private var follow: AidenTranscriptFollowController
     /// The one settled message whose footer a tap has shown.
@@ -363,6 +365,21 @@ struct AidenChatDetailView: View {
 
     private var workspace: AidenWorkspace? {
         model.ownerWorkspace
+    }
+
+    /// Review, and Commit with `git:write`, under the latest run's edits: a
+    /// workspace chat with a folder on a Mac that shares Git, between runs.
+    /// Once the Mac reports a clean working tree (after a commit, here or on
+    /// the Mac) the card has nothing left to offer and goes.
+    private var runChangesActions: AidenRunChangesActions? {
+        guard coordinator != nil, model.chat.botId == nil, workspace?.hasFolder == true,
+              !model.isStreaming, workspace?.git?.uncommitted != 0,
+              let capabilities = model.ownerServer?.capabilities, capabilities.contains(.gitRead) else { return nil }
+        let canCommit = allowsMutations && !model.isReadOnlyPresentation && capabilities.contains(.gitWrite)
+        return AidenRunChangesActions(
+            onReview: { runGitSheet = .review },
+            onCommit: canCommit ? { runGitSheet = .commit } : nil
+        )
     }
 
     /// `./relative` links open the chat's workspace file only in a workspace
@@ -485,6 +502,18 @@ struct AidenChatDetailView: View {
         .sheet(isPresented: $showsWorkspaceFile) {
             if let coordinator, let workspace {
                 NavigationStack { AidenWorkspaceFilesView(coordinator: coordinator, workspace: workspace, owner: model.owner, initialReference: workspaceFileReference) }
+            }
+        }
+        .sheet(item: $runGitSheet) { sheet in
+            if let coordinator, let workspace {
+                NavigationStack {
+                    AidenWorkspaceGitView(
+                        coordinator: coordinator,
+                        workspace: workspace,
+                        context: model.owner,
+                        opensCommitWhenReady: sheet == .commit
+                    )
+                }
             }
         }
         .sheet(item: $botSheet) { botSheetContent($0) }
@@ -845,6 +874,7 @@ struct AidenChatDetailView: View {
                     _ = model.appendVisualPrompt(prompt)
                 },
                 browserRecordingsAvailable: model.supportsBrowserRecordings,
+                runChangesActions: runChangesActions,
                 onRowFrame: { [parts, rowFrameScreen] id, frame in
                     // The place's row measured at a new height after the
                     // reader was brought back: bring them back again, or an
@@ -1057,6 +1087,7 @@ struct AidenChatDetailView: View {
             canReadAgents: model.canReadAgentRoster,
             taskIsStale: model.isTaskProgressStale,
             agentIsStale: model.isAgentRosterStale,
+            isRunning: model.isStreaming,
             openTasks: { progressSheet = .tasks },
             openAgents: { progressSheet = .agents }
         )

@@ -73,9 +73,13 @@ struct AidenGitReviewScreen: View {
     /// only show what the commit takes.
     var onToggleFile: ((AidenGitReviewFile) -> Void)?
     var onOpenFile: ((AidenGitReviewFile) -> Void)?
+    /// True once the page should put the caret in the message field, as when
+    /// a run's Commit opened it and the review can be committed.
+    var focusesMessage = false
     let onCommit: () -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @FocusState private var isMessageFocused: Bool
 
     init(
         branch: String,
@@ -91,6 +95,7 @@ struct AidenGitReviewScreen: View {
         notice: String? = nil,
         onToggleFile: ((AidenGitReviewFile) -> Void)? = nil,
         onOpenFile: ((AidenGitReviewFile) -> Void)? = nil,
+        focusesMessage: Bool = false,
         onCommit: @escaping () -> Void
     ) {
         self.branch = branch
@@ -106,6 +111,7 @@ struct AidenGitReviewScreen: View {
         self.notice = notice
         self.onToggleFile = onToggleFile
         self.onOpenFile = onOpenFile
+        self.focusesMessage = focusesMessage
         self.onCommit = onCommit
     }
 
@@ -222,6 +228,10 @@ struct AidenGitReviewScreen: View {
             )
             .accessibilityLabel("Commit message")
             .accessibilityIdentifier("git-commit-message")
+            .focused($isMessageFocused)
+            .onChange(of: focusesMessage, initial: true) { _, focuses in
+                if focuses { isMessageFocused = true }
+            }
     }
 }
 

@@ -20,17 +20,38 @@ struct AidenChronologicalTranscript: View {
     /// Tells one run's groups from another's in the expansion state: the run's
     /// generation ID, which is the same for the live reply and the settled one.
     let groupScope: String
+    /// A settled coding reply folds its work into one line above the answer
+    /// (`AidenRunFold`); the live reply never folds.
+    var foldsRun = false
+    /// How long the settled run took, from the Mac's timeline.
+    var workedSeconds: TimeInterval? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(rows.groupedForDisplay(scope: groupScope, active: active)) { block in
-                switch block {
-                case .row(let row):
-                    rowView(row)
-                case .toolGroup(let group):
-                    AidenToolStepGroupView(group: group, active: active, stoppedStepIDs: stoppedStepIDs)
-                        .equatable()
+            if let fold = runFold {
+                AidenRunFoldView(fold: fold) {
+                    ForEach(fold.folded) { row in rowView(row) }
                 }
+                blocks(fold.rest)
+            } else {
+                blocks(rows)
+            }
+        }
+    }
+
+    private var runFold: AidenRunFold? {
+        guard foldsRun, !active else { return nil }
+        return AidenRunFold.make(rows: rows, workedSeconds: workedSeconds, scope: groupScope)
+    }
+
+    private func blocks(_ rows: [AidenChronologicalRow]) -> some View {
+        ForEach(rows.groupedForDisplay(scope: groupScope, active: active)) { block in
+            switch block {
+            case .row(let row):
+                rowView(row)
+            case .toolGroup(let group):
+                AidenToolStepGroupView(group: group, active: active, stoppedStepIDs: stoppedStepIDs)
+                    .equatable()
             }
         }
     }
@@ -96,16 +117,25 @@ final class AidenToolStepGroupExpansion {
     }
 
     func isExpanded(_ group: AidenToolStepGroup) -> Bool {
-        if opened.contains(group.id) { return true }
-        if closed.contains(group.id) { return false }
-        return group.hasFailure
+        isExpanded(id: group.id, byDefault: group.hasFailure)
+    }
+
+    /// The reader's choice for `id`, or `byDefault` when they made none.
+    func isExpanded(id: String, byDefault: Bool) -> Bool {
+        if opened.contains(id) { return true }
+        if closed.contains(id) { return false }
+        return byDefault
     }
 
     /// The reader's tap.
     func toggle(_ group: AidenToolStepGroup) {
-        let expanded = !isExpanded(group)
+        toggle(id: group.id, byDefault: group.hasFailure)
+    }
+
+    func toggle(id: String, byDefault: Bool) {
+        let expanded = !isExpanded(id: id, byDefault: byDefault)
         onToggle?()
-        setExpanded(expanded, for: group.id)
+        setExpanded(expanded, for: id)
     }
 
     func setExpanded(_ expanded: Bool, for id: String) {

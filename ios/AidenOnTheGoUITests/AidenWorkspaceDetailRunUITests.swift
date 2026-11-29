@@ -1,0 +1,169 @@
+import XCTest
+
+/// A workspace's page (its tiles, the access switch and its chats) and a
+/// settled run in one of those chats: the work folded into one line and the
+/// run's changes offered for review.
+final class AidenWorkspaceDetailRunUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    /// Opens the full demo's Aiden Agent workspace on the Studio Mac.
+    private func openWorkspace(appearance: AidenStateMatrix.Appearance = .light) throws -> XCUIApplication {
+        let app = AidenStateMatrix.launch(scenario: .full, appearance: appearance, startingTab: "workspaces")
+        XCTAssertTrue(AidenStateMatrix.bottomTabs(in: app).waitForExistence(timeout: 10), "No tabs")
+        try XCTSkipUnless(AidenStateMatrix.dock(in: app).exists, "The dock is for compact width")
+        XCTAssertTrue(app.navigationBars["Workspaces"].waitForExistence(timeout: 10), "Workspaces didn't open")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Aiden Agent")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "The list has no Aiden Agent workspace")
+        row.tap()
+        XCTAssertTrue(tile("Files", in: app).waitForExistence(timeout: 10), "The workspace page didn't open")
+        return app
+    }
+
+    private func tile(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+    }
+
+    /// Closes a confirmation without choosing: its Cancel where the dialog
+    /// shows one, else a tap outside it, as a popover-style dialog closes.
+    private func dismissDialog(in app: XCUIApplication) {
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.exists { cancel.tap(); return }
+        let outside = app.otherElements["PopoverDismissRegion"].firstMatch
+        if outside.exists { outside.tap(); return }
+        AidenStateMatrix.window(of: app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+    }
+
+    func testTheWorkspacePageOffersItsToolsAndOpensThem() throws {
+        let app = try openWorkspace()
+        XCTAssertTrue(tile("Git", in: app).exists, "No Git tile")
+        XCTAssertTrue(tile("Artifacts", in: app).exists, "No Artifacts tile")
+        XCTAssertFalse(tile("Terminal", in: app).exists, "The page still offers a terminal")
+        XCTAssertEqual(tile("Git", in: app).value as? String, "2", "Git doesn't count the uncommitted files")
+
+        tile("Git", in: app).tap()
+        XCTAssertTrue(app.navigationBars["Git"].waitForExistence(timeout: 10), "Git didn't open")
+        app.navigationBars["Git"].buttons.firstMatch.tap()
+
+        XCTAssertTrue(tile("Artifacts", in: app).waitForExistence(timeout: 10))
+        tile("Artifacts", in: app).tap()
+        XCTAssertTrue(app.navigationBars["Artifacts"].waitForExistence(timeout: 10), "Artifacts didn't open")
+        XCTAssertTrue(app.staticTexts["Artifacts are coming"].exists, "Artifacts doesn't say they're coming")
+    }
+
+    func testChangingAccessAsksFirstAndKeepsTheChoice() throws {
+        let app = try openWorkspace()
+        let full = app.buttons["Full"].firstMatch
+        XCTAssertTrue(full.waitForExistence(timeout: 5), "No access switch")
+        XCTAssertFalse(full.isSelected, "The demo workspace starts on Ask")
+
+        full.tap()
+        let confirm = app.buttons["Change to Full access"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Access changed without asking")
+        dismissDialog(in: app)
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5), "The confirmation didn't close")
+        XCTAssertTrue(app.buttons["Ask"].firstMatch.isSelected, "Cancel didn't keep Ask")
+
+        full.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(
+            app.buttons["Full"].firstMatch.waitForSelection(timeout: 10),
+            "The saved access didn't show"
+        )
+        XCTAssertTrue(
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Aiden can use this workspace")).firstMatch.exists,
+            "The page doesn't say what Full access lets Aiden do"
+        )
+    }
+
+    func testASettledRunFoldsItsWorkAndOffersItsChanges() throws {
+        for appearance in [AidenStateMatrix.Appearance.light, .dark] {
+            let app = try openWorkspace(appearance: appearance)
+            AidenStateMatrix.capture("16-workspace-detail-\(appearance.rawValue)", in: self)
+
+            let chat = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Draft release notes")).firstMatch
+            XCTAssertTrue(chat.waitForExistence(timeout: 10), "The workspace doesn't list its chat")
+            chat.tap()
+
+            let fold = app.buttons["aiden.run.fold"].firstMatch
+            XCTAssertTrue(fold.waitForExistence(timeout: 10), "The run's work isn't folded")
+            XCTAssertTrue(fold.label.hasPrefix("Worked 2m 14s"), "The fold doesn't say how long the run worked: \(fold.label)")
+            XCTAssertTrue(fold.label.hasSuffix("collapsed"))
+            XCTAssertTrue(
+                app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Uploads now retry")).firstMatch.exists,
+                "The answer isn't in view"
+            )
+            let footers = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Worked for"))
+            XCTAssertEqual(footers.count, 0, "The reply still repeats how long it worked")
+
+            let review = app.buttons["Review"].firstMatch
+            XCTAssertTrue(review.waitForExistence(timeout: 5), "The run's changes aren't offered")
+            AidenStateMatrix.capture("08-workspace-run-\(appearance.rawValue)", in: self)
+
+            fold.tap()
+            XCTAssertTrue(fold.label.hasSuffix("expanded"), "The fold didn't open")
+            // The steps open between the line and the answer, which moves down
+            // below the last of them once the opening settles.
+            let lastStep = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "swift test")).firstMatch
+            XCTAssertTrue(lastStep.waitForExistence(timeout: 5), "The steps didn't show")
+            let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Uploads now retry")).firstMatch
+            let below = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in answer.frame.minY >= lastStep.frame.maxY },
+                object: nil
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [below], timeout: 5), .completed, "The answer overlaps the opened steps")
+            AidenStateMatrix.capture("08-workspace-run-expanded-\(appearance.rawValue)", in: self)
+            fold.tap()
+            XCTAssertTrue(fold.label.hasSuffix("collapsed"), "The fold didn't close")
+
+            if !review.isHittable { app.swipeUp() }
+            review.tap()
+            XCTAssertTrue(app.navigationBars["Git"].waitForExistence(timeout: 10), "Review didn't open Git")
+            app.terminate()
+        }
+    }
+
+    /// While a run works, a status line above the composer names the task it
+    /// is on and how far through the list it is, Details opens the task sheet,
+    /// and Send has become Stop.
+    func testAWorkingRunShowsItsTaskAndOffersStop() {
+        let app = AidenStateMatrix.launch(scenario: .full)
+        AidenStateMatrix.openArea("Chats", in: app)
+        let field = app.descendants(matching: .any).matching(identifier: "home.composer").firstMatch
+            .descendants(matching: .any).matching(NSPredicate(
+                format: "elementType == %d OR elementType == %d",
+                XCUIElement.ElementType.textField.rawValue,
+                XCUIElement.ElementType.textView.rawValue
+            )).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "No Home field")
+        field.tap()
+        field.typeText("Fix the upload retry")
+        app.buttons["Start chat"].firstMatch.tap()
+
+        // The demo holds the new chat's run open, so it stays working.
+        let line = app.descendants(matching: .any)["aiden.run.statusLine"].firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 15), "A working run shows no status line")
+        let title = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Retrying a timed-out chunk · 1 of 3")).firstMatch
+        XCTAssertTrue(title.exists, "The status line doesn't name the task and its place in the list")
+        XCTAssertTrue(app.buttons["Stop response"].firstMatch.exists, "Send didn't turn into Stop")
+        XCTAssertFalse(app.buttons["Send message"].firstMatch.exists, "Send still shows beside Stop")
+        AidenStateMatrix.capture("08-workspace-run-working", in: self)
+
+        let details = line.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Details")).firstMatch
+        XCTAssertTrue(details.exists, "The status line offers no Details")
+        details.tap()
+        let pending = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Run the uploader tests")).firstMatch
+        XCTAssertTrue(pending.waitForExistence(timeout: 5), "Details didn't open the task list")
+        app.terminate()
+    }
+}
+
+private extension XCUIElement {
+    /// Waits for the element to be chosen, as a saved segment is once its save lands.
+    func waitForSelection(timeout: TimeInterval) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: self)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+}
