@@ -349,6 +349,41 @@ describe("AidenRemoteLiveVoiceService", () => {
     await assert.rejects(host.service.start(guest, {}), { code: "server_interrupted" });
   });
 
+  it("ends running calls once Live is turned off or the key is removed on the computer", async () => {
+    let enabled = true;
+    const switched = harness({ enabled: () => enabled });
+    const who = authority();
+    const call = await switched.service.start(who, {});
+    await switched.settle();
+    const events = drain(switched.service, who, call.sessionId);
+    enabled = false;
+    await switched.service.recheckAvailability();
+    assert.deepEqual(lastOf(events.take()), { type: "ended", reason: "host_stopped", message: "Aiden Live is turned off on your computer." });
+    assert.equal(switched.protocols[0]!.stopped, "cancelled");
+    assert.throws(() => switched.service.sendAudio(who, call.sessionId, chunks(1)), { code: "stream_gone" });
+    assert.throws(() => switched.service.sendFrame(who, call.sessionId, new Uint8Array([0xff, 0xd8, 0xff, 0xd9])), { code: "stream_gone" });
+
+    // Without any Settings hook, the pacing timer notices a removed key within seconds.
+    let credential: AidenRemoteLiveVoiceCredential = { apiKey: "local-test-key" };
+    const keyed = harness({ credential: async () => credential, idleMs: 60_000 });
+    const caller = authority();
+    const keyedCall = await keyed.service.start(caller, {});
+    await keyed.settle();
+    const keyedEvents = drain(keyed.service, caller, keyedCall.sessionId);
+    keyed.advance(6_000);
+    await keyed.settle();
+    assert.equal(keyed.service.activeCount, 1, "a call keeps going while the key is still there");
+    credential = { reason: "missing_google_credential" };
+    keyed.advance(6_000);
+    await keyed.settle();
+    assert.equal(keyed.service.activeCount, 0);
+    assert.deepEqual(lastOf(keyedEvents.take()), {
+      type: "ended",
+      reason: "host_stopped",
+      message: "Connect Google with an API key in Aiden Agent on your computer first.",
+    });
+  });
+
   it("finishes the event stream after the ended event and forgets the call", async () => {
     const h = harness();
     const who = authority();

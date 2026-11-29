@@ -90,6 +90,12 @@ const MAX_QUEUED_EVENTS = 512;
 const ENDED_RETENTION_MS = 30_000;
 const DEFAULT_MAX_SESSIONS = 4;
 const DEFAULT_IDLE_MS = 60_000;
+/**
+ * While a call runs, the Aiden Live switch and the Google key are read again
+ * this often (local reads only), so turning Live off or removing the key on
+ * the computer ends calls already running instead of only refusing new ones.
+ */
+const AVAILABILITY_RECHECK_MS = 5_000;
 const UNAVAILABLE_MESSAGES: Record<AidenRemoteLiveVoiceUnavailableReason, string> = {
   disabled: "Aiden Live is turned off on your computer.",
   missing_google_credential: "Connect Google with an API key in Aiden Agent on your computer first.",
@@ -171,6 +177,8 @@ export class AidenRemoteLiveVoiceService {
   private readonly byDevice = new Map<string, Session>();
   private cancelTimer: (() => void) | null = null;
   private closed = false;
+  private recheckedAt = 0;
+  private recheckInFlight: Promise<void> | null = null;
   private readonly now: () => number;
   private readonly maxSessions: number;
   private readonly idleMs: number;
@@ -231,6 +239,8 @@ export class AidenRemoteLiveVoiceService {
     };
     this.sessions.set(session.id, session);
     this.byDevice.set(authority.deviceId, session);
+    // This start just read the switch and the key; the timer's next read follows the usual interval.
+    this.recheckedAt = now;
     this.ensureTimer();
     void this.connect(session, credential.apiKey);
     return {
@@ -339,6 +349,30 @@ export class AidenRemoteLiveVoiceService {
   /** Ends every call because the Remote server is stopping; later calls may still start. */
   endAll(): void {
     for (const session of [...this.sessions.values()]) this.end(session, "host_stopped");
+  }
+
+  /**
+   * Reads the Aiden Live switch and the Google credential again and ends every
+   * running call when Live is no longer available on this computer. The
+   * settings effects call it as soon as Live is turned off; the pacing timer
+   * calls it every few seconds while a call runs.
+   */
+  recheckAvailability(): Promise<void> {
+    if (this.recheckInFlight) return this.recheckInFlight;
+    const running = [...this.sessions.values()].filter((session) => !session.ended);
+    if (running.length === 0) return Promise.resolve();
+    this.recheckedAt = this.now();
+    const check = (async () => {
+      const credential = await this.availability();
+      if (!("reason" in credential)) return;
+      // Only the calls that were running when the check began: a call admitted
+      // since passed its own, newer check.
+      for (const session of running) this.end(session, "host_stopped", UNAVAILABLE_MESSAGES[credential.reason]);
+    })().finally(() => {
+      this.recheckInFlight = null;
+    });
+    this.recheckInFlight = check;
+    return check;
   }
 
   close(): void {
@@ -511,6 +545,7 @@ export class AidenRemoteLiveVoiceService {
   /** One pacing tick: a chunk per open call (two while it is behind), after the time limits. */
   private tick(): void {
     const now = this.now();
+    if (now - this.recheckedAt >= AVAILABILITY_RECHECK_MS) void this.recheckAvailability();
     for (const session of [...this.sessions.values()]) {
       if (session.ended) {
         if (now - session.endedAt > ENDED_RETENTION_MS || session.delivered) this.sessions.delete(session.id);

@@ -186,7 +186,7 @@ On iPhone, Home's composer shows a waveform **Live** button in Send's place, whi
 
 - **The Mac holds the call.** The call uses the Mac's own Google API key, Live model and voice. The phone never sees the key and can't choose a model. A Google sign-in isn't used for Live; the phone says when the Mac needs an API key instead.
 - **Only when you tap.** Nothing is recorded or sent until you start a call. A call ends when you end it, close the screen or leave the app, after 15 minutes, or after a minute without audio. A phone call or Siri pauses it. A muted or paused call keeps sending silence, so it isn't ended as idle.
-- **Turned off.** Turning off Aiden Live in the Mac's Settings, or a build without Live, hides the button. A paired desktop can't start a call. `aiden serve` doesn't offer Live calls, and Android doesn't have the call screen yet.
+- **Turned off.** Turning off Aiden Live in the Mac's Settings, or a build without Live, hides the button. Turning it off, or removing the Mac's Google API key, also ends a call already running within a few seconds. A paired desktop can't start a call. `aiden serve` doesn't offer Live calls, and Android doesn't have the call screen yet.
 
 ## Notifications
 

@@ -1690,7 +1690,7 @@ A call that has ended answers its audio, frames and events routes with `410 stre
 - `caption` `{line, role, text, final}`: `role` is `user` or `model`; `line` (1 or more) names the caption line the text replaces, and `text` is at most 2,000 characters.
 - `interrupted`: the person spoke over the reply; the phone drops queued playback.
 - `turn_complete`.
-- `ended` `{reason, message?}`: `reason` is `user`, `replaced`, `time_limit`, `idle` (no audio for 60 seconds), `revoked`, `host_stopped` or `failed`. The stream closes after it.
+- `ended` `{reason, message?}`: `reason` is `user`, `replaced`, `time_limit`, `idle` (no audio for 60 seconds), `revoked`, `host_stopped` or `failed`. Turning Aiden Live off on the computer, or removing its Google API key, ends calls already running too: the computer re-reads both as soon as Live is turned off and every five seconds while a call runs, and ends each call with `host_stopped` and the same fixed sentence `GET /live` would give. The stream closes after it.
 
 Clients refuse an event, status or session outside these shapes rather than guessing; an event that names a model or voice, or an audio format other than the ones above, is refused.
 

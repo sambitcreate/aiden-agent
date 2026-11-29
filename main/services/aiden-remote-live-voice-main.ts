@@ -43,10 +43,22 @@ async function readCredential(): Promise<AidenRemoteLiveVoiceCredential> {
   return key ? { apiKey: key } : { reason: "google_api_key_invalid" };
 }
 
+/** The relay the running Remote server serves, so a Settings change can reach its calls. */
+let currentRelay: AidenRemoteLiveVoiceService | null = null;
+
+/**
+ * Ends the phones' running Live calls when Live is no longer available on this
+ * computer (Aiden Live turned off, or the Google key gone). Called by the
+ * settings effects right after Aiden Live is turned off.
+ */
+export async function recheckPhoneLiveVoiceCalls(): Promise<void> {
+  await currentRelay?.recheckAvailability();
+}
+
 /** Null when this build has no approved Live model, so the `/live` routes stay unwired. */
 export function createDesktopLiveVoiceService(): AidenRemoteLiveVoiceService | null {
   if (experimentalGeminiLiveModel() === null) return null;
-  return new AidenRemoteLiveVoiceService({
+  const relay = new AidenRemoteLiveVoiceService({
     enabled: async () =>
       experimentalGeminiLiveModel() !== null && (await configStore.getSettings()).aidenLiveEnabled !== false,
     credential: readCredential,
@@ -71,4 +83,6 @@ export function createDesktopLiveVoiceService(): AidenRemoteLiveVoiceService | n
     },
     describeStartError: (error) => liveVoiceStartFailureMessage(safeGeminiLiveStartError(error).reason),
   });
+  currentRelay = relay;
+  return relay;
 }
