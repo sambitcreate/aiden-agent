@@ -3,6 +3,24 @@ import tsParser from "@typescript-eslint/parser";
 import tsPlugin from "@typescript-eslint/eslint-plugin";
 import globals from "globals";
 
+const reactLegacyRefSelectors = (name, { includeRuntime = false } = {}) => {
+  const selectors = [
+    `ImportDeclaration[source.value='react'] ImportSpecifier[imported.name='${name}']`,
+    `ExportNamedDeclaration[source.value='react'] ExportSpecifier[local.name='${name}']`,
+    `TSQualifiedName[left.name='React'][right.name='${name}']`,
+    `TSImportType[source.value='react'][qualifier.name='${name}']`,
+  ];
+  if (includeRuntime) {
+    selectors.push(
+      `MemberExpression[object.name='React'][computed=false][property.name='${name}']`,
+      `MemberExpression[object.name='React'][computed=true][property.value='${name}']`,
+      `VariableDeclarator[init.name='React'] > ObjectPattern > Property[computed=false][key.name='${name}']`,
+      `VariableDeclarator[init.name='React'] > ObjectPattern > Property[computed=true][key.value='${name}']`,
+    );
+  }
+  return selectors.join(", ");
+};
+
 export default [
   {
     ignores: [
@@ -51,18 +69,15 @@ export default [
       "no-restricted-syntax": [
         "error",
         {
-          selector:
-            "MemberExpression[property.name='forwardRef'], CallExpression[callee.name='forwardRef'], ImportDeclaration[source.value='react'] ImportSpecifier[imported.name='forwardRef']",
+          selector: reactLegacyRefSelectors("forwardRef", { includeRuntime: true }),
           message: "Accept `ref` directly as a prop in React 19 instead of wrapping components in `forwardRef`.",
         },
         {
-          selector:
-            "TSTypeReference[typeName.name='ElementRef'], TSQualifiedName[right.name='ElementRef'], ImportDeclaration[source.value='react'] ImportSpecifier[imported.name='ElementRef']",
+          selector: reactLegacyRefSelectors("ElementRef"),
           message: "Use `React.ComponentPropsWithRef` or `React.ComponentRef` instead of deprecated `ElementRef`.",
         },
         {
-          selector:
-            "TSTypeReference[typeName.name='MutableRefObject'], TSQualifiedName[right.name='MutableRefObject'], ImportDeclaration[source.value='react'] ImportSpecifier[imported.name='MutableRefObject']",
+          selector: reactLegacyRefSelectors("MutableRefObject"),
           message: "Use `React.RefObject` instead of deprecated `MutableRefObject` in React 19.",
         },
       ],
