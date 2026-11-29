@@ -314,6 +314,7 @@ test("a drift chip's block entry holds its fields as JSON values under the guard
       kind: "drift",
       note: "Make the app's CSS variable match DESIGN.md",
       elementId: "d1",
+      direction: "code",
       appRoot: "web",
       token: "colors.primary",
       designValue: "#1a1c1e",
