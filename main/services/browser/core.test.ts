@@ -9,6 +9,7 @@ import {
   browserDisplayUrl,
   browserRedactPreviewUrls,
   browserPageCaptureBounds,
+  browserCropBounds,
   browserMeasuredViewport,
   browserPartition,
   browserDeadline,
@@ -189,6 +190,51 @@ test("responsive captures exclude mismatched-aspect native slot letterboxing", (
     ),
     { x: 0, y: 0, width: 400, height: 500 },
   );
+});
+
+test("fill crops keep their requested size when the page has not laid out a native resize yet", () => {
+  // The native slot has grown to 912x520 but the page still reports its earlier 400x400 layout.
+  const region = { x: 20, y: 20, width: 60, height: 40 };
+  const page = browserPageCaptureBounds({ width: 912, height: 520 }, { mode: "fill", width: 400, height: 400 });
+  const stale = { width: 400, height: 400 };
+  assert.deepEqual(browserCropBounds(region, page, "fill", 1, stale), region);
+  // Any reading, fresh or stale, gives the same crop: fill maps CSS pixels through guest zoom alone.
+  assert.deepEqual(browserCropBounds(region, page, "fill", 1, { width: 912, height: 520 }), region);
+});
+
+test("zoomed fill crops scale by guest zoom and stay inside the native page", () => {
+  const page = { x: 0, y: 0, width: 1000, height: 700 };
+  const measured = { width: 4000, height: 2800 };
+  assert.deepEqual(
+    browserCropBounds({ x: 20, y: 20, width: 60, height: 40 }, page, "fill", 0.25, measured),
+    { x: 5, y: 5, width: 15, height: 10 },
+  );
+  assert.deepEqual(
+    browserCropBounds({ x: 3980, y: 2780, width: 40, height: 40 }, page, "fill", 0.25, measured),
+    { x: 995, y: 695, width: 5, height: 5 },
+  );
+  assert.throws(
+    () => browserCropBounds({ x: 4020, y: 20, width: 40, height: 40 }, page, "fill", 0.25, measured),
+    /outside the browser viewport/,
+  );
+});
+
+test("responsive crops map the emulated layout onto its scaled native page", () => {
+  // A 1280x720 preset letterboxed into a 400-wide slot shows the page at 0.3125 scale.
+  const page = browserPageCaptureBounds({ width: 400, height: 500 }, { mode: "responsive", width: 1280, height: 720 });
+  assert.deepEqual(
+    browserCropBounds({ x: 640, y: 360, width: 320, height: 160 }, page, "responsive", 1, { width: 1280, height: 720 }),
+    { x: 200, y: 113, width: 100, height: 50 },
+  );
+});
+
+test("crops fail closed when the page size or guest zoom cannot be trusted", () => {
+  const region = { x: 20, y: 20, width: 60, height: 40 };
+  const page = { x: 0, y: 0, width: 640, height: 480 };
+  for (const measured of [null, { width: 0, height: 480 }, { width: 640, height: NaN }, { width: "640", height: 480 }, { width: 1.5, height: 480 }])
+    assert.throws(() => browserCropBounds(region, page, "fill", 1, measured), /cannot be measured safely/);
+  for (const zoom of [0, -1, NaN, Infinity])
+    assert.throws(() => browserCropBounds(region, page, "fill", zoom, { width: 640, height: 480 }), /cannot be measured safely/);
 });
 
 test("nested accessibility and diagnostic URL properties do not expose preview capabilities", () => {

@@ -55,6 +55,7 @@ import {
   browserDisplayUrl,
   browserRedactPreviewUrls,
   browserPageCaptureBounds,
+  browserCropBounds,
   browserMeasuredViewport,
   applyBrowserGuestIdentityHeaders,
   browserGuestUserAgent,
@@ -1673,35 +1674,23 @@ export class BrowserService {
       };
     }
     let failure: unknown;
-    const pageBounds = browserPageCaptureBounds(
-      tab.view.getBounds(),
-      this.presentationViewport(tab),
-    );
-    let captureBounds = pageBounds;
-    if (bounds) {
-      const region = boundedBounds(bounds);
-      // Read the size in Aiden's isolated world so page-defined viewport globals can't skew crops.
-      const measured = browserMeasuredViewport(
-        await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", signal, true),
-      );
-      if (!measured) throw new Error("The browser viewport cannot be measured safely. Try resizing the browser.");
-      const scaleX = pageBounds.width / measured.width,
-        scaleY = pageBounds.height / measured.height;
-      captureBounds = {
-        x: Math.max(0, Math.round(region.x * scaleX)),
-        y: Math.max(0, Math.round(region.y * scaleY)),
-        width: Math.round(region.width * scaleX),
-        height: Math.round(region.height * scaleY),
-      };
-      captureBounds.width = Math.min(captureBounds.width, pageBounds.width - captureBounds.x);
-      captureBounds.height = Math.min(captureBounds.height, pageBounds.height - captureBounds.y);
-      if (!Object.values(captureBounds).every(Number.isSafeInteger) ||
-          captureBounds.x < 0 || captureBounds.y < 0 ||
-          captureBounds.width <= 0 || captureBounds.height <= 0 ||
-          captureBounds.x + captureBounds.width > pageBounds.width ||
-          captureBounds.y + captureBounds.height > pageBounds.height)
-        throw new Error("The capture region is outside the browser viewport.");
-    }
+    const region = bounds && boundedBounds(bounds);
+    // Read the size in Aiden's isolated world so page-defined viewport globals can't skew crops.
+    const measured = region
+      ? await this.evaluate(tab, "({width:innerWidth,height:innerHeight})", signal, true)
+      : undefined;
+    // Read the slot, viewport and zoom after that await so a resize during it cannot skew the crop.
+    const viewport = this.presentationViewport(tab);
+    const pageBounds = browserPageCaptureBounds(tab.view.getBounds(), viewport);
+    const captureBounds = region
+      ? browserCropBounds(
+          region,
+          pageBounds,
+          viewport.mode,
+          tab.view.webContents.getZoomFactor(),
+          measured,
+        )
+      : pageBounds;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         let image = await browserDeadline(

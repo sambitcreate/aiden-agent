@@ -124,6 +124,39 @@ export function browserPageCaptureBounds(
   };
 }
 
+/**
+ * Map a CSS-pixel region onto the native page bounds `capturePage` expects.
+ * A fill page's CSS pixels map to native ones through guest zoom alone, which
+ * is current when this runs. `measured` may still describe the layout from
+ * before a native resize, so fill crops only validate it. A responsive page
+ * keeps the emulated layout the device-metrics override fixed, so its scale
+ * comes from that layout.
+ */
+export function browserCropBounds(
+  region: { x: number; y: number; width: number; height: number },
+  page: { width: number; height: number },
+  mode: string,
+  zoom: number,
+  measured: unknown,
+): { x: number; y: number; width: number; height: number } {
+  const viewport = browserMeasuredViewport(measured);
+  if (!viewport || !Number.isFinite(zoom) || zoom <= 0)
+    throw new Error("The browser viewport cannot be measured safely. Try resizing the browser.");
+  const scaleX = mode === "fill" ? zoom : page.width / viewport.width;
+  const scaleY = mode === "fill" ? zoom : page.height / viewport.height;
+  const x = Math.max(0, Math.round(region.x * scaleX));
+  const y = Math.max(0, Math.round(region.y * scaleY));
+  const crop = {
+    x,
+    y,
+    width: Math.min(Math.round(region.width * scaleX), page.width - x),
+    height: Math.min(Math.round(region.height * scaleY), page.height - y),
+  };
+  if (!Object.values(crop).every(Number.isSafeInteger) || crop.width <= 0 || crop.height <= 0)
+    throw new Error("The capture region is outside the browser viewport.");
+  return crop;
+}
+
 /** JSON preserves lone surrogates, keeping distinct profile identities isolated. */
 export function browserPartition(profileId: string, incognito: boolean): string {
   const digest = createHash("sha256").update(JSON.stringify(profileId)).digest("hex").slice(0, 32);
