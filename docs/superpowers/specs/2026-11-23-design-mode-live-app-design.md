@@ -866,3 +866,6 @@ Phase 3b (routes and skill) is built from [`2026-11-27-design-mode-v2-p3b-routes
 - **S147 (4a; §6.5).** `design_inspect` checks the running origin and clears settled workers, aborts cleanly, queues per workspace across chats, and is offered only with `design_app`.
 - **S148 (4a; §6.4.1).** A 1 s cap on the source fetch that aborts the request; a timeout never closes the popover; `focusCanvas({onlyIfLost})` refocuses only when focus fell away.
 - **S149 (4a; S11).** Page strings are single-line with control and format characters removed; routes come from the canvas document.
+- **S150 (4a; §6.4.1, S11, S111).** A workspace-relative source is followed only from an app frame whose `appRoot` is a marked design-app folder; any other frame stays inside its own `appRoot`.
+- **S151 (4a; S11, S120, S143).** Source files are opened once with no-follow, their real path checked through the handle against the workspace's real path, and their lines counted from that handle.
+- **S152 (4a; §6.4.3, S145).** An Ask Aiden add that a chip clear or a workspace move overtook is dropped with no chip, analytics, toast or announcement.

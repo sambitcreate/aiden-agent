@@ -1320,7 +1320,7 @@ Planned in full on its own branch before its build. Expected tasks:
 5. E2E in the Space.
 6. Docs and amendments.
 
-## Spec amendments S117–S128 and S142–S149 (Task 14 writes these)
+## Spec amendments S117–S128 and S142–S152 (Task 14 writes these; S150–S152 came from the PR review)
 
 | # | Amendment | Section |
 |---|---|---|
@@ -1344,6 +1344,9 @@ Planned in full on its own branch before its build. Expected tasks:
 | S147 | `design_inspect` checks the running origin and clears settled workers, aborts cleanly, queues per workspace across chats, and is offered only with `design_app` | §6.5 |
 | S148 | A 1 s cap on the source fetch that aborts the request; a timeout never closes the popover; `focusCanvas({onlyIfLost})` refocuses only when focus fell away | §6.4.1 |
 | S149 | Page strings are single-line with control and format characters removed; routes come from the canvas document | S11 |
+| S150 | A workspace-relative source is followed only from an app frame whose `appRoot` is a marked design-app folder (checked on disk); any other frame stays inside its own `appRoot`, whatever the page claims. From the PR review | §6.4.1, S11, S111 |
+| S151 | A source file is opened once with no-follow (`O_NOFOLLOW_ANY` on macOS), its real path checked through that handle (`/proc/self/fd` on Linux, else a matching lstat) against the workspace's real path, and its lines counted from that handle. From the PR review | S11, S120, S143 |
+| S152 | An Ask Aiden add that a chip clear or a workspace move overtook while it looked up the source or took its picture is stale: no chip, no `design_point_used`, no toast, no announcement. From the PR review | §6.4.3, S145 |
 
 ## Verification
 
@@ -1412,6 +1415,11 @@ Deviations and decisions made while building:
 - **`formatDesignInspectAnswer` takes the `target`**, so a no-match answer names the selector or point. The probe takes a `maxBytes` parameter (64 KiB in production), so its trimming is testable with a small limit.
 - **`designCanvas:pointUsed` is strict:** the request must be exactly `{action}`; anything else is dropped. It never throws, even for a Bot's chat.
 - **The live prompt line and the skill.** `LIVE_DESIGN_MODE_PROMPT_SECTION` names `design_inspect` statically, because it is offered exactly where `design_app` is. The live skill's new "Pointing and checking" section opens its `design_inspect` line with "When design_inspect is among your tools", as the other live lines do for `design_app`.
+
+- **PR review (Pullfrog, 2026-11-29): S150–S152.**
+  - `resolveElementSource` honours `base: "workspace"` only when `isDesignAppRoot` (in `app-server/mock-app.ts`) finds the `appRoot` is a marked design-app folder. The `designCanvas:elementSource` handler also passes the base only for app frames.
+  - The lstat walk was replaced by one no-follow open and a real-path check through the handle; lines are counted from that handle. A test swaps a folder for a link just before the open, and the file is never read.
+  - `addChip` takes a ticket from the chip store before it waits. `clearDesignElementChips` and a workspace move bump it, and a stale add is dropped silently.
 
 Native clients (Task 13): no Remote, projection or native contract changed (`git diff origin/t3/design-mode-v2-p3d -- main/services/aiden-remote* main/services/visible-chat-projection.ts renderer/shared/browser-element-grab.ts ios android` is empty). "Design elements.txt" is an ordinary `text` attachment, like "Design comments.txt", so iOS and Android render it through their existing attachment rows.
 
