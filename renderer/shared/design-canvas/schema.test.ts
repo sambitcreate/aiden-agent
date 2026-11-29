@@ -712,7 +712,7 @@ test("4c: a measure with a 1 MB selector, a NaN rect, an unknown relation or a g
 
 test("4c: selectors and text with newlines and bidi characters come back single-line and clipped", () => {
   const sneaky = rawMeasure("m1", {
-    from: { selector: "main\n> h1‮", tag: "H1", text: `Ship faster ${"x".repeat(200)}`, rect: { x: 0, y: 0, w: 1, h: 1 } },
+    from: { selector: "main\n> h1‮", tag: "H1", text: `Ship\u2028faster ${"x".repeat(200)}`, rect: { x: 0, y: 0, w: 1, h: 1 } },
   });
   const { doc } = parsed(canvas({ frames: [appFrame({ measures: [sneaky] })] }));
   const from = doc.frames[0]!.measures![0]!.from;

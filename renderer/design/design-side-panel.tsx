@@ -238,7 +238,7 @@ function ArrangeSection({ actions, selected }: { actions: DesignArrangeActions; 
           <Button
             variant="muted"
             size="small"
-            title={`Copy as image (${isMacPlatform() ? "⌘⇧C" : "Ctrl+Shift+C"})`}
+            title={`Copy as image (${isMacPlatform() ? "⇧⌘C" : "Ctrl+Shift+C"})`}
             aria-keyshortcuts={isMacPlatform() ? "Meta+Shift+C" : "Control+Shift+C"}
             onClick={actions.onCopyImage}
           >
