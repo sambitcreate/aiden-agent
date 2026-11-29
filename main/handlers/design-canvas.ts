@@ -1596,12 +1596,14 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     if (frame.kind === "app" && frame.appRoot === undefined) return unavailable;
     const root = await deps.workspaceRoot(asked.chat);
     if (!root) return unavailable;
-    const workspaceBased = frame.kind === "file" || raw.base === "workspace";
+    // A design page's stamp is relative to the workspace, which is its root.
+    // An app frame's page may claim a workspace base, which counts only for a
+    // design app main finds on disk (S166): resolveElementSource decides.
     return resolveElementSource(root, {
       appRoot: frame.kind === "app" ? frame.appRoot! : ".",
       path: raw.path,
       ...(typeof raw.line === "number" ? { line: raw.line } : {}),
-      ...(workspaceBased ? { base: "workspace" as const } : {}),
+      ...(frame.kind === "app" && raw.base === "workspace" ? { base: "workspace" as const } : {}),
     });
   });
 

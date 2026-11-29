@@ -26,12 +26,40 @@ test("an app-relative path resolves inside the app root to a workspace-relative 
   assert.deepEqual(await resolveElementSource(root, { appRoot: "web", path: "src/Header.tsx" }), { path: "web/src/Header.tsx" });
 });
 
-test("a workspace-based stamp resolves inside the workspace", async () => {
-  const root = workspace({ "src/renderer/Hero.tsx": lines(10), "design-app/src/App.tsx": lines(3) });
+const DESIGN_APP_PACKAGE = JSON.stringify({ name: "design-app", private: true, aiden: { designApp: 1 } });
+
+test("a design app's workspace-based stamp resolves inside the workspace", async () => {
+  const root = workspace({ "src/renderer/Hero.tsx": lines(10), "design-app/src/App.tsx": lines(3), "design-app/package.json": DESIGN_APP_PACKAGE });
   assert.deepEqual(
     await resolveElementSource(root, { appRoot: "design-app", path: "src/renderer/Hero.tsx", line: 4, base: "workspace" }),
     { path: "src/renderer/Hero.tsx", line: 4 },
   );
+});
+
+test("an ordinary app that claims a workspace base stays inside its own root", async () => {
+  // The page says what base its source has; only main's own look at the app root decides.
+  const root = workspace({
+    "src/renderer/Hero.tsx": lines(10),
+    "web/package.json": JSON.stringify({ name: "web" }),
+    "web/src/App.tsx": lines(3),
+    // A design-app folder name with no marker isn't a design app either.
+    "design-app/package.json": JSON.stringify({ name: "design-app" }),
+  });
+  for (const appRoot of ["web", "design-app"]) {
+    assert.equal(await resolveElementSource(root, { appRoot, path: "src/renderer/Hero.tsx", line: 4, base: "workspace" }), null, appRoot);
+  }
+  assert.deepEqual(await resolveElementSource(root, { appRoot: "web", path: "src/App.tsx", line: 2 }), { path: "web/src/App.tsx", line: 2 }, "its own files still resolve");
+});
+
+test("a folder swapped for a link to outside the workspace after the request arrives is never read", async () => {
+  const root = workspace({ "web/src/App.tsx": lines(3) });
+  const outside = workspace({ "src/App.tsx": lines(50) });
+  const swap = async () => {
+    fs.renameSync(path.join(root, "web", "src"), path.join(root, "web", "src-real"));
+    fs.symlinkSync(path.join(outside, "src"), path.join(root, "web", "src"));
+  };
+  // Line 40 exists only in the outside file.
+  assert.equal(await resolveElementSource(root, { appRoot: "web", path: "src/App.tsx", line: 40 }, { beforeOpen: swap }), null);
 });
 
 test("a link anywhere on the path refuses", async () => {

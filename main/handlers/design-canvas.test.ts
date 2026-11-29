@@ -2481,6 +2481,16 @@ test("a file frame's stamp resolves from the workspace", async (t) => {
   assert.deepEqual(await invoke("designCanvas:elementSource", "chat-1", { frameId: "page-frame", path: "design/hero.html", line: 2 }), { path: "design/hero.html", line: 2 });
 });
 
+test("an ordinary app frame's page can't widen its reach with a workspace base; a design page's stamp still resolves", async (t) => {
+  const { invoke } = await elementSourceFixture(t);
+  // app-1's app root is web/, which isn't a design app: a forged base stays inside it.
+  assert.equal(await invoke("designCanvas:elementSource", "chat-1", { frameId: "app-1", path: "design/hero.html", line: 1, base: "workspace" }), null);
+  assert.deepEqual(
+    await invoke("designCanvas:elementSource", "chat-1", { frameId: "page-frame", path: "design/hero.html", line: 1, base: "workspace" }),
+    { path: "design/hero.html", line: 1 },
+  );
+});
+
 test("elementSource answers unavailable with the flag off", async (t) => {
   const { invoke } = await elementSourceFixture(t, { live: false });
   assert.deepEqual(await invoke("designCanvas:elementSource", "chat-1", { frameId: "app-1", path: "src/Pricing.tsx" }), { error: "unavailable" });
