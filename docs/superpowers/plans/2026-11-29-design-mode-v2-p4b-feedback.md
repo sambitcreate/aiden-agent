@@ -6,6 +6,8 @@
 
 > **Revision 2 (2026-11-29).** This revision answers review round 1 (Gemini 4 Neon high, REVISE, 17 findings, `review-p4b-plan.md`), with the branch merged up to 4a's `57c0b687a`. Every finding was checked against the code and held. The fixes are S169–S185 (S166–S168 are 4a's PR-review decisions), each one under **Round 1 review decisions**, and the decisions, Interfaces, tasks and E2E cases they change now point to them.
 
+> **Revision 3 (2026-11-29).** This revision answers review round 2 (REVISE, 4 majors, 5 minors, `review-p4b-plan-2.md`), merged up to 4a's `44090f1b1`. All nine findings held. The majors became S186–S189, and the minors are builder notes N1–N5, under **Round 2 review decisions**.
+
 **Goal:** The canvas tells the person what their saves did and what broke:
 - **Saves.** A save that reaches the live frames shows "`Header.tsx` saved · 3 frames updated" (or "Updated 3 frames"), and a dot marks each updated frame until it has been seen.
 - **Errors.** A thrown error, a framework overlay, a page that didn't load, or a crashed dev server turns the frame into an error card with the message, the resolved `file:line`, **Fix with Aiden** and **Copy**. Fix with Aiden puts the error, plus the server's last log lines for a crash, in the composer as a chip.
@@ -266,7 +268,7 @@ All are **proposed**. They become spec amendments in Task 14. S150–S165 are ne
 ### S159 — Failed loads come from main (proposed; amends S131)
 
 - **Which frames.** In `main-window-navigation.ts`, for a frame that is a **registered app frame itself** (`registry.isAppFrame(frameTreeNodeId)`), not one nested inside it.
-- **Network failures.** `did-fail-provisional-load` with an `errorCode` other than −3 (aborted), when `decideBlockedLoad` returned null, emits `{kind: "load-failed", reason: "network", code}`.
+- **Network failures.** `did-fail-provisional-load` for a URL on the frame's own app origin, with an `errorCode` other than −3 (aborted), −27 or −30 (framing refusals, which 3a's guard owns), and when `decideBlockedLoad` returned null, emits `{kind: "load-failed", reason: "network", code}` (N2).
 - **HTTP failures.** `did-frame-navigate` with `httpResponseCode ≥ 400` emits `{kind: "load-failed", reason: "http", status}`. The bridge is not injected into that document (S169).
 - **The parser.** `parseDesignAppFrameEvent` reads both: an integer `code` from −1 000 to −1, or `status` from 400 to 599.
 - **The sentence**, from a fixed table (`loadFailureSentence`):
@@ -281,15 +283,15 @@ All are **proposed**. They become spec amendments in Task 14. S150–S165 are ne
 
 ### S160 — Log lines for a crashed server (proposed; amends S133)
 
-- **Reading.** `readLastLogLines(chatId, appRoot)` makes two `designApp:logs` reads. The first, `{after: 0, maxBytes: 0}`, learns `end` without reading anything (S185). The second reads `{run, after: max(0, end − 16 384), maxBytes: 16 384}`.
+- **Reading.** `readLastLogLines(chatId, appRoot)` reads `designApp:logs` `{after: 0}` once. Only when that read didn't reach `end` does it read again, `{run, after: max(0, end − 16 384)}`. The IPC is unchanged (S188).
 - **Cleaning.** `lastLogLines(text, {fromMiddle})`, pure, in `renderer/shared/design-app.ts`:
   1. passes the text through `logDisplayText` (S46);
-  2. drops a first partial line when the read began mid-run and the text holds a newline (S185);
-  3. keeps the last **20** lines;
-  4. clips each to **4 096** UTF-8 bytes on code-point boundaries (`clipUtf8Bytes`, S185);
-  5. drops lines from the front until the total is ≤ **16 384** bytes;
-  6. runs each line through `pageText`, so it's single-line;
-  7. runs each line through `sanitizeCredentialText`, because the lines are sent and stored with the message (S185).
+  2. redacts multi-line credential blocks across the whole text (`redactMultilineCredentialBlocks`, S188);
+  3. splits it, dropping a first partial line when the read began mid-run and the text holds a newline (S185);
+  4. keeps the last **20** lines;
+  5. runs each line through `pageText`, so it's single-line, then `sanitizeCredentialText`, because the lines are sent and stored with the message (S185, S188);
+  6. clips each to **4 096** UTF-8 bytes on code-point boundaries (`clipUtf8Bytes`);
+  7. drops lines from the front until the total is ≤ **16 384** bytes.
 - **Attached servers.** They have no logs (S46). The card says "Aiden can't see this server's output.", and the chip carries none.
 - **Where the lines show:** in the crashed frame's error card and in the logs drawer, which exists. The status chip's menu gains **Fix with Aiden** for a crashed app, beside Retry and Show logs. That makes the same server chip as the card.
 - **Amends S133:** S133 put 20 lines *in the menu*. A Radix menu holds actions, and 20 lines of text in it would break typeahead and the menu's reading order, so the lines live in the card instead.
@@ -359,7 +361,7 @@ All are **proposed**. They become spec amendments in Task 14. S150–S165 are ne
 
 ### S163 — Text edits on app frames (proposed; amends S135)
 
-- **How it starts.** Not by double-clicking inside an entered app, which belongs to the app (selecting words, its own handlers). The inspector gains **Edit text** when the inspected element is editable. The inspect core reports `editable: true` for the inspected element itself, with no ancestor walk (S172).
+- **How it starts.** Not by double-clicking inside an entered app, which belongs to the app (selecting words, its own handlers). The inspector gains **Edit text** when the inspected element is editable and the frame is `kind: "app"` (S189). The app bridge's inspect core reports `editable: true` for the inspected element itself, with no ancestor walk (S172). A `file` frame's never does.
 - **What Edit text does:**
   1. closes the popover with the `"edit"` reason and turns Inspect off. That doesn't clear the bridge's selection or refocus the canvas (S171);
   2. enters the frame (S75's rules, so it takes the keyboard);
@@ -414,7 +416,7 @@ The plan's first review (Gemini 4 Neon high, 17 findings) was checked against th
 
 #### S170 — What counts as a change, and when an error blocks "updated" (review 2; amends S153, S156)
 
-- **Mutations.** The observer ignores records whose target is, or sits inside, a `vite-error-overlay`, a `nextjs-portal` or a `[data-aiden-bridge]` node. The same goes for added or removed nodes that are only such nodes. It also ignores everything while the text-edit core is editing or restoring (a closure flag set around both). Overlay detection still reads `addedNodes` as today.
+- **Mutations.** The observer ignores records whose target is, or sits inside, a `vite-error-overlay`, a `nextjs-portal` or a `[data-aiden-bridge]` node. The same goes for added or removed nodes that are only such nodes. It also ignores everything the text-edit core does: the core drains the observer with `takeRecords()` before it returns, and records that arrive while editing are dropped (S186). Overlay detection still reads `addedNodes` as today.
 - **Clearing timer.** `noteFrameSignal` starts S156's 500 ms page-error clear only on `hmr` or `ready`. `settled` never starts it.
 - **Errors block counting.** A frame never counts as updated for a save if it shows an error when its signal arrives, or if an `error` came from it inside that save's window. Its error card is the feedback.
 
@@ -452,7 +454,7 @@ The plan's first review (Gemini 4 Neon high, 17 findings) was checked against th
 - **The messages.** On app frames, `edit-start {requestId, element}` and `edit-end {requestId, …}` echo `edit-begin`'s `requestId`. The parser requires it (`APP_BRIDGE_LIMITS.requestId`). The bridge sends `edit-*` only in answer to an `edit-begin` it received. It has no double-click path on app pages.
 - **Routing.** They reach the canvas as `FrameEvent`s carrying the page key, not through `deliverFrameReply`, because one request has two answers.
 - **Accepting.** `app-text-edits.ts` holds at most one session, `{frameId, pageKey, requestId, element}`. `element` is the canvas's own inspected chip, with main's resolved source. Messages are accepted only in order, only for that frame, page key and request: `edit-start` once, then `edit-end` once. Anything else is dropped. The chip's element fields come from the session, never from the message.
-- **Ending a session.** It ends on `edit-end`, on a page-key change, on leaving the frame (after `edit-finish`), or on unmount.
+- **Ending a session.** It ends on `edit-end`, on a page-key change, or on unmount. Leaving the frame posts `edit-finish` and keeps the session `finishing` for 1 000 ms, so the `edit-end` the leave caused still becomes a chip (S187).
 
 #### S174 — Mock aliases are read as hostile input (review 5; amends S151)
 
@@ -485,7 +487,7 @@ Anything that fails is skipped silently, and the rest still load.
 
 - **Its own loop.** `mapStack` doesn't reuse `fromStack`'s loop. It caps the stack at 20 000 characters and 64 frames. It continues past any frame whose URL matches `REACT_FRAME`, `/@vite/`, `/@react-refresh`, `/@fs/` or `/@id/`, and past any frame where `relativePath` is null (another origin, say). It returns the first app frame, or null.
 - **Ordering.** Errors post in throw order. `report` takes a sequence number synchronously, mapping runs concurrently, and posts leave in sequence. A later error waits for an earlier one's mapping, which takes at most 1 s.
-- **Bounds.** At most 4 mappings run at once; beyond that an error posts with its path and no line, without a fetch. Decoded inline maps are cached per exact module URL, query included, for the injection's life, up to 16 entries, oldest first out.
+- **Bounds.** At most 4 mappings run at once; beyond that an error posts with its path and no line, without a fetch. The in-flight map promise is cached per exact module URL, query included, for the injection's life: up to 16 entries, oldest first out, and dropped when it rejects (N5). `relativePath` treats a malformed escape as null (N5).
 
 #### S178 — Reload on the load card, and a real failing route for E2E (review 9; amends S158)
 
@@ -537,10 +539,74 @@ Frames announce "Error in <frame title>" only for `page` and `load` errors. A cr
 
 #### S185 — Log lines: one cheap probe, exact byte clips, and redaction (review 16; amends S160)
 
-- **Reading.** `readLastLogLines` probes with `{after: 0, maxBytes: 0}`, as `design_app logs` does (`app-tool.ts:465`), then reads `{run, after: max(0, end − 16 384), maxBytes: 16 384}`.
+- **Reading.** *Superseded by S188:* the renderer's `designApp:logs` takes no `maxBytes`. ~~`readLastLogLines` probes with `{after: 0, maxBytes: 0}`, as `design_app logs` does (`app-tool.ts:465`), then reads `{run, after: max(0, end − 16 384), maxBytes: 16 384}`.~~
 - **Partial lines.** `lastLogLines` drops a partial first line only when `fromMiddle` is set and the text holds a `\n`.
 - **Byte clips.** Lines are clipped by UTF-8 bytes on code-point boundaries, with a new pure `clipUtf8Bytes(value, maxBytes)` in `design-app.ts`. `unicode-prefix.ts` counts UTF-16 units.
-- **Redaction.** After cleaning, each line goes through `sanitizeCredentialText` (`renderer/shared/subagent-safe-text.ts:336`). The lines are sent, stored in the chat's history and synced like any message, and Fix with Aiden from the status chip's menu attaches them unseen. `design_app logs` returns output only to the model, for one turn, fenced as data. It stays as it is.
+- **Redaction.** Each line goes through `sanitizeCredentialText` before it is clipped, with multi-line blocks redacted first (S188's order) (`renderer/shared/subagent-safe-text.ts:336`). The lines are sent, stored in the chat's history and synced like any message, and Fix with Aiden from the status chip's menu attaches them unseen. `design_app logs` returns output only to the model, for one turn, fenced as data. It stays as it is.
+
+
+### Round 2 review decisions (S186–S189) and builder notes
+
+The second review (REVISE: 4 majors, 5 minors) was checked against the code at `44090f1b1`, 4a's newest commit, which is merged in. All nine findings held. The majors became S186–S189. The minors are builder notes N1–N5, which the tasks they touch now carry.
+
+#### S186 — Edit restores drain the observer synchronously (review 2.1; amends S170, S172)
+
+- **The problem.** `MutationObserver` callbacks run as a microtask, so a closure flag is already cleared by the time the records arrive.
+- **The drain.** The text-edit core takes a `drain()` callback from the bridge and calls it at the end of `begin`, of each restore and of `finish`, before it returns. `drain()` runs `observer.takeRecords()`: it still passes their `addedNodes` to `checkOverlay`, but never touches `lastMutationAt`.
+- **What goes.** The core's `restoring()` accessor and the "closure flag" in S170 are dropped.
+- **Typing.** It is ignored the same way: while `editing()` is true, the observer callback drains and drops its records. Nothing the person types can count as a save's change, because the page goes back before `edit-end`.
+
+#### S187 — A session outlives leaving the frame until its `edit-end` arrives (review 2.2; amends S173)
+
+- **Finishing.** Leaving the frame with an edit open posts `edit-finish {cancel: false}`, and the session moves to `finishing` with a **1 000 ms** timer.
+- **What it still accepts.** A `finishing` session still accepts its own `edit-end` for the same frame, page key and request, and turns it into a chip as usual.
+- **When it ends.** On that `edit-end`, the timer, a page-key change or unmount. Leaving no longer ends it.
+
+#### S188 — Log lines use the logs IPC as it is, and redact before clipping (review 2.3; amends S160, S185)
+
+- **Reading.** `designApp:logs` takes only `{after, run}` and reads at most 64 KiB (`main/handlers/design-app.ts:122-137`, `renderer/lib/ipc.ts:3031`). The IPC stays unchanged.
+  - `readLastLogLines` reads `{after: 0}` once.
+  - When `next === end` the run fit, and its text is used, with `fromMiddle` set when it is longer than 16 384 bytes and is clipped to its last 16 384.
+  - Otherwise one more read of `{run, after: max(0, end − 16 384)}` gives the tail, with `fromMiddle: true`.
+- **Cleaning order** in `lastLogLines`:
+  1. `logDisplayText` (S46);
+  2. `redactMultilineCredentialBlocks` (`subagent-safe-text.ts:327`) on the whole text, so a PEM block spanning lines still matches;
+  3. split into lines, dropping a partial first line only for `fromMiddle` with a newline present;
+  4. keep the last 20 lines;
+  5. for each line: `pageText`, then `sanitizeCredentialText`, then `clipUtf8Bytes(…, 4096)`;
+  6. drop lines from the front until the total is ≤ 16 384 bytes.
+
+  Because the clip and the total come last, a redaction that grows a line can't break the caps.
+
+#### S189 — Edit text is for app frames only (review 2.4; amends S163, S172)
+
+- **In the inspector.** **Edit text** shows only when all three hold: `designLive`, the inspected frame is `kind: "app"`, and `editable === true`.
+- **In the core.** `INSPECT_CORE_SOURCE` is shared by v1's bridge (`bridge-source.ts:189`), the app bridge (`app-bridge-source.ts:523`) and `app-inspect-core.ts:98`. It takes an option `{reportEditable: boolean}`, which only the app bridge sets. A `file` frame's inspected element therefore never carries `editable`, and v1's bridge, which has no `edit-begin`, is never asked.
+
+#### Builder notes N1–N5 (the minors)
+
+- **N1. Captures and retiring (review 2.5; S169).**
+  - `useRetiringFrame`'s `showing` needs `!error && !stuck && documentReady`. `documentReady` means this document's `load` and `ready` both arrived, so retiring from the live set never overwrites a good snapshot with an error card or a 500 page.
+  - The `sawLoad`/`sawReady` pair resets when a capture runs, when `shownKey` changes, on `reload()`, and on `load-failed`.
+  - `app-bridge-main.ts`'s set of frames whose document answered ≥ 400 is bounded to `MAX_NONCES` (512), oldest first out, like its nonce map.
+- **N2. Framing refusals aren't load failures (review 2.6; S159).**
+  - `load-failed` is emitted only when `validatedUrl` is on the frame's own registered app origin, so `about:blank`, data URLs and other loopback pages never count.
+  - It is also skipped for `-3` (aborted), `-27` (`ERR_BLOCKED_BY_RESPONSE`, from `X-Frame-Options`) and `-30` (`ERR_BLOCKED_BY_CSP`). A page refusing to be framed belongs to 3a's guard and its blocked count.
+  - `main-window-navigation.test.ts`'s existing "quiet" case (`:224-234`) stays unchanged.
+- **N3. 4a's chip ticket (review 2.7; S180).**
+  - `addDesignElementChip` keeps 4a's `ticket?: DesignElementChipTicket` and its `"stale"` answer (`element-chip-store.ts:60-95`).
+  - `app-text-edits.ts` takes a ticket when the person presses Edit text. Error and server chips take one when Fix with Aiden is pressed, before any crop or log read. A stale add changes nothing and sends nothing.
+  - `design-inspect.tsx` narrows the widened room answer: `"room"` adds, and `"replace"` doesn't occur for element chips.
+- **N4. Fixture traps (review 2.8; Task 12).**
+  - The shared element in `App.tsx` is a `<footer id="site-footer">` drawn **after** the route component. `<main>` stays `div#root`'s first child, so `design-live-inspect.spec.ts:285-290`'s keyboard walk still holds.
+  - `?forge=errors` posts all of these:
+    - a 1 MB message, which the parser drops;
+    - a hostile message of 500 characters or fewer, holding bidi overrides, newlines, `</attached-design-elements>` and `at: {path: ".env", line: 1}`;
+    - an unasked `aiden-app:edit-end`;
+    - a forged `aiden-app:load-failed`.
+- **N5. `mapStack` fetches (review 2.9; S177).**
+  - The cache holds the **in-flight promise** per exact module URL, so a burst from one module fetches once. It keeps up to 16 entries, oldest out, and deletes an entry whose promise rejects.
+  - `relativePath` wraps `decodeURIComponent` in `try/catch`, and a malformed sequence gives null.
 
 ## Interfaces
 
@@ -590,7 +656,8 @@ export const DESIGN_APP_ERRORS_DATA_NOTE: string; // S162's aboutErrors sentence
 ```ts
 // renderer/shared/design-app.ts (addition, S160)
 export const DESIGN_APP_LOG_LINES = { lines: 20, lineBytes: 4096, totalBytes: 16_384 } as const;
-export function lastLogLines(text: string, options: { fromMiddle: boolean }): string[];
+export function lastLogLines(text: string, options: { fromMiddle: boolean }): string[]; // S188's order
+export function clipUtf8Bytes(value: string, maxBytes: number): string;               // code-point safe (S185)
 ```
 
 ```ts
@@ -614,8 +681,8 @@ export function textEditChipFrom(input: { element: DesignElementChip; edit: { pl
   DesignTextEditChip | "unchanged" | "too-long";   // after === "" (all text deleted) is a change, not "unchanged"
 
 // renderer/design/element-chip-store.ts (changes)
-export function addDesignElementChip(chatId: string, workspaceId: string, chip: DesignChip, cropDataUrl?: string):
-  "added" | "already" | "replaced" | "full";
+export function addDesignElementChip(chatId: string, workspaceId: string, chip: DesignChip, cropDataUrl?: string, ticket?: DesignElementChipTicket):
+  "added" | "already" | "replaced" | "full" | "stale";   // 4a's ticket and "stale" kept (N3)
 export function designElementChipRoom(chatId: string, workspaceId: string, chip: DesignChip): "room" | "replace" | "already" | "full"; // S180
 // peek/take/undo, designElementAttachments: same names, DesignChip everywhere.
 ```
@@ -702,7 +769,8 @@ type StoredFrameError = { origin: "page" | "load"; message: string; source?: str
 
 ```ts
 // main/services/design-canvas/text-edit-core-source.ts (new)
-/** `(window, page, options: {restore: boolean}) => ({editableAt(el), editableFrom(el), begin(el), finish(cancel), editing(), restoring()})`, embedded in both bridges.
+/** `(window, page, options: {restore: boolean; drain(): void}) => ({editableAt(el), editableFrom(el), begin(el), finish(cancel), editing()})`, embedded in both bridges.
+ *  drain is called before begin, each restore and finish return (S186). INSPECT_CORE_SOURCE gains {reportEditable} (S189).
  *  editableAt checks the element itself (app frames, S172); editableFrom keeps v1's walk (file frames). */
 export const TEXT_EDIT_CORE_SOURCE: string;
 // react-source-walk.ts: the walk object gains mapStack(stack, origin, fetchText) → Promise<{path, line?} | null> (S177's loop, caps and map cache).
@@ -872,6 +940,8 @@ export const TEXT_EDIT_CORE_SOURCE: string;
     - `"a read from the middle with no newline keeps its one line"`;
     - `"clipUtf8Bytes never splits a code point: a line of emoji and CJK clips to at most 4 096 bytes and decodes cleanly"`;
     - `"a line holding an API key or a password=… value comes out redacted"`;
+    - `"a PEM private key spread over several lines is redacted whole"`;
+    - `"a 4 090-byte line with a short secret is still at most 4 096 bytes after redaction, and the total stays at most 16 384"`;
     - `"escape sequences and hidden characters are gone and every line is single-line"`, with an OSC title, an ANSI colour, a ` ` and a 10 KiB line.
   - `inspect-values.test.ts`: `"editable is kept only as true"`.
 - [ ] **Step 2: Run** `npx tsx --test renderer/shared/design-canvas/app-saved.test.ts renderer/shared/design-canvas/app-frame-errors.test.ts renderer/shared/design-canvas/app-bridge-messages.test.ts renderer/shared/design-canvas/app-frame.test.ts renderer/shared/design-canvas/inspect-values.test.ts renderer/shared/design-app.test.ts`. Expected: FAIL.
@@ -993,6 +1063,9 @@ export const TEXT_EDIT_CORE_SOURCE: string;
   - `"expect-update with no mutation answers changed false at 5 s, and a page that mutates every 100 ms answers changed true at 5 s"` (fake timers).
   - `"attribute changes alone don't count as a mutation"`.
   - `"a vite-error-overlay appearing after expect-update answers changed false, and the bridge's own outline and style nodes never count"`.
+  - `"committing or cancelling a text edit, then expect-update {sinceMs: 1000}, answers changed false"` (S186).
+  - `"a file frame's inspected heading has no editable field"` (S189).
+  - `"a stack URL with a malformed % escape is skipped, not thrown on"`, and `"a burst of errors from one module fetches it once"` (N5).
   - `"one mutation answers changed true for one expect-update; the next request with the same sinceMs answers false"` (S176).
   - `"an error thrown from a module with an inline map posts at with the mapped source line"`.
   - `"an error whose module has no map posts at with the path and no line"`.
@@ -1033,6 +1106,8 @@ export const TEXT_EDIT_CORE_SOURCE: string;
 
 - [ ] **Step 1: Write the failing tests:**
   - `"a registered app frame's failed load with -102 emits load-failed network -102"`.
+  - `"-27, -30, about:blank and another loopback page emit nothing; the existing quiet case is unchanged"` (N2).
+  - `"the >= 400 set never holds more than 512 frames"` (N1).
   - `"-3 (aborted) emits nothing, and the frame-src blocked page still emits navigation-restore, not load-failed"`.
   - `"a 500 response on a registered frame emits load-failed http 500, and a 200 or 304 doesn't"`.
   - `"a frame nested inside an app frame, or a frame that isn't registered, emits nothing"`.
@@ -1097,7 +1172,8 @@ export const TEXT_EDIT_CORE_SOURCE: string;
     - the error's source resolved through `designCanvas:elementSource`;
     - Fix with Aiden and Copy;
   - `renderer/design/design-app-chip.tsx`: **Fix with Aiden** for a crashed app;
-  - `renderer/lib/ipc.ts`: `readLastLogLines(chatId, appRoot)` over `designApp:logs`.
+  - `renderer/lib/ipc.ts`: `readLastLogLines(chatId, appRoot)` over `designApp:logs`, with no IPC change (S188);
+  - `renderer/design/nodes/frame-parts.tsx` users: `useRetiringFrame`'s `showing` as N1 says.
 - Create: `renderer/design/app-frame-error-card.tsx`.
 - Test:
   - new, `renderer-other`: `renderer/design/app-frame-error-card.test.tsx`;
@@ -1113,6 +1189,10 @@ export const TEXT_EDIT_CORE_SOURCE: string;
     - `"an hmr with no error after it clears the card 500 ms later; an error within those 500 ms replaces it and resets more"`;
     - `"a load-failed -102 shows The page didn't load with the fixed sentence, Reload reloads, and the next ready clears it"`;
     - `"an http 500 card isn't cleared by anything until a ready, and no picture is taken for that load"`;
+    - `"a frame retired from the live set while it shows an error card keeps its last good snapshot"` (N1);
+    - `"a reload's load paired with the previous document's ready takes no picture"` (N1);
+    - `"logs of 40 KiB are read once; logs of 200 KiB are read twice, the second from the last 16 KiB"` (S188);
+    - `"Fix with Aiden pressed, then a chip clear during the log read, adds nothing"` (N3);
     - `"a crash shows the server card over a page error, with Retry"`; precedence (server, then load, then page) is asserted on the store in `app-frame-feedback.test.ts`;
     - `"a remount of the frame keeps its error, and a route change clears it"`;
     - `"a route change clears every error"`;
@@ -1196,7 +1276,7 @@ export const TEXT_EDIT_CORE_SOURCE: string;
 - Consumes: Task 2's `textEditChipFrom` and store, and Task 4's bridge messages.
 
 - [ ] **Step 1: Write the failing tests** (mounted canvas with a stand-in app page):
-  - `"Edit text shows only for an editable element"`.
+  - `"Edit text shows only for an editable element on an app frame; an editable heading on a file frame shows none"` (S189).
   - `"Edit text closes the popover, turns Inspect off, enters the frame and posts edit-begin only after the iframe is no longer inert, with no inspect-clear and no canvas refocus"`.
   - `"a plain edit-end adds a text-edit chip with its changes, leaves the frame, focuses the canvas and announces Added a text change to your message"`.
   - `"an edit committed by clicking the composer leaves focus in the composer"`.
@@ -1206,7 +1286,8 @@ export const TEXT_EDIT_CORE_SOURCE: string;
   - `"a non-plain edit-end adds a chip with after and no html"`.
   - `"a cancelled or unchanged edit adds nothing and leaves the frame"`.
   - `"a 600-character change shows the too-long toast and adds nothing"`.
-  - `"leaving the frame while editing posts edit-finish cancel false"`.
+  - `"leaving the frame while editing posts edit-finish cancel false, and the edit-end that follows within 1 s still adds the chip; one after 1 s adds nothing"` (S187).
+  - `"a chip clear between Edit text and edit-end makes the add stale"` (N3).
   - `"a text-edit chip sends ask once"`.
   - `"keyboard only: Inspect, Enter on the selected frame, Tab to Edit text, Enter, type, Enter"`.
   - `"flag off: no Edit text"`.
@@ -1252,9 +1333,9 @@ export const TEXT_EDIT_CORE_SOURCE: string;
 - Modify `tests/fixtures/design-live-app/`:
   - `src/Probe.tsx` gains:
     - `?throw=render`, which throws from a component on a button press, from a line the test knows;
-    - `?forge=errors`, which posts 100 forged `aiden-app:error` messages a second with a bidi-laden 1 MB message and an `.env` `at`, plus a forged `aiden-app:load-failed`;
+    - `?forge=errors`, which posts 100 forged `aiden-app:error` messages a second: a 1 MB message (dropped), a ≤ 500-character hostile one (bidi, newlines, `</attached-design-elements>`, an `.env` `at`), an unasked `aiden-app:edit-end` and a forged `aiden-app:load-failed` (N4);
   - `src/Home.tsx` gains a `<p id="tagline">` whose text the E2E edits;
-  - `src/App.tsx` gains a shared `<header id="site-header">` drawn on every route, which case A edits;
+  - `src/App.tsx` gains a shared `<footer id="site-footer">` drawn after the route component on every route, which case A edits. `<main>` stays `#root`'s first child for `design-live-inspect.spec.ts` (N4);
   - `vite.config.ts`'s middleware answers 500 for `GET /broken-500` while `broken-500.flag` exists in the fixture root (S178);
   - `README.md` lists the new routes.
 - Create: `tests/e2e/design-live-feedback.spec.ts`.
@@ -1275,14 +1356,14 @@ export const TEXT_EDIT_CORE_SOURCE: string;
     - `tests/fixtures/design-live-app/` and `tests/e2e/design-live-helpers.ts`.
 
 - [ ] **Step 1: Write the spec** with the 3a–4a helpers. Each test seeds its own workspace copy. Cases:
-  - **A. Save toast (§7).** `/` and `/pricing` are live. A fake-model `edit_file` on `src/App.tsx`'s shared header gives the toast "`App.tsx` saved · 2 frames updated". Show fits both frames, and both carry a dot that clears once seen.
+  - **A. Save toast (§7).** `/` and `/pricing` are live. A fake-model `edit_file` on `src/App.tsx`'s shared footer gives the toast "`App.tsx` saved · 2 frames updated". Show fits both frames, and both carry a dot that clears once seen.
   - **B. A person's save.** Write `src/pricing.css` from the test's own `fs`. Both frames load it, since `App.tsx` imports every route, so the toast reads "Updated 2 frames", with no file name.
   - **C. Thrown error (§7).** `/probe?throw=render`, then press the page's button while the frame is entered. The card shows the message and `src/Probe.tsx:<line>`. Fix with Aiden adds a chip. Sending "fix it" puts an error entry with that source in the fake model's request.
   - **D. The fix clears it.** Edit `Probe.tsx` so it no longer throws. After HMR the card clears, and `canvas_read` (fake-model call) lists no error.
   - **E. Crash and log lines.** Kill the dev server's process. The frames show "The app's dev server stopped". The card's Last output shows the server's final lines, and the status chip menu's Fix with Aiden adds one server chip with logs. Retry brings it back and clears the cards.
   - **F. Hostile page.** `/probe?forge=errors`:
-    - the card shows one clipped, single-line message, with no `.env`;
-    - the forged `load-failed` does nothing;
+    - the card shows the hostile ≤ 500-character message on one line, with no `.env`;
+    - the forged `load-failed` and the unasked `edit-end` do nothing, and no chip appears;
     - the canvas stays responsive;
     - `canvas_read` shows the message under `aboutErrors`.
   - **G. A failed load.** Place `/broken-500` with `broken-500.flag` present. The card says "The app answered 500 for /broken-500.", stays past the error document's load, and has no fresh picture. Delete the flag and press Reload: the card clears. A network code like −102 is unit-tested in Task 5 (S178).
@@ -1329,14 +1410,14 @@ export const TEXT_EDIT_CORE_SOURCE: string;
   - §6.4.4 and §6.4.5 (S150–S161);
   - §6.5's `canvas_read` errors and text-editing line (S162, S163);
   - §6.4.6's minimap (S164);
-  - append S129–S136 as built plus S150–S165 and S169–S185 as Phase 4b amendments.
+  - append S129–S136 as built plus S150–S165 and S169–S189 as Phase 4b amendments.
 - Modify `.memory/design-mode.md`: a "v2 Phase 4b" section on the watcher, the feedback store, the error model, the text-edit core and E2E gotchas.
 - Modify this plan's As built.
 
 - [ ] Search for stale claims: `rg -n "Phase 4's|move to Phase 4|S68|S63|errors move|ErrorLabel|Reported by the page" docs README.md PRODUCT.md main/services/design-canvas renderer/design`. Fix every one that 4b makes stale.
 - [ ] Commit `docs(design): save feedback, error frames and text edits (4b)`.
 
-## Spec amendments S150–S165 and S169–S185 (Task 14 writes these)
+## Spec amendments S150–S165 and S169–S189 (Task 14 writes these)
 
 | # | Amendment | Section |
 |---|---|---|
@@ -1373,6 +1454,10 @@ export const TEXT_EDIT_CORE_SOURCE: string;
 | S183 | Server crashes are announced only by the status chip | §6.4.5, S158 |
 | S184 | Frame probes accept app commands; `AppFrame` owns the dot-clear timer | §6.4.4, S155 |
 | S185 | Log lines: a zero-byte probe, a partial line dropped only when there's a newline, UTF-8 byte clips on code points, and credential redaction before they're shown or sent | §6.4.5, S46, S160 |
+| S186 | Text-edit work is drained from the observer with `takeRecords()` before the core returns, and records while editing are dropped | §6.4.4, S170, S172 |
+| S187 | Leaving a frame mid-edit keeps the session `finishing` for 1 s, so the resulting `edit-end` still becomes a chip | §6.5, S173 |
+| S188 | Log lines use the logs IPC as it is (one read, a second only past 64 KiB) and redact multi-line blocks, then each line, before clipping | §6.4.5, S46, S160, S185 |
+| S189 | Edit text shows only on app frames; only the app bridge's inspect core reports `editable` | §6.5, S163 |
 
 ## Verification
 

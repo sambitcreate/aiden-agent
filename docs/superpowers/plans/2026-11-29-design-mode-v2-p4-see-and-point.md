@@ -1297,7 +1297,7 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
 
 ## 4b outline: Feedback (S129–S136)
 
-**Planned in full** on `t3/design-mode-v2-p4b` in [`2026-11-29-design-mode-v2-p4b-feedback.md`](2026-11-29-design-mode-v2-p4b-feedback.md): 15 tasks, with new decisions S150–S165, and S169–S185 from its review, amending S129–S136. That plan supersedes this outline. The original outline below is kept for history.
+**Planned in full** on `t3/design-mode-v2-p4b` in [`2026-11-29-design-mode-v2-p4b-feedback.md`](2026-11-29-design-mode-v2-p4b-feedback.md): 15 tasks, with new decisions S150–S165, and S169–S189 from its two review rounds, amending S129–S136. That plan supersedes this outline. The original outline below is kept for history.
 
 Planned in full on its own branch before its build. Expected tasks:
 1. The contract: `designCanvas:appSaved`, `expect-update` and `settled`, the error-frame state, and the `error` chip kind.
