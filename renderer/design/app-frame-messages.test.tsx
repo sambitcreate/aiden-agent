@@ -265,6 +265,28 @@ test("4a: a comment whose source doesn't resolve is saved on the element without
   assert.equal(saved()!.comments[0]!.anchor?.sourcePath, undefined);
 });
 
+test("4a: leaving Comment before a slow pick answers opens no comment box", async () => {
+  let finish: (() => void) | undefined;
+  setup(
+    { ...emptyDesignCanvas(), revision: 1, frames: [appFrame] },
+    { "designCanvas:elementSource": (chatId, request) => new Promise((resolve) => (finish = () => resolve(resolvesInWeb(chatId, request)))) },
+  );
+  await mount();
+  answeringWindow(await liveAppIframe(), pickedCard);
+  fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+  fireEvent.click(screen.getByRole("group", { name: "Pricing app" }).closest(".react-flow__node")!, { clientX: 140, clientY: 150 });
+  for (let i = 0; i < 20 && !finish; i += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  assert.ok(finish, "the source is being named");
+  // The person leaves Comment while the page's source is still being named.
+  fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+  assert.equal(screen.getByRole("button", { name: "Comment" }).getAttribute("aria-pressed"), "false");
+  await act(async () => {
+    finish!();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  assert.equal(screen.queryByRole("dialog", { name: "New comment" }), null);
+});
+
 test("4a: a pick near the bottom of a tall app frame lands on the element under the pointer", async () => {
   setup({ ...emptyDesignCanvas(), revision: 1, frames: [appFrame] }, { "designCanvas:elementSource": resolvesInWeb });
   await mount();

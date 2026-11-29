@@ -1231,6 +1231,11 @@ test("design comments that could not be saved hold the message back and keep the
 type ChipStore = typeof import("../design/element-chip-store.js");
 type ChipInput = import("../shared/design-canvas/element-chips.js").DesignElementChip;
 const chipStore = () => (globalThis as unknown as { __composerChipStore: ChipStore }).__composerChipStore;
+/** Adds a chip from outside the mounted composer, inside act, as the canvas would. */
+const addChip = (...args: Parameters<ChipStore["addDesignElementChip"]>) =>
+  React.act(async () => {
+    chipStore().addDesignElementChip(...args);
+  });
 const elementChip = (id: string, component = "PriceCard"): ChipInput => ({
   id,
   frameId: "app-1",
@@ -1313,7 +1318,9 @@ async function mountDesignComposer(options: { designLive?: boolean; on?: boolean
     keyDown,
     ids: () => chipStore().peekDesignElementChips("design-chat")?.chips.map((entry) => entry.id) ?? [],
     async cleanup() {
-      chipStore()?.clearDesignElementChips("design-chat");
+      await React.act(async () => {
+        chipStore()?.clearDesignElementChips("design-chat");
+      });
       await React.act(async () => root.unmount());
       await loaded.cleanup();
       mounted.restore();
@@ -1328,8 +1335,8 @@ test("a send carries Design elements.txt with the block and each chip's picture,
   const sends: { text: string; attachments: Attachment[] }[] = [];
   try {
     await composer.render({ initialText: "Make these bigger", onSend: async (value, attachments) => { sends.push({ text: value, attachments }); } });
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("a"), CROP);
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("b", "Hero"));
+    await addChip("design-chat", "ws", elementChip("a"), CROP);
+    await addChip("design-chat", "ws", elementChip("b", "Hero"));
     await composer.render({ initialText: "Make these bigger", onSend: async (value, attachments) => { sends.push({ text: value, attachments }); } });
     assert.ok(composer.labels().includes("Remove PriceCard on /pricing"), "the row shows each chip");
     await composer.press("Send message");
@@ -1359,7 +1366,7 @@ test("a failed send puts the chips back and leaves no Design elements.txt or cro
       },
     });
     await composer.press("Attach files or images");
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("a"), CROP);
+    await addChip("design-chat", "ws", elementChip("a"), CROP);
     await composer.press("Send message");
     assert.equal(attempts, 1);
     assert.deepEqual(composer.ids(), ["a"], "the chip is back");
@@ -1401,7 +1408,7 @@ test("with only chips and no text, Send is offered, Return sends the singular se
   const composer = await mountDesignComposer();
   const sends: string[] = [];
   try {
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("a"));
+    await addChip("design-chat", "ws", elementChip("a"));
     await composer.render({
       historyEntries: [{ id: "h1", prompt: "an older prompt", promptPreview: "an older prompt", replyStatus: "answered" }] as React.ComponentProps<typeof Composer>["historyEntries"],
       onSend: async (value) => { sends.push(value); },
@@ -1413,8 +1420,8 @@ test("with only chips and no text, Send is offered, Return sends the singular se
     await composer.keyDown({ key: "Enter" });
     assert.deepEqual(sends, ["Please look at the design element I pointed at."]);
 
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("a"));
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("b", "Hero"));
+    await addChip("design-chat", "ws", elementChip("a"));
+    await addChip("design-chat", "ws", elementChip("b", "Hero"));
     await composer.render({ onSend: async (value) => { sends.push(value); } });
     await composer.press("Send message");
     assert.equal(sends[1], "Please look at the design elements I pointed at.");
@@ -1427,7 +1434,7 @@ test("Steer leaves the chips for the next send, and an empty-text Steer with chi
   const composer = await mountDesignComposer();
   const steered: { text: string; attachments: number }[] = [];
   try {
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("a"));
+    await addChip("design-chat", "ws", elementChip("a"));
     const generating = (initialText?: string) =>
       composer.render({
         initialText,
@@ -1449,6 +1456,40 @@ test("Steer leaves the chips for the next send, and an empty-text Steer with chi
   }
 });
 
+test("a queued send carries the chips' Design elements.txt and clears them; a queue that fails puts them back", async () => {
+  const composer = await mountDesignComposer();
+  const queued: Attachment[][] = [];
+  let fail = false;
+  try {
+    await addChip("design-chat", "ws", elementChip("a"), CROP);
+    const generating = () =>
+      composer.render({
+        initialText: "Next, the footer",
+        isGenerating: true,
+        onSend: async () => {},
+        onQueue: async (_value, attachments) => {
+          if (fail) throw new Error("offline");
+          queued.push(attachments);
+        },
+        onSteer: async () => {},
+      });
+    await generating();
+    await composer.keyDown({ key: "Enter" });
+    assert.equal(queued.length, 1);
+    assert.deepEqual(queued[0]!.map((attachment) => attachment.name), ["Design elements.txt", "Design element 1.png"]);
+    assert.deepEqual(composer.ids(), [], "the chips went with the queued message");
+
+    fail = true;
+    await addChip("design-chat", "ws", elementChip("b", "Hero"));
+    await generating();
+    await composer.keyDown({ key: "Enter" });
+    assert.deepEqual(composer.ids(), ["b"], "the chip is back after the queue failed");
+    assert.equal(composer.labels().includes("Remove Design elements.txt"), false);
+  } finally {
+    await composer.cleanup();
+  }
+});
+
 test("comments and chips together: comments first, and when the elements don't fit the send blocks with the elements sentence", async () => {
   const events: string[] = [];
   const tray = {
@@ -1465,7 +1506,7 @@ test("comments and chips together: comments first, and when the elements don't f
   const composer = await mountDesignComposer({ tray });
   const sends: Attachment[][] = [];
   try {
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("a"));
+    await addChip("design-chat", "ws", elementChip("a"));
     await composer.render({ onSend: async (_value, attachments) => { sends.push(attachments); } });
     await composer.press("Send message");
     assert.deepEqual(sends[0]!.map((attachment) => attachment.name), ["Design comments.txt", "Design elements.txt"]);
@@ -1473,7 +1514,7 @@ test("comments and chips together: comments first, and when the elements don't f
 
     // A full attachment row: the comments fit in the last slot, the elements don't.
     events.length = 0;
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("a"));
+    await addChip("design-chat", "ws", elementChip("a"));
     const files = Array.from({ length: 19 }, (_, index) => text(`full-${index}`));
     // The bundled ipc stub holds the fixture's api object, so its picker is swapped in place.
     (globalThis as unknown as { __composerAttachmentFixture: { api: { pickAndRead: unknown } } }).__composerAttachmentFixture.api.pickAndRead = async () => ({
@@ -1508,13 +1549,13 @@ test("a chip added while markSent is pending stays after the send and isn't in t
   const composer = await mountDesignComposer({ tray });
   const sends: Attachment[][] = [];
   try {
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("a"));
+    await addChip("design-chat", "ws", elementChip("a"));
     await composer.render({ onSend: async (_value, attachments) => { sends.push(attachments); } });
     let pending: unknown;
     await React.act(async () => {
       pending = handlers(button(composer.mounted.container, "Send message")).onClick();
     });
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("late", "Nav"));
+    await addChip("design-chat", "ws", elementChip("late", "Nav"));
     await React.act(async () => {
       release();
       await pending;
@@ -1543,7 +1584,7 @@ test("a send blocked by a failed markSent leaves every chip in place", async () 
   });
   let sent = 0;
   try {
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("a"));
+    await addChip("design-chat", "ws", elementChip("a"));
     await composer.render({ onSend: async () => { sent += 1; } });
     await composer.press("Send message");
     assert.equal(sent, 0);
@@ -1556,7 +1597,7 @@ test("a send blocked by a failed markSent leaves every chip in place", async () 
 test("switching to another chat and back keeps the chips; a chat seen in another workspace loses them", async () => {
   const composer = await mountDesignComposer();
   try {
-    chipStore().addDesignElementChip("design-chat", "ws", elementChip("a"));
+    await addChip("design-chat", "ws", elementChip("a"));
     await composer.render();
     await composer.render({ chatId: "other-chat" });
     await composer.render();
@@ -1573,7 +1614,7 @@ test("with the flag off or design mode off: no row, and a send carries no elemen
     const composer = await mountDesignComposer(options);
     const sends: Attachment[][] = [];
     try {
-      chipStore().addDesignElementChip("design-chat", "ws", elementChip("a"));
+      await addChip("design-chat", "ws", elementChip("a"));
       await composer.render({ initialText: "Hello", onSend: async (_value, attachments) => { sends.push(attachments); } });
       assert.equal(composer.labels().includes("Remove PriceCard on /pricing"), false);
       await composer.press("Send message");

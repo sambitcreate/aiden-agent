@@ -34,8 +34,28 @@ function cropOf(dataUrl: string | undefined): DesignCommentCrop | null {
   return match ? { mimeType: match[1] as DesignCommentCrop["mimeType"], data: match[2]! } : null;
 }
 
+/** Sends in flight per chat: each forgets what it took, so a clear outlasts a failed send. */
+type InFlight = { workspaceId: string | undefined; forget(): void };
+const inFlight = new Map<string, Set<InFlight>>();
+
+function forgetInFlight(chatId: string, keep: (send: InFlight) => boolean = () => false): void {
+  const sends = inFlight.get(chatId);
+  if (!sends) return;
+  for (const send of [...sends]) if (!keep(send)) send.forget();
+}
+
 function drop(chatId: string): void {
+  forgetInFlight(chatId);
   if (chats.delete(chatId)) changed();
+}
+
+/** What adding the chip would answer, without adding it: lets the canvas skip its picture for a refusal. */
+export function designElementChipRoom(chatId: string, workspaceId: string, chip: DesignElementChip): "room" | "already" | "full" {
+  const entry = chats.get(chatId);
+  // Chips from another workspace would be cleared by the add.
+  if (!entry || (entry.workspaceId !== undefined && entry.workspaceId !== workspaceId)) return "room";
+  if (entry.chips.some((existing) => sameElementChip(existing, chip))) return "already";
+  return entry.chips.length >= DESIGN_ELEMENT_CHIP_LIMITS.perChat ? "full" : "room";
 }
 
 /** Adds a chip; "already" when the same frame and selector is in the list, "full" at the cap. */
@@ -43,7 +63,7 @@ export function addDesignElementChip(chatId: string, workspaceId: string, chip: 
   let entry = chats.get(chatId);
   if (entry && entry.workspaceId !== undefined && entry.workspaceId !== workspaceId) {
     // Chips from another workspace name frames this one doesn't have.
-    chats.delete(chatId);
+    drop(chatId);
     entry = undefined;
   }
   if (entry?.chips.some((existing) => sameElementChip(existing, chip))) return "already";
@@ -75,8 +95,11 @@ export function clearDesignElementChips(chatId: string): void {
 
 /** Clears the chat's chips when both the stored and the observed workspace are known and differ (S145). */
 export function noteDesignElementChipsWorkspace(chatId: string, workspaceId: string | undefined): void {
+  if (workspaceId === undefined) return;
+  // A send in flight from another workspace can't put its chips back here.
+  forgetInFlight(chatId, (send) => send.workspaceId === undefined || send.workspaceId === workspaceId);
   const entry = chats.get(chatId);
-  if (!entry || workspaceId === undefined) return;
+  if (!entry) return;
   if (entry.workspaceId === undefined) entry.workspaceId = workspaceId;
   else if (entry.workspaceId !== workspaceId) drop(chatId);
 }
@@ -116,16 +139,29 @@ export function takeDesignElementChips(chatId: string, ids: readonly string[]): 
   if (entry.chips.length === 0) chats.delete(chatId);
   changed();
   let settled = false;
+  const sends = inFlight.get(chatId) ?? new Set<InFlight>();
+  inFlight.set(chatId, sends);
+  const settle = () => {
+    settled = true;
+    takenCrops.clear();
+    sends.delete(send);
+    if (sends.size === 0 && inFlight.get(chatId) === sends) inFlight.delete(chatId);
+  };
+  // Cleared (chat deleted, design mode off, draft discarded) or moved meanwhile: undo puts nothing back.
+  const send: InFlight = { workspaceId, forget: settle };
+  sends.add(send);
   return {
     chips: taken,
     done() {
-      settled = true;
-      takenCrops.clear();
+      settle();
     },
     undo() {
       if (settled) return;
-      settled = true;
+      const crops = new Map(takenCrops);
+      settle();
       let current = chats.get(chatId);
+      // Chips the chat gathered in another workspace aren't merged with these.
+      if (current && current.workspaceId !== undefined && workspaceId !== undefined && current.workspaceId !== workspaceId) return;
       if (!current) {
         current = { workspaceId, chips: [], crops: new Map() };
         chats.set(chatId, current);
@@ -134,7 +170,7 @@ export function takeDesignElementChips(chatId: string, ids: readonly string[]): 
         if (current.chips.length >= DESIGN_ELEMENT_CHIP_LIMITS.perChat) break;
         if (current.chips.some((existing) => sameElementChip(existing, chip))) continue;
         current.chips = [...current.chips, chip];
-        const crop = takenCrops.get(chip.id);
+        const crop = crops.get(chip.id);
         if (crop) current.crops.set(chip.id, crop);
       }
       if (current.chips.length === 0) chats.delete(chatId);

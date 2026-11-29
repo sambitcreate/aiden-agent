@@ -44,6 +44,8 @@ function settleFrame(frameId: string, keep?: (request: Pending) => boolean): voi
   }
 }
 
+const goneListeners = new Map<string, Set<() => void>>();
+
 export function registerFrameProbe(probe: FrameProbe): () => void {
   const previous = probes.get(probe.frameId);
   if (previous && previous !== probe) settleFrame(probe.frameId);
@@ -53,6 +55,22 @@ export function registerFrameProbe(probe: FrameProbe): () => void {
     probes.delete(probe.frameId);
     scrolls.delete(probe.frameId);
     settleFrame(probe.frameId);
+    for (const listener of [...(goneListeners.get(probe.frameId) ?? [])]) listener();
+  };
+}
+
+/** Called when the frame's page stops being on the canvas (its app stopped, it left the live set). */
+export function onFrameProbeGone(frameId: string, listener: () => void): () => void {
+  let set = goneListeners.get(frameId);
+  if (!set) {
+    set = new Set();
+    goneListeners.set(frameId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = goneListeners.get(frameId);
+    current?.delete(listener);
+    if (current?.size === 0) goneListeners.delete(frameId);
   };
 }
 

@@ -3,13 +3,14 @@
 // frame's own listener and the probe, as a real page's bridge would.
 
 // Installs happy-dom and the fake IPC bridge; must stay the first import.
-import { installBotTestIpc, type BotTestIpcCall } from "../main/bots/test-dom";
+import { emitBotTestNotification, installBotTestIpc, type BotTestIpcCall } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
+import { Toaster } from "../components/ui";
 import { openLayer } from "../lib/layer-stack";
 import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import { DesignCanvasRegion } from "./design-canvas-region";
@@ -140,16 +141,22 @@ function setup(doc: DesignCanvas, extra: Record<string, (...args: unknown[]) => 
   });
 }
 
+/** Shows or hides the mounted canvas region, as the stacked layout's Chat pane does. */
+let setRegionHidden: (hidden: boolean) => void = () => undefined;
+
 async function mount(options: { designLive?: boolean; composer?: boolean } = {}) {
   measureAt1000x800();
-  render(
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tree = (hidden: boolean) => (
     <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: options.designLive ?? true }}>
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider client={client}>
         {options.composer ? <textarea aria-label="Composer" /> : null}
-        <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={1000} placement="split" hidden={false} />
+        <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={1000} placement="split" hidden={hidden} />
       </QueryClientProvider>
-    </AppCapabilitiesProvider>,
+    </AppCapabilitiesProvider>
   );
+  const { rerender } = render(tree(false));
+  setRegionHidden = (hidden) => rerender(tree(hidden));
   await waitFor(() => assert.equal(screen.queryByRole("status", { name: "Loading canvas" }) === null, true), WAIT);
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -434,6 +441,102 @@ test("no reply in 2 s to a step: the popover stays on the current element, says 
   assert.equal(page.sent.filter((command) => command.type === "inspect-step").length, 2);
 });
 
+test("no reply in 2 s to the first inspect: the heading names the frame, not 'Inspecting…', above the page didn't answer", async () => {
+  const { region } = await mountApp(undefined, () => null);
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  assert.ok(inspector()?.textContent?.includes("Inspecting…"), "while it waits");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, INSPECT_REPLY_TIMEOUT_MS + 100));
+  });
+  const heading = within(inspector()!).getByRole("heading");
+  assert.equal(heading.textContent, "Pricing");
+  assert.ok(inspector()?.textContent?.includes("The page didn't answer."));
+});
+
+test("⇧-click on empty page space says there's nothing to inspect; on a live frame's header it says nothing and adds nothing", async () => {
+  const empty: Answer = (command) => (command.type === "inspect-at" ? { type: "inspected", requestId: command.requestId, element: null } : undefined);
+  const { region, page } = await mountApp(undefined, empty);
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect("Pricing", undefined, { shiftKey: true });
+  await waitFor(() => assert.ok(status().includes("Nothing to inspect there.")), WAIT);
+  assert.ok(!status().includes("The page didn't answer."));
+  const asked = page.sent.filter((command) => command.type === "inspect-at").length;
+  // Above the page: the frame's header.
+  await clickToInspect("Pricing", { clientX: 300, clientY: -6 }, { shiftKey: true });
+  assert.ok(!status().includes("Start the app"), "a live frame isn't called stopped");
+  assert.equal(page.sent.filter((command) => command.type === "inspect-at").length, asked, "the page isn't asked");
+  assert.equal(peekDesignElementChips("chat-1"), null);
+});
+
+test("hiding the canvas behind the Chat pane closes the inspector, its outline and its measure, so Esc in Chat isn't taken", async () => {
+  const { region } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"), WAIT);
+  assert.ok(document.querySelector("[data-design-inspect-outline]"));
+  act(() => setRegionHidden(true));
+  await flush();
+  assert.equal(inspector(), null);
+  assert.equal(document.querySelector("[data-design-inspect-outline]"), null);
+  act(() => setRegionHidden(false));
+  await flush();
+  assert.equal(pressed("Inspect"), "true", "Inspect is still on when the canvas comes back");
+  assert.equal(inspector(), null);
+});
+
+test("the outline follows the element when the canvas moves without a pan or zoom: a window resize or the divider", async () => {
+  const { region } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"), WAIT);
+  const outline = () => document.querySelector<HTMLElement>("[data-design-inspect-outline]")!;
+  const before = Number.parseFloat(outline().style.left);
+  // The whole canvas now sits 100 px further right, as after dragging the divider.
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    return { x: 100, y: 0, top: 0, left: 100, width: 1000, height: 800, right: 1100, bottom: 800, toJSON: () => ({}) } as DOMRect;
+  };
+  act(() => {
+    window.dispatchEvent(new window.Event("resize"));
+  });
+  await flush();
+  assert.equal(Number.parseFloat(outline().style.left), before + 100);
+});
+
+test("a source main couldn't name is asked again after a hot update, not served from the cache", async () => {
+  let named = false;
+  const { region, page, calls } = await mountApp(undefined, componentAnswer(), {
+    "designCanvas:elementSource": (_chatId, request) => (named ? { path: `web/${(request as { path: string }).path}`, line: 12 } : { error: "not-found" }),
+  });
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("Source not found in the app's files.")), WAIT);
+  // The file appears with an edit, which the page reports as a hot update.
+  named = true;
+  act(() => {
+    window.dispatchEvent(new window.MessageEvent("message", { data: { type: "aiden-app:hmr" }, source: page.guest as unknown as Window, origin: ORIGIN }));
+  });
+  await clickToInspect();
+  await waitFor(() => assert.ok(within(inspector()!).getByRole("button", { name: /web\/src\/PriceCard\.tsx:12/u })), WAIT);
+  assert.equal(calls.filter((call) => call.channel === "designCanvas:elementSource").length, 2);
+});
+
+test("the app stopping under an open inspector closes it, rather than outlining the whole frame", async () => {
+  const { region } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"), WAIT);
+  act(() => emitBotTestNotification("designApp:status", snapshot("stopped")));
+  await waitFor(() => assert.equal(inspector(), null), WAIT);
+  assert.equal(document.querySelector("[data-design-inspect-outline]"), null);
+});
+
 test("on a scrolled page the outline and popover anchor to the element, not the scroll offset; a scroll from before Inspect counts", async () => {
   const { region, page } = await mountApp();
   // The page scrolled before Inspect was turned on.
@@ -603,6 +706,31 @@ test("each added chip sends ask; an already or full answer doesn't", async () =>
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
   await waitFor(() => assert.ok(status().includes("already has 8 elements")), WAIT);
   assert.deepEqual(pointUses(calls).filter(([, action]) => action === "ask").length, 1);
+});
+
+test("a duplicate or a 9th element is refused before any picture is taken, and the 9th says so in a toast", async () => {
+  render(<Toaster />);
+  const { region, calls } = await mountApp();
+  const captures = () => calls.filter((call) => call.channel === "designCanvas:capture").length;
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
+  await waitFor(() => assert.ok(status().includes("to your message")), WAIT);
+  assert.equal(captures(), 1);
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
+  await waitFor(() => assert.ok(status().includes("Already in your message")), WAIT);
+  assert.equal(captures(), 1, "the duplicate took no picture");
+  act(() => {
+    clearDesignElementChips("chat-1");
+    for (let index = 0; index < 8; index += 1) {
+      addDesignElementChip("chat-1", "workspace-1", { id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div" } as never);
+    }
+  });
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
+  assert.ok(await screen.findByText("Your message already has 8 elements. Remove one to add another."), "a toast a sighted person sees");
+  assert.equal(captures(), 1, "the 9th took no picture");
 });
 
 test("a comment saved from the inspector's Comment sends comment; a cancelled draft or one from the C tool doesn't", async () => {

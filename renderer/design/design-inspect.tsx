@@ -32,13 +32,15 @@ import type { DesignCanvas, DesignFrame, DesignRect } from "../shared/design-can
 import { isEditableTarget } from "../canvas/canvas-keys";
 import { hasOpenLayer } from "../lib/layer-stack";
 import type { DesignNode } from "./canvas-adapter-core";
-import { addDesignElementChip } from "./element-chip-store";
-import { frameProbe, onFrameEvent, requestFromFrame } from "./frame-probe";
+import { addDesignElementChip, designElementChipRoom } from "./element-chip-store";
+import { frameProbe, onAnyFrameEvent, onFrameEvent, onFrameProbeGone, requestFromFrame } from "./frame-probe";
 import { rectOf } from "./frame-geometry";
 
 /** How long a page has to answer before the popover says so (S148). */
 export const INSPECT_REPLY_TIMEOUT_MS = 2000;
 
+const NOTHING_THERE = "Nothing to inspect there.";
+const FULL_MESSAGE = "Your message already has 8 elements. Remove one to add another.";
 const NOT_LIVE = "This frame isn't live. Zoom in to 25% or more, or bring it into view.";
 const NOT_RUNNING = "Start the app to inspect this frame.";
 const NO_ANSWER = "The page didn't answer.";
@@ -83,6 +85,8 @@ function notLiveText(frame: DesignFrame, live: ReadonlySet<string>): string {
 export type DesignInspectInput = {
   chatId: string;
   workspaceId: string;
+  /** The canvas is hidden behind the stacked Chat pane: nothing of Inspect may show over Chat. */
+  hidden?: boolean;
   doc: DesignCanvas;
   wrapper: React.RefObject<HTMLDivElement | null>;
   live: ReadonlySet<string>;
@@ -135,11 +139,13 @@ function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: Res
   return chip;
 }
 
-export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onComment, focusCanvas }: DesignInspectInput) {
+export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wrapper, live, onComment, focusCanvas }: DesignInspectInput) {
   const [active, setActiveState] = React.useState(false);
   const [inspector, setInspectorState] = React.useState<Inspector | null>(null);
   const [announcement, setAnnouncement] = React.useState("");
   const [capturing, setCapturing] = React.useState(false);
+  // Overlapping adds each take a picture: the overlay stays hidden until the last is done.
+  const captures = React.useRef(0);
   const [tick, setTick] = React.useState(0);
   const [measure, setMeasure] = React.useState<Measure | null>(null);
   // Read synchronously by late answers: state lags a render behind.
@@ -230,7 +236,12 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
             (result) => (result && "path" in result ? result : null),
             () => null,
           );
-        sources.current.set(key, answer);
+        const asked = answer;
+        sources.current.set(key, asked);
+        // Only a name is kept: a miss or a failure may be right after the next edit.
+        void asked.then((resolved) => {
+          if (resolved === null && sources.current.get(key) === asked) sources.current.delete(key);
+        });
       }
       return answer;
     },
@@ -258,7 +269,7 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
               setInspector((previous) => (previous ? { ...previous, pending: false } : previous));
             } else {
               close();
-              announce("Nothing to inspect there.");
+              announce(NOTHING_THERE);
             }
             return;
           }
@@ -299,6 +310,7 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
   const crop = async (frameId: string, element: DesignInspectedElement): Promise<string | undefined> => {
     const region = wrapper.current?.getBoundingClientRect();
     if (!region || region.width < 1 || region.height < 1 || document.visibilityState === "hidden") return undefined;
+    captures.current += 1;
     setCapturing(true);
     try {
       await nextFrame();
@@ -316,7 +328,8 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
     } catch {
       return undefined;
     } finally {
-      setCapturing(false);
+      captures.current -= 1;
+      if (captures.current === 0) setCapturing(false);
     }
   };
   const cropRef = React.useRef(crop);
@@ -328,17 +341,29 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
       if (!frame) return;
       const resolved = source === undefined ? await resolveSource(frameId, element) : source;
       const chip = chipOf(frame, element, resolved);
+      const refused = (answer: "already" | "full") => {
+        if (answer === "already") {
+          announce("Already in your message");
+          return;
+        }
+        // S123: a 9th chip is refused with a toast, which the person sees as well as hears.
+        announce(FULL_MESSAGE);
+        toast.info(FULL_MESSAGE);
+      };
+      // A refusal takes no picture; the add checks again after the capture.
+      const room = designElementChipRoom(chatId, workspaceId, chip);
+      if (room !== "room") {
+        refused(room);
+        return;
+      }
       const picture = await cropRef.current(frameId, element);
       const added = addDesignElementChip(chatId, workspaceId, chip, picture);
-      const label = elementChipLabel(chip);
-      if (added === "added") pointUsed("ask");
-      announce(
-        added === "added"
-          ? `Added ${label} to your message`
-          : added === "already"
-            ? "Already in your message"
-            : "Your message already has 8 elements. Remove one to add another.",
-      );
+      if (added !== "added") {
+        refused(added);
+        return;
+      }
+      pointUsed("ask");
+      announce(`Added ${elementChipLabel(chip)} to your message`);
     },
     [announce, chatId, pointUsed, resolveSource, workspaceId],
   );
@@ -441,6 +466,8 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
     }
     const probe = liveRef.current.has(frame.id) ? frameProbe(frame.id) : null;
     const point = probe?.pagePoint(event.clientX, event.clientY) ?? null;
+    // A live frame's header, outside its page: nothing to inspect, with or without ⇧.
+    if (probe && !point) return true;
     if (event.shiftKey) {
       // ⇧-click: a chip at once, with no popover (S122).
       if (!probe || !point) {
@@ -449,11 +476,10 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
       }
       void requestFromFrame<InspectReply>(frame.id, { type: "inspect-at", requestId: crypto.randomUUID(), x: point[0], y: point[1] }, INSPECT_REPLY_TIMEOUT_MS).then((reply) => {
         if (reply?.type === "inspected" && reply.element) void addChip(frame.id, reply.element, undefined);
-        else announce(NO_ANSWER);
+        else announce(reply?.type === "inspected" ? NOTHING_THERE : NO_ANSWER);
       });
       return true;
     }
-    if (probe && !point) return true;
     openOn(frame, point ? { type: "inspect-at", x: point[0], y: point[1] } : { type: "inspect-root" });
     return true;
   };
@@ -523,6 +549,16 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
     run(open.frameId, { type: "inspect-step", step: direction });
   };
 
+  // A hot update can move a file's lines, and a new page its files: their names are asked again.
+  React.useEffect(
+    () =>
+      onAnyFrameEvent((frameId, event) => {
+        if (event.type !== "hmr" && event.type !== "ready") return;
+        for (const key of [...sources.current.keys()]) if (key.startsWith(`${frameId}\n`)) sources.current.delete(key);
+      }),
+    [],
+  );
+
   // The page went away under the popover: a reload, or the frame left.
   const openFrameId = inspector?.frameId ?? null;
   React.useEffect(() => {
@@ -535,6 +571,26 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
   React.useEffect(() => {
     if (openFrameId !== null && !doc.frames.some((frame) => frame.id === openFrameId)) close();
   }, [doc, openFrameId, close]);
+  // An element's page stopped being live (zoomed out, scrolled away, the app
+  // stopped): its outline and steps would point at nothing.
+  const openOnElement = inspector?.element != null;
+  React.useEffect(() => {
+    if (openFrameId === null || !openOnElement) return;
+    if (!live.has(openFrameId) || !frameProbe(openFrameId)) {
+      close();
+      return;
+    }
+    return onFrameProbeGone(openFrameId, () => close());
+  }, [openFrameId, openOnElement, live, close]);
+
+  // The popover, outline and measure are portalled outside the region, so its
+  // inert and invisible don't reach them: hiding the canvas closes them (Inspect stays on).
+  React.useEffect(() => {
+    if (!hidden) return;
+    close();
+    clearHover();
+    releaseAlt();
+  }, [hidden, close, clearHover, releaseAlt]);
 
   const onNodeMouseLeave = () => {
     pointer.current = null;
@@ -544,8 +600,8 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
 
   const layer = (
     <InspectLayer
-      inspector={inspector}
-      measure={measure}
+      inspector={hidden ? null : inspector}
+      measure={hidden ? null : measure}
       doc={doc}
       tick={tick}
       wrapper={wrapper}
@@ -652,7 +708,7 @@ function MeasureOverlay({ selected, target, gaps }: { selected: DOMRect; target:
         >
           <span
             data-measure-label=""
-            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-[4px] bg-accent px-1 font-mono text-[11px] leading-4 text-accent-foreground tabular-nums"
+            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-[4px] bg-fill-accent px-1 font-mono text-mini text-fill-accent-foreground tabular-nums"
           >
             {segment.value}
           </span>
@@ -662,11 +718,12 @@ function MeasureOverlay({ selected, target, gaps }: { selected: DOMRect; target:
   );
 }
 
-function Row({ name, children }: { name: string; children: React.ReactNode }) {
+/** A value row; `wrap` for one whose whole text matters (To parent), which would otherwise be cut short. */
+function Row({ name, wrap = false, children }: { name: string; wrap?: boolean; children: React.ReactNode }) {
   return (
     <>
       <dt className="text-small text-secondary">{name}</dt>
-      <dd className="min-w-0 truncate font-mono text-small text-primary">{children}</dd>
+      <dd className={cn("min-w-0 font-mono text-small text-primary", wrap ? "whitespace-normal break-words" : "truncate")}>{children}</dd>
     </>
   );
 }
@@ -681,6 +738,22 @@ function Colour({ value, other }: { value: string | null; other?: boolean }) {
       {value}
     </span>
   );
+}
+
+type Clipped = { left: number; top: number; right: number; bottom: number };
+type Placed = { clipped: Clipped | null; measured: { selected: DOMRect; target: DOMRect; gaps: DesignGaps } | null };
+const NOTHING_PLACED: Placed = { clipped: null, measured: null };
+
+function sameBox(a: Clipped | DOMRect | null | undefined, b: Clipped | DOMRect | null | undefined): boolean {
+  if (!a || !b) return a === b || (!a && !b);
+  return a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
+}
+
+/** Whether a re-measure changed nothing on screen, so the layout effect settles. */
+function samePlaced(a: Placed, b: Placed): boolean {
+  if (!sameBox(a.clipped, b.clipped)) return false;
+  if (!a.measured || !b.measured) return a.measured === b.measured;
+  return sameBox(a.measured.selected, b.measured.selected) && sameBox(a.measured.target, b.measured.target) && a.measured.gaps === b.measured.gaps;
 }
 
 function InspectLayer({
@@ -721,6 +794,23 @@ function InspectLayer({
   const frame = inspector ? doc.frames.find((entry) => entry.id === inspector.frameId) : undefined;
   const element = inspector?.element ?? null;
 
+  // The canvas can move with no pan, zoom or doc change (a window resize, the
+  // chat divider): each re-measures.
+  const [moved, setMoved] = React.useState(0);
+  const watching = inspector !== null;
+  React.useEffect(() => {
+    if (!watching) return;
+    const bump = () => setMoved((value) => value + 1);
+    window.addEventListener("resize", bump);
+    const node = wrapper.current;
+    const observer = node && typeof ResizeObserver === "function" ? new ResizeObserver(bump) : null;
+    if (node) observer?.observe(node);
+    return () => {
+      window.removeEventListener("resize", bump);
+      observer?.disconnect();
+    };
+  }, [watching, wrapper]);
+
   /** The element's box on screen, or the frame's when there is no element yet. */
   const anchorRect = React.useCallback((): DOMRect | null => {
     if (!inspector) return null;
@@ -733,29 +823,36 @@ function InspectLayer({
   }, [inspector, element, wrapper]);
   const virtualRef = React.useMemo(
     () => ({ current: { getBoundingClientRect: () => anchorRect() ?? rectOf(0, 0, 0, 0) } }),
-    // A new reference re-places the popover: tick, transform and doc move the anchor.
-    [anchorRect, tick, transform, doc],
+    // A new reference re-places the popover: tick, transform, doc and a resize move the anchor.
+    [anchorRect, tick, transform, doc, moved],
   );
 
-  const outline = element && !capturing ? anchorRect() : null;
-  const region = wrapper.current?.getBoundingClientRect();
-  const clipped =
-    outline && region
-      ? {
-          left: Math.max(outline.left, region.left),
-          top: Math.max(outline.top, region.top),
-          right: Math.min(outline.right, region.right),
-          bottom: Math.min(outline.bottom, region.bottom),
-        }
-      : null;
-
-  const measured = (() => {
-    if (!measure || !element || capturing || measure.frameId !== inspector?.frameId) return null;
-    const probe = frameProbe(measure.frameId);
-    const selected = probe?.screenRect(element.rect);
-    const target = probe?.screenRect(measure.target);
-    return selected && target ? { selected, target, gaps: measure.gaps } : null;
-  })();
+  // Measured after React (and React Flow's transform) is committed, never during
+  // render, which would read the DOM a frame behind.
+  const [placed, setPlaced] = React.useState<Placed>(NOTHING_PLACED);
+  React.useLayoutEffect(() => {
+    const outline = element && !capturing ? anchorRect() : null;
+    const region = wrapper.current?.getBoundingClientRect();
+    const clipped =
+      outline && region
+        ? {
+            left: Math.max(outline.left, region.left),
+            top: Math.max(outline.top, region.top),
+            right: Math.min(outline.right, region.right),
+            bottom: Math.min(outline.bottom, region.bottom),
+          }
+        : null;
+    const measured = (() => {
+      if (!measure || !element || capturing || measure.frameId !== inspector?.frameId) return null;
+      const probe = frameProbe(measure.frameId);
+      const selected = probe?.screenRect(element.rect);
+      const target = probe?.screenRect(measure.target);
+      return selected && target ? { selected, target, gaps: measure.gaps } : null;
+    })();
+    const next: Placed = { clipped, measured };
+    setPlaced((previous) => (samePlaced(previous, next) ? previous : next));
+  }, [anchorRect, element, capturing, measure, inspector, wrapper, tick, transform, doc, moved]);
+  const { clipped, measured } = placed;
   const toParent = element ? toParentGaps(element) : null;
 
   const label = element ? inspectedLabel(element) : (frame?.title ?? "Frame");
@@ -823,7 +920,7 @@ function InspectLayer({
             }}
           >
             <h2 ref={summaryRef} tabIndex={-1} className="flex min-w-0 flex-col gap-0.5 rounded-control outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-              <span className="truncate text-strong text-primary">{inspector.notLive ? frame?.title : element ? label : "Inspecting…"}</span>
+              <span className="truncate text-strong text-primary">{inspector.notLive || (!element && !inspector.pending) ? (frame?.title ?? "Frame") : element ? label : "Inspecting…"}</span>
               {element && element.source?.component && element.source.component !== element.tag ? (
                 <span className="truncate font-mono text-small text-secondary">{element.tag}</span>
               ) : null}
@@ -875,7 +972,7 @@ function InspectLayer({
                     <Row name="Align">{`${values.box.align ?? "—"} · ${values.box.justify ?? "—"}`}</Row>
                     <Row name="Radius">{sides(values.radius)}</Row>
                     {toParent?.kind === "inside" ? (
-                      <Row name="To parent">{`top ${signedPx(toParent.top)}, right ${signedPx(toParent.right)}, bottom ${signedPx(toParent.bottom)}, left ${signedPx(toParent.left)}`}</Row>
+                      <Row name="To parent" wrap>{`top ${signedPx(toParent.top)}, right ${signedPx(toParent.right)}, bottom ${signedPx(toParent.bottom)}, left ${signedPx(toParent.left)}`}</Row>
                     ) : null}
                     <Row name="Colour">
                       <Colour value={values.color} other={values.otherSpace?.color} />

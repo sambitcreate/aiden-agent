@@ -113,3 +113,30 @@ test("designElementAttachments fits after the comments' attachments and returns 
   assert.equal(designElementAttachments({ chips, crops, existing: Array.from({ length: MAX_ATTACHMENTS }, (_, index) => file(index)), supportsImages: true, id: "send" }), null);
   assert.equal(designElementAttachments({ chips, crops, existing: [file(0, MAX_INLINE_ATTACHMENT_BYTES - 10)], supportsImages: true, id: "send" }), null);
 });
+
+test("a chat cleared while its send is in flight stays cleared when that send fails", () => {
+  const chatId = freshChat();
+  addDesignElementChip(chatId, "ws", chip("a"), PNG);
+  const taken = takeDesignElementChips(chatId, ["a"])!;
+  // The chat is deleted, or design mode confirmed off, while the message is going.
+  clearDesignElementChips(chatId);
+  taken.undo();
+  assert.equal(peekDesignElementChips(chatId), null, "the cleared chip doesn't come back");
+});
+
+test("a failed send from one workspace never puts its chips into the chat's chips from another", () => {
+  const chatId = freshChat();
+  addDesignElementChip(chatId, "ws-1", chip("a"));
+  const taken = takeDesignElementChips(chatId, ["a"])!;
+  addDesignElementChip(chatId, "ws-2", chip("b"));
+  taken.undo();
+  assert.deepEqual(ids(chatId), ["b"]);
+
+  const other = freshChat();
+  addDesignElementChip(other, "ws-1", chip("c"));
+  const going = takeDesignElementChips(other, ["c"])!;
+  // The chat moved while it had no chips left to clear.
+  noteDesignElementChipsWorkspace(other, "ws-2");
+  going.undo();
+  assert.equal(peekDesignElementChips(other), null);
+});

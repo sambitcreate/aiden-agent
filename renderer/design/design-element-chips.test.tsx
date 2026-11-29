@@ -103,3 +103,21 @@ test("a chip added elsewhere shows up in the row", async () => {
   });
   assert.ok(screen.getByRole("button", { name: "Remove Nav on /docs" }));
 });
+
+test("two chips with the same name tell apart by their tooltip's selector, and each removal is announced", async () => {
+  addDesignElementChip(CHAT, "ws", { ...chip("a", "PriceCard", "/pricing"), selector: "main > section:nth-of-type(1)", source: "web/src/PriceCard.tsx:12" });
+  addDesignElementChip(CHAT, "ws", { ...chip("b", "PriceCard", "/pricing"), selector: "main > section:nth-of-type(2)" });
+  render(<Row onFocusComposer={() => {}} />);
+  const items = within(screen.getByRole("list", { name: "Design elements for Aiden" })).getAllByRole("listitem");
+  assert.equal(items[0]!.getAttribute("title"), "PriceCard on /pricing · main > section:nth-of-type(1) · web/src/PriceCard.tsx:12");
+  assert.equal(items[1]!.getAttribute("title"), "PriceCard on /pricing · main > section:nth-of-type(2)");
+  const said: string[] = [];
+  for (let index = 0; index < 2; index += 1) {
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Remove PriceCard on /pricing" })[0]!);
+    });
+    said.push(screen.getByRole("status").textContent ?? "");
+  }
+  assert.notEqual(said[0], said[1], "the second removal changes the live region, so it is said again");
+  assert.ok(said.every((text) => text.trim() === "Removed PriceCard on /pricing"));
+});

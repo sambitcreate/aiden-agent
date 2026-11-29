@@ -66,6 +66,7 @@ export function DesignCanvasRegion({
           chatId={chatId}
           workspaceId={shownWorkspace}
           onMoved={onMoved}
+          hidden={hidden}
         />
       </React.Suspense>
     </section>

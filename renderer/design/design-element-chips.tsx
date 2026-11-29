@@ -43,7 +43,9 @@ export function DesignElementChips({
     const chip = chips[index];
     if (!chip) return;
     focusAfterRemove.current = index;
-    setAnnouncement(`Removed ${elementChipLabel(chip)}`);
+    const text = `Removed ${elementChipLabel(chip)}`;
+    // The same words twice are still said twice.
+    setAnnouncement((previous) => (previous === text ? `${text}\u00a0` : text));
     removeDesignElementChip(chatId, chip.id);
   };
 
@@ -56,7 +58,8 @@ export function DesignElementChips({
             return (
               <li
                 key={chip.id}
-                title={chip.source ? `${label} · ${chip.source}` : label}
+                // S123: the selector and file:line, so two chips with one name tell apart.
+                title={[label, chip.selector, chip.source].filter(Boolean).join(" · ")}
                 className="flex min-h-10 min-w-0 max-w-full items-center gap-1.5 rounded-control bg-status-accent-surface pl-2 pr-0 text-small text-primary"
               >
                 <ScanSearch aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />

@@ -88,10 +88,13 @@ export default function DesignCanvas({
   chatId,
   workspaceId,
   onMoved,
+  hidden = false,
 }: {
   chatId: string;
   workspaceId: string;
   onMoved?(workspaceId: string): void;
+  /** The region is kept mounted but hidden behind the stacked layout's Chat pane. */
+  hidden?: boolean;
 }) {
   const canvas = useDesignCanvas(workspaceId, chatId, { onMoved });
   const view = useDesignView(workspaceId, chatId, canvas.doc);
@@ -114,7 +117,7 @@ export default function DesignCanvas({
       </div>
     );
   }
-  return <LoadedDesignCanvas chatId={chatId} workspaceId={workspaceId} doc={canvas.doc} canvas={canvas} view={view} />;
+  return <LoadedDesignCanvas chatId={chatId} workspaceId={workspaceId} doc={canvas.doc} canvas={canvas} view={view} hidden={hidden} />;
 }
 
 type CanvasHandle = ReturnType<typeof useDesignCanvas>;
@@ -165,12 +168,14 @@ function LoadedDesignCanvas({
   doc,
   canvas,
   view,
+  hidden,
 }: {
   chatId: string;
   workspaceId: string;
   doc: CanvasDocument;
   canvas: CanvasHandle;
   view: DesignViewHandle;
+  hidden: boolean;
 }) {
   const pageId = view.pageId;
   const latestPage = React.useRef(pageId);
@@ -501,6 +506,7 @@ function LoadedDesignCanvas({
   const inspect = useDesignInspect({
     chatId,
     workspaceId,
+    hidden,
     doc,
     wrapper,
     live,

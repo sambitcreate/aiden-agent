@@ -148,8 +148,19 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
     hovered.current = null;
   }, []);
 
+  // Bumped by anything that makes a pick still on its way stale: leaving
+  // Comment, another draft, the canvas closing.
+  const pickSeq = React.useRef(0);
+  React.useEffect(
+    () => () => {
+      pickSeq.current += 1;
+    },
+    [],
+  );
+
   const setActive = React.useCallback(
     (next: boolean) => {
+      pickSeq.current += 1;
       setActiveState(next);
       if (!next) {
         setDraft(null);
@@ -215,6 +226,7 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
   }, []);
   React.useEffect(() => {
     const pending = timers.current;
+    let alive = true;
     const stop = onAnyFrameEvent((frameId, event) => {
       const frame = docRef.current.frames.find((entry) => entry.id === frameId);
       if (!hasPage(frame)) return;
@@ -228,12 +240,14 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
         // page settles first, and what comes back lost gets one more look (S125).
         later(HMR_SETTLE_MS, () => {
           void locate(frameId, { keepLost: true }).then(({ lost }) => {
-            if (lost > 0) later(HMR_RETRY_MS, () => void locate(frameId));
+            // The canvas may have closed while the page answered.
+            if (alive && lost > 0) later(HMR_RETRY_MS, () => void locate(frameId));
           });
         });
       }
     });
     return () => {
+      alive = false;
       stop();
       for (const timer of pending) clearTimeout(timer);
       pending.clear();
@@ -255,6 +269,7 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
       const source = "source" in picked ? picked.source : undefined;
       if (!picked.element || frame.kind !== "app" || !source?.path) return picked;
       const left = Math.max(0, PICK_TIMEOUT_MS - (Date.now() - started));
+      let cap: ReturnType<typeof setTimeout> | undefined;
       const resolved = await Promise.race([
         designCanvasApi
           .designElementSource(chatId, {
@@ -267,8 +282,10 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
             (result) => (result && "path" in result ? result : null),
             () => null,
           ),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), left)),
-      ]);
+        new Promise<null>((resolve) => {
+          cap = setTimeout(() => resolve(null), left);
+        }),
+      ]).finally(() => clearTimeout(cap));
       if (!resolved) return picked;
       const sourcePath = resolved.line !== undefined ? `${resolved.path}:${resolved.line}` : resolved.path;
       return { ...picked, element: { ...picked.element, sourcePath } } as Picked;
@@ -277,6 +294,7 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
   );
 
   const startDraft = (next: CommentDraft) => {
+    pickSeq.current += 1;
     draftNote.current = "";
     setOpenId(null);
     setStrokes([]);
@@ -324,7 +342,9 @@ export function useDesignComments({ chatId, doc, pageId, showPage, change, flush
     const y = point.y - frame.y;
     const { clientX, clientY, altKey } = event;
     if (hasPage(frame) && live.has(frame.id) && frameProbe(frame.id)) {
+      const seq = (pickSeq.current += 1);
       void pickAt(frame, clientX, clientY, altKey).then((picked) => {
+        if (pickSeq.current !== seq) return;
         if (picked?.element) {
           const { selector, text, tag, rect, html } = picked.element;
           const sourcePath = "sourcePath" in picked.element ? picked.element.sourcePath : undefined;
