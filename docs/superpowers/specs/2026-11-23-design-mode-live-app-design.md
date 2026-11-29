@@ -989,5 +989,5 @@ From the Phase 5 plan (S213–S234), its plan review (S253–S268) and its code 
 - **S274 (5a review; §6.6.3).** **Show** leaves focus where it was, and its outline waits for the frame's page (until the 3 s end) when the frame wasn't on screen.
 - **S275 (5a review; S264).** Token sets are cached per frame, app, page load and scheme, and page scans per page load and scheme; a hot update drops both schemes' scans.
 - **S276 (5a review).** A consistency chip names a frame with only drift by its own route.
-- **S277 (5a review; As built 33).** The side panel's tabs always show their whole labels. When they don't fit, the switcher scrolls sideways under edge fades and keeps the checked tab in view.
+- **S277 (5a review; As built 33).** The side panel's tabs always show their whole labels. With the Checks tab the panel is 384 px wide instead of 352 (as 4a widened it for a fourth tab), so all five fit; when they still don't (a larger UI font), the switcher scrolls sideways under edge fades, with no bar, and keeps the checked tab in view.
 - **S278 (5a review).** A Checks row stacks its token or value, then its details in words ("used 3×", "Nearest: spacing.md (16px)"), then its actions, so nothing is cut at the panel's width. The Off scale label and colour swatches have no decorative ring.
