@@ -2215,13 +2215,23 @@ function validateCliInventory({ cliManifest, discoveredCliFiles, workflowDocs })
       const packStepIndex = steps.findIndex((step) => stepContainsCommand(step, isCliPackCommand));
       if (packStepIndex === -1) continue;
 
+      if (isContinueOnErrorEnabled(job)) {
+        throw new Error(
+          `Workflow "${workflowName}" job "${jobId}" packs packages/cli with non-blocking continue-on-error enabled`,
+        );
+      }
+
       const distStepIndex = steps.findIndex((step) => stepContainsCommand(step, isCliDistCommand));
       const upperBound = distStepIndex !== -1 && distStepIndex < packStepIndex ? distStepIndex : packStepIndex;
 
       let keylessBuilt = false;
       let cliTestedBeforePack = false;
-      const jobHasPosthogKey = Boolean(job?.env && Object.hasOwn(job.env, "AIDEN_POSTHOG_PROJECT_KEY"));
-      const jobHasDistFlag = job?.env?.AIDEN_DISTRIBUTION_BUILD === "1";
+      const jobHasPosthogKey =
+        Boolean(parsed?.env && Object.hasOwn(parsed.env, "AIDEN_POSTHOG_PROJECT_KEY")) ||
+        Boolean(job?.env && Object.hasOwn(job.env, "AIDEN_POSTHOG_PROJECT_KEY"));
+      const jobHasDistFlag =
+        parsed?.env?.AIDEN_DISTRIBUTION_BUILD === "1" ||
+        job?.env?.AIDEN_DISTRIBUTION_BUILD === "1";
 
       for (let stepIndex = 0; stepIndex < upperBound; stepIndex += 1) {
         const step = steps[stepIndex];

@@ -99,8 +99,9 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   macOS runners or Xcode:
   - **JS/TS test files and root scripts**: every `*.test.*` file under `main/`,
     `renderer/` and `scripts/` must be reachable from the serial graph, from a
-    `workflowScripts` entry (npm scripts a non-failure workflow step executes via
-    `npm run <script>`), or from the `manual` allowlist with a reason; every root
+    `workflowScripts` entry (npm scripts executed unconditionally in a blocking
+    workflow job and step whose `continue-on-error` is absent or statically
+    `false`), or from the `manual` allowlist with a reason; every root
     `package.json` `test:*` script and `build:native` must be covered by the
     serial graph, `workflowScripts`, a covered local alias, or `manualScripts`.
   - **Swift packages (`native/*/Package.swift`)**: every `.target`,
@@ -112,13 +113,16 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     subclass (including cross-file `extension` methods) and zero-argument
     `func test*()` method must be selected identically in `jobs.ios` and
     `jobs.ios-27` via `-only-testing:AidenOnTheGoUITests/...` flags in `ci.yml`
-    or listed in `manualIosUiTests` with a reason.
+    (with `jobs.ios` and both UI test steps remaining blocking) or listed in
+    `manualIosUiTests` with a reason.
   - **Headless CLI (`packages/cli/tests/*.test.mjs`)**: every CLI test file on
     disk (excluding `fixtures/`) must appear in `packages/cli/package.json`
-    `scripts.test`, and any workflow packing `./packages/cli`
-    (`server-bundle.yml`) must build a keyless bundle (`npm run cli:build`) and
-    run `npm --prefix packages/cli test` without `AIDEN_POSTHOG_PROJECT_KEY`
-    before running `npm run cli:dist` and `npm pack ./packages/cli`.
+    `scripts.test`, and any workflow job packing `./packages/cli`
+    (`server-bundle.yml`) must keep `continue-on-error` absent or statically
+    `false` on both the packing job and its prerequisite steps while building a
+    keyless bundle (`npm run cli:build`) and running
+    `npm --prefix packages/cli test` without `AIDEN_POSTHOG_PROJECT_KEY` before
+    `npm run cli:dist` and `npm pack ./packages/cli`.
   Every allowlist (`manual`, `manualScripts`, `manualSwiftTargets`,
   `manualIosUiTests`) fails closed on stale entries whenever CI begins executing
   a previously manual target. Prerequisite and preserved ids must be unique, so

@@ -777,6 +777,41 @@ test("CLI test files and server-bundle packaging workflows fail closed when CLI 
     );
     assert.doesNotThrow(() => validateRegistry({ workflows: blockingCliStepWorkflow }));
   }
+
+  for (const nonBlockingJobGuard of [
+    "continue-on-error: true",
+    'continue-on-error: "true"',
+    "continue-on-error: ${{ true }}",
+    "continue-on-error: ${{ github.event_name }}",
+    "continue-on-error: ${{ inputs.x }}",
+    "continue-on-error: ${{ vars.ALLOW_FAIL }}",
+    "continue-on-error: ${{ false || vars.ALLOW_FAIL }}",
+    "continue-on-error: ${{ failure() }}",
+    "continue-on-error: null",
+  ]) {
+    const nonBlockingCliJobWorkflow = readWorkflows().replace(
+      "  bundle:\n    name: Keyed server bundle",
+      `  bundle:\n    name: Keyed server bundle\n    ${nonBlockingJobGuard}`,
+    );
+    assert.throws(
+      () => validateRegistry({ workflows: nonBlockingCliJobWorkflow }),
+      /Workflow "Build keyed server bundle" job "bundle" packs packages\/cli with non-blocking continue-on-error enabled/u,
+    );
+  }
+
+  for (const blockingJobGuard of [
+    "continue-on-error: false",
+    'continue-on-error: "false"',
+    "continue-on-error: ${{ false }}",
+    "continue-on-error: ${{ !true }}",
+    "continue-on-error: ${{ false && vars.ALLOW_FAIL }}",
+  ]) {
+    const blockingCliJobWorkflow = readWorkflows().replace(
+      "  bundle:\n    name: Keyed server bundle",
+      `  bundle:\n    name: Keyed server bundle\n    ${blockingJobGuard}`,
+    );
+    assert.doesNotThrow(() => validateRegistry({ workflows: blockingCliJobWorkflow }));
+  }
 });
 
 test("root package.json test:* scripts and build:native fail closed when unwired or left in manualScripts", () => {
