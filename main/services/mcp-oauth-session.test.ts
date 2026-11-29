@@ -791,6 +791,11 @@ test("OAuth endpoint and metadata URL helpers isolate remote servers from loopba
     "https://[fe80::1]/authorize",
     "https://[::ffff:127.0.0.1]/authorize",
     "https://[64:ff9b::127.0.0.1]/authorize",
+    "https://[64:ff9b::1]/authorize",
+    "https://[::2]/authorize",
+    "https://[64:ff9b:1:abcd:a:0:800:0]/authorize",
+    "https://[64:ff9b:1:abcd:7f:0:100:0]/authorize",
+    "https://[2002:7f00:1::1]/authorize",
     "https://canary-user:canary-pass@remote-auth.example/authorize",
     "https://canary-user@remote-auth.example/authorize",
     "https://remote-auth.example/authorize#fragment",
@@ -1087,26 +1092,34 @@ test("MCP fetch policy classifies NAT64 and IPv4-embedded IPv6 addresses consist
       callback(null, entries);
     }) as unknown as typeof import("node:dns").lookup;
 
-  // 1. Public service reached via NAT64 / IPv4-embedded IPv6 blocks private OAuth targets (RFC1918, NAT64-embedded private, ULA).
-  for (const serviceAddress of [
-    "64:ff9b::5db8:d822",
-    "64:ff9b::93.184.216.34",
-    "0064:ff9b:0:0:0:0:5db8:d822",
-    "64:ff9b:1::5db8:d822",
-    "::ffff:5db8:d822",
+  // 1. Public service (native IPv4/IPv6, well-known NAT64 64:ff9b::/96, IPv4-mapped, IPv4-compatible) blocks private and ambiguous local-use NAT64 OAuth targets without dispatching.
+  for (const serviceEntry of [
+    { address: "93.184.216.34", family: 4 },
+    { address: "2606:4700:4700::1111", family: 6 },
+    { address: "64:ff9b::5db8:d822", family: 6 },
+    { address: "64:ff9b::93.184.216.34", family: 6 },
+    { address: "0064:ff9b:0:0:0:0:5db8:d822", family: 6 },
+    { address: "::ffff:5db8:d822", family: 6 },
+    { address: "::93.184.216.34", family: 6 },
   ]) {
     for (const privateTarget of [
       { address: "10.0.0.8", family: 4 },
       { address: "64:ff9b::a00:8", family: 6 },
       { address: "64:ff9b::10.0.0.8", family: 6 },
+      // RFC 6052 /64 under local-use 64:ff9b:1:abcd::/64 encoding private 10.0.0.8 (final 32 bits 0800:0000 look like public 8.0.0.0).
+      { address: "64:ff9b:1:abcd:a:0:800:0", family: 6 },
+      // RFC 6052 /56 and /48 encodings of private 10.0.0.8 under 64:ff9b:1::/48.
+      { address: "64:ff9b:1:ab0a:0:8:0:0", family: 6 },
+      { address: "64:ff9b:1:a00:8::", family: 6 },
       { address: "64:ff9b:1::a00:8", family: 6 },
+      { address: "64:ff9b:1::5db8:d822", family: 6 },
       { address: "fd00::1", family: 6 },
     ]) {
       let dispatched = false;
       const policy = createMcpFetchPolicy({
         serviceUrl: "https://public-nat64.example/mcp",
         lookup: lookupFrom({
-          "public-nat64.example": [{ address: serviceAddress, family: 6 }],
+          "public-nat64.example": [serviceEntry],
           "private-oauth.example": [privateTarget],
         }),
         fetch: async () => {
@@ -1121,9 +1134,9 @@ test("MCP fetch policy classifies NAT64 and IPv4-embedded IPv6 addresses consist
           body: "grant_type=refresh_token",
         }),
         /Could not reach private-oauth\.example/u,
-        `service=${serviceAddress} target=${privateTarget.address}`,
+        `service=${serviceEntry.address} target=${privateTarget.address}`,
       );
-      assert.equal(dispatched, false, `private OAuth target ${privateTarget.address} must not dispatch for NAT64 public service ${serviceAddress}`);
+      assert.equal(dispatched, false, `private OAuth target ${privateTarget.address} must not dispatch for public service ${serviceEntry.address}`);
     }
   }
 
@@ -1167,6 +1180,9 @@ test("MCP fetch policy classifies NAT64 and IPv4-embedded IPv6 addresses consist
       "loopback-nat64.corp.internal": [{ address: "64:ff9b::7f00:1", family: 6 }],
       "loopback-expanded.corp.internal": [{ address: "0064:ff9b:0:0:0:0:7f00:1", family: 6 }],
       "loopback-local-nat64.corp.internal": [{ address: "64:ff9b:1::7f00:1", family: 6 }],
+      "loopback-local-nat64-64.corp.internal": [{ address: "64:ff9b:1:abcd:7f:0:100:0", family: 6 }],
+      "private-local-nat64-64.corp.internal": [{ address: "64:ff9b:1:abcd:a:0:800:0", family: 6 }],
+      "loopback-6to4.corp.internal": [{ address: "2002:7f00:1::1", family: 6 }],
       "imds-nat64.corp.internal": [{ address: "64:ff9b::a9fe:a9fe", family: 6 }],
       "zero-nat64.corp.internal": [{ address: "64:ff9b::1", family: 6 }],
     }),
@@ -1182,6 +1198,9 @@ test("MCP fetch policy classifies NAT64 and IPv4-embedded IPv6 addresses consist
     "loopback-nat64.corp.internal",
     "loopback-expanded.corp.internal",
     "loopback-local-nat64.corp.internal",
+    "loopback-local-nat64-64.corp.internal",
+    "private-local-nat64-64.corp.internal",
+    "loopback-6to4.corp.internal",
     "imds-nat64.corp.internal",
     "zero-nat64.corp.internal",
   ]) {

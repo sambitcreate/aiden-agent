@@ -29,22 +29,79 @@ function isDisallowedRemoteIpv4([a, b]: [number, number, number, number]): boole
   return a === 127 || a === 0 || (a === 169 && b === 254) || a >= 224;
 }
 
+export function parseMcpIpv6Groups(address: string): [number, number, number, number, number, number, number, number] | undefined {
+  let text = address.toLowerCase();
+  const lastColon = text.lastIndexOf(":");
+  if (lastColon !== -1 && text.slice(lastColon + 1).includes(".")) {
+    const octets = ipv4Octets(text.slice(lastColon + 1));
+    if (!octets) return undefined;
+    const high = ((octets[0] << 8) | octets[1]).toString(16);
+    const low = ((octets[2] << 8) | octets[3]).toString(16);
+    text = `${text.slice(0, lastColon + 1)}${high}:${low}`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return undefined;
+  const parseSegment = (segment: string): number[] | undefined => {
+    if (!segment) return [];
+    const parts = segment.split(":");
+    const values: number[] = [];
+    for (const part of parts) {
+      if (!/^[0-9a-f]{1,4}$/u.test(part)) return undefined;
+      values.push(Number.parseInt(part, 16));
+    }
+    return values;
+  };
+  if (halves.length === 1) {
+    const groups = parseSegment(halves[0]!);
+    return groups && groups.length === 8
+      ? (groups as [number, number, number, number, number, number, number, number])
+      : undefined;
+  }
+  const left = parseSegment(halves[0]!);
+  const right = parseSegment(halves[1]!);
+  if (!left || !right) return undefined;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return undefined;
+  return [...left, ...Array<number>(missing).fill(0), ...right] as [number, number, number, number, number, number, number, number];
+}
+
+/**
+ * Decode embedded IPv4 addresses only for IPv6 forms with an unambiguous
+ * final-32-bit layout: IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible
+ * (`::/96` excluding `::` and `::1`), and the well-known NAT64 prefix
+ * (`64:ff9b::/96`, RFC 6052). RFC 8215 local-use `64:ff9b:1::/48` allows
+ * variable prefix lengths and EAM mappings, so callers treat it conservatively.
+ */
+export function embeddedMcpIpv4Address(address: string): string | undefined {
+  const groups = parseMcpIpv6Groups(address);
+  if (!groups) return undefined;
+  const [g0, g1, g2, g3, g4, g5, high, low] = groups;
+  const isIpv4Compatible = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && !(high === 0 && (low === 0 || low === 1));
+  const isIpv4Mapped = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff;
+  const isNat64WellKnown = g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0;
+  if (!isIpv4Compatible && !isIpv4Mapped && !isNat64WellKnown) return undefined;
+  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+}
+
 function isDisallowedRemoteOAuthHost(hostname: string): boolean {
   if (hostname.startsWith("[") && hostname.endsWith("]")) {
     const bare = hostname.slice(1, -1).toLowerCase();
     if (bare.includes("%")) return true;
-    const embeddedHex = /^(?:::ffff:|::|64:ff9b::|64:ff9b:1:(?:[0-9a-f]{1,4}:){0,2}:?)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/u.exec(bare);
-    if (embeddedHex) {
-      const high = Number.parseInt(embeddedHex[1]!, 16);
-      const low = Number.parseInt(embeddedHex[2]!, 16);
-      return isDisallowedRemoteIpv4([high >> 8, high & 255, low >> 8, low & 255]);
+    const embedded = embeddedMcpIpv4Address(bare);
+    if (embedded !== undefined) {
+      const octets = ipv4Octets(embedded);
+      return octets ? isDisallowedRemoteIpv4(octets) : true;
     }
-    const embeddedDotted = /^(?:::ffff:|::|64:ff9b::)(\d{1,3}(?:\.\d{1,3}){3})$/u.exec(bare);
-    if (embeddedDotted) {
-      const octets = ipv4Octets(embeddedDotted[1]!);
-      if (octets) return isDisallowedRemoteIpv4(octets);
-    }
-    return bare === "::" || bare === "::1" || /^fe[89ab][0-9a-f]?:/u.test(bare) || bare.startsWith("ff");
+    const groups = parseMcpIpv6Groups(bare);
+    if (!groups) return true;
+    const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) return true;
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) return true;
+    if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) return true;
+    if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true;
+    if (g0 === 0x2001 && g1 === 0) return true;
+    if (g0 === 0x2002) return true;
+    return (g0 & 0xffc0) === 0xfe80 || (g0 & 0xff00) === 0xff00;
   }
   const normalized = hostname.replace(/\.+$/u, "").toLowerCase();
   if (!normalized || normalized === "localhost" || normalized.endsWith(".localhost")) return true;

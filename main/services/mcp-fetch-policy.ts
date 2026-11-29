@@ -6,7 +6,11 @@ import { BlockList, isIP, type LookupFunction } from "node:net";
 import { Readable, type Transform } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { OAuthInsecureEndpointError } from "@earendil-works/pi-mcp/oauth";
-import { isMcpLoopbackServiceUrl, parseMcpOAuthEndpointUrl } from "../../renderer/shared/mcp-oauth-config.js";
+import {
+  embeddedMcpIpv4Address,
+  isMcpLoopbackServiceUrl,
+  parseMcpOAuthEndpointUrl,
+} from "../../renderer/shared/mcp-oauth-config.js";
 import { recordMcpStepUpScope } from "./mcp-oauth-session.js";
 import { isPublicAddress } from "./web-fetch-transport.js";
 
@@ -25,65 +29,22 @@ for (const [network, prefix] of [
 for (const [network, prefix] of [
   ["::", 128],
   ["::1", 128],
+  ["0:0:0:0:ffff:0::", 96],
+  ["64:ff9b:1::", 48],
+  ["100::", 64],
+  ["2001::", 32],
+  ["2002::", 16],
   ["fe80::", 10],
   ["ff00::", 8],
 ] as const) {
   disallowedNonLoopbackBlocks.addSubnet(network, prefix, "ipv6");
 }
 
-function parseIpv6Groups(address: string): number[] | undefined {
-  let text = address.toLowerCase();
-  const lastColon = text.lastIndexOf(":");
-  if (lastColon !== -1 && text.slice(lastColon + 1).includes(".")) {
-    const ipv4Parts = text.slice(lastColon + 1).split(".");
-    if (ipv4Parts.length !== 4 || !ipv4Parts.every((part) => /^\d{1,3}$/u.test(part))) return undefined;
-    const octets = ipv4Parts.map((part) => Number.parseInt(part, 10));
-    if (octets.some((octet) => octet < 0 || octet > 255)) return undefined;
-    const high = ((octets[0]! << 8) | octets[1]!).toString(16);
-    const low = ((octets[2]! << 8) | octets[3]!).toString(16);
-    text = `${text.slice(0, lastColon + 1)}${high}:${low}`;
-  }
-  const halves = text.split("::");
-  if (halves.length > 2) return undefined;
-  const parseSegment = (segment: string): number[] | undefined => {
-    if (!segment) return [];
-    const parts = segment.split(":");
-    const values: number[] = [];
-    for (const part of parts) {
-      if (!/^[0-9a-f]{1,4}$/u.test(part)) return undefined;
-      values.push(Number.parseInt(part, 16));
-    }
-    return values;
-  };
-  if (halves.length === 1) {
-    const groups = parseSegment(halves[0]!);
-    return groups && groups.length === 8 ? groups : undefined;
-  }
-  const left = parseSegment(halves[0]!);
-  const right = parseSegment(halves[1]!);
-  if (!left || !right) return undefined;
-  const missing = 8 - (left.length + right.length);
-  if (missing < 1) return undefined;
-  return [...left, ...Array<number>(missing).fill(0), ...right];
-}
-
-function embeddedIpv4Address(address: string): string | undefined {
-  const groups = parseIpv6Groups(address);
-  if (!groups) return undefined;
-  const [g0, g1, g2, g3, g4, g5, high, low] = groups as [number, number, number, number, number, number, number, number];
-  const isIpv4Compatible = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && !(high === 0 && (low === 0 || low === 1));
-  const isIpv4Mapped = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff;
-  const isNat64WellKnown = g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0;
-  const isNat64LocalUse = g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001;
-  if (!isIpv4Compatible && !isIpv4Mapped && !isNat64WellKnown && !isNat64LocalUse) return undefined;
-  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
-}
-
 function isAllowedNonLoopbackAddress(address: string): boolean {
   const family = isIP(address);
   if (family === 4) return !disallowedNonLoopbackBlocks.check(address, "ipv4");
   if (family !== 6) return false;
-  const mapped = embeddedIpv4Address(address);
+  const mapped = embeddedMcpIpv4Address(address);
   if (mapped !== undefined) return isAllowedNonLoopbackAddress(mapped);
   return !disallowedNonLoopbackBlocks.check(address, "ipv6");
 }
@@ -92,7 +53,7 @@ function isPublicMcpAddress(address: string): boolean {
   const family = isIP(address);
   if (family === 4) return isPublicAddress(address);
   if (family !== 6) return false;
-  const mapped = embeddedIpv4Address(address);
+  const mapped = embeddedMcpIpv4Address(address);
   if (mapped !== undefined) return isPublicAddress(mapped);
   return isPublicAddress(address);
 }
