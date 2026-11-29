@@ -605,5 +605,6 @@ Gotchas:
 Code review round 1 (S269–S278):
 - Each checked frame is judged against its own token set (`CheckedFrame.tokenSet`); a frame without variables borrows a same-scheme frame's. Results live per chat with their workspace (`noteConsistencyWorkspace` clears them and `clearFrameTokenCache` on a move); `useConsistencyResults(chatId, workspaceId, pageId)`.
 - `useFrameTokenSet` has three stale-frame guards (the effect's `active`, the hook's `state.frameId` check, and the inspector's `tokens.frameId === frame.id`); the inspect test only fails when all three go, by design.
-- `Segmented whole` never truncates; the side panel's `PanelSwitcher` scrolls it under edge fades. Use it for any switcher whose labels must stay whole.
+- `Segmented whole` never truncates; the side panel's `PanelSwitcher` scrolls it under edge fades. Use it for any switcher whose labels must stay whole. The side panel has no close button of its own (S277): the canvas's Hide side panel toggle and `I` close it. Don't widen the 352 px panel for tabs: at 1440 with the chat open it folds the canvas tool rail and pushes frames off screen.
+- A global unlayered `* { scrollbar-width: thin }` in `styles.css` beats any Tailwind scrollbar utility; use the unlayered `.scrollbar-hidden` class.
 - `CanvasFocusRequest.keepFocus` lets a caller show a frame without moving focus (Checks' Show).
