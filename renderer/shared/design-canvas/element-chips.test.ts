@@ -390,6 +390,8 @@ test("drift and consistency entries carry no picture", () => {
 test("two drift chips are the same slot by app root, token and variable, whatever the direction", () => {
   assert.equal(sameDesignChip(driftChip(), driftChip({ id: "d2", direction: "design-md" })), true);
   assert.equal(sameDesignChip(driftChip(), driftChip({ id: "d2", cssVar: "--primary" })), false);
+  // 5a (S280): a split row's chip is its own slot, so each names only its live value.
+  assert.equal(sameDesignChip(driftChip(), driftChip({ id: "d2", liveValue: "#222222" })), false);
   assert.equal(designChipLabel(driftChip()), "Update code: colors.primary");
   assert.equal(designChipLabel(driftChip({ direction: "design-md" })), "Update DESIGN.md: colors.primary");
 });
@@ -399,6 +401,10 @@ test("withConsistencyGroup adds a group once, answers already for a repeat and f
   assert.ok(typeof first === "object");
   assert.deepEqual(first.groups.map((group) => group.value), ["13px"]);
   assert.equal(withConsistencyGroup(first, { id: "c2", pageId: "page-1", group: offScale("13px"), sources: "", titleOf: titles }), "already");
+  // 5a (S281): the same value judged against another nearest token is another group.
+  const other = withConsistencyGroup(first, { id: "c2", pageId: "page-1", group: offScale("13px", { source: "css-vars", nearest: { name: "--spacing-sm", text: "12px" } }), sources: "", titleOf: titles });
+  assert.ok(typeof other === "object");
+  assert.deepEqual(other.groups.map((group) => [group.value, group.nearest?.name]), [["13px", "spacing.md"], ["13px", "--spacing-sm"]]);
   let chip: DesignConsistencyChip = first;
   for (let index = 2; index <= 40; index += 1) {
     const next = withConsistencyGroup(chip, { id: "x", pageId: "page-1", group: offScale(`${index + 100}px`), sources: "", titleOf: titles });

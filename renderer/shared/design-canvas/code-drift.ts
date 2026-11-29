@@ -120,7 +120,7 @@ function same(a: Comparable, b: Comparable): boolean {
  * The drifts on one frame. In a dark frame `colors.dark.<n>` claims the bare
  * names (`--color-<n>`, `--<n>`) ahead of `colors.<n>`, and in light
  * `colors.light.<n>` does; exported group names are always matched directly.
- * A token none of whose names the page defines counts under `notAsVariables`.
+ * A token none of whose names the page defines is listed in `unused`, by path.
  */
 export function codeDrifts(input: {
   tokens: readonly DesignMdTokenWire[];
@@ -128,7 +128,7 @@ export function codeDrifts(input: {
   scheme: "light" | "dark";
   rootFontSize: number;
   frameId: string;
-}): { drifts: CodeDrift[]; notAsVariables: number } {
+}): { drifts: CodeDrift[]; unused: string[] } {
   const root = clampRootFontSize(input.rootFontSize);
   const live = new Map<string, string>();
   for (const { name, value } of input.vars) if (!live.has(name)) live.set(name, value);
@@ -157,14 +157,15 @@ export function codeDrifts(input: {
   for (const token of tokens) for (const entry of namesOf(token)) claim(entry);
 
   const drifts: CodeDrift[] = [];
-  let notAsVariables = 0;
+  // Paths, not a count (S282): a check joins them across its pages.
+  const unused: string[] = [];
   for (const token of tokens) {
     // What this token compares against: the names it won, scheme names first.
     const mine = [...claimed.values()].filter((entry) => entry.token === token);
     const own = namesOf(token);
     if (mine.length === 0 && own.length === 0) continue;
     if (![...mine, ...own].some((entry) => live.has(entry.name))) {
-      notAsVariables += 1;
+      if (!unused.includes(token.path)) unused.push(token.path);
       continue;
     }
     for (const entry of mine) {
@@ -183,15 +184,18 @@ export function codeDrifts(input: {
       });
     }
   }
-  return { drifts: drifts.slice(0, DRIFT_LIMITS.drifts), notAsVariables };
+  return { drifts: drifts.slice(0, DRIFT_LIMITS.drifts), unused };
 }
 
-/** Drifts across frames, joined by token and variable, at most 40. */
+/**
+ * Drifts across frames, joined by token, variable and both values, at most
+ * 40 (S280): frames whose variable holds another value are another drift.
+ */
 export function mergeDrifts(lists: readonly CodeDrift[][]): CodeDrift[] {
   const merged = new Map<string, CodeDrift>();
   for (const list of lists) {
     for (const drift of list) {
-      const key = `${drift.token}\u0000${drift.cssVar}`;
+      const key = driftKey(drift);
       const existing = merged.get(key);
       if (existing) {
         for (const frame of drift.frames) if (!existing.frames.includes(frame)) existing.frames.push(frame);
@@ -201,4 +205,9 @@ export function mergeDrifts(lists: readonly CodeDrift[][]): CodeDrift[] {
     }
   }
   return [...merged.values()];
+}
+
+/** A drift's identity (S280): token, variable and both values, so a row or chip names one live value. */
+export function driftKey(drift: Pick<CodeDrift, "token" | "cssVar" | "designValue" | "liveValue">): string {
+  return [drift.token, drift.cssVar, drift.designValue, drift.liveValue].join("\u0000");
 }

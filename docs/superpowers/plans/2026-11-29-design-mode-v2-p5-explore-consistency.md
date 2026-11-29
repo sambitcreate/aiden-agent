@@ -1252,7 +1252,7 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-5a was built on `t3/design-mode-v2-p5` in two phases, because 4b's and 4c's code wasn't on `origin/t3/design-mode-v2-p4c` when it started (that branch was still at the plan commit `a3a4feeab`). Phase 2 merged `origin/t3/design-mode-v2-p4c` (4b and 4c built, then 4c's PR-review fixes) and built the rest. All of Tasks 0–14 are done.
+In review as [PR #1018](https://github.com/sambitcreate/aiden-agent/pull/1018). 5a was built on `t3/design-mode-v2-p5` in two phases, because 4b's and 4c's code wasn't on `origin/t3/design-mode-v2-p4c` when it started (that branch was still at the plan commit `a3a4feeab`). Phase 2 merged `origin/t3/design-mode-v2-p4c` (4b and 4c built, then 4c's PR-review fixes) and built the rest. All of Tasks 0–14 are done.
 
 ### Phase 1 (no 4b or 4c code)
 
@@ -1328,4 +1328,8 @@ Each has the answer this plan uses. The owner may override.
 - The round-1 flakes (`design-canvas.spec.ts:648`, `design-live-feedback.spec.ts:295` and `:328`) were checked: all three followed one Electron (PID 4723) whose teardown timed out at 35 s, and they failed at launch or the first click (`firstWindow`, the Fit to screen click and the onboarding name field). No spec is missing a wait.
 
 **Code review round 2 (S279), E2E (Cua Spaces `aiden-p5a-5` and `-6`, Linux, live flag on):** `design-live-consistency` and `design-canvas.spec`. In `aiden-p5a-6`, on 2d3e7ab8b, 13 passed with no retries; the two consistency tests took 34 s and 25 s, and the new focus-ring and live font-size checks passed. `aiden-p5a-5` ran while the Mac's load average was 56, with three other agents' Spaces up. Untouched tests slowed several-fold (`design-canvas.spec.ts:1527` went from 14–19 s to a 95 s timeout, then 68 s on retry), and the long consistency test timed out at 90 s twice, the first time after its new checks had passed. With the load gone, every test passed first time in `-6`. No timeout was raised.
+
+**Code review round 3 (CLEAN, one minor):** a closed Select's typeahead (p then i for Pink) closed the panel on `I`. `I` now leaves any combobox, list, menu or popup trigger alone, and the S279 test covers a Select trigger. Then `origin/t3/design-mode-v2-p4c` at `a5b4f451a` (4b's S326–S328) was merged. Results: tsc, lint and `check:aiden-rules` clean; `test:design-mode` 2,803/2,803; `design-live-consistency` in `aiden-p5a-7` 2/2 with no retries.
+
+**PR review (Pullfrog on #1018, S280–S282):** three merges kept only the first of differing findings. `mergeDrifts` joined drifts by token and variable, so two pages whose variable held different values showed one row with the first value and every frame; it now keys on both values too (`driftKey`), and the drift chip's slot follows. `consistencyResults` joined off-scale groups by value, keeping the first frame's source and nearest token; it now keys on the judgement too (`offScaleKey`), and `withConsistencyGroup`'s "already" follows. `notAsVariables` was the smallest per-page count, which undercounts when pages use different tokens; `codeDrifts` now returns the unused token paths and the check intersects them. The panel names split rows by variable and live value, or by nearest token, so their buttons stay distinct; single rows keep their old names.
 
