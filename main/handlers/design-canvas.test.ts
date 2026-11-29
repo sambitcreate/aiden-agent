@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import test, { type TestContext } from "node:test";
+import { DesignAppFrameErrors } from "../services/design-canvas/app-frames/app-frame-errors.js";
 import {
   appRouteKey,
   DESIGN_CANVAS_LIMITS,
@@ -18,6 +19,7 @@ import { DesignCanvasViews } from "../services/design-canvas/views.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import type { DesignAppStatus, DesignAppsSnapshot } from "../../renderer/shared/design-app.js";
 import {
+  DESIGN_COPY_IMAGE_MAX_SIDE,
   DESIGN_CAPTURE_MAX_SIDE,
   DESIGN_SOURCE_MAX_BYTES,
   registerDesignCanvasHandlers,
@@ -71,6 +73,7 @@ async function fixture(
     appFrames?: Parameters<typeof registerDesignCanvasHandlers>[0]["appFrames"];
     workspaceAccess?: Parameters<typeof registerDesignCanvasHandlers>[0]["workspaceAccess"];
     pageFs?: Parameters<typeof registerDesignCanvasHandlers>[0]["pageFs"];
+    writeClipboardImage?: Parameters<typeof registerDesignCanvasHandlers>[0]["writeClipboardImage"];
   } = {},
 ) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-design-canvas-handlers-"));
@@ -168,6 +171,7 @@ async function fixture(
     ...(options.appFrames ? { appFrames: options.appFrames } : {}),
     ...(options.workspaceAccess ? { workspaceAccess: options.workspaceAccess } : {}),
     ...(options.pageFs ? { pageFs: options.pageFs } : {}),
+    ...(options.writeClipboardImage ? { writeClipboardImage: options.writeClipboardImage } : {}),
   });
   const invokeFrom = async (event: unknown, channel: string, ...args: unknown[]) => {
     const handler = handlers.get(channel);
@@ -2477,7 +2481,10 @@ test("3c: with the live flag off or no Trash, both page-file actions answer unav
 
 // ---- designCanvas:elementSource (design mode v2 Phase 4a, S120, S143) ----
 
-async function elementSourceFixture(t: TestContext, options: { live?: boolean; chats?: Record<string, DesignCanvasChat> } = {}) {
+async function elementSourceFixture(
+  t: TestContext,
+  options: { live?: boolean; chats?: Record<string, DesignCanvasChat>; errors?: DesignAppFrameErrors } = {},
+) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-element-source-handler-"));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));
   await fs.mkdir(path.join(workspace, "web", "src"), { recursive: true });
@@ -2495,6 +2502,7 @@ async function elementSourceFixture(t: TestContext, options: { live?: boolean; c
         snapshot: async (workspaceId): Promise<DesignAppsSnapshot> => ({ workspaceId, target: "single", apps: [], candidates: [], chosen: [] }),
         appForOrigin: () => undefined,
       },
+      ...(options.errors ? { errors: options.errors } : {}),
     },
   });
   await result.invoke("designCanvas:save", "chat-1", { ...appPage, frames: [...appPage.frames, page] }, 0);
@@ -2603,6 +2611,107 @@ test("driftChecked with the flag off, for a Bot, folderless or missing chat, or 
   assert.deepEqual(buckets, []);
 });
 
+// ---- designCanvas:appFrameError (design mode v2 Phase 4b, S162, S181) ----
+
+async function appFrameErrorFixture(t: TestContext, options: { live?: boolean; resolve?: Promise<void> } = {}) {
+  const errors = new DesignAppFrameErrors();
+  errors.syncStatus({ workspaceId: "workspace-1", apps: [{ appRoot: "web", phase: "running" } as DesignAppsSnapshot["apps"][number]] });
+  const result = await elementSourceFixture(t, { ...(options.live === undefined ? {} : { live: options.live }), errors });
+  return { ...result, errors };
+}
+
+test("appFrameError stores a report for an app frame on the chat's canvas with its at resolved", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t);
+  const answer = await invoke("designCanvas:appFrameError", "chat-1", {
+    frameId: "app-1",
+    route: "/pricing",
+    error: { origin: "page", message: "Boom", at: { path: "src/Pricing.tsx", line: 3 }, more: 2 },
+  });
+  assert.equal(answer, "ok");
+  assert.deepEqual(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), {
+    origin: "page",
+    message: "Boom",
+    source: "web/src/Pricing.tsx:3",
+    more: 2,
+    appRoot: "web",
+  });
+  assert.equal(await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: null }), "ok");
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined, "null clears");
+});
+
+test("appFrameError stores an at that doesn't resolve without a source", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t);
+  for (const at of [{ path: "src/Missing.tsx", line: 1 }, { path: ".env", line: 1 }]) {
+    await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "Boom", at } });
+    assert.deepEqual(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), { origin: "page", message: "Boom", appRoot: "web" }, at.path);
+  }
+});
+
+test("appFrameError refuses a frame not on the canvas, a file frame, another route, a server origin or a 501-character message", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t);
+  const requests = [
+    { frameId: "elsewhere", route: "/pricing", error: { origin: "page", message: "Boom" } },
+    { frameId: "page-frame", route: "/pricing", error: { origin: "page", message: "Boom" } },
+    { frameId: "app-1", route: "/about", error: { origin: "page", message: "Boom" } },
+    { frameId: "app-1", route: "/pricing", error: { origin: "server", message: "Boom" } },
+    { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "x".repeat(501) } },
+    { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "Boom", more: -1 } },
+    { frameId: "app-1", route: "/pricing" },
+  ];
+  for (const request of requests) {
+    assert.deepEqual(await invoke("designCanvas:appFrameError", "chat-1", request), { error: "unavailable" }, JSON.stringify(request).slice(0, 80));
+  }
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined);
+  assert.equal(errors.errorFor("workspace-1", { id: "page-frame", route: "/pricing" }), undefined);
+});
+
+test("appFrameError drops a report whose app restarted while its source resolved", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t);
+  // The run ends and a new one starts right after the handler noted it, while the resolve runs.
+  const runOf = errors.runOf.bind(errors);
+  let noted = false;
+  errors.runOf = (workspaceId, appRoot) => {
+    const run = runOf(workspaceId, appRoot);
+    if (!noted) {
+      noted = true;
+      errors.syncStatus({ workspaceId: "workspace-1", apps: [] });
+      errors.syncStatus({ workspaceId: "workspace-1", apps: [{ appRoot: "web", phase: "running" } as DesignAppsSnapshot["apps"][number]] });
+    }
+    return run;
+  };
+  const answer = await invoke("designCanvas:appFrameError", "chat-1", {
+    frameId: "app-1",
+    route: "/pricing",
+    error: { origin: "page", message: "Boom", at: { path: "src/Pricing.tsx", line: 3 } },
+  });
+  assert.equal(answer, "ok");
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined);
+});
+
+test("appFrameError keeps a clear that lands while an older report's source still resolves", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t);
+  // The page reports an error with an at, then clears it before main finishes resolving that at.
+  const older = invoke("designCanvas:appFrameError", "chat-1", {
+    frameId: "app-1",
+    route: "/pricing",
+    error: { origin: "page", message: "Boom", at: { path: "src/Pricing.tsx", line: 3 } },
+  });
+  assert.equal(await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: null }), "ok");
+  assert.equal(await older, "ok");
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined, "the page's last word was a clear");
+  // A report after that still lands.
+  await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "Again" } });
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" })?.message, "Again");
+});
+
+test("appFrameError answers unavailable with the flag off and stores nothing", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t, { live: false });
+  assert.deepEqual(await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "Boom" } }), {
+    error: "unavailable",
+  });
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined);
+});
+
 // ---- designCanvas:pointUsed (design mode v2 Phase 4a, S127) ----
 
 async function pointUsedFixture(t: TestContext, options: { live?: boolean } = {}) {
@@ -2642,4 +2751,96 @@ test("pointUsed drops the event with the flag off, for a chat out of design mode
     assert.equal(await invoke("designCanvas:pointUsed", "chat-1", request), undefined, JSON.stringify(request));
   }
   assert.deepEqual(used, []);
+});
+
+// ---- 4c: Copy as image --------------------------------------------------------
+
+/** Copy as image's fixture: a window, a clipboard that records what it is given, and the live flag. */
+async function copyFixture(t: TestContext, options: { window?: DesignCanvasCaptureWindow | null; live?: boolean; clipboard?: boolean } = {}) {
+  const written: Array<{ width: number; height: number }> = [];
+  let live = options.live ?? true;
+  const result = await fixture(t, {
+    windowFor: () => (options.window === undefined ? null : options.window),
+    // Copy as image reads only the live flag from the app frames' deps.
+    appFrames: { enabled: () => live } as unknown as Parameters<typeof registerDesignCanvasHandlers>[0]["appFrames"],
+    ...(options.clipboard === false ? {} : { writeClipboardImage: (image: DesignCanvasCaptureImage) => void written.push(image.getSize()) }),
+  });
+  return { ...result, written, liveOff: () => (live = false) };
+}
+
+test("4c: copies the asking window's rect, scaled by its zoom, and writes it to the clipboard", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 }, 2, 1.25);
+  const { invoke, written } = await copyFixture(t, { window: page.window });
+  const result = await invoke("designCanvas:copyImage", { x: 100, y: 100, width: 200, height: 100 });
+  assert.deepEqual(page.captured, [{ x: 125, y: 125, width: 250, height: 125 }]);
+  assert.deepEqual(written, [{ width: 500, height: 250 }]);
+  assert.deepEqual(result, { ok: true, width: 500, height: 250 });
+});
+
+test("4c: an image whose longest side is over 8192 is shrunk to 8192 before it is written, and the answer gives the shrunk size", async (t) => {
+  const huge = fakeWindow({ width: 6000, height: 3000 }, 2);
+  const { invoke, written } = await copyFixture(t, { window: huge.window });
+  assert.equal(DESIGN_COPY_IMAGE_MAX_SIDE, 8192);
+  const result = await invoke("designCanvas:copyImage", { x: 0, y: 0, width: 6000, height: 1500 });
+  // 12000 x 3000 device pixels: 8192 wide, the height in proportion.
+  assert.deepEqual(written, [{ width: 8192, height: 2048 }]);
+  assert.deepEqual(result, { ok: true, width: 8192, height: 2048 });
+});
+
+test("4c: without a clipboard writer or app frames the handler answers unavailable", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 });
+  const noWriter = await copyFixture(t, { window: page.window, clipboard: false });
+  assert.deepEqual(await noWriter.invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  const plain = await fixture(t, { windowFor: () => page.window, writeClipboardImage: () => assert.fail("nothing is written") });
+  assert.deepEqual(await plain.invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  assert.deepEqual(page.captured, []);
+});
+
+test("4c: an empty capture, a thrown capture or a closed window answers unavailable and writes nothing", async (t) => {
+  const empty = fakeWindow({ width: 1000, height: 800 }, 0);
+  const a = await copyFixture(t, { window: empty.window });
+  assert.deepEqual(await a.invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  const throwing: DesignCanvasCaptureWindow = {
+    getContentSize: () => [1000, 800],
+    capturePage: async () => {
+      throw new Error("Object has been destroyed");
+    },
+  };
+  const b = await copyFixture(t, { window: throwing });
+  assert.deepEqual(await b.invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  const c = await copyFixture(t, { window: null });
+  assert.deepEqual(await c.invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  assert.deepEqual([...a.written, ...b.written, ...c.written], []);
+});
+
+test("4c: a rect that isn't four finite numbers answers unavailable", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 });
+  const { invoke, written } = await copyFixture(t, { window: page.window });
+  for (const rect of [{ x: 0, y: 0, width: Number.NaN, height: 10 }, { x: 0, y: 0, width: 10 }, "0,0,10,10", null, { x: 0, y: 0, width: 0, height: 10 }]) {
+    assert.deepEqual(await invoke("designCanvas:copyImage", rect), { error: "unavailable" }, JSON.stringify(rect));
+  }
+  assert.deepEqual([page.captured, written], [[], []]);
+});
+
+test("4c: flag off answers unavailable and doesn't capture", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 });
+  const { invoke, written, liveOff } = await copyFixture(t, { window: page.window });
+  liveOff();
+  assert.deepEqual(await invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), { error: "unavailable" });
+  assert.deepEqual([page.captured, written], [[], []]);
+});
+
+test("4c: design mode off throws like the other handlers", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 });
+  const { invoke, disable } = await copyFixture(t, { window: page.window });
+  disable();
+  await assert.rejects(invoke("designCanvas:copyImage", { x: 0, y: 0, width: 10, height: 10 }), /Design mode is not available/u);
+});
+
+test("4c: the picture never comes back to the renderer", async (t) => {
+  const page = fakeWindow({ width: 1000, height: 800 });
+  const { invoke } = await copyFixture(t, { window: page.window });
+  const result = await invoke("designCanvas:copyImage", { x: 0, y: 0, width: 300, height: 200 });
+  assert.deepEqual(Object.keys(result as object).sort(), ["height", "ok", "width"]);
+  assert.doesNotMatch(JSON.stringify(result), /data:/u);
 });

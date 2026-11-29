@@ -28,6 +28,8 @@ export type StudioCanvasProps<N extends Node = Node, E extends Edge = Edge> = Om
   onToolChange(tool: CanvasTool): void;
   minimap: boolean;
   onMinimapChange(visible: boolean): void;
+  /** A class for a node's shape in the minimap (design mode's error tint); left out, every node is drawn alike. */
+  minimapNodeClassName?(node: N): string;
   emptyState?: React.ReactNode;
   /**
    * Runs before the shared keymap. Return true when the key was handled; the
@@ -76,6 +78,7 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
   onToolChange,
   minimap,
   onMinimapChange,
+  minimapNodeClassName,
   emptyState,
   resolveKey,
   toolbar,
@@ -160,7 +163,7 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={24} size={1} />
-        {minimap && !presenting ? <MiniMap pannable zoomable ariaLabel="Canvas overview" /> : null}
+        {minimap && !presenting ? <MiniMap pannable zoomable ariaLabel="Canvas overview" {...(minimapNodeClassName ? { nodeClassName: minimapNodeClassName } : {})} /> : null}
         {children}
       </ReactFlow>
       {(nodes?.length ?? 0) === 0 && emptyState ? (
@@ -169,11 +172,12 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         </div>
       ) : null}
       {presenting ? null : toolbar === undefined ? (
-        <div className="absolute left-3 top-1/2 -translate-y-1/2">
+        <div data-design-chrome="" className="absolute left-3 top-1/2 -translate-y-1/2">
           <CanvasToolRail tool={tool} onToolChange={onToolChange} />
         </div>
       ) : (
         <div
+          data-design-chrome=""
           className="@container pointer-events-none absolute inset-x-3 top-2 flex items-start gap-2"
           style={trailingClearance ? { right: trailingClearance } : undefined}
         >
@@ -182,7 +186,7 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         </div>
       )}
       {presenting ? null : (
-        <div className="absolute bottom-3 right-3">
+        <div data-design-chrome="" className="absolute bottom-3 right-3">
           <CanvasZoomControls
             zoom={zoom}
             minimapVisible={minimap}
@@ -194,7 +198,11 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
           />
         </div>
       )}
-      {overlay}
+      {overlay ? (
+        <div data-design-chrome="" className="contents">
+          {overlay}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -186,6 +186,7 @@ import {
   designAppRecoveryDone,
   designCanvasChatCleanup,
   designAppServers,
+  designAppSaveWatcher,
   designCanvasViews,
   designWorkspaceCanvasStore,
   removeDesignCanvasWorkspace,
@@ -287,7 +288,7 @@ registerCustomSchemes({ studioAssets: studioAssetsEnabled(), designMode: designM
 // Commands behind a flag that is off claim no shortcut, so they never block a
 // person's own binding or leave a saved `disabled` override behind.
 const studio = studioCapabilities();
-setUnavailableCommandCapabilities((["createImages", "designMode"] as const).filter((capability) => !studio[capability]));
+setUnavailableCommandCapabilities((["createImages", "designMode", "designLive"] as const).filter((capability) => !studio[capability]));
 
 // Design mode's live apps run as background jobs; llm-client loads
 // follow-through lazily, so main connects the two here instead of an import.
@@ -471,6 +472,8 @@ function cleanupApplication(): void {
   subagentRuntimeRegistry.abortAll();
   botSkillContentWatcher.dispose();
   disposeWorkspaceGitWatchers();
+  // Design mode 4b (S181): no app save watch outlives quit.
+  designAppSaveWatcher.closeAll();
   geminiLiveTranscription.dispose();
   void mcpManager.closeAll({ final: true });
 }

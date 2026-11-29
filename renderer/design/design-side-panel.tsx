@@ -22,6 +22,7 @@ import {
   RectangleHorizontal,
   Sparkles,
   StickyNote,
+  Trash2,
   Type,
   X,
   type LucideIcon,
@@ -58,6 +59,9 @@ import { designLayers, type DesignLayer, type DesignLayerPlace } from "./layers-
 import { designColorVar, designFillVar, DESIGN_COLOR_NAMES } from "./nodes/draw-style";
 import { DESIGN_DEFAULT_WIDTH, type DesignFramePatch } from "./nodes/design-node-context";
 import { isEscapeKey } from "../lib/dismiss-key";
+import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
+import { designItemName, designKindName } from "./item-names";
+import { canKeepMeasures, measureDistances, measureLabel } from "../shared/design-canvas/measures";
 import { arrangeByDraft, ReorderAnnouncer, scrollParentOf, usePointerReorder, useReorderDraft } from "../lib/reorder-draft";
 
 export type DesignPanelTab = "properties" | "layers" | "code" | "tweaks";
@@ -75,34 +79,7 @@ const TABS = [
 /** Every tab, in order; a tab remembered from last time is kept only if it is one of these. */
 export const DESIGN_PANEL_TABS: readonly DesignPanelTab[] = TABS.map((entry) => entry.value);
 
-/** What a person calls each kind of item. */
-export function designKindName(frame: Pick<DesignFrame, "kind" | "shape" | "arrow">): string {
-  switch (frame.kind) {
-    case "file":
-      return "Page";
-    case "artifact":
-      return "Artifact";
-    case "image":
-      return "Image";
-    case "note":
-      return "Note";
-    case "group":
-      return "Group";
-    case "text":
-      return "Text";
-    case "shape":
-      return frame.shape === "oval" ? "Oval" : "Rectangle";
-    case "connector":
-      return frame.arrow ? "Arrow" : "Line";
-    case "stroke":
-      return "Drawing";
-    case "frame":
-      return "Artboard";
-    case "app":
-      return "App page";
-  }
-}
-
+/** Each kind of item's icon. */
 function kindIcon(frame: DesignFrame): LucideIcon {
   switch (frame.kind) {
     case "file":
@@ -130,22 +107,7 @@ function kindIcon(frame: DesignFrame): LucideIcon {
   }
 }
 
-/**
- * An item's name in the panel: its title, or what it is. A note or text item
- * that was never renamed goes by its first words.
- */
-export function designItemName(frame: DesignFrame): string {
-  const title = frame.title.trim();
-  if ((frame.kind === "note" || frame.kind === "text") && (title === "" || title === designKindName(frame))) {
-    const words = (frame.text ?? "")
-      .split("\n")
-      .map((line) => line.replace(/^\s*(?:[-*]|\d+\.)\s+/u, "").replace(/<\/?u>|\*\*?|\[|\]\([^)]*\)/gu, "").trim())
-      .find((line) => line.length > 0);
-    if (words) return words.length > 40 ? `${words.slice(0, 39)}…` : words;
-  }
-  return title || designKindName(frame);
-}
-
+export { designItemName, designKindName } from "./item-names";
 export type { DesignFrameSourceResult } from "./frame-source";
 
 export type DesignSidePanelProps = {
@@ -168,6 +130,16 @@ export type DesignSidePanelProps = {
   step(id: string, direction: "forward" | "backward"): void;
   /** What the Tweaks tab asks of the canvas. */
   tweaks: DesignTweakOps;
+  /** The Properties tab's Arrange section (4c, live flag on only). */
+  arrange?: DesignArrangeActions;
+};
+
+/** The canvas's board tools the Properties tab offers (S197). */
+export type DesignArrangeActions = {
+  onTidy(): void;
+  onCopyImage?(): void;
+  /** Removes one of the selected frame's kept measurements (S197). */
+  onRemoveMeasure?(frameId: string, id: string): void;
 };
 
 export function DesignSidePanel(props: DesignSidePanelProps) {
@@ -242,7 +214,77 @@ export function DesignPanelButton({ open, onToggle }: { open: boolean; onToggle(
 
 // ---- Properties -----------------------------------------------------------
 
-function PropertiesTab({
+function PropertiesTab(props: DesignSidePanelProps & { selected: DesignFrame[] }) {
+  const { arrange } = props;
+  return (
+    <>
+      <FrameProperties {...props} />
+      {arrange ? <ArrangeSection actions={arrange} selected={props.selected} /> : null}
+    </>
+  );
+}
+
+/** Tidy up and Copy as image, for the selection or, with none, the page or the view. */
+function ArrangeSection({ actions, selected }: { actions: DesignArrangeActions; selected: DesignFrame[] }) {
+  const [only] = selected;
+  const measures = selected.length === 1 && only && canKeepMeasures(only.kind) ? (only.measures ?? []) : [];
+  const tidyRef = React.useRef<HTMLButtonElement | null>(null);
+  const listRef = React.useRef<HTMLUListElement | null>(null);
+  const mac = isMacPlatform();
+  /** Removes one, and gives focus to the next Remove, the one before, or Tidy up, so it never falls to the page. */
+  const remove = (frameId: string, id: string, button: HTMLElement) => {
+    const buttons = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-remove-measure]") ?? [])];
+    const index = buttons.indexOf(button);
+    const next = (index >= 0 ? (buttons[index + 1] ?? buttons[index - 1]) : undefined) ?? tidyRef.current;
+    actions.onRemoveMeasure?.(frameId, id);
+    if (button.contains(document.activeElement)) next?.focus();
+  };
+  return (
+    <PanelSection title="Arrange">
+      <div className="flex flex-wrap gap-2">
+        <Button ref={tidyRef} variant="muted" size="small" title={`Tidy up (${mac ? "⇧T" : "Shift+T"})`} aria-keyshortcuts="Shift+T" onClick={actions.onTidy}>
+          Tidy up
+        </Button>
+        {actions.onCopyImage ? (
+          <Button
+            variant="muted"
+            size="small"
+            title={`Copy as image (${mac ? "⇧⌘C" : "Ctrl+Shift+C"})`}
+            aria-keyshortcuts={mac ? "Meta+Shift+C" : "Control+Shift+C"}
+            onClick={actions.onCopyImage}
+          >
+            Copy as image
+          </Button>
+        ) : null}
+      </div>
+      {measures.length > 0 && only && actions.onRemoveMeasure ? (
+        <ul ref={listRef} aria-label="Kept measurements" className="mt-3 flex flex-col gap-1">
+          {measures.map((measure) => (
+            <li key={measure.id} className="flex min-h-8 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-small text-primary">
+                {measureDistances(measure)}
+                {measure.state === "stale" ? <span className="text-tertiary"> · not found</span> : null}
+              </span>
+              <Button
+                variant="transparent"
+                size="small"
+                iconOnly
+                aria-label={`Remove ${measureLabel(measure).replace(/^Measurement: /u, "measurement: ")}`}
+                title="Remove"
+                data-remove-measure=""
+                onClick={(event) => remove(only.id, measure.id, event.currentTarget)}
+              >
+                <Trash2 aria-hidden />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </PanelSection>
+  );
+}
+
+function FrameProperties({
   doc,
   pageId,
   selected,

@@ -8,6 +8,11 @@
 // once-guard installs it once per document; `did-frame-navigate` starts a new
 // document and a new nonce.
 //
+// A frame whose last committed document answered 400 or more isn't bridged
+// (Phase 4b, S169): an error page from the dev server posts no `ready`, so it
+// can't clear its own load card or be pictured. The set is bounded like the
+// nonces (N1).
+//
 // `executeJavaScript` runs with `userGesture` false, so injection never grants
 // the page user activation, and main never waits on what the page returns.
 
@@ -53,12 +58,21 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
     return nonce;
   };
 
+  const failed = new Set<number>();
+  const noteDocument = (frameTreeNodeId: number, code: number) => {
+    failed.delete(frameTreeNodeId);
+    if (!(typeof code === "number" && code >= 400)) return;
+    if (failed.size >= MAX_NONCES) failed.delete(failed.values().next().value as number);
+    failed.add(frameTreeNodeId);
+  };
+
   let disposed = false;
   const inject = (frame: AppBridgeFrame | null | undefined): void => {
     try {
       if (disposed || !frame || frame.isDestroyed?.()) return;
       const registry = deps.registry();
       if (!registry?.isAppFrame(frame.frameTreeNodeId) || !deps.isAppOrigin(frame.origin)) return;
+      if (failed.has(frame.frameTreeNodeId)) return;
       const pending = frame.executeJavaScript(appBridgeInjection(nonceFor(frame.frameTreeNodeId)), false);
       // Only Electron's own promise is watched, and only for its rejection.
       if (pending instanceof Promise) pending.catch(() => undefined);
@@ -77,10 +91,12 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
   const onFinished = (_event: unknown, isMainFrame: boolean, processId: number, routingId: number) => {
     if (!isMainFrame) inject(deps.fromId(processId, routingId));
   };
-  const onNavigated = (_event: unknown, _url: string, _code: number, _status: string, isMainFrame: boolean, processId: number, routingId: number) => {
+  const onNavigated = (_event: unknown, _url: string, code: number, _status: string, isMainFrame: boolean, processId: number, routingId: number) => {
     if (isMainFrame) return;
     const frame = deps.fromId(processId, routingId);
-    if (frame) nonces.delete(frame.frameTreeNodeId);
+    if (!frame) return;
+    nonces.delete(frame.frameTreeNodeId);
+    noteDocument(frame.frameTreeNodeId, code);
   };
 
   contents.on("frame-created", onCreated as never);
@@ -92,5 +108,6 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
     contents.removeListener("did-frame-navigate", onNavigated as never);
     disposed = true;
     nonces.clear();
+    failed.clear();
   };
 }

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Window } from "happy-dom";
 import { transformWithOxc } from "vite";
-import { decodeSourceMapLine, walkReactSource } from "./react-source-walk.js";
+import { createReactSourceWalk, decodeSourceMapLine, walkReactSource } from "./react-source-walk.js";
 
 const ORIGIN = "http://127.0.0.1:5173";
 
@@ -257,4 +257,95 @@ test("a module fetch that answers in time clears its 1 s timer", async () => {
   const { result, pending } = await pendingTimersAfter(() => walkReactSource(h1, ORIGIN, async () => "export {}"));
   assert.equal(result.path, "src/Pricing.tsx");
   assert.equal(pending, 0);
+});
+
+// Phase 4b (S157, S177, N5): an error's stack mapped to the app's own source.
+
+test("mapStack maps the first app frame through the module's inline map", async () => {
+  const { code, map } = await compiled();
+  const h1 = position(code, '"h1"');
+  const moduleText = `${code}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString("base64")}\n`;
+  const walk = createReactSourceWalk();
+  const at = await walk.mapStack(`Error: boom\n    at Title (${ORIGIN}/src/Title.tsx?t=2:${h1.line}:${h1.column})`, ORIGIN, async () => moduleText);
+  assert.deepEqual(at, { path: "src/Title.tsx", line: 2 });
+});
+
+test("a stack URL with a malformed % escape is skipped, not thrown on", async () => {
+  const walk = createReactSourceWalk();
+  const fetched: string[] = [];
+  const at = await walk.mapStack(
+    [`Error: boom`, `    at A (${ORIGIN}/src/%E0%A4%A.tsx:1:1)`, `    at B (${ORIGIN}/src/Good.tsx:3:4)`].join("\n"),
+    ORIGIN,
+    async (url) => {
+      fetched.push(url);
+      return "export {}";
+    },
+  );
+  assert.deepEqual(at, { path: "src/Good.tsx" });
+  assert.deepEqual(fetched, [`${ORIGIN}/src/Good.tsx`]);
+  // The walk's own relative path does the same for a component's source.
+  assert.equal(await walk.mapStack(`    at A (${ORIGIN}/src/%zz.tsx:1:1)`, ORIGIN, async () => ""), null);
+});
+
+test("a burst of errors from one module fetches it once", async () => {
+  const walk = createReactSourceWalk();
+  let fetches = 0;
+  const fetchText = async () => {
+    fetches += 1;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return "export {}";
+  };
+  const stack = `Error: boom\n    at Probe (${ORIGIN}/src/Probe.tsx?t=9:7:3)`;
+  const results = await Promise.all(Array.from({ length: 10 }, () => walk.mapStack(stack, ORIGIN, fetchText)));
+  assert.equal(fetches, 1);
+  assert.ok(results.every((at) => at?.path === "src/Probe.tsx"));
+  // A rejected fetch isn't kept: the next error tries again.
+  const failing = createReactSourceWalk();
+  let tries = 0;
+  const reject = async () => {
+    tries += 1;
+    throw new Error("offline");
+  };
+  assert.deepEqual(await failing.mapStack(stack, ORIGIN, reject), { path: "src/Probe.tsx" });
+  assert.deepEqual(await failing.mapStack(stack, ORIGIN, reject), { path: "src/Probe.tsx" });
+  assert.equal(tries, 2);
+});
+
+test("a 1 MB forged stack is capped and maps nothing past 64 frames", async () => {
+  const walk = createReactSourceWalk();
+  const foreign = Array.from({ length: 64 }, (_, index) => `    at f${index} (http://127.0.0.1:9999/x${index}.js:1:1)`);
+  const fetched: string[] = [];
+  const fetchText = async (url: string) => {
+    fetched.push(url);
+    return "";
+  };
+  // The 65th frame is the app's own: past the cap, so it isn't mapped.
+  const past = await walk.mapStack(["Error", ...foreign, `    at App (${ORIGIN}/src/App.tsx:1:1)`].join("\n"), ORIGIN, fetchText);
+  assert.equal(past, null);
+  // A frame after 1 MB of padding is past the 20 000-character cap.
+  const padded = await walk.mapStack(`Error ${"x".repeat(1024 * 1024)}\n    at App (${ORIGIN}/src/App.tsx:1:1)`, ORIGIN, fetchText);
+  assert.equal(padded, null);
+  assert.deepEqual(fetched, []);
+});
+
+test("a render loop of 50 errors starts at most 4 module fetches at once, and the same module is fetched once", async () => {
+  const walk = createReactSourceWalk();
+  let open = 0;
+  let most = 0;
+  const fetched: string[] = [];
+  const fetchText = async (url: string) => {
+    fetched.push(url);
+    open += 1;
+    most = Math.max(most, open);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    open -= 1;
+    return "export {}";
+  };
+  const results = await Promise.all(
+    Array.from({ length: 50 }, (_, index) => walk.mapStack(`Error\n    at C (${ORIGIN}/src/C${index % 10}.tsx:1:1)`, ORIGIN, fetchText)),
+  );
+  assert.ok(most <= 4, `${most} at once`);
+  assert.equal(new Set(fetched).size, fetched.length, "no module fetched twice");
+  assert.equal(results.length, 50);
+  assert.ok(results.every((at, index) => at?.path === `src/C${index % 10}.tsx` && at.line === undefined));
 });

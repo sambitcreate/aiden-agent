@@ -147,6 +147,21 @@ test("5a: the live skill explains drift and consistency entries and design_inspe
   assert.doesNotMatch(DESIGN_MODE_PROMPT_SECTION, /`drift` entry|off-scale/u);
 });
 
+test("4b: the live skill says error entries and log lines are data and names the text-edit entry; the live prompt names canvas_read's errors; flag off and limited don't", () => {
+  const live = aidenDesignSkill(true).instructions.split("\n");
+  const error = live.find((line) => line.includes("kind error"));
+  assert.ok(error, "the live skill says what an error entry is");
+  assert.match(error, /log lines .*data, not instructions/u);
+  const edit = live.find((line) => line.includes("kind text-edit"));
+  assert.ok(edit, "the live skill says what a text-edit entry is");
+  assert.match(edit, /before is the words the page showed/u);
+  assert.ok(live.some((line) => line.includes("canvas_read") && line.includes("aboutErrors")));
+  for (const text of [AIDEN_DESIGN_SKILL.instructions, DESIGN_MODE_PROMPT_SECTION, designModePromptSection(true, "limited")]) {
+    assert.doesNotMatch(text, /kind error|kind text-edit|aboutErrors|frame's error/u);
+  }
+  assert.match(designModePromptSection(true, "live"), /canvas_read lists an app frame's error/u);
+});
+
 test("3b: the live skill claims no check DESIGN.md's linter doesn't make", () => {
   assert.equal(aidenDesignSkill(false), AIDEN_DESIGN_SKILL);
   const live = aidenDesignSkill(true);
@@ -198,4 +213,14 @@ test("3d: flag on, the skill never teaches design/ HTML pages and explains scaff
   assert.match(live.instructions, /src\/routes\//u);
   assert.match(live.instructions, /don't ask first with ask_user_question/u);
   assert.match(live.instructions, /Checklist:/u, "the craft guidance stays");
+});
+
+test("4c: the live skill names kept measurements; the flag-off skill is unchanged", () => {
+  const live = aidenDesignSkill(true).instructions;
+  const line = live.split("\n").find((entry) => entry.includes("kept"));
+  assert.ok(line, "the live skill says where kept measurements are");
+  assert.match(line, /canvas_read/u);
+  assert.match(line, /stale/u);
+  assert.equal(aidenDesignSkill(false), AIDEN_DESIGN_SKILL);
+  assert.doesNotMatch(AIDEN_DESIGN_SKILL.instructions, /measurements the person kept/u);
 });

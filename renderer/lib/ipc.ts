@@ -1,3 +1,4 @@
+import { DESIGN_APP_SAVED_CHANNEL, parseDesignAppSaved, type DesignAppSaved } from "../shared/design-canvas/app-saved";
 import { parseStartedChatViews, type StartedChatView } from "../shared/child-chats";
 import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
@@ -16,6 +17,7 @@ import type {
   QuickChatWindowMode,
 } from "../shared/quick-chat";
 import type { SettingsSection } from "../shared/settings-section";
+import { DESIGN_APP_LOG_LINES, lastLogLines } from "../shared/design-app";
 import type {
   DesignAppConsentAnswer,
   DesignAppConsentClosed,
@@ -379,6 +381,7 @@ import {
 } from "../shared/design-canvas/app-frame-events";
 import type { DesignChatView } from "../shared/design-canvas/view";
 import type { AppRouteList } from "../shared/design-canvas/app-routes";
+import type { AppFrameErrorReport } from "../shared/design-canvas/app-frame-errors";
 import type { AppDevice } from "../shared/design-canvas/app-devices";
 import type { DesignMdTokenWire } from "../shared/design-canvas/design-tokens";
 
@@ -2970,6 +2973,9 @@ export const designCanvasApi = {
    */
   designElementSource: (chatId: string, request: { frameId: string; path: string; line?: number; base?: "workspace" }) =>
     invoke<{ path: string; line?: number } | null | { error: "unavailable" }>("designCanvas:elementSource", chatId, request),
+  /** Phase 4b (S162): a live app frame's page or load error for canvas_read, or null once it cleared. */
+  reportAppFrameError: (chatId: string, report: AppFrameErrorReport) =>
+    invoke<"ok" | { error: "unavailable" }>("designCanvas:appFrameError", chatId, report),
   /** Phase 4a (S127): counts Inspect, a chip or a comment from the inspector, after it happened. Never answers. */
   designPointUsed: (chatId: string, action: "inspect" | "ask" | "comment") =>
     invoke<void>("designCanvas:pointUsed", chatId, { action }),
@@ -2979,6 +2985,9 @@ export const designCanvasApi = {
   /** A PNG of this window's own page inside `rect` (CSS pixels), at most 1024 px on a side. */
   captureDesignFrame: (rect: { x: number; y: number; width: number; height: number }) =>
     invoke<{ dataUrl: string } | { error: "unavailable" }>("designCanvas:capture", rect),
+  /** 4c (S194): copies this window's own page inside `rect` (CSS pixels) to the clipboard; the picture stays in main. */
+  copyDesignImage: (rect: { x: number; y: number; width: number; height: number }) =>
+    invoke<{ ok: true; width: number; height: number } | { error: "unavailable" }>("designCanvas:copyImage", rect),
   /** Replaces the workspace files whose changes reload this chat's frames (at most 50). */
   watchDesignFiles: (chatId: string, paths: string[]) =>
     invoke<void>("designCanvas:watch", chatId, paths),
@@ -3016,6 +3025,12 @@ export const designCanvasApi = {
    */
   mountDesignAppFrame: (chatId: string, frameId: string, mountToken: string): Promise<DesignAppFrameMountResult> =>
     invoke<unknown>(DESIGN_APP_FRAME_MOUNT_CHANNEL, chatId, { frameId, mountToken }).then(parseDesignAppFrameMountResult),
+  /** 4b (S152): a burst of saves under a running app's root, from main's watcher. Malformed events are dropped. */
+  onDesignAppSaved: (handler: (event: DesignAppSaved) => void) =>
+    onNotification<unknown>(DESIGN_APP_SAVED_CHANNEL, (payload) => {
+      const event = parseDesignAppSaved(payload);
+      if (event) handler(event);
+    }),
   /** A live app frame's blocked count, refused navigation or suppressed dialog, from main. Malformed events are dropped. */
   onDesignAppFrame: (handler: (event: DesignAppFrameEvent) => void) =>
     onNotification<unknown>(DESIGN_APP_FRAME_CHANNEL, (payload) => {
@@ -3059,3 +3074,19 @@ export const designAppApi = {
   onConsentClosed: (handler: (closed: DesignAppConsentClosed) => void) =>
     onNotification<DesignAppConsentClosed>("designApp:consentClosed", handler),
 };
+
+/**
+ * A crashed app's last output lines for an error card or chip (Phase 4b,
+ * S160, S188), over `designApp:logs` as it is: one read from the run's start,
+ * and only when that didn't reach the end, one more of the last 16 KiB. The
+ * lines are cleaned and redacted by `lastLogLines`.
+ */
+export async function readLastLogLines(chatId: string, appRoot: string): Promise<string[]> {
+  const first = await designAppApi.logs(chatId, appRoot, { after: 0 });
+  if (first.next >= first.end) return lastLogLines(first.text, { fromMiddle: first.truncated || first.from > 0 });
+  const second = await designAppApi.logs(chatId, appRoot, {
+    after: Math.max(0, first.end - DESIGN_APP_LOG_LINES.totalBytes),
+    ...(first.run !== undefined ? { run: first.run } : {}),
+  });
+  return lastLogLines(second.text, { fromMiddle: second.truncated || second.from > 0 });
+}

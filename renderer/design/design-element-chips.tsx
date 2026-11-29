@@ -3,11 +3,19 @@
 // button, or Backspace or Delete while it has focus, takes it out, and focus
 // moves to the chip that took its place, the one before it, or the composer.
 // Chips use the soft accent fill with no border, like the composer's
-// mentions (docs/design-guide.md).
+// mentions (docs/design-guide.md). Phase 4b (S161): error chips use the soft
+// danger fill with a warning sign, and text-edit chips the accent fill with a
+// type mark.
 
-import { ScanSearch, X } from "lucide-react";
+import { ScanSearch, TriangleAlert, Type, X } from "lucide-react";
 import * as React from "react";
-import { elementChipLabel } from "../shared/design-canvas/element-chips";
+import { designChipDetail, designChipLabel, type DesignChip } from "../shared/design-canvas/element-chips";
+
+function ChipIcon({ chip }: { chip: DesignChip }) {
+  if (chip.kind === "error") return <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-red" />;
+  if (chip.kind === "text-edit") return <Type aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  return <ScanSearch aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+}
 import { removeDesignElementChip, useDesignElementChips } from "./element-chip-store";
 
 export function DesignElementChips({
@@ -43,7 +51,7 @@ export function DesignElementChips({
     const chip = chips[index];
     if (!chip) return;
     focusAfterRemove.current = index;
-    const text = `Removed ${elementChipLabel(chip)}`;
+    const text = `Removed ${designChipLabel(chip)}`;
     // The same words twice are still said twice.
     setAnnouncement((previous) => (previous === text ? `${text}\u00a0` : text));
     removeDesignElementChip(chatId, chip.id);
@@ -54,15 +62,18 @@ export function DesignElementChips({
       {chips.length > 0 ? (
         <ul ref={listRef} aria-label="Design elements for Aiden" className="mb-1.5 flex flex-wrap gap-2 px-1.5">
           {chips.map((chip, index) => {
-            const label = elementChipLabel(chip);
+            const label = designChipLabel(chip);
             return (
               <li
                 key={chip.id}
-                // S123: the selector and file:line, so two chips with one name tell apart.
-                title={[label, chip.selector, chip.source].filter(Boolean).join(" · ")}
-                className="flex min-h-10 min-w-0 max-w-full items-center gap-1.5 rounded-control bg-status-accent-surface pl-2 pr-0 text-small text-primary"
+                // S123: the selector and file:line, so two chips with one name tell apart; 4b: the message or the change.
+                title={[label, designChipDetail(chip)].filter(Boolean).join(" · ")}
+                data-chip-kind={chip.kind}
+                className={`flex min-h-10 min-w-0 max-w-full items-center gap-1.5 rounded-control pl-2 pr-0 text-small text-primary ${
+                  chip.kind === "error" ? "bg-status-red-surface" : "bg-status-accent-surface"
+                }`}
               >
-                <ScanSearch aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />
+                <ChipIcon chip={chip} />
                 <span className="max-w-[16rem] truncate font-medium">{label}</span>
                 <button
                   type="button"

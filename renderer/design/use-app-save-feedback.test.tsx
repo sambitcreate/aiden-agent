@@ -1,0 +1,328 @@
+// A save in a running app, as the canvas tells the person (design mode v2
+// Phase 4b, S153, S154, S170, S176): which frames count as updated, the one
+// toast, and what Show does. Stand-in pages answer expect-update through the
+// frame probe; signals carry their own times on a fake clock.
+
+// Installs happy-dom and the fake IPC bridge; must stay the first import.
+import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Toaster } from "../components/ui";
+import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
+import type { AppBridgeCommand } from "../shared/design-canvas/app-bridge-messages";
+import { DESIGN_APP_SAVED_CHANNEL, type DesignAppSaved } from "../shared/design-canvas/app-saved";
+import type { DesignFrame } from "../shared/design-canvas/schema";
+import { frameFeedback, noteFrameSignal, notePageError, resetFrameFeedbackForTests } from "./app-frame-feedback";
+import { deliverFrameReply, registerFrameProbe } from "./frame-probe";
+import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
+
+let clock = 10_000;
+const offs: Array<() => void> = [];
+
+beforeEach(() => {
+  installBotTestIpc();
+  clock = 10_000;
+});
+
+afterEach(() => {
+  cleanup();
+  for (const off of offs.splice(0)) off();
+  resetFrameFeedbackForTests();
+});
+
+function frame(id: string, overrides: Partial<DesignFrame> = {}): DesignFrame {
+  return {
+    id,
+    kind: "app",
+    title: id,
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    appRoot: ".",
+    route: "/",
+    viewport: { width: 1280, height: 800 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "aiden",
+    ...overrides,
+  } as DesignFrame;
+}
+
+/** A page on screen that answers expect-update with `changed` (null: never answers). */
+function stand(frameId: string, changed: boolean | null = false): AppBridgeCommand[] {
+  const posted: AppBridgeCommand[] = [];
+  offs.push(
+    registerFrameProbe({
+      frameId,
+      kind: "app",
+      pageKey: `${frameId}#1`,
+      post: (command) => {
+        posted.push(command as AppBridgeCommand);
+        if (command.type === "expect-update" && changed !== null) {
+          const { requestId } = command;
+          setTimeout(() => deliverFrameReply(frameId, `${frameId}#1`, { type: "settled", requestId, changed }), 20);
+        }
+      },
+      pagePoint: () => null,
+      screenRect: () => null,
+    }),
+  );
+  return posted;
+}
+
+function Feedback({ frames, live, fit }: { frames: DesignFrame[]; live: string[]; fit(ids: readonly string[]): void }) {
+  useAppSaveFeedback({ chatId: "chat-1", workspaceId: "ws-1", pageFrames: frames, live: new Set(live), fit, now: () => clock });
+  return null;
+}
+
+function mount(frames: DesignFrame[], options: { live?: string[]; designLive?: boolean } = {}) {
+  const fits: string[][] = [];
+  render(
+    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: options.designLive ?? true }}>
+      <Feedback frames={frames} live={options.live ?? frames.map((entry) => entry.id)} fit={(ids) => fits.push([...ids])} />
+      <Toaster />
+    </AppCapabilitiesProvider>,
+  );
+  return fits;
+}
+
+function save(saved: Partial<DesignAppSaved> = {}) {
+  act(() => emitBotTestNotification(DESIGN_APP_SAVED_CHANNEL, { workspaceId: "ws-1", appRoot: ".", elapsedMs: 300, ...saved }));
+}
+
+const toastText = () => Array.from(document.querySelectorAll("[data-sonner-toast]")).map((toast) => toast.textContent ?? "");
+const pause = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+
+test("an appSaved with own Header.tsx and two frames that HMR shows one toast 600 ms later reading Header.tsx saved · 2 frames updated", async () => {
+  stand("f1");
+  stand("f2");
+  mount([frame("f1"), frame("f2")]);
+  save({ own: { name: "Header.tsx", count: 1 } });
+  act(() => {
+    clock += 40;
+    noteFrameSignal("f1", "hmr", clock);
+    noteFrameSignal("f2", "hmr", clock);
+  });
+  await pause(300);
+  assert.deepEqual(toastText(), [], "not before 600 ms");
+  await waitFor(() => assert.equal(toastText().length, 1));
+  assert.match(toastText()[0]!, /Header\.tsx saved · 2 frames updated/u);
+  assert.equal(document.querySelector("[data-sonner-toast] code")?.textContent, "Header.tsx", "the name is monospace");
+  assert.equal(frameFeedback("f1").updated, true);
+  assert.equal(frameFeedback("f2").updated, true);
+});
+
+test("an hmr 250 ms before the broadcast counts when elapsedMs is 300", async () => {
+  const posted = stand("f1");
+  mount([frame("f1")]);
+  noteFrameSignal("f1", "hmr", clock - 250);
+  save({ elapsedMs: 300 });
+  await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
+  assert.equal(posted.length, 0, "a counted frame isn't asked");
+});
+
+test("an hmr 3 s before the broadcast doesn't count", async () => {
+  const posted = stand("f1", false);
+  mount([frame("f1")]);
+  noteFrameSignal("f1", "hmr", clock - 3000);
+  save({ elapsedMs: 2300 });
+  assert.deepEqual(
+    posted.map((command) => command.type === "expect-update" && command.sinceMs),
+    [2500],
+    "asked, with the look-back capped at 2 500 ms",
+  );
+  await pause(900);
+  assert.deepEqual(toastText(), []);
+  assert.equal(frameFeedback("f1").updated, false);
+});
+
+test("a frame's first ready 1 s before a save doesn't count; a reload does", async () => {
+  stand("f1", false);
+  mount([frame("f1")]);
+  noteFrameSignal("f1", "ready", clock - 100, { counts: false });
+  save();
+  await pause(900);
+  assert.deepEqual(toastText(), []);
+  clock += 6000;
+  noteFrameSignal("f1", "ready", clock - 100);
+  save();
+  await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
+});
+
+test("two saves 1 s apart with one hmr after the first count that frame once", async () => {
+  stand("f1", false);
+  stand("f2", false);
+  mount([frame("f1"), frame("f2")]);
+  save();
+  act(() => {
+    clock += 50;
+    noteFrameSignal("f1", "hmr", clock);
+  });
+  await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
+  clock += 1000;
+  save({ elapsedMs: 2300 });
+  await pause(900);
+  assert.equal(toastText().length, 1, "the second save counted nothing and replaced nothing");
+  assert.match(toastText()[0]!, /Updated 1 frame/u);
+});
+
+test("a save that ends in an overlay error counts no frame and shows no toast, and the error card stays", async () => {
+  stand("f1", false);
+  stand("f2", false);
+  mount([frame("f1"), frame("f2")]);
+  save();
+  act(() => {
+    clock += 30;
+    noteFrameSignal("f1", "hmr", clock);
+    notePageError("f1", { origin: "page", kind: "overlay", message: "Unexpected token", more: 0 }, clock + 10);
+  });
+  notePageError("f2", { origin: "page", kind: "overlay", message: "Unexpected token", more: 0 }, clock + 20);
+  await pause(1000);
+  assert.deepEqual(toastText(), []);
+  assert.equal(frameFeedback("f1").updated, false);
+  assert.equal(frameFeedback("f1").error?.message, "Unexpected token");
+});
+
+test("a frame with no Vite answers settled changed and counts; one that answers changed false doesn't", async () => {
+  stand("f1", true);
+  stand("f2", false);
+  mount([frame("f1"), frame("f2")]);
+  save();
+  await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
+  assert.equal(frameFeedback("f1").updated, true);
+  assert.equal(frameFeedback("f2").updated, false);
+});
+
+test("a page whose DOM never went quiet answers at the bridge's 5 s deadline, a little after the window, and still counts", async () => {
+  const posted = stand("f1", null);
+  mount([frame("f1")]);
+  save();
+  const asked = posted.find((command) => command.type === "expect-update");
+  assert.ok(asked && asked.type === "expect-update");
+  // The bridge answers at its own 5 s; the reply crosses back 50 ms later.
+  clock += 5050;
+  act(() => deliverFrameReply("f1", "f1#1", { type: "settled", requestId: asked.requestId, changed: true }));
+  await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
+  assert.equal(frameFeedback("f1").updated, true);
+});
+
+test("a frame of another app root, a frame not in the live set, and a frame not on the page are never asked", async () => {
+  const other = stand("f-other", true);
+  const idle = stand("f-idle", true);
+  const away = stand("f-away", true);
+  const posted = stand("f1", false);
+  mount([frame("f1"), frame("f-other", { appRoot: "web" }), frame("f-idle")], { live: ["f1", "f-other"] });
+  save();
+  await pause(100);
+  assert.equal(posted.length, 1);
+  assert.deepEqual([other.length, idle.length, away.length], [0, 0, 0]);
+  // A file frame, or an app frame showing no page (no probe), isn't asked either.
+  assert.equal(frameFeedback("f-other").updated, false);
+});
+
+test("a frame counted after the toast showed gets a dot but the toast keeps its text", async () => {
+  stand("f1", false);
+  stand("f2", null);
+  mount([frame("f1"), frame("f2")]);
+  save();
+  act(() => {
+    clock += 10;
+    noteFrameSignal("f1", "hmr", clock);
+  });
+  await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
+  act(() => {
+    clock += 1500;
+    noteFrameSignal("f2", "hmr", clock);
+  });
+  assert.equal(frameFeedback("f2").updated, true);
+  await pause(700);
+  assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u);
+});
+
+test("a second save replaces the toast by id", async () => {
+  stand("f1", null);
+  mount([frame("f1")]);
+  save();
+  act(() => {
+    clock += 10;
+    noteFrameSignal("f1", "hmr", clock);
+  });
+  await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
+  clock += 6000;
+  save({ own: { name: "App.tsx", count: 1 } });
+  act(() => {
+    clock += 10;
+    noteFrameSignal("f1", "hmr", clock);
+  });
+  await waitFor(() => assert.match(toastText()[0] ?? "", /App\.tsx saved · 1 frame updated/u));
+  assert.equal(toastText().length, 1);
+});
+
+test("Show fits exactly the counted frames", async () => {
+  stand("f1", null);
+  stand("f2", false);
+  stand("f3", null);
+  const fits = mount([frame("f1"), frame("f2"), frame("f3")]);
+  save();
+  act(() => {
+    clock += 10;
+    noteFrameSignal("f1", "hmr", clock);
+    noteFrameSignal("f3", "hmr", clock);
+  });
+  await waitFor(() => assert.ok(screen.getByRole("button", { name: "Show" })));
+  fireEvent.click(screen.getByRole("button", { name: "Show" }));
+  assert.deepEqual(fits, [["f1", "f3"]]);
+});
+
+test("without an own write the toast reads Updated 2 frames; several own files read 3 files saved · 2 frames updated", async () => {
+  stand("f1", null);
+  stand("f2", null);
+  mount([frame("f1"), frame("f2")]);
+  save();
+  act(() => {
+    clock += 10;
+    noteFrameSignal("f1", "hmr", clock);
+    noteFrameSignal("f2", "hmr", clock);
+  });
+  await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 2 frames/u));
+  clock += 6000;
+  save({ own: { name: "Header.tsx", count: 3 } });
+  act(() => {
+    clock += 10;
+    noteFrameSignal("f1", "hmr", clock);
+    noteFrameSignal("f2", "hmr", clock);
+  });
+  await waitFor(() => assert.match(toastText()[0] ?? "", /3 files saved · 2 frames updated/u));
+});
+
+test("flag off: no listener, no toast, no expect-update", async () => {
+  const posted = stand("f1", true);
+  mount([frame("f1")], { designLive: false });
+  noteFrameSignal("f1", "hmr", clock - 10);
+  save();
+  await pause(900);
+  assert.deepEqual(posted, []);
+  assert.deepEqual(toastText(), []);
+  assert.equal(frameFeedback("f1").updated, false);
+});
+
+function Forget({ chatId, frames }: { chatId: string; frames: DesignFrame[] }) {
+  useForgetRemovedFrames(chatId, frames);
+  return null;
+}
+
+test("an app frame removed from the canvas forgets its error; another chat's canvas coming in forgets nothing (S181)", () => {
+  const error = { origin: "page" as const, kind: "error" as const, message: "Boom", more: 0 };
+  notePageError("app-a", error, 1);
+  notePageError("app-b", error, 1);
+  const view = render(<Forget chatId="chat-1" frames={[frame("app-a"), frame("app-b")]} />);
+  view.rerender(<Forget chatId="chat-1" frames={[frame("app-b")]} />);
+  assert.equal(frameFeedback("app-a").error, null);
+  assert.equal(frameFeedback("app-b").error?.message, "Boom");
+  view.rerender(<Forget chatId="chat-2" frames={[]} />);
+  assert.equal(frameFeedback("app-b").error?.message, "Boom", "a chat switch keeps it");
+  view.rerender(<Forget chatId="chat-1" frames={[frame("app-b")]} />);
+  assert.equal(frameFeedback("app-b").error?.message, "Boom");
+});

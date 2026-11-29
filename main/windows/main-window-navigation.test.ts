@@ -39,6 +39,11 @@ class FakeContents extends EventEmitter {
     const ids = frame ? [7, frame.frameTreeNodeId + 1000] : [7, 9999];
     this.emit("did-fail-provisional-load", {}, errorCode, "ERR_BLOCKED_BY_CSP", url, isMainFrame, ...ids);
   }
+  /** Emits did-frame-navigate as Electron does: url, HTTP code, status text, main frame, process and routing id. */
+  committed(frame: FakeFrame | null, url: string, code: number, isMainFrame = false): void {
+    const ids = frame ? [7, frame.frameTreeNodeId + 1000] : [7, 9999];
+    this.emit("did-frame-navigate", {}, url, code, "", isMainFrame, ...ids);
+  }
   redirect(frame: FakeFrame | null, url: string, isMainFrame = false): boolean {
     let prevented = false;
     this.emit("will-redirect", { url, isMainFrame, frame, preventDefault: () => (prevented = true) }, url);
@@ -278,4 +283,80 @@ test("flag on: select-bluetooth-device is answered with an empty choice", () => 
   s.contents.emit("select-bluetooth-device", { preventDefault: () => (prevented = true) }, [{ deviceId: "a" }], (id: string) => (chosen = id));
   assert.equal(prevented, true);
   assert.equal(chosen, "");
+});
+
+// Phase 4b (S159, N2): a registered app frame's own document that didn't load.
+const loadFailures = (events: DesignAppFrameEvent[]) => events.filter((event) => event.kind === "load-failed");
+
+test("flag on: a registered app frame's failed load with -102 emits load-failed network -102", () => {
+  const s = setup({ designLive: true });
+  const app = s.placeAndAdmit();
+  s.contents.failLoad(app, `${ORIGIN}/pricing`, -102);
+  assert.deepEqual(loadFailures(s.events), [{ kind: "load-failed", frameId: "f10", mountToken: TOKEN, reason: "network", code: -102 }]);
+  assert.equal(s.events.some((event) => event.kind === "navigation-restore" || event.kind === "blocked"), false);
+});
+
+test("flag on: -27, -30, about:blank and another loopback page emit nothing; the existing quiet case is unchanged", () => {
+  const s = setup({ designLive: true });
+  const app = s.placeAndAdmit();
+  s.contents.failLoad(app, `${ORIGIN}/pricing`, -27);
+  s.contents.failLoad(app, `${ORIGIN}/pricing`, ERR_BLOCKED_BY_CSP);
+  s.contents.failLoad(app, "about:blank", -102);
+  s.contents.failLoad(app, "data:text/html,x", -102);
+  s.contents.failLoad(app, "http://127.0.0.1:4000/", -102);
+  s.contents.failLoad(app, "http://localhost:5173/", -102);
+  assert.deepEqual(loadFailures(s.events), []);
+});
+
+test("flag on: -3 (aborted) emits nothing, and the frame-src blocked page still emits navigation-restore, not load-failed", () => {
+  const s = setup({ designLive: true });
+  const app = s.placeAndAdmit();
+  s.contents.failLoad(app, `${ORIGIN}/pricing`, -3);
+  assert.equal(s.events.length, 0);
+  s.contents.failLoad(app, "https://example.com/");
+  assert.deepEqual(loadFailures(s.events), []);
+  assert.equal(s.events.filter((event) => event.kind === "navigation-restore").length, 1);
+});
+
+test("flag on: a 500 response on a registered frame emits load-failed http 500, and a 200 or 304 doesn't", () => {
+  const s = setup({ designLive: true });
+  const app = s.placeAndAdmit();
+  s.contents.committed(app, `${ORIGIN}/pricing`, 200);
+  s.contents.committed(app, `${ORIGIN}/pricing`, 304);
+  assert.deepEqual(loadFailures(s.events), []);
+  s.contents.committed(app, `${ORIGIN}/broken-500`, 500);
+  s.contents.committed(app, `${ORIGIN}/missing`, 404);
+  assert.deepEqual(loadFailures(s.events), [
+    { kind: "load-failed", frameId: "f10", mountToken: TOKEN, reason: "http", status: 500 },
+    { kind: "load-failed", frameId: "f10", mountToken: TOKEN, reason: "http", status: 404 },
+  ]);
+  // Not a status a document answers with, or another origin's document: nothing.
+  s.contents.committed(app, `${ORIGIN}/odd`, 600);
+  s.contents.committed(app, "http://127.0.0.1:4000/", 500);
+  assert.equal(loadFailures(s.events).length, 2);
+});
+
+test("flag on: a frame nested inside an app frame, or a frame that isn't registered, emits nothing", () => {
+  const s = setup({ designLive: true });
+  const parent = s.placeAndAdmit();
+  const nested = s.contents.child(40, `${ORIGIN}/inner`, "", parent);
+  s.frames.set(40, nested);
+  s.contents.failLoad(nested, `${ORIGIN}/inner`, -102);
+  s.contents.committed(nested, `${ORIGIN}/inner`, 500);
+  const stray = s.contents.child(30, `${ORIGIN}/`);
+  s.frames.set(30, stray);
+  s.contents.failLoad(stray, `${ORIGIN}/`, -102);
+  s.contents.committed(stray, `${ORIGIN}/`, 500);
+  s.contents.failLoad(null, `${ORIGIN}/`, -102);
+  s.contents.committed(s.contents.mainFrame, `${ORIGIN}/`, 500, true);
+  assert.deepEqual(loadFailures(s.events), []);
+});
+
+test("flag off: a failed load or an error response emits nothing", () => {
+  const off = setup({ designLive: false });
+  const frame = off.contents.child(10, `${ORIGIN}/`);
+  off.frames.set(10, frame);
+  off.contents.failLoad(frame, `${ORIGIN}/`, -102);
+  off.contents.committed(frame, `${ORIGIN}/`, 500);
+  assert.deepEqual(off.events, []);
 });

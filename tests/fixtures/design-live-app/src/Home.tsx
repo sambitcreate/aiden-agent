@@ -5,6 +5,7 @@ export function Home() {
   return (
     <main>
       <h1 id="home-title">Fixture home</h1>
+      <p id="tagline">Ship faster with the fixture</p>
       <button id="counter" type="button" onClick={() => setCount((value) => value + 1)}>
         Count {count}
       </button>

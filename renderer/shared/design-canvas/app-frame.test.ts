@@ -184,6 +184,26 @@ test("parseDesignAppFrameEvent keeps only well-formed events from main", () => {
   assert.equal(parseDesignAppFrameEvent(null), null);
 });
 
+test("load-failed keeps a network code from -1000 to -1 except -3, and an http status from 400 to 599", () => {
+  const key = { frameId: "frame-1", mountToken: "abcdefghijklmnop" };
+  for (const code of [-1, -102, -7, -1000]) {
+    assert.deepEqual(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "network", code }), { kind: "load-failed", ...key, reason: "network", code });
+  }
+  for (const code of [-3, 0, 1, -1001, -1.5]) assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "network", code }), null, String(code));
+  for (const status of [400, 404, 500, 599]) {
+    assert.deepEqual(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "http", status }), { kind: "load-failed", ...key, reason: "http", status });
+  }
+  for (const status of [200, 399, 600, 404.5]) assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "http", status }), null, String(status));
+});
+
+test("a load-failed with both code and status, or a string code, is null", () => {
+  const key = { frameId: "frame-1", mountToken: "abcdefghijklmnop" };
+  assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "network", code: -102, status: 500 }), null);
+  assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "http", code: -102, status: 500 }), null);
+  assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "network", code: "-102" }), null);
+  assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "dns", code: -102 }), null);
+});
+
 test("parseDesignAppFrameMountResult accepts a loopback origin or a known error", () => {
   assert.deepEqual(parseDesignAppFrameMountResult({ origin: "http://127.0.0.1:5173" }), { origin: "http://127.0.0.1:5173" });
   assert.deepEqual(parseDesignAppFrameMountResult({ origin: "http://[::1]:5173" }), { origin: "http://[::1]:5173" });

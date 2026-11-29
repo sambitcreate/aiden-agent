@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  clipUtf8Bytes,
+  DESIGN_APP_LOG_LINES,
+  lastLogLines,
   consentDisplayText,
   consentScriptParts,
   designAppAnnouncement,
@@ -438,4 +441,83 @@ test("the hint never repeats the tail's text", () => {
   const message = designAppProblemMessage({ problem: "install-failed", exitCode: 1, tail }, { mock: true });
   assert.equal(message.includes(MARKER), false);
   assert.equal(message.includes("example"), false);
+});
+
+// ---- Phase 4b: a crashed server's last lines (S160, S185, S188) ----
+
+const bytes = (value: string) => new TextEncoder().encode(value).length;
+
+test("lastLogLines keeps the last 20 cleaned lines, drops a partial first line from the middle, clips each to 4 KiB and the whole to 16 KiB at line boundaries", () => {
+  const text = Array.from({ length: 30 }, (_, index) => `line ${index}`).join("\n") + "\n";
+  assert.deepEqual(lastLogLines(text, { fromMiddle: false }), Array.from({ length: 20 }, (_, index) => `line ${index + 10}`));
+  assert.deepEqual(lastLogLines("tial line\nnext\nlast\n", { fromMiddle: true }), ["next", "last"]);
+  assert.deepEqual(lastLogLines("whole line\nnext", { fromMiddle: false }), ["whole line", "next"]);
+  const wide = Array.from({ length: 6 }, (_, index) => `${index}`.repeat(5000)).join("\n");
+  const lines = lastLogLines(wide, { fromMiddle: false });
+  for (const line of lines) assert.ok(bytes(line) <= DESIGN_APP_LOG_LINES.lineBytes, String(bytes(line)));
+  const total = lines.reduce((sum, line) => sum + bytes(line), 0);
+  assert.ok(total <= DESIGN_APP_LOG_LINES.totalBytes, String(total));
+  // Lines go from the front: the newest one is always kept.
+  assert.ok(lines[lines.length - 1]!.startsWith("5"));
+  assert.ok(lines.length < 6);
+});
+
+test("a read from the middle with no newline keeps its one line", () => {
+  assert.deepEqual(lastLogLines("only part of a line", { fromMiddle: true }), ["only part of a line"]);
+});
+
+test("clipUtf8Bytes never splits a code point: a line of emoji and CJK clips to at most 4 096 bytes and decodes cleanly", () => {
+  const mixed = "😀漢字".repeat(1000);
+  const clipped = clipUtf8Bytes(mixed, 4096);
+  assert.ok(bytes(clipped) <= 4096);
+  assert.ok(bytes(clipped) > 4096 - 4);
+  assert.equal(new TextDecoder("utf-8", { fatal: true }).decode(new TextEncoder().encode(clipped)), clipped);
+  assert.ok(mixed.startsWith(clipped));
+  assert.equal(clipUtf8Bytes("short", 4096), "short");
+  assert.equal(clipUtf8Bytes("😀", 3), "");
+  const [line] = lastLogLines(mixed, { fromMiddle: false });
+  assert.ok(bytes(line!) <= 4096);
+});
+
+test("a line holding an API key or a password=… value comes out redacted", () => {
+  const lines = lastLogLines("using key sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789\npassword=hunter2hunter2\n", { fromMiddle: false });
+  assert.equal(lines.length, 2);
+  assert.equal(lines.join("\n").includes("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"), false);
+  assert.equal(lines.join("\n").includes("hunter2hunter2"), false);
+  assert.match(lines[1]!, /REDACTED/u);
+});
+
+test("a PEM private key spread over several lines is redacted whole", () => {
+  const pem = ["-----BEGIN PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7", "kqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7MIIEvQIBADANBg", "-----END PRIVATE KEY-----"].join("\n");
+  const lines = lastLogLines(`starting\n${pem}\ncrashed\n`, { fromMiddle: false });
+  const joined = lines.join("\n");
+  assert.equal(joined.includes("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"), false);
+  assert.equal(joined.includes("kqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7MIIEvQIBADANBg"), false);
+  assert.match(joined, /REDACTED PRIVATE KEY/u);
+  assert.equal(lines[0], "starting");
+  assert.equal(lines[lines.length - 1], "crashed");
+});
+
+test("a 4 090-byte line with a short secret is still at most 4 096 bytes after redaction, and the total stays at most 16 384", () => {
+  const line = `${"x".repeat(4060)} token=abcdefghijklmnop`;
+  const text = Array.from({ length: 8 }, () => line).join("\n");
+  const lines = lastLogLines(text, { fromMiddle: false });
+  for (const kept of lines) assert.ok(bytes(kept) <= 4096);
+  assert.ok(lines.reduce((sum, kept) => sum + bytes(kept), 0) <= 16_384);
+  assert.equal(lines.join("").includes("abcdefghijklmnop"), false);
+});
+
+test("escape sequences and hidden characters are gone and every line is single-line", () => {
+  const text = `\u001b]0;title\u0007\u001b[31mred\u001b[0m text\nbell\u0007here\u2028sep\n${"y".repeat(10 * 1024)}\n`;
+  const lines = lastLogLines(text, { fromMiddle: false });
+  assert.equal(lines[0], "red text");
+  for (const line of lines) {
+    const hidden = [...line].some((char) => {
+      const code = char.codePointAt(0)!;
+      return code <= 0x1f || code === 0x7f || code === 0x2028 || code === 0x2029 || (code >= 0x202a && code <= 0x202e);
+    });
+    assert.equal(hidden, false, line.slice(0, 40));
+    assert.ok(bytes(line) <= 4096);
+  }
+  assert.equal(lines[2]!.startsWith("yyyy"), true);
 });

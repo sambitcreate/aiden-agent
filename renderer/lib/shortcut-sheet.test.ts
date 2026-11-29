@@ -135,3 +135,27 @@ test("4a: canvas-inspect is listed only with designLive", () => {
   assert.deepEqual(found?.keys, ["X"]);
   assert.equal(found?.section, "Design canvas");
 });
+
+test("4c: Find a frame is listed under Design canvas only with designLive", () => {
+  const plain = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true } });
+  assert.equal(row(plain, "Find a frame"), null);
+  const live = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true, designLive: true } });
+  const found = row(live, "Find a frame");
+  assert.deepEqual(found?.keys, ["Command+F"]);
+  assert.equal(found?.section, "Design canvas");
+});
+
+test("4c: Tidy up, Copy as image and Keep a measurement are listed only with designLive", () => {
+  const plain = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true } });
+  for (const title of ["Tidy up", "Copy as image", "Keep a measurement"]) assert.equal(row(plain, title), null, title);
+  const live = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true, designLive: true } });
+  assert.deepEqual(row(live, "Tidy up")?.keys, ["Shift+T"]);
+  const copy = row(live, "Copy as image");
+  assert.deepEqual([copy?.keys, copy?.alsoKeys], [["Command+Shift+C"], ["Command+Alt+Shift+C"]]);
+  assert.deepEqual(row(live, "Keep a measurement")?.keys, ["Alt+S"]);
+  for (const title of ["Tidy up", "Copy as image", "Keep a measurement"]) assert.equal(row(live, title)?.section, "Design canvas");
+  assert.match(row(live, "Inspect tool")?.description ?? "", /⌥S keeps it/);
+  // Searching by the key as shown finds it.
+  const found = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true, designLive: true }, query: "⌘⇧C" });
+  assert.ok(row(found, "Copy as image"));
+});

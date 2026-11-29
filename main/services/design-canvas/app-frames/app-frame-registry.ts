@@ -281,13 +281,15 @@ export class AppFrameRegistry {
     }, BLOCKED_COALESCE_MS);
   }
 
-  /** Sends an event for a registered frame (navigation-refused, navigation-restore, dialog-suppressed). */
+  /** Sends an event for a registered frame (navigation-refused, navigation-restore, dialog-suppressed, load-failed). */
   emitFor(
     frameTreeNodeId: number,
     event:
       | { kind: "navigation-refused"; url: string }
       | { kind: "navigation-restore" }
-      | { kind: "dialog-suppressed"; dialog: Extract<DesignAppFrameEvent, { kind: "dialog-suppressed" }>["dialog"] },
+      | { kind: "dialog-suppressed"; dialog: Extract<DesignAppFrameEvent, { kind: "dialog-suppressed" }>["dialog"] }
+      | { kind: "load-failed"; reason: "network"; code: number }
+      | { kind: "load-failed"; reason: "http"; status: number },
   ): void {
     const info = this.frameInfo(frameTreeNodeId);
     if (!info) return;

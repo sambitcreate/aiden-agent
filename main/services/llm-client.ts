@@ -593,7 +593,9 @@ import {
   designModeConsent,
   designPendingEntries,
   designAppRoots,
+  designAppFrameErrors,
   designAppServers,
+  designAppSaveWatcher,
   designMdOffers,
   designMdReader,
   recentWrittenPages,
@@ -623,6 +625,7 @@ import {
   createWrittenRouteTurn,
   placeWrittenPagesOnCanvas,
   routeWrittenFile,
+  writtenFilePath,
   writtenRouteData,
 } from "./design-canvas/written-pages.js";
 import { readCanvasConfig } from "./design-canvas/canvas-config.js";
@@ -1462,6 +1465,17 @@ function workspaceCodemodeEnabled(input: {
 }): boolean {
   return Boolean(input.workspaceId && input.folderPath) && !input.bot && input.mode === undefined &&
     input.permission !== "none" && !input.excludeToolNames?.has("codemode");
+}
+
+/**
+ * Phase 4b (S151, S175): a turn's completed write or edit names the next save
+ * a running app's watcher sees, so the canvas's toast can say which file Aiden
+ * saved. Flag on and a workspace only.
+ */
+function noteOwnAppWrite(designLive: boolean, workspaceId: string | undefined, toolName: string, details: unknown): void {
+  if (!designLive || !workspaceId) return;
+  const written = writtenFilePath(toolName, details);
+  if (written !== undefined) designAppSaveWatcher.noteOwnWrite(workspaceId, written);
 }
 
 async function prepareGeneration(
@@ -3163,6 +3177,8 @@ async function prepareGeneration(
               apps: { snapshot: (workspaceId: string) => designAppServers.snapshot(workspaceId) },
               // 3b (S85): what each live frame's guard blocked, summed over its mounts.
               blockedFor: (frameId: string) => installedAppNetwork()?.registry.blockedForFrame(frameId) ?? 0,
+              // 4b (S162): each live frame's page or load error.
+              frameErrors: designAppFrameErrors,
               // 3b (S88, call site 1): Aiden's own app frames, once saved.
               onAppFrameAdded: (viewportWidth: number) =>
                 reportAnalyticsEvent("design_app_frame_added", { source: "aiden", device_bucket: deviceBucket(viewportWidth) }),
@@ -6455,6 +6471,7 @@ export const llmClient = {
             if (!denied) notifyWorkspaceFilesTouched(workspaceId, event.toolName);
             // A write or edit that finished before Stop took effect already changed the file on disk.
             if (!denied && !event.isError) {
+              noteOwnAppWrite(designLiveEnabled(), workspaceId, event.toolName, event.result?.details);
               routeWrittenFile(event.toolName, event.result?.details, {
                 ...(placeWrittenPage ? { placePage: placeWrittenPage } : {}),
                 ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
@@ -6939,6 +6956,7 @@ export const llmClient = {
               onFileWrite: (producedFile) => {
                 const toolName = producedFile.operation === "written" ? "write_file" : "edit_file";
                 notifyWorkspaceFilesTouched(workspaceId, toolName);
+                noteOwnAppWrite(designLiveEnabled(), workspaceId, toolName, { producedFile });
                 routeWrittenFile(toolName, { producedFile }, {
                   ...(placeWrittenPage ? { placePage: placeWrittenPage } : {}),
                   ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),

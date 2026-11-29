@@ -117,6 +117,18 @@ export function aliasTargetRefused(relPath: string): boolean {
   return false;
 }
 
+/**
+ * Whether a value fails the design app template's own shape rule for a
+ * workspace-relative path (`workspaceRelative` in its vite.config.js, S174):
+ * a string of 1–512 characters, with no backslash, no leading slash, no drive
+ * letter, and no empty or `..` segment.
+ */
+export function aliasPathShapeRefused(value: unknown): boolean {
+  if (typeof value !== "string" || value.length === 0 || value.length > 512) return true;
+  if (value.includes("\\") || value.startsWith("/") || /^[A-Za-z]:/u.test(value)) return true;
+  return value.split("/").some((segment) => segment === "" || segment === "..");
+}
+
 /** The folder `@app` points at: the first UI candidate with JSX within two levels that an alias may name, or null. */
 export function guessUiRoot(sourceRel: string, folderHasJsx: ReadonlyMap<string, boolean>): string | null {
   for (const candidate of UI_ROOT_CANDIDATES) {

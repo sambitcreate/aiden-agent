@@ -11,8 +11,10 @@ import { designCanvasApi } from "../lib/ipc";
  * they are on, and main's `focusId` for the page change, which the canvas
  * echoes back in its view reports. `own` marks the person's own placement
  * (Add ▸ Page from app…), which shows its frame even while they work.
+ * `select` (only the renderer's Find a frame makes one) selects the frames
+ * after the fit and focuses the canvas; it may cross to another page (S203).
  */
-export type CanvasFocusRequest = { ids: string[]; pageId?: string; focusId?: number; own?: true; at: number };
+export type CanvasFocusRequest = { ids: string[]; pageId?: string; focusId?: number; own?: true; select?: true; at: number };
 
 const latest = new Map<string, CanvasFocusRequest>();
 let installed = false;

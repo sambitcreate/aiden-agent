@@ -13,6 +13,8 @@ import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-c
 import { Toaster } from "../components/ui";
 import { openLayer } from "../lib/layer-stack";
 import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
+import type { DesignMeasure } from "../shared/design-canvas/measures";
+import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { DesignCanvasRegion } from "./design-canvas-region";
 import { addDesignElementChip, clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
 import { rawInspected } from "./inspect-test-fixtures";
@@ -740,7 +742,7 @@ test("each added chip sends ask; an already or full answer doesn't", async () =>
   // Fill the message to 8 with other elements: the next add is full.
   clearDesignElementChips("chat-1");
   for (let index = 0; index < 8; index += 1) {
-    addDesignElementChip("chat-1", "workspace-1", { id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div", crumbs: [] } as never);
+    addDesignElementChip("chat-1", "workspace-1", { kind: "element", id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div", crumbs: [] } as never);
   }
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
   await waitFor(() => assert.ok(status().includes("already has 8 elements")), WAIT);
@@ -764,7 +766,7 @@ test("a duplicate or a 9th element is refused before any picture is taken, and t
   act(() => {
     clearDesignElementChips("chat-1");
     for (let index = 0; index < 8; index += 1) {
-      addDesignElementChip("chat-1", "workspace-1", { id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div" } as never);
+      addDesignElementChip("chat-1", "workspace-1", { kind: "element", id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div" } as never);
     }
   });
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
@@ -834,7 +836,9 @@ test("a comment saved from the inspector's Comment sends comment; a cancelled dr
 function measuringAnswer(at: { target: { x: number; y: number; w: number; h: number } | null; contains: boolean }): Answer {
   const inspect = componentAnswer();
   return (command) =>
-    command.type === "measure-at" ? { type: "measured", requestId: command.requestId, target: at.target, contains: at.contains } : inspect(command);
+    command.type === "measure-at"
+      ? { type: "measured", requestId: command.requestId, target: at.target, contains: at.contains, ...(at.target ? { element: { selector: "#main > section:nth-of-type(3)", tag: "section", text: "Team plan" } } : {}) }
+      : inspect(command);
 }
 
 async function openForMeasure(options: { composer?: boolean; doc?: DesignCanvas } = {}) {
@@ -1047,4 +1051,306 @@ test("⌥ never sticks: a window blur, or a keyup a guard skipped, clears it", a
   await moveWithAlt("Pricing");
   assert.equal(measures(page).length, 0, "released under a menu");
   assert.ok(inspector(), "the popover stayed open throughout");
+});
+
+// ── Phase 4b (S163, S171, S189): Edit text on a live app frame ──
+
+/** The page's answers for an editable element: it inspects as editable and answers edit-begin with edit-start. */
+function editableAnswer(): Answer {
+  const inspect = componentAnswer({ editable: true, tag: "p", text: "Ship faster", selector: "#tagline" });
+  return (command) =>
+    command.type === "edit-begin"
+      ? { type: "edit-start", requestId: command.requestId, element: { selector: "#tagline", text: "Ship faster", tag: "p", rect: { x: 0, y: 0, w: 100, h: 20 } } }
+      : inspect(command);
+}
+
+function pageSays(guest: unknown, message: Record<string, unknown>) {
+  act(() => {
+    window.dispatchEvent(new window.MessageEvent("message", { data: { ...message, type: `aiden-app:${message.type as string}` }, source: guest as Window, origin: ORIGIN }));
+  });
+}
+
+const appIframe = () => document.querySelector<HTMLIFrameElement>('iframe[data-app-frame-id="app-1"]')!;
+
+async function inspectEditable(options: { composer?: boolean } = {}) {
+  const mounted = await mountApp(undefined, editableAnswer(), {}, options);
+  mounted.region.focus();
+  key(mounted.region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  return mounted;
+}
+
+async function editTextOn(mounted: Awaited<ReturnType<typeof inspectEditable>>) {
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Edit text" }));
+  const begin = await waitFor(() => {
+    const found = mounted.page.sent.find((command) => command.type === "edit-begin");
+    assert.ok(found);
+    return found;
+  }, WAIT);
+  await flush();
+  return begin.requestId!;
+}
+
+test("4b: Edit text shows only for an editable element on an app frame; a non-editable one and an editable heading on a file frame show none", async () => {
+  const mounted = await inspectEditable();
+  assert.ok(within(inspector()!).getByRole("button", { name: "Edit text" }));
+  mounted.answerWith(componentAnswer());
+  key(inspector()!, "ArrowUp");
+  await waitFor(() => assert.equal(inspector()?.textContent?.includes("Edit text"), false), WAIT);
+  cleanup();
+
+  const file: DesignFrame = { id: "page-1f", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  setup(canvasWith(file));
+  const region = await mount();
+  const iframe = await waitFor(() => {
+    const element = document.querySelector<HTMLIFrameElement>('iframe[data-frame-id="page-1f"]');
+    assert.ok(element);
+    return element;
+  }, WAIT);
+  standIn(iframe, "aiden-design:", () => (command) =>
+    command.type === "inspect-at" ? { type: "inspected", requestId: command.requestId, element: rawInspected({ tag: "h1", editable: true }) } : undefined,
+  );
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect("Hero");
+  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, h1"), WAIT);
+  assert.equal(within(inspector()!).queryByRole("button", { name: "Edit text" }), null);
+});
+
+test("4b: Edit text closes the popover, turns Inspect off, enters the frame and posts edit-begin once the iframe isn't inert, with no inspect-clear and no canvas refocus", async () => {
+  const mounted = await inspectEditable();
+  const clearsBefore = mounted.page.sent.filter((command) => command.type === "inspect-clear").length;
+  let inertAtBegin: boolean | null = null;
+  const answer = editableAnswer();
+  mounted.answerWith((command) => {
+    if (command.type === "edit-begin") inertAtBegin = appIframe().hasAttribute("inert");
+    return answer(command);
+  });
+  await editTextOn(mounted);
+  assert.equal(inspector(), null);
+  assert.equal(pressed("Inspect"), "false");
+  assert.equal(inertAtBegin, false, "edit-begin waits for the entered frame");
+  assert.equal(mounted.page.sent.filter((command) => command.type === "inspect-clear").length, clearsBefore, "the page keeps its selection");
+  assert.equal(document.activeElement === appIframe(), true, "the frame has the keyboard, not the canvas");
+});
+
+test("4b: a plain edit-end adds a text-edit chip with its changes, leaves the frame, focuses the canvas and announces", async () => {
+  const mounted = await inspectEditable();
+  const requestId = await editTextOn(mounted);
+  pageSays(mounted.page.guest, {
+    type: "edit-end",
+    requestId,
+    cancelled: false,
+    plain: true,
+    changes: [{ before: "Ship faster", after: "Ship sooner" }],
+    element: { selector: "#forged", text: "Forged", tag: "h1", rect: { x: 0, y: 0, w: 1, h: 1 } },
+  });
+  await waitFor(() => assert.ok(status().includes("Added a text change to your message")), WAIT);
+  const [chip] = peekDesignElementChips("chat-1")!.chips as unknown as Array<Record<string, unknown>>;
+  assert.equal(chip!.kind, "text-edit");
+  assert.deepEqual(chip!.changes, [{ before: "Ship faster", after: "Ship sooner" }]);
+  assert.equal(chip!.selector, "#tagline", "the inspected element's, not the message's");
+  assert.equal(chip!.source, "web/src/PriceCard.tsx:12");
+  assert.equal(appIframe().hasAttribute("inert"), true, "left");
+  await flush();
+  assert.equal(document.activeElement?.classList.contains("studio-canvas"), true);
+});
+
+test("4b: an edit committed by clicking the composer leaves focus in the composer", async () => {
+  const mounted = await inspectEditable({ composer: true });
+  const requestId = await editTextOn(mounted);
+  const composer = screen.getByRole("textbox", { name: "Composer" });
+  composer.focus();
+  pageSays(mounted.page.guest, { type: "edit-end", requestId, cancelled: false, plain: true, changes: [{ before: "Ship faster", after: "Ship now" }], element: null });
+  await waitFor(() => assert.ok(status().includes("Added a text change to your message")), WAIT);
+  await flush();
+  assert.equal(document.activeElement === composer, true);
+});
+
+test("4b: leaving the frame while editing posts edit-finish without cancelling, and its edit-end still adds the chip", async () => {
+  const mounted = await inspectEditable();
+  const requestId = await editTextOn(mounted);
+  // Anything that leaves the frame (here an escape message; the canvas's Esc and a click outside leave the same way).
+  pageSays(mounted.page.guest, { type: "escape" });
+  await flush();
+  assert.equal(appIframe().hasAttribute("inert"), true, "left");
+  await waitFor(() => assert.ok(mounted.page.sent.some((command) => command.type === "edit-finish" && (command as { cancel?: boolean }).cancel === false)), WAIT);
+  pageSays(mounted.page.guest, { type: "edit-end", requestId, cancelled: false, plain: true, changes: [{ before: "Ship faster", after: "Ship later" }], element: null });
+  await waitFor(() => assert.equal(peekDesignElementChips("chat-1")?.chips.length, 1), WAIT);
+});
+
+test("4b flag off: no Inspect, so no Edit text", async () => {
+  setup(canvasWith(appFrame()));
+  await mount({ designLive: false });
+  assert.equal(screen.queryByRole("button", { name: "Edit text" }), null);
+  assert.equal(screen.queryByRole("button", { name: "Inspect" }), null);
+});
+
+// ── Phase 4c (S197, S207): keeping a measurement ──
+
+const keepKey = (target: Element | Window, init: Record<string, unknown> = {}) =>
+  // On macOS ⌥S types "ß"; the code is what counts. fireEvent returns false when default-prevented.
+  !fireEvent.keyDown(target, { key: "ß", code: "KeyS", altKey: true, ...init });
+const savedMeasures = (calls: BotTestIpcCall[]) => {
+  const saves = calls.filter((call) => call.channel === "designCanvas:save");
+  const doc = saves[saves.length - 1]?.args[1] as DesignCanvas | undefined;
+  return doc?.frames.find((frame) => frame.id === "app-1")?.measures;
+};
+async function measuringSibling() {
+  const mounted = await openForMeasure();
+  mounted.at.target = { x: 40, y: 344, w: 320, h: 120 };
+  alt(mounted.summary, "keyDown");
+  await moveWithAlt("Pricing");
+  await waitFor(() => assert.ok(labels().length > 0), WAIT);
+  return mounted;
+}
+const keepButton = () => within(inspector()!).getByRole("button", { name: "Keep this measurement" });
+const keptMeasure = (index: number): DesignMeasure => ({
+  id: `m${index}`,
+  from: { selector: `#a${index}`, tag: "div", text: "", rect: { x: 0, y: 0, w: 10, h: 10 } },
+  to: { selector: `#b${index}`, tag: "div", text: "", rect: { x: 0, y: 20, w: 10, h: 10 } },
+  relation: "apart",
+  gaps: { kind: "apart", horizontal: null, vertical: 10 },
+  state: "ok",
+  createdAt: "2026-11-29T00:00:00.000Z",
+});
+
+test("4c: with ⌥ measuring a sibling, ⌥S keeps it once, announces Kept the measurement, and ⌥S again says it's already kept", async () => {
+  const { summary, calls } = await measuringSibling();
+  assert.equal(keepKey(summary), true, "⌥S is default-prevented, so macOS types no ß");
+  await waitFor(() => assert.match(status(), /Kept the measurement/u), WAIT);
+  const kept = await waitFor(() => {
+    const measures = savedMeasures(calls);
+    assert.equal(measures?.length, 1);
+    return measures![0]!;
+  }, WAIT);
+  assert.equal(kept.from.selector, "#main > section:nth-of-type(2)");
+  assert.equal(kept.to.selector, "#main > section:nth-of-type(3)");
+  assert.equal(kept.to.tag, "section");
+  assert.equal(kept.relation, "apart");
+  // The selected card ends at 320 and the next starts at 344: 24 px apart vertically.
+  assert.deepEqual(kept.gaps, { kind: "apart", horizontal: null, vertical: 24 });
+  assert.deepEqual(kept.to.rect, { x: 40, y: 344, w: 320, h: 120 });
+  assert.equal(keepKey(summary), true);
+  await waitFor(() => assert.match(status(), /That measurement is already kept/u), WAIT);
+  await flush();
+  assert.equal(savedMeasures(calls)?.length, 1);
+});
+
+test("4c: two ⌥S presses before the canvas re-renders keep it once, and the second says it's already kept", async () => {
+  const { summary, calls } = await measuringSibling();
+  // One act: the second press lands before React renders the first keep.
+  act(() => {
+    keepKey(summary);
+    keepKey(summary);
+  });
+  await waitFor(() => assert.match(status(), /That measurement is already kept/u), WAIT);
+  await waitFor(() => assert.equal(savedMeasures(calls)?.length, 1), WAIT);
+  await flush();
+  assert.equal(savedMeasures(calls)?.length, 1, "one measurement, not two");
+});
+
+test("4c: ⌥S with nothing measured announces the hint, and is default-prevented only while the inspector is open", async () => {
+  const { summary, calls } = await openForMeasure();
+  assert.equal(keepKey(summary), true);
+  await waitFor(() => assert.match(status(), /Hold ⌥ over another element to measure it first\./u), WAIT);
+  key(summary, "Escape", { key: "Escape" });
+  await waitFor(() => assert.equal(inspector(), null), WAIT);
+  assert.equal(keepKey(window), false, "closed: ⌥S is the page's");
+  await flush();
+  assert.equal(savedMeasures(calls), undefined);
+});
+
+test("4c: ⌥S from the composer, with a menu open, or with the canvas inert does nothing and isn't default-prevented", async () => {
+  const { at, summary, region, calls } = await openForMeasure({ composer: true });
+  at.target = { x: 40, y: 344, w: 320, h: 120 };
+  alt(summary, "keyDown");
+  await moveWithAlt("Pricing");
+  await waitFor(() => assert.ok(labels().length > 0), WAIT);
+  const composer = screen.getByRole("textbox", { name: "Composer" });
+  assert.equal(keepKey(composer), false, "composer");
+  const layer = openLayer("menu");
+  try {
+    assert.equal(keepKey(summary), false, "menu");
+  } finally {
+    layer.close();
+  }
+  region.parentElement!.setAttribute("inert", "");
+  try {
+    assert.equal(keepKey(window), false, "inert");
+  } finally {
+    region.parentElement!.removeAttribute("inert");
+  }
+  await flush();
+  assert.equal(savedMeasures(calls), undefined);
+  assert.doesNotMatch(status(), /Kept the measurement/u);
+});
+
+test("4c: ⌥S with ⌘, Ctrl or ⇧, or repeated, does nothing", async () => {
+  const { summary, calls } = await measuringSibling();
+  for (const held of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { repeat: true }]) {
+    assert.equal(keepKey(summary, held), false, JSON.stringify(held));
+  }
+  await flush();
+  assert.equal(savedMeasures(calls), undefined);
+});
+
+test("4c: Keep on the To parent row keeps the inside measurement to the parent, and advertises no shortcut", async () => {
+  const parent = { selector: "#main", tag: "main", text: "Pricing" };
+  const { calls } = await mountApp(canvasWith(appFrame()), componentAnswer({ parent }));
+  const region = screen.getByRole("region", { name: "Design canvas" });
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.querySelector("dl")), WAIT);
+  const keep = keepButton();
+  assert.equal(keep.hasAttribute("aria-keyshortcuts"), false);
+  fireEvent.click(keep);
+  await waitFor(() => assert.match(status(), /Kept the measurement/u), WAIT);
+  const kept = await waitFor(() => {
+    const measures = savedMeasures(calls);
+    assert.equal(measures?.length, 1);
+    return measures![0]!;
+  }, WAIT);
+  assert.equal(kept.relation, "inside");
+  assert.equal(kept.to.selector, "#main");
+  assert.deepEqual(kept.to.rect, { x: 16, y: 96, w: 368, h: 248 });
+  assert.deepEqual(kept.gaps, { kind: "inside", top: 24, right: 24, bottom: 24, left: 24 });
+});
+
+test("4c: Keep is aria-disabled, focusable and does nothing when the reply has parentRect but no parent", async () => {
+  const { calls } = await openForMeasure();
+  const keep = keepButton();
+  assert.equal(keep.getAttribute("aria-disabled"), "true");
+  keep.focus();
+  assert.equal(document.activeElement, keep);
+  fireEvent.click(keep);
+  await flush();
+  assert.equal(savedMeasures(calls), undefined);
+});
+
+test("4c: the 21st keep on a frame says the frame is full", async () => {
+  const full = appFrame({ measures: Array.from({ length: 20 }, (_, index) => keptMeasure(index)) } as Partial<DesignFrame>);
+  const { summary, at, calls } = await openForMeasure({ doc: canvasWith(full) });
+  at.target = { x: 40, y: 344, w: 320, h: 120 };
+  alt(summary, "keyDown");
+  await moveWithAlt("Pricing");
+  await waitFor(() => assert.ok(labels().length > 0), WAIT);
+  assert.equal(keepKey(summary), true);
+  await waitFor(() => assert.match(status(), /This frame has 20 measurements\. Remove one first\./u), WAIT);
+  await flush();
+  assert.equal(savedMeasures(calls), undefined);
+});
+
+test("4c: a keep is one undo step", async () => {
+  const { summary, region, calls } = await measuringSibling();
+  keepKey(summary);
+  await waitFor(() => assert.equal(savedMeasures(calls)?.length, 1), WAIT);
+  alt(summary, "keyUp");
+  key(summary, "Escape", { key: "Escape" });
+  await waitFor(() => assert.equal(inspector(), null), WAIT);
+  region.focus();
+  fireEvent.keyDown(region, { key: "z", code: "KeyZ", ...(isMacPlatform() ? { metaKey: true } : { ctrlKey: true }) });
+  await waitFor(() => assert.equal(savedMeasures(calls), undefined), WAIT);
 });

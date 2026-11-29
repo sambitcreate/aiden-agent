@@ -9,6 +9,11 @@
 //
 // With live apps on, admission and the app guard decide for subframes, and a
 // subframe redirect never reaches `openExternal` (S1).
+//
+// Phase 4b (S159, N2): a registered app frame's own document that didn't load
+// is reported as `load-failed`, from Chromium's events and never the page: a
+// network failure on the frame's own app origin (not an abort or a framing
+// refusal, which 3a's guard owns), or a document that answered 400–599.
 
 import type { AppFrameRegistry } from "../services/design-canvas/app-frames/app-frame-registry.js";
 import { appFrameRef, mainFrameIdOf, type FrameLike } from "../services/design-canvas/app-frames/app-frame-ref.js";
@@ -16,6 +21,18 @@ import { decideBlockedLoad, decideFrameNavigation, decideRedirect, type GuardCon
 import { createDesignFrameNavigationGuard } from "../services/design-canvas/frame-navigation.js";
 
 type Listener = (...args: never[]) => void;
+
+/** -3 is an aborted load; -27 and -30 are framing refusals, which 3a's guard owns (N2). */
+const NOT_LOAD_FAILURES = new Set([-3, -27, -30]);
+
+function originOf(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === "null" ? null : parsed.origin;
+  } catch {
+    return null;
+  }
+}
 
 /** The parts of a main window's `webContents` these rules use. */
 export type NavigationContents = {
@@ -123,6 +140,32 @@ export function installMainWindowNavigation(contents: NavigationContents, deps: 
     }
   };
 
+  // S159: the frame itself is registered, and the URL is on the origin it was
+  // admitted on, so about:blank, data: and other loopback pages never count.
+  const ownAppFrame = (context: GuardContext, frame: ReturnType<typeof appFrameRef> | null, url: string): number | null => {
+    const registry = context.registry;
+    if (!registry || !frame) return null;
+    try {
+      const id = frame.frameTreeNodeId;
+      if (!registry.isAppFrame(id)) return null;
+      const admitted = registry.admittedOrigin(frame);
+      return admitted !== null && originOf(url) === admitted ? id : null;
+    } catch {
+      return null;
+    }
+  };
+  const emitLoadFailed = (
+    context: GuardContext,
+    id: number,
+    event: { kind: "load-failed"; reason: "network"; code: number } | { kind: "load-failed"; reason: "http"; status: number },
+  ) => {
+    try {
+      context.registry?.emitFor(id, event);
+    } catch {
+      // A destroyed frame has nothing to show the card in.
+    }
+  };
+
   // S1, D1: the window's frame-src refuses an app frame's way out before the
   // handlers above see it, and Chromium shows its blocked page in the frame.
   // Answer it as the guard would have, and have the renderer put the frame back.
@@ -145,13 +188,42 @@ export function installMainWindowNavigation(contents: NavigationContents, deps: 
     }
     const frame = found ? appFrameRef(found, mainFrameIdOf(contents)) : null;
     const verdict = decideBlockedLoad({ url: validatedUrl, errorCode, isMainFrame, frame }, context);
-    if (!verdict || !frame) return;
+    if (!verdict || !frame) {
+      if (!Number.isInteger(errorCode) || errorCode > -1 || errorCode < -1000 || NOT_LOAD_FAILURES.has(errorCode)) return;
+      const id = ownAppFrame(context, frame, validatedUrl);
+      if (id !== null) emitLoadFailed(context, id, { kind: "load-failed", reason: "network", code: errorCode });
+      return;
+    }
     report(context, frame, verdict);
     try {
       context.registry?.emitFor(frame.frameTreeNodeId, { kind: "navigation-restore" });
     } catch {
       // A destroyed frame has nothing to put back.
     }
+  }) as Listener);
+
+  // S159, S169: a document that answered 400–599.
+  on("did-frame-navigate", ((
+    _event: unknown,
+    url: string,
+    httpResponseCode: number,
+    _httpStatusText: string,
+    isMainFrame: boolean,
+    processId: number,
+    routingId: number,
+  ) => {
+    if (!deps.designLive || isMainFrame || !deps.frameFromId) return;
+    if (!Number.isInteger(httpResponseCode) || httpResponseCode < 400 || httpResponseCode > 599) return;
+    const context = guardContext();
+    let found: FrameLike | null = null;
+    try {
+      found = deps.frameFromId(processId, routingId);
+    } catch {
+      found = null;
+    }
+    const frame = found ? appFrameRef(found, mainFrameIdOf(contents)) : null;
+    const id = ownAppFrame(context, frame, url);
+    if (id !== null) emitLoadFailed(context, id, { kind: "load-failed", reason: "http", status: httpResponseCode });
   }) as Listener);
 
   // A design canvas frame runs a workspace page's own scripts; it must never leave its

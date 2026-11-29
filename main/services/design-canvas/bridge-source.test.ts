@@ -402,6 +402,21 @@ test("the v1 bridge answers inspect-at on a design page, with its data-aiden-src
   assert.equal(view.sent.filter((message) => message.type === "inspected").length, 2, "only the parent is answered");
 });
 
+test("4c: the v1 bridge names a measure's target and an element's parent", () => {
+  const view = page(HERO);
+  view.pointAt("section h1");
+  view.send({ type: "aiden-design:inspect-at", requestId: "i1", x: 1, y: 1 });
+  const inspected = view.sent.find((message) => message.type === "inspected");
+  assert.ok(inspected && inspected.type === "inspected" && inspected.element);
+  assert.equal(inspected.element.parent?.tag, "section");
+  assert.ok(inspected.element.parentRect);
+  view.pointAt("section:nth-of-type(2)");
+  view.send({ type: "aiden-design:measure-at", requestId: "m1", x: 1, y: 1 });
+  const measured = view.sent.find((message) => message.type === "measured");
+  assert.ok(measured && measured.type === "measured");
+  assert.deepEqual(measured.element, { selector: "#pricing", tag: "section", text: "Pricing" });
+});
+
 test("the v1 bridge posts scroll once right after ready", () => {
   const view = page(HERO);
   view.window.dispatchEvent(new view.window.Event("load"));
@@ -410,4 +425,14 @@ test("the v1 bridge posts scroll once right after ready", () => {
   assert.ok(ready >= 0, "ready was posted");
   assert.equal(types[ready + 1], "scroll");
   assert.equal(types.filter((type) => type === "scroll").length, 1);
+});
+
+test("a file frame's inspected heading has no editable field (4b, S189)", () => {
+  const view = page(HERO);
+  view.pointAt("section h1");
+  view.send({ type: "aiden-design:inspect-at", requestId: "i1", x: 1, y: 1 });
+  const reply = view.sent.find((message) => message.type === "inspected");
+  assert.ok(reply && reply.type === "inspected" && reply.element);
+  assert.equal(reply.element.tag, "h1");
+  assert.equal("editable" in reply.element, false);
 });
