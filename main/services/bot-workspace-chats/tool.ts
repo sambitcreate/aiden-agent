@@ -43,7 +43,16 @@ export interface BotWorkspaceChatsDeps {
   places(): Promise<BotWorkspaceChatsPlace[]>;
   /** The approval for one workspace (a worktree takes its repository's), or undefined when the Bot may not start chats there. */
   approvalOf(workspaceId: string): Promise<BotChatPlaceApproval | undefined>;
+  /**
+   * The approval for the workspace a started chat runs in now, or undefined
+   * when it is no longer on the Bot's list. `send` follows the same rules as
+   * `start`: what it sends is new work there.
+   */
+  approvalOfChat(chatId: string): Promise<BotChatPlaceApproval | undefined>;
 }
+
+/** A workspace id exactly as `places` lists it: the card and the start must read the same one. */
+const PLACE_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 
 /** States in which a started chat counts as working: running, or waiting on the person. */
 const WORKING: ReadonlySet<string> = new Set(["running", "waiting_for_input", "waiting_for_approval"]);
@@ -59,7 +68,7 @@ export const BOT_WORKSPACE_CHATS_DESCRIPTION = [
 
 const chatEntry = Type.Object(
   {
-    place: Type.String({ minLength: 1, maxLength: 128, description: "A workspace or worktree id from places." }),
+    place: Type.String({ pattern: PLACE_ID.source, description: "A workspace or worktree id from places, exactly as listed." }),
     title: Type.String({ minLength: 1, maxLength: CHILD_CHATS_LIMITS.titleChars }),
     task: Type.String({ minLength: 1, maxLength: CHILD_CHATS_LIMITS.taskChars }),
     worktree: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("new")], {
@@ -101,7 +110,7 @@ type StartEntry = Record<string, unknown>;
 
 /** One entry as a start request, or the sentence that refuses the whole call. */
 function requestOf(entry: StartEntry): ChildChatStartRequest | string {
-  if (typeof entry?.place !== "string" || !entry.place.trim()) return 'Each chat needs place: a workspace id from action "places".';
+  if (typeof entry?.place !== "string" || !PLACE_ID.test(entry.place)) return 'Each chat needs place: a workspace id from action "places", exactly as listed.';
   if (typeof entry.title !== "string" || typeof entry.task !== "string" || !entry.task.trim()) return "Each chat needs a title and a task.";
   if (entry.worktree !== undefined && entry.worktree !== "none" && entry.worktree !== "new") return 'worktree is "none" or "new".';
   const worktree = entry.worktree === "new";
@@ -114,7 +123,7 @@ function requestOf(entry: StartEntry): ChildChatStartRequest | string {
     if (!compiled.ok) return `“${entry.title}”: ${compiled.error} Nothing was started.`;
   }
   return {
-    place: entry.place.trim(),
+    place: entry.place,
     title: entry.title,
     task: entry.task,
     ...(worktree ? { workspace: "new_worktree" as const } : {}),
@@ -131,6 +140,18 @@ export function createBotWorkspaceChatsTool(
   // send, wait, read, list and stop are the started-chat tool's own, led by the Bot's conversation.
   // A Bot's words are never the person's: what it sends marks the chat tainted.
   const followUp = createChildChatsTool({ leadChatId: deps.leadChatId, childChats: deps.childChats, leadTainted: () => true });
+  const requestIdsOf = async () => (call?.runRequestIds ? await call.runRequestIds() : []);
+  /** Why a send into one of this Bot's chats is refused, if it is. Another lead's chat is the started-chat tool's to refuse. */
+  const sendRefusal = async (chatId: unknown): Promise<string | undefined> => {
+    if (typeof chatId !== "string") return undefined;
+    if (!(await deps.childChats.list(deps.leadChatId)).some((view) => view.chatId === chatId)) return undefined;
+    const approval = await deps.approvalOfChat(chatId);
+    if (approval === undefined) return "That chat's workspace is no longer one you may start chats in, so you can't send it more work. Tell the person instead.";
+    if (approval === "ask" && !botTurnAttended(await requestIdsOf())) {
+      return "Sending more work there asks the person first, and nobody is here to answer. Tell the person instead, or ask them to set that workspace to Always allow.";
+    }
+    return undefined;
+  };
   return {
     name: BOT_WORKSPACE_CHATS_TOOL_NAME,
     label: "Chats in workspaces",
@@ -147,6 +168,10 @@ export function createBotWorkspaceChatsTool(
           ...(places.length === 0 ? { note: "You may not start chats anywhere yet. The person can add workspaces in your profile under Start chats in workspaces." } : {}),
         });
       }
+      if (params.action === "send") {
+        const refusal = await sendRefusal((rawParams as { chat_id?: unknown }).chat_id);
+        if (refusal) return refuse(refusal);
+      }
       if (params.action !== "start") return followUp.execute(toolCallId, rawParams, signal, onUpdate);
       if (!Array.isArray(params.chats) || params.chats.length === 0 || params.chats.length > CHILD_CHATS_LIMITS.startChats) {
         return refuse(`start needs chats: a list of 1 to ${CHILD_CHATS_LIMITS.startChats} {place, title, task}.`);
@@ -158,7 +183,7 @@ export function createBotWorkspaceChatsTool(
         requests.push(request);
       }
       try {
-        const attended = call?.runRequestIds ? botTurnAttended(await call.runRequestIds()) : false;
+        const attended = botTurnAttended(await requestIdsOf());
         const working = (await deps.childChats.list(deps.leadChatId)).filter((view) => WORKING.has(view.state) && view.tookOver !== true).length;
         let slots = Math.max(0, BOT_WORKSPACE_CHATS_LIMITS.running - working);
         // Decided per chat before anything starts; the started-chat core still checks each place.
