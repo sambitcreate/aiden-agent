@@ -124,7 +124,7 @@ struct AidenBotProfileView: View {
     /// Called after the Bot is deleted, so the caller can leave its chat.
     var onDeleted: () -> Void = { }
     var showsDismissButton = true
-    /// Opens Profile → Memory once it is ready (the chat's "Memory updated").
+    /// Opens Profile → Memory once it is ready (the chat's "Saved to memory").
     var opensMemory = false
     /// Opens Profile → Advanced once the Bot has loaded (a Bots row's menu).
     var opensAdvanced = false

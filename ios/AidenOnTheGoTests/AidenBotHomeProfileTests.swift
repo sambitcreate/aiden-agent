@@ -199,6 +199,61 @@ final class AidenBotHomeProfileTests: XCTestCase {
         XCTAssertEqual(rows["answerable"]?.isWorking, false)
     }
 
+    /// The gallery's chip: a pause outranks a wait on the person, which
+    /// outranks a running turn; anything else rests as Idle.
+    func testTileStatusPrefersPausedThenNeedsYouThenWorking() throws {
+        let bots = [
+            try summary(id: "paused", name: "Paused", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "paused", needsYou: true),
+            try summary(id: "asks", name: "Asks", updatedAt: "2026-08-18T17:50:00.000Z", sessionState: "running", needsYou: true),
+            try summary(id: "approval", name: "Approval", updatedAt: "2026-08-18T17:40:00.000Z", sessionState: "running"),
+            try summary(id: "no-model", name: "No model", updatedAt: "2026-08-18T17:30:00.000Z", sessionState: "needs_model"),
+            try summary(id: "running", name: "Running", updatedAt: "2026-08-18T17:20:00.000Z", sessionState: "running"),
+            try summary(id: "interrupted", name: "Interrupted", updatedAt: "2026-08-18T17:10:00.000Z", sessionState: "interrupted"),
+            try summary(id: "quiet", name: "Quiet", updatedAt: "2026-08-18T17:00:00.000Z"),
+        ]
+        let conversations = [
+            try conversation(botID: "approval", preview: "Booking", state: "waiting_for_approval", canRespond: true, updatedAt: "2026-08-18T17:40:00.000Z"),
+        ]
+        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(
+            bots: bots,
+            conversations: conversations,
+            query: ""
+        ).map { ($0.id, $0) })
+
+        XCTAssertEqual(rows["paused"]?.tileStatus, .paused)
+        XCTAssertEqual(rows["asks"]?.tileStatus, .needsYou)
+        XCTAssertEqual(rows["approval"]?.tileStatus, .needsYou)
+        XCTAssertEqual(rows["no-model"]?.tileStatus, .needsYou)
+        XCTAssertEqual(rows["running"]?.tileStatus, .working)
+        XCTAssertEqual(rows["interrupted"]?.tileStatus, .idle)
+        XCTAssertEqual(rows["quiet"]?.tileStatus, .idle)
+        XCTAssertEqual(AidenBotTileStatus.needsYou.tone, .warning, "a wait on the person is the one warning chip")
+    }
+
+    /// A tile says what the Bot last said; a Bot nobody has talked to yet
+    /// says what it's for, and VoiceOver reads name, chip and summary.
+    func testTileSummaryFallsBackToPurposeOnlyBeforeTheFirstMessage() throws {
+        let bots = [
+            try summary(id: "talked", name: "Meal Planner", purpose: "Plans meals", updatedAt: "2026-08-18T18:00:00.000Z", sessionState: "running"),
+            try summary(id: "new", name: "Researcher", purpose: "Digs into topics", updatedAt: "2026-08-18T17:00:00.000Z"),
+            try summary(id: "blank", name: "Blank", updatedAt: "2026-08-18T17:00:00.000Z"),
+        ]
+        let conversations = [
+            try conversation(botID: "talked", preview: "Planned 5 dinners", state: "running", updatedAt: "2026-08-18T18:00:00.000Z"),
+        ]
+        let rows = Dictionary(uniqueKeysWithValues: aidenBotHomeRows(
+            bots: bots,
+            conversations: conversations,
+            query: ""
+        ).map { ($0.id, $0) })
+
+        XCTAssertEqual(rows["talked"]?.tileSummary, "Planned 5 dinners")
+        XCTAssertEqual(rows["new"]?.tileSummary, "Digs into topics")
+        XCTAssertEqual(rows["blank"]?.tileSummary, "Say hello")
+        XCTAssertEqual(rows["talked"]?.tileAccessibilityLabel, "Meal Planner, Working, Planned 5 dinners")
+        XCTAssertEqual(rows["new"]?.tileAccessibilityLabel, "Researcher, Idle, Digs into topics")
+    }
+
     func testHomeSearchMatchesNameSubtitlePreviewAndServerMatches() throws {
         let bots = [
             try summary(id: "chef", name: "Chef", purpose: "Meal prepping", updatedAt: "2026-08-18T18:00:00.000Z"),

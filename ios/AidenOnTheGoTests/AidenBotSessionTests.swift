@@ -1623,7 +1623,37 @@ final class AidenBotSessionTests: XCTestCase {
         XCTAssertEqual(rows.map(\.id), ["m1", "u1", "m2", "u3"])
         XCTAssertEqual(rows[1], .memoryUpdated(id: "u1"))
         XCTAssertEqual(rows[3], .memoryUpdated(id: "u3"))
-        XCTAssertEqual(AidenBotSessionCopy.memoryUpdated, "Memory updated")
+    }
+
+    private func dated(_ id: String, _ raw: String) -> AidenBotSessionEntry {
+        .message(AidenBotSessionMessage(
+            id: id, role: .assistant, text: "Hi", createdAt: AidenRemoteTimestamp(rawValue: raw), label: nil, interrupted: false
+        ))
+    }
+
+    /// The chat names its start only while the transcript reaches back to it:
+    /// not when the Mac says older messages exist, and not once the rolling
+    /// window drops the first message.
+    func testConversationStartIsHiddenOnceOlderMessagesAreOutOfView() async throws {
+        let first = "2026-11-27T17:41:00.000Z"
+        let fresh = await loadedModel(FakeBotSessionTransport(), try session(seq: 0, entries: [dated("m0", first)]))
+        XCTAssertEqual(fresh.conversationStartedAt, AidenRemoteTimestamp(rawValue: first)?.date)
+
+        let older = AidenBotSession(
+            botId: botID, epoch: "epoch_a", seq: 0, stateView: try AidenBotSessionStateView(state: .idle, blocked: nil),
+            partial: nil, entries: [dated("m40", first)], hasOlder: true
+        )
+        let windowed = await loadedModel(FakeBotSessionTransport(), older)
+        XCTAssertEqual(windowed.entries.map(\.id), ["m40"])
+        XCTAssertNil(windowed.conversationStartedAt, "the Mac holds earlier messages")
+
+        let full = [dated("m0", first)] + (1..<AidenBotSessionWire.maxEntries).map { dated("m\($0)", "2026-11-27T18:00:00.000Z") }
+        let model = await loadedModel(FakeBotSessionTransport(), try session(seq: 0, entries: full))
+        XCTAssertEqual(model.conversationStartedAt, AidenRemoteTimestamp(rawValue: first)?.date)
+        let outcome = await model.apply(event(seq: 1, .entry(dated("next", "2026-11-27T19:00:00.000Z"))))
+        XCTAssertEqual(outcome, .applied)
+        XCTAssertFalse(model.entries.contains { $0.id == "m0" }, "the window dropped the first message")
+        XCTAssertNil(model.conversationStartedAt)
     }
 
     func testAcceptingAProposalShowsTheSettledCardFromTheResponse() async throws {
@@ -1638,7 +1668,11 @@ final class AidenBotSessionTests: XCTestCase {
         let card = try XCTUnwrap(card(model.entries.last))
         XCTAssertEqual(card.status, .accepted)
         XCTAssertEqual(card.routineId, "task_9")
-        XCTAssertEqual(AidenBotSessionCopy.proposalAdded(label: card.label), "Added ✓ · Every day at 9:00 AM")
+        XCTAssertEqual(
+            AidenBotRoutineProposalPresentation(card, canRespond: true),
+            .receipt(symbol: "calendar.badge.checkmark", text: "Daily check-in turned on · Every day at 9:00 AM"),
+            "the answered card becomes a receipt line naming the routine and when it runs"
+        )
         XCTAssertTrue(model.respondingProposals.isEmpty)
         let again = await model.respondToProposal(proposalID, decision: .accept)
         XCTAssertFalse(again, "a settled card has no actions")

@@ -102,7 +102,7 @@ struct AidenBotSessionChatView: View {
     @State private var isShowingProfile = false
     /// What the header avatar shows, spoken by the title capsule.
     @State private var settledAvatar: AidenBotAvatarState = .idle
-    /// The profile sheet opens straight to Memory (from "Memory updated").
+    /// The profile sheet opens straight to Memory (from "Saved to memory").
     @State private var profileOpensMemory = false
     @State private var isShowingAdvanced = false
     @State private var isConfirmingDelete = false
@@ -631,6 +631,20 @@ struct AidenBotSessionChatView: View {
         .accessibilityIdentifier("chat-avatar")
     }
 
+    /// Under the bar's face and name: where the Bot runs, what it keeps, and
+    /// when the conversation began. Nothing when none of that is known.
+    @ViewBuilder
+    private func introHeader(model: AidenBotSessionModel) -> some View {
+        let subtitle = AidenBotIntroCopy.subtitle(
+            machine: coordinator.machineName(of: openedOn),
+            remembers: isAdvertised(AidenBotHostFeature.memory)
+        )
+        let startedAt = model.conversationStartedAt
+        if subtitle != nil || startedAt != nil {
+            AidenBotIntroHeader(subtitle: subtitle, startedAt: startedAt)
+        }
+    }
+
     /// Never a spinner or a blocking error (R14): the last transcript, or
     /// skeleton bubbles, with the person's own messages drawn at once.
     @ViewBuilder
@@ -638,47 +652,54 @@ struct AidenBotSessionChatView: View {
         if let model {
             ScrollViewReader { proxy in
                 ScrollView {
-                    AidenTranscriptRowStack(spacing: 12, bottomAnchorID: "bottom") {
-                        if model.showsSkeleton {
-                            AidenBotSessionSkeletonBubbles(still: isUnreachable)
+                    // The intro sits above the lazy rows, not among them: a lazy
+                    // stack only estimates an unbuilt row's height, and a tall
+                    // first row would keep the content size, and the return to
+                    // the reading place, from ever settling.
+                    VStack(alignment: .leading, spacing: 12) {
+                        if bot != nil { introHeader(model: model) }
+                        AidenTranscriptRowStack(spacing: 12, bottomAnchorID: "bottom") {
+                            if model.showsSkeleton {
+                                AidenBotSessionSkeletonBubbles(still: isUnreachable)
+                            }
+                            ForEach(AidenBotTranscriptRow.rows(for: model.entries)) { row in
+                                rowView(row, model: model)
+                                    .id(row.id)
+                                    .onGeometryChange(for: CGRect.self) {
+                                        $0.frame(in: .named(AidenTranscriptRowSpace.name))
+                                    } action: { frame in
+                                        rowFrameChanged(frame, for: row.id, proxy: proxy)
+                                    }
+                                    .onDisappear { rowFrameChanged(nil, for: row.id, proxy: proxy) }
+                            }
+                            AidenBotSessionPartialRow(model: model) { partial in
+                                assistantBubble(partial, interrupted: false, isStreaming: true)
+                            }
+                            ForEach(model.queued, id: \.submissionId) { message in
+                                queuedBubble(message)
+                            }
+                            ForEach(model.outgoing) { message in
+                                outgoingBubble(message, model: model)
+                            }
+                            ForEach(model.openIssues.filter { issue in
+                                issue.isAvailable(accessRequests: ownerConnection?.installation.hasNegotiatedAccess(to: .botAccessRequests) == true)
+                            }) { issue in
+                                // Revision 42: a "Needs you" card from the host.
+                                AidenBotIssueCardView(
+                                    issue: issue,
+                                    canAct: canWrite && model.canActOnIssue,
+                                    isBusy: model.actingIssue?.id == issue.id,
+                                    onAct: { action in Task { await model.actOnIssue(issue, action: action) } }
+                                )
+                                .id("issue:\(issue.id)")
+                            }
+                            if let approval = model.approval {
+                                approvalCard(approval, model: model)
+                            } else if let answered = model.approvalAnsweredButton {
+                                AidenApprovalAnsweredLine(button: answered)
+                            }
+                            AidenBotStatusLineView(model: model)
                         }
-                        ForEach(AidenBotTranscriptRow.rows(for: model.entries)) { row in
-                            rowView(row, model: model)
-                                .id(row.id)
-                                .onGeometryChange(for: CGRect.self) {
-                                    $0.frame(in: .named(AidenTranscriptRowSpace.name))
-                                } action: { frame in
-                                    rowFrameChanged(frame, for: row.id, proxy: proxy)
-                                }
-                                .onDisappear { rowFrameChanged(nil, for: row.id, proxy: proxy) }
-                        }
-                        AidenBotSessionPartialRow(model: model) { partial in
-                            assistantBubble(partial, interrupted: false, isStreaming: true)
-                        }
-                        ForEach(model.queued, id: \.submissionId) { message in
-                            queuedBubble(message)
-                        }
-                        ForEach(model.outgoing) { message in
-                            outgoingBubble(message, model: model)
-                        }
-                        ForEach(model.openIssues.filter { issue in
-                            issue.isAvailable(accessRequests: ownerConnection?.installation.hasNegotiatedAccess(to: .botAccessRequests) == true)
-                        }) { issue in
-                            // Revision 42: a "Needs you" card from the host.
-                            AidenBotIssueCardView(
-                                issue: issue,
-                                canAct: canWrite && model.canActOnIssue,
-                                isBusy: model.actingIssue?.id == issue.id,
-                                onAct: { action in Task { await model.actOnIssue(issue, action: action) } }
-                            )
-                            .id("issue:\(issue.id)")
-                        }
-                        if let approval = model.approval {
-                            approvalCard(approval, model: model)
-                        } else if let answered = model.approvalAnsweredButton {
-                            AidenApprovalAnsweredLine(button: answered)
-                        }
-                        AidenBotStatusLineView(model: model)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
@@ -1414,7 +1435,7 @@ struct AidenBotSessionChatView: View {
                 ? AidenBotSessionCopy.handoffNoNotePlaceholder
                 : AidenBotSessionCopy.handoffNotePlaceholder
         case .signIn: return AidenBotSessionCopy.signInPlaceholder
-        case nil: return "Message"
+        case nil: return AidenBotIntroCopy.composerPlaceholder(name: bot?.name)
         }
     }
 
@@ -1852,96 +1873,6 @@ struct AidenBotStatusLineView: View {
                 if let latest = model.statusLine(nowMs: Int(Date().timeIntervalSince1970 * 1_000))?.display.word {
                     announce(latest)
                 }
-            }
-        }
-    }
-}
-
-/// A centred, quiet "Memory updated" line. Tapping it opens Profile → Memory.
-struct AidenBotMemoryUpdatedCaption: View {
-    let onOpen: () -> Void
-
-    @Environment(\.aidenPalette) private var palette
-
-    var body: some View {
-        Button(action: onOpen) {
-            Label(AidenBotSessionCopy.memoryUpdated, systemImage: AidenBotMemorySymbol.name)
-                .font(.footnote)
-                .foregroundStyle(palette.secondary)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity)
-        .accessibilityHint("Opens what this Bot remembers")
-    }
-}
-
-/// "Add a routine?" with Add routine and Not now; after a decision it reads
-/// "Added ✓ · {label}" or "Not added".
-struct AidenBotRoutineProposalCardView: View {
-    let card: AidenBotRoutineProposalCard
-    let canRespond: Bool
-    let isBusy: Bool
-    let onRespond: (AidenBotRoutineProposalDecision) -> Void
-
-    @Environment(\.aidenPalette) private var palette
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "calendar.badge.clock")
-                .font(.title3)
-                .foregroundStyle(palette.foreground)
-                .frame(width: 40, height: 40)
-                .background(palette.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(AidenBotSessionCopy.proposalTitle)
-                    .font(.headline)
-                    .foregroundStyle(palette.foreground)
-                Text(AidenBotSessionCopy.proposalBody(name: card.name, label: card.label))
-                    .font(.subheadline)
-                    .foregroundStyle(palette.foreground)
-                Text(card.prompt)
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(2)
-                status
-                    .padding(.top, 4)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(14)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .accessibilityElement(children: .contain)
-    }
-
-    @ViewBuilder
-    private var status: some View {
-        switch card.status {
-        case .accepted:
-            Text(AidenBotSessionCopy.proposalAdded(label: card.label))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.success)
-        case .dismissed:
-            Text(AidenBotSessionCopy.notAdded)
-                .font(.subheadline)
-                .foregroundStyle(palette.secondary)
-        case .pending:
-            if canRespond {
-                HStack(spacing: 10) {
-                    Button(AidenBotSessionCopy.addRoutine) { onRespond(.accept) }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .aidenSolidFillTint()
-                    Button(AidenBotSessionCopy.notNow) { onRespond(.dismiss) }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                }
-                .disabled(isBusy)
-            } else {
-                Text(AidenBotSessionCopy.finishOnMacReadOnly)
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
             }
         }
     }

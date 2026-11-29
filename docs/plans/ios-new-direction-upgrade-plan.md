@@ -46,9 +46,9 @@ Efforts are S (up to a day), M (a few days), L (a week or more) and XL (a projec
 | 13 | New chat sheet | Compose flow | 1B | UI-only | M |
 | 05 / 20 | Agent slider: composer chip, track and Settings page | Model `Menu` with an effort submenu (`AidenChatComposer.swift:197-274`) | 1B | Server contract + UI on iOS and Android | L |
 | 09 | Live voice: a call relayed through the computer, no screen share (built 2026-11-27 as revision 72, `live:voice`; see [Live voice through the computer](#live-voice-through-the-computer)) | Dictation in the composer only | 1B | Server contract (Live voice relay) + client | XL |
-| 04 | Bot chat: intro header, status chip, suggestion cards, inline actions | Bot chat | 2A | UI + demo; memory text is a server contract | M |
+| 04 | Bot chat: intro header, status chip, suggestion cards, inline actions | Bot chat | 2A | UI + demo; memory text is a server contract | M · **Built (UI):** the bar's sprite and name pill over "Runs on {computer} · Remembers what you tell it" and the conversation's start time (hidden once older messages are out of view), "Message {name}" placeholder, routine suggestion card (Turn on, Not now) settling to a receipt line, generic "Saved to memory" line; the saved fact waits on the wave 4 contract |
 | 06 | Meet your Bot: a hatch flow of look, then name, then computer | New Bot form | 2A | UI-only (`POST /bots` already takes `avatar`) | M |
-| 10 | Bots gallery grid and templates | Bots list | 2A | UI; "Done" tiles need a server contract | M (M+ with Done) |
+| 10 | Bots gallery grid and templates | Bots list | 2A | UI; "Done" tiles need a server contract | M (M+ with Done) · **Built (UI):** two-column tiles tinted in every theme, their small text deepened to 4.5:1 on the tint (one column at accessibility sizes) with Working / Needs you / Paused / Idle chips, "N Bots on {computer}" subtitle, New Bot tile, "Start from a template" from the Mac's presets (with several computers, once after every computer under All, named "on {computer}", and under the empty state); Done waits on the wave 4 contract |
 | 11 | Bot profile at a glance | Bot profile sheet with inline editing | 2B | UI; editing moves to an Edit page | L |
 | 25 | Bot memory | Memory page | 2B | Copy on three platforms + UI | S + M |
 | 26 | Delete Bot | System alert | 2B | UI + client model (optimistic delete) | M |
