@@ -1711,6 +1711,12 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Run on"].exists, "A computer that didn't answer closed Run on")
         XCTAssertTrue(down.isSelected, "The choice of a computer that's down didn't hold")
         XCTAssertFalse(chosen.isSelected, "Two computers are chosen")
+
+        // The sheet said it; putting the sheet away doesn't say it again.
+        app.staticTexts["Run on"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
+        XCTAssertTrue(app.staticTexts["Run on"].waitForNonExistence(timeout: 5), "Run on didn't go away")
+        XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 2), "Run on's message came back as an alert")
         app.terminate()
     }
 
@@ -3136,6 +3142,13 @@ final class AidenShellUITests: XCTestCase {
             openRunOn(in: app)
             let studioToRunOn = app.buttons["aiden.runOn.studio"].firstMatch
             XCTAssertTrue(studioToRunOn.waitForExistence(timeout: 10), "Run on doesn't list the machine")
+            // Audited at the large detent: at the medium one the Inbox shows
+            // above the sheet, out of the accessibility tree behind it.
+            let runOnHeading = app.staticTexts["Run on"].firstMatch
+            runOnHeading.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
+            let raised = NSPredicate { _, _ in runOnHeading.frame.minY < AidenStateMatrix.window(of: app).frame.height * 0.25 }
+            XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: raised, object: nil)], timeout: 5), .completed, "Run on didn't rise to its large detent")
             try audit("run on")
             showComputers(fromRunOnIn: app)
             XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Machines did not open")

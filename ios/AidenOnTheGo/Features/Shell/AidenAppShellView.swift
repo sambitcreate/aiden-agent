@@ -1170,9 +1170,13 @@ struct AidenAppShellView: View {
     }
 
     /// The error alert, from the shell or, while the drawer's cover is up, from the drawer.
+    /// Run on says its errors itself: presenting an alert from here would take it down.
     private func errorBinding(whileDrawerIsOpen: Bool) -> Binding<Bool> {
         Binding(
-            get: { coordinator.presentedError != nil && drawerCoverIsUp == whileDrawerIsOpen },
+            get: {
+                if case .runOn? = activeSheet { return false }
+                return coordinator.presentedError != nil && drawerCoverIsUp == whileDrawerIsOpen
+            },
             set: { if !$0 { coordinator.presentedError = nil } }
         )
     }

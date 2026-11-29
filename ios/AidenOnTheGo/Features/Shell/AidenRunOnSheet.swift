@@ -205,7 +205,10 @@ struct AidenRunOnSheet: View {
                             AidenRunOnRow(computer: computer) { choose(computer) }
                         }
                     }
-                    if let failure {
+                    // The shell holds its error alert while this sheet is up
+                    // (an alert would take the sheet down), so a reason the
+                    // coordinator gives shows here instead.
+                    if let failure = failure ?? coordinator.presentedError {
                         Text(failure)
                             .font(.footnote)
                             .foregroundStyle(palette.secondary)
@@ -252,6 +255,8 @@ struct AidenRunOnSheet: View {
         .onDisappear {
             reaching?.cancel()
             reaching = nil
+            // Shown here already; the shell's alert shouldn't repeat it.
+            coordinator.presentedError = nil
             model.deactivateHaptics(scope: hapticScope)
         }
         .accessibilityAction(.escape, onClose)
@@ -323,6 +328,8 @@ struct AidenRunOnSheet: View {
             if answered {
                 onClose()
             } else {
+                // The connect's own error says the same thing less plainly.
+                coordinator.presentedError = nil
                 failure = String(localized: "\(computer.name) didn’t answer. New work still starts there once it’s back.")
             }
         }
@@ -356,9 +363,12 @@ private struct AidenRunOnRow: View {
                             .fill(Color(aidenHex: computer.tone.fillHex(palette)))
                             .frame(width: 7, height: 7)
                             .accessibilityHidden(true)
+                        // Secondary text on the chosen row's fill falls short of
+                        // the contrast it has on the canvas, so that line takes
+                        // the foreground.
                         Text(computer.status)
                             .font(.footnote)
-                            .foregroundStyle(palette.secondary)
+                            .foregroundStyle(computer.isSelected ? palette.foreground : palette.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

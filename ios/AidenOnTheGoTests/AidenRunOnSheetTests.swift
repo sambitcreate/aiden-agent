@@ -129,6 +129,16 @@ final class AidenSearchRowDetailTests: XCTestCase {
     func testAResultThatCantBeReachedSaysSoEvenOnOneComputer() {
         XCTAssertEqual(AidenSearchRowDetail.text(machine: nil, isOnline: false), "Offline")
     }
+
+    /// VoiceOver hears the offline state the row shows, for Bots as for chats.
+    func testABotResultOnAComputerThatsDownSaysSoAloud() {
+        let down = AidenSearchRowDetail.botLabel(name: "Scout", machine: "Laptop", matchedConversation: true, isOnline: false)
+        let up = AidenSearchRowDetail.botLabel(name: "Scout", machine: "Laptop", matchedConversation: false, isOnline: true)
+        XCTAssertTrue(down.hasSuffix("offline"))
+        XCTAssertTrue(down.contains("Laptop"))
+        XCTAssertFalse(up.localizedCaseInsensitiveContains("offline"))
+        XCTAssertTrue(up.contains("Laptop"))
+    }
 }
 
 /// When a search result last changed, as its row's trailing time says it.

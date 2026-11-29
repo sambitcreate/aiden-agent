@@ -84,12 +84,13 @@ struct AidenSearchResultsView: View {
                 Section {
                     ForEach(bots) { bot in
                         let machine = roster.searchMachineName(for: bot.id.instanceId, else: bot.machineName)
+                        let botIsOnline = !roster.isOffline(bot.id.instanceId)
                         Button { open(bot.route) } label: {
                             AidenSearchTitleRow(
                                 title: bot.name,
                                 detail: AidenSearchRowDetail.text(
                                     machine: namesMachines ? machine : nil,
-                                    isOnline: !roster.isOffline(bot.id.instanceId)
+                                    isOnline: botIsOnline
                                 ),
                                 time: AidenSearchTime.text(for: bot.updatedAt, now: now),
                                 hasSeparator: positions[bot.id]?.roundsBottom == false,
@@ -111,11 +112,12 @@ struct AidenSearchResultsView: View {
                             }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(
-                            bot.matchedConversation
-                                ? String(localized: "\(bot.name), Bot conversation on \(machine)")
-                                : String(localized: "\(bot.name), Bot on \(machine)")
-                        )
+                        .accessibilityLabel(AidenSearchRowDetail.botLabel(
+                            name: bot.name,
+                            machine: machine,
+                            matchedConversation: bot.matchedConversation,
+                            isOnline: botIsOnline
+                        ))
                         .accessibilityValue(bot.preview ?? "")
                         .aidenListCardRow(positions[bot.id])
                     }
@@ -232,6 +234,17 @@ enum AidenSearchRowDetail {
         case (nil, false): String(localized: "Offline")
         case (let machine?, true): machine
         case (let machine?, false): String(localized: "\(machine) · offline")
+        }
+    }
+
+    /// What VoiceOver reads for a Bot result: the same machine and offline
+    /// state the row shows, always naming the machine.
+    static func botLabel(name: String, machine: String, matchedConversation: Bool, isOnline: Bool) -> String {
+        switch (matchedConversation, isOnline) {
+        case (true, true): String(localized: "\(name), Bot conversation on \(machine)")
+        case (true, false): String(localized: "\(name), Bot conversation on \(machine), offline")
+        case (false, true): String(localized: "\(name), Bot on \(machine)")
+        case (false, false): String(localized: "\(name), Bot on \(machine), offline")
         }
     }
 }
