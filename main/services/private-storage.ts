@@ -128,7 +128,10 @@ export function hardenPrivateFile(target: string, ownedPublicationPaths: readonl
       if (resolve(other) === resolve(target)) continue;
       try {
         const alias = lstatSync(other);
-        if (alias.isFile() && !alias.isSymbolicLink() && alias.dev === info.dev && alias.ino === info.ino) expected++;
+        if (alias.isFile() && !alias.isSymbolicLink() && alias.dev === info.dev && alias.ino === info.ino) {
+          if (alias.nlink !== info.nlink) return false;
+          expected++;
+        }
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     }
     return expected <= 2 && info.nlink === expected;
@@ -309,11 +312,14 @@ export async function hardenPrivateFileAsync(
       throw error;
     }
   };
-  const countMatchingOwnedAliases = async (
+  const verifyOwnedAlias = async (
     info: Stats,
-    others: readonly string[],
-  ): Promise<number> => {
+    restat: () => Promise<Stats | null>,
+  ): Promise<"valid" | "retry" | "unsafe" | "mismatch"> => {
+    const others = currentOwnedOthers();
+    if (others.length === 0) return "mismatch";
     let matches = 0;
+    let sawLinkCountMismatch = false;
     for (const other of others) {
       const alias = await lstatOrNull(other);
       if (
@@ -324,9 +330,21 @@ export async function hardenPrivateFileAsync(
         alias.ino === info.ino
       ) {
         matches += 1;
+        if (alias.nlink !== 2) sawLinkCountMismatch = true;
       }
     }
-    return matches;
+    if (matches !== 1 || sawLinkCountMismatch) return "mismatch";
+    // Re-check the inode after the awaited alias scan so an unapproved link
+    // added while checking aliases cannot hide behind the pre-scan nlink === 2.
+    const confirmed = await restat();
+    if (confirmed === null) return "retry";
+    if (confirmed.isSymbolicLink() || !confirmed.isFile()) return "unsafe";
+    verifyOwner(confirmed, target);
+    if (confirmed.dev !== info.dev || confirmed.ino !== info.ino) return "retry";
+    if (confirmed.nlink === 1) return "valid";
+    if (confirmed.nlink === 0) return "retry";
+    if (confirmed.nlink === 2) return "valid";
+    return "unsafe";
   };
   const checkLinks = async (
     info: Stats,
@@ -335,10 +353,8 @@ export async function hardenPrivateFileAsync(
     if (info.nlink === 1) return "valid";
     if (info.nlink === 0) return "retry";
     if (info.nlink === 2) {
-      const others = currentOwnedOthers();
-      if (others.length > 0 && (await countMatchingOwnedAliases(info, others)) === 1) {
-        return "valid";
-      }
+      const aliasCheck = await verifyOwnedAlias(info, restat);
+      if (aliasCheck !== "mismatch") return aliasCheck;
     }
     // An owned staging/held link may have been created or unlinked while we
     // awaited lstat. Re-stat to separate a completed owned transition from an
@@ -351,13 +367,8 @@ export async function hardenPrivateFileAsync(
     if (refreshed.nlink === 1) return "valid";
     if (refreshed.nlink === 0) return "retry";
     if (refreshed.nlink === 2) {
-      const latestOthers = currentOwnedOthers();
-      if (
-        latestOthers.length > 0 &&
-        (await countMatchingOwnedAliases(refreshed, latestOthers)) === 1
-      ) {
-        return "valid";
-      }
+      const aliasCheck = await verifyOwnedAlias(refreshed, restat);
+      if (aliasCheck !== "mismatch") return aliasCheck;
     }
     return "unsafe";
   };
@@ -394,14 +405,14 @@ export async function hardenPrivateFileAsync(
       } else {
         const openedLinks = await checkLinks(opened, async () => handle.stat());
         if (openedLinks === "unsafe") throw unsafe(target);
-        if (process.platform !== "win32" && (opened.mode & 0o7777) !== 0o600) {
-          await handle.chmod(0o600);
-        }
         if (openedLinks === "retry") {
           const current = await lstatOrNull(target);
           if (current === null) return;
           retry = true;
         } else {
+          if (process.platform !== "win32" && (opened.mode & 0o7777) !== 0o600) {
+            await handle.chmod(0o600);
+          }
           const after = await lstatOrNull(target);
           if (after === null) return;
           if (after.isSymbolicLink() || !after.isFile()) throw unsafe(target);

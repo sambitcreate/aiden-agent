@@ -2206,3 +2206,150 @@ test("concurrent configStore reads and atomic publications never spuriously fail
   });
   assert.equal(verifiedUnapprovedRejection, true);
 });
+
+test("hardenPrivateFileAsync rejects an unapproved third hard link created during the final owned-alias check", { skip: process.platform === "win32" }, async (t) => {
+  const r = await roots(t);
+  await fs.chmod(path.dirname(r.portableRoot), 0o755);
+  await fs.mkdir(r.portableRoot, { mode: 0o700 });
+  const target = r.portableFile;
+  const ownedAlias = path.join(r.portableRoot, `.${PORTABLE_CONFIG_FILENAME}.owned-staging.tmp`);
+  const absentOwnedOther = path.join(r.portableRoot, `.${PORTABLE_CONFIG_FILENAME}.absent.tmp`);
+  const unapproved = path.join(path.dirname(r.portableRoot), "unapproved-third-link.json");
+
+  await fs.writeFile(target, '{"skills":[]}', { mode: 0o600 });
+  await fs.chmod(target, 0o600);
+  await fs.link(target, ownedAlias);
+
+  const originalLstat = fsPromises.lstat;
+
+  // Case 1: unapproved third link appears right before the final owned-alias lstat resolves.
+  {
+    let ownedAliasChecks = 0;
+    let injected = false;
+    const lstatMock = t.mock.method(
+      fsPromises,
+      "lstat",
+      async (...args: Parameters<typeof originalLstat>) => {
+        if (String(args[0]) === ownedAlias) {
+          ownedAliasChecks += 1;
+          if (ownedAliasChecks === 3 && !injected) {
+            injected = true;
+            await fs.link(target, unapproved);
+          }
+        }
+        return Reflect.apply(originalLstat, fsPromises, args);
+      },
+    );
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        hardenPrivateFileAsync(target, [ownedAlias]),
+        /storage must be a private/u,
+      );
+      assert.equal(injected, true);
+      assert.equal((await originalLstat(target)).nlink, 3);
+    } finally {
+      lstatMock.mock.restore();
+      syncBuiltinESMExports();
+      await fs.rm(unapproved, { force: true });
+    }
+  }
+
+  // Case 2: unapproved third link appears after the matching owned alias saw nlink === 2,
+  // while scanning a subsequent owned path in the final alias check.
+  {
+    let absentOtherChecks = 0;
+    let injected = false;
+    const lstatMock = t.mock.method(
+      fsPromises,
+      "lstat",
+      async (...args: Parameters<typeof originalLstat>) => {
+        if (String(args[0]) === absentOwnedOther) {
+          absentOtherChecks += 1;
+          if (absentOtherChecks === 3 && !injected) {
+            injected = true;
+            await fs.link(target, unapproved);
+          }
+        }
+        return Reflect.apply(originalLstat, fsPromises, args);
+      },
+    );
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        hardenPrivateFileAsync(target, [ownedAlias, absentOwnedOther]),
+        /storage must be a private/u,
+      );
+      assert.equal(injected, true);
+      assert.equal((await originalLstat(target)).nlink, 3);
+    } finally {
+      lstatMock.mock.restore();
+      syncBuiltinESMExports();
+      await fs.rm(unapproved, { force: true });
+    }
+  }
+
+  // Case 3: synchronous hardenPrivateFile also rejects a third link created before the final owned-alias lstatSync.
+  {
+    const originalLstatSync = fsSync.lstatSync;
+    let ownedAliasChecks = 0;
+    let injected = false;
+    const lstatSyncMock = t.mock.method(
+      fsSync,
+      "lstatSync",
+      (...args: Parameters<typeof originalLstatSync>) => {
+        if (String(args[0]) === ownedAlias) {
+          ownedAliasChecks += 1;
+          if (ownedAliasChecks === 3 && !injected) {
+            injected = true;
+            fsSync.linkSync(target, unapproved);
+          }
+        }
+        return Reflect.apply(originalLstatSync, fsSync, args);
+      },
+    );
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => hardenPrivateFile(target, [ownedAlias]),
+        /storage must be a private/u,
+      );
+      assert.equal(injected, true);
+      assert.equal((await originalLstat(target)).nlink, 3);
+    } finally {
+      lstatSyncMock.mock.restore();
+      syncBuiltinESMExports();
+      await fs.rm(unapproved, { force: true });
+    }
+  }
+
+  // Case 4: normal owned publication cleanup (unlinking the owned alias during the final check) still succeeds.
+  {
+    let ownedAliasChecks = 0;
+    let cleanedUp = false;
+    const lstatMock = t.mock.method(
+      fsPromises,
+      "lstat",
+      async (...args: Parameters<typeof originalLstat>) => {
+        const result = await Reflect.apply(originalLstat, fsPromises, args);
+        if (String(args[0]) === ownedAlias) {
+          ownedAliasChecks += 1;
+          if (ownedAliasChecks === 3 && !cleanedUp) {
+            cleanedUp = true;
+            await fs.unlink(ownedAlias);
+          }
+        }
+        return result;
+      },
+    );
+    syncBuiltinESMExports();
+    try {
+      await hardenPrivateFileAsync(target, [ownedAlias]);
+      assert.equal(cleanedUp, true);
+      assert.equal((await originalLstat(target)).nlink, 1);
+    } finally {
+      lstatMock.mock.restore();
+      syncBuiltinESMExports();
+    }
+  }
+});
