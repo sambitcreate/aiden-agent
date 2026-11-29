@@ -600,6 +600,11 @@ Branch `t3/design-mode-v2-p5`, from `origin/t3/design-mode-v2-p4c` (4a code plus
   - 5a as built keeps no DESIGN.md reply cache: `useFrameTokenSet` asks once per activation, and ready sets are cached by `frameId|pageKey|scheme`;
   - 4b's `7ecb144d9` makes `confinedFolder` answer `{refused, config}`, and `linuxPinFolder` still throws (race codes ENOENT, ENOTDIR, ELOOP);
   - the fixture's `/` defines no `:root` variables, so case D proves the live draft source with runtime-only rules.
+- Review round 3 (Revision 4) found:
+  - a nearer `DESIGN.md` shadows a parent's, so lookup folders are watched whenever no override is in force;
+  - `design_mode` exit in llm-client bypasses `setDesignMode` (now `createDesignModeExit`);
+  - `designCanvasChatCleanup` sits ~300 lines above `designAppSaveWatcher` in design-canvas/main.ts, so a new service it calls must be declared above it or reached through a lazy closure;
+  - the remove tool is `canvas_remove_frame`, and `endOf` bypasses `frameIn`.
 - Locate accepts a `DESIGN.md` symlink whose target stays inside the workspace, so the watcher also watches the target's folder.
 - New notification channels must be listed in `renderer/preload-channels.ts`; `ipc-contract.test.ts` checks the list exactly.
 - The draft's live source is a main-side token-only hidden-window probe (S240), not a renderer push; Draft DESIGN.md is a `draft` chip and doesn't touch S40's offer log (S239).
