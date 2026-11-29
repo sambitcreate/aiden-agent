@@ -1034,8 +1034,11 @@ private enum AidenDemoContent {
             "serverTime": timestamp(Date()),
         ]
         if installation.serverCapabilities != nil {
-            // Revision 71: both demo machines are the Aiden app on a Mac.
-            object["host"] = ["platform": "darwin", "kind": "desktop"]
+            // Revision 71: the demo machines are the Aiden app on a Mac,
+            // unless a test asks for the Laptop as `aiden serve` on Linux.
+            object["host"] = AidenDemoRunOptions.laptopIsLinuxServer && installation.instanceId == "laptop"
+                ? ["platform": "linux", "kind": "server"]
+                : ["platform": "darwin", "kind": "desktop"]
         }
         if let serverCapabilities = installation.serverCapabilities {
             object["serverCapabilities"] = serverCapabilities.map(\.rawValue)
@@ -1516,6 +1519,12 @@ enum AidenDemoRunOptions {
     /// Each machine's first chat sits under No workspace, and can be deleted.
     static var hasNoWorkspaceChat: Bool {
         ProcessInfo.processInfo.arguments.contains("-AidenDemoNoWorkspaceChat")
+    }
+
+    /// The Laptop says it is `aiden serve` on Linux (contract revision 71),
+    /// which keeps no pages and can't keep itself awake.
+    static var laptopIsLinuxServer: Bool {
+        ProcessInfo.processInfo.arguments.contains("-AidenDemoLaptopLinuxServer")
     }
 
     /// The scenario's first machine, the default, can't be reached.
