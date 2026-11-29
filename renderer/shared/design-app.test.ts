@@ -512,7 +512,11 @@ test("escape sequences and hidden characters are gone and every line is single-l
   const lines = lastLogLines(text, { fromMiddle: false });
   assert.equal(lines[0], "red text");
   for (const line of lines) {
-    assert.equal(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e]/u.test(line), false, line.slice(0, 40));
+    const hidden = [...line].some((char) => {
+      const code = char.codePointAt(0)!;
+      return code <= 0x1f || code === 0x7f || code === 0x2028 || code === 0x2029 || (code >= 0x202a && code <= 0x202e);
+    });
+    assert.equal(hidden, false, line.slice(0, 40));
     assert.ok(bytes(line) <= 4096);
   }
   assert.equal(lines[2]!.startsWith("yyyy"), true);

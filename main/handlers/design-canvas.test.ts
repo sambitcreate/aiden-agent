@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import test, { type TestContext } from "node:test";
+import { DesignAppFrameErrors } from "../services/design-canvas/app-frames/app-frame-errors.js";
 import {
   appRouteKey,
   DESIGN_CANVAS_LIMITS,
@@ -2446,7 +2447,7 @@ test("3c: with the live flag off or no Trash, both page-file actions answer unav
 
 async function elementSourceFixture(
   t: TestContext,
-  options: { live?: boolean; chats?: Record<string, DesignCanvasChat>; errors?: import("../services/design-canvas/app-frames/app-frame-errors.ts").DesignAppFrameErrors } = {},
+  options: { live?: boolean; chats?: Record<string, DesignCanvasChat>; errors?: DesignAppFrameErrors } = {},
 ) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-element-source-handler-"));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));
@@ -2526,7 +2527,6 @@ test("elementSource refuses a Bot's chat and a chat out of design mode", async (
 // ---- designCanvas:appFrameError (design mode v2 Phase 4b, S162, S181) ----
 
 async function appFrameErrorFixture(t: TestContext, options: { live?: boolean; resolve?: Promise<void> } = {}) {
-  const { DesignAppFrameErrors } = await import("../services/design-canvas/app-frames/app-frame-errors.ts");
   const errors = new DesignAppFrameErrors();
   errors.syncStatus({ workspaceId: "workspace-1", apps: [{ appRoot: "web", phase: "running" } as DesignAppsSnapshot["apps"][number]] });
   const result = await elementSourceFixture(t, { ...(options.live === undefined ? {} : { live: options.live }), errors });
