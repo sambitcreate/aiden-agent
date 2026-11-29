@@ -98,6 +98,40 @@ final class AidenComposerHoldToTalkTests: XCTestCase {
         XCTAssertFalse(session.isRecording)
     }
 
+    func testARecordingThatEndsUnderTheFingerKeepsTheWordsWhenLetGo() async {
+        let voice = HoldToTalkFakeVoice()
+        let session = AidenComposerSession(voice: voice)
+        var tracker = AidenHoldToTalkTracker()
+        // The button as the composer resolves it from the session.
+        func buttonState() -> AidenComposerPrimaryActionState {
+            .resolve(
+                hasText: session.hasContent,
+                canSend: session.hasContent,
+                isRunning: false,
+                canStop: false,
+                voiceAvailable: true,
+                isRecording: session.isRecording
+            )
+        }
+
+        tracker.stateChanged(acceptsHold: buttonState().acceptsHold)
+        tracker.press()
+        XCTAssertEqual(tracker.holdTimerFired(), .holdBegan)
+        await session.beginHoldToTalk()
+        tracker.stateChanged(acceptsHold: buttonState().acceptsHold)
+        voice.hear("rename the release branch")
+        // Silence or the length limit ends the recording while still held.
+        voice.interrupt()
+        XCTAssertEqual(buttonState(), .send(isEnabled: true), "the button now offers Send under the finger")
+        tracker.stateChanged(acceptsHold: buttonState().acceptsHold)
+
+        XCTAssertEqual(tracker.pressEnded(), .holdEnded)
+        await session.endHoldToTalk()
+        XCTAssertNil(tracker.activation(in: buttonState()), "letting go must not send the dictated words")
+        XCTAssertEqual(session.text, "rename the release branch")
+        XCTAssertFalse(session.isRecording)
+    }
+
     func testATapAfterAnUnreleasedHoldIsntEndedByALateRelease() async {
         let voice = HoldToTalkFakeVoice()
         let session = AidenComposerSession(voice: voice)
