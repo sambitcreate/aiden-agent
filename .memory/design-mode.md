@@ -551,3 +551,12 @@ Branch `t3/design-mode-v2-p4`, stacked on 3d (PR #1012), behind `AIDEN_EXPERIMEN
 - Analytics `design_point_used {action}` through `designCanvas:pointUsed` (`onPointUsed` in `design-canvas-main.ts`).
 - Test gotchas: happy-dom lacks `CSS.escape` and `DOMRect` (use a dataset loop and `rectOf`); `measureAt1000x800` mocks every rect, so a 1280-wide page has factor 1.28; a stand-in iframe answers by dispatching a `MessageEvent` with `source` and `origin`; `fireEvent` returns false when default-prevented; debounced saves hide intermediate states, so assert on pin labels. E2E `tests/e2e/design-live-inspect.spec.ts` with `tests/fixtures/design-live-app/src/pricing.css` (known values) and `Probe.tsx`'s `?forge=inspected`; `design_inspect` scenarios need the frame id from the saved canvas.
 
+## v2 Phase 5: explore and consistency (2026-11-29, planned)
+
+Branch `t3/design-mode-v2-p5`, from `origin/t3/design-mode-v2-p4c` (4a code plus the 4b/4c plans), behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`. Plan: `docs/superpowers/plans/2026-11-29-design-mode-v2-p5-explore-consistency.md`; decisions S213–S252, proposed. Split (S213): 5a tokens and drift (full plan, 15 tasks), 5b Styles frame (outline, stacks on 5a), 5c directions and Adopt (outline, may run beside). Key facts found while planning:
+- `@google/design.md` 0.4.0's CSS names: css-vars `--color-<a-b>`, `--spacing-`, `--rounded-`; Tailwind v4 `--color-`, `--font-`, `--text-`, `--leading-`, `--tracking-`, `--font-weight-`, `--radius-`, `--spacing-`, and dotted names are refused. Drift matching mirrors these (S222) and a test runs the real exports.
+- The worker flattens typography to one string and drops letterSpacing; 5a adds `parts` (S229). `designCanvas:designSystem` has no tokens yet and the packaged acceptance script reads it, so it is widened by adding fields only (S228).
+- `designMdDraftFor` fills only colours and fonts; the bridge token collection as a second draft source is 5b (S240).
+- Source order is per token class, not per set (S215); colours by CIEDE2000 > 2, drift exact (S220).
+- 5a waits on 4b's chip union (D1) and bridge changes (D2), and on 4c's live region and `showFrame` (D5, D6); see the plan's dependency table.
+
