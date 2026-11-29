@@ -6,9 +6,10 @@
 // mentions (docs/design-guide.md). Phase 4b (S161): error chips use the soft
 // danger fill with a warning sign, and text-edit chips the accent fill with a
 // type mark. Phase 5a (S226): drift and consistency chips use the soft warning
-// fill with a ruler.
+// fill with a ruler. Phase 5b (S242): token chips use the soft accent fill
+// with a palette, and draft chips the accent fill with a new-file mark.
 
-import { Ruler, ScanSearch, TriangleAlert, Type, X } from "lucide-react";
+import { FilePlus, Palette, Ruler, ScanSearch, TriangleAlert, Type, X } from "lucide-react";
 import * as React from "react";
 import { designChipDetail, designChipLabel, type DesignChip } from "../shared/design-canvas/element-chips";
 
@@ -16,6 +17,8 @@ function ChipIcon({ chip }: { chip: DesignChip }) {
   if (chip.kind === "error") return <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-red" />;
   if (chip.kind === "text-edit") return <Type aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
   if (chip.kind === "drift" || chip.kind === "consistency") return <Ruler aria-hidden="true" className="size-3.5 shrink-0 text-status-warning" />;
+  if (chip.kind === "token") return <Palette aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "draft") return <FilePlus aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
   return <ScanSearch aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
 }
 import { removeDesignElementChip, useDesignElementChips } from "./element-chip-store";
@@ -68,7 +71,8 @@ export function DesignElementChips({
             return (
               <li
                 key={chip.id}
-                // S123: the selector and file:line, so two chips with one name tell apart; 4b: the message or the change.
+                // S123: the selector and file:line, so two chips with one name tell apart; 4b: the message or the change;
+                // 5b: a token's value and DESIGN.md, a draft's target.
                 title={[label, designChipDetail(chip)].filter(Boolean).join(" · ")}
                 data-chip-kind={chip.kind}
                 className={`flex min-h-10 min-w-0 max-w-full items-center gap-1.5 rounded-control pl-2 pr-0 text-small text-primary ${

@@ -2051,3 +2051,140 @@ test("5b: a designSystemChanged for this workspace has that app root's token set
     clearFrameTokenCache();
   }
 });
+
+// ── 5b (S236, S238, S242): the Styles node on the canvas ──
+
+const stylesReply = (appRoot = ".") => ({
+  status: "ok",
+  appRoot,
+  path: "DESIGN.md",
+  hash: "h1",
+  summary: { errors: 0, warnings: 0, infos: 0 },
+  tokens: [
+    { path: "colors.primary", kind: "color", value: "#1a1c1e" },
+    { path: "colors.accent", kind: "color", value: "#ff0000" },
+  ],
+  findings: [],
+});
+
+function stylesIpc(extra: Record<string, (...args: unknown[]) => unknown> = {}) {
+  return {
+    "designApp:status:get": () => APP_SNAPSHOT,
+    "designCanvas:designSystem": (payload: unknown) => stylesReply((payload as { appRoot?: string }).appRoot ?? "."),
+    "designCanvas:stylesWatch": () => ({ failed: [] }),
+    ...extra,
+  };
+}
+
+const stylesItems = () => screen.queryAllByRole("button", { name: /^Change colors\./u });
+
+test("5b: double-click or Enter enters a Styles frame and Esc leaves it", async () => {
+  setup(canvasWith(stylesOnCanvas()), stylesIpc());
+  const region = await mount({ designLive: true });
+  // Scoped to the frame: an open side panel's Checks tab can name the same tokens.
+  await waitFor(() => assert.ok(within(nodeOf("styles-1")!).getByText("colors.primary")));
+  assert.equal(stylesItems().length, 0, "not entered: the items aren't buttons");
+
+  fireEvent.click(nodeOf("styles-1")!);
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "Enter", code: "Enter" });
+  await waitFor(() => assert.equal(stylesItems().length, 2));
+  assert.equal(document.activeElement, screen.getByRole("button", { name: "Change colors.primary, #1a1c1e" }), "focus moved to the first section");
+
+  // Esc on a focused item: the frame leaves, and focus is on its node, so the next Esc is the canvas's.
+  fireEvent.keyDown(document.activeElement!, { key: "Escape", code: "Escape" });
+  await waitFor(() => assert.equal(stylesItems().length, 0));
+  assert.equal(document.activeElement, nodeOf("styles-1"));
+
+  fireEvent.doubleClick(screen.getByRole("region", { name: "Styles for Web" }));
+  await waitFor(() => assert.equal(stylesItems().length, 2));
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "Escape", code: "Escape" });
+  await waitFor(() => assert.equal(stylesItems().length, 0));
+});
+
+test("5b: a swatch in an entered Styles frame adds a token chip with the frame's app root and main's DESIGN.md path", async () => {
+  try {
+    setup(canvasWith(stylesOnCanvas({ appRoot: "web" })), stylesIpc());
+    await mount({ designLive: true });
+    fireEvent.doubleClick(await screen.findByRole("region", { name: "Styles for Web" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Change colors.accent, #ff0000" }));
+    const chips = peekDesignElementChips("chat-1")?.chips ?? [];
+    assert.deepEqual(
+      chips.map((chip) => ({ ...chip, id: "" })),
+      [{ kind: "token", id: "", appRoot: "web", token: "colors.accent", value: "#ff0000", designMdPath: "DESIGN.md" }],
+    );
+  } finally {
+    clearDesignElementChips("chat-1");
+  }
+});
+
+test("5b: the watch list follows Styles frames added, removed and on other pages", async () => {
+  const doc = {
+    ...canvasWith(stylesOnCanvas(), stylesOnCanvas({ id: "styles-2", appRoot: "web", title: "Admin", pageId: "p2" })),
+    pages: [
+      { id: "page-1", name: "One" },
+      { id: "p2", name: "Two" },
+    ],
+  };
+  const { calls } = setup(doc, stylesIpc());
+  const region = await mount({ designLive: true });
+  const lastList = () => {
+    const sent = calls.filter((call) => call.channel === "designCanvas:stylesWatch");
+    return (sent[sent.length - 1]?.args[1] as { appRoots: string[] } | undefined)?.appRoots;
+  };
+  await waitFor(() => assert.deepEqual(lastList(), ["."]), SAVE_WAIT);
+
+  await choosePageItem("Two", "menuitemradio");
+  await waitFor(() => assert.deepEqual(lastList(), ["web"]), SAVE_WAIT);
+
+  fireEvent.click(nodeOf("styles-2")!);
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "Backspace", code: "Backspace" });
+  await waitFor(() => assert.deepEqual(lastList(), []), SAVE_WAIT);
+
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "z", code: "KeyZ", ...commandKey });
+  await waitFor(() => assert.deepEqual(lastList(), ["web"]), SAVE_WAIT);
+
+  // The canvas hidden behind the chat watches nothing.
+  act(() => mounted!.rerenderHidden(true));
+  await waitFor(() => assert.deepEqual(lastList(), []), SAVE_WAIT);
+});
+
+test("5b: a watch failure main reports shows the Styles frame's reopen line", async () => {
+  setup(canvasWith(stylesOnCanvas()), stylesIpc({ "designCanvas:stylesWatch": () => ({ failed: ["."] }) }));
+  await mount({ designLive: true });
+  assert.ok(await screen.findByText("Changes to DESIGN.md show when you reopen this canvas."));
+});
+
+test("5b: a designSystemChanged for another workspace doesn't re-read a Styles frame; one for its own does", async () => {
+  const { calls } = setup(canvasWith(stylesOnCanvas()), stylesIpc());
+  await mount({ designLive: true });
+  const reads = () => calls.filter((call) => call.channel === "designCanvas:designSystem").length;
+  await waitFor(() => assert.equal(reads(), 1));
+  act(() => emitBotTestNotification("designCanvas:designSystemChanged", { workspaceId: "workspace-2", appRoot: "." }));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.equal(reads(), 1, "another workspace's change reads nothing");
+  act(() => emitBotTestNotification("designCanvas:designSystemChanged", { workspaceId: "workspace-1", appRoot: "." }));
+  await waitFor(() => assert.equal(reads(), 2));
+});
+
+test("5b: the Styles frame's resizer stops at 480 × 360", async () => {
+  const { saved } = setup(canvasWith(stylesOnCanvas({ x: 0, y: 0 })), stylesIpc());
+  await mount({ designLive: true });
+  fireEvent.click(nodeOf("styles-1")!);
+  const handle = await waitFor(() => {
+    const element = document.querySelector<HTMLElement>(".react-flow__resize-control.handle.bottom.right");
+    assert.ok(element);
+    return element;
+  });
+  mouse("mousedown", handle, { x: 960, y: 720 });
+  mouse("mousemove", window, { x: 100, y: 100 });
+  mouse("mouseup", window, { x: 100, y: 100 });
+  await waitFor(() => {
+    const frame = saved()?.frames.find((entry) => entry.id === "styles-1");
+    assert.ok(frame);
+    assert.deepEqual({ w: frame.w, h: frame.h }, { w: 480, h: 360 });
+  }, SAVE_WAIT);
+});

@@ -76,6 +76,8 @@ import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedb
 import { frameFeedback, useAnyFrameError } from "./app-frame-feedback";
 import { frameProbe } from "./frame-probe";
 import { invalidateDesignSystemReads } from "./app-tokens";
+import { stylesFrameRoots, useStylesWatch } from "./styles-frame-data";
+import { firstLiveAppFrame } from "./nodes/styles-node";
 import {
   clearConsistencyResults,
   consistencyTicket,
@@ -563,6 +565,15 @@ function LoadedDesignCanvas({
       if (event.workspaceId === workspaceId) invalidateDesignSystemReads(event.appRoot);
     });
   }, [designLive, workspaceId]);
+  // 5b (S238): main watches the DESIGN.md of every Styles frame on the page on screen, while the canvas shows.
+  const stylesRoots = React.useMemo(() => (designLive ? stylesFrameRoots(doc.frames, pageId) : []), [designLive, doc.frames, pageId]);
+  const stylesWatch = useStylesWatch(chatId, workspaceId, stylesRoots, designLive && !hidden);
+  const stylesWatchFailed = React.useCallback((appRoot: string) => stylesWatch.failed.has(appRoot), [stylesWatch.failed]);
+  // 5b (S239): the live app frame a Styles frame with no DESIGN.md reads its variables from: the shown page's, in reading order.
+  const firstLiveApp = React.useCallback(
+    (appRoot: string) => firstLiveAppFrame(doc.frames, pageId, live, appRoot),
+    [doc.frames, pageId, live],
+  );
   useForgetRemovedFrames(chatId, doc.frames);
   // 4b (S164, S182): an app frame showing an error is red in the minimap.
   const erroring = useAnyFrameError();
@@ -1262,7 +1273,8 @@ function LoadedDesignCanvas({
           setAutoFocusId(frame.id);
           return true;
         }
-        if (!frame || (frame.kind !== "file" && frame.kind !== "artifact" && frame.kind !== "app")) return false;
+        // 5b (S242): a Styles frame is entered like an app frame; it then moves focus into its first section.
+        if (!frame || (frame.kind !== "file" && frame.kind !== "artifact" && frame.kind !== "app" && frame.kind !== "styles")) return false;
         if (frame.kind === "file" && missing.get(frame.id) === frameVersionOf(frame)) return false;
         setEntered(frame.id);
         return true;
@@ -1647,6 +1659,9 @@ function LoadedDesignCanvas({
   const context = React.useMemo<DesignNodeContextValue>(
     () => ({
       chatId,
+      workspaceId,
+      stylesWatchFailed,
+      firstLiveAppFrame: firstLiveApp,
       grant,
       live,
       entered,
@@ -1725,6 +1740,8 @@ function LoadedDesignCanvas({
       textEdits.command,
       textEdits.finish,
       leaveFrame,
+      stylesWatchFailed,
+      firstLiveApp,
     ],
   );
 

@@ -44,6 +44,15 @@ export type DesignFramePatch = Partial<
 
 export type DesignNodeContextValue = {
   chatId: string;
+  /** 5b (S238, S242): the canvas's workspace, so a node's reads and chips are for it. */
+  workspaceId: string;
+  /** 5b (S238): main's DESIGN.md watch for this app root didn't start, or stopped. */
+  stylesWatchFailed(appRoot: string): boolean;
+  /**
+   * 5b (S239): the first live app frame of `appRoot` on the page on screen, in
+   * reading order (top, then left), from the canvas document; null when none.
+   */
+  firstLiveAppFrame(appRoot: string): { frameId: string; title: string } | null;
   /** The chat's aiden-design grant, or null while it loads or when the chat cannot frame files. */
   grant: string | null;
   live: ReadonlySet<string>;

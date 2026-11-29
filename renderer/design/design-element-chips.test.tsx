@@ -3,7 +3,7 @@ import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { DesignDriftChip, DesignElementChip, DesignErrorChip, DesignTextEditChip } from "../shared/design-canvas/element-chips";
+import type { DesignDraftChip, DesignDriftChip, DesignElementChip, DesignErrorChip, DesignTextEditChip, DesignTokenChip } from "../shared/design-canvas/element-chips";
 import { addDesignElementChip, clearDesignElementChips } from "./element-chip-store";
 import { DesignElementChips } from "./design-element-chips";
 
@@ -180,4 +180,47 @@ test("a drift chip's label and tooltip name the token and the direction", () => 
   assert.match(item!.getAttribute("title") ?? "", /Change colors\.primary to #1b1c1e/u);
   assert.match(item!.getAttribute("title") ?? "", /DESIGN\.md #1a1c1e, the app #1b1c1e/u);
   assert.ok(within(item!).getByRole("button", { name: "Remove Update DESIGN.md: colors.primary" }));
+});
+
+// ---- Phase 5b: token and draft chips (S242) ----
+
+test("a token chip's label and tooltip name the token; a draft chip's name the app", () => {
+  const token: DesignTokenChip = {
+    kind: "token",
+    id: "t1",
+    appRoot: "web",
+    token: "components.button-primary.backgroundColor",
+    value: "#1A1C1E",
+    designMdPath: "web/DESIGN.md",
+  };
+  const draft: DesignDraftChip = { kind: "draft", id: "r1", appRoot: "docs", target: "docs/DESIGN.md" };
+  act(() => {
+    addDesignElementChip(CHAT, "ws", token);
+    addDesignElementChip(CHAT, "ws", draft);
+  });
+  render(<Row onFocusComposer={() => {}} />);
+  const [tokenItem, draftItem] = within(screen.getByRole("list", { name: "Design elements for Aiden" })).getAllByRole("listitem");
+  assert.ok(within(tokenItem!).getByText("Change components.button-primary.backgroundColor"));
+  assert.match(tokenItem!.getAttribute("title") ?? "", /components\.button-primary\.backgroundColor/u);
+  assert.match(tokenItem!.getAttribute("title") ?? "", /#1A1C1E/u);
+  assert.match(tokenItem!.getAttribute("title") ?? "", /web\/DESIGN\.md/u);
+  assert.ok(within(tokenItem!).getByRole("button", { name: "Remove Change components.button-primary.backgroundColor" }));
+  assert.ok(within(draftItem!).getByText("Draft DESIGN.md for docs"));
+  assert.match(draftItem!.getAttribute("title") ?? "", /docs\/DESIGN\.md/u);
+  assert.ok(within(draftItem!).getByRole("button", { name: "Remove Draft DESIGN.md for docs" }));
+});
+
+test("a hostile token name is shown as its words, never as markup", () => {
+  const token: DesignTokenChip = {
+    kind: "token",
+    id: "t1",
+    appRoot: "web",
+    token: "colors.<img src=x onerror=alert(1)>",
+    value: "#1A1C1E",
+    designMdPath: "web/DESIGN.md",
+  };
+  act(() => void addDesignElementChip(CHAT, "ws", token));
+  const { container } = render(<Row onFocusComposer={() => {}} />);
+  assert.equal(container.querySelector("img"), null);
+  assert.ok(screen.getByText("Change colors.<img src=x onerror=alert(1)>"));
 });

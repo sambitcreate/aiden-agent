@@ -919,6 +919,9 @@ test("a frame entered while its app isn't running is left at once", async () => 
 function nodeContext(update: DesignNodeContextValue["update"]): DesignNodeContextValue {
   return {
     chatId: "chat-1",
+    workspaceId: "ws-1",
+    stylesWatchFailed: () => false,
+    firstLiveAppFrame: () => null,
     grant: null,
     live: new Set(),
     entered: null,

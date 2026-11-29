@@ -9,6 +9,7 @@ import { ImageNode } from "./image-node";
 import { NoteNode } from "./note-node";
 import { ShapeNode } from "./shape-node";
 import { StrokeNode } from "./stroke-node";
+import { StylesNode } from "./styles-node";
 import { TextNode } from "./text-node";
 
 /** One React Flow node type per design frame kind. Defined once, so React Flow never remounts nodes. */
@@ -24,4 +25,6 @@ export const designNodeTypes: NodeTypes = {
   stroke: StrokeNode,
   frame: ArtboardNode,
   app: AppNode,
+  // 5b (S235): drawn only with live design on; the canvas leaves styles frames out otherwise.
+  styles: StylesNode,
 };

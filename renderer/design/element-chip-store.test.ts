@@ -5,7 +5,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { DesignConsistencyChip, DesignDriftChip, DesignElementChip, DesignErrorChip, DesignTextEditChip } from "../shared/design-canvas/element-chips";
+import type {
+  DesignConsistencyChip,
+  DesignDraftChip,
+  DesignDriftChip,
+  DesignElementChip,
+  DesignErrorChip,
+  DesignTextEditChip,
+  DesignTokenChip,
+} from "../shared/design-canvas/element-chips";
 import type { OffScaleGroup } from "../shared/design-canvas/consistency";
 import { MAX_ATTACHMENTS_PER_MESSAGE as MAX_ATTACHMENTS, MAX_ATTACHMENT_INLINE_BYTES as MAX_INLINE_ATTACHMENT_BYTES } from "../shared/attachment-contract";
 import type { Attachment } from "../lib/types";
@@ -352,4 +360,68 @@ test("a chip add whose ticket a clear overtook is dropped", () => {
   assert.equal(addDesignElementChip(chatId, "ws", drift("d1"), undefined, ticket), "stale");
   assert.equal(addGroup(chatId, "13px", ticket), "stale");
   assert.deepEqual(ids(chatId), []);
+});
+
+// ---- 5b (S242): token and draft chips -------------------------------------------
+
+const token = (id: string, name = "colors.primary", appRoot = "web"): DesignTokenChip => ({
+  kind: "token",
+  id,
+  appRoot,
+  token: name,
+  value: "#1A1C1E",
+  designMdPath: `${appRoot}/DESIGN.md`,
+});
+const draft = (id: string, appRoot = "web"): DesignDraftChip => ({ kind: "draft", id, appRoot, target: `${appRoot}/DESIGN.md` });
+
+test("a second press on the same token is already", () => {
+  const chatId = freshChat();
+  assert.equal(addDesignElementChip(chatId, "ws", token("t1")), "added");
+  assert.equal(designElementChipRoom(chatId, "ws", { ...token("t2"), value: "#000000" }), "already");
+  assert.equal(addDesignElementChip(chatId, "ws", { ...token("t2"), value: "#000000" }), "already");
+  assert.equal(addDesignElementChip(chatId, "ws", token("t3", "components.button-primary.backgroundColor")), "added");
+  assert.equal(addDesignElementChip(chatId, "ws", token("t4", "colors.primary", "docs")), "added", "another app's token is another chip");
+  assert.deepEqual(ids(chatId), ["t1", "t3", "t4"]);
+  assert.equal((peekDesignElementChips(chatId)!.chips[0] as DesignTokenChip).value, "#1A1C1E", "the first press stays as it was");
+});
+
+test("a second Draft for one app root is already", () => {
+  const chatId = freshChat();
+  assert.equal(addDesignElementChip(chatId, "ws", draft("r1")), "added");
+  assert.equal(designElementChipRoom(chatId, "ws", draft("r2")), "already");
+  assert.equal(addDesignElementChip(chatId, "ws", draft("r2")), "already");
+  assert.equal(addDesignElementChip(chatId, "ws", draft("r3", "docs")), "added");
+  assert.deepEqual(ids(chatId), ["r1", "r3"]);
+});
+
+test("at 8 chips a token chip is full", () => {
+  const chatId = freshChat();
+  for (let index = 0; index < 7; index += 1) addDesignElementChip(chatId, "ws", chip(`e${index}`));
+  assert.equal(addDesignElementChip(chatId, "ws", draft("r1")), "added", "a draft chip counts toward the 8");
+  assert.equal(designElementChipRoom(chatId, "ws", token("t1")), "full");
+  assert.equal(addDesignElementChip(chatId, "ws", token("t1")), "full");
+  assert.equal(addDesignElementChip(chatId, "ws", draft("r2", "docs")), "full");
+  assert.equal(designElementChipRoom(chatId, "ws", draft("r3")), "already", "the same draft is already, even when full");
+  assert.equal(ids(chatId).length, 8);
+});
+
+test("a token or draft chip add a clear overtook is dropped", () => {
+  const chatId = freshChat();
+  addDesignElementChip(chatId, "ws", token("t0", "rounded.md"));
+  const ticket = designElementChipTicket(chatId);
+  clearDesignElementChips(chatId);
+  assert.equal(addDesignElementChip(chatId, "ws", token("t1"), undefined, ticket), "stale");
+  assert.equal(addDesignElementChip(chatId, "ws", draft("r1"), undefined, ticket), "stale");
+  assert.deepEqual(ids(chatId), []);
+  assert.equal(addDesignElementChip(chatId, "ws", token("t1"), undefined, designElementChipTicket(chatId)), "added", "a fresh ticket adds");
+});
+
+test("undo after a failed send puts token and draft chips back", () => {
+  const chatId = freshChat();
+  addDesignElementChip(chatId, "ws", token("t1"));
+  addDesignElementChip(chatId, "ws", draft("r1"));
+  const taken = takeDesignElementChips(chatId, ["t1", "r1"])!;
+  assert.deepEqual(ids(chatId), []);
+  taken.undo();
+  assert.deepEqual(ids(chatId), ["t1", "r1"]);
 });

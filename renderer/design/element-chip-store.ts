@@ -17,6 +17,11 @@
 // Phase 5a (S226, S263): a drift chip for the other direction of the same
 // token and variable replaces the first in place; a new consistency chip
 // (Fix all) replaces the chat's one; a row's Add to chat merges its group in.
+//
+// Phase 5b (S242): a token chip for the same app root and token, or a second
+// Draft DESIGN.md for one app root, is "already" (never a replacement, so the
+// first press's value stays); both count toward the 8. Their adds take the
+// chip ticket at the gesture like every other (S168).
 
 import * as React from "react";
 import type { Attachment } from "../lib/types";
@@ -84,6 +89,7 @@ function drop(chatId: string): void {
 
 /** Whether `chip` takes the place of `same`, the matching chip already queued, rather than being "already". */
 function replaces(same: DesignChip, chip: DesignChip): boolean {
+  // Token and draft chips never replace: the same one again is "already" (S242).
   if (chip.kind === "text-edit" || chip.kind === "consistency") return true;
   return chip.kind === "drift" && same.kind === "drift" && same.direction !== chip.direction;
 }

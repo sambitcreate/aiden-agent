@@ -1,8 +1,8 @@
 // Shared steps for the live app frame E2E specs (design mode v2 Phase 3a and
-// 3b). A helper module, not a spec: importing a spec from another would run
-// its tests twice.
+// 3b, and 5b's DESIGN.md and runtime-style seeds). A helper module, not a
+// spec: importing a spec from another would run its tests twice.
 
-import { cp, readdir, readFile, symlink } from "node:fs/promises";
+import { cp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FrameLocator, Locator, Page, TestInfo } from "@playwright/test";
@@ -187,4 +187,54 @@ export async function appRoutesOn(userDataDir: string, pageId: string): Promise<
     .filter((frame) => frame.kind === "app" && frame.pageId === pageId)
     .map((frame) => frame.route ?? "")
     .sort();
+}
+
+/** The Styles frame E2E's DESIGN.md (5b), copied into a workspace copy; the fixture app never reads it. */
+export const STYLES_DESIGN_MD = fileURLToPath(new URL("../fixtures/design-live-app/design-md/DESIGN.styles.md", import.meta.url));
+
+const designMdIn = (workspaceDir: string, into: string) => path.join(workspaceDir, into, "DESIGN.md");
+
+/** Copies the Styles fixture's DESIGN.md (or `content`) to `<into>/DESIGN.md` in the workspace copy. */
+export async function seedDesignMd(workspaceDir: string, into = ".", content?: string): Promise<void> {
+  await writeFile(designMdIn(workspaceDir, into), content ?? (await readFile(STYLES_DESIGN_MD, "utf8")));
+}
+
+/**
+ * Changes `<into>/DESIGN.md` the way an editor saves: the new text goes to a
+ * temporary file in the same folder, which is then renamed over the old one
+ * (so a watcher sees a rename, not a write in place).
+ */
+export async function editDesignMd(workspaceDir: string, edit: (text: string) => string, into = "."): Promise<void> {
+  const file = designMdIn(workspaceDir, into);
+  const next = edit(await readFile(file, "utf8"));
+  const temporary = path.join(path.dirname(file), `.DESIGN.md.${process.pid}.tmp`);
+  await writeFile(temporary, next);
+  await rename(temporary, file);
+}
+
+/** Deletes `<into>/DESIGN.md` from the workspace copy. */
+export async function removeDesignMd(workspaceDir: string, into = "."): Promise<void> {
+  await rm(designMdIn(workspaceDir, into), { force: true });
+}
+
+/**
+ * Root CSS variables that exist only while the page runs (5b, S240): a few
+ * lines appended to the copy's `src/main.tsx` add a `<style>` at start-up on
+ * every route. Every name and value is built from pieces, so the on-disk
+ * style scan can't read them: only the running page has `--radius-md: 8px`,
+ * `--spacing-md: 16px` and `--color-live: #123456`.
+ */
+export async function seedRuntimeRootStyle(workspaceDir: string, into = "."): Promise<void> {
+  const main = path.join(workspaceDir, into, "src", "main.tsx");
+  const lines = [
+    "",
+    "// E2E (design mode v2 Phase 5b): runtime-only :root variables, built from pieces.",
+    "{",
+    '  const runtimeRoot = document.createElement("style");',
+    '  runtimeRoot.textContent = ":root { " + ["--radius-" + "md: 8px", "--spacing-" + "md: 16px", "--color-" + "live: #12" + "3456"].join("; ") + " }";',
+    "  document.head.append(runtimeRoot);",
+    "}",
+    "",
+  ];
+  await writeFile(main, `${await readFile(main, "utf8")}${lines.join("\n")}`);
 }

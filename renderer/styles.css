@@ -3490,3 +3490,13 @@ textarea {
 :root[data-reduce-motion="true"] .live-outline {
   animation: none !important;
 }
+
+/*
+ * Design mode v2 5b (S236): the checker a DESIGN.md colour with alpha is drawn
+ * over in a Styles frame. Built from two existing surface tokens; no new colour.
+ */
+.design-alpha-checker {
+  background-color: var(--surface-background);
+  background-image: conic-gradient(var(--surface-well) 25%, var(--surface-background) 0 50%, var(--surface-well) 0 75%, var(--surface-background) 0);
+  background-size: 8px 8px;
+}
