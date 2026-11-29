@@ -56,8 +56,8 @@ import {
   browserRedactPreviewUrls,
   browserPageCaptureBounds,
   browserCropBounds,
+  browserCaptureCssViewport,
   browserStoreFillMeasurement,
-  browserMeasuredViewport,
   applyBrowserGuestIdentityHeaders,
   browserGuestUserAgent,
   browserLocalServers,
@@ -2487,18 +2487,16 @@ export class BrowserService {
   ): Promise<GrabbedElementThumbnail | undefined> {
     const wc = tab.view.webContents;
     if (tab.closing || wc.isDestroyed()) return undefined;
-    const viewport =
+    const measured =
       measuredViewport ??
-      browserMeasuredViewport(
-        await wc
-          .executeJavaScript("({width:Math.round(innerWidth),height:Math.round(innerHeight)})", true)
-          .catch(() => undefined),
-      );
+      (await wc
+        .executeJavaScript("({width:Math.round(innerWidth),height:Math.round(innerHeight)})", true)
+        .catch(() => undefined));
+    // Read the slot, viewport and zoom after that await so a resize during it cannot skew the crop.
+    const presented = this.presentationViewport(tab);
+    const pageBounds = browserPageCaptureBounds(tab.view.getBounds(), presented);
+    const viewport = browserCaptureCssViewport(pageBounds, presented.mode, wc.getZoomFactor(), measured);
     if (!viewport) return undefined;
-    const pageBounds = browserPageCaptureBounds(
-      tab.view.getBounds(),
-      this.presentationViewport(tab),
-    );
     const plan = computeGrabCropPlan(boundingBox, viewport, pageBounds);
     if (!plan) return undefined;
 

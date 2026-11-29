@@ -175,6 +175,24 @@ export function browserCropBounds(
   return crop;
 }
 
+/**
+ * The CSS size of the page area a native capture shows, for mapping CSS rects
+ * onto `capturePage` bounds. A fill page shows its native slot divided by guest
+ * zoom. That is current when this runs, while `measured` may still describe the
+ * layout from before a native resize, so for fill it is only validated. A
+ * responsive page shows the emulated layout the device-metrics override fixed.
+ */
+export function browserCaptureCssViewport(
+  page: { width: number; height: number },
+  mode: string,
+  zoom: number,
+  measured: unknown,
+): { width: number; height: number } | undefined {
+  const viewport = browserMeasuredViewport(measured);
+  if (!viewport || !Number.isFinite(zoom) || zoom <= 0) return undefined;
+  return mode === "fill" ? { width: page.width / zoom, height: page.height / zoom } : viewport;
+}
+
 /** JSON preserves lone surrogates, keeping distinct profile identities isolated. */
 export function browserPartition(profileId: string, incognito: boolean): string {
   const digest = createHash("sha256").update(JSON.stringify(profileId)).digest("hex").slice(0, 32);
