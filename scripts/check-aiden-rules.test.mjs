@@ -261,13 +261,27 @@ test("renderer/lib/types.ts must not redeclare unified main/services symbols or 
   assert.deepEqual(valid, []);
 
   const invalid = check({
-    "main/services/types.ts": "export interface MainOnlyType { id: string; }\nexport const MAIN_CONST = 1;",
+    "main/services/types.ts": [
+      'import type { Provider, StoredProvider } from "../../renderer/shared/ipc-provider-contracts.js";',
+      "export type { Provider, StoredProvider };",
+      "export interface MainOnlyType { id: string; }",
+      "export const MAIN_CONST = 1;",
+    ].join("\n"),
+    "main/services/codex-provider.ts":
+      'export type { CodexModelSummary } from "../../renderer/shared/ipc-provider-contracts.js";',
+    "main/services/provider-auth-flow-core.ts": [
+      'import type { ProviderAuthPrompt as ProviderAuthPromptDto } from "../../renderer/shared/ipc-provider-contracts.js";',
+      "export type { ProviderAuthPromptDto };",
+    ].join("\n"),
     "main/services/git.ts": "export type GitLocalType = string;",
     "renderer/lib/types.ts": [
       'export type { StoredProvider } from "../shared/ipc-provider-contracts.js";',
       'export type { StoredProvider as ProviderConfig } from "../shared/ipc-provider-contracts.js";',
       'export * from "../shared/ipc-provider-contracts.js";',
       'export * as ProviderContracts from "../shared/ipc-provider-contracts.js";',
+      "export interface Provider { id: string; }",
+      "export interface CodexModelSummary { id: string; }",
+      "export interface ProviderAuthPrompt { promptId: string; }",
       "export interface MainOnlyType { id: string; }",
       "export type GitLocalType = string;",
       "export const MAIN_CONST = 1;",
@@ -283,5 +297,8 @@ test("renderer/lib/types.ts must not redeclare unified main/services symbols or 
     "renderer/lib/types.ts:6 shared-ipc-contracts",
     "renderer/lib/types.ts:7 shared-ipc-contracts",
     "renderer/lib/types.ts:8 shared-ipc-contracts",
+    "renderer/lib/types.ts:9 shared-ipc-contracts",
+    "renderer/lib/types.ts:10 shared-ipc-contracts",
+    "renderer/lib/types.ts:11 shared-ipc-contracts",
   ]);
 });

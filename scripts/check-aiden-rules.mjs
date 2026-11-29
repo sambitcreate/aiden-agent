@@ -364,6 +364,7 @@ function literalMotion(file, text) {
 // `renderer/lib/types.ts` re-exports unified IPC types without redeclaring main/services symbols or
 // exposing main-only `StoredProvider`.
 const SHARED_IPC_CONTRACT = /^renderer\/shared\/ipc-[a-z0-9-]+-contracts\.ts$/u;
+const SHARED_IPC_CONTRACT_SPECIFIER = /(?:^|\/)ipc-[a-z0-9-]+-contracts(?:\.js)?$/u;
 const RELATIVE_JS_SPECIFIER = /^\.{1,2}\/.+\.js$/u;
 const UNIFIED_MAIN_IPC_FILES = [
   "main/services/types.ts",
@@ -382,8 +383,14 @@ function hasExportModifier(node) {
 function topLevelDeclaredNodes(sourceFile) {
   const entries = [];
   for (const statement of sourceFile.statements) {
-    if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) {
+    if (
+      ts.isInterfaceDeclaration(statement) ||
+      ts.isTypeAliasDeclaration(statement) ||
+      ts.isEnumDeclaration(statement)
+    ) {
       entries.push({ name: statement.name.text, node: statement, exported: hasExportModifier(statement) });
+    } else if ((ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement)) && statement.name) {
+      entries.push({ name: statement.name.text, node: statement, exported: hasExportModifier(statement), callableOrClass: true });
     } else if (ts.isVariableStatement(statement)) {
       const exported = hasExportModifier(statement);
       for (const declaration of statement.declarationList.declarations) {
@@ -394,6 +401,78 @@ function topLevelDeclaredNodes(sourceFile) {
     }
   }
   return entries;
+}
+
+function resolveRelativeSourcePath(fromFile, specifier, filesByPath) {
+  if (!specifier.startsWith(".")) return null;
+  const baseDir = path.posix.dirname(fromFile);
+  const exact = path.posix.normalize(path.posix.join(baseDir, specifier));
+  if (filesByPath.has(exact)) return exact;
+  if (specifier.endsWith(".js")) {
+    const tsCandidate = path.posix.normalize(path.posix.join(baseDir, `${specifier.slice(0, -3)}.ts`));
+    if (filesByPath.has(tsCandidate)) return tsCandidate;
+  }
+  return null;
+}
+
+function exposedAndDeclaredIpcNames(file, filesByPath, { exportedDeclarationsOnly = false } = {}, visited = new Set()) {
+  if (visited.has(file)) return new Set();
+  visited.add(file);
+  const text = filesByPath.get(file);
+  if (text === undefined) return new Set();
+
+  const sourceFile = parse(file, text);
+  const names = new Set();
+  for (const { name, exported, callableOrClass } of topLevelDeclaredNodes(sourceFile)) {
+    if ((exportedDeclarationsOnly || callableOrClass) && !exported) continue;
+    names.add(name);
+  }
+
+  const sharedIpcOriginByLocal = new Map();
+  for (const statement of sourceFile.statements) {
+    if (
+      ts.isImportDeclaration(statement) &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      SHARED_IPC_CONTRACT_SPECIFIER.test(statement.moduleSpecifier.text) &&
+      statement.importClause?.namedBindings &&
+      ts.isNamedImports(statement.importClause.namedBindings)
+    ) {
+      for (const element of statement.importClause.namedBindings.elements) {
+        const origin = (element.propertyName ?? element.name).text;
+        if (origin !== "default") sharedIpcOriginByLocal.set(element.name.text, origin);
+      }
+    }
+  }
+
+  for (const statement of sourceFile.statements) {
+    if (!ts.isExportDeclaration(statement)) continue;
+    if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+      const fromSharedContract =
+        Boolean(statement.moduleSpecifier) &&
+        ts.isStringLiteral(statement.moduleSpecifier) &&
+        SHARED_IPC_CONTRACT_SPECIFIER.test(statement.moduleSpecifier.text);
+      for (const element of statement.exportClause.elements) {
+        if (element.name.text !== "default") names.add(element.name.text);
+        if (fromSharedContract) {
+          const origin = (element.propertyName ?? element.name).text;
+          if (origin !== "default") names.add(origin);
+        } else if (!statement.moduleSpecifier) {
+          const localName = (element.propertyName ?? element.name).text;
+          const sharedOrigin = sharedIpcOriginByLocal.get(localName);
+          if (sharedOrigin) names.add(sharedOrigin);
+        }
+      }
+    } else if (!statement.exportClause && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) {
+      const target = resolveRelativeSourcePath(file, statement.moduleSpecifier.text, filesByPath);
+      if (target) {
+        for (const name of exposedAndDeclaredIpcNames(target, filesByPath, { exportedDeclarationsOnly: true }, visited)) {
+          names.add(name);
+        }
+      }
+    }
+  }
+
+  return names;
 }
 
 function sharedIpcContracts(file, text, filesByPath) {
@@ -485,20 +564,27 @@ function sharedIpcContracts(file, text, filesByPath) {
   const mainDeclaredByName = new Map();
   if (filesByPath) {
     for (const mainFile of UNIFIED_MAIN_IPC_FILES) {
-      const mainText = filesByPath.get(mainFile);
-      if (mainText === undefined) continue;
-      for (const { name } of topLevelDeclaredNodes(parse(mainFile, mainText))) {
+      for (const name of exposedAndDeclaredIpcNames(mainFile, filesByPath)) {
         if (!mainDeclaredByName.has(name)) mainDeclaredByName.set(name, mainFile);
+      }
+    }
+    for (const filePath of filesByPath.keys()) {
+      if (!SHARED_IPC_CONTRACT.test(filePath) || isTest(filePath)) continue;
+      for (const name of exposedAndDeclaredIpcNames(filePath, filesByPath, { exportedDeclarationsOnly: true })) {
+        if (!mainDeclaredByName.has(name)) mainDeclaredByName.set(name, filePath);
       }
     }
   }
 
   for (const { name, node, exported } of topLevelDeclaredNodes(sourceFile)) {
-    if (exported && name === "StoredProvider") {
+    if (name === "StoredProvider") {
       hits.push({
         line: lineOf(sourceFile, node),
-        message: "exports StoredProvider; StoredProvider is main-only and must stay unexported from renderer/lib/types.ts",
+        message: exported
+          ? "exports StoredProvider; StoredProvider is main-only and must stay unexported from renderer/lib/types.ts"
+          : "declares StoredProvider; StoredProvider is main-only and must stay out of renderer/lib/types.ts",
       });
+      continue;
     }
     const owner = mainDeclaredByName.get(name);
     if (owner) {
