@@ -115,10 +115,11 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(AidenStateMatrix.homeRoot(in: app).waitForExistence(timeout: 10), "A first launch opens on Chats")
         openDrawer(in: app)
         XCTAssertTrue(app.staticTexts["Recents"].firstMatch.exists, "No Recents in the drawer")
-        // The drawer is a lazy list: on a short display (a closed iPhone Duo's
-        // outer one) More is below the fold until the list scrolls to it.
-        XCTAssertTrue(drawerRow("Computers", in: app).exists, "No Computers in the drawer")
-        XCTAssertTrue(app.staticTexts["More"].firstMatch.exists, "No More in the drawer")
+        // Scheduled tasks, Usage and Computers stay in view above the bar:
+        // reachable without scrolling the recents.
+        for shortcut in ["Scheduled tasks", "Usage", "Computers"] {
+            XCTAssertTrue(app.buttons[shortcut].firstMatch.isHittable, "\(shortcut) isn't in view in the drawer")
+        }
         // The drawer is modal: what's under it is out of reach, to touch and to VoiceOver.
         // The elements can still be listed under the cover; a touch on them lands on the drawer.
         let menuButton = app.buttons["Open menu"].firstMatch
