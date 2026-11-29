@@ -6,6 +6,8 @@ import Observation
 enum AidenMachineKind: String, CaseIterable, Sendable {
     case imac
     case macbook
+    case macMini = "mac-mini"
+    case macStudio = "mac-studio"
     case linuxMini = "linux-mini"
     case linuxWorkstation = "linux-workstation"
     case linuxDesktop = "linux-desktop"
@@ -20,7 +22,8 @@ enum AidenMachineKind: String, CaseIterable, Sendable {
         }
         switch value {
         case "laptopcomputer": self = .macbook
-        case "macmini": self = .linuxMini
+        case "macmini": self = .macMini
+        case "macstudio": self = .macStudio
         case "server.rack": self = .linuxWorkstation
         default: self = .imac
         }

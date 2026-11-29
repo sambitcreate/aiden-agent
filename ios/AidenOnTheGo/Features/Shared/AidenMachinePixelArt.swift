@@ -9,6 +9,8 @@ extension AidenMachineKind {
         switch self {
         case .imac: String(localized: "iMac")
         case .macbook: String(localized: "MacBook")
+        case .macMini: String(localized: "Mac mini")
+        case .macStudio: String(localized: "Mac Studio")
         case .linuxMini: String(localized: "Linux Mini PC")
         case .linuxWorkstation: String(localized: "Linux Workstation")
         case .linuxDesktop: String(localized: "Linux Desktop")
@@ -106,6 +108,48 @@ enum AidenMachinePixelArt {
                 "obbbbbbbbbbbbbbo",
                 "oaaaaaaaaaaaaaao",
                 ".oooooooooooooo.",
+                "................",
+                "................",
+            ]
+        case .macMini:
+            // A short, square-cornered box on a recessed foot, ports and a
+            // lamp on its front: lower than the Studio, with no top face.
+            [
+                "................",
+                "................",
+                "................",
+                "................",
+                "................",
+                "...oooooooooo...",
+                "..obbbbbbbbbbo..",
+                "..obbbbbbbbbbo..",
+                "..obkbkbbbbblo..",
+                "..obbbbbbbbbbo..",
+                "..oooooooooooo..",
+                "....oaaaaaao....",
+                "....oooooooo....",
+                "................",
+                "................",
+                "................",
+            ]
+        case .macStudio:
+            // Taller than the mini, with ports, a card slot and a lamp on its
+            // front and a vented base.
+            [
+                "................",
+                "................",
+                "...oooooooooo...",
+                "..obbbbbbbbbbo..",
+                "..obbbbbbbbbbo..",
+                "..obbbbbbbbbbo..",
+                "..obbbbbbbbbbo..",
+                "..obbbbbbbbbbo..",
+                "..obkbkbkkbblo..",
+                "..obbbbbbbbbbo..",
+                "..oooooooooooo..",
+                "...oakakakako...",
+                "...oooooooooo...",
+                "................",
                 "................",
                 "................",
             ]

@@ -470,7 +470,7 @@ final class AidenMachineChromeTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(checked, 11 * 5 * 2, "Eleven finishes, five devices")
+        XCTAssertEqual(checked, 11 * 7 * 2, "Eleven finishes, seven devices")
     }
 
     func testTheChipSaysTheMachineNameToVoiceOver() throws {

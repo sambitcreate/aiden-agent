@@ -2131,17 +2131,18 @@ final class AidenShellUITests: XCTestCase {
         let name = app.textFields["aiden.machine-name"].firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 10), "The edit sheet did not open")
 
-        let workstation = app.buttons["aiden.machine-kind.linux-workstation"].firstMatch
+        let macStudio = app.buttons["aiden.machine-kind.mac-studio"].firstMatch
         let blush = app.descendants(matching: .any)["aiden.machine-finish.blush"].firstMatch
+        scrollUntilHittable(macStudio, in: app)
+        XCTAssertFalse(macStudio.isSelected, "A machine seen for the first time starts as a Mac Studio")
+        macStudio.tap()
+        attachScreenshot("Machine devices", of: app)
         scrollUntilHittable(blush, in: app)
-        XCTAssertTrue(workstation.exists, "The editor offers no Linux Workstation")
-        XCTAssertFalse(workstation.isSelected, "A machine the demo calls a Mac starts as a workstation")
-        workstation.tap()
         blush.tap()
-        XCTAssertTrue(workstation.isSelected, "The picked device isn't marked as picked for VoiceOver")
+        XCTAssertTrue(macStudio.isSelected, "The picked device isn't marked as picked for VoiceOver")
         XCTAssertTrue(blush.isSelected, "The picked finish isn't marked as picked for VoiceOver")
         XCTAssertFalse(app.buttons["aiden.machine-kind.imac"].firstMatch.isSelected, "Two devices are picked at once")
-        XCTAssertEqual(app.descendants(matching: .any)["aiden.machine-look"].firstMatch.label, "Linux Workstation, Blush")
+        XCTAssertEqual(app.descendants(matching: .any)["aiden.machine-look"].firstMatch.label, "Mac Studio, Blush")
         attachScreenshot("Machine editor", of: app)
         name.tap()
         name.typeText("Desk")

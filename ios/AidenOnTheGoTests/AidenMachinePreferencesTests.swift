@@ -152,9 +152,9 @@ final class AidenMachinePreferencesTests: XCTestCase {
     func testEachOldSymbolOpensAsTheNearestNewDevice() {
         let legacy: [(String, AidenMachineKind)] = [
             ("desktopcomputer", .imac),
-            ("macstudio", .imac),
+            ("macstudio", .macStudio),
             ("laptopcomputer", .macbook),
-            ("macmini", .linuxMini),
+            ("macmini", .macMini),
             ("server.rack", .linuxWorkstation),
             ("house", .imac),
             ("gamecontroller", .imac),
@@ -207,7 +207,7 @@ final class AidenMachinePreferencesTests: XCTestCase {
 
     func testEveryKindAndFinishHasItsOwnName() {
         let kinds = AidenMachineKind.allCases.map(\.title)
-        XCTAssertEqual(kinds, ["iMac", "MacBook", "Linux Mini PC", "Linux Workstation", "Linux Desktop"])
+        XCTAssertEqual(kinds, ["iMac", "MacBook", "Mac mini", "Mac Studio", "Linux Mini PC", "Linux Workstation", "Linux Desktop"])
         let finishes = AidenMachineFinish.allCases.map(\.title)
         XCTAssertEqual(Set(finishes).count, finishes.count)
         XCTAssertFalse(finishes.contains(where: \.isEmpty))
