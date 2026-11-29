@@ -1,6 +1,6 @@
 # iOS new direction: concept-to-live upgrade plan
 
-Status: **Proposed (2026-11-24).** Nothing here is built yet. This is a plan, not a record.
+Status: **In progress (2026-11-29).** Proposed 2026-11-24. Built on iOS on `claude/ios-home-chrome`, not yet on `main`: the shell with the drawer (03), Home (01) with Aurora, dock recents (02), Inbox (07), New chat (13), Live voice (09, provisional revision 72), the Bot screens (04, 06, 10, 11, 25, 26), the workspace screens (15, 16, 17, 08), Search (14), Scheduled (18), Computers sheet (12), Computer (22), Pair (23), Settings (19), Appearance (21) and Usage (24), with the revision 71 contract wired for 04, 10, 11, 12, 16, 22 and 24. The screen table and Phase 3 below record what each one does and what still waits.
 
 Scope: Aiden on the Go for iPhone and iPad (`ios/AidenOnTheGo`). It takes every shipped screen to its Figma concept one to one, and adds the Aurora ambient background. Android parity and server contract changes are called out wherever a concept needs them.
 
@@ -225,7 +225,7 @@ The phases run in order. The screens inside each phase can run in parallel, one 
 |---|---|---|
 | Bots (2A, 2B) | Primitives → Bot chat (04) with demo `routine_proposal` and `memory_update` entries → gallery (10) → Meet your Bot (06) → Memory (25) → Profile (11) → optimistic Delete (26) | Profile editing moves to an Edit page. The hatch uses `AidenBotLookPicker`. |
 | Workspaces (3A) | 15 → 17 → 16 → 08 | Git review needs the demo git routes first. 08 ships on iOS and Android in one PR. |
-| Devices (3B) | Computer (22) → Scheduled (18) → Pair (23) → Computers sheet (12) → Search (14) | 22, 18 and 23 built 2026-11-27 (local, not yet merged). 12 waits for the drawer. Drop the Bot computer row and the "Asleep" copy. |
+| Devices (3B) | Computer (22) → Scheduled (18) → Pair (23) → Computers sheet (12) → Search (14) | 22, 18, 23, the Computers sheet (12) and Search (14) built 2026-11-27 (local, not yet merged); the platform label (12) and keep-awake (22) wired to revision 71 on 2026-11-29. The Bot computer row and the "Asleep" copy are dropped. |
 | Settings (4A) | Settings (19) → Appearance (21) as a pushed route → Notifications page (phone-local) → Usage restyle (24) | Accent override and app icon wait for owner answers. 19 and 21 built 2026-11-27 (`lane/settings-appearance`). |
 | Inbox (1A) | Inbox (07) → dock recents (02) | The Phase 1 spike succeeded: the tab selection setter sees a reselect. Check on a device and the iPad sidebar first. |
 

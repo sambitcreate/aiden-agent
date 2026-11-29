@@ -96,7 +96,7 @@ Unknown Resume requests keep the same UUID and body across page changes and rest
 
 Aiden On The Go for iPhone and Android shows the same 80% line and reached notice in a workspace chat and a Bot chat, with **Allow $X more**, when the Mac announces `spending-limits-v1`. The phone reads the status when the chat opens, after a reply settles and after a refused send. Allow more uses the status's revision, so a tap that crossed one on another device (or on the Mac) adds nothing and the phone shows what the Mac has now. Changing the limits themselves happens on the Mac. Older phones need nothing new: a send over the limit is refused with the same line. See [Spending limits, revision 47](aiden-remote-api-v1.md#spending-limits-revision-47-spending-limits-v1-provisional).
 
-Since Remote revision 71 a paired device can also read what each Bot spent this month, from the same ledger and whether or not a limit applies, with `GET /spending/bots` (the phones decode it but don't show it yet). `aiden serve` keeps no ledger and doesn't offer it. See [Phone direction batch, revision 71](aiden-remote-api-v1.md#phone-direction-batch-revision-71-provisional).
+Since Remote revision 71 a paired device can also read what each Bot spent this month, from the same ledger and whether or not a limit applies, with `GET /spending/bots`. iPhone **Usage** lists that spend **By Bot** from each Aiden desktop computer that answers, most spent first and with each Bot's limit; Android decodes it but doesn't show it yet. `aiden serve` keeps no ledger and doesn't offer it. See [Phone direction batch, revision 71](aiden-remote-api-v1.md#phone-direction-batch-revision-71-provisional).
 
 ## Code map
 
