@@ -2447,7 +2447,7 @@ test("3c: with the live flag off or no Trash, both page-file actions answer unav
 
 async function elementSourceFixture(
   t: TestContext,
-  options: { live?: boolean; chats?: Record<string, DesignCanvasChat>; errors?: DesignAppFrameErrors } = {},
+  options: { live?: boolean; chats?: Record<string, DesignCanvasChat>; errors?: DesignAppFrameErrors; beforeRoot?: { next: (() => Promise<void>) | null } } = {},
 ) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-element-source-handler-"));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));
@@ -2456,8 +2456,19 @@ async function elementSourceFixture(
   await fs.mkdir(path.join(workspace, "design"), { recursive: true });
   await fs.writeFile(path.join(workspace, "design", "hero.html"), "<h1>Hero</h1>\n<p>x</p>\n");
   const page: DesignFrame = { id: "page-frame", kind: "file", title: "Hero", path: "design/hero.html", x: 0, y: 0, w: 100, h: 100, pageId: "page-1", createdBy: "person" };
+  const hold = options.beforeRoot;
   const result = await fixture(t, {
     roots: { "workspace-1": workspace },
+    ...(hold
+      ? {
+          workspaceRoot: async (chat: DesignCanvasChat) => {
+            const next = hold.next;
+            hold.next = null;
+            if (next) await next();
+            return chat.workspaceId === "workspace-1" ? workspace : null;
+          },
+        }
+      : {}),
     ...(options.chats ? { chats: options.chats } : {}),
     appFrames: {
       enabled: () => options.live ?? true,
@@ -2529,8 +2540,9 @@ test("elementSource refuses a Bot's chat and a chat out of design mode", async (
 async function appFrameErrorFixture(t: TestContext, options: { live?: boolean; resolve?: Promise<void> } = {}) {
   const errors = new DesignAppFrameErrors();
   errors.syncStatus({ workspaceId: "workspace-1", apps: [{ appRoot: "web", phase: "running" } as DesignAppsSnapshot["apps"][number]] });
-  const result = await elementSourceFixture(t, { ...(options.live === undefined ? {} : { live: options.live }), errors });
-  return { ...result, errors };
+  const beforeRoot: { next: (() => Promise<void>) | null } = { next: null };
+  const result = await elementSourceFixture(t, { ...(options.live === undefined ? {} : { live: options.live }), errors, beforeRoot });
+  return { ...result, errors, beforeRoot };
 }
 
 test("appFrameError stores a report for an app frame on the chat's canvas with its at resolved", async (t) => {
@@ -2615,6 +2627,26 @@ test("appFrameError keeps a clear that lands while an older report's source stil
   // A report after that still lands.
   await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "Again" } });
   assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" })?.message, "Again");
+});
+
+test("appFrameError stores nothing when the frame moved to another route, or left the canvas, while its source resolved", async (t) => {
+  for (const change of ["route", "removed"] as const) {
+    const { invoke, errors, beforeRoot } = await appFrameErrorFixture(t);
+    const doc = (await invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+    // While main looks up the error's source, the canvas changes and the page sends nothing newer.
+    beforeRoot.next = async () => {
+      const frames = doc.frames
+        .filter((frame) => change === "route" || frame.id !== "app-1")
+        .map((frame) => (frame.id === "app-1" ? { ...frame, route: "/about" } : frame));
+      await invoke("designCanvas:save", "chat-1", { ...doc, frames }, doc.revision);
+    };
+    assert.equal(
+      await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "Boom", at: { path: "src/Pricing.tsx", line: 3 } } }),
+      "ok",
+    );
+    assert.equal(beforeRoot.next, null, "the canvas changed mid-resolve");
+    assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined, change);
+  }
 });
 
 test("appFrameError answers unavailable with the flag off and stores nothing", async (t) => {

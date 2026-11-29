@@ -3,7 +3,7 @@
 // temp folders for the walk, the links and the confinement.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import { parseDesignAppSaved, type DesignAppSaved } from "../../../../renderer/shared/design-canvas/app-saved.js";
 import type { DesignAppPhase } from "../../../../renderer/shared/design-app.js";
 import { aliasPathShapeRefused } from "../app-server/mock-app-core.js";
-import { appSaveExcluded, DesignAppSaveWatcher, readMockAliases, type WatchFn } from "./app-save-watch.js";
+import { appSaveExcluded, DesignAppSaveWatcher, linuxPinFolder, readMockAliases, type WatchFn } from "./app-save-watch.js";
 
 type FakeWatch = {
   folder: string;
@@ -33,6 +33,11 @@ afterEach(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 
+/** Real folder I/O runs on libuv's pool, slower on some hosts: wait for the state, not a count of turns. */
+async function until(check: () => boolean, turns = 2000): Promise<void> {
+  for (let index = 0; index < turns && !check(); index += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
 function folders(root: string, list: string[]): void {
   for (const folder of list) mkdirSync(path.join(root, folder), { recursive: true });
 }
@@ -46,6 +51,7 @@ function harness(
     enabled?: boolean;
     throwOn?: (folder: string) => string | null;
     listDirectory?: (folder: string) => Promise<Listing>;
+    pinFolder?: (folder: string) => Promise<{ watchPath: string; real: string; close(): Promise<void> }>;
   } = {},
 ) {
   const watches: FakeWatch[] = [];
@@ -84,6 +90,9 @@ function harness(
     workspaceRoot: async (workspaceId) => (workspaceId === "ws" || workspaceId === "ws-2" ? temp : null),
     readMockAliases: async () => options.aliases ?? [],
     ...(options.listDirectory ? { listDirectory: options.listDirectory } : {}),
+    // The fake watch records the paths it is given, so a Linux harness pins with a stand-in that does
+    // the same checks on the real folders; the /proc pin itself has its own test, on Linux.
+    ...((options.platform ?? "darwin") === "linux" ? { pinFolder: options.pinFolder ?? pinLikeLinux } : {}),
     onSaved: (event) => saved.push(event),
     log: (code) => logs.push(code),
     enabled: () => enabled,
@@ -301,11 +310,11 @@ test("on Linux mkdir -p a/b/c watches all three under the caps, and a deleted fo
   await h.sync([{ appRoot: "web", phase: "running" }]);
   mkdirSync(path.join(temp, "web/a/b/c"), { recursive: true });
   h.open()[0]!.emit("rename", "a");
-  for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve));
+  await until(() => h.open().length >= 4);
   assert.deepEqual(h.open().map((entry) => path.relative(temp, entry.folder)).sort(), ["web", "web/a", "web/a/b", "web/a/b/c"]);
   rmSync(path.join(temp, "web/a"), { recursive: true });
   h.open().find((entry) => entry.folder.endsWith(path.join("a", "b", "c")))!.fail("ENOENT");
-  for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve));
+  await until(() => !h.open().some((entry) => entry.folder.endsWith(path.join("a", "b", "c"))));
   assert.equal(h.open().some((entry) => entry.folder.endsWith(path.join("a", "b", "c"))), false);
   assert.ok(h.open().some((entry) => entry.folder === path.join(temp, "web")), "the rest stays");
   assert.deepEqual(h.logs, []);
@@ -405,6 +414,52 @@ test("an app that stops while the Linux walk runs leaves no watcher open", async
   assert.equal(h.open().length, 0);
 });
 
+/** Stands in for Linux's no-follow open: a link is refused, and the real path is the folder actually opened. */
+async function pinLikeLinux(folder: string) {
+  if (lstatSync(folder).isSymbolicLink()) throw Object.assign(new Error("ELOOP"), { code: "ELOOP" });
+  return { watchPath: folder, real: realpathSync(folder), close: async () => undefined };
+}
+
+test("on Linux a queued folder swapped for a link to outside the workspace before its watch opens is never watched", async () => {
+  folders(temp, ["web/src", "web/lib", "outside"]);
+  const listing = (folder: string): Listing => {
+    if (path.relative(temp, folder) !== "web") return [];
+    // The listing said src was a folder; a workspace process swaps it for a link right after.
+    rmSync(path.join(temp, "web/src"), { recursive: true });
+    symlinkSync(path.join(temp, "outside"), path.join(temp, "web/src"));
+    // lib becomes a folder whose path now runs through a link: its real path is elsewhere.
+    rmSync(path.join(temp, "web/lib"), { recursive: true });
+    mkdirSync(path.join(temp, "outside/lib"));
+    symlinkSync(path.join(temp, "outside/lib"), path.join(temp, "web/lib"));
+    return [
+      { name: "src", isDirectory: true, isSymbolicLink: false },
+      { name: "lib", isDirectory: true, isSymbolicLink: false },
+    ];
+  };
+  const h = harness({ platform: "linux", listDirectory: async (folder) => listing(folder), pinFolder: pinLikeLinux });
+  await h.sync([{ appRoot: "web", phase: "running" }]);
+  assert.deepEqual(h.open().map((entry) => path.relative(temp, entry.folder)), ["web"]);
+  assert.equal(h.logs.length, 0, "a refused folder is skipped, not the end of the app's watch");
+});
+
+test("linuxPinFolder opens a real folder with its real path and refuses a link (Linux only)", { skip: process.platform !== "linux" }, async () => {
+  folders(temp, ["real"]);
+  symlinkSync(path.join(temp, "real"), path.join(temp, "link"));
+  const pinned = await linuxPinFolder(path.join(temp, "real"));
+  try {
+    assert.equal(pinned.real, realpathSync(path.join(temp, "real")));
+    assert.match(pinned.watchPath, /^\/proc\/self\/fd\/\d+$/u);
+  } finally {
+    await pinned.close();
+  }
+  // O_NOFOLLOW refuses the link; where a kernel (gVisor) opens it anyway, its real path still gives it away.
+  const viaLink = await linuxPinFolder(path.join(temp, "link")).catch(() => null);
+  if (viaLink) {
+    assert.notEqual(viaLink.real, path.join(temp, "link"));
+    await viaLink.close();
+  }
+});
+
 test("on Linux a folder listing that fails after the app stopped opens no watch on the closed app, from a new folder's walk too", async () => {
   folders(temp, ["web/new/d", "web/new/e"]);
   let failListing: (() => void) | null = null;
@@ -423,12 +478,13 @@ test("on Linux a folder listing that fails after the app stopped opens no watch 
   });
   await h.sync([{ appRoot: "web", phase: "running" }]);
   h.open()[0]!.emit("rename", "new");
-  for (let index = 0; index < 10 && !failListing; index += 1) await new Promise((resolve) => setImmediate(resolve));
+  await until(() => failListing !== null);
   assert.ok(failListing, "the new folder's walk is listing d");
   await h.sync([{ appRoot: "web", phase: "stopped" }]);
   assert.equal(h.open().length, 0);
   failListing!();
-  for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve));
+  // Long enough for e's walk to run, had it gone on.
+  for (let index = 0; index < 200; index += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(h.open().map((entry) => path.relative(temp, entry.folder)), [], "nothing opened after the stop");
 });
 

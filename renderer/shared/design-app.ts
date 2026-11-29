@@ -699,16 +699,52 @@ export function clipUtf8Bytes(value: string, maxBytes: number): string {
   return value.slice(0, end);
 }
 
+const KEY_BLOCK_KINDS = "(?:[A-Z0-9 ]*PRIVATE KEY|OPENSSH PRIVATE KEY|SSH2 ENCRYPTED PRIVATE KEY|PGP PRIVATE KEY BLOCK)";
+const KEY_BLOCK_BEGIN = new RegExp(`-----BEGIN ${KEY_BLOCK_KINDS}-----`, "u");
+const KEY_BLOCK_END = new RegExp(`-----END ${KEY_BLOCK_KINDS}-----`, "u");
+/** A line of a key's body: unbroken base64, as PEM and PGP armour wrap it. */
+const KEY_BODY_LINE = /^[A-Za-z0-9+/]{40,}={0,2}$/u;
+
+/**
+ * S188 (PR #1015 review): a tail read can begin inside a key, past its BEGIN
+ * line, where the block redaction can't see it. An END with no BEGIN before
+ * it redacts everything up to it, a PuTTY key's closing `Private-MAC:` with
+ * no header before it does the same, and a run of two or more base64 body
+ * lines is redacted wherever it is, for a block too long to hold either marker.
+ */
+function redactKeyRemnants(text: string): string {
+  let out = text;
+  const end = KEY_BLOCK_END.exec(out);
+  // The marker gets its own line: a read from the middle drops its first, partial one.
+  if (end && !KEY_BLOCK_BEGIN.test(out.slice(0, end.index))) out = `\n[REDACTED PRIVATE KEY]${out.slice(end.index + end[0].length)}`;
+  const mac = /^Private-MAC:.*$/mu.exec(out);
+  if (mac && !/PuTTY-User-Key-File-[123]:/u.test(out.slice(0, mac.index))) out = `\n[REDACTED PRIVATE KEY]${out.slice(mac.index + mac[0].length)}`;
+  const lines = out.split("\n");
+  const kept: string[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    let run = index;
+    while (run < lines.length && KEY_BODY_LINE.test(lines[run]!.trim())) run++;
+    if (run - index >= 2) {
+      kept.push("[REDACTED KEY MATERIAL]");
+      index = run - 1;
+    } else {
+      kept.push(lines[index]!);
+    }
+  }
+  return kept.join("\n");
+}
+
 /**
  * The last lines of a dev server's output, as a crashed frame's card shows
  * them and a server chip sends them (S188's order): S46's cleaner, multi-line
- * credential blocks redacted across the whole text, a partial first line
+ * credential blocks redacted across the whole text, then what a read that began
+ * inside a key left of it (`redactKeyRemnants`), a partial first line
  * dropped when the read began mid-run, blank lines dropped, the last 20 kept,
  * each made one clean line and redacted, then clipped to 4 KiB, and lines
  * dropped from the front until the whole is at most 16 KiB.
  */
 export function lastLogLines(text: string, options: { fromMiddle: boolean }): string[] {
-  const shown = redactMultilineCredentialBlocks(logDisplayText(text));
+  const shown = redactKeyRemnants(redactMultilineCredentialBlocks(logDisplayText(text)));
   const split = shown.split("\n");
   if (options.fromMiddle && split.length > 1) split.shift();
   const kept = split.filter((line) => line.trim().length > 0).slice(-DESIGN_APP_LOG_LINES.lines);
