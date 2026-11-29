@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **2026-11-27 — Run on sheet and the Search page.** Client-only; no Remote wire or revision change.
+  - The drawer's Computers row, and the Inbox's computers status item, open a **Run on** sheet listing every paired computer with whether it's up and what's running on it. Tapping one makes it where new chats and Bots start, with the check moving at once. A computer that's down stays chosen while it's tried, and the sheet says if it didn't answer. **Add a computer** pairs another from the sheet, and **Manage computers** opens the Computers page.
+  - The drawer's search field is now an entry that opens a **Search** page over the drawer, with All, Chats and Bots scopes. Each result shows when it last changed and, with more than one computer, which computer it's on, adding "offline" when that computer can't be reached. Back returns to the drawer with your query kept, and VoiceOver lands on the search entry. Results no longer replace the drawer's sections.
+
 - **2026-11-27 — Three tabs, and the drawer slides out from the edge.** Client-only; no Remote wire or revision change.
   - The tabs are Chats, Bots and Workspaces. The Inbox is now a filter of Chats: an **All / Inbox** switch at the top of the list, with a dot on Inbox while chats need you. Chats remembers the filter you left it on, and the dock's Chats tab carries the dot and VoiceOver's count. Links, Catch Up, widgets and saved places that opened the Inbox open Chats on its Inbox filter. On an iPad the filter sits in the list's bar.
   - On an iPhone and a closed iPhone Duo the Inbox shares Home's header, so the computers count is no longer in its bar there; Computers stays in the drawer, and offline computers still show in the list.

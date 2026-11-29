@@ -126,8 +126,11 @@ enum AidenRunOnResolver {
         }
     }
 
-    /// Computers the sheet leaves out: the demo fleet pairs a Bot's own
-    /// computer, which is no place to start a chat. Empty outside the fleet.
+    /// Computers the sheet leaves out. A Bot computer is a VM its Bot owns on
+    /// a Mac, never a paired host, so a real phone has none to list (the plan
+    /// drops concept 12's Bot computer row for that reason). Only the demo
+    /// fleet pairs one as if it were a host; leaving it out keeps the demo's
+    /// sheet the same as a real one. Empty outside the fleet.
     static func launchExclusions(arguments: [String] = ProcessInfo.processInfo.arguments) -> Set<String> {
         #if DEBUG
         guard AidenDemoScenario.requested(in: arguments) == .fleet else { return [] }
