@@ -1,3 +1,4 @@
+import { BOT_CHAT_ENDING_REQUEST_PREFIX } from "../../../renderer/shared/bot-workspace-chats.js";
 import { botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
 import { homedir } from "node:os";
 import { commandReadingForCall, type CommandReading } from "../../../renderer/shared/command-reading.js";
@@ -1022,7 +1023,8 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
         if (!conversation) return false;
         return conversation.commit(async (tx) => {
           for (const key of requestIds) {
-            if (!key) return false;
+            // A turn reporting that started chats ended carries their words, never a routine the person accepted.
+            if (!key || key.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX)) return false;
             const input = await tx.submissionByRequest(api.conversationId, key);
             if (input?.type !== "input" || input.entry === undefined ||
                 (await tx.entry(input.entry))?.kind !== BOT_ROUTINE_INPUT_KIND) return false;

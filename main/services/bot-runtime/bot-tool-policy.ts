@@ -1,4 +1,4 @@
-import { BOT_WORKSPACE_CHATS_TOOL_NAME } from "../../../renderer/shared/bot-workspace-chats.js";
+import { BOT_CHAT_ENDING_REQUEST_PREFIX, BOT_WORKSPACE_CHATS_TOOL_NAME } from "../../../renderer/shared/bot-workspace-chats.js";
 import { calendarWatchCallAllowed } from "../bot-routine-events/connector-calendar-policy.js";
 import { BOT_MESSAGE_TOOL_NAME, botMessageChainOf, botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
 import { BOT_PLAN_STEP_TOOL_NAME, BOT_PROPOSE_PLAN_TOOL_NAME } from "../../../renderer/shared/bot-plans.js";
@@ -152,7 +152,9 @@ export function botIngressAllowsTool(name: string, requestIds: readonly (string 
   // A routine's notepad belongs to routine runs alone: a person's turn, or a
   // run a person's message joined, never sees it.
   if (name === ROUTINE_NOTES_TOOL) {
-    return requestIds.length > 0 && requestIds.every((requestId) => botTurnOf(requestId).routine && !botTurnOf(requestId).peer);
+    // A turn reporting that started chats ended is no routine's, though it runs like one.
+    return requestIds.length > 0 && requestIds.every((requestId) => botTurnOf(requestId).routine && !botTurnOf(requestId).peer &&
+      !requestId?.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX));
   }
   // A wake-up is the Bot's answer to a person: no routine, event, catch-up or
   // wake-up run sets another one, so a Bot cannot keep itself awake.

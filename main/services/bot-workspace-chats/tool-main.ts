@@ -1,5 +1,6 @@
 // Production wiring of the `workspace_chats` Bot tool (docs/bots-start-chats.md).
 
+import { chatStore } from "../chat-store.js";
 import { configStore } from "../config-store.js";
 import type { BotToolCandidate, BotLiveApproval } from "../bot-runtime/bot-tool-assembly.js";
 import type { BotToolCallCheck } from "../bot-runtime/bot-extension.js";
@@ -51,6 +52,10 @@ export async function botWorkspaceChatsOffer(botId: string, leadChatId: string):
     childChats: chats,
     places: () => placesFor(botId),
     approvalOf: (workspaceId) => approvalOf(botId, workspaceId),
+    approvalOfChat: async (chatId) => {
+      const workspaceId = (await chatStore.getMeta(chatId))?.workspaceId;
+      return workspaceId ? approvalOf(botId, workspaceId) : undefined;
+    },
     started: (chatId) => void import("../chat-orchestration/child-chats-main.js").then(({ leadChatResumed }) => leadChatResumed(chatId)),
   };
   return botWorkspaceChatsCandidate(deps);

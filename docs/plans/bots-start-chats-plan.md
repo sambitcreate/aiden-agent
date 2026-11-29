@@ -211,7 +211,10 @@ Stacked PRs, each with its docs.
    a held ending goes with the Bot's next one or at the next start. The
    person's Stop (via the `stopping` turn intent, so a stall stop doesn't
    count) and Pause stop the Bot's chats and quiet their endings until the
-   Bot starts again; deleting a Bot stops its chats and drops their links.
+   Bot starts or sends again; deleting a Bot stops its chats and keeps
+   their links (so their ceiling holds instead of the lost-link Ask).
+   Ending turns are excluded from routine notes, routine task ids and the
+   legacy routine go-ahead.
    An ending turn can't start chats. Quiet hours don't apply: the turn
    notifies nobody by itself. Original scope: Completion delivery into the Bot,
    grouping, `wait` dedupe, quiet hours, pause hold, recovery of owed endings
