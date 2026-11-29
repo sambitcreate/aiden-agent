@@ -58,7 +58,7 @@ import { PendingEntries, RecentWrittenPages } from "./written-pages.js";
 import { installedAppNetwork } from "./app-frames/app-network-main.js";
 import { DesignAppFrameErrors } from "./app-frames/app-frame-errors.js";
 import { DesignAppSaveWatcher, readMockAliases } from "./app-frames/app-save-watch.js";
-import { DESIGN_APP_SAVED_CHANNEL } from "../../../renderer/shared/design-canvas/app-saved.js";
+import { DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, DESIGN_APP_SAVED_CHANNEL } from "../../../renderer/shared/design-canvas/app-saved.js";
 
 /** One canvas file per workspace, under `userData/design-canvases/`. */
 export const designWorkspaceCanvasStore = new DesignCanvasStore({
@@ -419,6 +419,8 @@ export const designAppSaveWatcher = new DesignAppSaveWatcher({
   workspaceRoot: async (workspaceId) => (await configStore.getWorkspace(workspaceId))?.folderPath ?? null,
   readMockAliases,
   onSaved: (event) => ipcMain.broadcast(DESIGN_APP_SAVED_CHANNEL, event),
+  // S312: the canvas tells the person once that this run's save updates are off.
+  onStopped: (event) => ipcMain.broadcast(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, event),
   log: (code) => logger.warn("design", "The app save watcher stopped.", { code }),
   enabled: () => designLiveEnabled(),
 });

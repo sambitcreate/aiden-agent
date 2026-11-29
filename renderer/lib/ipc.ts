@@ -1,4 +1,11 @@
-import { DESIGN_APP_SAVED_CHANNEL, parseDesignAppSaved, type DesignAppSaved } from "../shared/design-canvas/app-saved";
+import {
+  DESIGN_APP_SAVE_WATCH_OFF_CHANNEL,
+  DESIGN_APP_SAVED_CHANNEL,
+  parseDesignAppSaved,
+  parseDesignAppSaveWatchOff,
+  type DesignAppSaved,
+  type DesignAppSaveWatchOff,
+} from "../shared/design-canvas/app-saved";
 import { parseStartedChatViews, type StartedChatView } from "../shared/child-chats";
 import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
@@ -3031,6 +3038,12 @@ export const designCanvasApi = {
       const event = parseDesignAppSaved(payload);
       if (event) handler(event);
     }),
+  /** 4b (S312): a running app's save watch gave up for this run. Malformed events are dropped. */
+  onDesignAppSaveWatchOff: (handler: (event: DesignAppSaveWatchOff) => void) =>
+    onNotification<unknown>(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, (payload) => {
+      const event = parseDesignAppSaveWatchOff(payload);
+      if (event) handler(event);
+    }),
   /** A live app frame's blocked count, refused navigation or suppressed dialog, from main. Malformed events are dropped. */
   onDesignAppFrame: (handler: (event: DesignAppFrameEvent) => void) =>
     onNotification<unknown>(DESIGN_APP_FRAME_CHANNEL, (payload) => {
@@ -3043,6 +3056,16 @@ export const designCanvasApi = {
 export const designAppApi = {
   /** Every known server for the chat's workspace, plus its target apps and candidates. */
   status: (chatId: string) => invoke<DesignAppsSnapshot>("designApp:status:get", chatId),
+  /** 4b (S314, S325): the workspace's running apps whose save watch is off this run, with the run's `since`; anything malformed is left out. */
+  saveWatchOff: (chatId: string, workspaceId: string): Promise<DesignAppSaveWatchOff[]> =>
+    invoke<unknown>("designApp:saveWatchOff:get", chatId).then((value) =>
+      Array.isArray(value)
+        ? value
+            .slice(0, 64)
+            .map((item) => (item && typeof item === "object" && !Array.isArray(item) ? parseDesignAppSaveWatchOff({ ...item, workspaceId }) : null))
+            .filter((item): item is DesignAppSaveWatchOff => item !== null)
+        : [],
+    ),
   /** Start the target app, or this app root. The run-app card comes to this window first. */
   start: (chatId: string, appRoot?: string) =>
     invoke<DesignAppStatus>("designApp:start", ...(appRoot === undefined ? [chatId] : [chatId, appRoot])),

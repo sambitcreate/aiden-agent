@@ -19,8 +19,9 @@
 import * as React from "react";
 import { toast } from "../components/ui";
 import { useAppCapabilities } from "../lib/app-capabilities";
-import { designCanvasApi } from "../lib/ipc";
-import type { DesignAppSaved } from "../shared/design-canvas/app-saved";
+import { designAppApi, designCanvasApi } from "../lib/ipc";
+import type { DesignAppSaved, DesignAppSaveWatchOff } from "../shared/design-canvas/app-saved";
+import type { DesignAppStatus } from "../shared/design-app";
 import type { DesignFrame } from "../shared/design-canvas/schema";
 import {
   clearFrameUpdated,
@@ -31,6 +32,7 @@ import {
   noteFrameSignal,
   onFrameSignal,
 } from "./app-frame-feedback";
+import { useDesignAppsSnapshot } from "./design-app-chip";
 import { frameProbe, requestFromFrame } from "./frame-probe";
 
 /** The toast waits this long after the first frame counts, so the frames of one HMR gather (S154). */
@@ -50,6 +52,37 @@ type Save = {
   toast: ReturnType<typeof setTimeout> | null;
   done: ReturnType<typeof setTimeout> | null;
 };
+
+/** S314: the save-watch notices already shown, one per app run, so a remount or a late read doesn't repeat one. */
+const shownWatchOff = new Set<string>();
+
+export function resetSaveWatchNoticesForTests(): void {
+  shownWatchOff.clear();
+}
+
+/**
+ * S325: a notice is told only for the run the canvas sees running now, named by
+ * its `since`. A later `since` for the app means that run ended (a stop, a
+ * restart): its notice is dropped. A status that hasn't caught up yet (no
+ * status, an older `since`, still starting) waits.
+ */
+function watchOffVerdict(off: DesignAppSaveWatchOff, apps: readonly DesignAppStatus[] | undefined): "show" | "drop" | "wait" {
+  const app = apps?.find((entry) => entry.appRoot === off.appRoot);
+  if (!app) return "wait";
+  if (app.since > off.since) return "drop";
+  return app.phase === "running" && app.since === off.since ? "show" : "wait";
+}
+
+/** S312/S314: once per app run, that this run's saves won't be told, with the way back. */
+function showSaveWatchOff(off: DesignAppSaveWatchOff): void {
+  const key = `${off.workspaceId}\u0000${off.appRoot}\u0000${off.since}`;
+  if (shownWatchOff.has(key)) return;
+  shownWatchOff.add(key);
+  const app = off.appRoot === "." ? "this app" : off.appRoot;
+  toast.info(`Save updates are off for ${app}: Aiden couldn't watch its files. Restart the app to turn them back on.`, {
+    id: `design-app-save-watch-off:${off.workspaceId}:${off.appRoot}`,
+  });
+}
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
@@ -80,6 +113,12 @@ export function useAppSaveFeedback(input: {
   const latest = React.useRef(input);
   latest.current = input;
   const { workspaceId } = input;
+  // S325: the app runs as the status stream says them now, to check a notice against.
+  const snapshot = useDesignAppsSnapshot(input.chatId, designLive);
+  const apps = snapshot && snapshot.workspaceId === workspaceId ? snapshot.apps : undefined;
+  const runs = React.useRef(apps);
+  runs.current = apps;
+  const settleWatchOff = React.useRef<(() => void) | null>(null);
 
   React.useEffect(() => {
     if (!designLive) return;
@@ -159,8 +198,41 @@ export function useAppSaveFeedback(input: {
       }
     });
 
+    // S312: this run's saves won't be told; say so once, with the way back. S314: a canvas
+    // that opens after the watch gave up asks main, so the notice isn't lost while it was closed.
+    // S325: each notice waits for, and is checked against, the run the canvas sees running.
+    const waiting = new Set<DesignAppSaveWatchOff>();
+    const settle = () => {
+      for (const off of [...waiting]) {
+        const verdict = watchOffVerdict(off, runs.current);
+        if (verdict === "wait") continue;
+        waiting.delete(off);
+        if (verdict === "show") showSaveWatchOff(off);
+      }
+    };
+    settleWatchOff.current = settle;
+    const told = (off: DesignAppSaveWatchOff) => {
+      if (off.workspaceId !== workspaceId) return;
+      waiting.add(off);
+      settle();
+    };
+    const offWatch = designCanvasApi.onDesignAppSaveWatchOff(told);
+    // The read's ticket is this effect: a canvas that closed or moved to another workspace
+    // before the answer came has ended it, and the answer is dropped.
+    let alive = true;
+    void designAppApi
+      .saveWatchOff(latest.current.chatId, workspaceId)
+      .then((list) => {
+        if (alive) for (const off of list) told(off);
+      })
+      .catch(() => undefined);
+
     return () => {
+      alive = false;
+      waiting.clear();
+      if (settleWatchOff.current === settle) settleWatchOff.current = null;
       offSaved();
+      offWatch();
       offSignal();
       for (const save of saves) {
         if (save.toast !== null) clearTimeout(save.toast);
@@ -169,6 +241,11 @@ export function useAppSaveFeedback(input: {
       saves.clear();
     };
   }, [designLive, workspaceId]);
+
+  // S325: a new status can show a waiting notice's run, or that it ended.
+  React.useEffect(() => {
+    settleWatchOff.current?.();
+  }, [apps]);
 }
 
 /**

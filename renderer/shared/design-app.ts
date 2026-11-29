@@ -289,6 +289,8 @@ export type DesignAppConsentAnswer = "allow" | "decline";
 
 export const DESIGN_APP_CHANNELS = {
   statusGet: "designApp:status:get",
+  /** (chatId) → Array<{ appRoot, run }>: this workspace's running apps whose save watch is off this run (4b, S314). */
+  saveWatchOffGet: "designApp:saveWatchOff:get",
   start: "designApp:start",
   stop: "designApp:stop",
   restart: "designApp:restart",
