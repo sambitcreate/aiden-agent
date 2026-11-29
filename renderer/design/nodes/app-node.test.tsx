@@ -751,6 +751,27 @@ test("a flood of bridge messages is cut to 60 a second", async () => {
   assert.ok(screen.getByText("/p/60"), "the 60th message is the last one read");
 });
 
+test("a flood's messages past the 60 a second are dropped before their data is read, so a page can't make the canvas unpack them (S326)", async () => {
+  setup();
+  render(<Harness frame={appFrame()} />);
+  const { guest } = giveWindow(await liveIframe());
+  let reads = 0;
+  act(() => {
+    for (let index = 1; index <= 200; index += 1) {
+      const event = new window.MessageEvent("message", { source: guest, origin: ORIGIN });
+      Object.defineProperty(event, "data", {
+        get: () => {
+          reads += 1;
+          return { type: "aiden-app:route", path: `/p/${index}` };
+        },
+      });
+      window.dispatchEvent(event);
+    }
+  });
+  assert.equal(reads, 60);
+  assert.ok(screen.getByText("/p/60"));
+});
+
 test("hot updates in a burst take one picture", async () => {
   window.HTMLElement.prototype.getBoundingClientRect = function () {
     return { x: 0, y: 0, top: 0, left: 0, width: 640, height: 400, right: 640, bottom: 400, toJSON: () => ({}) } as DOMRect;
@@ -1309,11 +1330,13 @@ function logLines(count: number, width = 40) {
   return Array.from({ length: count }, (_, index) => `line ${index} ${"x".repeat(width)}`);
 }
 
-test("4b: a page error shows the card over the last picture with the message, +2 more after two more errors, and the first message kept", async () => {
+test("4b: a page error shows the card over the last picture with the message at once, +2 more a moment after two more errors (S327), and the first message kept", async () => {
   const { guest } = await erroringFrame();
   post(guest, { type: "aiden-app:error", kind: "error", message: "First" });
+  assert.ok(within(pageCardOf()!).getByText("First"), "the first error shows at once");
   post(guest, { type: "aiden-app:error", kind: "error", message: "Second" });
   post(guest, { type: "aiden-app:error", kind: "error", message: "Third" });
+  await settle(300);
   const card = pageCardOf()!;
   assert.ok(within(card).getByText("First"));
   assert.ok(within(card).getByText("+2 more"));
@@ -1325,6 +1348,7 @@ test("4b: an hmr with no error after it clears the card 500 ms later; an error w
   const { guest } = await erroringFrame();
   post(guest, { type: "aiden-app:error", kind: "error", message: "Old" });
   post(guest, { type: "aiden-app:error", kind: "error", message: "Old again" });
+  await settle(300);
   assert.ok(within(pageCardOf()!).getByText("+1 more"));
   post(guest, { type: "aiden-app:hmr" });
   await settle(200);
@@ -1735,21 +1759,41 @@ test("4b: an error while the frame is entered leaves it and makes the iframe ine
 
 const errorReports = (calls: BotTestIpcCall[]) => calls.filter((call) => call.channel === "designCanvas:appFrameError").map((call) => call.args[1]);
 
-test("4b: an error reports once 250 ms after it changes, and null once after it clears; a burst of more doesn't report each time", async () => {
+test("4b: an error reports 250 ms after it changes, and null once after it clears; a burst of more is one more report, not one each", async () => {
   const { guest, calls, frame } = await erroringFrame({ extra: { "designCanvas:appFrameError": () => "ok" } });
   post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 } });
   await settle(100);
   for (let index = 0; index < 5; index += 1) post(guest, { type: "aiden-app:error", kind: "error", message: `More ${index}` });
   assert.deepEqual(errorReports(calls), [], "not before 250 ms");
-  await settle(350);
+  await settle(700);
+  const at = { path: "src/App.tsx", line: 4 };
   assert.deepEqual(errorReports(calls), [
-    { frameId: frame.id, route: "/pricing", error: { origin: "page", message: "Boom", at: { path: "src/App.tsx", line: 4 }, more: 5 } },
+    { frameId: frame.id, route: "/pricing", error: { origin: "page", message: "Boom", at } },
+    { frameId: frame.id, route: "/pricing", error: { origin: "page", message: "Boom", at, more: 5 } },
   ]);
   post(guest, { type: "aiden-app:hmr" });
   await settle(900);
-  assert.deepEqual(errorReports(calls).slice(1), [{ frameId: frame.id, route: "/pricing", error: null }]);
+  assert.deepEqual(errorReports(calls).slice(2), [{ frameId: frame.id, route: "/pricing", error: null }]);
   await settle(300);
-  assert.equal(errorReports(calls).length, 2, "nothing more once clear");
+  assert.equal(errorReports(calls).length, 3, "nothing more once clear");
+});
+
+test("4b: a page that keeps erroring every 50 ms still reports within 500 ms, with the count so far, rather than once it stops (S327, S328)", async () => {
+  const { guest, calls, frame } = await erroringFrame({ extra: { "designCanvas:appFrameError": () => "ok" } });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
+  for (let index = 0; index < 10; index += 1) {
+    await settle(50);
+    post(guest, { type: "aiden-app:error", kind: "error", message: `Again ${index}` });
+  }
+  const during = errorReports(calls);
+  assert.ok(during.length >= 1, "told while the errors keep coming");
+  assert.deepEqual((during[0] as { frameId: string; error: { message: string } }).frameId, frame.id);
+  assert.equal((during[0] as { error: { message: string } }).error.message, "Boom");
+  await settle(600);
+  const reports = errorReports(calls);
+  const last = reports[reports.length - 1] as { error: { more?: number } };
+  assert.equal(last.error.more, 10, "the last report has every error counted");
+  assert.ok(errorReports(calls).length <= 4, "a report at most every 250 ms, not one per error");
 });
 
 test("4b: an error the card still shows reports again on a new run of the app, since main forgot the old run's errors", async () => {

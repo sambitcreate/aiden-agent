@@ -145,7 +145,7 @@ Design apps are desktop only, and need a workspace with write access.
 
 **Error cards.** One error shows per frame, over its last picture, while the page stays live underneath:
 
-- **Error in this page**: the page threw or rejected. The card shows the first error since the page last loaded cleanly, "+N more" for the rest, and the file and line when the error came from the app's own code (mapped through the module's source map and checked by Aiden, like Inspect's sources), with "Reported by the page.". It clears half a second after the next clean hot update or reload, unless another error arrives.
+- **Error in this page**: the page threw or rejected. The card shows the first error since the page last loaded cleanly, "+N more" for the rest (counted at once, shown a few times a second while errors keep coming), and the file and line when the error came from the app's own code (mapped through the module's source map and checked by Aiden, like Inspect's sources), with "Reported by the page.". It clears half a second after the next clean hot update or reload, unless another error arrives.
 - **The page didn't load**: the frame's page failed to load, with a fixed sentence such as "The app answered 500 for /broken." or one naming the network error. **Reload** tries again.
 - **The app's dev server stopped**: the server crashed. The card shows its last 20 lines of output (cleaned like Show logs, with keys and tokens redacted, at most 16 KiB; when the read begins inside a private key, what's left of the key is redacted too) and **Retry**. A server you run yourself shows "Aiden can't see this server's output."
 

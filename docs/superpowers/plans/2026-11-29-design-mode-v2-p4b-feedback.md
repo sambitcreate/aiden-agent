@@ -1647,3 +1647,25 @@ Built 2026-11-29 on `t3/design-mode-v2-p4b`, stacked on 4a (`t3/design-mode-v2-p
     - otherwise kept waiting (no status yet, an older `since`, still starting).
   - The read's ticket is the effect that sent it. A canvas that closed or moved to another workspace before the answer drops it, along with anything still waiting.
   - There are no network calls and no analytics.
+
+**PR #1015 follow-up (E2E flake in "a hostile page's flood…", root-caused; tests that fail on the old code):**
+- **Cause.** The flake predates S314/S325.
+  - The 4c builder's failures: the `canvas_read` turn sometimes missed its 30 s.
+  - With three workers in a Cua Space, the test failed 9 of 9 at `6b90020a9` and 6 of 9 with the S314/S325 files put back to `581418d18`. A non-flood test from the same spec passed 9 of 9 under the same load.
+  - The cost is the probe's 1 MB message every 10 ms: about 100 MB/s that the flooding page's process serializes and Chromium moves across processes, before any listener can drop it. With that message once a second, the canvas-side failures stopped. The rest were other workers' startups starved by the floods next to them, a harshness only the three-worker run has.
+  - Aiden's own bridge cuts a page error to 500 characters in the page (`MAX_MESSAGE`), so no app it runs sends 1 MB messages. Only a page that bypasses the bridge can, and the claim under test is that such a message is dropped and never shown, which one a second proves.
+  - Three real costs in the canvas's flood path were fixed as well.
+- **S326: the bridge budget is counted before a message's data is read.** Chromium unpacks a `message` event's data only when it is read, so the messages past a frame's 60 a second are dropped unread. Invalid messages now count against the frame's own budget, which only starves that page.
+- **S327: a repeat error is in the store at once, but tells listeners at most every 250 ms (`PAGE_ERROR_REPEAT_MS`).**
+  - A repeat error is one that only adds to `more`, or sits under a load or server error.
+  - A new error, a replacing one or any other change is told at once, along with any repeats waiting.
+  - A page throwing in a loop redraws its frame about four times a second instead of up to 60. The card's "+N more" lags by at most 250 ms.
+  - `subscribeFrameFeedback` is the store's subscription, which the hooks use.
+- **S328: an error report to main goes 250 ms after the first change, with the error as the frame shows it then.** Before, each change reset the timer, so a page that never stopped erroring (its `more` changing every message) reached main and `canvas_read` only when the renderer stalled. A burst now makes one report, plus one more if it changed after the first went.
+- **Spec change.** In the `?forge=errors` probe, the 1 MB message is sent once a second, not every 10 ms. Every other forged message still goes 100 times a second.
+- **Spec fix, from the verification runs:** in "saves say which frames updated…", the save toast (Sonner's default few seconds) was sometimes gone before the spec reached it.
+  - The cause was the slow steps the spec ran between the save and **Show**: the turn's end, the page's update, three screenshots and a theme switch. On a loaded Space each could outlast the toast.
+  - Hovering the toast first didn't hold it.
+  - The spec now watches for the toast from before the turn, presses Show as soon as it is seen, and takes the screenshots after.
+  - Nothing in the product changed; Show is a shortcut, and the frames can be fitted by hand.
+- **Seen once, not fixed:** in "saves say which frames updated…", `setDisplayWidth` right after `aiden.relaunch` failed with Playwright's "electronApplication.evaluate: Resulting promise was garbage collected". The frames and inspect specs use the same relaunch-then-evaluate pattern. It is recorded in the PR's Flaky tests section.
