@@ -740,7 +740,7 @@ test("each added chip sends ask; an already or full answer doesn't", async () =>
   // Fill the message to 8 with other elements: the next add is full.
   clearDesignElementChips("chat-1");
   for (let index = 0; index < 8; index += 1) {
-    addDesignElementChip("chat-1", "workspace-1", { id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div", crumbs: [] } as never);
+    addDesignElementChip("chat-1", "workspace-1", { kind: "element", id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div", crumbs: [] } as never);
   }
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
   await waitFor(() => assert.ok(status().includes("already has 8 elements")), WAIT);
@@ -764,7 +764,7 @@ test("a duplicate or a 9th element is refused before any picture is taken, and t
   act(() => {
     clearDesignElementChips("chat-1");
     for (let index = 0; index < 8; index += 1) {
-      addDesignElementChip("chat-1", "workspace-1", { id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div" } as never);
+      addDesignElementChip("chat-1", "workspace-1", { kind: "element", id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div" } as never);
     }
   });
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
@@ -1047,4 +1047,138 @@ test("⌥ never sticks: a window blur, or a keyup a guard skipped, clears it", a
   await moveWithAlt("Pricing");
   assert.equal(measures(page).length, 0, "released under a menu");
   assert.ok(inspector(), "the popover stayed open throughout");
+});
+
+// ── Phase 4b (S163, S171, S189): Edit text on a live app frame ──
+
+/** The page's answers for an editable element: it inspects as editable and answers edit-begin with edit-start. */
+function editableAnswer(): Answer {
+  const inspect = componentAnswer({ editable: true, tag: "p", text: "Ship faster", selector: "#tagline" });
+  return (command) =>
+    command.type === "edit-begin"
+      ? { type: "edit-start", requestId: command.requestId, element: { selector: "#tagline", text: "Ship faster", tag: "p", rect: { x: 0, y: 0, w: 100, h: 20 } } }
+      : inspect(command);
+}
+
+function pageSays(guest: unknown, message: Record<string, unknown>) {
+  act(() => {
+    window.dispatchEvent(new window.MessageEvent("message", { data: { ...message, type: `aiden-app:${message.type as string}` }, source: guest as Window, origin: ORIGIN }));
+  });
+}
+
+const appIframe = () => document.querySelector<HTMLIFrameElement>('iframe[data-app-frame-id="app-1"]')!;
+
+async function inspectEditable(options: { composer?: boolean } = {}) {
+  const mounted = await mountApp(undefined, editableAnswer(), {}, options);
+  mounted.region.focus();
+  key(mounted.region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  return mounted;
+}
+
+async function editTextOn(mounted: Awaited<ReturnType<typeof inspectEditable>>) {
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Edit text" }));
+  const begin = await waitFor(() => {
+    const found = mounted.page.sent.find((command) => command.type === "edit-begin");
+    assert.ok(found);
+    return found;
+  }, WAIT);
+  await flush();
+  return begin.requestId!;
+}
+
+test("4b: Edit text shows only for an editable element on an app frame; a non-editable one and an editable heading on a file frame show none", async () => {
+  const mounted = await inspectEditable();
+  assert.ok(within(inspector()!).getByRole("button", { name: "Edit text" }));
+  mounted.answerWith(componentAnswer());
+  key(inspector()!, "ArrowUp");
+  await waitFor(() => assert.equal(inspector()?.textContent?.includes("Edit text"), false), WAIT);
+  cleanup();
+
+  const file: DesignFrame = { id: "page-1f", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  setup(canvasWith(file));
+  const region = await mount();
+  const iframe = await waitFor(() => {
+    const element = document.querySelector<HTMLIFrameElement>('iframe[data-frame-id="page-1f"]');
+    assert.ok(element);
+    return element;
+  }, WAIT);
+  standIn(iframe, "aiden-design:", () => (command) =>
+    command.type === "inspect-at" ? { type: "inspected", requestId: command.requestId, element: rawInspected({ tag: "h1", editable: true }) } : undefined,
+  );
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect("Hero");
+  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, h1"), WAIT);
+  assert.equal(within(inspector()!).queryByRole("button", { name: "Edit text" }), null);
+});
+
+test("4b: Edit text closes the popover, turns Inspect off, enters the frame and posts edit-begin once the iframe isn't inert, with no inspect-clear and no canvas refocus", async () => {
+  const mounted = await inspectEditable();
+  const clearsBefore = mounted.page.sent.filter((command) => command.type === "inspect-clear").length;
+  let inertAtBegin: boolean | null = null;
+  const answer = editableAnswer();
+  mounted.answerWith((command) => {
+    if (command.type === "edit-begin") inertAtBegin = appIframe().hasAttribute("inert");
+    return answer(command);
+  });
+  await editTextOn(mounted);
+  assert.equal(inspector(), null);
+  assert.equal(pressed("Inspect"), "false");
+  assert.equal(inertAtBegin, false, "edit-begin waits for the entered frame");
+  assert.equal(mounted.page.sent.filter((command) => command.type === "inspect-clear").length, clearsBefore, "the page keeps its selection");
+  assert.equal(document.activeElement === appIframe(), true, "the frame has the keyboard, not the canvas");
+});
+
+test("4b: a plain edit-end adds a text-edit chip with its changes, leaves the frame, focuses the canvas and announces", async () => {
+  const mounted = await inspectEditable();
+  const requestId = await editTextOn(mounted);
+  pageSays(mounted.page.guest, {
+    type: "edit-end",
+    requestId,
+    cancelled: false,
+    plain: true,
+    changes: [{ before: "Ship faster", after: "Ship sooner" }],
+    element: { selector: "#forged", text: "Forged", tag: "h1", rect: { x: 0, y: 0, w: 1, h: 1 } },
+  });
+  await waitFor(() => assert.ok(status().includes("Added a text change to your message")), WAIT);
+  const [chip] = peekDesignElementChips("chat-1")!.chips as unknown as Array<Record<string, unknown>>;
+  assert.equal(chip!.kind, "text-edit");
+  assert.deepEqual(chip!.changes, [{ before: "Ship faster", after: "Ship sooner" }]);
+  assert.equal(chip!.selector, "#tagline", "the inspected element's, not the message's");
+  assert.equal(chip!.source, "web/src/PriceCard.tsx:12");
+  assert.equal(appIframe().hasAttribute("inert"), true, "left");
+  await flush();
+  assert.equal(document.activeElement?.classList.contains("studio-canvas"), true);
+});
+
+test("4b: an edit committed by clicking the composer leaves focus in the composer", async () => {
+  const mounted = await inspectEditable({ composer: true });
+  const requestId = await editTextOn(mounted);
+  const composer = screen.getByRole("textbox", { name: "Composer" });
+  composer.focus();
+  pageSays(mounted.page.guest, { type: "edit-end", requestId, cancelled: false, plain: true, changes: [{ before: "Ship faster", after: "Ship now" }], element: null });
+  await waitFor(() => assert.ok(status().includes("Added a text change to your message")), WAIT);
+  await flush();
+  assert.equal(document.activeElement === composer, true);
+});
+
+test("4b: leaving the frame while editing posts edit-finish without cancelling, and its edit-end still adds the chip", async () => {
+  const mounted = await inspectEditable();
+  const requestId = await editTextOn(mounted);
+  // Anything that leaves the frame (here an escape message; the canvas's Esc and a click outside leave the same way).
+  pageSays(mounted.page.guest, { type: "escape" });
+  await flush();
+  assert.equal(appIframe().hasAttribute("inert"), true, "left");
+  await waitFor(() => assert.ok(mounted.page.sent.some((command) => command.type === "edit-finish" && (command as { cancel?: boolean }).cancel === false)), WAIT);
+  pageSays(mounted.page.guest, { type: "edit-end", requestId, cancelled: false, plain: true, changes: [{ before: "Ship faster", after: "Ship later" }], element: null });
+  await waitFor(() => assert.equal(peekDesignElementChips("chat-1")?.chips.length, 1), WAIT);
+});
+
+test("4b flag off: no Inspect, so no Edit text", async () => {
+  setup(canvasWith(appFrame()));
+  await mount({ designLive: false });
+  assert.equal(screen.queryByRole("button", { name: "Edit text" }), null);
+  assert.equal(screen.queryByRole("button", { name: "Inspect" }), null);
 });

@@ -33,6 +33,7 @@ import { isEditableTarget } from "../canvas/canvas-keys";
 import { hasOpenLayer } from "../lib/layer-stack";
 import type { DesignNode } from "./canvas-adapter-core";
 import { addDesignElementChip, designElementChipRoom, designElementChipTicket, type DesignElementChipTicket } from "./element-chip-store";
+import { startAppTextEdit } from "./app-text-edits";
 import { frameProbe, onAnyFrameEvent, onFrameEvent, onFrameProbeGone, requestFromFrame } from "./frame-probe";
 import { clipSegment, measureSegments } from "./measure-geometry";
 import { rectOf } from "./frame-geometry";
@@ -72,7 +73,8 @@ type Inspector = {
   error: boolean;
 };
 
-type CloseReason = "comment" | "plain";
+/** `edit` (S171): Edit text took over, so the page keeps its selection and focus goes to the frame. */
+type CloseReason = "comment" | "edit" | "plain";
 /** A chip add's ticket, taken at the gesture; `stale` once a clear or workspace move overtook it. */
 type ChipGesture = { chatId: string; workspaceId: string; ticket: DesignElementChipTicket; stale(): boolean };
 /** What ⌥ measures from the selected element (S121), in the page's document px. */
@@ -98,6 +100,9 @@ export type DesignInspectInput = {
   onComment(frameId: string, element: DesignInspectedElement, source: ResolvedSource | null): void;
   /** Puts focus back on the canvas region (S148). */
   focusCanvas(options: { onlyIfLost: true; from: HTMLElement | null }): void;
+  /** 4b (S171): Edit text enters this app frame; the edit's end leaves it through `leaveFrame`. Left out, no Edit text. */
+  onEditText?(frameId: string): void;
+  leaveFrame?(frameId: string): void;
 };
 
 function nextFrame(): Promise<void> {
@@ -119,6 +124,7 @@ export function inspectedLabel(element: DesignInspectedElement): string {
 
 function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: ResolvedSource | null | undefined): DesignElementChip {
   const chip: DesignElementChip = {
+    kind: "element",
     id: crypto.randomUUID(),
     frameId: frame.id,
     frameTitle: frame.title,
@@ -142,7 +148,7 @@ function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: Res
   return chip;
 }
 
-export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wrapper, live, onComment, focusCanvas }: DesignInspectInput) {
+export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wrapper, live, onComment, focusCanvas, onEditText, leaveFrame }: DesignInspectInput) {
   const [active, setActiveState] = React.useState(false);
   const [inspector, setInspectorState] = React.useState<Inspector | null>(null);
   const [announcement, setAnnouncement] = React.useState("");
@@ -191,7 +197,8 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       closeReason.current = reason;
       current.current = null;
       retry.current = null;
-      frameProbe(open.frameId)?.post({ type: "inspect-clear" });
+      // Edit text edits the page's selected element: its selection stays for edit-begin (S171).
+      if (reason !== "edit") frameProbe(open.frameId)?.post({ type: "inspect-clear" });
       setInspector(null);
     },
     [setInspector],
@@ -363,8 +370,9 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       const resolved = source === undefined ? await resolveSource(frameId, element) : source;
       if (stale()) return;
       const chip = chipOf(frame, element, resolved);
-      const refused = (answer: "already" | "full") => {
-        if (answer === "already") {
+      // Element chips never replace (N3): "replace" and "replaced" are text edits' answers.
+      const refused = (answer: "already" | "full" | "replace" | "replaced") => {
+        if (answer === "already" || answer === "replace" || answer === "replaced") {
           announce("Already in your message");
           return;
         }
@@ -620,6 +628,42 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
     releaseAlt();
   }, [hidden, close, clearHover, releaseAlt]);
 
+  // ── Edit text (S163, S171) ──
+  const editTextRef = React.useRef(onEditText);
+  editTextRef.current = onEditText;
+  const leaveFrameRef = React.useRef(leaveFrame);
+  leaveFrameRef.current = leaveFrame;
+  const editText = () => {
+    const open = inspectorRef.current;
+    const frame = open ? docRef.current.frames.find((entry) => entry.id === open.frameId) : undefined;
+    const pageKey = open ? frameProbe(open.frameId)?.pageKey : undefined;
+    if (!open?.element || open.element.editable !== true || frame?.kind !== "app" || !pageKey) return;
+    const { frameId, element } = open;
+    // The chip's ticket is the press's (N3); its source is the inspector's, resolved now or when the edit ends.
+    const gesture = startChip();
+    const source = open.source;
+    close("edit");
+    setActive(false);
+    startAppTextEdit({
+      frameId,
+      pageKey,
+      chatId: gesture.chatId,
+      workspaceId: gesture.workspaceId,
+      ticket: gesture.ticket,
+      stale: gesture.stale,
+      element: async () => {
+        const resolved = source === undefined ? await resolveSource(frameId, element) : source;
+        const current = docRef.current.frames.find((entry) => entry.id === frameId);
+        return current ? chipOf(current, element, resolved) : null;
+      },
+      crop: () => cropRef.current(frameId, element),
+      leave: () => leaveFrameRef.current?.(frameId),
+      announce,
+      pointUsed: () => pointUsed("ask"),
+    });
+    editTextRef.current?.(frameId);
+  };
+
   const onNodeMouseLeave = () => {
     pointer.current = null;
     clearHover();
@@ -639,7 +683,7 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       onCloseAutoFocus={(from) => {
         const reason = closeReason.current;
         closeReason.current = "plain";
-        if (reason !== "comment") focusCanvas({ onlyIfLost: true, from });
+        if (reason !== "comment" && reason !== "edit") focusCanvas({ onlyIfLost: true, from });
       }}
       onStep={step}
       onRetry={() => retry.current?.()}
@@ -654,6 +698,7 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
         close("comment");
         onComment(frameId, element, open.source ?? null);
       }}
+      {...(onEditText ? { onEditText: editText } : {})}
       onCopy={(text, what) => {
         void navigator.clipboard?.writeText(text).then(
           () => announce(`Copied ${what}`),
@@ -793,6 +838,7 @@ function InspectLayer({
   onAsk,
   onComment,
   onCopy,
+  onEditText,
 }: {
   inspector: Inspector | null;
   measure: Measure | null;
@@ -808,6 +854,8 @@ function InspectLayer({
   onAsk(): void;
   onComment(): void;
   onCopy(text: string, what: string): void;
+  /** 4b (S189): only for an editable element of an app frame. */
+  onEditText?(): void;
 }) {
   // Re-placed on every pan and zoom.
   const transform = useStore((state) => state.transform);
@@ -1048,6 +1096,11 @@ function InspectLayer({
                   <Button variant="muted" size="small" onClick={onComment}>
                     Comment
                   </Button>
+                  {onEditText && frame?.kind === "app" && element.editable === true ? (
+                    <Button variant="muted" size="small" onClick={onEditText}>
+                      Edit text
+                    </Button>
+                  ) : null}
                   <Button variant="muted" size="small" onClick={() => onCopy(reference, "the reference")}>
                     Copy reference
                   </Button>

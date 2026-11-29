@@ -7,6 +7,7 @@
   {"rule":"network-allowlist","file":"scripts/update-model-capabilities.mjs","reason":"npm run models:refresh and the release refresh contact models.dev."},
   {"rule":"literal-motion","file":"renderer/styles.css","reason":"Deliberate one-offs: activity-mark loops (shared timing with iOS and Android, docs/activity-marks.md), the image-scan choreography, the Live trigger lift and the reasoning body row growth.","max":12},
   {"rule":"no-source-grep-test","file":"main/handlers/aiden-remote.test.ts","reason":"legacy; replace with behavioral test"},
+  {"rule":"no-source-grep-test","file":"tests/e2e/design-live-feedback.spec.ts","reason":"Edits the seeded workspace copy of tests/fixtures/design-live-app (pricing.css, Home.tsx, Probe.tsx) to drive saves and HMR in the live app; it reads no production source."},
   {"rule":"no-source-grep-test","file":"main/handlers/attachments.contract.test.ts","reason":"legacy; replace with behavioral test"},
   {"rule":"no-source-grep-test","file":"main/handlers/bots-platform-contract.test.ts","reason":"legacy; replace with behavioral test"},
   {"rule":"no-source-grep-test","file":"main/handlers/bots.contract.test.ts","reason":"legacy; replace with behavioral test"},

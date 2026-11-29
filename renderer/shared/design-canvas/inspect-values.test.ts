@@ -197,3 +197,12 @@ test("elementReference leaves out unknown parts", () => {
   assert.equal(elementReference({ selector: "#hero", place: "design/home.html" }), "#hero · design/home.html");
   assert.equal(elementReference({ component: "A\nB", selector: "x\u2028y", place: "/" }), "A B · x y · /");
 });
+
+test("editable is kept only as true", () => {
+  const base = { selector: "main > h1", tag: "h1", text: "Pricing", rect: { x: 0, y: 0, w: 10, h: 10 }, crumbs: [], values: {} };
+  assert.equal(parseInspectedElement({ ...base, editable: true })?.editable, true);
+  for (const editable of [false, "true", 1, null]) {
+    assert.equal("editable" in (parseInspectedElement({ ...base, editable }) ?? {}), false, String(editable));
+  }
+  assert.equal("editable" in (parseInspectedElement(base) ?? {}), false);
+});

@@ -1666,3 +1666,45 @@ test("4c: flag off: kept measurements in the document aren't drawn or located", 
   assert.equal(document.querySelector(".design-kept-measure-line"), null);
   assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false);
 });
+
+// ── Phase 4b (S164, S182): the minimap's error tint ──
+
+test("4b: with the minimap on, an app frame with an error has the error class in the minimap and loses it when the error clears", async () => {
+  const { notePageError, noteFrameSignal, PAGE_ERROR_CLEAR_MS } = await import("./app-frame-feedback");
+  measureCanvasAt1000x800();
+  const app: DesignFrame = {
+    id: "app-err",
+    kind: "app",
+    title: "Pricing",
+    appRoot: ".",
+    route: "/pricing",
+    viewport: { width: 1280, height: 800 },
+    scale: 0.5,
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    pageId: "page-1",
+    createdBy: "aiden",
+  } as DesignFrame;
+  const note: DesignFrame = { id: "note-1", kind: "note", title: "Note", text: "hi", x: 700, y: 0, w: 200, h: 200, pageId: "page-1", createdBy: "person" } as DesignFrame;
+  setup(canvasWith(app, note), {
+    "designApp:status:get": () => ({ workspaceId: "workspace-1", target: "single", apps: [], candidates: [], chosen: [] }),
+  });
+  const region = await mount({ designLive: true });
+  region.focus();
+  fireEvent.keyDown(region, { key: "m", code: "KeyM" });
+  const minimap = await waitFor(() => {
+    const found = document.querySelector(".react-flow__minimap");
+    assert.ok(found);
+    return found;
+  }, SAVE_WAIT);
+  const tinted = () => Array.from(minimap.querySelectorAll(".design-minimap-error")).length;
+  await waitFor(() => assert.ok(minimap.querySelectorAll(".react-flow__minimap-node").length >= 1), SAVE_WAIT);
+  assert.equal(tinted(), 0);
+  act(() => notePageError("app-err", { origin: "page", kind: "error", message: "Boom", more: 0 }, performance.now()));
+  await waitFor(() => assert.equal(tinted(), 1), SAVE_WAIT);
+  act(() => noteFrameSignal("app-err", "hmr", performance.now()));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, PAGE_ERROR_CLEAR_MS + 100)));
+  await waitFor(() => assert.equal(tinted(), 0), SAVE_WAIT);
+});

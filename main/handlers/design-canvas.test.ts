@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import test, { type TestContext } from "node:test";
+import { DesignAppFrameErrors } from "../services/design-canvas/app-frames/app-frame-errors.js";
 import {
   appRouteKey,
   DESIGN_CANVAS_LIMITS,
@@ -2447,7 +2448,10 @@ test("3c: with the live flag off or no Trash, both page-file actions answer unav
 
 // ---- designCanvas:elementSource (design mode v2 Phase 4a, S120, S143) ----
 
-async function elementSourceFixture(t: TestContext, options: { live?: boolean; chats?: Record<string, DesignCanvasChat> } = {}) {
+async function elementSourceFixture(
+  t: TestContext,
+  options: { live?: boolean; chats?: Record<string, DesignCanvasChat>; errors?: DesignAppFrameErrors } = {},
+) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-element-source-handler-"));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));
   await fs.mkdir(path.join(workspace, "web", "src"), { recursive: true });
@@ -2465,6 +2469,7 @@ async function elementSourceFixture(t: TestContext, options: { live?: boolean; c
         snapshot: async (workspaceId): Promise<DesignAppsSnapshot> => ({ workspaceId, target: "single", apps: [], candidates: [], chosen: [] }),
         appForOrigin: () => undefined,
       },
+      ...(options.errors ? { errors: options.errors } : {}),
     },
   });
   await result.invoke("designCanvas:save", "chat-1", { ...appPage, frames: [...appPage.frames, page] }, 0);
@@ -2520,6 +2525,91 @@ test("elementSource refuses a Bot's chat and a chat out of design mode", async (
     const answer = await invoke("designCanvas:elementSource", chatId, { frameId: "app-1", path: "src/Pricing.tsx" }).catch(() => ({ error: "unavailable" }));
     assert.deepEqual(answer, { error: "unavailable" }, chatId);
   }
+});
+
+// ---- designCanvas:appFrameError (design mode v2 Phase 4b, S162, S181) ----
+
+async function appFrameErrorFixture(t: TestContext, options: { live?: boolean; resolve?: Promise<void> } = {}) {
+  const errors = new DesignAppFrameErrors();
+  errors.syncStatus({ workspaceId: "workspace-1", apps: [{ appRoot: "web", phase: "running" } as DesignAppsSnapshot["apps"][number]] });
+  const result = await elementSourceFixture(t, { ...(options.live === undefined ? {} : { live: options.live }), errors });
+  return { ...result, errors };
+}
+
+test("appFrameError stores a report for an app frame on the chat's canvas with its at resolved", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t);
+  const answer = await invoke("designCanvas:appFrameError", "chat-1", {
+    frameId: "app-1",
+    route: "/pricing",
+    error: { origin: "page", message: "Boom", at: { path: "src/Pricing.tsx", line: 3 }, more: 2 },
+  });
+  assert.equal(answer, "ok");
+  assert.deepEqual(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), {
+    origin: "page",
+    message: "Boom",
+    source: "web/src/Pricing.tsx:3",
+    more: 2,
+    appRoot: "web",
+  });
+  assert.equal(await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: null }), "ok");
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined, "null clears");
+});
+
+test("appFrameError stores an at that doesn't resolve without a source", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t);
+  for (const at of [{ path: "src/Missing.tsx", line: 1 }, { path: ".env", line: 1 }]) {
+    await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "Boom", at } });
+    assert.deepEqual(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), { origin: "page", message: "Boom", appRoot: "web" }, at.path);
+  }
+});
+
+test("appFrameError refuses a frame not on the canvas, a file frame, another route, a server origin or a 501-character message", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t);
+  const requests = [
+    { frameId: "elsewhere", route: "/pricing", error: { origin: "page", message: "Boom" } },
+    { frameId: "page-frame", route: "/pricing", error: { origin: "page", message: "Boom" } },
+    { frameId: "app-1", route: "/about", error: { origin: "page", message: "Boom" } },
+    { frameId: "app-1", route: "/pricing", error: { origin: "server", message: "Boom" } },
+    { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "x".repeat(501) } },
+    { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "Boom", more: -1 } },
+    { frameId: "app-1", route: "/pricing" },
+  ];
+  for (const request of requests) {
+    assert.deepEqual(await invoke("designCanvas:appFrameError", "chat-1", request), { error: "unavailable" }, JSON.stringify(request).slice(0, 80));
+  }
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined);
+  assert.equal(errors.errorFor("workspace-1", { id: "page-frame", route: "/pricing" }), undefined);
+});
+
+test("appFrameError drops a report whose app restarted while its source resolved", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t);
+  // The run ends and a new one starts right after the handler noted it, while the resolve runs.
+  const runOf = errors.runOf.bind(errors);
+  let noted = false;
+  errors.runOf = (workspaceId, appRoot) => {
+    const run = runOf(workspaceId, appRoot);
+    if (!noted) {
+      noted = true;
+      errors.syncStatus({ workspaceId: "workspace-1", apps: [] });
+      errors.syncStatus({ workspaceId: "workspace-1", apps: [{ appRoot: "web", phase: "running" } as DesignAppsSnapshot["apps"][number]] });
+    }
+    return run;
+  };
+  const answer = await invoke("designCanvas:appFrameError", "chat-1", {
+    frameId: "app-1",
+    route: "/pricing",
+    error: { origin: "page", message: "Boom", at: { path: "src/Pricing.tsx", line: 3 } },
+  });
+  assert.equal(answer, "ok");
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined);
+});
+
+test("appFrameError answers unavailable with the flag off and stores nothing", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t, { live: false });
+  assert.deepEqual(await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "Boom" } }), {
+    error: "unavailable",
+  });
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined);
 });
 
 // ---- designCanvas:pointUsed (design mode v2 Phase 4a, S127) ----

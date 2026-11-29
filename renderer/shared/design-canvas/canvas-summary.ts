@@ -265,6 +265,11 @@ export type CanvasFrameSummary = {
   live?: boolean;
   /** app (3b, S85): requests its live mounts blocked, which canvas_read adds when not 0. */
   blocked?: number;
+  /**
+   * app (4b, S162): its page's or load's error, or its crashed server's, which
+   * canvas_read adds. `source` is main's `path` or `path:line`.
+   */
+  error?: { origin: "page" | "load" | "server"; message: string; source?: string; more?: number };
   openComments?: number;
 };
 

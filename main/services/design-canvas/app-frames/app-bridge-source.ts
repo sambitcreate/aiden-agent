@@ -19,13 +19,25 @@
 //   and after each `pushState`, `replaceState` and `popstate`;
 // - `error` {kind, message, at?}: a thrown error, an unhandled rejection, the
 //   Vite or Next.js error overlay, or a module that failed to load. The message
-//   is at most 500 characters; `at` is the first stack frame on the frame's own
-//   origin, as a path relative to it and a line;
+//   is at most 500 characters; `at` is the first app frame of the stack on the
+//   frame's own origin, as a path relative to it, with the line only when the
+//   module's inline source map gave one (Phase 4b, S157). Errors post in throw
+//   order, each after at most 1 s of mapping (S177);
 // - `hmr` {}: Vite applied an update (D13);
 // - `breakpoints` {widths}: the page's viewport-width breakpoints (Phase 3c,
 //   S91), read from its same-origin style rules at `ready` (on `load`) and
 //   after each Vite update, sent only when the list changed;
-// - `escape` {}: an unmodified Escape keydown, so the canvas can leave the frame;
+// - `escape` {}: an unmodified Escape keydown, so the canvas can leave the
+//   frame; never while a text edit is open (S172);
+// - `settled` {requestId, changed}: the answer to `expect-update` (Phase 4b,
+//   S153, S176): changed once the DOM went quiet for 400 ms after a mutation
+//   newer than both the request's look-back and the last one reported, or at
+//   5 s; childList and text changes only, never the bridge's own nodes, error
+//   overlays or a text edit (S170, S186);
+// - `edit-start` {requestId, element} and `edit-end` {requestId, cancelled,
+//   plain, changes, text?, element}: a text edit the canvas began with
+//   `edit-begin`, echoing its id, after the page is put back (S163, S172,
+//   S173). Nothing posts edit-* unasked, and a double-click edits nothing;
 // - `source` {requestId, component?, owners, path?, line?}: the React
 //   component under a point (D14);
 // - `picked` {requestId, element, point, source}: the pick core's element and
@@ -44,10 +56,15 @@
 //   `inspect-clear` (Phase 4a);
 // - `source-at` {requestId, x, y};
 // - `set-scheme` {dark}: sets `color-scheme`, `data-theme="dark"` and
-//   `class="dark"` on `<html>`, and puts back exactly what it changed when off.
+//   `class="dark"` on `<html>`, and puts back exactly what it changed when off;
+// - `expect-update` {requestId, sinceMs} (Phase 4b, S153);
+// - `edit-begin` {requestId}: edit the inspector's selected element's words;
+//   Enter or blur commits, Esc cancels (S171, S172);
+// - `edit-finish` {cancel}: the canvas ended the edit (leaving the frame).
 
 import { DESIGN_BRIDGE_CORE_SOURCE } from "../bridge-core-source.js";
 import { INSPECT_CORE_PAGE_HELPERS, INSPECT_CORE_SOURCE } from "../inspect-core-source.js";
+import { TEXT_EDIT_CORE_PAGE_HELPERS, TEXT_EDIT_CORE_SOURCE } from "../text-edit-core-source.js";
 import { REACT_SOURCE_WALK_SOURCE } from "./react-source-walk.js";
 
 export const APP_BRIDGE_PREFIX = "aiden-app:";
@@ -289,7 +306,6 @@ export const APP_BRIDGE_SOURCE = `(nonce, importer) => {
 ${DESIGN_BRIDGE_CORE_SOURCE}
   const MAX_ROUTE = 2048;
   const MAX_MESSAGE = 500;
-  const MAX_PATH = 512;
   const origin = () => {
     try {
       return String(window.location.origin);
@@ -304,43 +320,39 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     } catch {}
     return text.slice(0, max);
   };
-  // A path on the frame's own origin, relative to it, that the canvas may show
-  // and Phase 4 may resolve under the app root.
-  const ownPath = (url) => {
-    let parsed;
-    try {
-      parsed = new window.URL(url);
-    } catch {
-      return null;
+  const reactWalk = ${REACT_SOURCE_WALK_SOURCE};
+  // The walk passes an AbortSignal and aborts it after 1 s (S148).
+  const fetchText = (url, signal) =>
+    window.fetch(url, signal ? { credentials: "same-origin", signal } : { credentials: "same-origin" }).then((response) => response.text());
+
+  // Errors (Phase 4b, S157, S177): each takes its place in line at once, its
+  // stack is mapped to the app's own source (at most 1 s), and posts leave in
+  // throw order. A page that throws without end can't grow the line past 256.
+  const MAX_WAITING = 256;
+  const waiting = new Map();
+  let nextReport = 0;
+  let nextPost = 0;
+  const postReports = () => {
+    while (waiting.has(nextPost)) {
+      const payload = waiting.get(nextPost);
+      waiting.delete(nextPost);
+      nextPost += 1;
+      send("error", payload);
     }
-    if (parsed.origin !== origin()) return null;
-    let path;
-    try {
-      path = decodeURIComponent(parsed.pathname);
-    } catch {
-      return null;
-    }
-    if (/^\\/(?:@fs|@id|node_modules)\\//.test(path) || path.split("/").indexOf("..") !== -1 || path.indexOf("\\\\") !== -1) return null;
-    path = path.replace(/^\\/+/, "");
-    return path && path.length <= MAX_PATH ? path : null;
-  };
-  const atOf = (stack) => {
-    const lines = cut(stack, 20000).split("\\n");
-    for (const line of lines) {
-      const match = /((?:https?):\\/\\/[^\\s()]+?):(\\d+):(\\d+)\\)?\\s*$/.exec(line);
-      if (!match) continue;
-      const path = ownPath(match[1]);
-      const number = Number(match[2]);
-      // A dependency's or another origin's frame is skipped for the app's own code below it.
-      if (path && Number.isInteger(number) && number > 0) return { path, line: number };
-    }
-    return null;
   };
   const report = (kind, message, stack) => {
+    if (nextReport - nextPost >= MAX_WAITING) return;
+    const order = nextReport;
+    nextReport += 1;
     const payload = { kind, message: cut(message, MAX_MESSAGE) };
-    const at = stack ? atOf(stack) : null;
-    if (at) payload.at = at;
-    send("error", payload);
+    const mapped = stack
+      ? Promise.resolve().then(() => reactWalk.mapStack(stack, origin(), fetchText)).catch(() => null)
+      : Promise.resolve(null);
+    mapped.then((at) => {
+      if (at && typeof at.path === "string") payload.at = at.line ? { path: at.path, line: at.line } : { path: at.path };
+      waiting.set(order, payload);
+      postReports();
+    });
   };
 
   // Breakpoints (S91): an unchanged list, or no breakpoints from the start,
@@ -443,13 +455,84 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     report("overlay", overlayText(node) || (tag === "vite-error-overlay" ? "Vite error overlay" : "Next.js error overlay"));
   };
   for (const node of doc.querySelectorAll("vite-error-overlay, nextjs-portal")) checkOverlay(node);
+
+  // Mutations (Phase 4b, S153, S170, S176, S186): childList and text changes
+  // count; records in or of an error overlay or the bridge's own nodes don't,
+  // and neither does anything while a text edit is open or what the text-edit
+  // core does (it drains the observer before it returns).
+  let lastMutationAt = 0;
+  let lastReportedMutationAt = 0;
+  const expecting = new Map();
+  const MAX_EXPECTING = 32;
+  const QUIET_MS = 400;
+  const EXPECT_MS = 5000;
+  const MAX_SINCE_MS = 2500;
+  const quietNode = (node) => {
+    for (let at = node; at; at = at.parentNode) {
+      if (at.nodeType !== 1) continue;
+      const tag = tagOf(at);
+      if (tag === "vite-error-overlay" || tag === "nextjs-portal") return true;
+      if (typeof at.hasAttribute === "function" && at.hasAttribute("data-aiden-bridge")) return true;
+    }
+    return false;
+  };
+  const counts = (record) => {
+    if (quietNode(record.target)) return false;
+    if (record.type !== "childList") return true;
+    const nodes = Array.prototype.slice.call(record.addedNodes).concat(Array.prototype.slice.call(record.removedNodes));
+    return nodes.length === 0 || !nodes.every((node) => node.nodeType === 1 && quietNode(node));
+  };
+  const noteMutation = () => {
+    lastMutationAt = Date.now();
+    for (const wait of expecting.values()) wait.arm();
+  };
+  let textEdit = null;
+  const takeRecords = (records, count) => {
+    let changed = false;
+    for (const record of records) {
+      for (const node of record.addedNodes) checkOverlay(node);
+      if (count && !changed && counts(record)) changed = true;
+    }
+    if (changed) noteMutation();
+  };
+  let observer = null;
   if (typeof window.MutationObserver === "function" && doc.documentElement) {
-    new window.MutationObserver((records) => {
-      for (const record of records) {
-        for (const node of record.addedNodes) checkOverlay(node);
-      }
-    }).observe(doc.documentElement, { childList: true, subtree: true });
+    observer = new window.MutationObserver((records) => takeRecords(records, !(textEdit && textEdit.editing())));
+    observer.observe(doc.documentElement, { childList: true, characterData: true, subtree: true });
   }
+  const drain = () => {
+    if (!observer) return;
+    try {
+      takeRecords(observer.takeRecords(), false);
+    } catch {}
+  };
+  const expectUpdate = (data) => {
+    const requestId = data.requestId;
+    if (typeof requestId !== "string" || !requestId || requestId.length > 128 || expecting.has(requestId)) return;
+    if (expecting.size >= MAX_EXPECTING) return;
+    const since = typeof data.sinceMs === "number" && isFinite(data.sinceMs) ? Math.min(Math.max(data.sinceMs, 0), MAX_SINCE_MS) : 0;
+    const floor = Math.max(Date.now() - since, lastReportedMutationAt);
+    let quiet = null;
+    const answer = (changed) => {
+      if (!expecting.has(requestId)) return;
+      expecting.delete(requestId);
+      clearTimeout(quiet);
+      clearTimeout(deadline);
+      if (changed) lastReportedMutationAt = Math.max(lastReportedMutationAt, lastMutationAt);
+      send("settled", { requestId, changed });
+    };
+    const deadline = setTimeout(() => answer(lastMutationAt > Math.max(floor, lastReportedMutationAt)), EXPECT_MS);
+    const wait = {
+      arm: () => {
+        clearTimeout(quiet);
+        quiet = null;
+        if (!(lastMutationAt > Math.max(floor, lastReportedMutationAt))) return;
+        quiet = setTimeout(() => answer(true), Math.max(0, QUIET_MS - (Date.now() - lastMutationAt)));
+      },
+    };
+    expecting.set(requestId, wait);
+    wait.arm();
+  };
 
   // HMR (D13): only the page's own Vite client, on the frame's own origin.
   try {
@@ -469,6 +552,19 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
   } catch {}
 
   doc.addEventListener("keydown", (event) => {
+    if (textEdit && textEdit.editing()) {
+      // While editing, Esc cancels and Enter commits; neither leaves the frame (S172).
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finishTextEdit(true);
+      } else if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        finishTextEdit(false);
+      }
+      return;
+    }
     if (event.key === "Escape" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) send("escape", {});
   }, true);
 
@@ -509,10 +605,6 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     }
   };
 
-  const reactWalk = ${REACT_SOURCE_WALK_SOURCE};
-  // The walk passes an AbortSignal and aborts it after 1 s (S148).
-  const fetchText = (url, signal) =>
-    window.fetch(url, signal ? { credentials: "same-origin", signal } : { credentials: "same-origin" }).then((response) => response.text());
   const walkOf = (element) =>
     Promise.resolve()
       .then(() => reactWalk.walk(element, origin(), fetchText))
@@ -520,7 +612,47 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
 
   // Inspect (Phase 4a): the values are read at once, so a later scroll or DOM
   // change can't move them; the walk's source joins them when it answers.
-  const inspector = (${INSPECT_CORE_SOURCE})(window, ${INSPECT_CORE_PAGE_HELPERS});
+  // Text edits (Phase 4b, S163, S172): the shared core, which puts the page
+  // back after any end and drains the observer before it returns.
+  textEdit = (${TEXT_EDIT_CORE_SOURCE})(window, ${TEXT_EDIT_CORE_PAGE_HELPERS}, { drain });
+  const inspector = (${INSPECT_CORE_SOURCE})(window, ${INSPECT_CORE_PAGE_HELPERS}, { editable: (element) => textEdit.editableAt(element) });
+  let editRequest = null;
+  const describeEdited = (element) => {
+    const found = describe(element);
+    delete found.sourcePath;
+    return found;
+  };
+  const beginTextEdit = (data) => {
+    const requestId = data.requestId;
+    if (typeof requestId !== "string" || !requestId || requestId.length > 128 || textEdit.editing()) return;
+    const element = inspector.selected();
+    if (!element || !textEdit.begin(element)) return;
+    editRequest = requestId;
+    // The inspector's own outlines go; the edit outline marks the element (S171).
+    outline("hover", null);
+    send("edit-start", { requestId, element: describeEdited(element) });
+  };
+  function finishTextEdit(cancel) {
+    const element = textEdit.element();
+    const result = textEdit.finish(cancel);
+    const requestId = editRequest;
+    editRequest = null;
+    if (!result || !element || requestId === null) return;
+    send("edit-end", Object.assign({ requestId }, result, { element: element.isConnected ? describeEdited(element) : null }));
+  }
+  doc.addEventListener("paste", (event) => textEdit.paste(event), true);
+  window.addEventListener("click", (event) => {
+    // A link or button being edited is words: a click in it (or a Space on an
+    // edited button) neither leaves the page nor reaches the page's handlers.
+    const element = textEdit.element();
+    if (!element || !element.contains(event.target)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  doc.addEventListener("focusout", (event) => {
+    const element = textEdit.element();
+    if (element && event.target === element) finishTextEdit(false);
+  }, true);
   const sendInspected = (requestId, element, found) => {
     if (!found) {
       send("inspected", { requestId, element: null });
@@ -587,6 +719,9 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     if (inspectCommand(type, data) || handleCore(type, data)) return;
     if (type === "source-at") sourceAt(data);
     else if (type === "set-scheme") setScheme(data.dark === true);
+    else if (type === "expect-update") expectUpdate(data);
+    else if (type === "edit-begin") beginTextEdit(data);
+    else if (type === "edit-finish") finishTextEdit(data.cancel === true);
   });
 }`;
 

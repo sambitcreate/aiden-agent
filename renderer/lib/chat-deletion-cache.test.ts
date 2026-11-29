@@ -25,7 +25,7 @@ test("successful deletion removes the exact transcript and tombstones late termi
     queue.add({ id: "queued", text: "unsent", attachments: [] });
     saveComposerDraftText("deleted-chat", "unsent draft");
     addDesignElementChip("deleted-chat", "ws", {
-      id: "e1", frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: "#a", tag: "div", text: "",
+      kind: "element", id: "e1", frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: "#a", tag: "div", text: "",
     });
 
     await removeDeletedChatFromCache(queryClient, "deleted-chat");

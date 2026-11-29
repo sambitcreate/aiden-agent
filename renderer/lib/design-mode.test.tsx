@@ -248,7 +248,7 @@ test("with the capability off nothing is offered and nothing is saved", () => {
 // or a broadcast deferred behind our own change. Optimistic applies and a
 // failed save's revert never clear.
 const elementChip = (id: string): DesignElementChip => ({
-  id, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", route: "/pricing", look: "light", owners: [], selector: `#${id}`, tag: "h1", text: id,
+  kind: "element", id, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", route: "/pricing", look: "light", owners: [], selector: `#${id}`, tag: "h1", text: id,
 });
 const chipIds = (chatId: string) => peekDesignElementChips(chatId)?.chips.map((entry) => entry.id) ?? [];
 

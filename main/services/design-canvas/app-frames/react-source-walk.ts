@@ -108,7 +108,9 @@ export const REACT_SOURCE_WALK_SOURCE = String.raw`(function () {
     var parsed;
     try { parsed = new URL(url); } catch (error) { return null; }
     if (parsed.origin !== origin) return null;
-    var path = decodeURIComponent(parsed.pathname);
+    var path;
+    // A malformed escape is no path (N5), never a throw.
+    try { path = decodeURIComponent(parsed.pathname); } catch (error) { return null; }
     if (path.indexOf("/@fs/") === 0 || path.indexOf("/@id/") === 0 || path.indexOf("/node_modules/") === 0) return null;
     if (path.split("/").indexOf("..") >= 0 || path.indexOf("\\") >= 0) return null;
     path = path.replace(/^\/+/, "");
@@ -212,6 +214,69 @@ export const REACT_SOURCE_WALK_SOURCE = String.raw`(function () {
       .catch(function () { return { path: path }; });
   }
 
+  // Phase 4b (S157, S177, N5): an error's own source. Its own loop, past
+  // React, Vite client and other-origin frames, over at most 20 000
+  // characters and 64 frames. The parsed map of each module is cached as its
+  // in-flight promise, per exact URL, for the injection's life (16 entries,
+  // oldest out, dropped when it fails); at most 4 fetches run at once, and an
+  // error past that gets its path with no line.
+  var MAX_STACK = 20000;
+  var MAX_FRAMES = 64;
+  var MAX_MAPPINGS = 4;
+  var MAX_CACHED = 16;
+  var CLIENT_FRAME = /(?:\/@vite\/|\/@react-refresh|\/@fs\/|\/@id\/)/;
+  var maps = [];
+  var mapping = 0;
+  function mapOf(fetchText, url) {
+    for (var i = 0; i < maps.length; i++) {
+      if (maps[i].url === url) return maps[i].promise;
+    }
+    if (mapping >= MAX_MAPPINGS) return null;
+    mapping += 1;
+    var entry = { url: url, promise: null };
+    entry.promise = fetchWithin(fetchText, url).then(
+      function (text) {
+        mapping -= 1;
+        return typeof text === "string" ? inlineMap(text) : null;
+      },
+      function (error) {
+        mapping -= 1;
+        var at = maps.indexOf(entry);
+        if (at >= 0) maps.splice(at, 1);
+        throw error;
+      }
+    );
+    maps.push(entry);
+    if (maps.length > MAX_CACHED) maps.shift();
+    return entry.promise;
+  }
+  function mapStack(stack, origin, fetchText) {
+    var text = "";
+    try { text = String(stack === undefined || stack === null ? "" : stack).slice(0, MAX_STACK); } catch (error) { return Promise.resolve(null); }
+    var frames = stackFrames(text).slice(0, MAX_FRAMES);
+    var frame = null;
+    var path = null;
+    for (var i = 0; i < frames.length; i++) {
+      if (REACT_FRAME.test(frames[i].url) || CLIENT_FRAME.test(frames[i].url)) continue;
+      var found = relativePath(origin, frames[i].url);
+      if (!found) continue;
+      frame = frames[i];
+      path = found;
+      break;
+    }
+    if (!frame) return Promise.resolve(null);
+    var request;
+    try { request = mapOf(fetchText, frame.url); } catch (error) { request = null; }
+    if (!request) return Promise.resolve({ path: path });
+    return request.then(
+      function (map) {
+        var mapped = map ? decodeSourceMapLine(map, frame.line, frame.column) : null;
+        return mapped ? { path: path, line: mapped.line } : { path: path };
+      },
+      function () { return { path: path }; }
+    );
+  }
+
   function walk(element, origin, fetchText) {
     var result = { owners: [] };
     var host = fiberOf(element);
@@ -257,7 +322,7 @@ export const REACT_SOURCE_WALK_SOURCE = String.raw`(function () {
     });
   }
 
-  return { walk: walk, decodeSourceMapLine: decodeSourceMapLine };
+  return { walk: walk, decodeSourceMapLine: decodeSourceMapLine, mapStack: mapStack };
 })()`;
 
 type SourceMapLike = { mappings: string; sources: string[] };
@@ -272,11 +337,18 @@ export type ReactSourceResult = {
 type ReactSourceWalk = {
   walk(element: unknown, origin: string, fetchText: (url: string, signal?: AbortSignal) => Promise<string>): Promise<ReactSourceResult>;
   decodeSourceMapLine(map: SourceMapLike, line: number, column: number): { source: string; line: number } | null;
+  /** Phase 4b (S157): the first app frame of an error's stack, its line only when the module's map gave one. */
+  mapStack(stack: unknown, origin: string, fetchText: (url: string, signal?: AbortSignal) => Promise<string>): Promise<{ path: string; line?: number } | null>;
 };
+
+/** A fresh in-page walk, with its own module cache, as one injection has. */
+export function createReactSourceWalk(): ReactSourceWalk {
+  return new Function(`return ${REACT_SOURCE_WALK_SOURCE};`)() as ReactSourceWalk;
+}
 
 let evaluated: ReactSourceWalk | undefined;
 function instance(): ReactSourceWalk {
-  evaluated ??= new Function(`return ${REACT_SOURCE_WALK_SOURCE};`)() as ReactSourceWalk;
+  evaluated ??= createReactSourceWalk();
   return evaluated;
 }
 

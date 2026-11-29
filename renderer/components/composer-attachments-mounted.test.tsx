@@ -1230,6 +1230,7 @@ test("design comments that could not be saved hold the message back and keep the
 // are set on globalThis.
 type ChipStore = typeof import("../design/element-chip-store.js");
 type ChipInput = import("../shared/design-canvas/element-chips.js").DesignElementChip;
+type ErrorChipInput = import("../shared/design-canvas/element-chips.js").DesignErrorChip;
 const chipStore = () => (globalThis as unknown as { __composerChipStore: ChipStore }).__composerChipStore;
 /** Adds a chip from outside the mounted composer, inside act, as the canvas would. */
 const addChip = (...args: Parameters<ChipStore["addDesignElementChip"]>) =>
@@ -1237,6 +1238,7 @@ const addChip = (...args: Parameters<ChipStore["addDesignElementChip"]>) =>
     chipStore().addDesignElementChip(...args);
   });
 const elementChip = (id: string, component = "PriceCard"): ChipInput => ({
+  kind: "element",
   id,
   frameId: "app-1",
   frameTitle: "Pricing",
@@ -1623,5 +1625,52 @@ test("with the flag off or design mode off: no row, and a send carries no elemen
     } finally {
       await composer.cleanup();
     }
+  }
+});
+
+// Phase 4b (S161): error chips in the same row and the same block.
+const serverChip = (id: string, appRoot = "web"): ErrorChipInput => ({
+  kind: "error",
+  id,
+  origin: "server",
+  appRoot,
+  message: "The app's dev server stopped (exit code 1).",
+  logs: ["Error: listen EADDRINUSE: address already in use :::5173", "    at Server.setupListenHandle"],
+});
+
+test("chips of only errors with no text send Please fix this error.", async () => {
+  const composer = await mountDesignComposer();
+  const sends: string[] = [];
+  try {
+    await addChip("design-chat", "ws", serverChip("x1"));
+    await composer.render({ onSend: async (value) => { sends.push(value); } });
+    await composer.press("Send message");
+    assert.deepEqual(sends, ["Please fix this error."]);
+    await addChip("design-chat", "ws", serverChip("x1"));
+    await addChip("design-chat", "ws", serverChip("x2", "docs"));
+    await composer.render({ onSend: async (value) => { sends.push(value); } });
+    await composer.press("Send message");
+    assert.equal(sends[1], "Please fix these errors.");
+  } finally {
+    await composer.cleanup();
+  }
+});
+
+test("a send carries the error entry with its log lines in Design elements.txt", async () => {
+  const composer = await mountDesignComposer();
+  const sends: { text: string; attachments: Attachment[] }[] = [];
+  try {
+    await addChip("design-chat", "ws", serverChip("x1"));
+    await composer.render({ initialText: "fix it", onSend: async (value, attachments) => { sends.push({ text: value, attachments }); } });
+    assert.ok(composer.labels().includes("Remove web server stopped"));
+    await composer.press("Send message");
+    assert.equal(sends[0]!.text, "fix it");
+    assert.deepEqual(sends[0]!.attachments.map((attachment) => attachment.name), ["Design elements.txt"]);
+    const block = sends[0]!.attachments[0]!.text!;
+    assert.match(block, /"note": "Fix this error"/u);
+    assert.match(block, /EADDRINUSE/u);
+    assert.match(block, /"origin": "server"/u);
+  } finally {
+    await composer.cleanup();
   }
 });

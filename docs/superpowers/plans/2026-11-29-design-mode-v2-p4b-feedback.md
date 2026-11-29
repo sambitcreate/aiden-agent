@@ -1509,4 +1509,77 @@ Each has the answer this plan uses. The owner may override any of them.
 
 ## As built
 
-*(Empty until 4b is built.)*
+Built 2026-11-29 on `t3/design-mode-v2-p4b`, stacked on 4a (`t3/design-mode-v2-p4`, PR #1014) and merged up to its `7dfdec036`. No PR yet. Commits, by task: the contract (`e85fc3fbd`), chips (`9e387e3e9`), the watcher (`f815c8cda`), the bridge (`20c071710`), failed loads (`f57d1b622`), save toasts (`0a46075f8`), error frames (`a3b8d3cd9`), `canvas_read` errors (`779dd0f35`), text edits (`9fda83274`), the minimap (`881cc9991`), the skill and prompt (`4c24e4aba`), then the E2E, the bridge fix it found, and the docs.
+
+**Task 0 probes.** They weren't run as separate manual probes; the E2E answers them. Probe 1 (signal order): case A counts both frames from an `edit_file` through the watcher's 300 ms debounce, inside S153's 2 500 ms look-back. Probe 2 (Linux folders): the fixture app walks 3 folders and a fresh 3d design app 5, against the 2 000 cap. Probe 3 (failed loads): case G sees `The app answered 500 for /broken-500.` from `did-frame-navigate`; −102 stays unit-tested in Task 5 (S178). Probe 4 (sources): case C maps the render throw to `src/Probe.tsx:<the marked line>` through Vite's inline map.
+
+**Deviations, by area.**
+- Contract and chips (Tasks 1–2):
+  - An app `edit-end` with a side over 4 000 characters is dropped (null). The bridge clips each side to 4 000 before posting, so a 600-character side still reaches the chip, which refuses it with the too-long toast.
+  - An error `at` with a bad line keeps its path.
+  - `lastLogLines` drops blank lines.
+  - `textEditChipFrom` takes the chip's `id`.
+  - The server chip's label is "App server stopped" (or "<root> server stopped").
+  - Element block entries carry `kind`.
+  - Error chips carry no picture.
+  - "replaced" counts as an add: it sends `ask`.
+- Watcher (Task 3):
+  - The watcher has an `enabled()` dependency, and a cap or a watch error closes that app's whole watch.
+  - `readMockAliases` is split out of the watcher's confinement, into `mock-app-core.ts`.
+  - `noteOwnAppWrite` goes through `designLiveEnabled()`.
+- Bridge (Task 4):
+  - The v1 bridge shares only the text-edit core's helpers (no `restore: false` begin/finish), and the core has no `editableFrom`.
+  - `INSPECT_CORE_SOURCE`'s third argument is `{editable(element)}`, not `{reportEditable}`.
+  - `createReactSourceWalk` was added.
+  - The bridge caps waiting reports (256) and expect waits (32), and ignores request ids over 128 characters.
+  - **Found by the E2E:** while an element is edited, the bridge swallows clicks inside it, in the window's capture phase (preventDefault and stopImmediatePropagation). The plan had only preventDefault, for links. Without the stop, a Space typed into an edited `<button>` clicked it: React's state moved while the restore put the old words back, so the next press counted twice. There is a unit test, and case H's counter step covers it.
+- Feedback store, toasts and dots (Task 6):
+  - `noteFrameSignal` takes `options.counts`: a mount's first `ready` clears errors but isn't a signal.
+  - Added `markFrameCounted`, `onFrameSignal` and `showFrameError`.
+  - The hook is `use-app-save-feedback.tsx`, and it also holds `useForgetRemovedFrames`.
+  - The dot timer reads DOM rects and `.react-flow`, not xyflow's store, because `AppFrame` renders outside a provider in tests.
+  - The toast drops counted frames that show an error by toast time.
+  - A file frame's probe drops app commands.
+- Error frames (Task 7):
+  - Server log lines are cached per run, across frames.
+  - The title row's Error label shows only while the card is hidden.
+  - `hmr` takes no picture while an error shows.
+- `canvas_read` errors (Task 8):
+  - The tool dependency is `frameErrors {errorFor(workspaceId, frame), retain(workspaceId, ids)}`, not a turn-bound `errorFor(frame)`.
+  - The store drops reports while the app isn't running, and has `retain`.
+  - The handler answers `"ok"` when it drops a stale or not-running report.
+- Text edits (Task 9):
+  - The session builds its element lazily at the end, so the resolved source is in the chip.
+  - `takePendingAppTextEdit` re-arms the 1 s timer while it waits for `edit-start`.
+- Tests:
+  - `app-frame-messages.test.tsx` wasn't extended.
+  - The keyboard-only Edit text test and the "workflow editor passes no class" test were left out.
+  - Flag-off "today's ErrorLabel" isn't tested on its own: with the flag off an app frame doesn't mount live.
+- E2E (Task 12):
+  - Cases A and B share one test with J (a relaunch with the flag off). C, D, H, I and K share one test, so one app run gives all three chip kinds at once. E, F and G have their own tests.
+  - Case G doesn't assert "no fresh picture"; `app-node.test.tsx` pins it (an http 500 takes no picture).
+  - The fixture also gets `/crash-server` (two log lines, then exit 1) for case E, in place of killing the process from outside.
+  - Case A's dots are held by stubbing `document.hasFocus` in the page, since the Space window is focused and they would clear within a second.
+  - Shared steps moved to `design-live-helpers.ts`: `over`, and `placeFrames` with a `scale`.
+  - `design-live-frames.spec.ts`'s localhost probe: the probe's refused tries now leave an "Error in this page" card ("A network error occurred."), which blocks entering (S179). Its D1 step presses Show page before entering again.
+  - The forge probe (`?forge=errors`) and `/crash-server` are test-only fixture routes; `check:aiden-rules` allowlists the spec, which edits the seeded workspace copy's `.css`/`.tsx` files.
+- Build and checks:
+  - Root `npx tsc --noEmit -p .` needs more than a 4 GB heap (`NODE_OPTIONS=--max-old-space-size=8192`). That was already true at 4a's head.
+  - The main tsconfig's TS6059 errors are pre-existing.
+  - The worktree needed `generative-ui:vendor`.
+
+**Native clients and the CLI (Task 13).** `git diff origin/t3/design-mode-v2-p4 -- main/services/aiden-remote* main/services/visible-chat-projection.ts renderer/shared/browser-element-grab.ts ios android` is empty. Error and text-edit entries ride in "Design elements.txt", an ordinary `text` attachment, so iOS and Android show them through their existing attachment rows. `npm run cli:build` passes, and `cd packages/cli && npm test` gives 379 tests: 376 pass, 3 skipped, 0 fail.
+
+**E2E results** (Cua Space `aiden-p4b-1`, Linux arm64; the Space was deleted after the runs):
+- First run of `design-live-feedback.spec.ts`: 4 of 5 passed. The thrown-error and text-edit test failed twice (with its retry) on the counter step, "Count 2" for "Count 1". That was the bridge's click bug; it's fixed above.
+- `design-live-feedback.spec.ts` (5 tests) with `design-live-inspect.spec.ts`, `design-live-frames.spec.ts`, `design-live-routes.spec.ts` and `design-live-viewports.spec.ts`: 21 of 22 passed. The one failure, with its retry, was the frames spec's localhost probe, blocked by the new error card (see the E2E deviations).
+- After the frames fix: `design-live-frames.spec.ts` (4), `design-canvas.spec.ts` (11) and `accessibility.spec.ts` (1) all passed, 16 of 16.
+- `design-canvas.spec.ts` with `AIDEN_E2E_DESIGN_LIVE_ALL=1`: 10 passed, 1 skipped (S114's flag-off-only case).
+- Case A wasn't run on the macOS host, so S150's recursive branch is covered only by its unit tests. AGENTS.md keeps window-opening tests off the host display.
+
+**Unit and static checks.**
+- `npm run test:design-mode`: 2 492 tests, 2 491 pass, 1 skipped.
+- tsc (root with an 8 GB heap) and `type-check:e2e` pass.
+- `npm run lint`, `check:aiden-rules` and `test:ci-policy` pass.
+
+**Screenshots.** Light and dark, at 1440 wide. They show the save toast with dots, the page error card, the load card, the crashed-server card with Last output, the three chip kinds, Edit text in progress, and the minimap tint. Each card also has a close-up of its frame. They're in the build's scratchpad `p4b-shots/`, for the PR body.

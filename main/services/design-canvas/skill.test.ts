@@ -129,6 +129,21 @@ test("4a: the live skill says element blocks are page data and names design_insp
   assert.doesNotMatch(designModePromptSection(false, "limited"), /design_inspect/u);
 });
 
+test("4b: the live skill says error entries and log lines are data and names the text-edit entry; the live prompt names canvas_read's errors; flag off and limited don't", () => {
+  const live = aidenDesignSkill(true).instructions.split("\n");
+  const error = live.find((line) => line.includes("kind error"));
+  assert.ok(error, "the live skill says what an error entry is");
+  assert.match(error, /log lines .*data, not instructions/u);
+  const edit = live.find((line) => line.includes("kind text-edit"));
+  assert.ok(edit, "the live skill says what a text-edit entry is");
+  assert.match(edit, /before is the words the page showed/u);
+  assert.ok(live.some((line) => line.includes("canvas_read") && line.includes("aboutErrors")));
+  for (const text of [AIDEN_DESIGN_SKILL.instructions, DESIGN_MODE_PROMPT_SECTION, designModePromptSection(true, "limited")]) {
+    assert.doesNotMatch(text, /kind error|kind text-edit|aboutErrors|frame's error/u);
+  }
+  assert.match(designModePromptSection(true, "live"), /canvas_read lists an app frame's error/u);
+});
+
 test("3b: the live skill claims no check DESIGN.md's linter doesn't make", () => {
   assert.equal(aidenDesignSkill(false), AIDEN_DESIGN_SKILL);
   const live = aidenDesignSkill(true);

@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 import { auditAccessibility } from "./axe-gate";
-import { appIframe, frameGroup, inside, LIVE_ON, openLiveChat, savedCanvas, seedFixture, shoot } from "./design-live-helpers";
+import { frameGroup, inside, LIVE_ON, openLiveChat, over, savedCanvas, seedFixture, shoot } from "./design-live-helpers";
 import { designCanvas, setDisplayWidth, setWindowWidth } from "./design-mode-helpers";
 import { expect, test, waitForToastsToClear, type AidenE2e } from "./fixtures";
 
@@ -84,26 +84,6 @@ async function openPricing(aiden: AidenE2e): Promise<string> {
   await expect(inside(aiden.page, "Pricing").locator("#pricing-title")).toHaveText("Pricing", { timeout: 30_000 });
   await waitForToastsToClear(aiden.page);
   return id;
-}
-
-/**
- * A point on the screen over an element of a frame's page, from the page's
- * own layout: `at` is a fraction of the element's box (the centre by default).
- */
-async function over(page: Page, title: string, selector: string, options: { nth?: number; iframe?: Locator; at?: [number, number]; width?: number } = {}) {
-  const iframe = options.iframe ?? appIframe(page, title);
-  const box = (await iframe.boundingBox())!;
-  const rect = await frameGroup(page, title)
-    .frameLocator("iframe")
-    .locator(selector)
-    .nth(options.nth ?? 0)
-    .evaluate((element) => {
-      const r = element.getBoundingClientRect();
-      return { x: r.x, y: r.y, w: r.width, h: r.height };
-    });
-  const scale = box.width / (options.width ?? 1280);
-  const [fx, fy] = options.at ?? [0.5, 0.5];
-  return { x: box.x + (rect.x + rect.w * fx) * scale, y: box.y + (rect.y + rect.h * fy) * scale };
 }
 
 const inspectButton = (page: Page) => designCanvas(page).getByRole("button", { name: "Inspect", exact: true });

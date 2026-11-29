@@ -28,6 +28,8 @@ export type StudioCanvasProps<N extends Node = Node, E extends Edge = Edge> = Om
   onToolChange(tool: CanvasTool): void;
   minimap: boolean;
   onMinimapChange(visible: boolean): void;
+  /** A class for a node's shape in the minimap (design mode's error tint); left out, every node is drawn alike. */
+  minimapNodeClassName?(node: N): string;
   emptyState?: React.ReactNode;
   /**
    * Runs before the shared keymap. Return true when the key was handled; the
@@ -76,6 +78,7 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
   onToolChange,
   minimap,
   onMinimapChange,
+  minimapNodeClassName,
   emptyState,
   resolveKey,
   toolbar,
@@ -160,7 +163,7 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={24} size={1} />
-        {minimap && !presenting ? <MiniMap pannable zoomable ariaLabel="Canvas overview" /> : null}
+        {minimap && !presenting ? <MiniMap pannable zoomable ariaLabel="Canvas overview" {...(minimapNodeClassName ? { nodeClassName: minimapNodeClassName } : {})} /> : null}
         {children}
       </ReactFlow>
       {(nodes?.length ?? 0) === 0 && emptyState ? (

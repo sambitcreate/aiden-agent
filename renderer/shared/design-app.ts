@@ -3,6 +3,9 @@
 // processes; 2c's status chip and 3a's app frames read only these types, so
 // they never import a main module. No Electron or Node imports here.
 
+import { pageText } from "./design-canvas/page-text.js";
+import { redactMultilineCredentialBlocks, sanitizeCredentialText } from "./subagent-safe-text.js";
+
 export type FrameworkId =
   | "next"
   | "react-router"
@@ -673,6 +676,48 @@ export function logDisplayText(text: string): string {
   const { text: shown, carry } = logDisplayChunk(text, EMPTY_LOG_CARRY);
   const rest = carry.pending === "\r" ? "\n" : logEscapeHidden(carry.pending);
   return `${shown}${carry.dropped > 0 ? ` [${carry.dropped} more characters]` : ""}${rest}`;
+}
+
+// ---- 4b: a crashed server's last lines (S160, S185, S188) ----
+
+export const DESIGN_APP_LOG_LINES = { lines: 20, lineBytes: 4096, totalBytes: 16_384 } as const;
+
+const UTF8 = new TextEncoder();
+
+/** At most `maxBytes` UTF-8 bytes of `value`, cut on a code-point boundary. */
+export function clipUtf8Bytes(value: string, maxBytes: number): string {
+  if (UTF8.encode(value).length <= maxBytes) return value;
+  let used = 0;
+  let end = 0;
+  for (const character of value) {
+    const code = character.codePointAt(0)!;
+    const width = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (used + width > maxBytes) break;
+    used += width;
+    end += character.length;
+  }
+  return value.slice(0, end);
+}
+
+/**
+ * The last lines of a dev server's output, as a crashed frame's card shows
+ * them and a server chip sends them (S188's order): S46's cleaner, multi-line
+ * credential blocks redacted across the whole text, a partial first line
+ * dropped when the read began mid-run, blank lines dropped, the last 20 kept,
+ * each made one clean line and redacted, then clipped to 4 KiB, and lines
+ * dropped from the front until the whole is at most 16 KiB.
+ */
+export function lastLogLines(text: string, options: { fromMiddle: boolean }): string[] {
+  const shown = redactMultilineCredentialBlocks(logDisplayText(text));
+  const split = shown.split("\n");
+  if (options.fromMiddle && split.length > 1) split.shift();
+  const kept = split.filter((line) => line.trim().length > 0).slice(-DESIGN_APP_LOG_LINES.lines);
+  const lines = kept
+    .map((line) => clipUtf8Bytes(sanitizeCredentialText(pageText(line, 8192) ?? ""), DESIGN_APP_LOG_LINES.lineBytes))
+    .filter((line) => line.length > 0);
+  let total = lines.reduce((sum, line) => sum + UTF8.encode(line).length, 0);
+  while (total > DESIGN_APP_LOG_LINES.totalBytes && lines.length > 0) total -= UTF8.encode(lines.shift()!).length;
+  return lines;
 }
 
 // ---- 2c: the status chip, Retry, announcements and the browser listing ----
