@@ -220,6 +220,41 @@ test("an open measurement popover closes when its measurement stops being drawn,
   }
 });
 
+/** Where a label sits on the canvas, from its wrapper's translate. */
+const labelAt = (label: Element) => {
+  const match = /translate\(([-\d.]+)px, ([-\d.]+)px\)/u.exec((label.closest("[style]") as HTMLElement | null)?.style.transform ?? "");
+  return match ? [Number(match[1]), Number(match[2])] : null;
+};
+
+test("a measurement with no distance to draw keeps its label: a child that fills its parent and overlapping siblings (S303)", () => {
+  // The child is exactly its parent: four zero gaps, so no line has any length.
+  const filled = measure("fill", { relation: "inside", from: title, to: { ...card, rect: title.rect }, gaps: { kind: "inside", top: 0, right: 0, bottom: 0, left: 0 } });
+  // Overlapping on both axes: apart, but no gap either way.
+  const over = measure("over", { to: { ...card, rect: { x: 300, y: 110, w: 400, h: 40 } }, gaps: { kind: "apart", horizontal: null, vertical: null } });
+  render(<Layer doc={canvas(app("a", [filled, over]))} />);
+  assert.equal(lines().length, 0, "nothing to draw a line for");
+  const [fillLabel, overLabel] = labels();
+  assert.equal(fillLabel?.getAttribute("aria-label"), 'Measurement: inside, 0 px top, 0 px right, 0 px bottom, 0 px left, from h1 "Pricing" to section "Pro"');
+  assert.equal(fillLabel?.textContent, "0 px");
+  // At the element's middle: page (300, 120) at scale 0.5, below the 36 px header.
+  assert.deepEqual(labelAt(fillLabel!), [150, 96]);
+  assert.equal(overLabel?.getAttribute("aria-label"), 'Measurement: overlapping, from h1 "Pricing" to section "Pro"');
+  assert.equal(overLabel?.textContent, "overlap");
+  // At the overlap's middle: page x 300–500, y 110–140.
+  assert.deepEqual(labelAt(overLabel!), [200, 98.5]);
+  fireEvent.click(overLabel!);
+  assert.ok(screen.getByRole("dialog", { name: "Kept measurement" }), "and its popover, with Remove");
+});
+
+test("touching siblings (0 px apart) keep their label where they meet; scrolled out of the frame, it isn't drawn", () => {
+  const touching = measure("touch", { to: { ...card, rect: { x: 100, y: 140, w: 400, h: 300 } }, gaps: { kind: "apart", horizontal: null, vertical: 0 } });
+  render(<Layer doc={canvas(app("a", [touching]))} />);
+  assert.equal(labels()[0]?.textContent, "0 px");
+  assert.deepEqual(labelAt(labels()[0]!), [150, 106]);
+  act(() => deliverFrameEvent("a", { type: "scroll", x: 0, y: 400 }));
+  assert.equal(labels().length, 0, "the place they meet is above the page area");
+});
+
 // ---- The locator -----------------------------------------------------------
 
 type Posted = { frameId: string; command: { type: string; requestId: string; items?: unknown[] } };
@@ -275,6 +310,27 @@ test("a ready posts one locate for the frame's measurements and writes the updat
   assert.equal(changes[0]!.record, false);
   const updated = changes[0]!.next.frames[0]!.measures![0]!;
   assert.deepEqual(updated.gaps, { kind: "apart", horizontal: null, vertical: 14 });
+});
+
+/** A page's message that lands right after a commit, before passive effects run: a later sibling's layout effect. */
+function ReadyAtCommit({ frameId }: { frameId: string }) {
+  React.useLayoutEffect(() => deliverFrameEvent(frameId, { type: "ready", pageKey: "k1" }), [frameId]);
+  return null;
+}
+
+test("a page's first ready that comes before passive effects run is still located (S302)", async () => {
+  const posted: Posted[] = [];
+  const stop = livePage("a", () => ({ "m1:from": found(title, { ...title.rect, y: 110 }), "m1:to": found(card) }), posted);
+  const changes: DesignCanvas[] = [];
+  render(
+    <>
+      <Locator doc={canvas(app("a", [measure("m1")]))} live={new Set(["a"])} onChange={(next) => changes.push(next)} />
+      <ReadyAtCommit frameId="a" />
+    </>,
+  );
+  await waitFor(() => assert.equal(changes.length, 1));
+  stop();
+  assert.equal(posted.length, 1);
 });
 
 test("an hmr re-locates 250 ms later, and an end still missing then is looked for once more 500 ms later", async () => {

@@ -156,6 +156,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "designCanvas:appFrame",
   // Design mode 4b (S152): a running app's files were saved.
   "designCanvas:appSaved",
+  // Design mode 4b (S312): a running app's save watch gave up for this run.
+  "designCanvas:appSaveWatchOff",
   "chats:fork-summary-changed",
   "chats:btw-event",
   "chats:pull-requests-changed",

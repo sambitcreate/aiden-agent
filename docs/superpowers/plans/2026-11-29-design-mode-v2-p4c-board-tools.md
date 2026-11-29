@@ -1028,3 +1028,9 @@ Built 2026-11-29 on `t3/design-mode-v2-p4c`, in review as [PR #1016](https://git
 
 **Review round 2 (2026-11-29).** Clean, with two minors, both fixed. `onKeepMeasure` now takes its answer from the change's own first run against the canvas's current state, not from the last render's document, so a second ⌥S before a re-render says it's already kept and adds nothing (a test presses ⌥S twice in one `act`). The spec's 4c status row no longer says ⌥S and Keep wait for 4b. 4b merged in again at `042d7c7a6` (`9a30e07b3`) and `0bb7b9f87`.
 
+**PR review (Pullfrog, PR #1016, 2026-11-29).** Four findings, all fixed, decisions S300–S303 (recorded in the spec's Phase 4c amendments):
+- S300: Find's query lived in the popover's content, which Radix unmounts on close, so the "keeps its query between opens" above wasn't true. It now lives with the Find button.
+- S301: `keepMeasure`'s duplicate check compared selectors and relation only, while finding an end again needs the tag too. Both ends' tags now count, so a stale measurement of an `h1` doesn't block keeping the same id's `h2`.
+- S302: `useKeptMeasureLocator` subscribed in a passive effect, so a page's first `ready` arriving between the commit and passive effects was lost. It subscribes in a layout effect.
+- S303: measurements whose lines all have no length (exact fit, touching, overlapping) were dropped from the board. They keep one label, `0 px` or `overlap`, where the ends meet.
+
