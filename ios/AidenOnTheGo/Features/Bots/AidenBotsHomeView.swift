@@ -301,7 +301,10 @@ struct AidenBotsHomeView: View {
     @State private var isCreatingConversation = false
     @State private var presentedSheet: AidenBotsHomeSheet?
     @State private var pendingDelete: AidenBotSummary?
-    @State private var deleteError: String?
+    /// Deletes apply at once (R15): a Bot on its way out is already off the list.
+    private var deleteQueue: AidenBotDeleteQueue { .shared }
+    /// A delete from this list the Mac refused, said here.
+    @State private var deleteFailure: String?
     @State private var loadError: String?
     @State private var loadGeneration: UInt = 0
     @State private var presets: [AidenBotPreset] = []
@@ -321,7 +324,11 @@ struct AidenBotsHomeView: View {
         )
     }
 
-    private var allBots: [AidenBotSummary] { snapshot?.list?.bots ?? [] }
+    private var allBots: [AidenBotSummary] {
+        let bots = snapshot?.list?.bots ?? []
+        guard !deleteQueue.hidden.isEmpty else { return bots }
+        return deleteQueue.visible(bots, on: coordinator.botDeleteInstanceId(machine: nil))
+    }
 
     private var normalizedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -507,13 +514,13 @@ struct AidenBotsHomeView: View {
         .alert(
             "Couldn’t Delete",
             isPresented: Binding(
-                get: { deleteError != nil },
-                set: { if !$0 { deleteError = nil } }
+                get: { deleteFailure != nil },
+                set: { if !$0 { deleteFailure = nil } }
             )
         ) {
-            Button("OK", role: .cancel) { deleteError = nil }
+            Button("OK", role: .cancel) { deleteFailure = nil }
         } message: {
-            Text(deleteError ?? "Please try again.")
+            Text(deleteFailure ?? "Please try again.")
         }
         .aidenTabTask(id: loadID, warms: true) {
             await load()
@@ -805,7 +812,15 @@ struct AidenBotsHomeView: View {
                     }
                     .buttonStyle(.plain)
                     .aidenListScrollRow(row.id)
-                    .contextMenu { AidenDrawerPinButton(pin: AidenDrawerPin(kind: .bot, id: row.id)) }
+                    .contextMenu {
+                        // The selected machine's Bots get the whole menu, as on its
+                        // own page: Profile, Memory and Delete all act on it.
+                        if row.id == defaultMachineBotID(row.bot.id) {
+                            botContextMenu(row.bot)
+                        } else {
+                            AidenDrawerPinButton(pin: AidenDrawerPin(kind: .bot, id: row.id))
+                        }
+                    }
                 }
             }
             // Each machine's own switch, so one that's off can be turned back on.
@@ -828,7 +843,8 @@ struct AidenBotsHomeView: View {
     }
 
     private func matchesQuery(_ row: AidenMachineBotRow) -> Bool {
-        normalizedQuery.isEmpty
+        guard !deleteQueue.hidden.contains(AidenBotDeleteQueue.Key(instanceId: row.id.instanceId, botID: row.bot.id)) else { return false }
+        return normalizedQuery.isEmpty
             || row.bot.name.localizedCaseInsensitiveContains(normalizedQuery)
             || row.bot.purpose.localizedCaseInsensitiveContains(normalizedQuery)
     }
@@ -1005,13 +1021,14 @@ struct AidenBotsHomeView: View {
     @MainActor
     private func delete(_ bot: AidenBotSummary) async {
         pendingDelete = nil
-        do {
+        let key = coordinator.botDeleteKey(botID: bot.id, machine: nil)
+        let outcome = await deleteQueue.delete(key, name: bot.name) { [coordinator] in
             try await AidenBotDeletion.deleteListed(botID: bot.id, coordinator: coordinator, machine: nil)
-            await load()
-        } catch is CancellationError {
-            return
-        } catch {
-            deleteError = "\(bot.name) wasn’t deleted. Please try again."
+        }
+        switch outcome {
+        case .deleted: await load()
+        case let .refused(message): deleteFailure = message
+        case .alreadyDeleting, .cancelled: break
         }
     }
 

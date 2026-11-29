@@ -110,6 +110,7 @@ enum AidenDemoFleet {
         for bot in extraBots {
             let path = "/bots/\(bot.id)"
             responder.reply(instanceId: id, path: path, status: 200, json: detail(bot, base: baseBotDetail, now: now))
+            responder.reply(instanceId: id, method: "DELETE", path: path, status: 204, json: Data())
             responder.reply(instanceId: id, path: "\(path)/session", status: 200, json: data(session(bot, now: now)))
             responder.reply(instanceId: id, path: "\(path)/memory", status: 200, json: data(memory(bot, now: now)))
             responder.reply(instanceId: id, path: "\(path)/routines", status: 200, json: data(["routines": [Any]()]))
