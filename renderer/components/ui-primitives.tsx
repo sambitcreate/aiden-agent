@@ -64,7 +64,7 @@ export function Segmented<T extends string>({
           value={option.value}
           className={cn(
             "h-7 rounded-menu text-small text-secondary outline-none transition-[background-color,color,box-shadow] duration-(--motion-duration) ease-standard hover:text-primary disabled:pointer-events-none disabled:opacity-45 data-[state=checked]:bg-popover data-[state=checked]:text-primary data-[state=checked]:shadow-control",
-            whole ? "shrink-0 whitespace-nowrap px-2" : "min-w-0 truncate px-3",
+            whole ? "shrink-0 whitespace-nowrap px-1.5" : "min-w-0 truncate px-3",
           )}
         >
           {option.label}

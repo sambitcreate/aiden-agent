@@ -1314,7 +1314,7 @@ Each has the answer this plan uses. The owner may override.
 31. **Leaving Inspect in the E2E** uses the Inspect button after Esc closes the popover, because the screenshots' theme switch moves focus off the canvas.
 32. **A row's Add to chat** is named "Add to chat: 17px font size", not "Add 17px font size to chat": axe's `label-content-name-mismatch` (WCAG 2.5.3) in the E2E found the visible label wasn't part of the name. The panel test now checks every button's name starts with its visible text.
 33. **Resolved in the code review (S277):** with the Checks tab the side panel has five tabs, and at 1440 wide with the chat open their labels truncated ("Che…"). `Segmented` gained a `whole` mode, and the switcher scrolls under edge fades; the E2E checks no tab label is cut.
-34. **4a's inspect E2E** expected `Line height` and `Radius` to read exactly `40px` and `12px`. With 5a, a class with under 5 uses takes single-use values onto its frequency scale (S219), so the row reads `40px· used 1×`. The spec now allows the token note after the value.
+34. **4a's inspect E2E** expected `Line height` and `Radius` to read exactly `40px` and `12px`. With 5a, a class with under 5 uses takes single-use values onto its frequency scale (S219), so the row reads `40px · used 1×` (with the space S278's wrapping row puts before the note). The spec now allows the token note after the value.
 
 **E2E (Cua Space `aiden-p5a-1`, Linux):**
 - `design-live-consistency.spec.ts`: 2 of 2 pass. The first two runs found the two Inspect exits (deviation 31) and the Add to chat name (deviation 32).

@@ -101,22 +101,23 @@ async function outlinesOdd(page: Page): Promise<boolean> {
   });
 }
 
-/** Every side-panel tab shows its whole label, and the checked one is in view (As built #33). */
+/** Every side-panel tab shows its whole label, and at this width all five fit without scrolling (S277). */
 async function everyTabWhole(page: Page) {
   const tabs = sidePanel(page).getByRole("radio");
-  await expect(tabs.first()).toBeVisible();
-  const cut = await tabs.evaluateAll((items) => items.filter((item) => item.scrollWidth > item.clientWidth + 0.5).map((item) => item.textContent));
+  await expect(tabs).toHaveCount(5);
+  const cut = await tabs.evaluateAll((items) =>
+    items
+      .filter((item) => {
+        let strip = item.parentElement;
+        while (strip && getComputedStyle(strip).overflowX !== "auto") strip = strip.parentElement;
+        const box = item.getBoundingClientRect();
+        const view = strip?.getBoundingClientRect();
+        const outside = view ? box.left < view.left - 0.5 || box.right > view.right + 0.5 : false;
+        return item.scrollWidth > item.clientWidth + 0.5 || outside;
+      })
+      .map((item) => item.textContent),
+  );
   expect(cut).toEqual([]);
-  const checked = sidePanel(page).getByRole("radio", { checked: true });
-  const inView = await checked.evaluate((item) => {
-    let strip = item.parentElement;
-    while (strip && getComputedStyle(strip).overflowX !== "auto") strip = strip.parentElement;
-    if (!strip) return true;
-    const box = item.getBoundingClientRect();
-    const view = strip.getBoundingClientRect();
-    return box.left >= view.left - 0.5 && box.right <= view.right + 0.5;
-  });
-  expect(inView).toBe(true);
 }
 
 function modelSaw(requests: Array<{ body: unknown }>, text: string): boolean {

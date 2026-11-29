@@ -891,6 +891,15 @@ textarea {
     transparent;
 }
 
+/* A strip that scrolls under edge fades shows no bar (the fades say there's
+   more); unlayered, so it beats the rule above. */
+.scrollbar-hidden {
+  scrollbar-width: none;
+}
+.scrollbar-hidden::-webkit-scrollbar {
+  display: none;
+}
+
 /* Keep classic vertical scrollbars from changing any scrolling box's width. */
 :where(.overflow-y-auto, .overflow-auto, .overflow-y-scroll, .overflow-scroll) {
   scrollbar-gutter: stable;

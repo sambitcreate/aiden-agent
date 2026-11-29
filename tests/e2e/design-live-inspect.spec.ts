@@ -115,7 +115,7 @@ live("Inspect reads the page's values, measures with ⌥, hands elements to Aide
   await expect(dialog).toHaveAccessibleName("Inspector, Pricing", { timeout: 10_000 });
   await expect(row(dialog, "Text")).toHaveText(/^32px · /u);
   // 5a may name a token after the value (S221), such as "· used 1×".
-  await expect(row(dialog, "Line height")).toHaveText(/^40px(?:·|$)/u);
+  await expect(row(dialog, "Line height")).toHaveText(/^40px(?: · |$)/u);
   await expect(row(dialog, "Letter spacing")).toHaveText("0.5px");
   await expect(row(dialog, "Colour")).toContainText("#1a1c1e");
   await expect(dialog.getByRole("button", { name: /^src\/Pricing\.tsx:\d+/u })).toBeVisible({ timeout: 10_000 });
@@ -124,7 +124,7 @@ live("Inspect reads the page's values, measures with ⌥, hands elements to Aide
   // A card: its radius and the background, converted to hex.
   await clickAt(page, await over(page, "Pricing", ".price-card"));
   await expect(dialog).toHaveAccessibleName("Inspector, PriceCard");
-  await expect(row(dialog, "Radius")).toHaveText(/^12px(?:·|$)/u);
+  await expect(row(dialog, "Radius")).toHaveText(/^12px(?: · |$)/u);
   await expect(row(dialog, "Background")).toContainText("#f0f6fc");
   await shoot(page, testInfo, "inspect-popover-card");
 

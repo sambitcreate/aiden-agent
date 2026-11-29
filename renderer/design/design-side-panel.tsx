@@ -164,7 +164,8 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
     <aside
       ref={asideRef}
       aria-label="Side panel"
-      className="flex h-full w-88 shrink-0 flex-col border-l border-separator bg-background"
+      // A fifth tab, Checks, needs the room to keep every label whole (S277).
+      className={cn("flex h-full shrink-0 flex-col border-l border-separator bg-background", checks === undefined ? "w-88" : "w-96")}
       style={underControls ? { paddingTop: WINDOW_CONTROLS_HEIGHT } : undefined}
       data-typing-surface="canvas"
     >
@@ -195,8 +196,9 @@ const SWITCHER_FADE_PX = 16;
 
 /**
  * The panel switcher. Every label stays whole (5a: a fifth tab, Checks, cut
- * them all short at the panel's width): the segments share the row's width,
- * and when they outgrow it (a larger UI font size) the strip scrolls, its
+ * them all short at the panel's width, so the panel widens with it): the
+ * segments share the row's width, and when they outgrow it (a larger UI font
+ * size) the strip scrolls, its
  * scrolled-past edges fade, and the chosen tab is kept clear of the fade.
  */
 function PanelSwitcher({ tab, onTab, options }: { tab: DesignPanelTab; onTab(tab: DesignPanelTab): void; options: readonly { value: DesignPanelTab; label: string }[] }) {
@@ -237,7 +239,7 @@ function PanelSwitcher({ tab, onTab, options }: { tab: DesignPanelTab; onTab(tab
       onScroll={measure}
       data-fade-start={fade.start || undefined}
       data-fade-end={fade.end || undefined}
-      className="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className="scrollbar-hidden flex min-w-0 flex-1 overflow-x-auto"
       style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
     >
       <Segmented whole value={tab} onValueChange={onTab} options={options} aria-label="Side panel" className="min-w-full [&>*]:flex-auto" />
