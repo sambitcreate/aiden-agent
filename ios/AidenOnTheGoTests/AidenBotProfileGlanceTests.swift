@@ -65,6 +65,47 @@ final class AidenBotProfileGlanceTests: XCTestCase {
         XCTAssertNil(AidenBotSummary(detail: detail).lastActiveAt)
     }
 
+    /// A pull to refresh reads the Bot list again, so "active … ago" moves on
+    /// with it; a list without this Bot, or without a time, keeps what shows,
+    /// and an older list never turns the time back.
+    func testAPullToRefreshMovesTheLastActiveTimeOnWithTheBotList() throws {
+        func summary(id: String = "bot_1", lastActiveAt: String?) throws -> [String: Any] {
+            var object: [String: Any] = [
+                "id": id, "name": "Scout", "purpose": "",
+                "avatar": ["semantic": ["version": 1, "shape": "hex", "color": "mint"]],
+                "health": "ready", "sessionState": "idle",
+                "createdAt": "2026-11-01T10:00:00.000Z", "updatedAt": "2026-11-01T10:00:00.000Z",
+                "revision": "bot_revision_\(id)",
+            ]
+            object["lastActiveAt"] = lastActiveAt
+            return object
+        }
+        func list(_ bots: [[String: Any]]) throws -> AidenBotList {
+            try AidenBotList(bots: bots.map { try decode(AidenBotSummary.self, $0) })
+        }
+        let opened = try decode(AidenBotSummary.self, try summary(lastActiveAt: "2026-11-29T09:00:00.000Z"))
+        let later = try XCTUnwrap(opened.lastActiveAt).addingTimeInterval(2 * 3_600)
+
+        let moved = AidenBotProfileGlance.lastActive(
+            shown: opened, refreshed: try list([try summary(lastActiveAt: "2026-11-29T11:00:00.000Z")])
+        )
+        XCTAssertEqual(moved, later)
+        XCTAssertEqual(
+            AidenBotProfileGlance.lastActive(shown: opened, refreshed: try list([try summary(lastActiveAt: "2026-11-29T08:00:00.000Z")])),
+            opened.lastActiveAt,
+            "An older list never turns the time back"
+        )
+        XCTAssertEqual(
+            AidenBotProfileGlance.lastActive(shown: opened, refreshed: try list([try summary(id: "bot_2", lastActiveAt: "2026-11-29T12:00:00.000Z")])),
+            opened.lastActiveAt,
+            "Another Bot's time is never lent"
+        )
+        XCTAssertEqual(
+            AidenBotProfileGlance.lastActive(shown: opened, refreshed: try list([try summary(lastActiveAt: nil)])),
+            opened.lastActiveAt
+        )
+    }
+
     /// The list's time is only as new as the list. Opened from a Bot chat
     /// that has seen the Bot at work since, the profile says the chat's time.
     func testAProfileOpenedFromTheChatSaysTheChatsNewerTime() throws {

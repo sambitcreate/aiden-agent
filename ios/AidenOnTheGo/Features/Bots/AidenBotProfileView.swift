@@ -131,6 +131,9 @@ struct AidenBotProfileView: View {
     /// the same change again is deduplicated there.
     @State private var pauseAttempt: AidenBotPauseAttempt?
     @State private var loadGeneration: UInt = 0
+    /// Revision 71: the Bot list's time for this Bot, read again on a pull to
+    /// refresh, since the Bot's detail never carries it.
+    @State private var refreshedLastActive: Date?
     @State private var nameText = ""
     @State private var subtitleText = ""
     @State private var character: AidenBotCharacterDraft?
@@ -450,6 +453,7 @@ struct AidenBotProfileView: View {
             let expectedSession = sessionIdentity
             routinesReloadToken &+= 1
             await load(for: expectedSession)
+            await refreshLastActive(for: expectedSession)
         }
     }
 
@@ -468,7 +472,7 @@ struct AidenBotProfileView: View {
                 // Revision 71 (`bot:last-active`) on the Bot list; a summary
                 // made from a detail, or an older Mac, has none and the line
                 // leaves the time out.
-                lastActive: initialSummary.lastActiveAt,
+                lastActive: shownSummary.lastActiveAt,
                 now: Date()
             ),
             state: state == .running ? .thinking : nil
@@ -757,6 +761,26 @@ struct AidenBotProfileView: View {
     }
 
     @MainActor
+    /// The summary the header reads: the one the profile opened with, last
+    /// active no earlier than a pull to refresh found.
+    private var shownSummary: AidenBotSummary {
+        initialSummary.lastActive(atLeast: refreshedLastActive)
+    }
+
+    /// Reads the Bot list again for when this Bot was last active, only from
+    /// a Mac that sends it (`bot:last-active`). A failed read keeps the time.
+    private func refreshLastActive(for expectedSession: AidenBotCustomAccessSessionIdentity) async {
+        guard coordinator.botInstallation(on: machine)?.deviceCapabilities.contains(.botLastActive) == true,
+              let context = try? coordinator.botContext(on: machine) else { return }
+        do {
+            let list = try await coordinator.remoteClient(for: context).bots()
+            guard sessionIdentity.pairing == expectedSession.pairing, coordinator.holds(context) else { return }
+            refreshedLastActive = AidenBotProfileGlance.lastActive(shown: shownSummary, refreshed: list)
+        } catch {
+            _ = await coordinator.handleCredentialRevocation(error, context: context)
+        }
+    }
+
     private func load(for expectedSession: AidenBotCustomAccessSessionIdentity) async {
         // An edit on its way keeps what the page shows until the Mac answers it.
         guard sessionIdentity.pairing == expectedSession.pairing, saver?.inFlight ?? 0 == 0 else { return }

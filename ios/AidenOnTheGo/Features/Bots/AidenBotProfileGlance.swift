@@ -70,6 +70,15 @@ enum AidenBotProfileGlance {
         }.max()
     }
 
+    /// When the header says the Bot was last active after a pull to refresh:
+    /// the fresh Bot list's time for this Bot when it is newer than what the
+    /// page already shows. A list that leaves the Bot out, or has no time for
+    /// it, keeps the shown time.
+    static func lastActive(shown: AidenBotSummary, refreshed: AidenBotList) -> Date? {
+        let listed = refreshed.bots.first { $0.id == shown.id }
+        return shown.lastActive(atLeast: listed?.lastActiveAt).lastActiveAt
+    }
+
     private static func statusWord(sessionState: AidenBotSessionStateKind?, paused: Bool) -> String? {
         if paused || sessionState == .paused { return String(localized: "Paused") }
         switch sessionState {
