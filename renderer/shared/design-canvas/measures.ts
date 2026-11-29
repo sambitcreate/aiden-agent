@@ -120,8 +120,14 @@ export function parseDesignMeasures(value: unknown): DesignMeasure[] {
   return parseDesignMeasureList(value).measures;
 }
 
+/**
+ * The same measurement: the same ends and relation. An end is its selector and
+ * its tag, as finding it again needs both (S205), so an element whose tag
+ * changed under the same id is another end (S301).
+ */
+const sameEnd = (a: DesignMeasureEnd, b: DesignMeasureEnd) => a.selector === b.selector && a.tag.toLowerCase() === b.tag.toLowerCase();
 const sameKind = (a: Pick<DesignMeasure, "from" | "to" | "relation">, b: Pick<DesignMeasure, "from" | "to" | "relation">) =>
-  a.from.selector === b.from.selector && a.to.selector === b.to.selector && a.relation === b.relation;
+  sameEnd(a.from, b.from) && sameEnd(a.to, b.to) && a.relation === b.relation;
 
 function measuresOnPageCount(doc: DesignCanvas, pageId: string): number {
   return doc.frames.reduce((count, frame) => count + (frame.pageId === pageId ? (frame.measures?.length ?? 0) : 0), 0);

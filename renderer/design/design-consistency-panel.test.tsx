@@ -89,7 +89,7 @@ test("off-scale groups are grouped by property with Show and Add to chat", () =>
 
 test("Add to chat on a row calls onAddGroup with that group", () => {
   const { panel, calls } = mount();
-  fireEvent.click(within(panel).getByRole("button", { name: "Add 17px font size to chat" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Add to chat: 17px font size" }));
   assert.equal(calls.length, 1);
   assert.equal(calls[0]![0], "add");
   assert.equal((calls[0]![1] as OffScaleGroup).value, "17px");
@@ -125,6 +125,8 @@ test("every button has a full accessible name; the panel is a section labelled C
   for (const button of within(panel).getAllByRole("button")) {
     const name = button.getAttribute("aria-label") ?? button.textContent ?? "";
     assert.ok(!["Show", "Add to chat", "Update code", "Update DESIGN.md"].includes(name.trim()), `${name} names its row`);
+    // WCAG 2.5.3: a voice user says what they see, so the name starts with the visible label.
+    assert.ok(name.startsWith(button.textContent!.trim()), `"${name}" starts with its visible text "${button.textContent}"`);
   }
   const swatches = panel.querySelectorAll("[data-swatch]");
   assert.ok(swatches.length >= 3, "the drift's two colours and the colour row");

@@ -148,7 +148,7 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
                             Show
                           </Button>
                         ) : null}
-                        <Button variant="muted" size="small" aria-label={`Add ${what} to chat`} onClick={() => onAddGroup(group)}>
+                        <Button variant="muted" size="small" aria-label={`Add to chat: ${what}`} onClick={() => onAddGroup(group)}>
                           Add to chat
                         </Button>
                       </div>

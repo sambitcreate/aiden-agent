@@ -278,6 +278,7 @@ function driftEntryOf(chip: DesignDriftChip): Record<string, unknown> {
     kind: "drift",
     note: chip.direction === "code" ? "Make the app's CSS variable match DESIGN.md" : "Make DESIGN.md match the app's CSS variable",
     elementId: chip.id,
+    direction: chip.direction === "design-md" ? "design-md" : "code",
     ...driftFields(chip),
   };
 }

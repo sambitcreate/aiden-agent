@@ -51,15 +51,46 @@ function bodyBox(frame: DesignFrame): Box {
   return { left: frame.x, top: frame.y + DESIGN_FRAME_HEADER_PX, right: frame.x + frame.w, bottom: frame.y + frame.h };
 }
 
-/** The measurement's lines on the canvas, cut to its frame's page. */
-export function keptSegments(frame: DesignFrame, measure: DesignMeasure, scroll: FrameScroll = TOP): MeasureSegment[] {
-  const body = bodyBox(frame);
-  return measureSegments(canvasBox(frame, measure.from, scroll), canvasBox(frame, measure.to, scroll), measure.gaps).flatMap(
-    (segment) => clipSegment(segment, body) ?? [],
-  );
-}
-
 const signedPx = (value: number) => (value < 0 ? `−${-value} px` : `${value} px`);
+
+export type KeptLabel = { x: number; y: number; text: string };
+/** What the board draws for one measurement: its lines and their labels, the first being the button. */
+export type KeptMarks = { lines: MeasureSegment[]; labels: KeptLabel[] };
+
+const within = (box: Box, x: number, y: number) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+
+/**
+ * The measurement's lines on the canvas, cut to its frame's page, each with its
+ * label at its middle. A measurement with no distance to draw (a child that
+ * fills its parent, siblings that touch or overlap) keeps one label where the
+ * ends meet, the middle of their overlap, while that place is on the page (S303).
+ */
+export function keptMarks(frame: DesignFrame, measure: DesignMeasure, scroll: FrameScroll = TOP): KeptMarks {
+  const body = bodyBox(frame);
+  const from = canvasBox(frame, measure.from, scroll);
+  const to = canvasBox(frame, measure.to, scroll);
+  const segments = measureSegments(from, to, measure.gaps);
+  if (segments.some((segment) => segment.length > 0)) {
+    const lines = segments.flatMap((segment) => clipSegment(segment, body) ?? []);
+    return {
+      lines,
+      labels: lines.map((segment) => ({
+        x: segment.vertical ? segment.x : segment.x + segment.length / 2,
+        y: segment.vertical ? segment.y + segment.length / 2 : segment.y,
+        text: signedPx(segment.value),
+      })),
+    };
+  }
+  const left = Math.max(from.left, to.left);
+  const right = Math.min(from.right, to.right);
+  const top = Math.max(from.top, to.top);
+  const bottom = Math.min(from.bottom, to.bottom);
+  const meet = right >= left && bottom >= top;
+  const x = meet ? (left + right) / 2 : (from.left + from.right) / 2;
+  const y = meet ? (top + bottom) / 2 : (from.top + from.bottom) / 2;
+  if (!within(body, x, y)) return { lines: [], labels: [] };
+  return { lines: [], labels: [{ x, y, text: segments[0] ? signedPx(segments[0].value) : "overlap" }] };
+}
 
 /** How people read an end in the popover: `h1 "Pricing"`. */
 function endName(end: DesignMeasureEnd): string {
@@ -136,8 +167,8 @@ export function KeptMeasures({
         if (frame.id === entered || hiddenFor.has(frame.id) || withCards.has(frame.id)) return [];
         const scroll = scrollOf(frame.id);
         return (frame.measures ?? []).flatMap((measure) => {
-          const segments = keptSegments(frame, measure, scroll);
-          return segments.length > 0 ? [{ frame, measure, segments }] : [];
+          const marks = keptMarks(frame, measure, scroll);
+          return marks.labels.length > 0 ? [{ frame, measure, ...marks }] : [];
         });
       });
   // An open popover closes for good when its measurement stops being drawn, for
@@ -161,8 +192,8 @@ export function KeptMeasures({
       {/* Not chrome: Copy as image keeps them, as marks on the board (S194). */}
       <div data-design-kept-measures="" className="contents">
         <svg aria-hidden className="pointer-events-none absolute left-0 top-0 overflow-visible" width="1" height="1">
-          {drawn.flatMap(({ frame, measure, segments }) =>
-            segments.map((segment, index) => (
+          {drawn.flatMap(({ frame, measure, lines }) =>
+            lines.map((segment, index) => (
               <line
                 key={`${frame.id}:${measure.id}:${index}`}
                 data-state={measure.state}
@@ -175,11 +206,9 @@ export function KeptMeasures({
             )),
           )}
         </svg>
-        {drawn.map(({ frame, measure, segments }) => {
+        {drawn.map(({ frame, measure, labels }) => {
           const key = `${frame.id}:${measure.id}`;
-          return segments.map((segment, index) => {
-            const x = segment.vertical ? segment.x : segment.x + segment.length / 2;
-            const y = segment.vertical ? segment.y + segment.length / 2 : segment.y;
+          return labels.map(({ x, y, text }, index) => {
             const stale = measure.state === "stale";
             // Type and corners come from design-canvas.css, which a button's global reset can't beat.
             // A stale label sits on an opaque neutral surface: the page under it can be any colour.
@@ -191,7 +220,7 @@ export function KeptMeasures({
               return (
                 <div key={`${key}:${index}`} style={at(x, y)} className="pointer-events-none">
                   <span aria-hidden className={chip}>
-                    {signedPx(segment.value)}
+                    {text}
                   </span>
                 </div>
               );
@@ -217,7 +246,7 @@ export function KeptMeasures({
                       "nodrag nopan pointer-events-auto outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
                     )}
                   >
-                    {signedPx(segment.value)}
+                    {text}
                   </button>
                 </MeasurePopover>
               </div>
@@ -297,7 +326,9 @@ export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: Readonly
   const changeRef = React.useRef(change);
   changeRef.current = change;
 
-  React.useEffect(() => {
+  // A layout effect: a page's first `ready` can arrive right after the commit that
+  // mounts its frame, before passive effects run, and the probe doesn't replay it (S302).
+  React.useLayoutEffect(() => {
     if (!enabled) return;
     let alive = true;
     const timers = new Set<ReturnType<typeof setTimeout>>();

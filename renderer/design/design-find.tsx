@@ -38,6 +38,9 @@ export function DesignFindButton({
   const label = "Find a frame";
   const field = React.useRef<HTMLInputElement | null>(null);
   const closing = React.useRef<"escape" | "choice" | null>(null);
+  // Held here, not in the popover's content, which unmounts on close: opening
+  // again shows the last search, selected, so typing replaces it (S300).
+  const [query, setQuery] = React.useState("");
   const focusField = React.useCallback(() => {
     const input = field.current;
     if (!input) return;
@@ -89,6 +92,8 @@ export function DesignFindButton({
           doc={doc}
           pageId={pageId}
           fieldRef={field}
+          query={query}
+          onQueryChange={setQuery}
           onChoose={(frameId) => {
             closing.current = "choice";
             onShow(frameId);
@@ -107,14 +112,17 @@ function FindList({
   doc,
   pageId,
   fieldRef,
+  query,
+  onQueryChange,
   onChoose,
 }: {
   doc: DesignCanvas;
   pageId: string;
   fieldRef: React.RefObject<HTMLInputElement | null>;
+  query: string;
+  onQueryChange(query: string): void;
   onChoose(frameId: string): void;
 }) {
-  const [query, setQuery] = React.useState("");
   const [activeIndex, setActiveIndex] = React.useState(0);
   const items = React.useMemo(() => frameSearchItems(doc, pageId), [doc, pageId]);
   const results = React.useMemo(() => searchFrames(items, query), [items, query]);
@@ -161,7 +169,7 @@ function FindList({
             aria-activedescendant={count > 0 ? optionId(active) : undefined}
             value={query}
             onChange={(event) => {
-              setQuery(event.target.value);
+              onQueryChange(event.target.value);
               setActiveIndex(0);
             }}
             onKeyDown={onKeyDown}
