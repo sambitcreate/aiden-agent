@@ -991,7 +991,7 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-Built 2026-11-29 on `t3/design-mode-v2-p4c`. Tasks 1–7 and 10–14 came first, while 4b was still only a plan; Tasks 8 and 9, D4, D5 and D6 followed in review round 1, after 4b's code landed (see below).
+Built 2026-11-29 on `t3/design-mode-v2-p4c`, in review as [PR #1016](https://github.com/sambitcreate/aiden-agent/pull/1016). Tasks 1–7 and 10–14 came first, while 4b was still only a plan; Tasks 8 and 9, D4, D5 and D6 followed in review round 1, after 4b's code landed (see below).
 
 **4b at first build.** `origin/t3/design-mode-v2-p4b` was still its plan-only head `422707909` when Tasks 1–7 and 10–14 were built (checked with `git fetch` before the 4b-dependent tasks), so no 4b task was in that merge. `origin/t3/design-mode-v2-p4` was merged in (`b19b5bbb0`). Until round 1, the `canvas-keep-measure` row and "⌥S keeps it" were held back so the sheet and Settings didn't advertise a key that did nothing, D4's test was skipped, and E2E cases E and G seeded a measurement through `designCanvas:save`.
 
