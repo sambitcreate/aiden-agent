@@ -85,3 +85,30 @@ test("flag off the status line is the plain line, and nothing is read or settled
   assert.deepEqual(calls, []);
   void mdTurn;
 });
+
+test("designMdTurnDeps forwards liveTokens and placeStyles when given, and leaves them out otherwise", async () => {
+  const base = { workspaceRoot: "/ws", offerable: true, askOffered: true, stillAvailable: async () => true, live: true };
+  const heard: string[] = [];
+  const deps = designMdTurnDeps({
+    ...base,
+    services: {
+      ...services,
+      liveTokens: async (appRoot) => {
+        heard.push(`live ${appRoot}`);
+        return { rootFontSize: 16, vars: [] };
+      },
+      placeStyles: async (appRoot) => {
+        heard.push(`place ${appRoot}`);
+      },
+    },
+  })!;
+  assert.deepEqual(await deps.liveTokens!("web", new AbortController().signal), { rootFontSize: 16, vars: [] });
+  await deps.placeStyles!("web");
+  assert.deepEqual(heard, ["live web", "place web"]);
+
+  const bare = designMdTurnDeps({ ...base, services })!;
+  assert.ok(!("liveTokens" in bare), "no live source unless one is given");
+  assert.ok(!("placeStyles" in bare), "no placement unless one is given");
+  // Flag off, neither exists, whatever was given.
+  assert.equal(designMdTurnDeps({ ...base, live: false, services: { ...services, liveTokens: async () => null } }), undefined);
+});

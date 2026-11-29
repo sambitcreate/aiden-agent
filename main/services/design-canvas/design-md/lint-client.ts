@@ -36,12 +36,24 @@ export type DesignMdSymbolValue =
   | { kind: "color" | "dimension" | "typography" | "value"; text: string; parts?: DesignMdTypographyParts }
   | { unresolved: string };
 
+/**
+ * A component's property as text (design mode v2 Phase 5b, S237): `kind` is a
+ * symbol's kind, or `unresolved` for a reference 0.4.0 couldn't resolve, whose
+ * `value` is then the reference itself (`{colors.missing}`).
+ */
+export type DesignMdComponentProperty = { name: string; kind: string; value: string };
+export type DesignMdComponent = { name: string; properties: DesignMdComponentProperty[] };
+/** The worker caps components, and the reader caps them again (S237). */
+export const DESIGN_MD_COMPONENT_LIMITS = { components: 40, properties: 20, chars: 200 } as const;
+
 export type DesignMdLintResult = {
   summary: { errors: number; warnings: number; infos: number };
   findings: DesignMdFinding[];
   sections: string[];
   omitted: { section: string; reason?: string }[];
   symbols: [string, DesignMdSymbolValue][];
+  /** 0.4.0's `state.components`, in file order, capped (S237). */
+  components: DesignMdComponent[];
   tailwindConfig: unknown;
 };
 

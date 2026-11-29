@@ -119,7 +119,7 @@ test("an arrow moved to another page without its boxes lets go of them", () => {
     ),
   };
   const twoPages = { ...doc, pages: [...doc.pages, { id: "page-2", name: "Page 2" }] };
-  const moved = moveFramesToPage(twoPages, ["ab"], "page-2");
+  const moved = moveFramesToPage(twoPages, ["ab"], "page-2").doc;
   assert.deepEqual(
     frameOf(moved, "ab").ends,
     [

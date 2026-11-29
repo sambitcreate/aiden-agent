@@ -79,6 +79,7 @@ import {
   isDesignContainer,
   isDesignPrintable,
   isDesignRelativePath,
+  withoutStylesFrames,
   type DesignCanvas,
   type DesignColor,
   type DesignConnectorEnd,
@@ -138,6 +139,7 @@ import { resolveDesignFile } from "./resolve-core.js";
 import type { DesignCanvasUpdated, DesignChatCanvases } from "./store.js";
 import { viewPageId, type DesignChatView } from "../../../renderer/shared/design-canvas/view.js";
 import { designTurnPages, type DesignTurnPages } from "./views.js";
+import { placeStylesFrame } from "./styles-frames.js";
 
 /**
  * Canvas tool calls one turn may make; past it each call returns
@@ -148,16 +150,20 @@ export const DESIGN_CANVAS_CALLS_PER_TURN = 60;
 export const DESIGN_BUILD_ITEMS = 100;
 const BUILD_REF_CHARS = 40;
 
-type PlacedKind = "file" | "image" | "note" | "group" | "text" | "shape" | "connector" | "frame" | "app";
+type PlacedKind = "file" | "image" | "note" | "group" | "text" | "shape" | "connector" | "frame" | "app" | "styles";
 const PLACED_KINDS: readonly PlacedKind[] = ["file", "image", "note", "group", "text", "shape", "connector", "frame"];
-/** With live apps on (design mode v2 Phase 3a, D17), Aiden also places live app frames. */
-const LIVE_PLACED_KINDS: readonly PlacedKind[] = [...PLACED_KINDS, "app"];
+/** With live apps on (design mode v2 Phase 3a, D17), Aiden also places live app frames, and (5b, S235) Styles frames. */
+const LIVE_PLACED_KINDS: readonly PlacedKind[] = [...PLACED_KINDS, "app", "styles"];
 const APP_PLACE_SENTENCE =
   " kind app shows a route of the workspace's running web app live (appRoot, route; viewport width and height, default 1280 × 800, at scale 0.5, or device phone, tablet, laptop or desktop); design_app starts the app and lists its routes. variantOf: an app frame's id puts this one right of it and its other variants, grouped together; label names the variant in the frame's header.";
+/** 5b (S235): the Styles frame, beside APP_PLACE_SENTENCE. */
+const STYLES_PLACE_SENTENCE =
+  " kind styles (title, appRoot) shows that app's DESIGN.md tokens, guidance and findings, read-only; one per app on a page, so a second answers placed: \"already\" with the frame there.";
+const STYLES_ONE_PER_PAGE = "A Styles frame is one per app on a page; it's already here. Move it or place one on another page.";
 const APP_DEFAULT_SCALE = 0.5;
 
 /** Default boxes, matching the canvas's Add menu and drawing tools. A text box's height follows its lines; a page's follows its design width. */
-const DEFAULT_BOX: Record<Exclude<PlacedKind, "connector" | "file" | "app">, { w: number; h: number }> = {
+const DEFAULT_BOX: Record<Exclude<PlacedKind, "connector" | "file" | "app" | "styles">, { w: number; h: number }> = {
   image: { w: 320, h: 240 },
   note: { w: 240, h: 160 },
   group: { w: 640, h: 400 },
@@ -999,6 +1005,13 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
   const appsOn = deps.designLive === true && deps.apps !== undefined;
   const placedKinds = appsOn ? LIVE_PLACED_KINDS : PLACED_KINDS;
   const newId = deps.newId ?? randomUUID;
+  /**
+   * 5b (S235): with live design off, a stored Styles frame is kept and saved
+   * but not Aiden's to see: reads, counts and frame lookups use the document
+   * without it, so it can't be listed, named, attached to or moved.
+   */
+  const hiddenStyles = (frame: DesignFrame) => !appsOn && frame.kind === "styles";
+  const visible = (doc: DesignCanvas): DesignCanvas => (appsOn ? doc : withoutStylesFrames(doc));
   let calls = 0;
 
   /** Runs one tool call: the per-turn limit, the availability check and error shaping. */
@@ -1145,8 +1158,8 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
   };
 
   const frameIn = (doc: DesignCanvas, id: unknown, onScreen: string): DesignFrame => {
-    const frame = frameByRef(doc, id, onScreen);
-    if (!frame) {
+    const frame = frameByRef(visible(doc), id, onScreen);
+    if (!frame || hiddenStyles(frame)) {
       throw new CanvasToolError(
         "No frame on this canvas has that id or shows that page. Call canvas_read for the current frames, or canvas_place_frame to put the page on the canvas.",
       );
@@ -1214,7 +1227,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
     doc.pages.map((entry) => ({
       id: entry.id,
       name: entry.name,
-      frames: doc.frames.filter((frame) => frame.pageId === entry.id).length,
+      frames: doc.frames.filter((frame) => frame.pageId === entry.id && !hiddenStyles(frame)).length,
       onScreen: entry.id === onScreen,
       yours: Object.prototype.hasOwnProperty.call(doc.chatPages, deps.chatId) && doc.chatPages[deps.chatId] === entry.id,
       otherChats: chatsOnPage(doc, entry.id, isLive).filter((chatId) => chatId !== deps.chatId).length,
@@ -1401,6 +1414,68 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
     return answer;
   };
 
+  /**
+   * 5b (S235): a Styles frame for one of the workspace's apps, read-only, one
+   * per app root on a page: a second answers placed "already" with the frame
+   * that's there, and nothing is saved.
+   */
+  const placeStyles = async (p: Record<string, unknown>, title: string): Promise<unknown> => {
+    const workspaceId = await deps.store.workspaceIdOf(deps.chatId);
+    if (workspaceId === null) throw new Error("This chat is no longer available.");
+    const roots = appRootsOf(await deps.apps!.snapshot(workspaceId));
+    if (roots.length === 0) {
+      throw new CanvasToolError("This workspace has no web app for a Styles frame yet. design_app finds the workspace's app, and design_app scaffold adds a design app.");
+    }
+    const quoted = roots.map((root) => JSON.stringify(root)).join(", ");
+    if (p.appRoot === undefined || p.appRoot === null || p.appRoot === "") throw new CanvasToolError(`Pass appRoot: one of ${quoted}.`);
+    if (typeof p.appRoot !== "string" || !roots.includes(p.appRoot)) {
+      throw new CanvasToolError(`appRoot ${JSON.stringify(String(p.appRoot)).slice(0, 80)} isn't an app in this workspace. Its apps are ${quoted}.`);
+    }
+    const appRoot = p.appRoot;
+    if (p.nextTo !== undefined && p.nextTo !== null) throw new CanvasToolError("A Styles frame takes x and y, not nextTo.");
+    if (p.groupId !== undefined && p.groupId !== null && p.groupId !== "") throw new CanvasToolError("A Styles frame can't be placed into a group.");
+    // The shared look fields: none applies to a Styles frame, so each is refused in words.
+    stylePatch("styles", undefined, p, undefined);
+    const x = optionalNumber(p.x, "x");
+    const y = optionalNumber(p.y, "y");
+    const w = optionalNumber(p.w, "w");
+    const h = optionalNumber(p.h, "h");
+    const id = newId();
+    return edit<Record<string, unknown>>((doc, view) => {
+      const pageId = pageOf(doc, p.page, view.pageId);
+      const placed = placeStylesFrame(doc, {
+        appRoot,
+        title,
+        pageId,
+        createdBy: "aiden",
+        view: canvasView(doc, view, undefined, pageId),
+        newId: () => id,
+        box: { ...(x !== undefined ? { x } : {}), ...(y !== undefined ? { y } : {}), ...(w !== undefined ? { w } : {}), ...(h !== undefined ? { h } : {}) },
+      });
+      const result = placed.result;
+      if ("error" in result) {
+        throw new CanvasToolError(
+          `The canvas is full (${DESIGN_CANVAS_LIMITS.frames} frames, ${DESIGN_CANVAS_LIMITS.framesPerPage} on a page). Remove a frame first.`,
+        );
+      }
+      if ("already" in result) {
+        const frame = doc.frames.find((entry) => entry.id === result.already)!;
+        return {
+          doc,
+          value: {
+            status: "placed",
+            placed: "already",
+            note: `${appRoot} already has a Styles frame on this page, "${frame.id}"; it's one per app on a page.`,
+            units: "canvas",
+            frame: summarizeFrame(frame),
+          },
+        };
+      }
+      const frame = placed.doc.frames.find((entry) => entry.id === result.placed)!;
+      return { doc: placed.doc, value: { status: "placed", placed: "new", units: "canvas", frame: summarizeFrame(frame) } };
+    }, workspaceId);
+  };
+
   /** canvas_read's app frames, each with whether its app runs now. */
   const withAppLiveness = async <T extends { inView: CanvasFrameSummary[]; outsideFrames: CanvasFrameSummary[] }>(answer: T, workspaceId: string): Promise<T> => {
     if (!appsOn || ![...answer.inView, ...answer.outsideFrames].some((frame) => frame.kind === "app")) return answer;
@@ -1477,7 +1552,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
               throw new CanvasToolError("canvas_read no longer takes offset. To read the frames after an answer, pass its nextCursor as cursor.");
             }
             const { doc: shared, view, workspaceId } = await read();
-            const doc = ownComments(shared);
+            const doc = ownComments(visible(shared));
             const cursor = p.cursor === undefined ? undefined : typeof p.cursor === "string" ? parseCanvasReadCursor(p.cursor) : null;
             if (cursor === null) {
               throw new CanvasToolError("cursor must be the nextCursor an earlier canvas_read answer gave, copied as it is.");
@@ -1538,7 +1613,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
         name: "canvas_place_frame",
         label: "Place on design canvas",
         description:
-          `Put a frame on the design canvas: a workspace HTML page (kind file, path workspace-relative; write the file first), an image, a note, a group, text, a shape (rect or oval, label in text), a frame (an empty artboard) or a connector (an arrow or line between frames or points; an end on a frame follows it). Notes and text take **bold**, *italic*, <u>underline</u>, [links](https://…) and "- " or "1. " lists; size and color apply to the whole item, fill colours a note, shape or artboard. A page's frame is sized for its designWidth (390, 768, 1280, 1440) unless you pass w and h. It goes on the page on screen unless you name another. A page already on this canvas page reuses its frame, kept in its group unless you name another (placed: reused; refused if shown only in locked frames); duplicate: true adds another (placed: copy). nextTo puts it beside a frame, in that frame's group; with no x, y or nextTo it goes right of the last frame in its group or in view, wrapping inside an artboard. Groups fit their frames (one the person drew only grows).${appsOn ? APP_PLACE_SENTENCE : ""}`,
+          `Put a frame on the design canvas: a workspace HTML page (kind file, path workspace-relative; write the file first), an image, a note, a group, text, a shape (rect or oval, label in text), a frame (an empty artboard) or a connector (an arrow or line between frames or points; an end on a frame follows it). Notes and text take **bold**, *italic*, <u>underline</u>, [links](https://…) and "- " or "1. " lists; size and color apply to the whole item, fill colours a note, shape or artboard. A page's frame is sized for its designWidth (390, 768, 1280, 1440) unless you pass w and h. It goes on the page on screen unless you name another. A page already on this canvas page reuses its frame, kept in its group unless you name another (placed: reused; refused if shown only in locked frames); duplicate: true adds another (placed: copy). nextTo puts it beside a frame, in that frame's group; with no x, y or nextTo it goes right of the last frame in its group or in view, wrapping inside an artboard. Groups fit their frames (one the person drew only grows).${appsOn ? `${APP_PLACE_SENTENCE}${STYLES_PLACE_SENTENCE}` : ""}`,
         parameters: Type.Object({
           page: Type.Optional(Type.String({ maxLength: 128, description: "A page's name or id." })),
           kind: enumOf(placedKinds),
@@ -1562,7 +1637,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
           nextTo: Type.Optional(Type.Object({ frameId: Type.String({ description: FRAME_REF }), side: Type.Optional(BesideSchema) })),
           ...(appsOn
             ? {
-                appRoot: Type.Optional(Type.String({ maxLength: 512, description: "app: the app's folder, \".\" for the workspace's own." })),
+                appRoot: Type.Optional(Type.String({ maxLength: 512, description: "app and styles: the app's folder, \".\" for the workspace's own." })),
                 route: Type.Optional(Type.String({ maxLength: APP_FRAME_LIMITS.routeChars, description: "app: the route to show, such as /pricing." })),
                 width: Type.Optional(Type.Number({ description: "app: the viewport's width in CSS pixels." })),
                 height: Type.Optional(Type.Number({ description: "app: the viewport's height in CSS pixels." })),
@@ -1583,13 +1658,14 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
             }
             const title = text(p.title, "title", DESIGN_CANVAS_LIMITS.titleChars);
             if (kind === "app") return placeAppFrame(p, title);
+            if (kind === "styles") return placeStyles(p, title);
             const path = kind === "file" || kind === "image" ? await checkedPath(deps.workspaceRoot, p.path, kind) : undefined;
             const x = optionalNumber(p.x, "x");
             const y = optionalNumber(p.y, "y");
             const look = drawnLook(kind, p);
             const shape = look.shape;
             const width = kind === "file" ? (designWidth(p.designWidth) ?? DESIGN_DEFAULT_FILE_WIDTH) : undefined;
-            const box = kind === "connector" ? { w: 1, h: 1 } : kind === "file" ? defaultFileBox(width) : DEFAULT_BOX[kind as Exclude<PlacedKind, "connector" | "file" | "app">];
+            const box = kind === "connector" ? { w: 1, h: 1 } : kind === "file" ? defaultFileBox(width) : DEFAULT_BOX[kind as Exclude<PlacedKind, "connector" | "file" | "app" | "styles">];
             const givenW = optionalNumber(p.w, "w");
             const givenH = optionalNumber(p.h, "h");
             const w = givenW ?? box.w;
@@ -1610,7 +1686,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
                 throw new CanvasToolError("nextTo must name a frame on the page it goes on.");
               }
               const ends: [DesignConnectorEnd, DesignConnectorEnd] | undefined =
-                kind === "connector" ? [endOf(doc, p.from, "from", pageId), endOf(doc, p.to, "to", pageId)] : undefined;
+                kind === "connector" ? [endOf(visible(doc), p.from, "from", pageId), endOf(visible(doc), p.to, "to", pageId)] : undefined;
               if (ends && ends[0].frameId !== undefined && ends[0].frameId === ends[1].frameId) {
                 throw new CanvasToolError("A connector joins two different frames, or a frame and a point.");
               }
@@ -1644,8 +1720,8 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
               const groupId = isDesignContainer(kind) ? undefined : groupOf(doc, namedGroup, pageId, adopted?.groupId);
               // The box the frame ends with: a reused one's, resized as asked, or the new one's.
               const resized = adopted ? boxForWidth(adopted, adopted.designWidth ?? DESIGN_DEFAULT_FILE_WIDTH, width!) : undefined;
-              const nextW = adopted ? (givenW !== undefined ? clampSize(givenW, "file") : resized!.w) : clampSize(w, kind);
-              const nextH = adopted ? (givenH !== undefined ? clampSize(givenH, "file") : resized!.h) : clampSize(h, kind);
+              const nextW = adopted ? (givenW !== undefined ? clampSize(givenW, "file") : resized!.w) : clampSize(w, kind, "w");
+              const nextH = adopted ? (givenH !== undefined ? clampSize(givenH, "file") : resized!.h) : clampSize(h, kind, "h");
               const at = anchor
                 ? besideBox(anchor, { w: nextW, h: nextH }, side!, blockersOn(doc, pageId, new Set([anchor.id, adopted?.id, groupId])))
                 : x !== undefined && y !== undefined
@@ -1896,7 +1972,11 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
                   throw new CanvasToolError(`That page is full (${DESIGN_CANVAS_LIMITS.framesPerPage} frames).`);
                 }
               }
-              const baseDoc = movingPage ? moveFramesToPage(doc, [frame.id], targetPage) : doc;
+              const moved = movingPage ? moveFramesToPage(doc, [frame.id], targetPage) : { doc, kept: [] as string[] };
+              // 5b (S235): a page holds one Styles frame per app root, so a move that would bring a second is refused whole.
+              const keptStyles = moved.kept.length > 0 ? doc.frames.find((entry) => entry.id === moved.kept[0]) : undefined;
+              if (keptStyles) throw new CanvasToolError(`That page already has a Styles frame for ${keptStyles.appRoot ?? "."}.`);
+              const baseDoc = moved.doc;
               const current = baseDoc.frames.find((entry) => entry.id === frame.id)!;
               // A new design width resizes the page's frame to match on any axis not explicitly given.
               const widthBox =
@@ -1910,8 +1990,8 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
                 ...(x !== undefined && !connector ? { x: clampCoord(x) } : {}),
                 ...(y !== undefined && !connector ? { y: clampCoord(y) } : {}),
                 ...(widthBox ?? {}),
-                ...(w !== undefined ? { w: clampSize(w, current.kind) } : {}),
-                ...(h !== undefined ? { h: clampSize(h, current.kind) } : {}),
+                ...(w !== undefined ? { w: clampSize(w, current.kind, "w") } : {}),
+                ...(h !== undefined ? { h: clampSize(h, current.kind, "h") } : {}),
                 ...(width !== undefined ? { designWidth: width } : {}),
                 ...(fill !== undefined ? { fill } : {}),
                 ...(outline !== undefined ? { color: outline } : {}),
@@ -1947,8 +2027,8 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
                   y !== undefined ? clampCoord(y) - current.y : 0,
                 );
                 const ends = next.ends!;
-                const from = p.from !== undefined ? endOf(baseDoc, p.from, "from", current.pageId, current.id) : ends[0];
-                const to = p.to !== undefined ? endOf(baseDoc, p.to, "to", current.pageId, current.id) : ends[1];
+                const from = p.from !== undefined ? endOf(visible(baseDoc), p.from, "from", current.pageId, current.id) : ends[0];
+                const to = p.to !== undefined ? endOf(visible(baseDoc), p.to, "to", current.pageId, current.id) : ends[1];
                 if (from.frameId !== undefined && from.frameId === to.frameId) {
                   throw new CanvasToolError("A connector joins two different frames, or a frame and a point.");
                 }
@@ -2057,7 +2137,8 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
           run(async () => {
             const p = (raw ?? {}) as { ids?: unknown; page?: unknown };
             const ids = Array.isArray(p.ids) ? [...new Set(p.ids)] : [];
-            const { doc, view, workspaceId } = await read();
+            const { doc: stored, view, workspaceId } = await read();
+            const doc = visible(stored);
             const shown = [...new Set(ids.map((id) => frameIn(doc, id, view.pageId).id))];
             const framePages = new Set(shown.map((id) => doc.frames.find((entry) => entry.id === id)!.pageId));
             if (framePages.size > 1) throw new CanvasToolError("Those frames are on different pages; show one page's frames at a time.");
@@ -2154,6 +2235,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
                       (frame) =>
                         frame.pageId === pageId &&
                         frame.kind !== "connector" &&
+                        !hiddenStyles(frame) &&
                         (intoGroup ? frame.groupId === intoGroup : frame.groupId === undefined),
                     );
                 for (const frame of chosen) if (frame.locked || containerHasLockedMember(frame)) skippedLocked.push(frame.id);
@@ -2528,6 +2610,8 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
             }
             return edit<Record<string, unknown>>((doc, view) => {
               const source = frameIn(doc, p.id, view.pageId);
+              // 5b (S235): copies land on the source's own page, which already has this Styles frame.
+              if (source.kind === "styles") throw new CanvasToolError(STYLES_ONE_PER_PAGE);
               if (isDesignLine(source.kind)) {
                 throw new CanvasToolError("An arrow, line or drawing is copied with the frames it joins: duplicate the group they are in.");
               }
@@ -2905,9 +2989,9 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
               }
               const endIn = (end: Record<string, unknown>, field: string): DesignConnectorEnd => {
                 if (end.ref !== undefined) {
-                  return endOf(next, { frameId: ids.get(endRef(end)!), ...(end.side !== undefined ? { side: end.side } : {}) }, field, pageId);
+                  return endOf(visible(next), { frameId: ids.get(endRef(end)!), ...(end.side !== undefined ? { side: end.side } : {}) }, field, pageId);
                 }
-                if (end.frameId !== undefined && end.frameId !== null && end.frameId !== "") return endOf(next, end, field, pageId);
+                if (end.frameId !== undefined && end.frameId !== null && end.frameId !== "") return endOf(visible(next), end, field, pageId);
                 const ex = optionalNumber(end.x, `${field}.x`);
                 const ey = optionalNumber(end.y, `${field}.y`);
                 if (ex === undefined || ey === undefined) throw new CanvasToolError(`${field} must be { ref }, { frameId } or { x, y }.`);

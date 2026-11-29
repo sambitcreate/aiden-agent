@@ -513,7 +513,12 @@
         "main/services/design-canvas/app-frames/running-app-origin.test.ts",
         "main/services/design-canvas/app-frames/app-inspect-core.test.ts",
         "main/services/design-canvas/app-frames/app-inspect.test.ts",
-        "renderer/shared/design-canvas/element-chips.test.ts"
+        "renderer/shared/design-canvas/element-chips.test.ts",
+        "renderer/shared/design-canvas/styles-frame.test.ts",
+        "main/services/design-canvas/design-md/prose.test.ts",
+        "main/services/design-canvas/design-md/live-tokens.test.ts",
+        "main/services/design-canvas/styles-frames.test.ts",
+        "main/services/design-canvas/app-labels.test.ts"
       ],
       "preserved": [
         "browser"
@@ -1690,7 +1695,8 @@
         "renderer/design/element-chip-store.test.ts",
         "renderer/design/design-element-chips.test.tsx",
         "renderer/design/frame-probe.test.ts",
-        "renderer/design/design-inspect.test.tsx"
+        "renderer/design/design-inspect.test.tsx",
+        "renderer/design/font-availability.test.ts"
       ],
       "preserved": [
         "ios-release-policy",

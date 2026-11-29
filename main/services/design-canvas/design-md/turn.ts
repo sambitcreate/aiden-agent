@@ -38,6 +38,10 @@ export type DesignMdTurnDeps = {
   report?: (event: "design_md_drafted", props: { source: "app" }) => void;
   log?: (message: string, error?: unknown) => void;
   draftFor?: DesignSystemToolDeps["draftFor"];
+  /** 5b (S240): the running app's root variables for `design_system draft`; left out, drafts read the style files alone. */
+  liveTokens?: DesignSystemToolDeps["liveTokens"];
+  /** 5b (S241): places one Styles frame for a drafted app root at the turn's normal end; left out, nothing is placed. */
+  placeStyles?(appRoot: string): Promise<void>;
   /** How long the sentence may take before the note goes without it; 3 s by default. */
   budgetMs?: number;
 };
@@ -67,8 +71,9 @@ export function createDesignMdTurn(deps: DesignMdTurnDeps): DesignMdTurn {
     config,
     ...(deps.stillAvailable ? { stillAvailable: () => deps.stillAvailable!() } : {}),
     ...(deps.draftFor ? { draftFor: deps.draftFor } : {}),
+    ...(deps.liveTokens ? { liveTokens: deps.liveTokens } : {}),
     // The tool drafts only for an app with no DESIGN.md, so the target was absent.
-    onDraft: (target) => drafted.add(target),
+    onDraft: ({ target }) => drafted.add(target),
   });
 
   /** Keys of the offers this turn's sentences carried, settled by this turn alone. */

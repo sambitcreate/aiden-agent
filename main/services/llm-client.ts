@@ -615,7 +615,7 @@ import {
 import { createDesignModeTool, DESIGN_MODE_TOOL_NAME } from "./design-canvas/design-mode-tool.js";
 import { createDesignAppTool } from "./design-canvas/app-server/app-tool.js";
 import { installedAppNetwork } from "./design-canvas/app-frames/app-network-main.js";
-import { runDesignInspect } from "./design-canvas/app-frames/app-inspect.js";
+import { readAppTokensForDraft, runDesignInspect } from "./design-canvas/app-frames/app-inspect.js";
 import { chatSurface } from "../../renderer/shared/chat-visibility.js";
 import { CANVAS_STATUS_SECTION, canvasPromptLine, withCanvasStatusNote } from "../../renderer/shared/design-canvas/canvas-summary.js";
 import { withJournaledCanvasStatusNote } from "./design-canvas/status-note.js";
@@ -3138,6 +3138,25 @@ async function prepareGeneration(
         appRoots: designAppRoots,
         report: reportAnalyticsEvent,
         log: (message, error) => logger.warn("design", message, error),
+        // 5b (S240): a draft also reads the running app's root variables, by a token-only probe of its own
+        // dev server under design_inspect's slot; flag on and attended desktop workspace chats only.
+        ...(designLive && followThroughAvailable && workspace && !windowless
+          ? {
+              liveTokens: (appRoot: string, liveSignal?: AbortSignal) =>
+                readAppTokensForDraft(
+                  {
+                    servers: {
+                      apps: designAppServers,
+                      clearSettled: async (origin) => {
+                        await installedAppNetwork()?.clearSettled(origin);
+                      },
+                    },
+                    registry: () => installedAppNetwork()?.registry ?? null,
+                  },
+                  { workspaceId: workspace.id, appRoot, signal: liveSignal ?? signal },
+                ),
+            }
+          : {}),
       },
     });
     const mdTurn = mdTurnDeps ? createDesignMdTurn(mdTurnDeps) : undefined;

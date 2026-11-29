@@ -239,3 +239,91 @@ test("an aborted signal terminates the worker", async () => {
   );
   assert.ok(performance.now() - started < 600, `${performance.now() - started} ms`);
 });
+
+// ---- Components (design mode v2 Phase 5b, S237) ----
+
+/** Probe 3's file: a colour, a dimension, a typography level and references, resolved and not. */
+const COMPONENTS_FIXTURE = `---
+name: Components
+colors:
+  primary: "#1A1C1E"
+rounded:
+  md: 8px
+typography:
+  body:
+    fontFamily: Inter
+    fontSize: 16px
+components:
+  button-primary:
+    backgroundColor: "{colors.primary}"
+    textColor: "#ffffff"
+    rounded: "{rounded.md}"
+    padding: 12px
+    typography: "{typography.body}"
+  card:
+    backgroundColor: "rgba(0,0,0,0.5)"
+---
+
+## Overview
+`;
+
+async function lintText(content: string): Promise<DesignMdLintResult> {
+  const outcome = await runDesignMdWorker({ op: "lint", content });
+  assert.equal(outcome.ok, true, JSON.stringify(outcome));
+  return (outcome as { ok: true; result: DesignMdLintResult }).result;
+}
+
+test("components report each property, colours as hex and references resolved or {unresolved}", async () => {
+  const { components } = await lintText(COMPONENTS_FIXTURE);
+  assert.deepEqual(components, [
+    {
+      name: "button-primary",
+      properties: [
+        { name: "backgroundColor", kind: "color", value: "#1a1c1e" },
+        { name: "textColor", kind: "color", value: "#ffffff" },
+        { name: "rounded", kind: "dimension", value: "8px" },
+        { name: "padding", kind: "dimension", value: "12px" },
+        { name: "typography", kind: "typography", value: "fontFamily: Inter; fontSize: 16px" },
+      ],
+    },
+    { name: "card", properties: [{ name: "backgroundColor", kind: "color", value: "#00000080" }] },
+  ]);
+  // The valid fixture's one component comes back too, in file order.
+  const valid = await lintFixture("valid.md");
+  assert.deepEqual(valid.components.map((component) => component.name), ["button-primary"]);
+  assert.deepEqual(valid.components[0]!.properties.map((property) => property.name), ["backgroundColor", "textColor", "rounded", "padding"]);
+});
+
+test("41 components and 21 properties are cut to 40 and 20, and a 1 MB name to 200 characters", async () => {
+  const properties = Array.from({ length: 21 }, (_, index) => `    p${index}: ${index}px`).join("\n");
+  const many = Array.from({ length: 41 }, (_, index) => `  c${index}:\n${properties}`).join("\n");
+  const { components } = await lintText(`---\nname: Many\ncomponents:\n${many}\n---\n\n## Overview\n`);
+  assert.equal(components.length, 40);
+  assert.equal(components[0]!.name, "c0");
+  assert.equal(components[39]!.name, "c39");
+  for (const component of components) assert.equal(component.properties.length, 20);
+  assert.deepEqual(components[0]!.properties[19], { name: "p19", kind: "dimension", value: "19px" });
+
+  // YAML's explicit keys (`? key`), because an implicit key stops at 1024 characters.
+  const huge = "n".repeat(1024 * 1024);
+  const long = await lintText(`---\nname: Long\ncomponents:\n  ? ${huge}\n  : ? ${huge}\n    : "${huge}"\n---\n\n## Overview\n`);
+  assert.equal(long.components.length, 1);
+  const [component] = long.components;
+  assert.equal(component!.name.length, 200);
+  assert.ok(component!.name.endsWith("…"));
+  assert.equal(component!.properties[0]!.name.length, 200);
+  assert.equal(component!.properties[0]!.value.length, 200);
+});
+
+test("a property referencing {colors.missing} is kind unresolved with the reference as its value", async () => {
+  const content = COMPONENTS_FIXTURE.replace('    padding: 12px\n', '    padding: 12px\n    border: "{colors.missing}"\n    label: plain text\n    weight: 600\n');
+  const { components } = await lintText(content);
+  const button = components.find((component) => component.name === "button-primary")!;
+  assert.deepEqual(button.properties.find((property) => property.name === "border"), {
+    name: "border",
+    kind: "unresolved",
+    value: "{colors.missing}",
+  });
+  assert.deepEqual(button.properties.find((property) => property.name === "label"), { name: "label", kind: "value", value: "plain text" });
+  assert.deepEqual(button.properties.find((property) => property.name === "weight"), { name: "weight", kind: "value", value: "600" });
+});

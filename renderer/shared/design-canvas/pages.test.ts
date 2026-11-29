@@ -144,19 +144,19 @@ test("moving frames to another page brings a group's members and comments, and a
     frames: [frame("g", "page-1", { kind: "group" }), frame("m", "page-1", { groupId: "g" }), frame("solo", "page-1", { groupId: "g" })],
     comments: [{ id: "c", pageId: "page-1", frameId: "m", x: 0, y: 0, note: "", state: "open", anchorState: "anchored", createdAt: "t" }],
   };
-  const moved = moveFramesToPage(doc, ["g"], "p2");
+  const moved = moveFramesToPage(doc, ["g"], "p2").doc;
   assert.deepEqual(moved.frames.map((entry) => [entry.id, entry.pageId, entry.groupId]), [
     ["g", "p2", undefined],
     ["m", "p2", "g"],
     ["solo", "p2", "g"],
   ]);
   assert.equal(moved.comments[0]!.pageId, "p2");
-  const lone = moveFramesToPage(doc, ["m"], "p2");
+  const lone = moveFramesToPage(doc, ["m"], "p2").doc;
   assert.equal(lone.frames[1]!.pageId, "p2");
   assert.deepEqual([lone.frames[1]!.x, lone.frames[1]!.y], [10, 20], "the frame keeps its box");
   assert.equal(lone.frames[2]!.pageId, "page-1");
   assert.equal(lone.frames[1]!.groupId, undefined);
-  assert.equal(moveFramesToPage(doc, ["m"], "nowhere"), doc);
+  assert.deepEqual(moveFramesToPage(doc, ["m"], "nowhere"), { doc, kept: [] });
 });
 
 test("a copied page's arrows join the copies of their boxes", () => {
@@ -333,4 +333,57 @@ test("4c: duplicating a page copies its frames' measures", () => {
   const page = frame("f", "page-1", { kind: "file", path: "design/home.html", text: undefined, measures: [measure] });
   const copy = duplicatePage({ ...base, frames: [page] }, "page-1", "copy", () => "new-f");
   assert.deepEqual(copy.frames.find((entry) => entry.id === "new-f")?.measures, [measure]);
+});
+
+// ── 5b (S235): one Styles frame per app root on a page ──
+
+function styles(id: string, pageId: string, extra: Partial<DesignFrame> = {}): DesignFrame {
+  return { id, kind: "styles", title: "Web", appRoot: "apps/web", x: 0, y: 0, w: 960, h: 720, pageId, createdBy: "person", ...extra };
+}
+
+test("5b: duplicating a page copies its styles frame", () => {
+  const doc: DesignCanvas = { ...emptyDesignCanvas(), frames: [styles("s", "page-1"), frame("n", "page-1")] };
+  let next = 0;
+  const copied = duplicatePage(doc, "page-1", "p2", () => `copy-${++next}`);
+  const onCopy = copied.frames.filter((entry) => entry.pageId === "p2");
+  assert.deepEqual(onCopy.map((entry) => [entry.kind, entry.appRoot]), [["styles", "apps/web"], ["note", undefined]]);
+  const reparsed = parseDesignCanvas(copied);
+  assert.ok(reparsed.ok);
+  assert.equal(reparsed.dropped, 0, "each page keeps its own Styles frame");
+});
+
+test("5b: moving a styles frame to a page that has one for its app root keeps it where it was and lists it in kept", () => {
+  const doc: DesignCanvas = { ...twoPages(), frames: [styles("here", "page-1"), styles("there", "p2")] };
+  const moved = moveFramesToPage(doc, ["here"], "p2");
+  assert.deepEqual(moved.kept, ["here"]);
+  assert.equal(moved.doc, doc, "nothing else moved, so nothing changed");
+});
+
+test("5b: moving it to a page without one moves it", () => {
+  const doc: DesignCanvas = { ...twoPages(), frames: [styles("here", "page-1"), styles("admin", "p2", { appRoot: "apps/admin" })] };
+  const moved = moveFramesToPage(doc, ["here"], "p2");
+  assert.deepEqual(moved.kept, []);
+  assert.equal(moved.doc.frames.find((entry) => entry.id === "here")!.pageId, "p2");
+});
+
+test("5b: moving a group holding a styles frame onto a page with one for its app root moves the group, keeps the styles frame on its page without a groupId, and leaves its comments with it", () => {
+  const comment = (id: string, frameId: string) => ({ id, pageId: "page-1", frameId, x: 0, y: 0, note: "", state: "open" as const, anchorState: "anchored" as const, createdAt: "t" });
+  const doc: DesignCanvas = {
+    ...twoPages(),
+    frames: [frame("g", "page-1", { kind: "group" }), styles("s", "page-1", { groupId: "g" }), frame("m", "page-1", { groupId: "g" }), styles("there", "p2")],
+    comments: [comment("on-styles", "s"), comment("on-note", "m")],
+  };
+  const moved = moveFramesToPage(doc, ["g"], "p2");
+  assert.deepEqual(moved.kept, ["s"]);
+  const at = (id: string) => moved.doc.frames.find((entry) => entry.id === id)!;
+  assert.deepEqual([at("g").pageId, at("m").pageId, at("m").groupId], ["p2", "p2", "g"]);
+  assert.deepEqual([at("s").pageId, at("s").groupId], ["page-1", undefined]);
+  assert.deepEqual(moved.doc.comments.map((entry) => [entry.id, entry.pageId]), [["on-styles", "page-1"], ["on-note", "p2"]]);
+});
+
+test("5b: moving two styles frames for one app root from two pages onto an empty page moves the first and keeps the second", () => {
+  const doc: DesignCanvas = { ...addPage(twoPages(), "p3"), frames: [styles("one", "page-1"), styles("two", "p2")] };
+  const moved = moveFramesToPage(doc, ["one", "two"], "p3");
+  assert.deepEqual(moved.kept, ["two"]);
+  assert.deepEqual(moved.doc.frames.map((entry) => [entry.id, entry.pageId]), [["one", "p3"], ["two", "p2"]]);
 });

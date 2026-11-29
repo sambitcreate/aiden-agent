@@ -117,29 +117,53 @@ export function movePage(doc: DesignCanvas, id: string, step: -1 | 1): DesignCan
  * Moves frames to another page, keeping their boxes. A group brings its
  * members; a member moved without its group leaves the group. Comments on a
  * moved frame go with it.
+ *
+ * 5b (S235): a page holds one Styles frame per app root, so a Styles frame
+ * whose app root the target page already has (or gets from an earlier frame
+ * of this same move) stays where it is, with its comments, and is listed in
+ * `kept`; one whose group moved leaves that group. A caller that can't move
+ * part of what was asked refuses when `kept` isn't empty.
  */
-export function moveFramesToPage(doc: DesignCanvas, ids: readonly string[], pageId: string): DesignCanvas {
-  if (!doc.pages.some((page) => page.id === pageId)) return doc;
+export function moveFramesToPage(doc: DesignCanvas, ids: readonly string[], pageId: string): { doc: DesignCanvas; kept: string[] } {
+  if (!doc.pages.some((page) => page.id === pageId)) return { doc, kept: [] };
   const chosen = new Set(ids);
   for (const frame of doc.frames) {
     if (isDesignContainer(frame.kind) && chosen.has(frame.id)) {
       for (const member of doc.frames) if (member.groupId === frame.id) chosen.add(member.id);
     }
   }
+  const taken = new Set(doc.frames.flatMap((frame) => (frame.kind === "styles" && frame.pageId === pageId && frame.appRoot !== undefined ? [frame.appRoot] : [])));
+  const kept: string[] = [];
+  for (const frame of doc.frames) {
+    if (frame.kind !== "styles" || !chosen.has(frame.id) || frame.pageId === pageId || frame.appRoot === undefined) continue;
+    if (taken.has(frame.appRoot)) {
+      chosen.delete(frame.id);
+      kept.push(frame.id);
+    } else {
+      taken.add(frame.appRoot);
+    }
+  }
+  const keptIds = new Set(kept);
   let changed = false;
   const frames = doc.frames.map((frame) => {
+    if (keptIds.has(frame.id) && frame.groupId !== undefined && chosen.has(frame.groupId)) {
+      // Its group went to the other page; no group points across pages.
+      changed = true;
+      const { groupId: _groupId, ...rest } = frame;
+      return rest;
+    }
     if (!chosen.has(frame.id) || frame.pageId === pageId) return frame;
     changed = true;
     const keepsGroup = frame.groupId !== undefined && chosen.has(frame.groupId);
     const { groupId: _groupId, ...rest } = frame;
     return { ...rest, pageId, x: clampCoord(frame.x), y: clampCoord(frame.y), ...(keepsGroup ? { groupId: frame.groupId } : {}) };
   });
-  if (!changed) return doc;
+  if (!changed) return { doc, kept };
   const comments = doc.comments.map((comment) =>
     comment.frameId !== undefined && chosen.has(comment.frameId) && comment.pageId !== pageId ? { ...comment, pageId } : comment,
   );
   // An arrow left behind lets go of the frames that moved away, and one that moved lets go of those left.
-  return syncConnectors({ ...doc, frames, comments });
+  return { doc: syncConnectors({ ...doc, frames, comments }), kept };
 }
 
 /**

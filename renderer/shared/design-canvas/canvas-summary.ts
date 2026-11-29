@@ -252,7 +252,7 @@ export type CanvasFrameSummary = {
   radius?: number;
   paper?: DesignFrame["paper"];
   printMode?: DesignFrame["printMode"];
-  /** app: the app it shows, the route, its viewport and how it is drawn (design mode v2 Phase 3a). */
+  /** app: the app it shows, the route, its viewport and how it is drawn (design mode v2 Phase 3a); styles: its app (5b). */
   appRoot?: string;
   route?: string;
   viewport?: { width: number; height: number };
@@ -387,6 +387,8 @@ export function summarizeFrame(frame: DesignFrame, openComments = 0): CanvasFram
           ...(frame.variantOf ? { variantOf: frame.variantOf } : {}),
         }
       : {}),
+    // 5b (S235): a Styles frame names its app only; Aiden reads the DESIGN.md with design_system read.
+    ...(frame.kind === "styles" && frame.appRoot !== undefined ? { appRoot: frame.appRoot } : {}),
     ...(openComments > 0 ? { openComments } : {}),
   };
 }

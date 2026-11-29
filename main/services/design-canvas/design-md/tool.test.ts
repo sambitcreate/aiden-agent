@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { designMdStatusWords } from "../../../../renderer/shared/design-canvas/design-md-status.js";
 import type { CanvasConfig } from "../canvas-config.js";
 import { runDesignMdWorker } from "./lint-client.js";
 import type { DesignAppRoots } from "./locate.js";
 import { DesignMdReader } from "./reader.js";
-import { createDesignSystemTool, DESIGN_SYSTEM_CALLS_PER_TURN } from "./tool.js";
+import { createDesignSystemTool, DESIGN_SYSTEM_CALLS_PER_TURN, draftTarget } from "./tool.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = (name: string) => readFile(path.join(here, "fixtures", name), "utf8");
@@ -230,7 +231,7 @@ test("draft is refused when a DESIGN.md exists, and otherwise returns target, a 
   await mkdir(path.join(ws, "src"));
   await writeFile(path.join(ws, "src/index.css"), ":root { --primary: #1a1c1e; --font-sans: Inter, sans-serif; }\n");
   const drafted: string[] = [];
-  const designSystem = tool(ws, { onDraft: (target) => drafted.push(target) });
+  const designSystem = tool(ws, { onDraft: ({ target }) => drafted.push(target) });
   const before = await listing(ws);
   const text = await call(designSystem, { action: "draft" });
   assert.deepEqual(await listing(ws), before);
@@ -325,7 +326,7 @@ test("onDraft hears the target once per draft", async (t) => {
   const ws = await withWorkspace(t);
   await mkdir(path.join(ws, "web"));
   const drafted: string[] = [];
-  const designSystem = tool(ws, { onDraft: (target) => drafted.push(target), appRoots: fixedRoots("web") });
+  const designSystem = tool(ws, { onDraft: ({ target }) => drafted.push(target), appRoots: fixedRoots("web") });
   await call(designSystem, { action: "draft" });
   await call(designSystem, { action: "draft" });
   await call(designSystem, { action: "read" });
@@ -389,4 +390,107 @@ test("a read whose sections and omitted alone escape past 64 KiB is still cut to
   const body = JSON.parse(block.body) as { sections: unknown[]; omitted: unknown[] };
   assert.ok(body.sections.length > 0 && body.sections.length + body.omitted.length < 80);
   assert.equal(head(text).truncated, true);
+});
+
+// ---- Components, prose, status words and the draft target (design mode v2 Phase 5b, S236, S237) ----
+
+test("design_system read's answer is unchanged by components and prose", async (t) => {
+  const ws = await withWorkspace(t);
+  await writeFile(path.join(ws, "DESIGN.md"), await fixture("valid.md"));
+  const text = await call(tool(ws), { action: "read" });
+  // The answer before 5b, for valid.md: the head's fields, then sections, omitted and tokens only.
+  assert.deepEqual(Object.keys(head(text)).sort(), ["appRoot", "path", "sectionCount", "source", "status", "summary", "truncated"]);
+  const data = JSON.parse(fences(text)[0]!.body) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(data), ["sections", "omitted", "tokens"]);
+  assert.ok(!(data.tokens as Array<{ path: string }>).some((token) => token.path.startsWith("components.")));
+  // The Overview's prose and the component's property list stay out of the answer.
+  assert.ok(!text.includes("Calm and legible"));
+  assert.ok(!text.includes("backgroundColor"));
+});
+
+test("each status's words are unchanged", async (t) => {
+  const ws = await withWorkspace(t);
+  await writeFile(path.join(ws, "DESIGN.md"), "x".repeat(70_000));
+  assert.equal(head(await call(tool(ws), { action: "read" })).message, "This DESIGN.md is over 64 KiB, so it isn't checked.");
+  await rm(path.join(ws, "DESIGN.md"));
+  assert.equal(
+    head(await call(tool(ws), { action: "read" })).message,
+    "There's no DESIGN.md for this app yet. design_system with action draft can start one.",
+  );
+  const answers: Record<string, string> = {};
+  for (const status of ["unreadable", "timed-out", "lint-failed", "linter-unavailable", "busy"]) {
+    const reader = { read: async () => ({ status, path: "DESIGN.md", source: "workspace" }) } as unknown as Deps["reader"];
+    answers[status] = String(head(await call(tool(ws, { reader }), { action: "read" })).message);
+  }
+  assert.deepEqual(answers, {
+    unreadable: "This DESIGN.md can't be read.",
+    "timed-out": "Checking this DESIGN.md took too long.",
+    "lint-failed": "The DESIGN.md linter failed on this file.",
+    "linter-unavailable": "The DESIGN.md linter isn't available right now.",
+    busy: "The DESIGN.md linter is busy. Try again in a moment.",
+  });
+  // The shared lookup the Styles frame uses has no words for ok, a future status or an inherited key.
+  for (const status of ["ok", "a-future-status", "toString", "__proto__", "constructor"]) {
+    assert.equal(designMdStatusWords(status), undefined, status);
+  }
+  assert.equal(designMdStatusWords("too-large"), "This DESIGN.md is over 64 KiB, so it isn't checked.");
+});
+
+test("draftTarget takes a safe .md override, and falls back to <appRoot>/DESIGN.md for ../x.md, an absolute path or a .txt", () => {
+  const config = (designMd: string): CanvasConfig => ({ version: 1, apps: [{ root: "apps/web", designMd }] });
+  assert.equal(draftTarget(null, "."), "DESIGN.md");
+  assert.equal(draftTarget(null, "apps/web"), "apps/web/DESIGN.md");
+  assert.equal(draftTarget(config("apps/web/design/SYSTEM.md"), "apps/web"), "apps/web/design/SYSTEM.md");
+  // Another app's override doesn't apply.
+  assert.equal(draftTarget(config("apps/web/design/SYSTEM.md"), "apps/admin"), "apps/admin/DESIGN.md");
+  for (const unsafe of ["../x.md", "/etc/x.md", "apps/web/notes.txt", "apps/./x.md", ""]) {
+    assert.equal(draftTarget(config(unsafe), "apps/web"), "apps/web/DESIGN.md", unsafe);
+  }
+});
+
+// ---- The live app as the draft's second source (design mode v2 Phase 5b, S240, S241) ----
+
+test("draft for a running app uses the live source; a stopped app, a failed probe or a 10 s timeout drafts from files alone with no error", async (t) => {
+  const ws = await withWorkspace(t);
+  await mkdir(path.join(ws, "web/src"), { recursive: true });
+  await writeFile(path.join(ws, "web/src/index.css"), ":root { --primary: #1a1c1e; }\n");
+  const asked: string[] = [];
+  const draftWith = async (liveTokens: Deps["liveTokens"]) => {
+    const text = await call(tool(ws, { appRoots: fixedRoots("web"), ...(liveTokens ? { liveTokens } : {}) }), { action: "draft" });
+    assert.equal(head(text).status, "drafted");
+    return fences(text)[0]!.body;
+  };
+  const running = await draftWith(async (appRoot, signal) => {
+    asked.push(appRoot);
+    assert.ok(signal instanceof AbortSignal);
+    return { rootFontSize: 16, vars: [{ name: "--radius-md", value: "0.5rem" }, { name: "--color-accent", value: "#abcdef" }] };
+  });
+  assert.deepEqual(asked, ["web"]);
+  assert.match(running, /^rounded:\n {2}md: 8px$/mu);
+  assert.match(running, /accent: "#abcdef"/u);
+
+  const files = await draftWith(undefined);
+  assert.doesNotMatch(files, /rounded:\n/u);
+  // Stopped, or past the probe's 10 s deadline: the probe answers null.
+  assert.equal(await draftWith(async () => null), files);
+  assert.equal(
+    await draftWith(async () => {
+      throw new Error("the hidden window failed");
+    }),
+    files,
+  );
+});
+
+test("onDraft gets the target and the app root", async (t) => {
+  const ws = await withWorkspace(t);
+  await mkdir(path.join(ws, "apps/web"), { recursive: true });
+  const drafted: unknown[] = [];
+  const config: CanvasConfig = { version: 1, apps: [{ root: "apps/web", designMd: "apps/web/design/SYSTEM.md" }] };
+  const designSystem = tool(ws, { onDraft: (entry) => drafted.push(entry), config: async () => config });
+  await call(designSystem, { action: "draft", appRoot: "apps/web" });
+  await call(designSystem, { action: "draft", appRoot: "." });
+  assert.deepEqual(drafted, [
+    { target: "apps/web/design/SYSTEM.md", appRoot: "apps/web" },
+    { target: "DESIGN.md", appRoot: "." },
+  ]);
 });

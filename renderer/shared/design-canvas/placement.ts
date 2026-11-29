@@ -5,6 +5,7 @@
 import { syncConnectors } from "./connectors.js";
 import {
   DESIGN_CANVAS_LIMITS,
+  designMinBox,
   designMinSize,
   isDesignContainer,
   type DesignCanvas,
@@ -19,11 +20,15 @@ export const DESIGN_FRAME_GAP = 64;
 /** A group's first frame sits this far in from the group's top-left corner. */
 const GROUP_INSET = { x: 32, y: 48 } as const;
 
-/** A width or height a frame of `kind` can have (a page frame's when no kind is given). */
-export const clampSize = (value: number, kind?: DesignFrameKind) =>
+/**
+ * A width or height a frame of `kind` can have (a page frame's when no kind is
+ * given). With `axis`, the kind's minimum on that axis (`designMinBox`, 5b
+ * S235: a Styles frame keeps 480 × 360); without it, `designMinSize` on both.
+ */
+export const clampSize = (value: number, kind?: DesignFrameKind, axis?: "w" | "h") =>
   Math.min(
     DESIGN_CANVAS_LIMITS.maxSize,
-    Math.max(kind ? designMinSize(kind) : DESIGN_CANVAS_LIMITS.minSize, Math.round(value)),
+    Math.max(kind ? (axis ? designMinBox(kind)[axis] : designMinSize(kind)) : DESIGN_CANVAS_LIMITS.minSize, Math.round(value)),
   );
 export const clampCoord = (value: number) =>
   Math.min(DESIGN_CANVAS_LIMITS.maxCoord, Math.max(-DESIGN_CANVAS_LIMITS.maxCoord, Math.round(value)));
@@ -44,8 +49,8 @@ export function placeFrame(
   view: { x: number; y: number; w: number; h: number },
   newId: () => string,
 ): { doc: DesignCanvas; id: string } | { error: "limit" } {
-  const w = clampSize(frame.w, frame.kind);
-  const h = clampSize(frame.h, frame.kind);
+  const w = clampSize(frame.w, frame.kind, "w");
+  const h = clampSize(frame.h, frame.kind, "h");
   const pageId = viewPageId(doc, frame);
   const onPage = doc.frames.filter((entry) => entry.pageId === pageId);
   if (doc.frames.length >= DESIGN_CANVAS_LIMITS.frames || onPage.length >= DESIGN_CANVAS_LIMITS.framesPerPage) {
@@ -228,21 +233,27 @@ export function besideBox(
  * Copies are unlocked, except a copied group when `keepGroupLock`, which keeps
  * its lock along with its members. Returns null when the copies would pass the
  * frame limits. `copies` maps each source id to its copy's.
+ *
+ * 5b (S235): copies land on the sources' own page, which already has each
+ * source's Styles frame, so Styles frames are never copied: they are left out
+ * (a group's copy holds its other members) and listed in `existing`.
  */
 export function copyFrames(
   doc: DesignCanvas,
   ids: readonly string[],
   newId: () => string,
   options: { dx: number; dy: number; createdBy: DesignFrame["createdBy"]; keepGroupLock: boolean },
-): { doc: DesignCanvas; copies: Map<string, string> } | null {
+): { doc: DesignCanvas; copies: Map<string, string>; existing: string[] } | null {
   const chosen = new Set(ids);
   const groupIds = new Set(
     doc.frames.filter((frame) => chosen.has(frame.id) && isDesignContainer(frame.kind)).map((frame) => frame.id),
   );
-  const sources = doc.frames.filter(
+  const reached = doc.frames.filter(
     (frame) => chosen.has(frame.id) || (frame.groupId !== undefined && groupIds.has(frame.groupId)),
   );
-  if (sources.length === 0) return { doc, copies: new Map() };
+  const existing = reached.filter((frame) => frame.kind === "styles").map((frame) => frame.id);
+  const sources = reached.filter((frame) => frame.kind !== "styles");
+  if (sources.length === 0) return { doc, copies: new Map(), existing };
   if (doc.frames.length + sources.length > DESIGN_CANVAS_LIMITS.frames) return null;
   const pageId = sources[0]!.pageId;
   const onPage = doc.frames.filter((frame) => frame.pageId === pageId).length;
@@ -278,5 +289,5 @@ export function copyFrames(
       createdBy: options.createdBy,
     });
   }
-  return { doc: syncConnectors({ ...doc, frames: [...doc.frames, ...added] }), copies };
+  return { doc: syncConnectors({ ...doc, frames: [...doc.frames, ...added] }), copies, existing };
 }

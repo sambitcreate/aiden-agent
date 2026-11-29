@@ -12,7 +12,9 @@ import {
   isDesignRelativePath,
   isSourceStamp,
   parseDesignCanvas,
+  stylesFrameOn,
 } from "./schema.js";
+import { placeFrame } from "./placement.js";
 
 function frame(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -720,4 +722,81 @@ test("4c: selectors and text with newlines and bidi characters come back single-
   assert.equal(from.tag, "h1");
   assert.equal(from.text.length <= 80, true);
   assert.match(from.text, /^Ship faster x+$/u);
+});
+
+// ── 5b (S235): the styles frame kind ──
+
+function stylesFrame(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id: "s1", kind: "styles", title: "Web", appRoot: "apps/web", x: 0, y: 0, w: 960, h: 720, createdBy: "person", ...overrides };
+}
+
+test("5b: a styles frame with a safe appRoot parses, keeps its box, and a stored 100 × 100 box comes back 480 × 360", () => {
+  const { doc, dropped } = parsed(canvas({ frames: [stylesFrame(), stylesFrame({ id: "s2", appRoot: ".", w: 100, h: 100 })] }));
+  assert.equal(dropped, 0);
+  const [web, root] = doc.frames;
+  assert.deepEqual(
+    [web!.kind, web!.title, web!.appRoot, web!.w, web!.h, web!.createdBy],
+    ["styles", "Web", "apps/web", 960, 720, "person"],
+  );
+  assert.deepEqual([root!.appRoot, root!.w, root!.h], [".", 480, 360]);
+});
+
+test("5b: a stored 600 × 200 styles frame keeps its width and grows to 360 high", () => {
+  const { doc } = parsed(canvas({ frames: [stylesFrame({ w: 600, h: 200 })] }));
+  assert.deepEqual([doc.frames[0]!.w, doc.frames[0]!.h], [600, 360]);
+});
+
+test("5b: a styles frame with an unsafe or missing appRoot is dropped", () => {
+  const unsafe = ["../web", "/abs", "apps/../web", ".hidden", "apps\\web", 7];
+  const frames = [
+    ...unsafe.map((appRoot, index) => stylesFrame({ id: `bad-${index}`, appRoot })),
+    { ...stylesFrame({ id: "missing" }), appRoot: undefined },
+    stylesFrame({ id: "good" }),
+  ];
+  const { doc, dropped } = parsed(canvas({ frames }));
+  assert.deepEqual(doc.frames.map((entry) => entry.id), ["good"]);
+  assert.equal(dropped, unsafe.length + 1);
+});
+
+test("5b: two styles frames for one app root on a page keep the first and count one dropped; two app roots, or two pages, keep both", () => {
+  const pages = [
+    { id: "page-1", name: "One" },
+    { id: "page-2", name: "Two" },
+  ];
+  const { doc, dropped } = parsed(
+    canvas({
+      pages,
+      frames: [
+        stylesFrame({ id: "first", pageId: "page-1" }),
+        stylesFrame({ id: "again", pageId: "page-1", x: 2000 }),
+        stylesFrame({ id: "other-app", appRoot: "apps/admin", pageId: "page-1" }),
+        stylesFrame({ id: "other-page", pageId: "page-2" }),
+      ],
+    }),
+  );
+  assert.deepEqual(doc.frames.map((entry) => entry.id), ["first", "other-app", "other-page"]);
+  assert.equal(dropped, 1);
+  assert.equal(stylesFrameOn(doc, "page-1", "apps/web")?.id, "first");
+  assert.equal(stylesFrameOn(doc, "page-2", "apps/web")?.id, "other-page");
+  assert.equal(stylesFrameOn(doc, "page-2", "apps/admin"), undefined);
+});
+
+test("5b: a note's minimum is unchanged", () => {
+  const { doc } = parsed(canvas({ frames: [frame({ w: 10, h: 10 })] }));
+  assert.deepEqual([doc.frames[0]!.w, doc.frames[0]!.h], [DESIGN_CANVAS_LIMITS.minSize, DESIGN_CANVAS_LIMITS.minSize]);
+});
+
+test("5b: placeFrame of a 300 × 200 styles frame comes out 480 × 360, and a note's box is unchanged", () => {
+  const view = { x: 0, y: 0, w: 2000, h: 2000 };
+  const styles = placeFrame(
+    emptyDesignCanvas(),
+    { kind: "styles", title: "Web", appRoot: "apps/web", w: 300, h: 200, pageId: "page-1", createdBy: "person" },
+    view,
+    () => "s",
+  );
+  assert.ok(!("error" in styles));
+  assert.deepEqual([styles.doc.frames[0]!.w, styles.doc.frames[0]!.h], [480, 360]);
+  const note = placeFrame(emptyDesignCanvas(), { kind: "note", title: "n", text: "", w: 300, h: 200, pageId: "page-1", createdBy: "person" }, view, () => "n");
+  assert.ok(!("error" in note));
+  assert.deepEqual([note.doc.frames[0]!.w, note.doc.frames[0]!.h], [300, 200]);
 });

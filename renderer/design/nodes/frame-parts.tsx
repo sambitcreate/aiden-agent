@@ -15,11 +15,16 @@ const CAPTURE_FALLBACK_MS = 1000;
 export function DesignNodeResizer({
   selected,
   minSize = DESIGN_CANVAS_LIMITS.minSize,
+  minWidth = minSize,
+  minHeight = minSize,
   keepAspectRatio = false,
 }: {
   selected: boolean;
   /** The smallest width and height the frame's kind keeps (`designMinSize`). */
   minSize?: number;
+  /** 5b (S235): a kind whose axes differ (`designMinBox`), such as a Styles frame's 480 × 360. */
+  minWidth?: number;
+  minHeight?: number;
   /** A live app frame keeps its viewport's shape; the canvas recomputes the box from the new scale. */
   keepAspectRatio?: boolean;
 }) {
@@ -27,8 +32,8 @@ export function DesignNodeResizer({
     <NodeResizer
       isVisible={selected}
       keepAspectRatio={keepAspectRatio}
-      minWidth={minSize}
-      minHeight={minSize}
+      minWidth={minWidth}
+      minHeight={minHeight}
       maxWidth={DESIGN_CANVAS_LIMITS.maxSize}
       maxHeight={DESIGN_CANVAS_LIMITS.maxSize}
       handleClassName="design-resize-handle"

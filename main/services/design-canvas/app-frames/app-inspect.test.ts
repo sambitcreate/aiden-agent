@@ -7,11 +7,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { DesignAppsSnapshot } from "../../../../renderer/shared/design-app.ts";
 import type { DesignFrame } from "../../../../renderer/shared/design-canvas/schema.ts";
+import { Window } from "happy-dom";
+import type { AppRouteList } from "../../../../renderer/shared/design-canvas/app-routes.ts";
 import {
   acquireAppInspectSlot,
+  APP_DRAFT_TOKENS_DEADLINE_MS,
   appInspectQueuedWorkspaces,
   AppInspectBusy,
   inspectAppFrame,
+  readAppTokensForDraft,
   runDesignInspect,
   type AppInspectWindow,
 } from "./app-inspect.ts";
@@ -321,4 +325,219 @@ test("5a (S265): the frame's DESIGN.md and the page's variables make the answer'
     }
     assert.deepEqual(asked, withTokens ? [["/work", "web"]] : [], "DESIGN.md is read only when the page's tokens came back");
   }
+});
+
+// ---- The draft's live tokens (design mode v2 Phase 5b, S240) ----
+
+/** A fake schedule and clock: timers are recorded and fired by hand. */
+function fakeTime() {
+  const timers: Array<{ ms: number; fire: () => void; cancelled: boolean }> = [];
+  let now = 0;
+  return {
+    timers,
+    now: () => now,
+    advance: (ms: number) => {
+      now += ms;
+    },
+    schedule: (callback: () => void, ms: number) => {
+      const timer = { ms, fire: callback, cancelled: false };
+      timers.push(timer);
+      return { cancel: () => void (timer.cancelled = true) };
+    },
+  };
+}
+
+/** Servers whose app `web` runs on ORIGIN, with the routes given. */
+function draftServers(routes: AppRouteList["routes"] | null, phase: "running" | "stopped" = "running") {
+  const live = servers(phase);
+  return {
+    ...live,
+    apps: {
+      ...live.apps,
+      routes: async () => (routes ? { appRoot: "web", source: "discovered" as const, truncated: false, routes } : { error: "unavailable" as const }),
+    },
+  };
+}
+
+const entry = (route: string) => ({ route, source: "discovered" as const });
+
+/** A hidden window that runs the tokens-only script in a happy-dom page with this CSS. */
+function tokensWindow(css: string) {
+  const page = new Window({ url: `${ORIGIN}/` });
+  page.document.write(`<!doctype html><html><head><style>${css}</style></head><body><main>App</main></body></html>`);
+  const loaded: string[] = [];
+  const fake = fakeWindow({
+    answer: (script) => (script.includes("tokensCore") ? new Function("window", `return ${script}`)(page) : undefined),
+  });
+  const loading = fake.window.loadURL;
+  fake.window.loadURL = async (url) => {
+    loaded.push(url);
+    await loading(url);
+  };
+  return { ...fake, loaded };
+}
+
+const registry = () => ({ addExportContents: () => () => undefined, lastExportRequest: () => undefined });
+
+test("readAppTokensForDraft loads / when it's a route, else the first concrete route, never /blog/[slug], and / when there is none; it parses the reply with 5a's rules", async () => {
+  const cases: Array<[AppRouteList["routes"] | null, string]> = [
+    [[entry("/pricing"), entry("/")], "/"],
+    [[entry("/blog/[slug]"), entry("/pricing"), entry("/about")], "/pricing"],
+    [[entry("/blog/[slug]")], "/"],
+    [[], "/"],
+    [null, "/"],
+  ];
+  for (const [routes, expected] of cases) {
+    const { window, loaded, destroyed } = tokensWindow(":root { --color-primary: #1a1c1e; --radius-md: 0.5rem; --x: y; }");
+    const tokens = await readAppTokensForDraft(
+      { servers: draftServers(routes), registry, inspectWindow: { createWindow: () => window, zoomGate: openGate, quietMs: 1 } },
+      { workspaceId: "ws-1", appRoot: "web" },
+    );
+    assert.deepEqual(loaded, [`${ORIGIN}${expected}`], JSON.stringify(routes));
+    assert.equal(destroyed(), true);
+    assert.ok(tokens, JSON.stringify(routes));
+    assert.equal(tokens.rootFontSize, 16);
+    const names = Object.fromEntries(tokens.vars.map((v) => [v.name, v.value]));
+    assert.equal(names["--color-primary"], "#1a1c1e");
+    assert.equal(names["--radius-md"], "0.5rem");
+  }
+  assert.equal(appInspectQueuedWorkspaces(), 0);
+});
+
+test("waiting 8 s for a running design_inspect leaves 2 s for the load, and the whole probe gives null at 10 s", async () => {
+  const time = fakeTime();
+  // The load never finishes, so only the deadline can end the probe.
+  const { window, destroyed } = fakeWindow({ load: () => new Promise<void>(() => undefined) });
+  const holding = await acquireAppInspectSlot("ws-1");
+  let opened = 0;
+  const pending = readAppTokensForDraft(
+    {
+      servers: draftServers([entry("/")]),
+      registry,
+      inspectWindow: { createWindow: () => ((opened += 1), window), zoomGate: openGate, quietMs: 1 },
+      schedule: time.schedule,
+      now: time.now,
+    },
+    { workspaceId: "ws-1", appRoot: "web" },
+  );
+  await tick();
+  assert.equal(APP_DRAFT_TOKENS_DEADLINE_MS, 10_000);
+  // The deadline and the slot wait both start at 10 s.
+  assert.deepEqual(time.timers.map((timer) => timer.ms), [10_000, 10_000]);
+  time.advance(8_000);
+  holding();
+  for (let index = 0; index < 20 && opened === 0; index++) await tick();
+  assert.equal(opened, 1);
+  await tick();
+  // The load gets what is left: 2 s.
+  assert.deepEqual(time.timers.map((timer) => timer.ms), [10_000, 10_000, 2_000]);
+  time.advance(2_000);
+  time.timers[0]!.fire();
+  assert.equal(await pending, null);
+  assert.equal(destroyed(), true);
+  assert.equal(appInspectQueuedWorkspaces(), 0);
+
+  // A slot still held when the deadline passes gives null too, without loading.
+  const held = await acquireAppInspectSlot("ws-1");
+  const busy = fakeTime();
+  const waiting = readAppTokensForDraft(
+    { servers: draftServers([entry("/")]), registry, inspectWindow: { createWindow: () => ((opened += 1), window), zoomGate: openGate }, schedule: busy.schedule, now: busy.now },
+    { workspaceId: "ws-1", appRoot: "web" },
+  );
+  await tick();
+  busy.timers[1]!.fire();
+  assert.equal(await waiting, null);
+  assert.equal(opened, 1, "no second window");
+  held();
+  await tick();
+  assert.equal(appInspectQueuedWorkspaces(), 0);
+});
+
+test("design_inspect alone still waits up to 30 s for its slot", async () => {
+  const first = await acquireAppInspectSlot("ws-a");
+  const waits: number[] = [];
+  const record = (_callback: () => void, ms: number) => (waits.push(ms), { cancel: () => undefined });
+  const plain = acquireAppInspectSlot("ws-a", undefined, { schedule: record });
+  const short = acquireAppInspectSlot("ws-a", undefined, { schedule: record, waitMs: 4_000 });
+  assert.deepEqual(waits, [30_000, 4_000]);
+  first();
+  (await plain)();
+  (await short)();
+  assert.equal(appInspectQueuedWorkspaces(), 0);
+});
+
+test("an app that stopped while the probe waited for the slot isn't loaded, and clearSettled is called for its origin", async () => {
+  // Still running after the wait: its origin's workers are cleared before the load.
+  const running = draftServers([entry("/")]);
+  const { window } = tokensWindow(":root { --spacing: 0.25rem; }");
+  const tokens = await readAppTokensForDraft(
+    { servers: running, registry, inspectWindow: { createWindow: () => window, zoomGate: openGate, quietMs: 1 } },
+    { workspaceId: "ws-1", appRoot: "web" },
+  );
+  assert.ok(tokens);
+  assert.deepEqual(running.cleared, [ORIGIN]);
+
+  // Stopped while it waited: no load and no clearing.
+  let phase: "running" | "stopped" = "running";
+  const live = draftServers([entry("/")]);
+  const snapshot = await live.apps.snapshot();
+  const changing = {
+    ...live,
+    apps: {
+      ...live.apps,
+      snapshot: async () => ({
+        ...snapshot,
+        apps: snapshot.apps.map((app) => (phase === "running" ? app : { workspaceId: app.workspaceId, appRoot: app.appRoot, source: app.source, frameworkLabel: app.frameworkLabel, phase, since: 2, revision: 2 })),
+      }),
+      appForOrigin: (origin: string) => (phase === "running" ? live.apps.appForOrigin(origin) : undefined),
+    },
+  };
+  const holding = await acquireAppInspectSlot("ws-1");
+  let opened = 0;
+  const pending = readAppTokensForDraft(
+    { servers: changing as never, registry, inspectWindow: { createWindow: () => ((opened += 1), fakeWindow().window), zoomGate: openGate, quietMs: 1 } },
+    { workspaceId: "ws-1", appRoot: "web" },
+  );
+  await tick();
+  phase = "stopped";
+  holding();
+  assert.equal(await pending, null);
+  assert.equal(opened, 0);
+  assert.deepEqual(live.cleared, []);
+
+  // Not running at all: null at once, without queueing.
+  assert.equal(
+    await readAppTokensForDraft({ servers: draftServers([entry("/")], "stopped"), registry, inspectWindow: { createWindow: () => ((opened += 1), fakeWindow().window), zoomGate: openGate } }, { workspaceId: "ws-1", appRoot: "web" }),
+    null,
+  );
+  assert.equal(opened, 0);
+  assert.equal(appInspectQueuedWorkspaces(), 0);
+});
+
+test("a malformed reply gives null", async () => {
+  for (const reply of ["not json", JSON.stringify({ vars: "no" }), JSON.stringify([1]), JSON.stringify({ error: "unreadable" }), "x".repeat(70_000), 7, undefined]) {
+    const { window } = fakeWindow({ answer: (script) => (script.includes("tokensCore") ? reply : undefined) });
+    const tokens = await readAppTokensForDraft(
+      { servers: draftServers([entry("/")]), registry, inspectWindow: { createWindow: () => window, zoomGate: openGate, quietMs: 1 } },
+      { workspaceId: "ws-1", appRoot: "web" },
+    );
+    assert.equal(tokens, null, String(reply).slice(0, 40));
+  }
+  // A failed load gives null too.
+  const { window } = fakeWindow({ load: async () => Promise.reject(new Error("ERR_CONNECTION_REFUSED")) });
+  assert.equal(
+    await readAppTokensForDraft(
+      { servers: draftServers([entry("/")]), registry, inspectWindow: { createWindow: () => window, zoomGate: openGate, quietMs: 1 } },
+      { workspaceId: "ws-1", appRoot: "web" },
+    ),
+    null,
+  );
+  // A stopped turn is an abort, not a quiet fallback.
+  const turn = new AbortController();
+  turn.abort();
+  await assert.rejects(
+    readAppTokensForDraft({ servers: draftServers([entry("/")]), registry, inspectWindow: { createWindow: () => fakeWindow().window, zoomGate: openGate } }, { workspaceId: "ws-1", appRoot: "web", signal: turn.signal }),
+    isAbort,
+  );
+  assert.equal(appInspectQueuedWorkspaces(), 0);
 });

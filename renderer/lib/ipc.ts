@@ -2820,6 +2820,12 @@ export type DesignSystemReply =
       path?: string;
       hash?: string;
       tokens?: DesignMdTokenWire[];
+      /** Phase 5b (S237), on `ok` only: at most 40 components of 20 properties (`kind` "unresolved" for a broken reference). */
+      components?: { name: string; properties: { name: string; kind: string; value: string }[] }[];
+      /** Phase 5b (S237), on `ok` only: the Overview and Do's and Don'ts prose, as plain text blocks. */
+      prose?: { overview?: { type: "p" | "li"; text: string }[]; dosAndDonts?: { type: "p" | "li"; text: string }[] };
+      /** Phase 5b (S242), on `missing` only: where a draft would be written, from main. */
+      target?: string;
       summary?: { errors: number; warnings: number; infos: number };
       sections?: string[];
       findings?: { severity: string; rule?: string; path?: string; message: string }[];
@@ -2831,8 +2837,9 @@ export const designCanvasApi = {
   getDesignCanvas: (chatId: string) => invoke<DesignCanvas>("designCanvas:get", chatId),
   /**
    * The app's DESIGN.md, read only: its status, counts, sections, at most 50
-   * findings and, when `ok`, its content hash and (at most 300) tokens. The
-   * inspector and the consistency check read it (Phase 5a, S228). `unavailable`
+   * findings and, when `ok`, its content hash, (at most 300) tokens, components
+   * and guidance prose; when `missing`, the draft's target. The inspector, the
+   * consistency check (Phase 5a, S228) and the Styles frame (5b, S237) read it. `unavailable`
    * unless the live design flag is on and this is an attended chat in a
    * workspace folder.
    */
@@ -2931,6 +2938,18 @@ export const designCanvasApi = {
       | { already: string; pageId: string }
       | { error: "unavailable" | "bad-route" | "unknown-root" | "full" }
     >("designCanvas:placeAppRoute", chatId, request),
+  /**
+   * 5b (S235): Add ▸ Styles frame, for one of the workspace's apps, on
+   * `pageId` (the page on screen). Main checks the app root against its own
+   * snapshot; a Styles frame for it already on the page answers `already`.
+   * Either way main shows and focuses the frame.
+   */
+  placeStyles: (chatId: string, request: { appRoot: string; pageId: string }) =>
+    invoke<
+      | { placed: string; pageId: string }
+      | { already: string; pageId: string }
+      | { error: "unavailable" | "unknown-root" | "full" }
+    >("designCanvas:placeStyles", chatId, request),
   /**
    * 3c (S93): the person's Add view at width: the app frame's page again, at a
    * device's size or a typed one, beside its variant set. Placed and focused by main.

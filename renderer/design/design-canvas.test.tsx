@@ -1882,3 +1882,142 @@ test("5a: Update code, Update DESIGN.md, Add to chat and Fix all put chips in th
     clearDesignElementChips("chat-1");
   }
 });
+
+// ── 5b (S235): the styles frame on the canvas ──
+
+const stylesOnCanvas = (overrides: Partial<DesignFrame> = {}): DesignFrame => ({
+  id: "styles-1",
+  kind: "styles",
+  title: "Web",
+  appRoot: ".",
+  x: 1200,
+  y: 0,
+  w: 960,
+  h: 720,
+  pageId: "page-1",
+  createdBy: "person",
+  ...overrides,
+});
+const nodeOf = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`);
+
+test("5b: flag off: a stored styles frame isn't drawn or listed, Fit to screen ignores it, and saving keeps it in the document byte for byte", async () => {
+  const stored = stylesOnCanvas();
+  const { saved } = setup(canvasWith(sticky("n1", "Kept note"), stored));
+  const region = await mount({ designLive: false });
+  assert.ok(nodeOf("n1"), "the note is drawn");
+  assert.equal(nodeOf("styles-1"), null, "the styles frame isn't");
+  fireEvent.click(screen.getByRole("group", { name: "Kept note" }));
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "d", code: "KeyD", ...commandKey });
+  await waitFor(() => assert.equal(saved()?.frames.length, 3), SAVE_WAIT);
+  const kept = saved()!.frames.find((entry) => entry.id === "styles-1");
+  assert.equal(JSON.stringify(kept), JSON.stringify(stored), "the save keeps it as it was");
+  assert.deepEqual(saved()!.frames.map((entry) => entry.kind), ["note", "styles", "note"], "only the note was copied");
+});
+
+test("5b: flag on: ⌘D on a Styles frame selects it and announces Already on this page", async () => {
+  const { calls } = setup(canvasWith(stylesOnCanvas()), { "designApp:status:get": () => APP_SNAPSHOT });
+  const region = await mount({ designLive: true });
+  await waitFor(() => assert.ok(nodeOf("styles-1")));
+  fireEvent.click(nodeOf("styles-1")!);
+  await waitFor(() => assert.equal(nodeOf("styles-1")!.classList.contains("selected"), true));
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "d", code: "KeyD", ...commandKey });
+  assert.ok(said("Already on this page"));
+  assert.equal(nodeOf("styles-1")!.classList.contains("selected"), true, "the existing frame stays selected");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+  });
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false, "nothing was copied");
+});
+
+// ── 5b (S235): Add ▸ Styles frame ──
+
+const twoAppSnapshot = {
+  ...APP_SNAPSHOT,
+  target: "choose",
+  apps: [],
+  candidates: [
+    { appRoot: "apps/web", framework: "next", frameworkLabel: "Next.js" },
+    { appRoot: "apps/admin", framework: "vite", frameworkLabel: "Vite" },
+  ],
+};
+
+async function openAdd() {
+  const trigger = screen.getByRole("button", { name: "Add" });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  return screen.findByRole("menu");
+}
+
+test("5b: Add ▸ Styles frame places at once with one app, offers a submenu with two, and is disabled with none", async () => {
+  const one = setup(canvasWith(), {
+    "designApp:status:get": () => APP_SNAPSHOT,
+    "designCanvas:placeStyles": () => ({ placed: "styles-new", pageId: "page-1" }),
+  });
+  await mount({ designLive: true });
+  await openAdd();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Styles frame" }));
+  await waitFor(() => assert.equal(calledWith(one.calls, "designCanvas:placeStyles").length, 1));
+  assert.deepEqual(calledWith(one.calls, "designCanvas:placeStyles")[0]!.args, ["chat-1", { appRoot: ".", pageId: "page-1" }]);
+  cleanup();
+
+  const two = setup(canvasWith(), {
+    "designApp:status:get": () => twoAppSnapshot,
+    "designCanvas:placeStyles": () => ({ placed: "styles-new", pageId: "page-1" }),
+  });
+  await mount({ designLive: true });
+  await openAdd();
+  const sub = await screen.findByRole("menuitem", { name: "Styles frame" });
+  fireEvent.keyDown(sub, { key: "ArrowRight" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Vite · apps/admin" }));
+  await waitFor(() => assert.equal(calledWith(two.calls, "designCanvas:placeStyles").length, 1));
+  assert.deepEqual(calledWith(two.calls, "designCanvas:placeStyles")[0]!.args, ["chat-1", { appRoot: "apps/admin", pageId: "page-1" }]);
+  cleanup();
+
+  const none = setup(canvasWith(), { "designApp:status:get": () => ({ ...APP_SNAPSHOT, target: "none", apps: [] }) });
+  await mount({ designLive: true });
+  await openAdd();
+  const disabled = await screen.findByRole("menuitem", { name: /^Styles frame/u });
+  assert.equal(disabled.getAttribute("aria-disabled"), "true");
+  assert.match(disabled.textContent ?? "", /No web app in this workspace/u);
+  fireEvent.click(disabled);
+  assert.equal(calledWith(none.calls, "designCanvas:placeStyles").length, 0);
+  cleanup();
+
+  setup(canvasWith(), { "designApp:status:get": () => APP_SNAPSHOT });
+  await mount({ designLive: false });
+  await openAdd();
+  assert.equal(screen.queryByRole("menuitem", { name: /Styles frame/u }), null, "flag off: no Add ▸ Styles frame");
+});
+
+test("5b: an already answer selects and shows the existing frame", async () => {
+  setup(canvasWith(stylesOnCanvas()), {
+    "designApp:status:get": () => APP_SNAPSHOT,
+    "designCanvas:placeStyles": () => ({ already: "styles-1", pageId: "page-1" }),
+  });
+  await mount({ designLive: true });
+  await openAdd();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Styles frame" }));
+  await waitFor(() => assert.ok(said("Showing Web")));
+  await waitFor(() => assert.deepEqual(designCanvasViewFor("chat-1")?.selection, ["styles-1"]), { timeout: 5000 });
+});
+
+test("5b: a reply after the page changed is dropped", async () => {
+  let answer: (value: unknown) => void = () => undefined;
+  const doc = { ...canvasWith(stylesOnCanvas()), pages: [{ id: "page-1", name: "One" }, { id: "p2", name: "Two" }] };
+  setup(doc, {
+    "designApp:status:get": () => APP_SNAPSHOT,
+    "designCanvas:placeStyles": () => new Promise((resolve) => (answer = resolve)),
+  });
+  await mount({ designLive: true });
+  await openAdd();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Styles frame" }));
+  await choosePageItem("Two", "menuitemradio");
+  await waitFor(() => assert.ok(screen.getByRole("button", { name: "Page: Two" })));
+  await act(async () => {
+    answer({ already: "styles-1", pageId: "page-1" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  assert.ok(screen.getByRole("button", { name: "Page: Two" }), "the canvas stays on the page the person chose");
+  assert.equal(said("Showing Web"), false);
+});

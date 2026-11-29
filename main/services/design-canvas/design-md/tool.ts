@@ -12,10 +12,11 @@ import path from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 import { fenceAsData } from "../../../../renderer/shared/agent-notices.js";
+import { STATUS_WORDS } from "../../../../renderer/shared/design-canvas/design-md-status.js";
 import { isPathInside } from "../../../shared/path-containment.js";
 import { declarePiRuntimeReplay } from "../../pi-runtime-tool.js";
 import { isSafeWorkspaceRelativePath, readCanvasConfig, type CanvasConfig } from "../canvas-config.js";
-import { designMdDraftFor } from "./draft.js";
+import { designMdDraftFor, type DesignMdLiveSource } from "./draft.js";
 import type { DesignMdExportFormat } from "./lint-client.js";
 import { createDesignAppRoots, DESIGN_MD_NAME, joinRelative, locateDesignMd, type DesignAppRoots } from "./locate.js";
 import { DESIGN_MD_EXPORT_MAX_BYTES, DESIGN_MD_MAX_BYTES, type DesignMdReader, type DesignMdState } from "./reader.js";
@@ -31,18 +32,6 @@ const NOTHING_WRITTEN =
 
 const enumOf = <T extends string>(values: readonly T[]) => Type.Unsafe<T>({ type: "string", enum: [...values] });
 
-/** Fixed words for each status that carries no findings. */
-const STATUS_WORDS: Record<string, string> = {
-  missing: "There's no DESIGN.md for this app yet. design_system with action draft can start one.",
-  invalid: "That DESIGN.md can't be used: it's outside the workspace or its path isn't safe.",
-  "too-large": `This DESIGN.md is over ${DESIGN_MD_MAX_BYTES / 1024} KiB, so it isn't checked.`,
-  unreadable: "This DESIGN.md can't be read.",
-  "timed-out": "Checking this DESIGN.md took too long.",
-  "lint-failed": "The DESIGN.md linter failed on this file.",
-  "linter-unavailable": "The DESIGN.md linter isn't available right now.",
-  busy: "The DESIGN.md linter is busy. Try again in a moment.",
-};
-
 export type DesignSystemToolDeps = {
   workspaceRoot: string;
   reader: Pick<DesignMdReader, "read" | "lintContent" | "export">;
@@ -52,9 +41,15 @@ export type DesignSystemToolDeps = {
   config?: () => Promise<CanvasConfig | null>;
   /** False once the chat left design mode, changed folder or lost access. Checked on every call. */
   stillAvailable?(): Promise<boolean>;
-  draftFor?: (workspaceRoot: string, appRoot: string, signal?: AbortSignal) => Promise<string>;
-  /** Told the target of each draft, for `design_md_drafted` (R7). */
-  onDraft?(target: string): void;
+  draftFor?: (workspaceRoot: string, appRoot: string, signal?: AbortSignal, live?: DesignMdLiveSource) => Promise<string>;
+  /**
+   * 5b (S240): the running app's root variables for a draft, by a token-only
+   * probe of its own dev server; null when the app isn't running or the probe
+   * fails. Left out, drafts read the style files alone.
+   */
+  liveTokens?: (appRoot: string, signal?: AbortSignal) => ReturnType<DesignMdLiveSource>;
+  /** Told each draft's target and app root, for `design_md_drafted` (R7) and its Styles frame (S241). */
+  onDraft?(drafted: { target: string; appRoot: string }): void;
 };
 
 type ToolResult = { content: Array<{ type: "text"; text: string }>; details: null };
@@ -65,6 +60,17 @@ const answer = (headValue: Record<string, unknown>, ...rest: string[]): ToolResu
 });
 
 class DesignSystemToolError extends Error {}
+
+/**
+ * Where `design_system draft` aims for `appRoot` (S242): the `canvas.json`
+ * override when it is a safe workspace-relative `.md` path, else
+ * `<appRoot>/DESIGN.md`. It checks the override itself, so it is safe to call
+ * outside locate's `missing` branch, and never takes a path from a page.
+ */
+export function draftTarget(config: CanvasConfig | null, appRoot: string): string {
+  const override = config?.apps.find((entry) => entry.root === appRoot && entry.designMd)?.designMd;
+  return isSafeWorkspaceRelativePath(override, { extension: ".md" }) ? override : joinRelative(appRoot, DESIGN_MD_NAME);
+}
 
 /** A safe app root that exists as a real folder inside the workspace (R1); the IPC uses it too. */
 export async function checkedAppRoot(workspaceRoot: string, value: unknown): Promise<string> {
@@ -231,11 +237,11 @@ export function createDesignSystemTool(deps: DesignSystemToolDeps): AgentTool {
                 message: "This app already has a DESIGN.md. Call design_system with action read instead.",
               });
             }
-            const override = currentConfig?.apps.find((entry) => entry.root === root && entry.designMd)?.designMd;
-            const target = override ?? joinRelative(root, DESIGN_MD_NAME);
-            const draft = await draftFor(deps.workspaceRoot, root, signal);
+            const target = draftTarget(currentConfig, root);
+            const liveTokens = deps.liveTokens;
+            const draft = await draftFor(deps.workspaceRoot, root, signal, liveTokens ? () => liveTokens(root, signal) : undefined);
             const checked = await deps.reader.lintContent(draft, signal);
-            deps.onDraft?.(target);
+            deps.onDraft?.({ target, appRoot: root });
             return answer(
               {
                 status: "drafted",

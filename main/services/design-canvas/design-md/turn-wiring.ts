@@ -41,11 +41,15 @@ export function designMdTurnDeps(input: {
   offerable: boolean;
   askOffered: boolean;
   stillAvailable: () => Promise<boolean>;
-  services: Pick<DesignMdTurnDeps, "reader" | "offers" | "appRoots" | "report" | "log">;
+  /** `liveTokens` (S240) and `placeStyles` (S241) are optional and forwarded only when given. */
+  services: Pick<DesignMdTurnDeps, "reader" | "offers" | "appRoots" | "report" | "log" | "liveTokens" | "placeStyles">;
 }): DesignMdTurnDeps | undefined {
   if (!input.live) return undefined;
+  const { liveTokens, placeStyles, ...services } = input.services;
   return {
-    ...input.services,
+    ...services,
+    ...(liveTokens ? { liveTokens } : {}),
+    ...(placeStyles ? { placeStyles } : {}),
     workspaceRoot: input.workspaceRoot,
     stillAvailable: input.stillAvailable,
     offerable: input.offerable,

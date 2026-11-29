@@ -2858,3 +2858,166 @@ test("4c: flag off: the answer and the description are byte-identical to today's
   assert.match(on.description, /, and the person's kept measurements\./u);
   assert.doesNotMatch(definition(today, "canvas_read").description, /kept measurements/u);
 });
+
+// ── 5b (S235): the Styles frame ──
+
+const twoApps = () => liveApps(["apps/web", "apps/admin"]);
+
+function storedStyles(id: string, overrides: Record<string, unknown> = {}) {
+  return { id, kind: "styles" as const, title: "Web", appRoot: "apps/web", x: 2000, y: 0, w: 960, h: 720, pageId: "page-1", createdBy: "person" as const, ...overrides };
+}
+function storedNote(id: string, overrides: Record<string, unknown> = {}) {
+  return { id, kind: "note" as const, title: id, text: id, x: 0, y: 0, w: 240, h: 160, pageId: "page-1", createdBy: "aiden" as const, ...overrides };
+}
+
+test("5b: canvas_place_frame kind styles with title and appRoot places on the turn's page and answers already for a second", async (t) => {
+  const { store, call } = await setup(t, { designLive: true, apps: twoApps() });
+  const placed = await call("canvas_place_frame", { kind: "styles", title: "Web styles", appRoot: "apps/web" });
+  assert.equal(placed.status, "placed");
+  assert.equal(placed.placed, "new");
+  assert.deepEqual(
+    [placed.frame.kind, placed.frame.title, placed.frame.appRoot, placed.frame.box.w, placed.frame.box.h, placed.frame.createdBy],
+    ["styles", "Web styles", "apps/web", 960, 720, "aiden"],
+  );
+  const doc = await store.get("chat-1");
+  assert.equal(doc.frames[0]!.pageId, doc.pages[0]!.id);
+  const again = await call("canvas_place_frame", { kind: "styles", title: "Again", appRoot: "apps/web" });
+  assert.equal(again.placed, "already");
+  assert.equal(again.frame.id, placed.frame.id);
+  assert.equal((await store.get("chat-1")).frames.length, 1, "one per app root on a page");
+  const admin = await call("canvas_place_frame", { kind: "styles", title: "Admin", appRoot: "apps/admin" });
+  assert.equal(admin.placed, "new");
+});
+
+test("5b: an appRoot that isn't a detected app is refused; a missing appRoot is refused with the detected roots listed", async (t) => {
+  const { store, call } = await setup(t, { designLive: true, apps: twoApps() });
+  assert.match(String((await call("canvas_place_frame", { kind: "styles", title: "X", appRoot: "apps/gone" })).message), /isn't an app in this workspace/u);
+  assert.match(String((await call("canvas_place_frame", { kind: "styles", title: "X", appRoot: "../web" })).message), /isn't an app in this workspace/u);
+  assert.match(String((await call("canvas_place_frame", { kind: "styles", title: "X" })).message), /^Pass appRoot: one of "apps\/web", "apps\/admin"/u);
+  assert.equal((await store.get("chat-1")).frames.length, 0);
+});
+
+test("5b: canvas_read lists a styles frame with the summary's base fields and appRoot, and nothing about the file", async (t) => {
+  const { store, call } = await setup(t, { designLive: true, apps: twoApps() });
+  await store.update("chat-1", (doc) => ({ ...doc, frames: [storedStyles("s", { x: 0 })] }));
+  const read = await call("canvas_read");
+  const listed = [...read.inView, ...read.outsideFrames].find((frame: { id: string }) => frame.id === "s");
+  assert.deepEqual(listed, { id: "s", kind: "styles", title: "Web", box: { x: 0, y: 0, w: 960, h: 720 }, createdBy: "person", appRoot: "apps/web" });
+});
+
+test("5b: flag off: a document holding a styles frame gives the same canvas_read answer (frame counts, page lists, outsideView, omitted) as the same document without it, and canvas_update_frame can't name its id", async (t) => {
+  const { store, call } = await setup(t);
+  const notes = [storedNote("a"), storedNote("b", { x: 5000 })];
+  await store.update("chat-1", (doc) => ({ ...doc, frames: [notes[0]!, storedStyles("s"), storedStyles("far", { appRoot: "apps/admin", x: 9000 }), notes[1]!] }));
+  const withStyles = await call("canvas_read");
+  await store.update("chat-1", (doc) => ({ ...doc, frames: notes }));
+  const without = await call("canvas_read");
+  assert.deepEqual(withStyles, without);
+  await store.update("chat-1", (doc) => ({ ...doc, frames: [...notes, storedStyles("s")] }));
+  const refused = await call("canvas_update_frame", { id: "s", title: "Renamed" });
+  assert.match(String(refused.message), /^No frame on this canvas has that id/u);
+  assert.equal((await store.get("chat-1")).frames.find((frame) => frame.id === "s")!.title, "Web");
+});
+
+test("5b: flag off: the kind enum, the schema and the description are byte-identical", async (t) => {
+  const { workspace } = await setup(t);
+  const base = { chatId: "chat-1", workspaceRoot: workspace, store: { get: async () => { throw new Error("unused"); }, update: async () => { throw new Error("unused"); }, workspaceIdOf: async () => "ws-1" }, broadcast: () => undefined } as unknown as ToolDeps;
+  const today = createDesignCanvasTools(base);
+  const off = createDesignCanvasTools({ ...base, designLive: false, apps: twoApps() });
+  for (const tool of today) assert.deepEqual(definition(off, tool.name), definition(today, tool.name), tool.name);
+  assert.doesNotMatch(JSON.stringify(definition(off, "canvas_place_frame")), /styles/u);
+  const on = createDesignCanvasTools({ ...base, designLive: true, apps: twoApps() });
+  assert.ok((definition(on, "canvas_place_frame").parameters.properties.kind.enum as string[]).includes("styles"));
+});
+
+test("5b: canvas_duplicate of a lone styles frame is refused in words; of a group holding one, the group's other members are copied and withIt counts them", async (t) => {
+  const { store, call } = await setup(t, { designLive: true, apps: twoApps() });
+  await store.update("chat-1", (doc) => ({
+    ...doc,
+    frames: [
+      { id: "g", kind: "group" as const, title: "Set", x: 0, y: 0, w: 3000, h: 1000, pageId: "page-1", createdBy: "aiden" as const },
+      storedStyles("s", { groupId: "g", x: 40, y: 40 }),
+      storedNote("n", { groupId: "g", x: 1100, y: 40 }),
+      storedStyles("alone", { appRoot: "apps/admin", x: 5000 }),
+    ],
+  }));
+  const refused = await call("canvas_duplicate", { id: "alone" });
+  assert.equal(refused.status, "error");
+  assert.match(String(refused.message), /one per app on a page; it's already here/u);
+  const copied = await call("canvas_duplicate", { id: "g" });
+  assert.equal(copied.status, "duplicated");
+  assert.equal(copied.withIt, 1, "the note, not the Styles frame");
+  const doc = await store.get("chat-1");
+  assert.equal(doc.frames.filter((frame) => frame.kind === "styles").length, 2);
+  assert.deepEqual(doc.frames.filter((frame) => frame.groupId === copied.frame.id).map((frame) => frame.kind), ["note"]);
+});
+
+test("5b: canvas_update_frame moving a styles frame, or a group holding one, to a page with one for its app root is refused and nothing is saved; resizing it below 480 × 360 stops at it", async (t) => {
+  const { store, call } = await setup(t, { designLive: true, apps: twoApps() });
+  await store.update("chat-1", (doc) => ({
+    ...addPage(doc, "page-2", "Two"),
+    frames: [
+      storedStyles("here"),
+      { id: "g", kind: "group" as const, title: "Set", x: 0, y: 2000, w: 3000, h: 1000, pageId: "page-1", createdBy: "aiden" as const },
+      storedStyles("grouped", { appRoot: "apps/admin", groupId: "g", y: 2040 }),
+      storedStyles("there", { pageId: "page-2" }),
+      storedStyles("admin-there", { appRoot: "apps/admin", pageId: "page-2" }),
+    ],
+  }));
+  const before = await store.get("chat-1");
+  const lone = await call("canvas_update_frame", { id: "here", page: "page-2" });
+  assert.equal(lone.message, "That page already has a Styles frame for apps/web.");
+  const group = await call("canvas_update_frame", { id: "g", page: "page-2" });
+  assert.equal(group.message, "That page already has a Styles frame for apps/admin.");
+  assert.equal((await store.get("chat-1")).revision, before.revision, "nothing was saved");
+  const resized = await call("canvas_update_frame", { id: "here", w: 100, h: 900 });
+  assert.deepEqual([resized.frame.box.w, resized.frame.box.h], [480, 900]);
+  const short = await call("canvas_update_frame", { id: "here", w: 700, h: 10 });
+  assert.deepEqual([short.frame.box.w, short.frame.box.h], [700, 360]);
+});
+
+test("5b: flag off: canvas_update_frame, canvas_remove_frame, canvas_duplicate and canvas_focus refuse a styles frame's id with the no-such-frame error, and canvas_arrange's page set leaves it out and doesn't move it", async (t) => {
+  const { store, call } = await setup(t);
+  await store.update("chat-1", (doc) => ({ ...doc, frames: [storedNote("a", { x: 0 }), storedStyles("s", { createdBy: "aiden" }), storedNote("b", { x: 400 })] }));
+  for (const [name, args] of [
+    ["canvas_update_frame", { id: "s", x: 10 }],
+    ["canvas_remove_frame", { id: "s", force: true }],
+    ["canvas_duplicate", { id: "s" }],
+    ["canvas_focus", { ids: ["s"] }],
+  ] as const) {
+    assert.match(String((await call(name, args)).message), /^No frame on this canvas has that id/u, name);
+  }
+  const arranged = await call("canvas_arrange", { layout: "column", focus: false });
+  assert.deepEqual(arranged.frames.map((frame: { id: string }) => frame.id).sort(), ["a", "b"]);
+  const doc = await store.get("chat-1");
+  assert.deepEqual(doc.frames.find((frame) => frame.id === "s"), storedStyles("s", { createdBy: "aiden" }), "the Styles frame is where it was");
+});
+
+test("5b: flag off: a connector from or to a styles frame's id is refused like an unknown id", async (t) => {
+  const { store, call } = await setup(t);
+  await store.update("chat-1", (doc) => ({ ...doc, frames: [storedNote("a"), storedStyles("s")] }));
+  const fromStyles = await call("canvas_place_frame", { kind: "connector", title: "Arrow", from: { frameId: "s" }, to: { frameId: "a" } });
+  const fromUnknown = await call("canvas_place_frame", { kind: "connector", title: "Arrow", from: { frameId: "nope" }, to: { frameId: "a" } });
+  assert.equal(fromStyles.status, "error");
+  assert.equal(fromStyles.message, fromUnknown.message);
+  const toStyles = await call("canvas_place_frame", { kind: "connector", title: "Arrow", from: { frameId: "a" }, to: { frameId: "s" } });
+  assert.equal(toStyles.status, "error");
+});
+
+test("5b: flag off: canvas_page's frame counts match canvas_read's", async (t) => {
+  const { store, call } = await setup(t);
+  await store.update("chat-1", (doc) => ({ ...addPage(doc, "page-2", "Two"), frames: [storedNote("a"), storedStyles("s"), storedStyles("t", { pageId: "page-2" })] }));
+  const read = await call("canvas_read");
+  const shown = await call("canvas_page", { action: "show", page: "page-1" });
+  assert.deepEqual(
+    shown.pages.map((page: { id: string; frames: number }) => [page.id, page.frames]),
+    read.pages.map((page: { id: string; frames: number }) => [page.id, page.frames]),
+  );
+  assert.deepEqual(read.pages.map((page: { frames: number }) => page.frames), [1, 0]);
+});
+
+test("5b: canvas_place_frame kind styles with w 300 and h 200 places 480 × 360", async (t) => {
+  const { call } = await setup(t, { designLive: true, apps: twoApps() });
+  const placed = await call("canvas_place_frame", { kind: "styles", title: "Web", appRoot: "apps/web", w: 300, h: 200 });
+  assert.deepEqual([placed.frame.box.w, placed.frame.box.h], [480, 360]);
+});

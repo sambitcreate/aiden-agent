@@ -1312,7 +1312,68 @@ test("a missing or too-large DESIGN.md answers its status without tokens", async
   assert.deepEqual(large, { status: "too-large", appRoot: ".", path: "DESIGN.md" });
   await fs.rm(path.join(workspace, "DESIGN.md"));
   const missing = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<string, any>;
-  assert.deepEqual(missing, { status: "missing", appRoot: "." });
+  assert.deepEqual(missing, { status: "missing", appRoot: ".", target: "DESIGN.md" });
+});
+
+test("designSystem's ok reply has components and prose", async (t) => {
+  const workspace = await designMdWorkspace(t);
+  const { invoke } = await fixture(t, { roots: { "workspace-1": workspace }, designMd: designMdDeps() });
+  const answer = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<string, any>;
+  assert.equal(answer.status, "ok");
+  assert.deepEqual(answer.components, [
+    {
+      name: "button-primary",
+      properties: [
+        { name: "backgroundColor", kind: "color", value: "#1a1c1e" },
+        { name: "textColor", kind: "color", value: "#ffffff" },
+        { name: "rounded", kind: "dimension", value: "8px" },
+        { name: "padding", kind: "dimension", value: "12px" },
+      ],
+    },
+  ]);
+  assert.deepEqual(answer.prose, {
+    overview: [{ type: "p", text: "Calm and legible, with one strong accent." }],
+    dosAndDonts: [{ type: "p", text: "Do keep one accent per screen." }],
+  });
+  // The ok reply names no draft target; there's a file already.
+  assert.ok(!("target" in answer));
+});
+
+test("a missing reply names the draft target: the canvas.json override, else <appRoot>/DESIGN.md", async (t) => {
+  const workspace = await designMdWorkspace(t);
+  await fs.rm(path.join(workspace, "DESIGN.md"));
+  const { invoke } = await fixture(t, { roots: { "workspace-1": workspace }, designMd: designMdDeps() });
+  const web = (await invoke("designCanvas:designSystem", { chatId: "chat-1", appRoot: "apps/web" })) as Record<string, any>;
+  assert.deepEqual(web, { status: "missing", appRoot: "apps/web", target: "apps/web/DESIGN.md" });
+  await fs.mkdir(path.join(workspace, ".aiden"));
+  await fs.writeFile(
+    path.join(workspace, ".aiden", "canvas.json"),
+    JSON.stringify({ version: 1, apps: [{ root: "apps/web", designMd: "apps/web/design/SYSTEM.md" }] }),
+  );
+  const overridden = (await invoke("designCanvas:designSystem", { chatId: "chat-1", appRoot: "apps/web" })) as Record<string, any>;
+  assert.deepEqual(overridden, { status: "missing", appRoot: "apps/web", target: "apps/web/design/SYSTEM.md" });
+  // An unsafe override is never read from canvas.json, so the target falls back.
+  await fs.writeFile(
+    path.join(workspace, ".aiden", "canvas.json"),
+    JSON.stringify({ version: 1, apps: [{ root: "apps/web", designMd: "../outside.md" }] }),
+  );
+  const fallback = (await invoke("designCanvas:designSystem", { chatId: "chat-1", appRoot: "apps/web" })) as Record<string, any>;
+  assert.deepEqual(fallback, { status: "missing", appRoot: "apps/web", target: "apps/web/DESIGN.md" });
+});
+
+test("designSystem's acceptance fields are unchanged, and flag off answers unavailable with no components or prose", async (t) => {
+  const workspace = await designMdWorkspace(t);
+  let live = true;
+  const { invoke } = await fixture(t, { roots: { "workspace-1": workspace }, designMd: designMdDeps({ live: () => live }) });
+  const answer = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<string, any>;
+  // The packaged acceptance script reads these fields with these shapes (N5).
+  assert.equal(answer.status, "ok");
+  assert.equal(answer.path, "DESIGN.md");
+  assert.deepEqual(Object.keys(answer.summary).sort(), ["errors", "infos", "warnings"]);
+  assert.ok(Array.isArray(answer.sections) && answer.sections.every((section: unknown) => typeof section === "string"));
+  assert.ok(answer.findings.every((finding: Record<string, unknown>) => typeof finding.severity === "string" && typeof finding.message === "string"));
+  live = false;
+  assert.deepEqual(await invoke("designCanvas:designSystem", { chatId: "chat-1" }), { error: "unavailable" });
 });
 
 test("designSystem refuses with the flag off, for an unknown, Bot, owner or folderless chat, and for an unsafe appRoot", async (t) => {
@@ -2875,4 +2936,70 @@ test("4c: the picture never comes back to the renderer", async (t) => {
   const result = await invoke("designCanvas:copyImage", { x: 0, y: 0, width: 300, height: 200 });
   assert.deepEqual(Object.keys(result as object).sort(), ["height", "ok", "width"]);
   assert.doesNotMatch(JSON.stringify(result), /data:/u);
+});
+
+// ── 5b (S235): Add ▸ Styles frame ──
+
+const stylesFramesIn = (doc: DesignCanvas) => doc.frames.filter((frame) => frame.kind === "styles");
+
+test("5b: placeStyles places for a known app root with createdBy person and the picker label as title, one save", async (t) => {
+  const { invoke, broadcasts, focusSent } = await pickerFixture(t);
+  const before = ((await invoke("designCanvas:get", "chat-1")) as DesignCanvas).revision;
+  const placed = (await invoke("designCanvas:placeStyles", "chat-1", { appRoot: ".", pageId: "page-1" })) as { placed: string; pageId: string };
+  assert.equal(placed.pageId, "page-1");
+  const doc = (await invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  assert.equal(doc.revision, before + 1, "one save");
+  const [frame] = stylesFramesIn(doc);
+  assert.deepEqual(
+    [frame?.id, frame?.title, frame?.appRoot, frame?.createdBy, frame?.w, frame?.h],
+    [placed.placed, "Next.js", ".", "person", 960, 720],
+  );
+  assert.equal(broadcasts.length, 1);
+  assert.match(broadcasts[0]?.step ?? "", /^add-styles:/u, "the person's own undo step");
+  const lastFocus = focusSent[focusSent.length - 1]?.request as { frameIds: string[]; own?: true };
+  assert.deepEqual(lastFocus.frameIds, [placed.placed]);
+  assert.equal(lastFocus.own, true);
+
+  const again = await invoke("designCanvas:placeStyles", "chat-1", { appRoot: ".", pageId: "page-1" });
+  assert.deepEqual(again, { already: placed.placed, pageId: "page-1" });
+  assert.equal(stylesFramesIn((await invoke("designCanvas:get", "chat-1")) as DesignCanvas).length, 1);
+  assert.equal(focusSent.length, 2, "an already-there frame is shown too");
+});
+
+test("5b: placeStyles works with no route discovery dependency", async (t) => {
+  const { invoke } = await pickerFixture(t, { noRoutes: true });
+  const placed = await invoke("designCanvas:placeStyles", "chat-1", { appRoot: ".", pageId: "page-1" });
+  assert.ok(typeof placed === "object" && placed !== null && "placed" in placed);
+});
+
+test("5b: an unsafe app root, or one not in the snapshot, answers unknown-root; flag off or a Bot chat answers unavailable", async (t) => {
+  const { invoke, store } = await pickerFixture(t, {
+    chats: {
+      "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true },
+      "bot-chat": { id: "bot-chat", workspaceId: "workspace-1", designMode: true, botId: "bot-1" },
+    },
+  });
+  for (const appRoot of ["../x", "/abs", ".hidden", 7, undefined]) {
+    assert.deepEqual(await invoke("designCanvas:placeStyles", "chat-1", { appRoot, pageId: "page-1" }), { error: "unknown-root" }, String(appRoot));
+  }
+  assert.deepEqual(await invoke("designCanvas:placeStyles", "chat-1", { appRoot: "apps/other", pageId: "page-1" }), { error: "unknown-root" });
+  assert.deepEqual(await invoke("designCanvas:placeStyles", "bot-chat", { appRoot: ".", pageId: "page-1" }), { error: "unavailable" });
+  const off = await pickerFixture(t, { live: false });
+  assert.deepEqual(await off.invoke("designCanvas:placeStyles", "chat-1", { appRoot: ".", pageId: "page-1" }), { error: "unavailable" });
+  assert.deepEqual(stylesFramesIn((await store.get("chat-1", { workspaceId: "workspace-1" })).doc), []);
+});
+
+test("5b: leaving design mode while placeStyles waits writes nothing", async (t) => {
+  const chats: Record<string, DesignCanvasChat> = { "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true } };
+  const { invoke, store, broadcasts, focusSent } = await pickerFixture(t, { chats });
+  const update = store.update.bind(store);
+  // The person leaves design mode once main has begun the write.
+  store.update = (async (...args: Parameters<typeof store.update>) => {
+    chats["chat-1"] = { id: "chat-1", workspaceId: "workspace-1" };
+    return update(...args);
+  }) as typeof store.update;
+  assert.deepEqual(await invoke("designCanvas:placeStyles", "chat-1", { appRoot: ".", pageId: "page-1" }), { error: "unavailable" });
+  store.update = update;
+  assert.deepEqual(stylesFramesIn((await store.get("chat-1", { workspaceId: "workspace-1" })).doc), []);
+  assert.deepEqual([broadcasts.length, focusSent.length], [0, 0]);
 });

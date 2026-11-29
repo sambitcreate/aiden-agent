@@ -15,6 +15,8 @@ const ok = (path: string, errors: number, warnings: number, infos = 3): DesignMd
   omitted: [],
   tokens: [],
   truncated: false,
+  components: [],
+  prose: {},
 });
 
 test("one ok root gives its quoted path and error and warning counts, without infos", () => {

@@ -17,6 +17,7 @@ import {
   Lock,
   LockOpen,
   Minus,
+  Palette,
   PanelRight,
   PenLine,
   RectangleHorizontal,
@@ -39,6 +40,7 @@ import {
 } from "../lib/syntax-highlight";
 import { cn } from "../lib/ui-utils";
 import { useTrailingWindowControlsClearance } from "../lib/window-chrome";
+import { useAppCapabilities } from "../lib/app-capabilities";
 import {
   canDesignGuide,
   DESIGN_CANVAS_LIMITS,
@@ -47,6 +49,7 @@ import {
   isDesignContainer,
   isDesignLine,
   isDesignPrintable,
+  withoutStylesFrames,
   type DesignCanvas,
   type DesignColor,
   type DesignFrame,
@@ -111,6 +114,8 @@ function kindIcon(frame: DesignFrame): LucideIcon {
       return Frame;
     case "app":
       return AppWindow;
+    case "styles":
+      return Palette;
   }
 }
 
@@ -151,7 +156,11 @@ export type DesignArrangeActions = {
   onRemoveMeasure?(frameId: string, id: string): void;
 };
 
-export function DesignSidePanel(props: DesignSidePanelProps) {
+export function DesignSidePanel(given: DesignSidePanelProps) {
+  // 5b (S235): with design live off, a stored Styles frame is neither listed nor selectable here.
+  const { designLive } = useAppCapabilities();
+  const shownDoc = React.useMemo(() => (designLive ? given.doc : withoutStylesFrames(given.doc)), [designLive, given.doc]);
+  const props = shownDoc === given.doc ? given : { ...given, doc: shownDoc };
   const { doc, pageId, selection, onTab, onClose, checks } = props;
   // A stored Checks tab opens Properties while there is no Checks tab (S262).
   const tab = props.tab === "consistency" && checks === undefined ? "properties" : props.tab;

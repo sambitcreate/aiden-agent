@@ -104,6 +104,7 @@ test("withAidenFindings adds to the counts without touching the library's findin
     sections: ["Colors", "Layout & Spacing", "Layout", "Colors", "Colors"],
     omitted: [],
     symbols: [["colors.a", { unresolved: "{colors.b}" }], ["colors.c", { kind: "color", text: "#000000" }]],
+    components: [],
     tailwindConfig: null,
   });
   assert.deepEqual(result.summary, { errors: 0, warnings: 3, infos: 0 });
@@ -552,5 +553,89 @@ test("3d: exportContent gives the same CSS as export on the same text, from one 
     assert.equal(counter.runs, 1, "the same text is cached by its hash");
     assert.deepEqual(await reader.exportContent("x".repeat(DESIGN_MD_MAX_BYTES + 1), "css-vars"), { status: "too-large", size: DESIGN_MD_MAX_BYTES + 1 });
     assert.equal(counter.runs, 1, "no worker for text over the cap");
+  });
+});
+
+// ---- Components and prose (design mode v2 Phase 5b, S237) ----
+
+test("the ok state carries components and prose from the one pinned read", async () => {
+  await withWorkspace(async (ws) => {
+    const file = path.join(ws, "DESIGN.md");
+    await writeFile(file, await fixture("valid.md"));
+    let reads = 0;
+    const reader = new DesignMdReader({
+      beforeRead: async () => {
+        reads++;
+      },
+      // Rewrite the file while the lint runs: prose must come from the bytes
+      // that were read and linted, not from a second open.
+      run: (async (request, options) => {
+        await writeFile(file, "---\nname: Changed\n---\n\n## Overview\n\nA SECOND READ.\n");
+        return runDesignMdWorker(request, options);
+      }) as typeof runDesignMdWorker,
+    });
+    const state = ok(await reader.read(ws, at("DESIGN.md")));
+    assert.equal(reads, 1);
+    assert.deepEqual(state.prose, {
+      overview: [{ type: "p", text: "Calm and legible, with one strong accent." }],
+      dosAndDonts: [{ type: "p", text: "Do keep one accent per screen." }],
+    });
+    assert.deepEqual(state.components, [
+      {
+        name: "button-primary",
+        properties: [
+          { name: "backgroundColor", kind: "color", value: "#1a1c1e" },
+          { name: "textColor", kind: "color", value: "#ffffff" },
+          { name: "rounded", kind: "dimension", value: "8px" },
+          { name: "padding", kind: "dimension", value: "12px" },
+        ],
+      },
+    ]);
+    assert.ok(!JSON.stringify(state).includes("A SECOND READ"));
+  });
+});
+
+test("a lint result over the caps is cut to 40 × 20 × 200 by the reader too", async () => {
+  await withWorkspace(async (ws) => {
+    await writeFile(path.join(ws, "DESIGN.md"), "---\nname: Caps\n---\n\n## Overview\n");
+    const long = "z".repeat(5_000);
+    const components = Array.from({ length: 50 }, (_, index) => ({
+      name: index === 0 ? long : `c${index}`,
+      properties: Array.from({ length: 30 }, (_, property) => ({ name: property === 0 ? long : `p${property}`, kind: "value", value: long })),
+    }));
+    const reader = new DesignMdReader({
+      run: (async () => ({
+        ok: true,
+        result: {
+          summary: { errors: 0, warnings: 0, infos: 0 },
+          findings: [],
+          sections: ["Overview"],
+          omitted: [],
+          symbols: [],
+          tailwindConfig: null,
+          components: [...components, { name: 7, properties: "no" }, "junk"],
+        },
+      })) as unknown as typeof runDesignMdWorker,
+    });
+    const state = ok(await reader.read(ws, at("DESIGN.md")));
+    assert.equal(state.components.length, 40);
+    for (const component of state.components) {
+      assert.ok(component.name.length <= 200);
+      assert.equal(component.properties.length, 20);
+      for (const property of component.properties) {
+        assert.ok(property.name.length <= 200 && property.value.length <= 200 && property.kind.length <= 200);
+      }
+    }
+    assert.equal(state.components[0]!.name.length, 200);
+    assert.equal(state.components[0]!.properties[0]!.value.length, 200);
+
+    // A worker from before 5b, with no components at all, gives an empty list.
+    const older = new DesignMdReader({
+      run: (async () => ({
+        ok: true,
+        result: { summary: { errors: 0, warnings: 0, infos: 0 }, findings: [], sections: [], omitted: [], symbols: [], tailwindConfig: null },
+      })) as unknown as typeof runDesignMdWorker,
+    });
+    assert.deepEqual(ok(await older.read(ws, at("DESIGN.md"))).components, []);
   });
 });

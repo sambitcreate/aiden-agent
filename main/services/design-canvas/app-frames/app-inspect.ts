@@ -36,8 +36,13 @@ import {
   type AppInspectResult,
   type AppInspectTarget,
 } from "./app-inspect-core.js";
-import type { DesignMdTokenWire } from "../../../../renderer/shared/design-canvas/design-tokens.js";
+import type { AppCssVar, DesignMdTokenWire } from "../../../../renderer/shared/design-canvas/design-tokens.js";
+import { isConcreteRoute } from "../../../../renderer/shared/design-canvas/app-routes.js";
+import { parseAppTokensReply } from "../../../../renderer/shared/design-canvas/app-scan-messages.js";
+import type { DesignAppRoutesResult, DesignAppServers } from "../app-server/app-server-main.js";
 import { resolveElementSource, type ElementSourceRequest, type ResolvedElementSource } from "./element-source.js";
+import { APP_SHEET_WALK_SOURCE } from "./sheet-walk-source.js";
+import { TOKENS_CORE_SOURCE } from "./tokens-core-source.js";
 import { runningAppOrigin, type RunningAppServers } from "./running-app-origin.js";
 
 /** The longest a call waits for its workspace's slot before it answers busy. */
@@ -72,11 +77,15 @@ export function appInspectQueuedWorkspaces(): number {
 
 /**
  * Waits for the workspace's one slot and resolves with its release. An abort
- * while waiting rejects at once and leaves the queue; a wait past 30 s
- * rejects with `AppInspectBusy`. The workspace's entry goes once its last
+ * while waiting rejects at once and leaves the queue; a wait past 30 s (or
+ * `waitMs`, for a draft's token probe, S240) rejects with `AppInspectBusy`. The workspace's entry goes once its last
  * call is released.
  */
-export function acquireAppInspectSlot(workspaceId: string, signal?: AbortSignal, options: { schedule?: Schedule } = {}): Promise<() => void> {
+export function acquireAppInspectSlot(
+  workspaceId: string,
+  signal?: AbortSignal,
+  options: { schedule?: Schedule; waitMs?: number } = {},
+): Promise<() => void> {
   if (signal?.aborted) return Promise.reject(abortError());
   let queue = queues.get(workspaceId);
   if (!queue) {
@@ -112,7 +121,7 @@ export function acquireAppInspectSlot(workspaceId: string, signal?: AbortSignal,
       void previous.then(release);
     };
     const onAbort = () => leave(abortError());
-    const timer = (options.schedule ?? realSchedule)(() => leave(new AppInspectBusy()), APP_INSPECT_WAIT_MS);
+    const timer = (options.schedule ?? realSchedule)(() => leave(new AppInspectBusy()), options.waitMs ?? APP_INSPECT_WAIT_MS);
     signal?.addEventListener("abort", onAbort, { once: true });
     void previous.then(() => {
       if (settled) return;
@@ -144,6 +153,8 @@ export type AppInspectWindowDeps = {
   /** For tests: the load's cap (30 s) and the quiet-network wait (500 ms). */
   timeoutMs?: number;
   quietMs?: number;
+  /** For tests: the load cap's timer. */
+  schedule?: Schedule;
 };
 
 async function electronWindow(options: ReturnType<typeof appExportWindowOptions>): Promise<AppInspectWindow> {
@@ -153,16 +164,21 @@ async function electronWindow(options: ReturnType<typeof appExportWindowOptions>
   return window as unknown as AppInspectWindow;
 }
 
+/** What a fresh hidden load needs: main's own address for the route, and its viewport and look. */
+type AppLoadRequest = Pick<DesignAppRenderRequest, "url" | "origin" | "width" | "height" | "colorScheme">;
+
 /**
- * Loads the route fresh and runs the probe, resolving with its JSON text.
- * Rejects with `AppExportTimeout` at the cap and with the caller's AbortError
- * on abort; the window is closed on every path.
+ * Loads the route fresh in a hidden export window and runs `script` once the
+ * page is settled, resolving with its text answer. Rejects with
+ * `AppExportTimeout` at the cap and with the caller's AbortError on abort;
+ * the window is closed on every path.
  */
-export async function inspectAppFrame(
-  request: Omit<DesignAppRenderRequest, "format"> & { target: AppInspectTarget; limit: number },
+async function loadAppRouteAndRun(
+  request: AppLoadRequest,
+  script: string,
   registry: () => Pick<AppFrameRegistry, "addExportContents" | "lastExportRequest"> | null,
-  signal?: AbortSignal,
-  deps: AppInspectWindowDeps = {},
+  signal: AbortSignal | undefined,
+  deps: AppInspectWindowDeps,
 ): Promise<string> {
   const gate = deps.zoomGate ?? (await import("../frame-render.js")).designFrameZoomGate;
   const leave = await gate.enter(1, signal);
@@ -192,10 +208,14 @@ export async function inspectAppFrame(
           await contents.executeJavaScript(APP_EXPORT_SETTLE_SCRIPT);
           if (inner.aborted) throw abortError();
           // No user gesture: the probe only reads.
-          const text = await contents.executeJavaScript(appInspectProbeScript(request.target, request.limit), false);
+          const text = await contents.executeJavaScript(script, false);
           return typeof text === "string" ? text : "";
         },
-        { timeoutMs: deps.timeoutMs ?? APP_INSPECT_LIMITS.timeoutMs, ...(signal ? { signal } : {}) },
+        {
+          timeoutMs: deps.timeoutMs ?? APP_INSPECT_LIMITS.timeoutMs,
+          ...(deps.schedule ? { schedule: deps.schedule } : {}),
+          ...(signal ? { signal } : {}),
+        },
       );
     } finally {
       if (!window.isDestroyed()) window.destroy();
@@ -203,6 +223,20 @@ export async function inspectAppFrame(
   } finally {
     leave();
   }
+}
+
+/**
+ * Loads the route fresh and runs the probe, resolving with its JSON text.
+ * Rejects with `AppExportTimeout` at the cap and with the caller's AbortError
+ * on abort; the window is closed on every path.
+ */
+export async function inspectAppFrame(
+  request: Omit<DesignAppRenderRequest, "format"> & { target: AppInspectTarget; limit: number },
+  registry: () => Pick<AppFrameRegistry, "addExportContents" | "lastExportRequest"> | null,
+  signal?: AbortSignal,
+  deps: AppInspectWindowDeps = {},
+): Promise<string> {
+  return loadAppRouteAndRun(request, appInspectProbeScript(request.target, request.limit), registry, signal, deps);
 }
 
 export type DesignInspectError = { error: "app-not-running" | "busy" | "not-settled" | "invalid-selector" | "no-page" | "unreadable" };
@@ -293,5 +327,147 @@ export async function runDesignInspect(
     return { matched: parsed.matched, elements, ...(tokenSet ? { tokenSet } : {}) };
   } finally {
     release();
+  }
+}
+
+// ---- The draft's live tokens (design mode v2 Phase 5b, S240) ----
+
+/** One deadline over the whole token probe: the slot wait, the load and the script. */
+export const APP_DRAFT_TOKENS_DEADLINE_MS = 10_000;
+
+/**
+ * The tokens-only probe: the same tokens core and sheet walk as the bridge
+ * and design_inspect, and nothing else. It resolves to the JSON of
+ * `{rootFontSize, vars, truncated}`, trimmed from the end to `maxBytes`.
+ */
+export function appDraftTokensScript(maxBytes: number = APP_INSPECT_LIMITS.tokensBytes): string {
+  return `(async (window, maxBytes) => {
+  "use strict";
+  const tokensCore = (${TOKENS_CORE_SOURCE})(window, ${APP_SHEET_WALK_SOURCE});
+  const size = (text) => (typeof TextEncoder === "function" ? new TextEncoder().encode(text).length : text.length * 3);
+  let tokens = null;
+  try { tokens = tokensCore.read(); } catch (error) { tokens = null; }
+  if (!tokens || !Array.isArray(tokens.vars)) return JSON.stringify({ error: "unreadable" });
+  while (tokens.vars.length > 0 && size(JSON.stringify(tokens)) > maxBytes) {
+    tokens.vars.pop();
+    tokens.truncated = true;
+  }
+  return JSON.stringify(tokens);
+})(window, ${JSON.stringify(maxBytes)})`;
+}
+
+/** The probe's answer through 5a's own parser; anything malformed or over 64 KiB is null. */
+export function parseAppDraftTokens(text: unknown): { vars: AppCssVar[]; rootFontSize: number } | null {
+  if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > APP_INSPECT_LIMITS.resultBytes) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const reply = parseAppTokensReply({ ...(raw as Record<string, unknown>), requestId: "design-draft" });
+  return reply ? { vars: reply.vars, rootFontSize: reply.rootFontSize } : null;
+}
+
+/** The route a draft probe loads: `/` when it's one of the app's routes, else the first concrete one, else `/`. */
+function draftProbeRoute(routes: DesignAppRoutesResult): string {
+  if (!("routes" in routes)) return "/";
+  const listed = routes.routes.map((entry) => entry.route);
+  if (listed.includes("/")) return "/";
+  return listed.find((route) => isConcreteRoute(route)) ?? "/";
+}
+
+/** `pending`, or the signal's abort, whichever is first. */
+function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    pending.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
+ * The running app's root CSS variables for `design_system draft` (S240): a
+ * token-only probe of the app's own dev server, under design_inspect's
+ * one-at-a-time slot, within one 10 s deadline for the slot, the load and the
+ * script. The app must be running by main's own snapshot, before the slot and
+ * again after it (the origin is read again, and its workers cleared, as
+ * design_inspect does). Null when it isn't running, the slot stays busy, the
+ * load fails, the deadline passes or the reply doesn't parse; the caller's
+ * abort rejects. Nothing is kept.
+ */
+export async function readAppTokensForDraft(
+  deps: {
+    servers: RunningAppServers & {
+      clearSettled?(origin: string): Promise<void>;
+      apps: RunningAppServers["apps"] & Pick<DesignAppServers, "routes">;
+    };
+    registry: () => Pick<AppFrameRegistry, "addExportContents" | "lastExportRequest"> | null;
+    inspectWindow?: AppInspectWindowDeps;
+    /** For tests: the deadline's and the slot's timers, and the clock that splits the deadline. */
+    schedule?: Schedule;
+    now?: () => number;
+  },
+  input: { workspaceId: string; appRoot: string; signal?: AbortSignal },
+): Promise<{ vars: AppCssVar[]; rootFontSize: number } | null> {
+  const { workspaceId, appRoot, signal } = input;
+  if (signal?.aborted) throw abortError();
+  const schedule = deps.schedule ?? realSchedule;
+  const now = deps.now ?? Date.now;
+  const startedAt = now();
+  const left = () => APP_DRAFT_TOKENS_DEADLINE_MS - (now() - startedAt);
+  const deadline = new AbortController();
+  const deadlineTimer = schedule(() => deadline.abort(), APP_DRAFT_TOKENS_DEADLINE_MS);
+  const probeSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+  /** The caller's abort goes on up; anything else, the deadline included, is no live source. */
+  const quietly = (error: unknown): null => {
+    if (signal?.aborted) throw error instanceof Error && error.name === "AbortError" ? error : abortError();
+    return null;
+  };
+  try {
+    if (!(await untilAborted(runningAppOrigin(deps.servers, workspaceId, appRoot), probeSignal))) return null;
+    const routes = await untilAborted(
+      deps.servers.apps.routes(workspaceId, appRoot).catch((): DesignAppRoutesResult => ({ error: "unavailable" })),
+      probeSignal,
+    );
+    let release: () => void;
+    try {
+      release = await acquireAppInspectSlot(workspaceId, probeSignal, { schedule, waitMs: Math.max(0, left()) });
+    } catch (error) {
+      return quietly(error);
+    }
+    try {
+      // The app may have stopped or moved port while this probe waited.
+      const origin = await runningAppOrigin(deps.servers, workspaceId, appRoot);
+      if (!origin) return null;
+      await deps.servers.clearSettled?.(origin).catch(() => undefined);
+      const remaining = left();
+      if (probeSignal.aborted || remaining <= 0) return quietly(abortError());
+      const text = await loadAppRouteAndRun(
+        { url: `${origin}${draftProbeRoute(routes)}`, origin, width: APP_DEFAULT_VIEWPORT.width, height: APP_DEFAULT_VIEWPORT.height },
+        appDraftTokensScript(),
+        deps.registry,
+        probeSignal,
+        { ...deps.inspectWindow, timeoutMs: Math.min(remaining, deps.inspectWindow?.timeoutMs ?? remaining), ...(deps.schedule ? { schedule: deps.schedule } : {}) },
+      );
+      return parseAppDraftTokens(text);
+    } finally {
+      release();
+    }
+  } catch (error) {
+    return quietly(error);
+  } finally {
+    deadlineTimer.cancel();
   }
 }

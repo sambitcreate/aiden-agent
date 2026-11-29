@@ -224,3 +224,30 @@ test("4c: the live skill names kept measurements; the flag-off skill is unchange
   assert.equal(aidenDesignSkill(false), AIDEN_DESIGN_SKILL);
   assert.doesNotMatch(AIDEN_DESIGN_SKILL.instructions, /measurements the person kept/u);
 });
+
+test("5b: the live skill explains token and draft entries and the styles kind", () => {
+  const lines = aidenDesignSkill(true).instructions.split("\n");
+  const token = lines.find((line) => line.includes("`token` entry"));
+  assert.ok(token, "the live skill says what a token entry is");
+  // It asks when the message doesn't say the new value, then keeps both sides in step.
+  assert.match(token, /ask what to change it to/u);
+  assert.match(token, /design_system lint/u);
+  assert.match(token, /design_system export/u);
+  const draft = lines.find((line) => line.includes("`draft` entry"));
+  assert.ok(draft, "the live skill says what a draft entry is");
+  assert.match(draft, /design_system draft/u);
+  assert.match(draft, /write_file without asking again/u);
+  // The draft answer's own "show the person first" line is named as already answered.
+  assert.match(draft, /already the person's yes/u);
+  const styles = lines.find((line) => line.includes('kind: "styles"'));
+  assert.ok(styles, "the live skill names the styles kind");
+  assert.ok(styles.trimStart().replace(/^- /u, "").startsWith("When canvas_place_frame is among your tools,"), styles);
+  assert.match(styles, /\btitle\b.*\bappRoot\b/u);
+  assert.match(styles, /one per page/u);
+});
+
+test("5b: the flag-off skill is unchanged and names no Styles frame or token chip", () => {
+  assert.equal(aidenDesignSkill(false), AIDEN_DESIGN_SKILL);
+  assert.doesNotMatch(AIDEN_DESIGN_SKILL.instructions, /`token` entry|`draft` entry|kind: "styles"/u);
+  assert.doesNotMatch(DESIGN_MODE_PROMPT_SECTION, /`token` entry|`draft` entry|kind: "styles"/u);
+});

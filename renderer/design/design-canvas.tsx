@@ -20,7 +20,7 @@ import { keepMeasure, removeMeasure, type KeepMeasureResult } from "../shared/de
 import type { DesignExportFormat } from "../shared/design-canvas/frame-export";
 import { presentationOrder } from "../shared/design-canvas/presentation";
 import { containerAt, regroupFrames } from "../shared/design-canvas/drawing";
-import { DESIGN_CANVAS_LIMITS, framesOnPage, isDesignContainer } from "../shared/design-canvas/schema";
+import { DESIGN_CANVAS_LIMITS, framesOnPage, isDesignContainer, withoutStylesFrames } from "../shared/design-canvas/schema";
 import type { DesignCanvas as CanvasDocument, DesignConnectorEnd, DesignFrame } from "../shared/design-canvas/schema";
 import {
   applyNodeChanges,
@@ -119,7 +119,13 @@ export default function DesignCanvas({
 }) {
   const canvas = useDesignCanvas(workspaceId, chatId, { onMoved });
   const view = useDesignView(workspaceId, chatId, canvas.doc);
-  if (!canvas.doc || !view.loaded) {
+  // 5b (S235): with design live off, the canvas draws, lists, fits, presents and
+  // copies the document without its Styles frames; edits still run on the whole
+  // stored document (`canvas.change`), so saves keep them as they are.
+  const { designLive } = useAppCapabilities();
+  const stored = canvas.doc;
+  const shownDoc = React.useMemo(() => (stored && !designLive ? withoutStylesFrames(stored) : stored), [stored, designLive]);
+  if (!shownDoc || !view.loaded) {
     // The landmark stays the same while the canvas loads or fails, so focus and
     // assistive tech find it in one place.
     return (
@@ -138,7 +144,7 @@ export default function DesignCanvas({
       </div>
     );
   }
-  return <LoadedDesignCanvas chatId={chatId} workspaceId={workspaceId} doc={canvas.doc} canvas={canvas} view={view} hidden={hidden} />;
+  return <LoadedDesignCanvas chatId={chatId} workspaceId={workspaceId} doc={shownDoc} canvas={canvas} view={view} hidden={hidden} />;
 }
 
 type CanvasHandle = ReturnType<typeof useDesignCanvas>;
@@ -176,6 +182,14 @@ const PICK_ERRORS = {
   "outside-workspace": "Choose a file inside this chat's workspace.",
   unsupported: "That file can't be shown on the canvas.",
   unavailable: "Files can't be added to this canvas.",
+} as const;
+
+/** 5b (S235): Add ▸ Styles frame's answers in words. */
+const STYLES_ERRORS = {
+  unsaved: "The canvas couldn't be saved, so the Styles frame wasn't added. Try again in a moment.",
+  unavailable: "A Styles frame can't be added to this canvas.",
+  "unknown-root": "That app isn't in this workspace any more.",
+  full: "This canvas is full. Remove a frame to add another.",
 } as const;
 
 /** Aiden's canvas_focus waits this long after the person last touched the canvas. */
@@ -997,6 +1011,41 @@ function LoadedDesignCanvas({
     [chatId, flush],
   );
 
+  // 5b (S235): Add ▸ Styles frame. The ticket is taken at the click; a page
+  // change, a workspace move or an unmount since drops the late answer.
+  const stylesTicket = React.useRef(0);
+  React.useLayoutEffect(
+    () => () => {
+      stylesTicket.current += 1;
+    },
+    [pageId, workspaceId],
+  );
+  const addStyles = React.useCallback(
+    async (appRoot: string) => {
+      const ticket = stylesTicket.current;
+      const pageAt = pageIdRef.current;
+      const current = () => stylesTicket.current === ticket;
+      const saved = await flush().catch(() => false);
+      if (!current()) return;
+      if (saved !== true) {
+        toast.error(STYLES_ERRORS.unsaved);
+        return;
+      }
+      let answer: Awaited<ReturnType<typeof designCanvasApi.placeStyles>>;
+      try {
+        answer = await designCanvasApi.placeStyles(chatId, { appRoot, pageId: pageAt });
+      } catch {
+        if (current()) toast.error(STYLES_ERRORS.unavailable);
+        return;
+      }
+      if (!current()) return;
+      if ("error" in answer) toast.error(STYLES_ERRORS[answer.error] ?? STYLES_ERRORS.unavailable);
+      // A new frame is shown and focused by main; the one already there is shown here too.
+      else if ("already" in answer) showFrame(answer.already);
+    },
+    [chatId, flush, showFrame],
+  );
+
   const onAdd = (kind: DesignAddKind) => {
     if (kind === "note") {
       const id = add({ kind: "note", title: "Note", text: "", w: 240, h: 160, createdBy: "person" });
@@ -1153,12 +1202,20 @@ function LoadedDesignCanvas({
           }
         }
         if (selection.size > 0) {
+          const selected = [...selection];
+          // 5b (S235): a Styles frame is one per app root on a page, so ⌘D of
+          // only Styles frames copies nothing and points at the ones already here.
+          const tried = duplicateFrames(doc, selected, () => "");
+          if (tried.doc === doc && tried.existing.length > 0) {
+            setSelection(new Set(tried.existing));
+            announce("Already on this page");
+            return true;
+          }
           // Ids are kept across calls so an edit replayed after a save conflict makes the same copies.
           const ids: string[] = [];
-          const selected = [...selection];
           change((current) => {
             let index = 0;
-            return duplicateFrames(current, selected, () => (ids[index++] ??= crypto.randomUUID()));
+            return duplicateFrames(current, selected, () => (ids[index++] ??= crypto.randomUUID())).doc;
           });
         }
         return true;
@@ -1819,7 +1876,7 @@ function LoadedDesignCanvas({
                 drawTool={drawTool}
                 onDraw={chooseDrawTool}
                 appRoutes={appRoutes}
-                {...(designLive ? { onCheckConsistency: () => checkConsistency("page") } : {})}
+                {...(designLive ? { onCheckConsistency: () => checkConsistency("page"), onAddStyles: (appRoot: string) => void addStyles(appRoot) } : {})}
               />
             }
           >

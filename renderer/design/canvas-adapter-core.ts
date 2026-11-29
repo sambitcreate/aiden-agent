@@ -180,8 +180,8 @@ export function applyNodeChanges(
         box.h = shown.h;
         continue;
       }
-      box.w = clampSize(change.dimensions.width, kind);
-      box.h = clampSize(change.dimensions.height, kind);
+      box.w = clampSize(change.dimensions.width, kind, "w");
+      box.h = clampSize(change.dimensions.height, kind, "h");
     }
   }
 
@@ -286,20 +286,21 @@ export function gestureEdit(
  * members and keeps its lock; a member copied alone joins its group, unless
  * that group is locked, when the copy stands outside any group. Other copies
  * are unlocked. All or nothing: a copy that would pass the frame limit
- * returns `doc` unchanged.
+ * returns `doc` unchanged. A Styles frame is never copied (5b, S235): it is
+ * one per app root on a page, so it is listed in `existing` instead.
  */
 export function duplicateFrames(
   doc: DesignCanvas,
   ids: string[],
   newId: () => string,
-): DesignCanvas {
+): { doc: DesignCanvas; existing: string[] } {
   const copied = copyFrames(doc, ids, newId, {
     dx: DESIGN_DUPLICATE_OFFSET,
     dy: DESIGN_DUPLICATE_OFFSET,
     createdBy: "person",
     keepGroupLock: true,
   });
-  return copied ? copied.doc : doc;
+  return copied ? { doc: copied.doc, existing: copied.existing } : { doc, existing: [] };
 }
 
 export type CanvasFocusResolution =

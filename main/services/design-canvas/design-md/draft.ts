@@ -2,7 +2,8 @@
  * A starter DESIGN.md from a token snapshot (spec §6.9, R8, S37).
  *
  * The snapshot comes from the app's own style files through v1's scanner;
- * Phase 5 adds the bridge's token collection as a second source. The front
+ * 5b adds the running app's root CSS variables as a second source (S240,
+ * `live-tokens.ts`), merged in before the draft is written. The front
  * matter is written with the `yaml` package, never by concatenation, so a
  * value from a style file can't add keys or close the block. Token groups
  * with no evidence go under `omitted`; 0.4.0 accepts only token-group names
@@ -13,6 +14,8 @@ import path from "node:path";
 import { stringify } from "yaml";
 import { isSafeWorkspaceRelativePath } from "../canvas-config.js";
 import { confinedRoot, routeFs } from "../app-server/app-routes.js";
+import type { AppCssVar } from "../../../../renderer/shared/design-canvas/design-tokens.js";
+import { liveTokenSnapshot, mergeDraftSnapshots } from "./live-tokens.js";
 import { findWorkspaceDesignSystem } from "./style-scan.js";
 
 export const DESIGN_MD_DRAFT_MAX_BYTES = 32 * 1024;
@@ -27,7 +30,7 @@ export type DesignTokenSnapshot = {
 };
 
 /** `--Primary`, `$primary` and `Brand Blue!` become `primary` and `brand-blue`; empty gives "". */
-function tokenName(raw: string | null): string {
+export function draftTokenName(raw: string | null): string {
   return (raw ?? "")
     .toLowerCase()
     .replace(/[^a-z0-9-]+/gu, "-")
@@ -40,7 +43,7 @@ function uniqueNames(raw: Array<string | null>, fallback: string, strip?: RegExp
   const used = new Set<string>();
   let nameless = 0;
   return raw.map((value) => {
-    let base = tokenName(value);
+    let base = draftTokenName(value);
     if (strip && base.replace(strip, "")) base = base.replace(strip, "");
     if (!base) {
       do base = `${fallback}-${++nameless}`;
@@ -115,15 +118,32 @@ export function draftDesignMd(snapshot: DesignTokenSnapshot): string {
   return draft;
 }
 
-/** The draft for `appRoot`, from the style files inside that app root only. */
-export async function designMdDraftFor(workspaceRoot: string, appRoot: string, signal?: AbortSignal): Promise<string> {
+/** The running app's root variables for a draft (S240); null when there are none to use. */
+export type DesignMdLiveSource = () => Promise<{ vars: AppCssVar[]; rootFontSize: number } | null>;
+
+/**
+ * The draft for `appRoot`, from the style files inside that app root only,
+ * and from the running app's root variables when `live` gives them. A live
+ * source that fails or answers null leaves the files' draft unchanged; only a
+ * stopped turn (an abort) stops the draft.
+ */
+export async function designMdDraftFor(workspaceRoot: string, appRoot: string, signal?: AbortSignal, live?: DesignMdLiveSource): Promise<string> {
   if (!isSafeWorkspaceRelativePath(appRoot)) throw new Error("The app root isn't a safe workspace path.");
   const folder = appRoot === "." ? path.resolve(workspaceRoot) : path.join(path.resolve(workspaceRoot), ...appRoot.split("/"));
-  const detected = await findWorkspaceDesignSystem(folder, signal);
-  return draftDesignMd({
+  const [detected, liveVars] = await Promise.all([
+    findWorkspaceDesignSystem(folder, signal),
+    live
+      ? live().catch((error: unknown) => {
+          if (signal?.aborted) throw error;
+          return null;
+        })
+      : null,
+  ]);
+  const files: DesignTokenSnapshot = {
     colors: detected.colors.map((color) => ({ name: color.name, value: color.value, ...(color.dark ? { dark: color.dark } : {}) })),
     fonts: detected.fonts.map((font) => ({ name: font.name, family: font.family })),
-  });
+  };
+  return draftDesignMd(mergeDraftSnapshots(files, liveVars ? liveTokenSnapshot(liveVars.vars, liveVars.rootFontSize) : null));
 }
 
 /**

@@ -20,13 +20,15 @@ import {
   type ResolvedValue,
 } from "@google/design.md/linter";
 import { parentPort } from "node:worker_threads";
-import type {
-  DesignMdSeverity,
-  DesignMdExportResult,
-  DesignMdLintResult,
-  DesignMdSymbolValue,
-  DesignMdTypographyParts,
-  DesignMdWorkerRequest,
+import {
+  DESIGN_MD_COMPONENT_LIMITS,
+  type DesignMdComponent,
+  type DesignMdSeverity,
+  type DesignMdExportResult,
+  type DesignMdLintResult,
+  type DesignMdSymbolValue,
+  type DesignMdTypographyParts,
+  type DesignMdWorkerRequest,
 } from "./lint-client.js";
 
 function dimensionText(value: unknown): string | undefined {
@@ -83,6 +85,36 @@ function omittedSections(state: DesignSystemState): DesignMdLintResult["omitted"
   });
 }
 
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/**
+ * 0.4.0 keeps components in `state.components`, never in the symbol table
+ * (S266). Each property is formatted as a symbol is; a reference that didn't
+ * resolve is still its raw `"{ref}"` string there, which becomes `unresolved`.
+ */
+function componentList(state: DesignSystemState): DesignMdComponent[] {
+  const { components: maxComponents, properties: maxProperties, chars } = DESIGN_MD_COMPONENT_LIMITS;
+  const components: DesignMdComponent[] = [];
+  if (!(state.components instanceof Map)) return components;
+  for (const [name, definition] of state.components) {
+    if (components.length >= maxComponents) break;
+    const properties: DesignMdComponent["properties"] = [];
+    if (definition?.properties instanceof Map) {
+      for (const [property, value] of definition.properties) {
+        if (properties.length >= maxProperties) break;
+        const symbol = symbolValue(value);
+        properties.push(
+          "unresolved" in symbol
+            ? { name: cut(String(property), chars), kind: "unresolved", value: cut(symbol.unresolved, chars) }
+            : { name: cut(String(property), chars), kind: symbol.kind, value: cut(symbol.text, chars) },
+        );
+      }
+    }
+    components.push({ name: cut(String(name), chars), properties });
+  }
+  return components;
+}
+
 function severityOf(value: unknown): DesignMdSeverity {
   return value === "error" || value === "warning" ? value : "info";
 }
@@ -99,6 +131,7 @@ function lintResult(report: LintReport): DesignMdLintResult {
     sections: [...report.sections],
     omitted: omittedSections(report.designSystem),
     symbols: [...report.designSystem.symbolTable].map(([key, value]) => [key, symbolValue(value)]),
+    components: componentList(report.designSystem),
     tailwindConfig: JSON.parse(JSON.stringify(report.tailwindConfig)) as unknown,
   };
 }

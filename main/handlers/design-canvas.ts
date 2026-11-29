@@ -43,14 +43,18 @@ import {
 import { canvasView, parseDesignViewState } from "../../renderer/shared/design-canvas/canvas-summary.js";
 import { parseDesignChatView, type DesignChatView } from "../../renderer/shared/design-canvas/view.js";
 import { placeFrame, refitGroups } from "../../renderer/shared/design-canvas/placement.js";
+import { designAppLabel, designPickerApps } from "../services/design-canvas/app-labels.js";
+import { placeStylesFrame } from "../services/design-canvas/styles-frames.js";
 import { isHtmlArtifactMediaId } from "../../renderer/shared/generative-ui.js";
 import { isWorkspaceArtifactWorkspaceId } from "../../renderer/shared/workspace-artifacts.js";
 import { ARTIFACT_FRAME_BOX } from "../services/design-canvas/artifact-frames.js";
 import type { DesignGrantRegistry } from "../services/design-canvas/grants.js";
 import { readCanvasConfig } from "../services/design-canvas/canvas-config.js";
 import { locateDesignMd, type DesignAppRoots } from "../services/design-canvas/design-md/locate.js";
+import type { DesignMdComponent } from "../services/design-canvas/design-md/lint-client.js";
+import type { DesignMdProse } from "../services/design-canvas/design-md/prose.js";
 import type { DesignMdReader, DesignMdSummary, DesignMdToken } from "../services/design-canvas/design-md/reader.js";
-import { checkedAppRoot } from "../services/design-canvas/design-md/tool.js";
+import { checkedAppRoot, draftTarget } from "../services/design-canvas/design-md/tool.js";
 import { countBucket } from "../services/analytics/analytics-sanitize.js";
 import type { COUNT_BUCKETS } from "../services/analytics/analytics-events.js";
 import { designTurnPages, type DesignCanvasViews } from "../services/design-canvas/views.js";
@@ -140,6 +144,12 @@ export type DesignCanvasPlaceAppRouteResult =
   | { already: string; pageId: string }
   | { error: "unavailable" | "bad-route" | "unknown-root" | "full" };
 
+/** `designCanvas:placeStyles` reply (5b, S235): the Styles frame placed, or the one already on the page. */
+export type DesignCanvasPlaceStylesResult =
+  | { placed: string; pageId: string }
+  | { already: string; pageId: string }
+  | { error: "unavailable" | "unknown-root" | "full" };
+
 /** `designCanvas:addAppView` reply (3c, S93): the new view of a page, beside its set. */
 export type DesignCanvasAddAppViewResult =
   | { placed: string; pageId: string }
@@ -227,6 +237,11 @@ export type DesignCanvasDesignSystemResult =
       /** Phase 5a (S228): the content hash and the reader's (at most 300) tokens, on `ok` only. */
       hash?: string;
       tokens?: DesignMdToken[];
+      /** Phase 5b (S237): components (at most 40 × 20) and the guidance prose, on `ok` only. */
+      components?: DesignMdComponent[];
+      prose?: DesignMdProse;
+      /** Phase 5b (S242): where `design_system draft` would aim, on `missing` only. */
+      target?: string;
       summary?: DesignMdSummary;
       sections?: string[];
       findings?: { severity: string; rule?: string; path?: string; message: string }[];
@@ -797,13 +812,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   // ── 3b (S87): Add ▸ Page from app… ──
 
   /** The workspace's app roots for the picker: candidates, then started or attached apps, then canvas.json's choices. */
-  const pickerApps = (snapshot: DesignAppsSnapshot): { appRoot: string; label: string }[] => {
-    const apps = new Map<string, string>();
-    for (const candidate of snapshot.candidates) apps.set(candidate.appRoot, candidate.name ?? (candidate.appRoot === "." ? candidate.frameworkLabel : candidate.appRoot));
-    for (const app of snapshot.apps) if (!apps.has(app.appRoot)) apps.set(app.appRoot, app.appRoot === "." ? app.frameworkLabel : app.appRoot);
-    for (const root of snapshot.chosen) if (!apps.has(root)) apps.set(root, root);
-    return [...apps].map(([appRoot, label]) => ({ appRoot, label }));
-  };
+  const pickerApps = (snapshot: DesignAppsSnapshot): { appRoot: string; label: string }[] => designPickerApps(snapshot);
 
   /** A live-flag, design-mode, attended chat and its workspace, or null. A Bot or routine chat is refused outright. */
   const liveChat = async (chatId: unknown): Promise<{ chat: DesignCanvasChat; workspaceId: string; live: NonNullable<typeof deps.appFrames> } | null> => {
@@ -935,6 +944,74 @@ export function registerDesignCanvasHandlers<Event>(deps: {
         live.onAppFrameAdded?.(viewport.width);
       } catch {
         // Reporting never changes the placement.
+      }
+    }
+    return result;
+  });
+
+  // ── 5b (S235): Add ▸ Styles frame ──
+
+  deps.handle("designCanvas:placeStyles", async (event, chatId, request): Promise<DesignCanvasPlaceStylesResult> => {
+    if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    // No route discovery is needed, so any live chat may ask; a Bot's or a routine's is refused in words.
+    const asked = await liveChat(chatId).catch(() => null);
+    if (!asked) return { error: "unavailable" };
+    if (typeof request !== "object" || request === null || Array.isArray(request)) return { error: "unknown-root" };
+    const { appRoot, pageId } = request as { appRoot?: unknown; pageId?: unknown };
+    if (typeof appRoot !== "string" || !isAppRoot(appRoot)) return { error: "unknown-root" };
+    const { chat, workspaceId, live } = asked;
+    // Which app it is for comes from main's snapshot, never from the page.
+    const snapshot = await live.apps.snapshot(workspaceId);
+    if (snapshot.target === "unavailable") return { error: "unavailable" };
+    if (!(await stillFraming(chat.id, workspaceId))) return { error: "unavailable" };
+    if (!pickerApps(snapshot).some((app) => app.appRoot === appRoot)) return { error: "unknown-root" };
+    const title = designAppLabel(snapshot, appRoot).slice(0, DESIGN_CANVAS_LIMITS.titleChars);
+    const pages = designTurnPages({
+      views: deps.views,
+      chatId: chat.id,
+      message: { selection: [], ...(typeof pageId === "string" && pageId.length > 0 && pageId.length <= 128 ? { pageId } : {}) },
+    });
+    const viewOf = await pages.resolver(workspaceId);
+    let outcome: DesignCanvasPlaceStylesResult = { error: "full" };
+    try {
+      const saved = await deps.store.update(
+        chat.id,
+        (doc) => {
+          const view = viewOf(doc);
+          const placed = placeStylesFrame(doc, {
+            appRoot,
+            title,
+            pageId: view.pageId,
+            createdBy: "person",
+            view: canvasView(doc, view),
+            newId: deps.newId ?? randomUUID,
+          });
+          outcome = placed.result;
+          if (!("placed" in placed.result)) throw UNCHANGED;
+          return placed.doc;
+        },
+        {
+          workspaceId,
+          // Leaving design mode, deleting the chat or moving it while this waited writes nothing.
+          beforeWrite: async () => {
+            if (!(await stillFraming(chat.id, workspaceId))) {
+              outcome = { error: "unavailable" };
+              throw UNCHANGED;
+            }
+          },
+        },
+      );
+      // The person's own undo step.
+      deps.broadcast({ workspaceId, chatId: chat.id, revision: saved.doc.revision, step: `add-styles:${saved.doc.revision}` });
+    } catch (error) {
+      if (error !== UNCHANGED) throw error;
+    }
+    const result = outcome as DesignCanvasPlaceStylesResult;
+    if (("placed" in result || "already" in result) && (await stillFraming(chat.id, workspaceId))) {
+      const frameId = "placed" in result ? result.placed : result.already;
+      const focusId = await pages.show(workspaceId, result.pageId, () => stillFraming(chat.id, workspaceId));
+      if (focusId !== undefined && (await stillFraming(chat.id, workspaceId))) {
+        deps.sendFocus?.(event, { chatId: chat.id, pageId: result.pageId, frameIds: [frameId], focusId, own: true });
       }
     }
     return result;
@@ -1394,7 +1471,12 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     }
     const state = await designMd.reader.read(root, await locateDesignMd(root, app, config), { report: false });
     if (state.status !== "ok") {
-      return { status: state.status, appRoot: app, ...("path" in state ? { path: state.path } : {}) };
+      return {
+        status: state.status,
+        appRoot: app,
+        ...("path" in state ? { path: state.path } : {}),
+        ...(state.status === "missing" ? { target: draftTarget(config, app) } : {}),
+      };
     }
     return {
       status: "ok",
@@ -1402,6 +1484,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       path: state.path,
       hash: state.hash,
       tokens: state.tokens,
+      components: state.components,
+      prose: state.prose,
       summary: state.summary,
       sections: state.sections,
       findings: state.findings.slice(0, DESIGN_SYSTEM_MAX_FINDINGS).map((finding) => ({

@@ -16,9 +16,12 @@ import { constants as fsConstants } from "node:fs";
 import { lstat, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { isPathInside } from "../../../shared/path-containment.js";
+import { DESIGN_MD_MAX_BYTES } from "../../../../renderer/shared/design-canvas/design-md-status.js";
 import { countBucket } from "../../analytics/analytics-sanitize.js";
 import {
+  DESIGN_MD_COMPONENT_LIMITS,
   runDesignMdWorker,
+  type DesignMdComponent,
   type DesignMdExportFormat,
   type DesignMdFinding,
   type DesignMdLintResult,
@@ -27,9 +30,11 @@ import {
 } from "./lint-client.js";
 import type { DesignMdSource, LocatedDesignMd } from "./locate.js";
 import { isCredentialTarget } from "./credential-paths.js";
+import { proseSections, type DesignMdProse } from "./prose.js";
 import { canonicalSection } from "./sections.js";
 
-export const DESIGN_MD_MAX_BYTES = 65_536;
+/** Moved to the shared status words (5b); re-exported so its importers don't change. */
+export { DESIGN_MD_MAX_BYTES };
 /** The most export text the reader keeps or the tool shows. */
 export const DESIGN_MD_EXPORT_MAX_BYTES = 64 * 1024;
 const MAX_TOKENS = 300;
@@ -67,6 +72,9 @@ export type DesignMdOkState = FileFields & {
   omitted: { section: string; reason?: string }[];
   tokens: DesignMdToken[];
   truncated: boolean;
+  /** 5b (S237): components from the worker, capped again here, and the guidance prose of the same bytes. */
+  components: DesignMdComponent[];
+  prose: DesignMdProse;
 };
 export type DesignMdState =
   | DesignMdOkState
@@ -141,7 +149,31 @@ export function withAidenFindings(result: DesignMdLintResult): DesignMdLintResul
   };
 }
 
-function okState(result: DesignMdLintResult, hash: string): Omit<DesignMdOkState, "path" | "source"> {
+/**
+ * The worker's components, capped again (S237), so a changed worker can't
+ * widen the reply. Anything that isn't the expected shape is left out.
+ */
+function cutComponents(value: unknown): DesignMdComponent[] {
+  if (!Array.isArray(value)) return [];
+  const { components: maxComponents, properties: maxProperties, chars } = DESIGN_MD_COMPONENT_LIMITS;
+  const components: DesignMdComponent[] = [];
+  for (const entry of value) {
+    if (components.length >= maxComponents) break;
+    const { name, properties } = (entry ?? {}) as { name?: unknown; properties?: unknown };
+    if (typeof name !== "string" || !Array.isArray(properties)) continue;
+    const kept: DesignMdComponent["properties"] = [];
+    for (const property of properties) {
+      if (kept.length >= maxProperties) break;
+      const fields = (property ?? {}) as { name?: unknown; kind?: unknown; value?: unknown };
+      if (typeof fields.name !== "string" || typeof fields.kind !== "string" || typeof fields.value !== "string") continue;
+      kept.push({ name: cut(fields.name, chars), kind: cut(fields.kind, chars), value: cut(fields.value, chars) });
+    }
+    components.push({ name: cut(name, chars), properties: kept });
+  }
+  return components;
+}
+
+function okState(result: DesignMdLintResult, hash: string, content: string): Omit<DesignMdOkState, "path" | "source"> {
   const withAiden = withAidenFindings(result);
   const tokens = withAiden.symbols
     .flatMap(([key, value]): DesignMdToken[] =>
@@ -174,6 +206,9 @@ function okState(result: DesignMdLintResult, hash: string): Omit<DesignMdOkState
     })),
     tokens: tokens.slice(0, MAX_TOKENS),
     truncated: tokens.length > MAX_TOKENS,
+    components: cutComponents((result as { components?: unknown }).components),
+    // The bytes that were read and linted: never a second open (S237).
+    prose: proseSections(content),
   };
 }
 
@@ -340,7 +375,7 @@ export class DesignMdReader {
 
   private async lint(content: string, hash: string, signal?: AbortSignal) {
     const outcome = await this.runWorker({ op: "lint", content }, signal);
-    if (outcome.ok) return okState(outcome.result, hash);
+    if (outcome.ok) return okState(outcome.result, hash, content);
     if (outcome.status === "lint-failed") this.log("The DESIGN.md linter failed on a file.");
     return { status: outcome.status };
   }

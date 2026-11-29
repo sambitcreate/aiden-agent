@@ -32,9 +32,13 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   Input,
 } from "../components/ui";
+import { designAppRootClass, designAppRootText, type DesignAppsSnapshot } from "../shared/design-app";
 import { chatsOnPage } from "../shared/design-canvas/chat-pages";
 import { canAddPage } from "../shared/design-canvas/pages";
 import { prettyAccelerator } from "../shared/keybindings";
@@ -99,6 +103,7 @@ export function DesignToolbar({
   onDraw,
   appRoutes,
   onCheckConsistency,
+  onAddStyles,
 }: {
   doc: DesignCanvas;
   /** The chat whose canvas this is; the page picker marks its own page. */
@@ -127,9 +132,12 @@ export function DesignToolbar({
   appRoutes?: AppRouteSource;
   /** 5a (S224): Check consistency on this page, in the page menu; left out with live design off. */
   onCheckConsistency?(): void;
+  /** 5b (S235): Add ▸ Styles frame for one of the workspace's apps; left out with live design off. */
+  onAddStyles?(appRoot: string): void;
 }) {
   const { designLive } = useAppCapabilities();
-  const snapshot = useDesignAppsSnapshot(chatId, designLive && appRoutes !== undefined);
+  const snapshot = useDesignAppsSnapshot(chatId, designLive && (appRoutes !== undefined || onAddStyles !== undefined));
+  const stylesApps = designLive && onAddStyles ? styleableApps(snapshot) : [];
   // An attached server or a canvas.json url app counts, whatever the target says (M6.4).
   const hasApp = !!snapshot && snapshot.target !== "unavailable" && (snapshot.apps.length > 0 || snapshot.candidates.length > 0);
   const [picking, setPicking] = React.useState(false);
@@ -228,6 +236,32 @@ export function DesignToolbar({
               </span>
             </DropdownMenuItem>
           ) : null}
+          {designLive && onAddStyles ? (
+            stylesApps.length === 1 ? (
+              <DropdownMenuItem onSelect={() => onAddStyles(stylesApps[0]!.appRoot)}>Styles frame</DropdownMenuItem>
+            ) : stylesApps.length > 1 ? (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>Styles frame</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  {stylesApps.map((app) => (
+                    <DropdownMenuItem key={app.appRoot} onSelect={() => onAddStyles(app.appRoot)}>
+                      <span>
+                        {app.framework ? `${app.framework} · ` : null}
+                        <span className={designAppRootClass(app.appRoot)}>{designAppRootText(app.appRoot)}</span>
+                      </span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            ) : (
+              <DropdownMenuItem disabled>
+                <span className="flex flex-col">
+                  <span>Styles frame</span>
+                  <span className="text-small text-tertiary">No web app in this workspace</span>
+                </span>
+              </DropdownMenuItem>
+            )
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
       {designLive && appRoutes ? (
@@ -235,6 +269,20 @@ export function DesignToolbar({
       ) : null}
     </div>
   );
+}
+
+/**
+ * 5b (S235): the apps a Styles frame can be placed for, in the picker's order:
+ * detected candidates, then started or attached apps, then canvas.json's
+ * choices. None while the snapshot loads or the target is unavailable.
+ */
+function styleableApps(snapshot: DesignAppsSnapshot | null | undefined): { appRoot: string; framework?: string }[] {
+  if (!snapshot || snapshot.target === "unavailable") return [];
+  const apps = new Map<string, string | undefined>();
+  for (const candidate of snapshot.candidates) if (!apps.has(candidate.appRoot)) apps.set(candidate.appRoot, candidate.frameworkLabel);
+  for (const app of snapshot.apps) if (!apps.has(app.appRoot)) apps.set(app.appRoot, app.frameworkLabel);
+  for (const root of snapshot.chosen) if (!apps.has(root)) apps.set(root, undefined);
+  return [...apps].map(([appRoot, framework]) => (framework ? { appRoot, framework } : { appRoot }));
 }
 
 function DrawToolButton({

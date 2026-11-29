@@ -37,7 +37,8 @@ export type DesignFrameKind =
   | "connector"
   | "stroke"
   | "frame"
-  | "app";
+  | "app"
+  | "styles";
 export type DesignWidth = 390 | 768 | 1280 | 1440;
 
 /** The fixed colours a drawn item can use; each follows the theme (`designColorVar`). */
@@ -124,7 +125,7 @@ export type DesignFrame = {
   tweaks?: DesignTweakValues;
   /** file: saved sets of tweak values to switch between (V1, the file as it is, is never stored). */
   tweakVersions?: DesignTweakVersion[];
-  /** app: the app's folder in the workspace (`.` for the workspace folder). */
+  /** app and styles: the app's folder in the workspace (`.` for the workspace folder). */
   appRoot?: string;
   /** app: the route shown, from the app's own origin (main decides the origin at mount time). */
   route?: string;
@@ -176,6 +177,39 @@ export function designMinSize(kind: DesignFrameKind): number {
   // The smallest app box (a 200 px viewport at scale 0.05), so the clamp never moves a recomputed one.
   if (kind === "app") return APP_FRAME_LIMITS.minViewport * APP_FRAME_LIMITS.minScale;
   return DESIGN_CANVAS_LIMITS.minSize;
+}
+
+/** 5b (S235): a Styles frame's default box, and the smallest it keeps on each axis. */
+export const STYLES_FRAME_BOX = { w: 960, h: 720, minW: 480, minH: 360 } as const;
+
+/**
+ * The smallest width and height a frame of this kind keeps: a Styles frame's
+ * 480 × 360, else `designMinSize` on both axes.
+ */
+export function designMinBox(kind: DesignFrameKind): { w: number; h: number } {
+  if (kind === "styles") return { w: STYLES_FRAME_BOX.minW, h: STYLES_FRAME_BOX.minH };
+  const min = designMinSize(kind);
+  return { w: min, h: min };
+}
+
+/** The Styles frame for `appRoot` on `pageId` (5b, S235: at most one per app root on a page). */
+export function stylesFrameOn(doc: Pick<DesignCanvas, "frames">, pageId: string, appRoot: string): DesignFrame | undefined {
+  return doc.frames.find((frame) => frame.kind === "styles" && frame.pageId === pageId && frame.appRoot === appRoot);
+}
+
+/**
+ * The document without its Styles frames, and without the comments on them:
+ * what the canvas draws and Aiden reads with design live off (5b, S235). The
+ * same object when it has none, so a view of it can be memoised. Never saved.
+ */
+export function withoutStylesFrames<T extends Pick<DesignCanvas, "frames" | "comments">>(doc: T): T {
+  if (!doc.frames.some((frame) => frame.kind === "styles")) return doc;
+  const gone = new Set(doc.frames.filter((frame) => frame.kind === "styles").map((frame) => frame.id));
+  return {
+    ...doc,
+    frames: doc.frames.filter((frame) => !gone.has(frame.id)),
+    comments: doc.comments.filter((comment) => comment.frameId === undefined || !gone.has(comment.frameId)),
+  };
 }
 
 /** A box in a page's own CSS pixels, from the top left of its document. */
@@ -313,6 +347,7 @@ const FRAME_KINDS: ReadonlySet<string> = new Set<DesignFrameKind>([
   "stroke",
   "frame",
   "app",
+  "styles",
 ]);
 const COLORS: ReadonlySet<string> = new Set(DESIGN_COLORS);
 const SIDES: ReadonlySet<string> = new Set<DesignSide>(["top", "right", "bottom", "left"]);
@@ -437,16 +472,20 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
   const frames: DesignFrame[] = [];
   const frameIds = new Set<string>();
   const perPage = new Map<string, number>();
+  // 5b (S235): one Styles frame per app root on a page; the first in document order is kept.
+  const stylesKeys = new Set<string>();
   const measuresPerPage = new Map<string, number>();
   for (const raw of value.frames as unknown[]) {
     const pageId = pageOf(raw);
     const room =
       frames.length < DESIGN_CANVAS_LIMITS.frames && (perPage.get(pageId) ?? 0) < DESIGN_CANVAS_LIMITS.framesPerPage;
     const frame = room ? parseFrame(raw, pageId) : null;
-    if (!frame || frameIds.has(frame.id)) {
+    const stylesKey = frame?.kind === "styles" ? `${frame.pageId}\u0000${frame.appRoot}` : undefined;
+    if (!frame || frameIds.has(frame.id) || (stylesKey !== undefined && stylesKeys.has(stylesKey))) {
       dropped += 1;
       continue;
     }
+    if (stylesKey !== undefined) stylesKeys.add(stylesKey);
     frameIds.add(frame.id);
     perPage.set(pageId, (perPage.get(pageId) ?? 0) + 1);
     // 4c (S195): a frame keeps its first 20 measurements and a page its first 100, frame by frame.
@@ -629,8 +668,8 @@ function parseFrame(value: unknown, pageId: string): DesignFrame | null {
       typeof value.title === "string" ? value.title.slice(0, DESIGN_CANVAS_LIMITS.titleChars) : "",
     x: clampCoord(x),
     y: clampCoord(y),
-    w: clampSize(w, kind as DesignFrameKind),
-    h: clampSize(h, kind as DesignFrameKind),
+    w: clampSize(w, kind as DesignFrameKind, "w"),
+    h: clampSize(h, kind as DesignFrameKind, "h"),
     pageId,
     createdBy: value.createdBy === "aiden" ? "aiden" : "person",
   };
@@ -644,6 +683,10 @@ function parseFrame(value: unknown, pageId: string): DesignFrame | null {
     frame.path = value.path;
   }
   if (frame.kind === "app" && !parseAppFields(frame, value)) return null;
+  if (frame.kind === "styles") {
+    if (!isAppRoot(value.appRoot)) return null;
+    frame.appRoot = value.appRoot;
+  }
   if (frame.kind === "artifact") {
     const mediaId = identifier(value.mediaId);
     if (!mediaId) return null;
@@ -899,6 +942,6 @@ function clampCoord(value: number): number {
   return clamp(value, -DESIGN_CANVAS_LIMITS.maxCoord, DESIGN_CANVAS_LIMITS.maxCoord);
 }
 
-function clampSize(value: number, kind: DesignFrameKind): number {
-  return clamp(value, designMinSize(kind), DESIGN_CANVAS_LIMITS.maxSize);
+function clampSize(value: number, kind: DesignFrameKind, axis: "w" | "h"): number {
+  return clamp(value, designMinBox(kind)[axis], DESIGN_CANVAS_LIMITS.maxSize);
 }

@@ -341,7 +341,7 @@ test("placeFrame puts the frame on the given page, and on the first page when th
 
 test("duplicating frames copies them 32 px down and right with new ids", () => {
   counter = 0;
-  const next = duplicateFrames(grouped, ["a", "loose"], newId);
+  const next = duplicateFrames(grouped, ["a", "loose"], newId).doc;
   assert.equal(next.frames.length, grouped.frames.length + 2);
   assert.deepEqual(box(byId(next, "new-1")), { x: 152, y: 172, w: 200, h: 120 });
   assert.equal(byId(next, "new-1")!.groupId, "g", "a copy stays in its group");
@@ -351,7 +351,7 @@ test("duplicating frames copies them 32 px down and right with new ids", () => {
 
 test("duplicating a group copies its frames into the new group", () => {
   counter = 0;
-  const next = duplicateFrames(grouped, ["g"], newId);
+  const next = duplicateFrames(grouped, ["g"], newId).doc;
   const copy = next.frames.find((entry) => entry.kind === "group" && entry.id !== "g")!;
   const members = next.frames.filter((entry) => entry.groupId === copy.id);
   assert.deepEqual(box(copy), { x: 132, y: 132, w: 800, h: 400 });
@@ -368,13 +368,13 @@ test("duplicating a group copies its frames into the new group", () => {
 test("a copy never joins a locked group it was not copied with, and a copied locked group stays locked", () => {
   const locked = { ...grouped, frames: grouped.frames.map((entry) => (entry.id === "g" ? { ...entry, locked: true as const } : entry)) };
   counter = 0;
-  const member = duplicateFrames(locked, ["a"], newId);
+  const member = duplicateFrames(locked, ["a"], newId).doc;
   assert.equal(byId(member, "new-1")!.groupId, undefined, "a member's copy leaves the locked group");
   assert.equal(member.frames.filter((entry) => entry.groupId === "g").length, 2, "the locked group keeps exactly its members");
   assert.deepEqual(box(byId(member, "g")), box(byId(locked, "g")));
 
   counter = 0;
-  const whole = duplicateFrames(locked, ["g"], newId);
+  const whole = duplicateFrames(locked, ["g"], newId).doc;
   const copy = whole.frames.find((entry) => entry.kind === "group" && entry.id !== "g")!;
   assert.equal(copy.locked, true);
   assert.equal(whole.frames.filter((entry) => entry.groupId === copy.id).length, 2, "its members are in the copy");
@@ -383,8 +383,8 @@ test("a copy never joins a locked group it was not copied with, and a copied loc
 
 test("a duplicate that would pass 400 frames on a page changes nothing", () => {
   const full = canvas(...Array.from({ length: 399 }, (_, index) => frame(`f${index}`)));
-  assert.equal(duplicateFrames(full, ["f0", "f1"], newId), full);
-  assert.equal(duplicateFrames(full, ["f0"], newId).frames.length, 400);
+  assert.equal(duplicateFrames(full, ["f0", "f1"], newId).doc, full);
+  assert.equal(duplicateFrames(full, ["f0"], newId).doc.frames.length, 400);
 });
 
 test("an arrow is drawn where its ends are, and only its line takes the pointer", () => {
@@ -453,7 +453,7 @@ test("duplicating boxes with the arrow between them joins the copied arrow to th
       ],
     }),
   );
-  const all = duplicateFrames(doc, ["a", "b", "ab"], newId);
+  const all = duplicateFrames(doc, ["a", "b", "ab"], newId).doc;
   const copied = all.frames.find((entry) => entry.kind === "connector" && entry.id !== "ab")!;
   assert.deepEqual(
     copied.ends!.map((end) => end.frameId),
@@ -461,7 +461,7 @@ test("duplicating boxes with the arrow between them joins the copied arrow to th
   );
   // Copied alone, the arrow's ends become free ends beside the original's.
   counter = 0;
-  const alone = duplicateFrames(doc, ["ab"], newId);
+  const alone = duplicateFrames(doc, ["ab"], newId).doc;
   assert.deepEqual(alone.frames.find((entry) => entry.id === "new-1")!.ends, [
     { x: 132, y: 62 },
     { x: 432, y: 62 },
@@ -490,7 +490,7 @@ test("a locked frame does not move, resize or go away, and its copy is unlocked"
   const node = nodesFromCanvas(doc, "page-1", new Set(["pinned"])).find((entry) => entry.id === "pinned")!;
   assert.equal(node.draggable, false);
   assert.equal(node.deletable, false);
-  const copied = duplicateFrames(doc, ["pinned"], newId);
+  const copied = duplicateFrames(doc, ["pinned"], newId).doc;
   assert.equal(copied.frames[copied.frames.length - 1]!.locked, undefined);
 });
 
@@ -645,7 +645,56 @@ test("4c: ⌘D's copy of a frame has no measures", () => {
     createdAt: "2026-11-29T00:00:00.000Z",
   };
   const doc = canvas(frame("p", { kind: "file", path: "design/home.html", measures: [measure] }));
-  const next = duplicateFrames(doc, ["p"], () => "copy");
+  const next = duplicateFrames(doc, ["p"], () => "copy").doc;
   assert.deepEqual(byId(next, "p")?.measures, [measure], "the original keeps them");
   assert.equal(byId(next, "copy")?.measures, undefined);
+});
+
+// ── 5b (S235): the styles frame ──
+
+const stylesAt = (id: string, overrides: Partial<DesignFrame> = {}): DesignFrame => ({
+  id,
+  kind: "styles",
+  title: "Web",
+  appRoot: "apps/web",
+  x: 0,
+  y: 0,
+  w: 960,
+  h: 720,
+  pageId: "page-1",
+  createdBy: "person",
+  ...overrides,
+});
+
+test("5b: a resize below 480 × 360 stops at it, per axis", () => {
+  const doc = canvas(stylesAt("s"));
+  const resized = applyNodeChanges(doc, [{ type: "dimensions", id: "s", dimensions: { width: 100, height: 900 }, resizing: true, setAttributes: true }]);
+  assert.deepEqual([byId(resized, "s")!.w, byId(resized, "s")!.h], [480, 900]);
+  const short = applyNodeChanges(doc, [{ type: "dimensions", id: "s", dimensions: { width: 700, height: 50 }, resizing: true, setAttributes: true }]);
+  assert.deepEqual([byId(short, "s")!.w, byId(short, "s")!.h], [700, 360]);
+});
+
+test("5b: ⌘D of a lone styles frame copies nothing and reports it as existing", () => {
+  const doc = canvas(stylesAt("s"));
+  const copied = duplicateFrames(doc, ["s"], newId);
+  assert.equal(copied.doc, doc);
+  assert.deepEqual(copied.existing, ["s"]);
+});
+
+test("5b: ⌘D of a styles frame and a note copies the note only", () => {
+  counter = 0;
+  const doc = canvas(stylesAt("s"), frame("n", { x: 2000 }));
+  const copied = duplicateFrames(doc, ["s", "n"], newId);
+  assert.deepEqual(copied.existing, ["s"]);
+  assert.deepEqual(copied.doc.frames.map((entry) => [entry.id, entry.kind]), [["s", "styles"], ["n", "note"], ["new-1", "note"]]);
+});
+
+test("5b: ⌘D of a group holding a styles frame copies the group and its other members", () => {
+  counter = 0;
+  const doc = canvas(frame("g", { kind: "group", w: 3000, h: 1000 }), stylesAt("s", { groupId: "g" }), frame("n", { groupId: "g", x: 1200 }));
+  const copied = duplicateFrames(doc, ["g"], newId);
+  assert.deepEqual(copied.existing, ["s"]);
+  const group = copied.doc.frames.find((entry) => entry.kind === "group" && entry.id !== "g")!;
+  assert.deepEqual(copied.doc.frames.filter((entry) => entry.groupId === group.id).map((entry) => entry.kind), ["note"]);
+  assert.equal(copied.doc.frames.filter((entry) => entry.kind === "styles").length, 1);
 });

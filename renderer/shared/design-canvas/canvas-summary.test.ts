@@ -451,3 +451,27 @@ test("3b: an app frame's summary carries its label and the frame it is a variant
   assert.equal("label" in plain, false);
   assert.equal("variantOf" in plain, false);
 });
+
+test("5b: a styles frame summarizes with id, kind, title, box, createdBy and appRoot, plus locked, hidden and groupId when set", () => {
+  const styles: DesignFrame = { id: "s", kind: "styles", title: "Web", appRoot: "apps/web", x: 10, y: 20, w: 960, h: 720, pageId: "page-1", createdBy: "person" };
+  assert.deepEqual(summarizeFrame(styles), {
+    id: "s",
+    kind: "styles",
+    title: "Web",
+    box: { x: 10, y: 20, w: 960, h: 720 },
+    createdBy: "person",
+    appRoot: "apps/web",
+  });
+  assert.deepEqual(summarizeFrame({ ...styles, locked: true, hidden: true, groupId: "g" }, 2), {
+    id: "s",
+    kind: "styles",
+    title: "Web",
+    box: { x: 10, y: 20, w: 960, h: 720 },
+    createdBy: "person",
+    groupId: "g",
+    hidden: true,
+    locked: true,
+    appRoot: "apps/web",
+    openComments: 2,
+  });
+});
