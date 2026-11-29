@@ -117,6 +117,7 @@ final class AidenNewWorkChatFlow {
     @ObservationIgnored private let onCreated: @MainActor (AidenChat, AidenHostObjectID, AidenLaunchSend?) -> Void
     @ObservationIgnored private var latestReceipt: (id: AidenHostObjectID, chat: AidenChat)?
     @ObservationIgnored private let draftStore: AidenChatDraftStore
+    @ObservationIgnored private let modelPreferences: AidenModelPreferenceStore
     /// Home's own machine choice: its chip, apart from the New chat button's,
     /// so opening one never moves the other.
     let homePicker: AidenNewWorkPicker
@@ -126,10 +127,12 @@ final class AidenNewWorkChatFlow {
         preferences: AidenMachinePreferencesStore? = nil,
         readinessWait: Duration = .seconds(30),
         draftStore: AidenChatDraftStore = .shared,
+        modelPreferences: AidenModelPreferenceStore = .shared,
         onCreated: @escaping @MainActor (AidenChat, AidenHostObjectID, AidenLaunchSend?) -> Void
     ) {
         self.coordinator = coordinator
         self.draftStore = draftStore
+        self.modelPreferences = modelPreferences
         picker = AidenNewWorkPicker(coordinator: coordinator, kind: .chat, preferences: preferences)
         homePicker = AidenNewWorkPicker(coordinator: coordinator, kind: .chat, preferences: preferences)
         self.readinessWait = readinessWait
@@ -179,8 +182,10 @@ final class AidenNewWorkChatFlow {
             && server.capabilities.contains(.chatAgentSlider)
     }
 
-    /// The Agent Slider stop a new chat on `target` starts on, or nil when the
-    /// machine has none or didn't answer.
+    /// The Agent Slider stop a new chat on `target` starts on, "Custom" when
+    /// that start is no stop, or nil when the machine has none or didn't
+    /// answer. The start is the one the chat itself resolves: this phone's
+    /// remembered choice for the machine, else the Mac's last model and level.
     func agentStopLabel(on target: AidenNewWorkTarget) async -> String? {
         guard offersAgentSlider(on: target), let owner = try? coordinator.ownerContext(for: target.instanceId) else {
             return nil
@@ -188,12 +193,28 @@ final class AidenNewWorkChatFlow {
         do {
             let catalog = try await coordinator.remoteClient(for: owner).modelCatalog()
             guard coordinator.isLive(owner), let slider = catalog.agentSlider, !slider.stops.isEmpty else { return nil }
-            return slider.stops[AidenAgentSliderResolver.homeStopIndex(slider)].label
+            let start = AidenChatModelAuthority.resolvedSelection(
+                chat: Self.unsentChat,
+                catalog: catalog,
+                selectedProviderId: nil,
+                selectedModelId: nil,
+                selectedThinkingLevel: nil,
+                remembered: modelPreferences.selection(for: target.instanceId),
+                exactLevels: true
+            )
+            return AidenAgentSliderState(slider: slider, catalog: catalog, selection: start).currentStop?.label
+                ?? String(localized: "Custom")
         } catch {
             _ = await coordinator.handleCredentialRevocation(error, context: owner)
             return nil
         }
     }
+
+    /// A Workspace chat with nothing sent and no model yet, as the Mac makes one.
+    private static let unsentChat = AidenChat(
+        id: "", workspaceId: "", title: "", providerId: nil, modelId: nil, messages: [],
+        createdAt: .distantPast, updatedAt: .distantPast, revision: ""
+    )
 
     var choices: [AidenNewAgentChoice] {
         AidenNewAgentChoice.available(noWorkspace: AidenNoWorkspace.home(in: connection?.workspaces ?? []) != nil)

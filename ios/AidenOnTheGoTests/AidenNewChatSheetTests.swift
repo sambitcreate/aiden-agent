@@ -28,12 +28,16 @@ final class AidenNewChatSheetTests: XCTestCase {
         for connection in coordinator.hosts.ordered { await connection.connect() }
     }
 
-    private func flow(onCreated: @escaping @MainActor (AidenHostObjectID) -> Void = { _ in }) -> AidenNewWorkChatFlow {
+    private func flow(
+        modelPreferences: AidenModelPreferenceStore = AidenModelPreferenceStore(defaults: AidenDemoHosts.isolatedDefaults()),
+        onCreated: @escaping @MainActor (AidenHostObjectID) -> Void = { _ in }
+    ) -> AidenNewWorkChatFlow {
         AidenNewWorkChatFlow(
             coordinator: coordinator,
             preferences: preferences,
             readinessWait: .seconds(30),
             draftStore: .shared,
+            modelPreferences: modelPreferences,
             onCreated: { _, id, _ in onCreated(id) }
         )
     }
@@ -328,6 +332,29 @@ final class AidenNewChatSheetTests: XCTestCase {
         XCTAssertEqual(studioLabel, "Balanced")
         XCTAssertNil(laptopLabel, "The laptop doesn't offer the slider")
         XCTAssertEqual(requests("GET /models", on: "laptop"), 0, "No catalog read for a chip that isn't shown")
+    }
+
+    /// The chip names where the new chat really starts: the choice this phone
+    /// remembers for the machine wins over the home stop, and a start that is
+    /// no stop says Custom.
+    func testTheAgentChipFollowsTheRememberedChoiceNotTheHomeStop() async throws {
+        var studio = AidenDemoHosts.installation(instanceId: "studio", name: "Studio")
+        studio.deviceCapabilities.append(.chatAgentSlider)
+        studio.serverCapabilities?.append(.chatAgentSlider)
+        coordinator = makeCoordinator([studio])
+        await connectAll()
+        responder.reply(instanceId: "studio", path: "/models", status: 200, json: AidenDemoAgentSlider.modelsJSON())
+        let remembered = AidenModelPreferenceStore(defaults: AidenDemoHosts.isolatedDefaults())
+        let flow = flow(modelPreferences: remembered)
+        let target = AidenNewWorkTarget(instanceId: "studio")
+
+        remembered.remember(AidenChatModelSelection(providerId: "demo", modelId: "demo-large", thinkingLevel: "high"), for: "studio")
+        let onDeep = await flow.agentStopLabel(on: target)
+        remembered.remember(AidenChatModelSelection(providerId: "demo", modelId: "demo-large", thinkingLevel: "low"), for: "studio")
+        let offTheSlider = await flow.agentStopLabel(on: target)
+
+        XCTAssertEqual(onDeep, "Deep")
+        XCTAssertEqual(offTheSlider, "Custom")
     }
 }
 #endif
