@@ -4,7 +4,7 @@ import { configStore } from "../config-store.js";
 import { chatStore } from "../chat-store.js";
 import { approvalCeilingOf, currentWorkspaceApproval } from "../approval-gate/run-approval.js";
 import { ipcMain, logger } from "../../platform.js";
-import { ChildChats } from "./child-chats.js";
+import { ChildChatRefusal, ChildChats } from "./child-chats.js";
 import { botLeadCeiling, botStartPlace } from "./bot-lead.js";
 import { botStore } from "../bot-store.js";
 import { effectiveApprovalMode } from "../../../renderer/shared/approval-mode.js";
@@ -41,7 +41,7 @@ export const childChats = new ChildChats({
     if (meta?.botId) {
       // A Bot's own conversation: its home is private, so each start names a workspace.
       const bot = await botStore.get(meta.botId);
-      if (!bot) throw new Error("This Bot is gone.");
+      if (!bot) throw new ChildChatRefusal("This Bot is gone.");
       return {
         title: bot.name,
         botId: meta.botId,
