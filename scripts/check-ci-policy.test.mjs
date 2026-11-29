@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { URL } from "node:url";
 import { parse } from "yaml";
@@ -155,7 +157,7 @@ function assertAndroidProvenance(workflow) {
   assert.match(checksum, mainPushOnly);
   assert.match(
     checksum,
-    /sha256sum app\/build\/outputs\/apk\/debug\/app-debug\.apk > app\/build\/outputs\/apk\/debug\/app-debug\.apk\.sha256/u,
+    /\(cd app\/build\/outputs\/apk\/debug && sha256sum -- app-debug\.apk > app-debug\.apk\.sha256\)/u,
   );
 
   const expectedSubjects = [
@@ -203,6 +205,83 @@ function assertAndroidProvenance(workflow) {
 
 test("Android keeps validation and publishes attested installable artifacts only on main", async () => {
   assertAndroidProvenance(await readFile(workflowUrl, "utf8"));
+});
+
+test("Android APK checksum manifest matches the extracted upload-artifact layout", async () => {
+  const workflow = parse(await readFile(workflowUrl, "utf8"));
+  const androidJob = workflow.jobs.android;
+  const checksumStep = androidJob.steps.find((step) => step.name === "Record APK checksum");
+  const uploadStep = androidJob.steps.find((step) => step.name === "Upload installable debug APK");
+  assert.ok(checksumStep?.run, "Record APK checksum step must define a shell command");
+  assert.ok(uploadStep?.with?.path, "Upload installable debug APK step must define explicit paths");
+
+  const uploadPaths = String(uploadStep.with.path)
+    .trim()
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  assert.ok(uploadPaths.length >= 2);
+
+  // actions/upload-artifact v4 roots multi-path uploads at their least common ancestor directory.
+  const splitDirs = uploadPaths.map((entry) => path.posix.dirname(entry).split("/"));
+  const lcaSegments = [];
+  for (let index = 0; index < Math.min(...splitDirs.map((parts) => parts.length)); index += 1) {
+    const candidate = splitDirs[0][index];
+    if (splitDirs.every((parts) => parts[index] === candidate)) {
+      lcaSegments.push(candidate);
+    } else {
+      break;
+    }
+  }
+  const lcaDir = lcaSegments.join("/");
+
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-android-apk-checksum-"));
+  try {
+    const workspace = path.join(tempRoot, "workspace");
+    const extracted = path.join(tempRoot, "extracted");
+    const apkPath = path.join(workspace, "android/app/build/outputs/apk/debug/app-debug.apk");
+    await mkdir(path.dirname(apkPath), { recursive: true });
+    await writeFile(apkPath, "android debug apk payload\n");
+
+    const stepWorkDir = path.join(
+      workspace,
+      checksumStep["working-directory"] ?? androidJob.defaults?.run?.["working-directory"] ?? ".",
+    );
+    const generate = spawnSync("bash", ["-euo", "pipefail", "-c", checksumStep.run], {
+      cwd: stepWorkDir,
+      encoding: "utf8",
+    });
+    assert.equal(generate.status, 0, `${generate.stdout}${generate.stderr}`);
+
+    for (const relPath of uploadPaths) {
+      const relativeInArchive = path.posix.relative(lcaDir, relPath);
+      const destination = path.join(extracted, relativeInArchive);
+      await mkdir(path.dirname(destination), { recursive: true });
+      await copyFile(path.join(workspace, relPath), destination);
+    }
+
+    const manifestText = await readFile(path.join(extracted, "app-debug.apk.sha256"), "utf8");
+    assert.match(
+      manifestText,
+      /^[0-9a-f]{64} {2}app-debug\.apk\n$/u,
+      "manifest must reference only basename app-debug.apk so sha256sum --check succeeds at the extracted artifact root",
+    );
+
+    const verify = spawnSync("sha256sum", ["--check", "app-debug.apk.sha256"], {
+      cwd: extracted,
+      encoding: "utf8",
+    });
+    assert.equal(verify.status, 0, `${verify.stdout}${verify.stderr}`);
+
+    await writeFile(path.join(extracted, "app-debug.apk"), "tampered apk payload\n");
+    const tampered = spawnSync("sha256sum", ["--check", "app-debug.apk.sha256"], {
+      cwd: extracted,
+      encoding: "utf8",
+    });
+    assert.notEqual(tampered.status, 0, "tampered APK must fail checksum verification");
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test("both Linux package gates exercise the desktop Pi extensions", async () => {
@@ -1049,6 +1128,16 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
             ),
           );
         }),
+    ],
+    [
+      "android checksum records nested build path instead of basename",
+      (source) =>
+        mutateJob(source, "android", (job) =>
+          job.replace(
+            "(cd app/build/outputs/apk/debug && sha256sum -- app-debug.apk > app-debug.apk.sha256)",
+            "sha256sum app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.sha256",
+          ),
+        ),
     ],
     [
       "android missing APK subject",

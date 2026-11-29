@@ -118,13 +118,21 @@ provenance:
 
 `install.sh` selects exact versioned GitHub Release artifacts (never Actions
 artifacts from the standalone manual `linux-installers.yml` workflow, which is
-for testing unpromoted builds and has no release-publication permission). On both
-macOS and Linux, `install.sh` requires `gh` 2.68 or newer and verifies SLSA
-provenance for both `SHA256SUMS` and the selected archive before mounting any DMG
-(`diskutil image attach`, followed by `codesign` and `spctl`) or installing a
-Linux package. Non-release workflow deliverables use the same pinned action under
-their own workflow identities: `aiden-server-keyed-linux-x64` (`*.tgz` and
-`SHA256SUMS`) against `server-bundle.yml@refs/heads/main` (see
+for testing unpromoted builds and has no release-publication permission). For
+releases after `v0.70.0` (`0.70.1+` / `0.71.0+`), `install.sh` requires `gh`
+2.68 or newer on both macOS and Linux and fails closed unless both `SHA256SUMS`
+and the selected archive pass SLSA v1 provenance verification before mounting
+any DMG (`diskutil image attach`, followed by `codesign` and `spctl`) or
+installing a Linux package. Releases through `v0.70.0` predate macOS DMG and
+`SHA256SUMS` attestations: when installing `v0.70.0` or earlier (whether
+resolved from `latest` during rollout or requested via `--version`), Linux
+still requires `gh` 2.68+ and verifies the package's SLSA provenance (skipping
+only the unattested `SHA256SUMS`), while macOS verifies `SHA256SUMS` checksums
+plus Apple `codesign`, Gatekeeper (`spctl`), bundle metadata, and architecture
+and fails closed if `--expected-commit` is requested. Non-release workflow
+deliverables use the same pinned action under their own workflow identities:
+`aiden-server-keyed-linux-x64` (`*.tgz` and `SHA256SUMS`) against
+`server-bundle.yml@refs/heads/main` (see
 [`packages/cli/README.md`](../packages/cli/README.md)) and main-branch
 `aiden-on-the-go-debug-apk` (`app-debug.apk` and `app-debug.apk.sha256`) against
 `ci.yml@refs/heads/main` (see [`docs/development.md`](development.md)), covering

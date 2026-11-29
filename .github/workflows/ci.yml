@@ -690,7 +690,7 @@ jobs:
 
       - name: Record APK checksum
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        run: sha256sum app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.sha256
+        run: (cd app/build/outputs/apk/debug && sha256sum -- app-debug.apk > app-debug.apk.sha256)
 
       - name: Attest installable debug APK and checksum
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}

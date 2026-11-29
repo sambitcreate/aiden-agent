@@ -98,9 +98,11 @@ test("rejects unsupported options, versions, systems, architectures, and formats
 async function downloadFixture({
   system = "Linux",
   machine = system === "Darwin" ? "arm64" : "x86_64",
+  version = "1.2.3",
+  latestVersion = version,
   asset = system === "Darwin"
-    ? "Aiden-Agent-Beta-1.2.3-arm64.dmg"
-    : "Aiden-Agent-1.2.3-amd64-linux.deb",
+    ? `Aiden-Agent-Beta-${version}-arm64.dmg`
+    : `Aiden-Agent-${version}-amd64-linux.deb`,
   checksum = "valid",
   checksumsContent = undefined,
   attestedCommit = "0123456789abcdef0123456789abcdef01234567",
@@ -161,6 +163,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$url" in
+  */releases/latest)
+    printf 'https://github.com/sambitcreate/aiden-agent/releases/tag/v%s' "$FIXTURE_LATEST_VERSION"
+    ;;
   */SHA256SUMS) cp "$FIXTURE_CHECKSUMS" "$output" ;;
   *) cp "$FIXTURE_PACKAGE" "$output" ;;
 esac
@@ -259,6 +264,8 @@ fi
       ...process.env,
       HOME: home,
       PATH: bin,
+      FIXTURE_VERSION: version,
+      FIXTURE_LATEST_VERSION: latestVersion,
       FIXTURE_PACKAGE: packagePath,
       FIXTURE_CHECKSUMS: checksumPath,
       FIXTURE_GH_LOG: ghLog,
@@ -314,7 +321,7 @@ printf 'spctl:assess\n' >> "$FIXTURE_EVENTS_LOG"
   const plistBuddyScript = String.raw`#!/bin/sh
 case "$2" in
   *CFBundleIdentifier*) printf 'com.sambitcreate.aiden-agent\n' ;;
-  *CFBundleShortVersionString*) printf '1.2.3\n' ;;
+  *CFBundleShortVersionString*) printf '%s\n' "$FIXTURE_VERSION" ;;
 esac
 `;
   const lipoScript = String.raw`#!/bin/sh
@@ -495,6 +502,211 @@ test("rejects missing gh, outdated gh, tampered SHA256SUMS, and mismatched --exp
   const helpOutput = (await execFileAsync(shell, [installer, "--help"])).stdout;
   assert.match(helpOutput, /--expected-commit SHA\s+Require this reviewed release commit\./u);
   assert.doesNotMatch(helpOutput, /Require this reviewed release commit on Linux/u);
+});
+
+test("keeps pre-provenance macOS releases (<= v0.70.0) usable while failing closed on bad checksums and --expected-commit", async () => {
+  // Default `latest` resolving to v0.70.0 without gh or attestations (live rollout state).
+  const latestLegacy = await macosInstallerHarness({
+    version: "0.70.0",
+    latestVersion: "0.70.0",
+    includeGh: false,
+    attestChecksums: false,
+    attestPackage: false,
+  });
+  const latestResult = await execFileAsync(
+    shell,
+    [latestLegacy.harnessPath, "--download-only", latestLegacy.output],
+    { env: latestLegacy.env },
+  );
+  assert.match(
+    latestResult.stdout,
+    /Release v0\.70\.0 predates macOS SLSA provenance \(enforced after v0\.70\.0\)/u,
+  );
+  assert.equal(
+    await readFile(path.join(latestLegacy.output, latestLegacy.asset), "utf8"),
+    "verified package fixture",
+  );
+  assert.deepEqual((await readFile(latestLegacy.eventsLog, "utf8")).trim().split("\n"), [
+    "diskutil:attach",
+    "codesign:verify",
+    "spctl:assess",
+    "codesign:team",
+    "hdiutil:detach",
+  ]);
+
+  // Explicit historical --version works without gh and verifies checksum + Apple codesign/Gatekeeper.
+  const explicitOlder = await macosInstallerHarness({
+    version: "0.69.0",
+    includeGh: false,
+    attestChecksums: false,
+    attestPackage: false,
+  });
+  await execFileAsync(
+    shell,
+    [explicitOlder.harnessPath, "--version", "0.69.0", "--download-only", explicitOlder.output],
+    { env: explicitOlder.env },
+  );
+  assert.equal(
+    await readFile(path.join(explicitOlder.output, explicitOlder.asset), "utf8"),
+    "verified package fixture",
+  );
+
+  // Bad checksum on pre-provenance macOS release still fails closed before mounting.
+  const badLegacyChecksum = await macosInstallerHarness({
+    version: "0.70.0",
+    checksum: "bad",
+    includeGh: false,
+  });
+  await assert.rejects(
+    execFileAsync(
+      shell,
+      [badLegacyChecksum.harnessPath, "--version", "0.70.0", "--download-only", badLegacyChecksum.output],
+      { env: badLegacyChecksum.env },
+    ),
+    /checksum verification failed/u,
+  );
+  await assert.rejects(lstat(badLegacyChecksum.eventsLog));
+
+  // Passing --expected-commit (or AIDEN_EXPECTED_COMMIT) for a pre-provenance macOS release fails closed.
+  const pinnedLegacy = await macosInstallerHarness({ version: "0.70.0", includeGh: true });
+  await assert.rejects(
+    execFileAsync(
+      shell,
+      [
+        pinnedLegacy.harnessPath,
+        "--version",
+        "0.70.0",
+        "--expected-commit",
+        "0123456789abcdef0123456789abcdef01234567",
+        "--download-only",
+        pinnedLegacy.output,
+      ],
+      { env: pinnedLegacy.env },
+    ),
+    /macOS release v0\.70\.0 predates SLSA provenance .* cannot verify --expected-commit/u,
+  );
+  await assert.rejects(lstat(pinnedLegacy.eventsLog));
+  await assert.rejects(lstat(path.join(pinnedLegacy.output, pinnedLegacy.asset)));
+});
+
+test("enforces full SLSA provenance strictly after v0.70.0 on macOS and Linux, while keeping v0.70.0 Linux package verification working", async () => {
+  // Boundary versions strictly after 0.70.0 fail closed on macOS when attestations are missing.
+  for (const version of ["0.70.1", "0.71.0"]) {
+    const missingDmgAttestation = await macosInstallerHarness({
+      version,
+      attestChecksums: true,
+      attestPackage: false,
+    });
+    await assert.rejects(
+      execFileAsync(
+        shell,
+        [
+          missingDmgAttestation.harnessPath,
+          "--version",
+          version,
+          "--download-only",
+          missingDmgAttestation.output,
+        ],
+        { env: missingDmgAttestation.env },
+      ),
+      new RegExp(`release provenance verification failed for Aiden-Agent-Beta-${version.replaceAll(".", "\\.")}-arm64\\.dmg`, "u"),
+    );
+    const events = (await readFile(missingDmgAttestation.eventsLog, "utf8")).trim().split("\n");
+    assert.deepEqual(events, [
+      "gh:attest:SHA256SUMS",
+      `gh:attest:Aiden-Agent-Beta-${version}-arm64.dmg`,
+    ]);
+  }
+
+  // Default `latest` resolving to v0.71.0 on macOS requires gh and verifies both subjects before mounting.
+  const latestAttested = await macosInstallerHarness({
+    version: "0.71.0",
+    latestVersion: "0.71.0",
+    includeGh: false,
+  });
+  await assert.rejects(
+    execFileAsync(
+      shell,
+      [latestAttested.harnessPath, "--download-only", latestAttested.output],
+      { env: latestAttested.env },
+    ),
+    /brew install gh/u,
+  );
+  await assert.rejects(lstat(latestAttested.eventsLog));
+
+  // Linux on v0.70.0 (live latest during rollout) skips unattested SHA256SUMS but still enforces package provenance.
+  const linuxLegacy = await linuxDownloadFixture({
+    version: "0.70.0",
+    latestVersion: "0.70.0",
+    attestChecksums: false,
+    attestPackage: true,
+  });
+  await execFileAsync(
+    shell,
+    [installer, "--format", "deb", "--download-only", linuxLegacy.output],
+    { env: linuxLegacy.env },
+  );
+  assert.deepEqual((await readFile(linuxLegacy.eventsLog, "utf8")).trim().split("\n"), [
+    "gh:attest:Aiden-Agent-0.70.0-amd64-linux.deb",
+  ]);
+
+  const linuxLegacyTamperedPkg = await linuxDownloadFixture({
+    version: "0.70.0",
+    attestChecksums: false,
+    attestPackage: false,
+  });
+  await assert.rejects(
+    execFileAsync(
+      shell,
+      [installer, "--version", "0.70.0", "--format", "deb", "--download-only", linuxLegacyTamperedPkg.output],
+      { env: linuxLegacyTamperedPkg.env },
+    ),
+    /release provenance verification failed for Aiden-Agent-0\.70\.0-amd64-linux\.deb/u,
+  );
+
+  // Linux after v0.70.0 (0.70.1+) enforces SHA256SUMS attestation as well as package attestation.
+  const linuxNextUnattestedManifest = await linuxDownloadFixture({
+    version: "0.70.1",
+    attestChecksums: false,
+    attestPackage: true,
+  });
+  await assert.rejects(
+    execFileAsync(
+      shell,
+      [installer, "--version", "0.70.1", "--format", "deb", "--download-only", linuxNextUnattestedManifest.output],
+      { env: linuxNextUnattestedManifest.env },
+    ),
+    /release provenance verification failed for SHA256SUMS/u,
+  );
+});
+
+test("release_requires_full_provenance classifies versions across the v0.70.0 cutoff without octal bugs", async () => {
+  const { harness } = await installerFunctionHarness(String.raw`
+for v in 0.41.0 0.08.0 0.69.9 0.70.0 0.070.0 0.70.0-rc.1 0.70.1 0.70.1-rc.1 0.71.0 0.100.0 1.0.0; do
+  if release_requires_full_provenance "$v"; then
+    printf '%s=true\n' "$v"
+  else
+    printf '%s=false\n' "$v"
+  fi
+done
+`);
+  const { stdout } = await execFileAsync(shell, [harness]);
+  assert.deepEqual(
+    Object.fromEntries(stdout.trim().split("\n").map((line) => line.split("=", 2))),
+    {
+      "0.41.0": "false",
+      "0.08.0": "false",
+      "0.69.9": "false",
+      "0.70.0": "false",
+      "0.070.0": "false",
+      "0.70.0-rc.1": "false",
+      "0.70.1": "true",
+      "0.70.1-rc.1": "true",
+      "0.71.0": "true",
+      "0.100.0": "true",
+      "1.0.0": "true",
+    },
+  );
 });
 
 test("rejects a bad checksum and the absence of GitHub provenance verification", async () => {

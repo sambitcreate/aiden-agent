@@ -107,6 +107,18 @@ promote_macos_app() {
   privilege /bin/mv "$staged_app" "$mac_destination"
 }
 
+# Releases through v0.70.0 predate macOS DMG and SHA256SUMS SLSA attestations.
+# Releases strictly after 0.70.0 (e.g. 0.70.1+, 0.71.0+) fail closed on both.
+release_requires_full_provenance() {
+  awk -v v="$1" 'BEGIN {
+    split(v, parts, /[.-]/)
+    maj = parts[1] + 0
+    min = parts[2] + 0
+    pat = parts[3] + 0
+    exit !((maj > 0) || (maj == 0 && min > 70) || (maj == 0 && min == 70 && pat > 0))
+  }'
+}
+
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
@@ -255,47 +267,61 @@ else
 fi
 [ "$actual_checksum" = "$checksum_lines" ] || fail "installer checksum verification failed."
 
-if [ "$os" = "macos" ]; then
-  gh_install_hint="brew install gh or https://cli.github.com"
-  gh_upgrade_hint="brew upgrade gh or https://cli.github.com"
+require_full_provenance=false
+if release_requires_full_provenance "$requested_version"; then
+  require_full_provenance=true
+fi
+
+if [ "$os" = "macos" ] && [ "$require_full_provenance" = false ]; then
+  if [ -n "$expected_commit" ]; then
+    fail "macOS release v${requested_version} predates SLSA provenance (enforced after v0.70.0) and cannot verify --expected-commit."
+  fi
+  printf 'Release v%s predates macOS SLSA provenance (enforced after v0.70.0); verifying SHA-256 checksum, Apple codesign, and Gatekeeper only.\n' "$requested_version"
 else
-  gh_install_hint="https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
-  gh_upgrade_hint="https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
-fi
-has gh || fail "GitHub CLI is required to authenticate release provenance. Install gh (${gh_install_hint}) and retry."
-# Distribution packages can lag far behind; the pinned-commit policy needs gh 2.68 or newer.
-gh_verify_help=$(gh attestation verify --help 2>/dev/null) || gh_verify_help=""
-case "$gh_verify_help" in
-  *--signer-digest*) ;;
-  *) fail "the installed GitHub CLI ($(gh --version 2>/dev/null | awk 'NR == 1')) is too old to verify release provenance. Install gh 2.68 or newer (${gh_upgrade_hint}) and retry." ;;
-esac
-if [ -z "$expected_commit" ]; then
-  expected_commit=$(gh api "repos/${repository}/releases/tags/v${requested_version}" --jq .target_commitish) ||
-    fail "could not resolve the release source commit."
-  printf 'Using release-record commit %s; pass --expected-commit for an independently reviewed pin.\n' "$expected_commit"
-fi
-if ! printf '%s\n' "$expected_commit" | grep -Eq '^[0-9a-f]{40}$'; then
-  fail "the expected release commit must be 40 lowercase hexadecimal characters."
-fi
+  if [ "$os" = "macos" ]; then
+    gh_install_hint="brew install gh or https://cli.github.com"
+    gh_upgrade_hint="brew upgrade gh or https://cli.github.com"
+  else
+    gh_install_hint="https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
+    gh_upgrade_hint="https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
+  fi
+  has gh || fail "GitHub CLI is required to authenticate release provenance. Install gh (${gh_install_hint}) and retry."
+  # Distribution packages can lag far behind; the pinned-commit policy needs gh 2.68 or newer.
+  gh_verify_help=$(gh attestation verify --help 2>/dev/null) || gh_verify_help=""
+  case "$gh_verify_help" in
+    *--signer-digest*) ;;
+    *) fail "the installed GitHub CLI ($(gh --version 2>/dev/null | awk 'NR == 1')) is too old to verify release provenance. Install gh 2.68 or newer (${gh_upgrade_hint}) and retry." ;;
+  esac
+  if [ -z "$expected_commit" ]; then
+    expected_commit=$(gh api "repos/${repository}/releases/tags/v${requested_version}" --jq .target_commitish) ||
+      fail "could not resolve the release source commit."
+    printf 'Using release-record commit %s; pass --expected-commit for an independently reviewed pin.\n' "$expected_commit"
+  fi
+  if ! printf '%s\n' "$expected_commit" | grep -Eq '^[0-9a-f]{40}$'; then
+    fail "the expected release commit must be 40 lowercase hexadecimal characters."
+  fi
 
-verify_release_attestation() {
-  subject=$1
-  label=$2
-  gh attestation verify "$subject" \
-    --hostname github.com \
-    --repo "$repository" \
-    --cert-identity "https://github.com/${repository}/.github/workflows/release.yml@refs/heads/main" \
-    --cert-oidc-issuer https://token.actions.githubusercontent.com \
-    --source-ref refs/heads/main \
-    --source-digest "$expected_commit" \
-    --signer-digest "$expected_commit" \
-    --deny-self-hosted-runners \
-    --predicate-type https://slsa.dev/provenance/v1 \
-    --format json >/dev/null || fail "release provenance verification failed for ${label}."
-}
+  verify_release_attestation() {
+    subject=$1
+    label=$2
+    gh attestation verify "$subject" \
+      --hostname github.com \
+      --repo "$repository" \
+      --cert-identity "https://github.com/${repository}/.github/workflows/release.yml@refs/heads/main" \
+      --cert-oidc-issuer https://token.actions.githubusercontent.com \
+      --source-ref refs/heads/main \
+      --source-digest "$expected_commit" \
+      --signer-digest "$expected_commit" \
+      --deny-self-hosted-runners \
+      --predicate-type https://slsa.dev/provenance/v1 \
+      --format json >/dev/null || fail "release provenance verification failed for ${label}."
+  }
 
-verify_release_attestation "$checksums" "SHA256SUMS"
-verify_release_attestation "$asset_path" "$asset"
+  if [ "$require_full_provenance" = true ]; then
+    verify_release_attestation "$checksums" "SHA256SUMS"
+  fi
+  verify_release_attestation "$asset_path" "$asset"
+fi
 
 verify_macos_app() {
   candidate=$1

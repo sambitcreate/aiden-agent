@@ -14,9 +14,13 @@ and common Debian or RPM distribution families:
 curl -fsSL https://raw.githubusercontent.com/sambitcreate/aiden-agent/main/install.sh | sh
 ```
 
-Both macOS and Linux installations require a current trusted GitHub CLI so
-`SHA256SUMS` and the selected archive can be checked against Aiden's main-branch
-release-workflow attestation before mounting a DMG or installing a package. The
+Linux installations (and macOS installations for releases after `v0.70.0`)
+require a current trusted GitHub CLI so the selected archive—and `SHA256SUMS`
+for releases after `v0.70.0`—can be checked against Aiden's main-branch
+release-workflow attestation before mounting a DMG or installing a package.
+Releases through `v0.70.0` predate macOS DMG and `SHA256SUMS` attestations, so
+Linux still verifies package provenance on those releases while macOS verifies
+checksums plus Apple `codesign`/Gatekeeper and rejects `--expected-commit`. The
 installer needs `gh` 2.68 or newer and stops with an OS-specific install or
 upgrade hint otherwise; Linux distribution archives can be much older (Ubuntu
 26.04 ships 2.46, which has no `gh attestation` command), so install `gh` from
