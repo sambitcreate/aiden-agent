@@ -41,6 +41,8 @@ final class AidenKeepAwakeModel {
 
     static let couldNotSave = String(localized: "Couldn't change keep-awake. Try again.")
     static let changedElsewhere = String(localized: "Keep-awake changed on the computer. It shows the computer's setting now.")
+    /// A conflict whose follow-up read failed: the switch may not match the computer.
+    static let changedElsewhereUnread = String(localized: "Keep-awake changed on the computer. Open this page again to see it.")
     static let notConnected = String(localized: "Connect to this computer to change keep-awake.")
 
     /// What the switch shows: the value being saved, else the computer's, else nil while loading.
@@ -128,40 +130,53 @@ final class AidenKeepAwakeModel {
             guard computer == computerGeneration else { return }
             status = saved
             pendingEnabled = nil
-        } catch is CancellationError {
-            // The request stopped before an answer, so the computer may have
-            // saved it or not: ask it rather than guess, and show no error.
-            await settleFromComputer(over: current, computer: computer, transport: transport, message: nil)
         } catch let error as AidenRemoteClientError where error.isRevisionConflict {
             // Changed on the computer since this page read it: show what the
             // computer holds now and say so, rather than overwrite it.
-            await settleFromComputer(over: current, computer: computer, transport: transport, message: Self.changedElsewhere)
-        } catch {
+            let fresh = await reread(computer: computer, transport: transport)
+            guard computer == computerGeneration else { return }
+            settle(fresh: fresh, over: current, message: fresh == nil ? Self.changedElsewhereUnread : Self.changedElsewhere)
+        } catch where Self.isMissingRoute(error) {
             guard computer == computerGeneration else { return }
             pendingEnabled = nil
-            if Self.isMissingRoute(error) {
-                status = nil
-                isUnavailable = true
-                return
-            }
+            status = nil
+            isUnavailable = true
+        } catch where Self.isRefusal(error) {
+            // The computer answered no: it kept what it had.
+            guard computer == computerGeneration else { return }
+            pendingEnabled = nil
             status = current
             errorMessage = Self.couldNotSave
+        } catch {
+            // No answer (a timeout, a dropped connection, a stop): the write
+            // may have landed. Ask the computer rather than guess, and say it
+            // failed only when the computer doesn't hold the new value.
+            let fresh = await reread(computer: computer, transport: transport)
+            guard computer == computerGeneration else { return }
+            settle(fresh: fresh, over: current, message: fresh?.enabled == enabled ? nil : Self.couldNotSave)
         }
     }
 
-    private func settleFromComputer(
-        over current: AidenKeepAwakeStatus,
-        computer: Int,
-        transport: any AidenKeepAwakeTransport,
-        message: String?
-    ) async {
-        guard computer == computerGeneration else { return }
-        let fresh = try? await transport.keepAwake()
-        guard computer == computerGeneration else { return }
+    private func reread(computer: Int, transport: any AidenKeepAwakeTransport) async -> AidenKeepAwakeStatus? {
+        guard computer == computerGeneration else { return nil }
+        return try? await transport.keepAwake()
+    }
+
+    /// Shows what the computer holds, or the value from before the flip when
+    /// it couldn't be read.
+    private func settle(fresh: AidenKeepAwakeStatus?, over current: AidenKeepAwakeStatus, message: String?) {
         status = fresh ?? current
         isUnavailable = fresh.map { !$0.supported } ?? false
         pendingEnabled = nil
         errorMessage = message
+    }
+
+    /// The computer answered with a status: it read the write and refused it.
+    static func isRefusal(_ error: Error) -> Bool {
+        switch error as? AidenRemoteClientError {
+        case .server?, .unexpectedStatus?: true
+        default: false
+        }
     }
 
     /// A 404: the computer has no keep-awake route.

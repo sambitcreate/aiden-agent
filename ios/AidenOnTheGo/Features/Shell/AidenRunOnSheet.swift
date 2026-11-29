@@ -17,19 +17,26 @@ struct AidenRunOnComputer: Identifiable, Equatable {
     let symbol: AidenMachineSymbol
     let color: AidenMachineColor
     let isSelected: Bool
-    /// "Online · 3 Bots running", "Offline · last seen 2 hr. ago", with what
-    /// the computer is first when it isn't a Mac running the app:
-    /// "Aiden Server · Linux · Online".
+    /// "Online · 3 Bots running", "Offline · last seen 2 hr. ago", with the
+    /// platform first when it isn't a Mac running the app: "Linux · Online".
     let status: String
     let tone: AidenStatusTone
+    /// The computer runs the headless `aiden serve` (revision 71): the row
+    /// draws the server glyph, and VoiceOver says so.
+    var isServer = false
 
     /// Revoked or unpaired: it has to be paired again before it takes work.
     var canBeChosen: Bool { power != .revoked && power != .needsPairing }
 
-    /// The outline symbol the row draws: the one the person chose for it.
-    var systemImage: String { symbol.systemName }
+    /// The outline symbol the row draws: the server glyph for `aiden serve`,
+    /// else the one the person chose for it.
+    var systemImage: String { isServer ? AidenMachineSymbol.server.systemName : symbol.systemName }
 
-    var accessibilityLabel: String { String(localized: "\(name), \(status)") }
+    var accessibilityLabel: String {
+        isServer
+            ? String(localized: "\(name), Aiden Server, \(status)")
+            : String(localized: "\(name), \(status)")
+    }
 }
 
 /// Turns the Computers page's rows into the sheet's, with how much is running
@@ -65,24 +72,24 @@ enum AidenRunOnResolver {
                         now: now
                     ),
                 ].compactMap(\.self).joined(separator: " · "),
-                tone: tone(of: power)
+                tone: tone(of: power),
+                isServer: row.host?.kind == .server
             )
         }
     }
 
-    /// What kind of computer this is, when it says and it isn't the default.
-    /// A Mac running the Aiden app is what most people pair, so it gets no
-    /// label; the row's own symbol already reads as that Mac. The headless
-    /// `aiden serve` and Linux are named. A host older than revision 71 says
+    /// The platform, when the computer says and it isn't the default. A Mac
+    /// running the Aiden app is what most people pair, so it gets no label;
+    /// the row's own symbol already reads as that Mac. Linux is named, and so
+    /// is a Mac running `aiden serve`, which the server glyph marks (concept
+    /// 12 reads "Linux · online"). A host older than revision 71 says
     /// nothing, and nothing is guessed.
     static func platformLabel(for host: AidenServerHost?) -> String? {
         guard let host else { return nil }
         switch (host.kind, host.platform) {
-        case (.server, .linux): return String(localized: "Aiden Server · Linux")
-        case (.server, .darwin): return String(localized: "Aiden Server · Mac")
-        case (.server, .other): return String(localized: "Aiden Server")
-        case (.desktop, .linux): return String(localized: "Linux")
-        case (.desktop, .darwin), (.desktop, .other): return nil
+        case (_, .linux): return String(localized: "Linux")
+        case (.server, .darwin): return String(localized: "Mac")
+        case (.server, .other), (.desktop, .darwin), (.desktop, .other): return nil
         }
     }
 

@@ -90,6 +90,9 @@ final class AidenWorkspaceArtifactsModel {
             settleFailure(Self.offline)
             return
         }
+        // With no list on screen, a read shows skeletons, even over an
+        // earlier failure that a reconnect has made stale.
+        if phase != .loaded { phase = .loading }
         do {
             let list = try await transport.workspaceArtifacts(workspaceId: workspaceId)
             guard generation == loadGeneration else { return }

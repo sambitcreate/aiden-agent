@@ -9,7 +9,7 @@ private actor FakeKeepAwakeComputer: AidenKeepAwakeTransport {
     private(set) var reads = 0
     private var writeFailure: Error?
     private var readFailure: Error?
-    /// Saves the write, then reports a cancellation: the answer never arrives.
+    /// Saves the write, then the connection drops: the answer never arrives.
     private var dropsAnswers = false
     private var holdsWrites = false
     private var holdsReads = false
@@ -65,7 +65,7 @@ private actor FakeKeepAwakeComputer: AidenKeepAwakeTransport {
         try Task.checkCancellation()
         if let writeFailure { throw writeFailure }
         stored = AidenKeepAwakeStatus(revision: "r\(writes.count + 1)", supported: true, enabled: enabled, active: enabled)
-        if dropsAnswers { throw CancellationError() }
+        if dropsAnswers { throw URLError(.networkConnectionLost) }
         return stored
     }
 }
@@ -119,8 +119,39 @@ final class AidenKeepAwakeModelTests: XCTestCase {
 
         await model.setEnabled(false, transport: computer)?.value
 
+        XCTAssertEqual(model.isOn, true, "The computer still holds the old value")
+        XCTAssertEqual(model.errorMessage, AidenKeepAwakeModel.couldNotSave)
+        XCTAssertTrue(model.showsRow)
+    }
+
+    /// The computer read the write and said no.
+    func testARefusedSavePutsTheSwitchBackWithoutAskingAgain() async throws {
+        let computer = FakeKeepAwakeComputer(enabled: true)
+        let model = await loaded(computer)
+        await computer.configure(writeFailure: try Self.serverError(500, code: "internal_error"))
+
+        await model.setEnabled(false, transport: computer)?.value
+
         XCTAssertEqual(model.isOn, true)
         XCTAssertEqual(model.errorMessage, AidenKeepAwakeModel.couldNotSave)
+        let reads = await computer.reads
+        XCTAssertEqual(reads, 1, "A refusal is an answer: nothing to ask again")
+    }
+
+    /// A conflict whose follow-up read fails can't claim the switch shows the
+    /// computer's setting.
+    func testAConflictThatCantBeReadSaysToLookAgain() async throws {
+        let computer = FakeKeepAwakeComputer(enabled: false)
+        let model = await loaded(computer)
+        await computer.configure(
+            writeFailure: try Self.serverError(409, code: "revision_conflict"),
+            readFailure: URLError(.notConnectedToInternet)
+        )
+
+        await model.setEnabled(true, transport: computer)?.value
+
+        XCTAssertEqual(model.isOn, false)
+        XCTAssertEqual(model.errorMessage, AidenKeepAwakeModel.changedElsewhereUnread)
         XCTAssertTrue(model.showsRow)
     }
 
@@ -146,7 +177,8 @@ final class AidenKeepAwakeModelTests: XCTestCase {
         XCTAssertEqual(model.isOn, false)
     }
 
-    /// The answer was lost, so the phone asks the computer what it saved.
+    /// The answer was lost on the network after the computer saved it, so the
+    /// phone asks the computer what it saved instead of putting it back.
     func testALostAnswerShowsWhatTheComputerSaved() async {
         let computer = FakeKeepAwakeComputer(enabled: false)
         let model = await loaded(computer)

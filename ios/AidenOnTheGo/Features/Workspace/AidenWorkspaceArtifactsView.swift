@@ -127,6 +127,9 @@ private struct AidenWorkspaceArtifactRow: View {
                     .monospacedDigit()
                     .foregroundStyle(palette.secondary)
             }
+            // The age always shows: a long title wraps around it instead of
+            // squeezing it out, since the kit offers the title its width first.
+            .fixedSize()
         }
         .accessibilityLabel(Text(verbatim: artifact.title))
         .accessibilityValue(Text(Self.updated(artifact.updatedAt)))

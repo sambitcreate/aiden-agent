@@ -132,6 +132,24 @@ final class AidenWorkspaceArtifactsModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .failed(AidenWorkspaceArtifactsModel.couldNotLoad))
     }
 
+    /// A reconnect reads again behind skeletons, not under the stale failure.
+    func testAReconnectLoadsBehindSkeletonsNotTheOldFailure() async {
+        let computer = FakeArtifactsComputer(listJSON: Self.twoPages)
+        let model = AidenWorkspaceArtifactsModel(workspaceId: "workspace_app")
+        await model.load(route: .offline, transport: nil)
+        XCTAssertEqual(model.phase, .failed(AidenWorkspaceArtifactsModel.offline))
+
+        await computer.configure(holdsLists: true)
+        let reconnect = Task { await model.load(route: .ask, transport: computer) }
+        for _ in 0..<200 where await computer.heldCount == 0 { await Task.yield() }
+        XCTAssertEqual(model.phase, .loading)
+
+        await computer.release()
+        await reconnect.value
+        XCTAssertEqual(model.phase, .loaded)
+        XCTAssertEqual(model.artifacts.count, 2)
+    }
+
     func testAFailedRefreshKeepsTheListOnScreen() async {
         let computer = FakeArtifactsComputer(listJSON: Self.twoPages)
         let model = AidenWorkspaceArtifactsModel(workspaceId: "workspace_app")

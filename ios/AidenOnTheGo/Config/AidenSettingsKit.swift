@@ -529,8 +529,10 @@ struct AidenSettingsRowButtonStyle: ButtonStyle {
 }
 
 /// A toggle row: the label on the left, the palette's switch on the right.
-/// The row is one button, so the whole row flips the switch and keeps the
-/// keyboard focus ring; the switch inside only draws the state.
+/// The row is one button, so a tap on the label flips the switch and the row
+/// keeps the keyboard focus ring. The switch takes its own taps too, so a
+/// tap on the knob flips it once (the row's Button never sees it); it stays
+/// hidden from VoiceOver, which flips the row.
 private struct AidenSettingsRowToggleStyle: ToggleStyle {
     @Environment(\.aidenPalette) private var palette
 

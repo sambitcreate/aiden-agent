@@ -60,7 +60,7 @@ final class AidenComputerDetailUITests: XCTestCase {
         let studio = app.buttons["aiden.runOn.studio"].firstMatch
         XCTAssertTrue(laptop.waitForExistence(timeout: 10), "Run on doesn't list the Laptop")
         let named = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label BEGINSWITH %@", "Laptop, Aiden Server · Linux · Online"),
+            predicate: NSPredicate(format: "label BEGINSWITH %@", "Laptop, Aiden Server, Linux · Online"),
             object: laptop
         )
         XCTAssertEqual(XCTWaiter.wait(for: [named], timeout: 10), .completed, laptop.label)
