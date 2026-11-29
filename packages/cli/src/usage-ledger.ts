@@ -35,7 +35,9 @@ export async function recordUsage(agentDir: string, source: UsageRequestSource, 
  * Records a turn's messages under one lease, one read and one write of
  * usage.json, with the same result as recording each message on its own.
  * A message whose record cannot be built or applied is skipped and the rest
- * are still recorded; only a lease, read or write failure rejects the batch.
+ * are still recorded. If the lease, read or write fails and the write did not
+ * land, each record is tried again on its own, so a transient failure loses
+ * no more than recording the messages one at a time would.
  */
 export async function recordUsages(agentDir: string, source: UsageRequestSource, messages: readonly AssistantMessage[]) {
   const records: UsageRequestRecord[] = [];
@@ -43,7 +45,11 @@ export async function recordUsages(agentDir: string, source: UsageRequestSource,
     try { records.push(usageRecordFor(source, message)); } catch { /* one bad message never blocks the others */ }
   }
   if (records.length === 0) return;
-  await applyUsageRecords(agentDir, records.map((record) => ({ record })), false);
+  try {
+    await applyUsageRecords(agentDir, records.map((record) => ({ record })), false);
+  } catch {
+    for (const record of records) await recordUsageRecord(agentDir, record).catch(() => undefined);
+  }
 }
 export async function recordUsageRecord(agentDir: string, record: UsageRequestRecord, attemptId?: string) {
   return applyUsageRecords(agentDir, [{ record, attemptId }], true);
@@ -74,10 +80,18 @@ function applyUsageRecords(agentDir: string, entries: readonly { record: UsageRe
         }
       }
       if (latest === undefined) return;
-      atomicJson(file, { ...(latest as object), accountedAttempts: accounted.slice(-ACCOUNTED_ATTEMPT_WINDOW) });
+      const next = { ...(latest as object), accountedAttempts: accounted.slice(-ACCOUNTED_ATTEMPT_WINDOW) };
+      try { atomicJson(file, next); } catch (error) {
+        // A failure after the rename (the directory fsync) leaves the new
+        // ledger in place; reporting it would make a retry count it twice.
+        if (!writeLanded(file, next)) throw error;
+      }
     } finally { release(); }
   });
   tails.set(agentDir, operation);
   return operation;
+}
+function writeLanded(file: string, value: unknown): boolean {
+  try { return JSON.stringify(readJson(file, null)) === JSON.stringify(value); } catch { return false; }
 }
 export const usageSummary = (agentDir: string) => ledger(agentDir).summary("all");

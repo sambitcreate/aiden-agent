@@ -782,6 +782,44 @@ test("a turn's usage recorded as one batch leaves the same ledger as recording e
   assert.equal(existsSync(join(empty, "usage.json")), false);
 });
 
+test("a turn's usage batch survives a transient ledger failure without losing or doubling records", async (t) => {
+  const nodeFs = createRequire(import.meta.url)("node:fs");
+  const { readFileSync: originalRead, openSync: originalOpen } = nodeFs;
+  t.after(() => { nodeFs.readFileSync = originalRead; nodeFs.openSync = originalOpen; syncBuiltinESMExports(); });
+  const message = (model) => ({ role: "assistant", provider: "test", model, timestamp: Date.UTC(2026, 10, 2, 12), stopReason: "stop", content: [], usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.3 } } });
+  const turn = [message("one"), message("two"), message("three")];
+  const expected = temporary(t);
+  await api.recordUsages(expected, "chat", turn);
+  const ledger = (dir) => JSON.parse(originalRead(join(dir, "usage.json"), "utf8"));
+
+  // The batch's read fails once; every message is still recorded.
+  const readFails = temporary(t);
+  let reads = 0;
+  nodeFs.readFileSync = (path, ...rest) => {
+    if (String(path) === join(readFails, "usage.json") && ++reads === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalRead(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(readFails, "chat", turn);
+  nodeFs.readFileSync = originalRead; syncBuiltinESMExports();
+  assert.equal(reads > 1, true, "the records were retried after the failed read");
+  assert.deepEqual(ledger(readFails), ledger(expected));
+
+  // The write fails after its rename (the directory fsync); the turn is not counted twice.
+  const syncFails = temporary(t);
+  let syncs = 0;
+  nodeFs.openSync = (path, flags, ...rest) => {
+    if (String(path) === syncFails && flags === "r" && ++syncs === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalOpen(path, flags, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(syncFails, "chat", turn);
+  nodeFs.openSync = originalOpen; syncBuiltinESMExports();
+  assert.equal(syncs, 1);
+  assert.deepEqual(ledger(syncFails), ledger(expected));
+  assert.equal((await api.usageSummary(syncFails)).totals.requests, 3);
+});
+
 test("portable chat import persists user-only conversations and never changes its source", async (t) => {
   const dir = temporary(t), source = join(dir, "source.aiden-chat.json");
   api.atomicJson(source, { schema: "aiden.chat.export", version: 1, chat: { title: "Imported chat", messages: [{ id: "one", role: "user", content: "Hello", createdAt: 100 }] } });
