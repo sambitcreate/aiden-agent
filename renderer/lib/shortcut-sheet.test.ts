@@ -135,3 +135,12 @@ test("4a: canvas-inspect is listed only with designLive", () => {
   assert.deepEqual(found?.keys, ["X"]);
   assert.equal(found?.section, "Design canvas");
 });
+
+test("4c: Find a frame is listed under Design canvas only with designLive", () => {
+  const plain = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true } });
+  assert.equal(row(plain, "Find a frame"), null);
+  const live = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true, designLive: true } });
+  const found = row(live, "Find a frame");
+  assert.deepEqual(found?.keys, ["Command+F"]);
+  assert.equal(found?.section, "Design canvas");
+});

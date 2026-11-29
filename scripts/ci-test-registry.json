@@ -1042,6 +1042,7 @@
         "renderer/components/settings/model-manager-view.test.tsx",
         "renderer/components/settings/voice-settings.test.tsx",
         "renderer/lib/focus-regions.test.tsx",
+        "renderer/lib/command-system.test.tsx",
         "renderer/lib/roving-rows.test.tsx",
         "renderer/lib/range-selection.test.ts",
         "renderer/lib/focus-recovery.test.ts",

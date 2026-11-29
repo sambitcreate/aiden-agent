@@ -50,6 +50,15 @@ function isEditable(target: EventTarget | null): boolean {
   );
 }
 
+/**
+ * Inside the design canvas region (or a popover portalled from it), on
+ * something that isn't a text field; the canvas's own find field counts (S191).
+ */
+function inDesignCanvas(target: HTMLElement | null): boolean {
+  if (!target?.closest("[data-command-scope='designCanvas']")) return false;
+  return !isEditable(target) || Boolean(target.closest("[data-design-find]"));
+}
+
 /** The command palette's name on the layer stack. */
 export const COMMAND_PALETTE_LAYER = "command-palette";
 
@@ -215,8 +224,21 @@ export function CommandSystemProvider({
         repeat: event.repeat,
         defaultPrevented: event.defaultPrevented,
         recording: Boolean(target?.closest("[data-shortcut-recorder='true']")),
+        get designCanvas() {
+          return inDesignCanvas(target);
+        },
       };
-      const commandId = resolveCommandForKeyEvent(event, bindings, context, capabilities.platform);
+      let commandId = resolveCommandForKeyEvent(event, bindings, context, capabilities.platform);
+      // A focus-area command with nothing to run it (the canvas presenting, or
+      // between mounts) gives the key to the command it shares it with (S202).
+      if (commandId && COMMAND_BY_ID[commandId].focusArea && !handlers.current.has(commandId)) {
+        commandId = resolveCommandForKeyEvent(
+          event,
+          bindings,
+          Object.defineProperty({ ...context }, "designCanvas", { value: false }),
+          capabilities.platform,
+        );
+      }
       if (commandId && (commandId === "commandPalette.toggle" || handlers.current.has(commandId))) {
         event.preventDefault();
         event.stopPropagation();

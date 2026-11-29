@@ -19,6 +19,8 @@ export interface CommandDispatchContext {
   repeat: boolean;
   defaultPrevented: boolean;
   recording: boolean;
+  /** Focus is in the design canvas region, on something that isn't a text field (or in its find field). */
+  designCanvas: boolean;
 }
 
 export interface CommandExecutionContext {
@@ -63,6 +65,7 @@ export function resolveCommandForKeyEvent(
   if (context.defaultPrevented || context.composing || context.recording) return null;
   for (const definition of COMMANDS) {
     if (definition.global) continue;
+    if (definition.focusArea === "designCanvas" && !context.designCanvas) continue;
     const binding = bindings[definition.id];
     if (!binding || !matchesAccelerator(event, binding, platform)) continue;
     if (context.repeat && !definition.allowRepeat) continue;

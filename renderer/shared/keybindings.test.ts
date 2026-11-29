@@ -665,3 +665,40 @@ test("quickChat.toggle defaults to Command+Shift+Space but yields to legacy glob
   assert.equal(effectiveBinding("chat.search", repairedV1), "Command+Shift+Space");
   assert.equal(effectiveBinding("quickChat.toggle", repairedV1), null);
 });
+
+test("4c: designCanvas.find and chat.find share Command+F without a conflict", () => {
+  const bindings = effectiveBindings(undefined);
+  assert.doesNotThrow(() => validateEffectiveBindings(bindings));
+  assert.equal(bindings["designCanvas.find"], "Command+F");
+  assert.equal(bindings["chat.find"], "Command+F");
+});
+
+test("4c: designCanvas.find conflicts with every other chat and app command", () => {
+  for (const binding of ["Command+.", "Command+U", "Command+Shift+,"]) {
+    assert.throws(
+      () => applyKeybindingMutation(undefined, { commandId: "designCanvas.find", binding }),
+      (error) => error instanceof KeybindingValidationError && error.code === "conflict",
+      binding,
+    );
+  }
+});
+
+test("4c: with designLive unavailable designCanvas.find claims no shortcut", () => {
+  setUnavailableCommandCapabilities(["designLive"]);
+  assert.equal(effectiveBinding("designCanvas.find", undefined), null);
+  let overrides = applyKeybindingMutation(undefined, { commandId: "chat.find", binding: "Command+G" });
+  overrides = applyKeybindingMutation(overrides, { commandId: "chat.stop", binding: "Command+F" });
+  assert.equal(effectiveBinding("chat.stop", overrides), "Command+F");
+  assert.equal(overrides.commands["designCanvas.find"], undefined, "nothing saved for it");
+});
+
+test("4c: a saved chat command on Command+F keeps it, and designCanvas.find is saved disabled", () => {
+  const saved = {
+    version: 1,
+    commands: { "chat.find": { binding: "Command+G" }, "chat.stop": { binding: "Command+F" } },
+  };
+  const repaired = repairKeybindingOverrides(saved);
+  assert.equal(effectiveBinding("chat.stop", repaired), "Command+F");
+  assert.deepEqual(repaired.commands["designCanvas.find"], { disabled: true });
+  assert.equal(effectiveBinding("designCanvas.find", repaired), null);
+});
