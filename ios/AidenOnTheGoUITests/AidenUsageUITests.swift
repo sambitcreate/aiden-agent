@@ -105,7 +105,7 @@ final class AidenUsageUITests: XCTestCase {
         XCTAssertTrue(relay.waitForExistence(timeout: 10), "No By Bot row for Relay")
         XCTAssertEqual(botRows(in: app).firstMatch.identifier, relay.identifier, "The Bot that spent most leads")
         XCTAssertTrue(relay.label.contains("Studio"), "Two computers have spend, so the row names its own: \(relay.label)")
-        XCTAssertTrue(relay.label.contains("17.40"), relay.label)
+        XCTAssertTrue(relay.label.contains("limit"), "The running Bot has a limit, so its row says it: \(relay.label)")
         AidenStateMatrix.capture("24-usage-by-bot", in: self)
 
         for _ in 0..<4 where !scopeButton(in: app).isHittable {
