@@ -105,22 +105,22 @@ test("a chip added elsewhere shows up in the row", async () => {
   assert.ok(screen.getByRole("button", { name: "Remove Nav on /docs" }));
 });
 
-test("two chips with the same name tell apart by their tooltip's selector, and each removal is announced", async () => {
+test("two chips with the same name are numbered (S286), tell apart by their tooltip's selector, and each removal is announced", async () => {
   addDesignElementChip(CHAT, "ws", { ...chip("a", "PriceCard", "/pricing"), selector: "main > section:nth-of-type(1)", source: "web/src/PriceCard.tsx:12" });
   addDesignElementChip(CHAT, "ws", { ...chip("b", "PriceCard", "/pricing"), selector: "main > section:nth-of-type(2)" });
   render(<Row onFocusComposer={() => {}} />);
   const items = within(screen.getByRole("list", { name: "Design elements for Aiden" })).getAllByRole("listitem");
-  assert.equal(items[0]!.getAttribute("title"), "PriceCard on /pricing · main > section:nth-of-type(1) · web/src/PriceCard.tsx:12");
-  assert.equal(items[1]!.getAttribute("title"), "PriceCard on /pricing · main > section:nth-of-type(2)");
-  const said: string[] = [];
-  for (let index = 0; index < 2; index += 1) {
-    await act(async () => {
-      fireEvent.click(screen.getAllByRole("button", { name: "Remove PriceCard on /pricing" })[0]!);
-    });
-    said.push(screen.getByRole("status").textContent ?? "");
-  }
-  assert.notEqual(said[0], said[1], "the second removal changes the live region, so it is said again");
-  assert.ok(said.every((text) => text.trim() === "Removed PriceCard on /pricing"));
+  assert.equal(items[0]!.getAttribute("title"), "PriceCard on /pricing (1 of 2) · main > section:nth-of-type(1) · web/src/PriceCard.tsx:12");
+  assert.equal(items[1]!.getAttribute("title"), "PriceCard on /pricing (2 of 2) · main > section:nth-of-type(2)");
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Remove PriceCard on /pricing (1 of 2)" }));
+  });
+  assert.equal(screen.getByRole("status").textContent, "Removed PriceCard on /pricing (1 of 2)");
+  // The one left has its name to itself again.
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Remove PriceCard on /pricing" }));
+  });
+  assert.equal(screen.getByRole("status").textContent, "Removed PriceCard on /pricing");
 });
 
 // ---- Phase 4b: error and text-edit chips (S161) ----
@@ -262,4 +262,72 @@ test("5a (S285): drift chips whose values share 70 characters show where they di
   assert.match(removes[0]!, /Arial/u);
   assert.match(removes[1]!, /Helvetica/u);
   assert.deepEqual(removes.slice(2), ["Remove Update code: colors.primary (1 of 2)", "Remove Update code: colors.primary (2 of 2)"]);
+});
+
+/** A seeded generator of values built to collide once rendered (S286): separators, brackets, ellipses, long shared prefixes, control characters. */
+function adversarial(seed: number) {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pieces = ["a", "b", ", ", " · ", "(", ")", "…", "DESIGN.md ", "app ", "in ", "nearest ", "1 of 2", "\u200b", "\u0007", "x".repeat(70)];
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)]!;
+  const text = () => Array.from({ length: 1 + Math.floor(next() * 4) }, () => pick(pieces)).join("");
+  return { next, pick, text };
+}
+
+test("5a (S286): whatever the values, every chip in the row has its own label and Remove name", () => {
+  const base: DesignDriftChip = {
+    kind: "drift",
+    id: "d0",
+    appRoot: "web",
+    direction: "code",
+    token: "colors.primary",
+    designValue: "#1a1c1e",
+    cssVar: "--color-primary",
+    liveValue: "#1b1c1e",
+    designMdPath: "web/DESIGN.md",
+  };
+  // A known collision first: two suffixes that render alike once joined with " · ".
+  const known = [
+    { ...base, id: "k1", liveValue: "a · DESIGN.md b", designValue: "c" },
+    { ...base, id: "k2", liveValue: "a", designValue: "b · DESIGN.md c" },
+  ];
+  const cases: DesignDriftChip[][] = [known];
+  for (let seed = 1; seed <= 40; seed += 1) {
+    const { next, pick, text } = adversarial(seed);
+    cases.push(
+      Array.from({ length: 2 + Math.floor(next() * 5) }, (_, index) => ({
+        ...base,
+        id: `s${seed}-${index}`,
+        direction: pick(["code", "design-md"] as const),
+        token: pick(["colors.primary", "colors.primary · app a"]),
+        cssVar: pick(["--color-primary", text()]),
+        liveValue: text(),
+        designValue: text(),
+        appRoot: pick(["web", text()]),
+      })),
+    );
+  }
+  for (const [index, chips] of cases.entries()) {
+    for (const entry of chips) act(() => void addDesignElementChip(CHAT, "ws", entry));
+    render(<Row onFocusComposer={() => {}} />);
+    const list = screen.getByRole("list", { name: "Design elements for Aiden" });
+    const removes = within(list)
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label") ?? "");
+    const labels = within(list)
+      .getAllByRole("listitem")
+      .map((item) => item.querySelector("span.truncate")?.textContent ?? "");
+    for (const [what, names] of [["Remove", removes], ["label", labels]] as const) {
+      const twice = names.filter((name, at) => names.indexOf(name) !== at);
+      assert.deepEqual(twice, [], `case ${index} ${what}: ${twice.join(" | ")}`);
+    }
+    cleanup();
+    clearDesignElementChips(CHAT);
+  }
 });
