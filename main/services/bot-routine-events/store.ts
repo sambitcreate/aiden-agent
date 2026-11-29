@@ -314,6 +314,16 @@ export interface BotEventRoutineInput {
   enabled?: boolean;
 }
 
+/**
+ * Trusted profile update for a routine. `approveOwnerUrl: true` explicitly
+ * records authenticated owner authority for an unchanged URL watch address and
+ * requires `trigger` to name that exact URL watch source so Bot-writable
+ * `event-routines.json` state can never choose or trigger approval.
+ */
+export interface BotEventRoutineUpdateInput extends Partial<BotEventRoutineInput> {
+  approveOwnerUrl?: true;
+}
+
 /** Only the Bot's accepted suggestion sets where a routine came from; the profile never does. */
 export interface BotEventRoutineCreateInput extends BotEventRoutineInput {
   /** Host-only stable connector creation identity and private approved binding. */
@@ -334,8 +344,9 @@ type WatchTrigger = Extract<BotRoutineTrigger, { kind: "watch" }>;
 
 /**
  * A person's edit of a watch: a new source starts over with a fresh baseline;
- * a new interval moves the next check; turning it back on clears the failure
- * count and checks soon.
+ * explicit owner approval of an unchanged URL clears its error streak and
+ * checks soon while keeping any saved baseline; a new interval moves the next
+ * check; turning it back on clears the failure count and checks soon.
  */
 function nextWatchState(state: BotWatchState, before: WatchTrigger, after: WatchTrigger, reenabled: boolean, at: number): BotWatchState {
   if (JSON.stringify(before.source) !== JSON.stringify(after.source)) {
@@ -345,6 +356,20 @@ function nextWatchState(state: BotWatchState, before: WatchTrigger, after: Watch
   let next = state;
   if (before.everyMinutes !== after.everyMinutes) {
     next = { ...next, nextCheckAt: (next.lastCheckAt ?? at) + after.everyMinutes * 60_000 };
+  }
+  if (before.agentProposed === true && after.agentProposed !== true) {
+    const unsettled = state.unsettledFailure || state.failures > 0 || state.lastResult === "error";
+    if (!state.hash) {
+      return { ...freshWatch(at), ...(unsettled ? { unsettledFailure: true as const } : {}) };
+    }
+    const { lastError: _lastError, lastResult, ...rest } = next;
+    next = {
+      ...rest,
+      ...(lastResult && lastResult !== "error" ? { lastResult } : {}),
+      failures: 0,
+      nextCheckAt: at,
+      ...(unsettled ? { unsettledFailure: true as const } : {}),
+    };
   }
   if (reenabled) next = { ...next, failures: 0, nextCheckAt: at };
   return next;
@@ -493,8 +518,15 @@ export function createBotEventRoutineStore(options: {
       return (await load(botId)).find((routine) => routine.sourceProposalId === proposalId);
     },
 
-    update(botId: string, id: string, input: Partial<BotEventRoutineInput>): Promise<BotEventRoutine> {
+    update(botId: string, id: string, input: BotEventRoutineUpdateInput): Promise<BotEventRoutine> {
       return serial(botId, async () => {
+        if (input.approveOwnerUrl !== undefined && input.approveOwnerUrl !== true) {
+          throw new Error("Invalid event routine update.");
+        }
+        const approveOwnerUrl = input.approveOwnerUrl === true;
+        if (approveOwnerUrl && input.trigger === undefined) {
+          throw new Error("Approving a watch address requires a web address watch trigger.");
+        }
         const routines = await load(botId);
         const index = routines.findIndex((routine) => routine.id === id);
         if (index < 0) throw new Error("This routine no longer exists.");
@@ -506,6 +538,9 @@ export function createBotEventRoutineStore(options: {
           trigger: input.trigger ?? current.trigger,
         });
         if (clean.trigger.kind !== current.trigger.kind) throw new Error("Make a new routine to change what starts it.");
+        if (approveOwnerUrl && (clean.trigger.kind !== "watch" || clean.trigger.source.type !== "url")) {
+          throw new Error("Approving a watch address requires a web address watch trigger.");
+        }
         let trigger = clean.trigger;
         let authorityAction:
           | { kind: "approve"; url: string; previousUrl?: string }
@@ -520,7 +555,7 @@ export function createBotEventRoutineStore(options: {
           if (trigger.source.type === "url") {
             const nextUrl = trigger.source.url;
             const { agentProposed: _ignored, ...rest } = trigger;
-            if (sourceChanged) {
+            if (sourceChanged || approveOwnerUrl) {
               trigger = rest;
               authorityAction = {
                 kind: "approve",

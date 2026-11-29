@@ -933,7 +933,7 @@ test("agentProposed is accepted only as true on URL watches, fails closed agains
       ...(legacyLoaded.trigger.agentProposed ? { fetch: privateFetch } : {}),
     });
     assert.equal(blocked.ok, false);
-    assert.match(!blocked.ok ? blocked.error : "", /Set it up yourself in the Bot's profile to watch it\.$/u);
+    assert.match(!blocked.ok ? blocked.error : "", /Edit it in the Bot's profile and approve this address to watch it\.$/u);
   }
 
   // Tamper attack 1 (shell rewrite): changing `agentProposed` to `false` on disk while retaining
@@ -1097,6 +1097,206 @@ test("agentProposed is accepted only as true on URL watches, fails closed agains
   assert.equal(await restored.authority.isOwnerApproved("bot-a", ownerSecond.routine.id, `${localBase}/owner-2`), true);
   await restored.authority.forgetBot("bot-a");
   assert.equal(await restored.authority.isOwnerApproved("bot-a", ownerSecond.routine.id, `${localBase}/owner-2`), false);
+});
+
+test("pre-upgrade owner URL watches fail closed until explicitly reapproved for the unchanged exact URL", async () => {
+  const { createPublicOnlyFetch } = await import("../public-only-fetch.js");
+  const { createBotUrlWatchAuthority } = await import("./url-watch-authority.js");
+  const { createBotCapabilityStore } = await import("../bot-capability-store.js");
+  const { createBotCapabilityOpaqueKeyStore } = await import("../bot-capability-key-store.js");
+  const { createBotCapabilityStateCheckpoint } = await import("../bot-capability-state-checkpoint.js");
+  const { DataStore } = await import("../data-store.js");
+
+  const root = tempDir("aiden-watch-upgrade-");
+  let clockAt = Date.UTC(2026, 9, 28, 12);
+  const localHits: string[] = [];
+  const localBase = await serve((req, res) => {
+    localHits.push(req.url ?? "/");
+    res.end("local v1");
+  });
+  const preUpgradeUrl = `${localBase}/health`;
+  const preUpgradeId = "00000000-0000-4000-8000-000000000050";
+
+  // Persist an owner-created local URL watch BEFORE `urlWatchAuthority` exists on disk.
+  const botFile = path.join(root, "bots", "bot-upgrade", "event-routines.json");
+  mkdirSync(path.dirname(botFile), { recursive: true });
+  const initialHash = botWatchHash(new TextEncoder().encode("local v1"));
+  writeFileSync(botFile, JSON.stringify([{
+    id: preUpgradeId,
+    botId: "bot-upgrade",
+    name: "Local health",
+    prompt: "Report outage.",
+    trigger: { kind: "watch", source: { type: "url", url: preUpgradeUrl }, everyMinutes: 15 },
+    enabled: true,
+    createdAt: clockAt - 60 * MIN,
+    updatedAt: clockAt - 60 * MIN,
+    seenEventIds: [],
+    watch: {
+      hash: initialHash,
+      snapshot: "local v1",
+      sameSince: clockAt - 60 * MIN,
+      lastCheckAt: clockAt - 15 * MIN,
+      nextCheckAt: clockAt,
+      lastResult: "no_change",
+      failures: 0,
+    },
+  }]));
+
+  const openCapabilityAuthority = async () => {
+    const device = new DataStore<{ anchor: string | null; marker: import("../bot-capability-state-checkpoint.js").BotCapabilityBootstrapMarkerState | null }>(
+      "synthetic-device-state.json",
+      { anchor: null, marker: null },
+      () => root,
+      { fileMode: 0o600, compact: true },
+    );
+    const capabilityStore = createBotCapabilityStore({
+      root: () => root,
+      checkpoint: createBotCapabilityStateCheckpoint({
+        root: () => root,
+        keyStore: createBotCapabilityOpaqueKeyStore({ root: () => root }),
+        anchor: {
+          load: async () => (await device.load()).anchor,
+          store: async (value, expected) => device.update((draft) => {
+            if (draft.anchor !== expected) throw new Error("Stale synthetic anchor");
+            draft.anchor = value;
+          }),
+        },
+        bootstrapMarker: {
+          load: async () => (await device.load()).marker,
+          store: async (value, expected) => device.update((draft) => {
+            if (JSON.stringify(draft.marker) !== JSON.stringify(expected)) throw new Error("Stale synthetic marker");
+            draft.marker = value;
+          }),
+        },
+        inspectInitialBootstrap: async () => "clean" as const,
+      }),
+    });
+    await capabilityStore.initialize();
+    const authority = createBotUrlWatchAuthority({
+      persistence: {
+        read: () => capabilityStore.getUrlWatchAuthorityState(),
+        write: (...args) => capabilityStore.saveUrlWatchAuthorityState(...args),
+      },
+    });
+    return { capabilityStore, authority };
+  };
+
+  // (a) Initial post-upgrade load starts with an absent `urlWatchAuthority` and fails closed.
+  const firstOpen = await openCapabilityAuthority();
+  assert.equal(await firstOpen.capabilityStore.getUrlWatchAuthorityState(), null, "authority starts empty on upgrade");
+  const store = createBotEventRoutineStore({ profileDir: () => root, now: () => clockAt, urlWatchAuthority: firstOpen.authority });
+  const [loadedBeforeApproval] = await store.list("bot-upgrade");
+  assert.equal(loadedBeforeApproval?.trigger.kind === "watch" && loadedBeforeApproval.trigger.agentProposed, true);
+  assert.equal(await firstOpen.authority.isOwnerApproved("bot-upgrade", preUpgradeId, preUpgradeUrl), false);
+
+  const recoveredIssues: string[] = [];
+  const makeWatchRunner = (activeStore: ReturnType<typeof createBotEventRoutineStore>, activeAuthority: typeof firstOpen.authority) =>
+    createBotWatches({
+      routines: () => activeStore.all(),
+      store: activeStore,
+      check: async (routine, signal) => {
+        if (routine.trigger.kind !== "watch" || routine.trigger.source.type !== "url") return { ok: false as const, error: "Not a URL watch." };
+        const publicOnly =
+          routine.trigger.agentProposed === true ||
+          !(await activeAuthority.isOwnerApproved(routine.botId, routine.id, routine.trigger.source.url));
+        return fetchBotWatchUrl(routine.trigger.source.url, {
+          signal,
+          ...(publicOnly ? { fetch: createPublicOnlyFetch({ surface: "bot" }) } : {}),
+        });
+      },
+      dispatcher: { emit: async () => "queued" },
+      isPaused: async () => false,
+      paused: async () => undefined,
+      recovered: async (routine) => { recoveredIssues.push(routine.id); },
+      now: () => clockAt,
+      setTimer: () => ({ cancel: () => undefined }),
+    });
+
+  const preApprovalWatches = makeWatchRunner(store, firstOpen.authority);
+  const blockedOutcome = await preApprovalWatches.checkNow("bot-upgrade", preUpgradeId);
+  assert.equal(blockedOutcome, "error");
+  assert.deepEqual(localHits, [], "unapproved pre-upgrade watch never reaches loopback");
+  const [afterBlockedCheck] = await store.list("bot-upgrade");
+  assert.equal(afterBlockedCheck?.watch?.failures, 1);
+  assert.match(afterBlockedCheck?.watch?.lastError ?? "", /Edit it in the Bot's profile and approve this address to watch it\.$/u);
+  preApprovalWatches.dispose();
+
+  // (b) Bot-writable `event-routines.json` tampering cannot trigger or spoof reapproval.
+  const tamperedDisk = JSON.parse(readFileSync(botFile, "utf8")) as Array<Record<string, unknown>>;
+  tamperedDisk[0]!.approveOwnerUrl = true;
+  (tamperedDisk[0]!.trigger as Record<string, unknown>).agentProposed = false;
+  writeFileSync(botFile, JSON.stringify(tamperedDisk));
+  const [afterTamper] = await store.list("bot-upgrade");
+  assert.equal(afterTamper?.trigger.kind === "watch" && afterTamper.trigger.agentProposed, true);
+  assert.equal(await firstOpen.authority.isOwnerApproved("bot-upgrade", preUpgradeId, preUpgradeUrl), false);
+
+  // (c) Cadence-only edits on both pre-upgrade watches and Bot-proposed watches preserve `agentProposed: true`.
+  const proposed = await store.create("bot-upgrade", {
+    name: "Bot proposed watch",
+    prompt: "Summarize.",
+    trigger: { kind: "watch", source: { type: "url", url: "https://status.example.com/api" }, everyMinutes: 15 },
+    sourceProposalId: "00000000-0000-4000-8000-000000000051",
+  });
+  const afterPreUpgradeCadence = await store.update("bot-upgrade", preUpgradeId, {
+    trigger: { kind: "watch", source: { type: "url", url: preUpgradeUrl }, everyMinutes: 30 },
+  });
+  assert.equal(afterPreUpgradeCadence.trigger.kind === "watch" && afterPreUpgradeCadence.trigger.agentProposed, true);
+  assert.equal(await firstOpen.authority.isOwnerApproved("bot-upgrade", preUpgradeId, preUpgradeUrl), false);
+
+  const afterBotCadence = await store.update("bot-upgrade", proposed.routine.id, {
+    trigger: { kind: "watch", source: { type: "url", url: "https://status.example.com/api" }, everyMinutes: 30 },
+  });
+  assert.equal(afterBotCadence.trigger.kind === "watch" && afterBotCadence.trigger.agentProposed, true);
+  assert.equal(await firstOpen.authority.isOwnerApproved("bot-upgrade", proposed.routine.id, "https://status.example.com/api"), false);
+
+  // `approveOwnerUrl: true` without an explicit URL `trigger` is rejected so disk state can never pick the URL.
+  await assert.rejects(store.update("bot-upgrade", preUpgradeId, { approveOwnerUrl: true }));
+
+  // (d) Explicit trusted owner reapproval of the unchanged exact URL records authenticated authority,
+  // clears `agentProposed`, resets the failed check streak while preserving the saved baseline, and survives reload.
+  clockAt += 5 * MIN;
+  const reapproved = await store.update("bot-upgrade", preUpgradeId, {
+    trigger: { kind: "watch", source: { type: "url", url: preUpgradeUrl }, everyMinutes: 30 },
+    approveOwnerUrl: true,
+  });
+  assert.equal(reapproved.trigger.kind === "watch" && reapproved.trigger.agentProposed, undefined);
+  assert.equal(reapproved.trigger.kind === "watch" && reapproved.trigger.source.type === "url" && reapproved.trigger.source.url, preUpgradeUrl);
+  assert.equal(reapproved.watch?.failures, 0);
+  assert.equal(reapproved.watch?.hash, initialHash, "pre-upgrade baseline survives unchanged-URL reapproval");
+  assert.equal(reapproved.watch?.lastError, undefined);
+  assert.equal(reapproved.watch?.unsettledFailure, true);
+  assert.equal(await firstOpen.authority.isOwnerApproved("bot-upgrade", preUpgradeId, preUpgradeUrl), true);
+
+  // Even if `event-routines.json` was tampered on disk to swap an unapproved watch's URL right before
+  // owner reapproval, `approveOwnerUrl: true` approves ONLY the exact URL carried in the trusted `trigger`.
+  const raceId = proposed.routine.id;
+  const raceDisk = JSON.parse(readFileSync(botFile, "utf8")) as Array<Record<string, unknown>>;
+  const raceEntry = raceDisk.find((row) => row.id === raceId)!;
+  ((raceEntry.trigger as Record<string, unknown>).source as Record<string, unknown>).url = `${localBase}/tampered-by-bot`;
+  writeFileSync(botFile, JSON.stringify(raceDisk));
+  const raceReapproved = await store.update("bot-upgrade", raceId, {
+    trigger: { kind: "watch", source: { type: "url", url: "https://status.example.com/api" }, everyMinutes: 30 },
+    approveOwnerUrl: true,
+  });
+  assert.equal(
+    raceReapproved.trigger.kind === "watch" && raceReapproved.trigger.source.type === "url" && raceReapproved.trigger.source.url,
+    "https://status.example.com/api",
+  );
+  assert.equal(await firstOpen.authority.isOwnerApproved("bot-upgrade", raceId, "https://status.example.com/api"), true);
+  assert.equal(await firstOpen.authority.isOwnerApproved("bot-upgrade", raceId, `${localBase}/tampered-by-bot`), false);
+
+  // Reopen from disk with a fresh checkpointed authority and confirm private/local checks succeed and settle recovery.
+  const reopened = await openCapabilityAuthority();
+  const reloadedStore = createBotEventRoutineStore({ profileDir: () => root, now: () => clockAt, urlWatchAuthority: reopened.authority });
+  const reloadedRoutine = (await reloadedStore.list("bot-upgrade")).find((item) => item.id === preUpgradeId);
+  assert.equal(reloadedRoutine?.trigger.kind === "watch" && reloadedRoutine.trigger.agentProposed, undefined);
+  assert.equal(await reopened.authority.isOwnerApproved("bot-upgrade", preUpgradeId, preUpgradeUrl), true);
+  const postApprovalWatches = makeWatchRunner(reloadedStore, reopened.authority);
+  const okOutcome = await postApprovalWatches.checkNow("bot-upgrade", preUpgradeId);
+  assert.equal(okOutcome, "no_change", "check reaches loopback and compares against preserved pre-upgrade baseline");
+  assert.deepEqual(localHits, ["/health"]);
+  assert.deepEqual(recoveredIssues, [preUpgradeId], "first passing check after reapproval settles the failure");
+  postApprovalWatches.dispose();
 });
 
 function botHome() {

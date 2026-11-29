@@ -60,7 +60,7 @@ test("a watch a Bot proposed refuses loopback and private DNS answers with Bot p
     assert.equal(check.ok, false, addresses.join(", "));
     assert.equal(
       !check.ok ? check.error : "",
-      "internal-corp.example points at this computer or a private network, which a watch a Bot proposed can't check. Set it up yourself in the Bot's profile to watch it.",
+      "internal-corp.example points at this computer or a private network, which requires your approval. Edit it in the Bot's profile and approve this address to watch it.",
     );
   }
 
@@ -68,7 +68,7 @@ test("a watch a Bot proposed refuses loopback and private DNS answers with Bot p
     fetch: createPublicOnlyFetch({ surface: "bot", resolve: resolvesTo("93.184.215.14") }),
   });
   assert.equal(literal.ok, false);
-  assert.match(!literal.ok ? literal.error : "", /Set it up yourself in the Bot's profile to watch it\.$/u);
+  assert.match(!literal.ok ? literal.error : "", /Edit it in the Bot's profile and approve this address to watch it\.$/u);
 
   const originalLookup = dns.lookup;
   t.after(() => { dns.lookup = originalLookup; });
@@ -88,7 +88,7 @@ test("a watch a Bot proposed refuses loopback and private DNS answers with Bot p
   const systemCheck = await fetchBotWatchUrl(`https://internal-corp.example:${port}/status`, { fetch: botPublicOnlyFetch });
   assert.deepEqual(systemCheck, {
     ok: false,
-    error: "internal-corp.example points at this computer or a private network, which a watch a Bot proposed can't check. Set it up yourself in the Bot's profile to watch it.",
+    error: "internal-corp.example points at this computer or a private network, which requires your approval. Edit it in the Bot's profile and approve this address to watch it.",
   });
   assert.equal(hits, 0, "no HTTPS request reached loopback");
   assert.equal(connections, 0, "no TCP socket opened to loopback");

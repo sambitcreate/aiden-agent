@@ -9,10 +9,13 @@
 // Instead, the host records exact `(botId, routineId, url)` owner grants inside
 // the Keychain/Secret-Service-checkpointed `botCapabilityStore` document. Only
 // trusted profile `create` (without `sourceProposalId`) and profile `update`
-// with a replaced `trigger.source` write here. Reads fail closed: any URL watch
-// whose `(botId, routineId, url)` does not match an authenticated grant (or
-// whenever the authority document is unreadable/tampered) is treated as
-// Bot-proposed (`agentProposed: true`) and checked through `botPublicOnlyFetch`.
+// with a replaced `trigger.source` or explicit `approveOwnerUrl: true` write
+// here. Reads fail closed: any URL watch whose `(botId, routineId, url)` does
+// not match an authenticated grant (or whenever the authority document is
+// unreadable/tampered) is treated as unapproved (`agentProposed: true`) and
+// checked through `botPublicOnlyFetch`. Pre-upgrade owner watches with local or
+// private addresses therefore require one explicit owner approval in the Bot's
+// profile rather than trusting Bot-writable `event-routines.json`.
 
 import { isPathSafeBotCapabilityId } from "../../../renderer/shared/bot-capabilities.js";
 import { parseBotWatchUrl } from "../../../renderer/shared/bot-routine-trigger.js";

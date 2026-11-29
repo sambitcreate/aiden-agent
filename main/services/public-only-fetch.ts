@@ -21,7 +21,7 @@ const systemResolve: Resolve = (hostname, callback) => dns.lookup(hostname, { al
 const refused = (host: string, surface: PublicOnlyFetchSurface) =>
   new WatchAddressRefused(
     surface === "bot"
-      ? `${host} points at this computer or a private network, which a watch a Bot proposed can't check. Set it up yourself in the Bot's profile to watch it.`
+      ? `${host} points at this computer or a private network, which requires your approval. Edit it in the Bot's profile and approve this address to watch it.`
       : `${host} points at this computer or a private network, which a watch Aiden proposed can't check. Set it up yourself in the task editor to watch it.`,
   );
 

@@ -3,7 +3,7 @@
 // - `bots:eventRoutines:list({ botId })`: this Bot's event routines.
 // - `bots:eventRoutines:create({ botId, name, prompt, trigger })`: a new one.
 //   A webhook routine answers with its link once; only a hash is kept.
-// - `bots:eventRoutines:update({ botId, id, name?, prompt?, trigger?, enabled? })`.
+// - `bots:eventRoutines:update({ botId, id, name?, prompt?, trigger?, enabled?, approveOwnerUrl? })`.
 // - `bots:eventRoutines:remove({ botId, id })`.
 // - `bots:eventRoutines:rotateLink({ botId, id })`: a new link; the old one stops working.
 
@@ -75,16 +75,21 @@ export function registerBotEventRoutineHandlers<Event = unknown>(dependencies: B
     return { routine: viewOf(routine), ...(token ? { link: await dependencies.linkFor(token), token } : {}) };
   });
   dependencies.handle(BOT_EVENT_ROUTINE_CHANNELS.update, async (_event, input): Promise<BotEventRoutineView> => {
-    const record = fields(input, ["botId", "id", "name", "prompt", "trigger", "enabled"]);
+    const record = fields(input, ["botId", "id", "name", "prompt", "trigger", "enabled", "approveOwnerUrl"]);
     const botId = parseBotId(record.botId);
     if (record.enabled !== undefined && typeof record.enabled !== "boolean") throw new Error("Invalid event routine request.");
+    if (record.approveOwnerUrl !== undefined && record.approveOwnerUrl !== true) throw new Error("Invalid event routine request.");
     const trigger = record.trigger === undefined ? undefined : rendererTrigger(record.trigger);
     if (trigger?.kind === "watch" && trigger.source.type === "connector") throw new Error("Edit a connector watch through its approved source controls.");
+    if (record.approveOwnerUrl === true && (trigger?.kind !== "watch" || trigger.source.type !== "url")) {
+      throw new Error("Invalid event routine request.");
+    }
     const routine = await dependencies.store.update(botId, routineId(record.id), {
       ...(record.name !== undefined ? { name: text(record.name) } : {}),
       ...(record.prompt !== undefined ? { prompt: text(record.prompt) } : {}),
       ...(trigger !== undefined ? { trigger } : {}),
       ...(record.enabled !== undefined ? { enabled: record.enabled as boolean } : {}),
+      ...(record.approveOwnerUrl === true ? { approveOwnerUrl: true as const } : {}),
     });
     dependencies.changed(botId);
     return viewOf(routine);

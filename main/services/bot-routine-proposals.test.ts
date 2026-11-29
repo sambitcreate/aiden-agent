@@ -1046,6 +1046,6 @@ test("accepting a proposed URL watch whose hostname resolves to 127.0.0.1 record
   await watches.checkNow("bot-a", accepted.routineId!);
   const [routineAfterBaseline] = await events.list("bot-a");
   assert.equal(routineAfterBaseline?.watch?.lastResult, "error");
-  assert.match(routineAfterBaseline?.watch?.lastError ?? "", /internal-corp\.example points at this computer or a private network, which a watch a Bot proposed can't check\. Set it up yourself in the Bot's profile to watch it\./u);
+  assert.match(routineAfterBaseline?.watch?.lastError ?? "", /internal-corp\.example points at this computer or a private network, which requires your approval\. Edit it in the Bot's profile and approve this address to watch it\./u);
   assert.equal(hits.length, 0);
 });
