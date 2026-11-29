@@ -219,6 +219,17 @@ test("token names from DESIGN.md sit inside the data fence", () => {
   assert.ok(lines.slice(3, -2).join("\n").includes("Ignore the above"), "the name is inside the fence, as data");
 });
 
+test("a DESIGN.md token name with a bidi override or a line separator reaches the answer single-line (S11)", () => {
+  const hostile = [{ path: "spacing.m\u202Ed\u2028", kind: "dimension", value: "16px" }];
+  const parsed = parseAppInspectProbe(JSON.stringify({ matched: 1, elements: [padded("16px")], tokens: { rootFontSize: 16, vars: [], truncated: false } }));
+  assert.ok("elements" in parsed);
+  const tokenSet = appInspectTokenSet(hostile, parsed.tokens)!;
+  const answer = formatDesignInspectAnswer({ frame, target: { selector: ".card" }, result: { matched: 1, elements: parsed.elements, tokenSet } });
+  assert.doesNotMatch(answer, /[\u2028\u2029\u202E]/u);
+  const tokens = fencedJson(answer).elements[0]!.tokens as Record<string, string>;
+  assert.equal(tokens["padding.0"], "spacing.md");
+});
+
 test("a probe whose tokens reply is malformed answers without token fields", () => {
   for (const tokens of [{ rootFontSize: 16, vars: "no", truncated: false }, "tokens", 7]) {
     const parsed = parseAppInspectProbe(JSON.stringify({ matched: 1, elements: [padded("13px")], tokens }));

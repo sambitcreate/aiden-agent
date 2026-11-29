@@ -14,7 +14,8 @@ import { designCanvasApi } from "../lib/ipc";
  * `select` (only the renderer's Find a frame makes one) selects the frames
  * after the fit and focuses the canvas; it may cross to another page (S203).
  */
-export type CanvasFocusRequest = { ids: string[]; pageId?: string; focusId?: number; own?: true; select?: true; at: number };
+/** `keepFocus`: select without moving keyboard focus to the canvas (Checks' Show, whose panel stays open). */
+export type CanvasFocusRequest = { ids: string[]; pageId?: string; focusId?: number; own?: true; select?: true; keepFocus?: true; at: number };
 
 const latest = new Map<string, CanvasFocusRequest>();
 let installed = false;

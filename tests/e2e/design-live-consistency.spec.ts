@@ -89,6 +89,62 @@ async function checkPage(page: Page) {
   await expect(sidePanel(page).getByRole("radio", { name: "Checks" })).toHaveAttribute("aria-checked", "true");
 }
 
+/** Whether a bridge outline sits on .odd's box inside the Tokens frame. */
+async function outlinesOdd(page: Page): Promise<boolean> {
+  return inside(page, "Tokens").locator("body").evaluate(() => {
+    const odd = document.querySelector(".odd")?.getBoundingClientRect();
+    if (!odd) return false;
+    return [...document.querySelectorAll<HTMLElement>("[data-aiden-bridge]")].some((box) => {
+      const r = box.getBoundingClientRect();
+      return Math.abs(r.left - (odd.left - 2)) < 1.5 && Math.abs(r.top - (odd.top - 2)) < 1.5 && Math.abs(r.width - (odd.width + 4)) < 1.5;
+    });
+  });
+}
+
+/** Every side-panel tab shows its whole label, and at this width all five fit without scrolling (S277). */
+async function everyTabWhole(page: Page) {
+  const tabs = sidePanel(page).getByRole("radio");
+  await expect(tabs).toHaveCount(5);
+  const cut = await tabs.evaluateAll((items) =>
+    items
+      .filter((item) => {
+        let strip = item.parentElement;
+        while (strip && getComputedStyle(strip).overflowX !== "auto") strip = strip.parentElement;
+        const box = item.getBoundingClientRect();
+        const view = strip?.getBoundingClientRect();
+        const outside = view ? box.left < view.left - 0.5 || box.right > view.right + 0.5 : false;
+        return item.scrollWidth > item.clientWidth + 0.5 || outside;
+      })
+      .map((item) => item.textContent),
+  );
+  expect(cut).toEqual([]);
+  // Each tab's focus ring (2 px outside a 2 px offset) fits inside the strip, which clips (S279).
+  const clipped = await tabs.evaluateAll((items) =>
+    items
+      .filter((item) => {
+        let strip = item.parentElement;
+        while (strip && getComputedStyle(strip).overflowX !== "auto") strip = strip.parentElement;
+        if (!strip) return false;
+        const box = item.getBoundingClientRect();
+        const view = strip.getBoundingClientRect();
+        return box.top - 4 < view.top - 0.5 || box.bottom + 4 > view.bottom + 0.5 || box.left - 4 < view.left - 0.5 || box.right + 4 > view.right + 0.5;
+      })
+      .map((item) => item.textContent),
+  );
+  expect(clipped).toEqual([]);
+}
+
+/** A larger UI font size, set live as Appearance does, makes the tabs scroll: the end fades at once (S279). */
+async function tabsFollowFontSize(page: Page) {
+  const strip = sidePanel(page).getByRole("radiogroup", { name: "Side panel" }).locator("xpath=..");
+  await expect(strip).not.toHaveAttribute("data-fade-end");
+  const before = await page.evaluate(() => document.documentElement.style.getPropertyValue("--ui-font-size"));
+  await page.evaluate(() => document.documentElement.style.setProperty("--ui-font-size", "20px"));
+  await expect(strip).toHaveAttribute("data-fade-end", "true");
+  await page.evaluate((value) => document.documentElement.style.setProperty("--ui-font-size", value), before);
+  await expect(strip).not.toHaveAttribute("data-fade-end");
+}
+
 function modelSaw(requests: Array<{ body: unknown }>, text: string): boolean {
   return requests.some((request) => JSON.stringify(request.body ?? "").includes(text));
 }
@@ -139,15 +195,21 @@ live("Inspect names tokens and labels off-scale values; Check consistency lists 
   await expect(offScale.getByRole("button", { name: "Show 13px padding on Tokens" })).toBeVisible();
   await expect(offScale.getByRole("button", { name: "Add to chat: 17px font size" })).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: /^Consistency: / })).toHaveCount(1);
+  await everyTabWhole(page);
+  await tabsFollowFontSize(page);
   await shoot(page, testInfo, "tokens-checks-tab");
   expect(await auditAccessibility(page, { surface: "Checks tab", include: '[aria-label="Side panel"]' })).toEqual([]);
 
   // F. Show fits the frame and outlines .odd; the canvas isn't changed.
   const revision = async () => ((await savedCanvas(userDataDir)) as unknown as { revision?: number } | undefined)?.revision;
   const before = await revision();
-  await offScale.getByRole("button", { name: "Show 13px padding on Tokens" }).click();
+  const show = offScale.getByRole("button", { name: "Show 13px padding on Tokens" });
+  await show.click();
   await expect(page.getByRole("status").filter({ hasText: "Showing Tokens" }).first()).toBeAttached();
-  await page.waitForTimeout(1500);
+  // The bridge outlines .odd inside the frame, and Show keeps focus in the panel.
+  await expect.poll(() => outlinesOdd(page), { timeout: 10_000 }).toBe(true);
+  await expect(show).toBeFocused();
+  await expect.poll(() => outlinesOdd(page), { timeout: 10_000 }).toBe(false);
   expect(await revision()).toBe(before);
 
   // Update code, then Fix all: two chips; Fix all's counts are the tab's (S267), and a second replaces it.
@@ -216,6 +278,7 @@ live("without DESIGN.md the CSS variables name tokens; a dark frame compares the
   const drift = checks(page).getByRole("region", { name: "Code drift" });
   await expect(drift).toContainText("#f5f5f5", { ignoreCase: true, timeout: 20_000 });
   await expect(drift).toContainText("colors.primary");
+  await everyTabWhole(page);
   await shoot(page, testInfo, "tokens-checks-dark");
 
   // With colors.dark.primary matching the page's dark value, there's no drift.
@@ -234,5 +297,7 @@ live("without DESIGN.md the CSS variables name tokens; a dark frame compares the
   await expect(offPage.getByRole("menuitem", { name: "Move down" })).toBeVisible();
   await expect(offPage.getByRole("menuitem", { name: "Check consistency on this page" })).toHaveCount(0);
   await offPage.keyboard.press("Escape");
+  // The saved Checks tab falls back to Properties, and there's no Checks tab to pick.
+  await expect(sidePanel(offPage).getByRole("radio", { name: "Properties" })).toHaveAttribute("aria-checked", "true");
   await expect(sidePanel(offPage).getByRole("radio", { name: "Checks" })).toHaveCount(0);
 });

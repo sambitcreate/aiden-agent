@@ -36,10 +36,10 @@ test("colors.primary #1a1c1e against --color-primary #1b1c1e is a drift; the sam
   const drift = run([color("colors.primary", "#1a1c1e")], [v("--color-primary", "#1B1C1E")]);
   assert.deepEqual(drift, {
     drifts: [{ token: "colors.primary", designValue: "#1a1c1e", cssVar: "--color-primary", liveValue: "#1B1C1E", frames: ["f1"] }],
-    notAsVariables: 0,
+    unused: [],
   });
   // oklch(1 0 0) is #ffffff exactly.
-  assert.deepEqual(run([color("colors.surface", "#ffffff")], [v("--color-surface", "oklch(1 0 0)")]), { drifts: [], notAsVariables: 0 });
+  assert.deepEqual(run([color("colors.surface", "#ffffff")], [v("--color-surface", "oklch(1 0 0)")]), { drifts: [], unused: [] });
 });
 
 test("shadcn --primary in HSL channels matches colors.primary", () => {
@@ -78,7 +78,7 @@ test("a dark frame matches colors.dark.primary to --color-primary ahead of color
   const light = run(tokens, vars, { scheme: "light" });
   assert.deepEqual(light.drifts.map((drift) => [drift.token, drift.cssVar]), [["colors.primary", "--color-primary"]]);
   // In light, colors.dark.primary has only its exported name, which the page doesn't define.
-  assert.equal(light.notAsVariables, 1);
+  assert.deepEqual(light.unused, ["colors.dark.primary"]);
   // The exported group name is always matched directly.
   const direct = run(tokens, [v("--color-dark-primary", "#000000")], { scheme: "light" });
   assert.deepEqual(direct.drifts.map((drift) => drift.cssVar), ["--color-dark-primary"]);
@@ -93,17 +93,17 @@ test("rounded.md 8px against --radius-md 0.5rem on a 16px root is no drift; on a
 });
 
 test("--radius alone matches no token; a calc() variable is never a drift", () => {
-  assert.deepEqual(run([dimension("rounded.md", "8px")], [v("--radius", "0.25rem")]), { drifts: [], notAsVariables: 1 });
-  assert.deepEqual(run([dimension("spacing.md", "16px")], [v("--spacing-md", "calc(1rem + 4px)")]), { drifts: [], notAsVariables: 0 });
-  assert.deepEqual(run([color("colors.primary", "#1a1c1e")], [v("--color-primary", "var(--brand)")]), { drifts: [], notAsVariables: 0 });
+  assert.deepEqual(run([dimension("rounded.md", "8px")], [v("--radius", "0.25rem")]), { drifts: [], unused: ["rounded.md"] });
+  assert.deepEqual(run([dimension("spacing.md", "16px")], [v("--spacing-md", "calc(1rem + 4px)")]), { drifts: [], unused: [] });
+  assert.deepEqual(run([color("colors.primary", "#1a1c1e")], [v("--color-primary", "var(--brand)")]), { drifts: [], unused: [] });
 });
 
-test("a token with none of its names on the page counts under notAsVariables", () => {
+test("a token with none of its names on the page is listed as unused, by its path", () => {
   const result = run(
     [color("colors.primary", "#1a1c1e"), color("colors.secondary", "#6c7278"), dimension("spacing.md", "16px"), typography("typography.body", { fontSize: "16px", fontWeight: "400" })],
     [v("--color-primary", "#1a1c1e")],
   );
-  assert.deepEqual(result, { drifts: [], notAsVariables: 3 });
+  assert.deepEqual(result, { drifts: [], unused: ["colors.secondary", "spacing.md", "typography.body"] });
 });
 
 test("mergeDrifts joins frames by token and variable and keeps at most 40", () => {
@@ -118,4 +118,21 @@ test("mergeDrifts joins frames by token and variable and keeps at most 40", () =
   );
   const many = mergeDrifts([Array.from({ length: 60 }, (_, index) => drift(`colors.c${index}`, `--color-c${index}`, "a"))]);
   assert.equal(many.length, 40);
+});
+
+test("5a (S280): mergeDrifts keeps one row per live value, so two frames whose variable differs are two drifts with their own frames", () => {
+  const drift = (liveValue: string, frame: string): CodeDrift => ({ token: "colors.primary", designValue: "#000000", cssVar: "--color-primary", liveValue, frames: [frame] });
+  const merged = mergeDrifts([[drift("#111111", "home")], [drift("#222222", "pricing")], [drift("#111111", "docs")]]);
+  assert.deepEqual(
+    merged.map((item) => [item.liveValue, item.frames]),
+    [["#111111", ["home", "docs"]], ["#222222", ["pricing"]]],
+  );
+});
+
+test("a DESIGN.md token's name and value reach the drift single-line, with bidi overrides and line separators stripped (S11)", () => {
+  const found = run([{ path: "colors.pri\u202Emary", kind: "color", value: "#1a1c1e\u2028" }], [{ name: "--color-primary", value: "#1b1c1e" }]);
+  assert.deepEqual(
+    found.drifts.map((drift) => [drift.token, drift.designValue, drift.cssVar]),
+    [["colors.primary", "#1a1c1e", "--color-primary"]],
+  );
 });

@@ -118,7 +118,8 @@ the inspector and `Esc` again leaves Inspect; after the inspector's Edit
 text on a live app frame, `↩` keeps the text change and `Esc` cancels it; see
 [design mode](design-mode.md#inspect)), `F2` renames the selected frame (as does a double-click on
 its title; `↩` keeps the name, `Esc` cancels), `M` shows the minimap and
-`I` shows or hides the side panel (in its Layers list, `F2` renames a row and
+`I` shows or hides the side panel, and closes it from inside too, outside its
+text fields and pickers, putting focus back on the canvas (in its Layers list, `F2` renames a row and
 `⌥↑` / `⌥↓` bring the item forward or send it back; on a row's grip, `Space`
 picks the item up, `↑` / `↓`, `Home` and `End` move it, `Space` or `↩` drops
 it and `Esc` puts it back). With live apps on, `⇧T` tidies up the selection

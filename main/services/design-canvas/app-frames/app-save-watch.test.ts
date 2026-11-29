@@ -164,7 +164,8 @@ test("on Linux a new folder adds a watch, and past 2 000 folders the root closes
   await h.sync([{ appRoot: "web", phase: "running" }]);
   mkdirSync(path.join(temp, "web/src/new"));
   h.open().find((entry) => entry.folder.endsWith("src"))!.emit("rename", "new");
-  for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve));
+  // The new folder's walk does real lstat, realpath and pin calls, which can take more than a few turns on a busy machine.
+  await until(() => h.open().some((entry) => entry.folder === path.join(temp, "web/src/new")));
   assert.ok(h.open().some((entry) => entry.folder === path.join(temp, "web/src/new")));
   h.watcher.closeAll();
 

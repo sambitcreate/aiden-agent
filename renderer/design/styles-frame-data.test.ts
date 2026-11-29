@@ -215,6 +215,28 @@ test("main's failed roots are shown, an unavailable or failed call marks every r
   await waitFor(() => assert.deepEqual([...failed.current.failed], ["web", "docs"]));
 });
 
+test("a canvas hidden and shown again on the same roots shows no old failure while the new watch's answer is out", async () => {
+  const answers: Array<(value: unknown) => void> = [];
+  installBotTestIpc({ "designCanvas:stylesWatch": () => new Promise((resolve) => answers.push(resolve)) });
+  const { result, rerender } = renderHook(({ shown }) => useStylesWatch("chat-1", "ws-1", ["web"], shown), {
+    initialProps: { shown: true },
+  });
+  await waitFor(() => assert.equal(answers.length, 1));
+  await act(async () => answers[0]!({ failed: ["web"] }));
+  await waitFor(() => assert.deepEqual([...result.current.failed], ["web"]));
+  // Hiding sends [].
+  rerender({ shown: false });
+  await waitFor(() => assert.equal(answers.length, 2));
+  await act(async () => answers[1]!({ failed: [] }));
+  assert.deepEqual([...result.current.failed], []);
+  rerender({ shown: true });
+  await waitFor(() => assert.equal(answers.length, 3));
+  assert.deepEqual([...result.current.failed], [], "the earlier failure isn't shown again");
+  await act(async () => answers[2]!({ failed: [] }));
+  await flush();
+  assert.deepEqual([...result.current.failed], []);
+});
+
 test("a failure broadcast while a newer list is out still shows once that list's answer lands", async () => {
   const answers: Array<(value: unknown) => void> = [];
   installBotTestIpc({ "designCanvas:stylesWatch": () => new Promise((resolve) => answers.push(resolve)) });

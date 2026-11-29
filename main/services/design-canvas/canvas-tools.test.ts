@@ -2871,7 +2871,7 @@ function storedNote(id: string, overrides: Record<string, unknown> = {}) {
 }
 
 test("5b: canvas_place_frame kind styles with title and appRoot places on the turn's page and answers already for a second", async (t) => {
-  const { store, call } = await setup(t, { designLive: true, apps: twoApps() });
+  const { store, call, broadcasts } = await setup(t, { designLive: true, apps: twoApps() });
   const placed = await call("canvas_place_frame", { kind: "styles", title: "Web styles", appRoot: "apps/web" });
   assert.equal(placed.status, "placed");
   assert.equal(placed.placed, "new");
@@ -2881,10 +2881,15 @@ test("5b: canvas_place_frame kind styles with title and appRoot places on the tu
   );
   const doc = await store.get("chat-1");
   assert.equal(doc.frames[0]!.pageId, doc.pages[0]!.id);
+  const heard = broadcasts.length;
   const again = await call("canvas_place_frame", { kind: "styles", title: "Again", appRoot: "apps/web" });
   assert.equal(again.placed, "already");
   assert.equal(again.frame.id, placed.frame.id);
-  assert.equal((await store.get("chat-1")).frames.length, 1, "one per app root on a page");
+  const after = await store.get("chat-1");
+  assert.equal(after.frames.length, 1, "one per app root on a page");
+  // Nothing was saved: the canvas keeps its revision, and no open canvas is told of a change.
+  assert.equal(after.revision, doc.revision);
+  assert.equal(broadcasts.length, heard);
   const admin = await call("canvas_place_frame", { kind: "styles", title: "Admin", appRoot: "apps/admin" });
   assert.equal(admin.placed, "new");
 });

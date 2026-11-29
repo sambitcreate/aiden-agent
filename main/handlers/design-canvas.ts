@@ -977,8 +977,11 @@ export function registerDesignCanvasHandlers<Event>(deps: {
 
   // ── 5b (S238): DESIGN.md watches for the Styles frames on screen ──
 
-  /** Each window's chats that asked for watches, so its reload clears those and no others. */
-  const stylesSenders = new WeakMap<object, Set<string>>();
+  /**
+   * Each window's chats that asked for watches, so its reload clears those and no others, and how many
+   * times it has reset, so an ask that was waiting when it did opens nothing.
+   */
+  const stylesSenders = new WeakMap<object, { chats: Set<string>; resets: number }>();
 
   deps.handle("designCanvas:stylesWatch", async (event, chatId, request): Promise<DesignCanvasStylesWatchResult> => {
     if (!deps.enabled()) throw new Error(UNAVAILABLE);
@@ -989,17 +992,21 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     if (!watch) return { error: "unavailable" };
     // Before any await, so a reload while this waits still clears what it opens.
     const sender = deps.senderOf?.(event) ?? null;
+    let sameWindow = () => true;
     if (sender) {
-      let asked = stylesSenders.get(sender);
-      if (!asked) {
-        asked = new Set();
-        stylesSenders.set(sender, asked);
+      let entry = stylesSenders.get(sender);
+      if (!entry) {
+        entry = { chats: new Set(), resets: 0 };
+        stylesSenders.set(sender, entry);
       }
-      asked.add(chatId);
-      const chats = asked;
+      entry.chats.add(chatId);
+      const held = entry;
+      const resets = held.resets;
+      sameWindow = () => held.resets === resets;
       deps.whenSenderResets?.(event, "stylesWatch", () => {
-        for (const id of chats) watch.clearChat(id);
-        chats.clear();
+        held.resets += 1;
+        for (const id of held.chats) watch.clearChat(id);
+        held.chats.clear();
       });
     }
     const asked = await liveChat(chatId).catch(() => null);
@@ -1023,7 +1030,12 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       watch.clearChat(chat.id);
       return { error: "unavailable" };
     }
+    // A window that reset while this waited has already cleared the chat, and nothing would clear a watch
+    // opened now. Nothing is cleared here either: the reloaded window may have asked again since.
+    if (!sameWindow()) return { error: "unavailable" };
+    // The watcher takes the list before its first await, so a reset from here on clears it.
     const answer = await watch.set(chat.id, workspaceId, parsed.seq, roots);
+    if (!sameWindow()) return { error: "unavailable" };
     // A chat that left design mode or its workspace while the watch opened keeps none.
     if (!(await stillFraming(chat.id, workspaceId))) {
       watch.clearChat(chat.id);

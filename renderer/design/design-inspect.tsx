@@ -853,16 +853,16 @@ function MeasureOverlay({ selected, target, gaps, region }: { selected: DOMRect;
 
 /**
  * A value row; `wrap` for one whose whole text matters (To parent), which would otherwise be cut short.
- * `note` (5a, S221) follows the value: its token names and an Off scale label, kept whole while the value truncates.
+ * `note` (5a, S221) follows the value: its token names and an Off scale label.
+ * The value keeps its width; a note that doesn't fit beside it wraps under it.
  */
 function Row({ name, wrap = false, note, children }: { name: string; wrap?: boolean; note?: React.ReactNode; children: React.ReactNode }) {
   if (note) {
     return (
       <>
         <dt className="text-small text-secondary">{name}</dt>
-        <dd className="flex min-w-0 items-center gap-1 font-mono text-small text-primary">
-          <span className="min-w-0 truncate">{children}</span>
-          {note}
+        <dd className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-small text-primary">
+          <span className="min-w-0 max-w-full truncate">{children}</span> {note}
         </dd>
       </>
     );
@@ -888,13 +888,15 @@ function TokenNote({ judgements }: { judgements: readonly InspectRowJudgement[] 
   if (names.length === 0 && descriptions.length === 0) return null;
   return (
     <>
-      {names.length > 0 ? <span className="min-w-0 shrink truncate font-sans text-secondary">{`· ${names.join(", ")}`}</span> : null}
+      {names.length > 0 ? (
+        <span title={names.join(", ")} className="min-w-0 max-w-full truncate font-sans text-secondary">{`· ${names.join(", ")}`}</span>
+      ) : null}
       {descriptions.length > 0 ? (
         <Tooltip content={descriptions.join(" ")}>
           <span
             tabIndex={0}
             aria-describedby={id}
-            className="shrink-0 rounded-[4px] bg-status-warning-surface px-1 font-sans text-mini text-status-warning outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            className="shrink-0 rounded-pill bg-status-warning-surface px-1.5 font-sans text-mini text-status-warning"
           >
             Off scale
           </span>
@@ -915,7 +917,7 @@ function Colour({ value, other }: { value: string | null; other?: boolean }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       {/* The swatch is the colour itself, a data encoding, not decoration. */}
-      <span aria-hidden className="inline-block size-3 shrink-0 rounded-[3px] shadow-control" style={{ background: value }} />
+      <span aria-hidden className="inline-block size-3 shrink-0 rounded-[3px] shadow-[inset_0_0_0_1px_var(--border-separator)]" style={{ background: value }} />
       {value}
     </span>
   );

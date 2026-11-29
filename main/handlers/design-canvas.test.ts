@@ -1725,8 +1725,8 @@ async function pickerFixture(
     candidates?: DesignAppsSnapshot["candidates"];
     apps?: DesignAppsSnapshot["apps"];
     chats?: Record<string, DesignCanvasChat>;
-    /** Runs while main reads the apps snapshot, as a person acting meanwhile. */
-    onSnapshot?: () => void;
+    /** Runs while main reads the apps snapshot, as a person acting meanwhile; the read waits for its promise. */
+    onSnapshot?: () => void | Promise<void>;
     /** Leaves route discovery out, as a build without it. */
     noRoutes?: boolean;
     extraDeps?: Partial<Parameters<typeof registerDesignCanvasHandlers>[0]>;
@@ -1742,7 +1742,7 @@ async function pickerFixture(
       registry: () => null,
       apps: {
         snapshot: async (workspaceId) => {
-          options.onSnapshot?.();
+          await options.onSnapshot?.();
           return {
           workspaceId,
           target: options.target ?? "single",
@@ -3108,6 +3108,53 @@ test("5b: a reset sender clears the chats it asked for and no others, and design
   second.sender.emit("destroyed");
   assert.deepEqual(styles.calls.slice(2), [["clear", "chat-3"]]);
   assert.equal(unmounts, 1, "the second window reported no view");
+});
+
+test("5b: a window that resets while stylesWatch reads the snapshot keeps no watch, and its reloaded ask keeps its own", async (t) => {
+  // The watcher's state, as held watches per chat.
+  const watching = new Map<string, number>();
+  const watch = {
+    set: async (chatId: string, _workspaceId: string, seq: number) => {
+      watching.set(chatId, seq);
+      return { failed: [] };
+    },
+    clearChat: (chatId: string) => void watching.delete(chatId),
+  };
+  const resets = createSenderResets();
+  let hold: Promise<void> | null = null;
+  const { invokeFrom } = await pickerFixture(t, {
+    onSnapshot: () => hold ?? undefined,
+    extraDeps: {
+      stylesWatch: watch,
+      senderOf: (event) => (event as { sender?: object }).sender ?? null,
+      whenSenderResets: (event, key, reset) => resets((event as { sender: EventEmitter }).sender, key, reset),
+    },
+  });
+
+  for (const reset of ["destroyed", "did-navigate", "render-process-gone"]) {
+    watching.clear();
+    const window = { sender: new EventEmitter() };
+    let release = () => undefined as void;
+    hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const late = invokeFrom(window, "designCanvas:stylesWatch", "chat-1", { seq: 1, appRoots: ["."] });
+    await new Promise((resolve) => setImmediate(resolve));
+    window.sender.emit(reset);
+    if (reset === "did-navigate") {
+      // The reloaded page asks again, and its watch opens before the old ask's snapshot answers.
+      hold = null;
+      assert.deepEqual(await invokeFrom(window, "designCanvas:stylesWatch", "chat-1", { seq: 2, appRoots: ["."] }), { failed: [] });
+    }
+    release();
+    assert.deepEqual(await late, { error: "unavailable" }, reset);
+    hold = null;
+    if (reset === "did-navigate") {
+      assert.deepEqual([...watching], [["chat-1", 2]], "the reloaded page's watch stays");
+      window.sender.emit("did-navigate");
+    }
+    assert.deepEqual([...watching], [], reset);
+  }
 });
 
 test("5b: 200 designCanvas:view reports from one sender leave one views callback: a reset unmounts once", async (t) => {

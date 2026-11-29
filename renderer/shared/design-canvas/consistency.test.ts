@@ -51,6 +51,26 @@ test("equal groups from two frames of one app root merge counts and keep 3 examp
   assert.equal(out.checkedAt, 1000);
 });
 
+test("5a (S281): one value judged differently on two frames of one app root is two groups, each with its own nearest token, count and examples", () => {
+  const sm = buildTokenSet({ cssVars: [{ name: "--spacing-sm", value: "12px" }] });
+  const lg = buildTokenSet({ cssVars: [{ name: "--spacing-lg", value: "16px" }] });
+  const out = results(
+    [
+      frame("home", ".", [group("padding", "13px", 2, [".h"])], { tokenSet: sm }),
+      frame("pricing", ".", [group("padding", "13px", 3, [".p"])], { tokenSet: lg }),
+      frame("docs", ".", [group("padding", "13px", 1, [".d"])], { tokenSet: sm }),
+    ],
+    new Map([[".", spacingMd()]]),
+  );
+  assert.deepEqual(
+    out.groups.map((item) => [item.value, item.nearest?.name, item.count, item.examples.map((entry) => entry.frameId)]),
+    [
+      ["13px", "--spacing-sm", 3, ["home", "docs"]],
+      ["13px", "--spacing-lg", 3, ["pricing"]],
+    ],
+  );
+});
+
 test("groups are judged against their own app root's token set", () => {
   const out = results(
     [frame("web", "apps/web", [group("padding", "13px", 4)]), frame("docs", "apps/docs", [group("padding", "13px", 4)])],

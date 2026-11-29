@@ -514,6 +514,45 @@ test("an app that stopped while the probe waited for the slot isn't loaded, and 
   assert.equal(appInspectQueuedWorkspaces(), 0);
 });
 
+test("a snapshot or clearSettled that stalls once the probe holds the slot ends at the deadline, or at the turn's stop, and frees the slot", async () => {
+  const never = new Promise<never>(() => undefined);
+  for (const stall of ["snapshot", "clearSettled"] as const) {
+    for (const end of ["deadline", "turn"] as const) {
+      const live = draftServers([entry("/")]);
+      let snapshots = 0;
+      const stalling = {
+        ...live,
+        // The first read is before the slot; the second, after it, never answers.
+        apps: { ...live.apps, snapshot: async () => (stall === "snapshot" && ++snapshots > 1 ? never : live.apps.snapshot()) },
+        clearSettled: async (origin: string) => (stall === "clearSettled" ? never : live.clearSettled(origin)),
+      };
+      const time = fakeTime();
+      const turn = new AbortController();
+      let opened = 0;
+      const pending = readAppTokensForDraft(
+        { servers: stalling, registry, inspectWindow: { createWindow: () => ((opened += 1), fakeWindow().window), zoomGate: openGate }, schedule: time.schedule, now: time.now },
+        { workspaceId: "ws-1", appRoot: "web", signal: turn.signal },
+      );
+      for (let index = 0; index < 10; index++) await tick();
+      if (end === "deadline") {
+        time.advance(APP_DRAFT_TOKENS_DEADLINE_MS);
+        time.timers[0]!.fire();
+        assert.equal(await pending, null, `${stall} ${end}`);
+      } else {
+        turn.abort();
+        await assert.rejects(pending, isAbort, `${stall} ${end}`);
+      }
+      assert.equal(opened, 0);
+      // The slot is free: the next design_inspect gets it at once.
+      const next = await Promise.race([acquireAppInspectSlot("ws-1"), tick().then(() => null)]);
+      assert.ok(next, `${stall} ${end}: the slot is still held`);
+      next();
+      await tick();
+      assert.equal(appInspectQueuedWorkspaces(), 0);
+    }
+  }
+});
+
 test("a malformed reply gives null", async () => {
   for (const reply of ["not json", JSON.stringify({ vars: "no" }), JSON.stringify([1]), JSON.stringify({ error: "unreadable" }), "x".repeat(70_000), 7, undefined]) {
     const { window } = fakeWindow({ answer: (script) => (script.includes("tokensCore") ? reply : undefined) });

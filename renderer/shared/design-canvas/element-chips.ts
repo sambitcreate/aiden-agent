@@ -17,6 +17,7 @@
 // main's, from the design-system read, never a page value.
 
 import type { DesignTextChange } from "./text-edit.js";
+import { driftKey } from "./code-drift.js";
 import type { ConsistencyResults, OffScaleGroup } from "./consistency.js";
 import type { ScanProperty, TokenSource } from "./design-tokens.js";
 import { pageText } from "./page-text.js";
@@ -148,8 +149,8 @@ export function sameElementChip(a: Pick<DesignElementChip, "frameId" | "selector
  */
 export function sameDesignChip(a: DesignChip, b: DesignChip): boolean {
   if (a.kind !== b.kind) return false;
-  // 5a (S226): one drift slot per token and variable, either direction; one consistency chip per chat.
-  if (a.kind === "drift" && b.kind === "drift") return a.appRoot === b.appRoot && a.token === b.token && a.cssVar === b.cssVar;
+  // 5a (S226, S280): one drift slot per drift (token, variable and values), either direction; one consistency chip per chat.
+  if (a.kind === "drift" && b.kind === "drift") return a.appRoot === b.appRoot && driftKey(a) === driftKey(b);
   if (a.kind === "consistency" && b.kind === "consistency") return true;
   // 5b (S242): one token chip per app root and token, whatever its value; one draft chip per app root.
   if (a.kind === "token" && b.kind === "token") return a.appRoot === b.appRoot && a.token === b.token;
@@ -360,6 +361,18 @@ function chipGroupOf(group: OffScaleGroup): ConsistencyChipGroup {
   };
 }
 
+/** One group of a chip (S281): where, what, and how it was judged. */
+function sameChipGroup(a: ConsistencyChipGroup, b: ConsistencyChipGroup): boolean {
+  return (
+    a.appRoot === b.appRoot &&
+    a.property === b.property &&
+    a.value === b.value &&
+    a.source === b.source &&
+    a.nearest?.name === b.nearest?.name &&
+    a.nearest?.value === b.nearest?.value
+  );
+}
+
 function framesOf(groups: readonly ConsistencyChipGroup[], driftFrames: readonly string[], routes: ReadonlyMap<string, string>, titleOf: (frameId: string) => string) {
   const seen = new Map<string, { frameId: string; route: string; title: string }>();
   const add = (frameId: string, route: string | undefined) => {
@@ -386,7 +399,10 @@ export function consistencyChipFrom(input: {
   const limits = DESIGN_DRIFT_CHIP_LIMITS;
   const groups = input.results.groups.slice(0, limits.groups).map(chipGroupOf);
   const drifts = input.results.drifts.slice(0, limits.drifts);
-  const routes = new Map(input.results.groups.flatMap((group) => group.examples.map((example) => [example.frameId, example.route] as const)));
+  const routes = new Map([
+    ...Object.entries(input.results.frameRoutes ?? {}),
+    ...input.results.groups.flatMap((group) => group.examples.map((example) => [example.frameId, example.route] as const)),
+  ]);
   return {
     kind: "consistency",
     id: input.id,
@@ -409,7 +425,7 @@ export function withConsistencyGroup(
 ): DesignConsistencyChip | "already" | "full" {
   const group = chipGroupOf(input.group);
   const existing = chip?.groups ?? [];
-  if (existing.some((entry) => entry.appRoot === group.appRoot && entry.property === group.property && entry.value === group.value)) return "already";
+  if (existing.some((entry) => sameChipGroup(entry, group))) return "already";
   if (existing.length >= DESIGN_DRIFT_CHIP_LIMITS.groups) return "full";
   const groups = [...existing, group];
   // The chip's frames stay; the group's are added after them, 12 in all.

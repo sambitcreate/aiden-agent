@@ -1405,7 +1405,7 @@ test("the Tweaks panel folds a component's controls, saves versions, makes them 
   await waitForToastsToClear(page);
 
   // Inside the page, its controls float over the canvas when the side panel isn't showing them.
-  await panel.getByRole("button", { name: "Close side panel" }).click();
+  await canvas.getByRole("button", { name: "Hide side panel" }).click();
   await frame(page, "picker.html").dblclick();
   const float = canvas.getByRole("region", { name: "Tweaks" });
   await expect(float.getByRole("switch", { name: "Dark" })).toBeVisible();

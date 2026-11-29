@@ -478,6 +478,105 @@ test("creating .aiden/ in the workspace root moves the watch into it, and a canv
   assert.deepEqual(h.folders(), [".", ".aiden", "apps/web"]);
 });
 
+test("a watched .aiden/ swapped for a new one inside the debounce is pinned again: the old watch closes and the new folder's canvas.json is seen", async (t) => {
+  const ws = await workspace(t, { "apps/web/DESIGN.md": DOC, ".aiden/canvas.json": canvasJson([]) });
+  const h = harness(t, ws);
+  await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]);
+  assert.deepEqual(h.folders(), [".", ".aiden", "apps/web"]);
+  const relativeOf = (record: Recorded) => path.relative(ws, record.real).split(path.sep).join("/") || ".";
+  const before = h.fake.open().find((record) => relativeOf(record) === ".aiden")!;
+  const kept = h.fake.open().filter((record) => record !== before);
+  // A branch switch's rename swap: the path is the same, the folder isn't.
+  await fs.rename(path.join(ws, ".aiden"), path.join(ws, ".aiden-old"));
+  await write(ws, { ".aiden/canvas.json": canvasJson([]) });
+  h.fire(".", ".aiden");
+  h.tick(DESIGN_MD_WATCH_LIMITS.debounceMs);
+  await until(() => h.events.length === 1);
+  assert.equal(before.closed, true, "the old folder's watch is closed");
+  assert.ok(kept.every((record) => !record.closed), "the folders that weren't replaced keep their watch");
+  assert.deepEqual(h.folders(), [".", ".aiden", "apps/web"]);
+  const after = h.fake.open().find((record) => relativeOf(record) === ".aiden")!;
+  assert.notEqual(after, before);
+  await fs.writeFile(path.join(ws, ".aiden/canvas.json"), canvasJson([{ root: "apps/web" }]));
+  after.listener("rename", "canvas.json");
+  h.tick(DESIGN_MD_WATCH_LIMITS.debounceMs);
+  await until(() => h.events.length === 2);
+  assert.deepEqual(h.logs, []);
+});
+
+test("on Linux, an event naming the held folder itself pins that folder again, even when the folder at its path has the same inode", async (t) => {
+  const ws = await workspace(t, { "apps/web/DESIGN.md": DOC });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // A fd-style watch path per pin, as /proc/self/fd/N: libuv names an event about the folder itself by its last segment.
+  const records: Array<{ path: string; folder: string; listener: (event: string, name: string | null) => void; closed: boolean }> = [];
+  const folders = new Map<string, string>();
+  let fd = 40;
+  const events: unknown[] = [];
+  const watcher = new DesignMdWatcher({
+    platform: "linux",
+    pinFolder: async (folder) => {
+      const watchPath = `/held/fd/${(fd += 1)}`;
+      folders.set(watchPath, folder);
+      const held = await fs.lstat(folder);
+      return { watchPath, real: folder, id: { dev: held.dev, ino: held.ino }, close: async () => undefined };
+    },
+    watch: (target, _options, listener) => {
+      const record = { path: target, folder: folders.get(target)!, listener, closed: false };
+      records.push(record);
+      return { close: () => void (record.closed = true) };
+    },
+    workspaceRoot: async () => ws,
+    onChanged: (event) => events.push(event),
+    log: () => undefined,
+    enabled: () => true,
+  });
+  t.after(() => watcher.closeAll());
+  await watcher.set("chat-1", "ws-1", 1, ["apps/web"]);
+  const web = records.find((record) => record.folder === path.join(ws, "apps/web"))!;
+  web.listener("rename", path.basename(web.path));
+  t.mock.timers.tick(DESIGN_MD_WATCH_LIMITS.debounceMs);
+  await until(() => events.length === 1);
+  assert.equal(web.closed, true);
+  const open = records.filter((record) => !record.closed).map((record) => path.relative(ws, record.folder) || ".");
+  assert.deepEqual(open.sort(), [".", "apps/web"]);
+});
+
+test("two app roots opening at once can't pass the 64-folder cap together while their pins wait", async (t) => {
+  // Seven deep roots watch 63 folders; two more chats each add a root while the next pins are held.
+  const deep = Array.from({ length: 9 }, (_, index) => `d${index}/a/b/c/d/e/f/g`);
+  const ws = await workspace(t, Object.fromEntries(deep.map((root) => [`${root}/index.html`, ""])));
+  let gate: Promise<void> | null = null;
+  let waiting = 0;
+  let peak = 0;
+  const fake = fakeWatch({ onWatch: () => void (peak = Math.max(peak, fake.open().length + 1)) });
+  const h = harness(t, ws, {
+    watch: fake.watch,
+    pinFolder: async (folder) => {
+      if (gate) {
+        waiting += 1;
+        await gate;
+      }
+      return process.platform === "linux" ? linuxPin(folder) : macPinFolder(folder);
+    },
+  });
+  await h.watcher.set("chat-1", "ws-1", 1, deep.slice(0, 7));
+  assert.equal(fake.open().length, 63);
+  let open = () => undefined as void;
+  gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const second = h.watcher.set("chat-2", "ws-1", 1, [deep[7]!]);
+  const third = h.watcher.set("chat-3", "ws-1", 1, [deep[8]!]);
+  await until(() => waiting === 2);
+  gate = null;
+  open();
+  const answers = [await second, await third];
+  assert.ok(peak <= DESIGN_MD_WATCH_LIMITS.folders, `peak ${peak}`);
+  assert.ok(fake.open().length <= DESIGN_MD_WATCH_LIMITS.folders);
+  assert.ok(answers.some((answer) => answer.failed.length === 1), "the cap refused a root");
+  assert.ok(h.logs.includes("cap"));
+});
+
 test("confinedFolder's ENOENT on a waiting folder is the missing state (no failure); a link refusal refuses that folder; EACCES fails the app root's watch with its code", async (t) => {
   const ws = await workspace(t, { "apps/web/DESIGN.md": DOC, ".aiden": { dir: true } });
   const answers: Record<string, { refused: string; config: boolean }> = {};

@@ -21,7 +21,7 @@ import { DESIGN_VIEW_REPORT_DELAY_MS } from "./use-design-view";
 import { CommandSystemProvider, useCommandHandler } from "../lib/command-system";
 import { designCanvasViewFor } from "../lib/design-mode";
 import { noteLoadFailed, resetFrameFeedbackForTests } from "./app-frame-feedback";
-import { deliverFrameReply, registerFrameProbe, type FrameProbe } from "./frame-probe";
+import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "./frame-probe";
 import { clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
 import { designChipLabel } from "../shared/design-canvas/element-chips";
 import { effectiveBindings, setUnavailableCommandCapabilities } from "../shared/keybindings";
@@ -1518,6 +1518,45 @@ test("4c: Tidy up in Properties tidies the selection, or the page with nothing s
   await waitFor(() => assert.deepEqual(spots(saved(), ["a", "b", "c"]), [[0, 0], [164, 0], [328, 0]]), SAVE_WAIT);
 });
 
+test("5a (S279): I closes the side panel from inside it and puts focus back on the canvas; typing i in a panel field doesn't", async () => {
+  measureCanvasAt1000x800();
+  setup(canvasWith(card("a", 0, 0)));
+  const region = await mount({ designLive: true });
+  act(() => region.focus());
+  if (!screen.queryByRole("complementary", { name: "Side panel" })) fireEvent.keyDown(region, { key: "i", code: "KeyI" });
+  let panel = await screen.findByRole("complementary", { name: "Side panel" });
+  // A tab in the switcher has focus: I closes the panel, and focus isn't dropped on the page.
+  const layers = within(panel).getByRole("radio", { name: "Layers" });
+  act(() => layers.focus());
+  fireEvent.keyDown(layers, { key: "i", code: "KeyI" });
+  assert.equal(screen.queryByRole("complementary", { name: "Side panel" }) === null, true, "I closed the panel");
+  assert.equal(document.activeElement === region, true, "focus goes back to the canvas");
+  // In a text field, i is typing.
+  fireEvent.keyDown(region, { key: "i", code: "KeyI" });
+  panel = await screen.findByRole("complementary", { name: "Side panel" });
+  fireEvent.click(within(panel).getByRole("radio", { name: "Layers" }));
+  fireEvent.click(within(within(panel).getByRole("list", { name: "Layers" })).getByRole("button", { name: "a" }));
+  fireEvent.click(within(panel).getByRole("radio", { name: "Properties" }));
+  const field = await waitFor(() => {
+    const input = screen.getByRole("complementary", { name: "Side panel" }).querySelector("input");
+    assert.ok(input);
+    return input;
+  });
+  act(() => field.focus());
+  fireEvent.keyDown(field, { key: "i", code: "KeyI" });
+  assert.ok(screen.queryByRole("complementary", { name: "Side panel" }), "the panel stays open while typing");
+  // On a closed Select, i is typeahead for its choices (a colour, a guide).
+  const select = within(screen.getByRole("complementary", { name: "Side panel" })).getAllByRole("combobox")[0]!;
+  act(() => select.focus());
+  fireEvent.keyDown(select, { key: "i", code: "KeyI" });
+  assert.equal(screen.queryByRole("complementary", { name: "Side panel" }) !== null, true, "a Select's typeahead keeps the panel open");
+  // Shortcuts with a modifier aren't the panel's.
+  const tab = within(screen.getByRole("complementary", { name: "Side panel" })).getByRole("radio", { name: "Properties" });
+  act(() => tab.focus());
+  fireEvent.keyDown(tab, { key: "i", code: "KeyI", metaKey: true, altKey: true });
+  assert.ok(screen.queryByRole("complementary", { name: "Side panel" }), "⌥⌘I stays the developer tools");
+});
+
 // ---- 4c: Copy as image (⇧⌘C) -----------------------------------------------
 
 const copyKey = { key: "C", code: "KeyC", shiftKey: true, ...commandKey };
@@ -1776,7 +1815,8 @@ test("5a: Check consistency on this page opens the Checks tab, lists what it fou
     const panel = await screen.findByRole("complementary", { name: "Side panel" });
     assert.equal(within(panel).getByRole("radio", { name: "Checks" }).getAttribute("aria-checked"), "true");
     const checks = within(panel).getByRole("region", { name: "Consistency checks" });
-    await within(checks).findByText("used 2× · nearest spacing.md (16px)");
+    await within(checks).findByText("Nearest: spacing.md (16px)");
+    assert.ok(within(checks).getByText("used 2×"));
     assert.ok(said("Consistency: 1 off-scale value and 0 drifts on 1 frame."));
     assert.equal(screen.queryAllByRole("status").filter((status) => status.textContent?.includes("Consistency:")).length, 1);
     await waitFor(() => assert.deepEqual(calledWith(calls, "designCanvas:driftChecked").map((call) => call.args[1]), [{ count: 1 }]));
@@ -1801,6 +1841,9 @@ test("5a: Show selects the frame and outlines the example, with no undo step and
       [{ type: "highlight", commentId: "aiden-consistency", selector: "main > .odd" }],
     );
     assert.ok(said("Showing Pricing"));
+    // A page that was still loading drops that post: its ready, within the 3 s, gets the outline (S274).
+    act(() => deliverFrameEvent("app-1", { type: "ready", pageKey: "p1" }));
+    assert.equal(page.posted.filter((entry) => entry.type === "highlight").length, 2, "posted again when the page is ready");
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
     });
@@ -1837,6 +1880,34 @@ test("5a: Check consistency in an app frame's More menu checks that frame only",
   fireEvent.click(screen.getByRole("menuitem", { name: "Check consistency" }));
   const notChecked = await screen.findByRole("region", { name: "Not checked" });
   assert.deepEqual(within(notChecked).getAllByRole("listitem").map((row) => row.textContent), ["PricingApp stopped"]);
+  // Check again repeats that check: Pricing only, not the page (S224).
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  const again = await screen.findByRole("region", { name: "Not checked" });
+  assert.deepEqual(within(again).getAllByRole("listitem").map((row) => row.textContent), ["PricingApp stopped"]);
+});
+
+test("5a: switching pages while a check runs drops it, and the new page's Checks tab can check at once", async () => {
+  measureCanvasAt1000x800();
+  // A page that never answers: the check waits on it.
+  const stop = registerFrameProbe({ frameId: "app-1", kind: "app", pageKey: "p1", post: () => undefined, pagePoint: () => null, screenRect: () => null });
+  try {
+    await mountLiveApp({ ...canvasWith(liveAppFrame()), pages: [{ id: "page-1", name: "Home" }, { id: "p2", name: "Second" }] }, {
+      "designCanvas:designSystem": () => DESIGN_MD_OK,
+      "designCanvas:driftChecked": () => undefined,
+    });
+    await choosePageItem("Check consistency on this page");
+    const panel = await screen.findByRole("complementary", { name: "Side panel" });
+    assert.ok(within(panel).getByRole("button", { name: "Checking…" }));
+    await choosePageItem("Second", "menuitemradio");
+    await screen.findByRole("button", { name: "Page: Second" });
+    assert.ok(within(panel).getByRole("button", { name: "Check this page" }), "not stuck on Checking…");
+    assert.equal(within(panel).queryByRole("button", { name: "Checking…" }), null);
+  } finally {
+    stop();
+  }
 });
 
 test("5a: flag off: no Check consistency items and no Checks tab, and a stored Checks tab opens Properties", async () => {
@@ -2023,6 +2094,29 @@ test("5b: a reply after the page changed is dropped", async () => {
   assert.equal(said("Showing Web"), false);
 });
 
+test("5b: the canvas hidden while Add ▸ Styles frame waits for the pending save places nothing", async () => {
+  const held: Array<() => void> = [];
+  let revision = 1;
+  const { calls } = setup(canvasWith(), {
+    "designApp:status:get": () => APP_SNAPSHOT,
+    "designCanvas:save": () => new Promise((resolve) => held.push(() => resolve({ ok: true, revision: (revision += 1) }))),
+    "designCanvas:placeStyles": () => ({ placed: "styles-new", pageId: "page-1" }),
+  });
+  await mount({ designLive: true });
+  // An edit not yet saved, so the placement first waits for its save.
+  fireEvent.click(screen.getByRole("button", { name: "Note" }));
+  await openAdd();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Styles frame" }));
+  await waitFor(() => assert.ok(calledWith(calls, "designCanvas:save").length >= 1));
+  act(() => mounted!.rerenderHidden(true));
+  await act(async () => {
+    for (const release of held.splice(0)) release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  assert.ok(calledWith(calls, "designCanvas:save").length >= 1, "the save landed");
+  assert.equal(calledWith(calls, "designCanvas:placeStyles").length, 0, "a hidden canvas places nothing");
+});
+
 test("5b: a designSystemChanged for this workspace has that app root's token sets ask DESIGN.md again; another workspace's, or one with the flag off, asks nothing", async () => {
   for (const live of [true, false]) {
     setup(canvasWith(), { "designApp:status:get": () => APP_SNAPSHOT });
@@ -2101,6 +2195,35 @@ test("5b: double-click or Enter enters a Styles frame and Esc leaves it", async 
   act(() => region.focus());
   fireEvent.keyDown(region, { key: "Escape", code: "Escape" });
   await waitFor(() => assert.equal(stylesItems().length, 0));
+});
+
+test("5b: keys inside an entered Styles frame stay in it: the arrows move between its items and leave the frame where it is, and Backspace or Delete removes nothing", async () => {
+  const { calls } = setup(canvasWith(stylesOnCanvas()), stylesIpc());
+  const region = await mount({ designLive: true });
+  await waitFor(() => assert.ok(within(nodeOf("styles-1")!).getByText("colors.primary")));
+  fireEvent.click(nodeOf("styles-1")!);
+  await waitFor(() => assert.equal(nodeOf("styles-1")!.classList.contains("selected"), true));
+  const at = nodeOf("styles-1")!.style.transform;
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "Enter", code: "Enter" });
+  await waitFor(() => assert.equal(stylesItems().length, 2));
+  const primary = screen.getByRole("button", { name: "Change colors.primary, #1a1c1e" });
+  const accent = screen.getByRole("button", { name: "Change colors.accent, #ff0000" });
+  assert.equal(document.activeElement, primary);
+
+  fireEvent.keyDown(primary, { key: "ArrowRight", code: "ArrowRight" });
+  assert.equal(document.activeElement, accent, "the arrow moved to the next item");
+  fireEvent.keyDown(accent, { key: "ArrowDown", code: "ArrowDown" });
+  fireEvent.keyDown(accent, { key: "ArrowLeft", code: "ArrowLeft" });
+  assert.equal(nodeOf("styles-1")!.style.transform, at, "the frame didn't move");
+  fireEvent.keyDown(primary, { key: "Backspace", code: "Backspace" });
+  fireEvent.keyDown(primary, { key: "Delete", code: "Delete" });
+  assert.ok(nodeOf("styles-1"), "the frame is still on the canvas");
+  assert.equal(stylesItems().length, 2, "and still entered");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 100));
+  });
+  assert.equal(calls.some((call) => call.channel === "designCanvas:save"), false, "the document didn't change");
 });
 
 test("5b: a swatch in an entered Styles frame adds a token chip with the frame's app root and main's DESIGN.md path", async () => {

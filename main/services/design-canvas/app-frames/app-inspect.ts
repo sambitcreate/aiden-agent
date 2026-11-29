@@ -448,10 +448,11 @@ export async function readAppTokensForDraft(
       return quietly(error);
     }
     try {
-      // The app may have stopped or moved port while this probe waited.
-      const origin = await runningAppOrigin(deps.servers, workspaceId, appRoot);
+      // The app may have stopped or moved port while this probe waited. Both reads end with the deadline
+      // or the turn's stop, so a stalled one doesn't keep design_inspect's slot.
+      const origin = await untilAborted(runningAppOrigin(deps.servers, workspaceId, appRoot), probeSignal);
       if (!origin) return null;
-      await deps.servers.clearSettled?.(origin).catch(() => undefined);
+      await untilAborted(deps.servers.clearSettled?.(origin).catch(() => undefined) ?? Promise.resolve(), probeSignal);
       const remaining = left();
       if (probeSignal.aborted || remaining <= 0) return quietly(abortError());
       const text = await loadAppRouteAndRun(

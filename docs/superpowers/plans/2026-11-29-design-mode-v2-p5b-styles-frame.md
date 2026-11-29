@@ -1231,3 +1231,11 @@ On the merged tree (after `927aaa439`):
 - 12 new test files, registered in `test:design-mode` and `scripts/ci-test-registry.json`:
   - `core-git` (9): `styles-frame`, `prose`, `live-tokens`, `styles-frames`, `app-labels`, `watcher`, `design-canvas-sender-resets`, `design-mode-exit`, `cleanup`.
   - `renderer-other` (3): `font-availability`, `styles-frame-data`, `styles-node`.
+
+### Code review round 1 (2026-11-29)
+
+Gemini round 1 on `52202050f`: main 0/3/5, renderer 0/5/5; all 18 findings fixed with tests that failed on the old code. First merged 5a at `1e6a4f8f0` (S277's side panel without a close button, S279) and 4b at `25f042abd` (S326–S328, `subscribeFrameFeedback`); 5b used neither the close button nor the old `subscribe`.
+- Main: `designCanvas:stylesWatch` counts a sender's resets before its first await and answers `unavailable` if one landed by `watch.set` (no second `clearChat`: the reset already cleared it, and clearing again would wipe the reloaded window's watch). The watcher re-pins a replaced folder (S315), re-checks the 64-folder cap after the pin's awaits, and re-checks `closed` after its awaits. `readAppTokensForDraft`'s reads after the slot go through `untilAborted`. `canvas_place_frame kind styles` "already" writes no revision (`NO_WRITE` sentinel in `edit`).
+- Renderer: an entered frame keeps its keys (S319); Draft DESIGN.md is a button only when entered; `useLiveVars` resets on a lost frame and re-reads on `scheme`; `useStylesWatch` drops `failed` for empty roots; `stylesTicket` depends on chat, hidden and the flag, and places nothing once hidden; the font probe gets the stack's first family; "No CSS variables on this page."; spacing rows put the label first; the body is `bg-popover`.
+- `.design-alpha-checker` uses `--surface-popover` with `--surface-control-active` tiles; `--surface-well` (alpha about 0.03) was too faint to see. This replaces Task 8's `--surface-background`/`--surface-well` above.
+- E2E: no `waitForTimeout` left; case D's waits are `canvas_read` turns. Case A checks the checker's contrast, the spacing geometry and the selected body's surface; C and E enter the frame and expect focus on Draft.

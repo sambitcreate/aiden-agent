@@ -15,6 +15,7 @@ import type { DesignSystemReply } from "../../lib/ipc";
 import type { DesignFrame } from "../../shared/design-canvas/schema";
 import type { DesignNode } from "../canvas-adapter-core";
 import { clearDesignElementChips, peekDesignElementChips } from "../element-chip-store";
+import { deliverFrameEvent } from "../frame-probe";
 import type { DesignSystemRead } from "../styles-frame-data";
 import { DesignNodeContext, type DesignNodeContextValue } from "./design-node-context";
 import { StylesFrame, StylesNode, firstLiveAppFrame, type StylesFrameProps } from "./styles-node";
@@ -413,6 +414,66 @@ test("Draft DESIGN.md adds a draft chip with main's target, leaves the frame and
   assert.deepEqual(left, ["out"]);
   assert.equal(document.activeElement, screen.getByRole("textbox", { name: "Message" }));
   assert.equal(peekDesignElementChips("chat-1")?.chips.length, 1, "nothing was sent");
+});
+
+test("not entered, Draft DESIGN.md is drawn but is no button, so nothing can press it; entering makes it the frame's first stop", async () => {
+  installBotTestIpc({});
+  const { rerender } = render(<Frame read={ready(missingReply())} />);
+  assert.ok(within(region()).getByText("Draft DESIGN.md"), "it's still drawn");
+  assert.equal(within(region()).queryAllByRole("button").length, 0, "nothing in the frame is a button yet");
+  assert.equal(region().querySelectorAll("button").length, 0, "no button element at all");
+  rerender(<Frame entered read={ready(missingReply())} />);
+  await waitFor(() => assert.equal(document.activeElement, screen.getByRole("button", { name: "Draft DESIGN.md" })));
+});
+
+test("a running page with no CSS variables says so", async () => {
+  render(<Frame read={ready(missingReply())} liveFrame={{ frameId: "app-1", title: "/" }} readVars={async () => ({ vars: [], rootFontSize: 16 })} />);
+  assert.ok(await screen.findByText("No CSS variables on this page."));
+});
+
+test("the page's variables: a stopped app's are never shown again when it restarts, and the frame's Light/Dark switch reads them again", async () => {
+  const answers: Array<(value: { vars: { name: string; value: string }[]; rootFontSize: number }) => void> = [];
+  let asked = 0;
+  const readVars = (_frameId: string) => {
+    asked += 1;
+    return new Promise<{ vars: { name: string; value: string }[]; rootFontSize: number } | null>((resolve) => answers.push(resolve));
+  };
+  const props = { read: ready(missingReply()), readVars } as const;
+  const one = (value: string) => ({ vars: [{ name: "--color-primary", value }], rootFontSize: 16 });
+  const { rerender } = render(<Frame {...props} liveFrame={{ frameId: "app-1", title: "/" }} />);
+  await waitFor(() => assert.equal(answers.length, 1));
+  await act(async () => answers[0]!(one("#111111")));
+  assert.ok(await screen.findByText("#111111"));
+
+  // The app stops, then starts again: the old run's values aren't shown while the new page answers.
+  rerender(<Frame {...props} liveFrame={null} />);
+  assert.ok(screen.getByText("Start the app and show one of its pages to see its CSS variables."));
+  rerender(<Frame {...props} liveFrame={{ frameId: "app-1", title: "/" }} />);
+  // Compared as a boolean: a failing assert would otherwise print the whole element.
+  assert.equal(screen.queryByText("#111111") === null, true, "the stopped run's values are gone");
+  await waitFor(() => assert.equal(answers.length, 2));
+  await act(async () => answers[1]!(one("#222222")));
+  assert.ok(await screen.findByText("#222222"));
+
+  // The frame's Dark switch: the page answers again in its new scheme.
+  act(() => deliverFrameEvent("app-1", { type: "scheme", dark: true }));
+  await waitFor(() => assert.equal(asked, 3));
+  await act(async () => answers[2]!(one("#f5f5f5")));
+  assert.ok(await screen.findByText("#f5f5f5"));
+});
+
+test("a valid long font stack whose first family is installed isn't marked Not installed here", () => {
+  // Eight families in 187 characters: under the 200 a DESIGN.md may use, though quoted it's over 200.
+  const rest = Array.from({ length: 7 }, (_unused, index) => `Fallback Family ${String(index).padStart(9, "0")}`);
+  const family = ["Inter", ...rest].join(",");
+  assert.ok(family.length <= 200);
+  const reply = okReply({
+    tokens: [{ path: "typography.long", kind: "typography", value: "16px Inter", parts: { fontFamily: family, fontSize: "16px" } }],
+    components: [],
+    findings: [],
+  });
+  render(<Frame entered read={ready(reply)} />);
+  assert.ok(screen.getByRole("button", { name: "Change typography.long, 16px Inter" }));
 });
 
 test("a missing reply with no target from main offers no Draft", () => {

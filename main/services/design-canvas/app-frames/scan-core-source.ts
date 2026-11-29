@@ -139,7 +139,7 @@ export const SCAN_CORE_SOURCE = String.raw`(function (window, page) {
       var element = stack.pop();
       if (!element || element.nodeType !== 1 || !element.isConnected) continue;
       var tag = page.tagOf(element);
-      if (SKIP[tag] || page.ours(element)) continue;
+      if (SKIP[tag] === true || page.ours(element)) continue;
       if (elements >= MAX_ELEMENTS) {
         truncated = true;
         break;
