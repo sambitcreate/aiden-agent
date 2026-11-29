@@ -507,7 +507,7 @@ All are **proposed**. They become spec amendments in each slice's docs task: S11
 
 ### S137–S141 — 4c, Board tools (outline; planned in full before 4c)
 
-> **Planned in full on 2026-11-29** in plan [p4c](2026-11-29-design-mode-v2-p4c-board-tools.md), decisions S190–S201. That plan amends S137 (dispatch order and a `focusArea` instead of skipping `chat.find`; `allowInEditable: true` so the find field keeps ⌘F), S138 (lines stay put), S139 (both copy chords work everywhere; the probe only picks which the docs list) and S140 (kept measurements are a field of app and file frames, not an item kind). The outline below is kept as written.
+> **Planned in full on 2026-11-29** in plan [p4c](2026-11-29-design-mode-v2-p4c-board-tools.md), decisions S190–S212, built the same day except its Tasks 8 and 9. That plan amends S137 (dispatch order and a `focusArea` instead of skipping `chat.find`; `allowInEditable: true` so the find field keeps ⌘F), S138 (lines stay put), S139 (both copy chords work everywhere; the probe only picks which the docs list) and S140 (kept measurements are a field of app and file frames, not an item kind). The outline below is kept as written.
 
 - **S137 ⌘F.** When the design canvas region has focus, ⌘F opens a find popover over the canvas. Anywhere else, it stays Find in chat. The design is fixed now, so 4c doesn't fight dispatch order:
   - a new rebindable command, `designCanvas.find`, defaults to `Command+F`;
@@ -1316,7 +1316,7 @@ Planned in full on its own branch before its build. Expected tasks:
 
 ## 4c outline: Board tools (S137–S141)
 
-Planned in full on 2026-11-29 on `t3/design-mode-v2-p4c`, in plan [p4c](2026-11-29-design-mode-v2-p4c-board-tools.md) (16 tasks, Task 0–15; decisions S190–S201). The outline it started from:
+Planned in full on 2026-11-29 on `t3/design-mode-v2-p4c`, in plan [p4c](2026-11-29-design-mode-v2-p4c-board-tools.md) (16 tasks, Task 0–15; decisions S190–S212), and built the same day except Tasks 8 and 9 (the bridges naming a measurement's ends, and ⌥S/Keep), which wait for 4b's inspector code; see that plan's As built. The outline it started from:
 1. Check the shortcuts first: ⇧T free on the canvas, and in the Space whether Ctrl+Shift+C reaches a packaged build (S139). Then the `designCanvas.find` command, its dispatch flag and `commandScopesOverlap`, and canvas ⌘F (S137).
 2. `arrange.ts` moved to shared, and Tidy up.
 3. `designCanvas:copyImage` and ⇧⌘C.

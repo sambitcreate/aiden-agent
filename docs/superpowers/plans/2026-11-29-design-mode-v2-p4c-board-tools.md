@@ -440,7 +440,8 @@ export function measureLabel(measure: DesignMeasure): string; // "24 px apart ve
 
 // renderer/shared/design-canvas/schema.ts
 // DesignFrame gains `measures?: DesignMeasure[]` (app and file only); parseDesignCanvas applies perPage and counts drops.
-// canvas-adapter-core.ts duplicateFrames and app-variants.ts placeAppVariant strip `measures`; pages.ts duplicatePage keeps them.
+// placement.ts copyFrames strips `measures` (⌘D's duplicateFrames and canvas_duplicate both call it); app-variants.ts placeAppVariant
+// builds a fresh frame and carries none; pages.ts duplicatePage keeps them.
 ```
 
 ```ts
@@ -466,9 +467,10 @@ export function clipSegment(segment: MeasureSegment, region: Box): MeasureSegmen
 // Measure gains `element?: DesignElementBrief` from the measured reply.
 
 // renderer/design/kept-measures.tsx (new)
-export function KeptMeasures(props: { doc: DesignCanvas; pageId: string; zoom: number; entered: string | null;
-  hiddenFor: ReadonlySet<string>; onRemove(frameId: string, id: string): void }): React.JSX.Element | null;
-export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: ReadonlySet<string>;
+// Zoom comes from the flow's store (useStore), not a prop (S206).
+export function KeptMeasures(props: { doc: DesignCanvas; pageId: string; entered: string | null; hiddenFor: ReadonlySet<string>;
+  hidden: boolean; presenting: boolean; onRemove(frameId: string, id: string): void; onClosed?(): void }): React.JSX.Element | null;
+export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: ReadonlySet<string>; enabled: boolean;
   change(mutate: (doc: DesignCanvas) => DesignCanvas, options?: { record?: boolean }): void }): void;
 ```
 
@@ -610,7 +612,7 @@ export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: Readonly
   - `design-canvas.test.tsx`:
     - `"⌘F with the canvas focused opens Find a frame, and the composer's Find in chat doesn't open"`.
     - `"choosing a frame on another page shows that page, selects the frame and focuses the canvas, with no undo step and no save"`.
-    - `"choosing right after typing isn't dropped as a recent gesture"` (S192's `fromPerson`).
+    - `"choosing right after typing isn't dropped as a recent gesture"` (S192, S203: `own: true`).
     - `"⌘F while the popover is open focuses the field again and selects its text"` (S204).
     - `"switching to the stacked Chat pane or presenting closes the popover"` (S204).
     - `"⌘F in the inspector's popover opens Find a frame"` (S202).
@@ -721,7 +723,7 @@ export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: Readonly
     - `"flag off: ⇧⌘C does nothing"`.
   - Sheet: `"Copy as image is listed only with designLive, with its alternative key"`.
 - [ ] **Step 2: Run** `npx tsx --test renderer/design/copy-image.test.ts renderer/design/canvas-keymap-core.test.ts renderer/design/design-canvas.test.tsx renderer/lib/shortcut-sheet.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Node boxes come from `.react-flow__node[data-id="…"]` inside the canvas. The capture rect is in CSS px; main scales it.
+- [ ] **Step 3: Implement.** Node boxes come from the canvas's `.react-flow__node` elements, matched by `dataset.id` (no selector built from an id). The capture rect is in CSS px; main scales it.
 - [ ] **Step 4: Run.** Expected: PASS. Register, `npm run test:ci-policy`, commit `feat(design): Copy as image (4c)`.
 
 ### Task 7: The measures field
@@ -733,7 +735,7 @@ export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: Readonly
 - Test: `renderer/shared/design-canvas/measures.test.ts` (new; the lane of `schema.test.ts`); extend `schema.test.ts`, `pages.test.ts`, `placement.test.ts` (or wherever `copyFrames` is tested: `rg -ln copyFrames renderer main --glob '*.test.ts'`), `canvas-adapter-core.test.ts`, `app-variants.test.ts`, `canvas-tools.test.ts` (`canvas_duplicate`)
 
 **Interfaces:**
-- Consumes: 4a's `DesignGaps`, `measureGaps`, `locateAnchor`, `pageText`.
+- Consumes: 4a's `DesignGaps`, `measureGaps`, `pageText` (not `locateAnchor`, which accepts `byId`; S205).
 - Produces: everything under `measures.ts` in Interfaces, and `DesignFrame.measures`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -755,7 +757,7 @@ export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: Readonly
     - `"measuresOnPage lists the page's measures as JSON-safe values, at most 100, with stale: true only when stale"`.
   - `pages.test.ts`: `"duplicating a page copies its frames' measures"`.
   - `canvas-adapter-core.test.ts`: `"⌘D's copy of a frame has no measures"`. `app-variants.test.ts`: `"a variant has no measures"`.
-- [ ] **Step 2: Run** `npx tsx --test renderer/shared/design-canvas/measures.test.ts renderer/shared/design-canvas/schema.test.ts renderer/shared/design-canvas/pages.test.ts renderer/design/canvas-adapter-core.test.ts renderer/shared/design-canvas/app-variants.test.ts`. Expected: FAIL.
+- [ ] **Step 2: Run** `npx tsx --test renderer/shared/design-canvas/measures.test.ts renderer/shared/design-canvas/schema.test.ts renderer/shared/design-canvas/pages.test.ts renderer/design/canvas-adapter-core.test.ts renderer/shared/design-canvas/app-variants.test.ts main/services/design-canvas/canvas-tools.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run.** Expected: PASS. Register, `npm run test:ci-policy`, commit `feat(design): kept measurements on app and file frames (4c)`.
 
@@ -904,7 +906,7 @@ export function useKeptMeasureLocator(input: { doc: DesignCanvas; live: Readonly
   - §6.4.6: ⇧T instead of ⌃⌥T, the copy keys, find's fields (S191–S194);
   - the docs line at `:492` (⇧T, not ⌃⌥T);
   - §8's 4c row;
-  - append S137–S141 (as amended) and S190–S201 as Phase 4c amendments.
+  - append S137–S141 (as amended) and S190–S212 as Phase 4c amendments.
 - Modify: `.memory/design-mode.md` (a "v2 Phase 4c" section: where the find, arrange, copy and measures code lives, and the E2E gotchas).
 - Modify: the Phase 4 plan's 4c outline (it already links here) and this plan's As built.
 
@@ -989,4 +991,32 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-Not built yet.
+Built 2026-11-29 on `t3/design-mode-v2-p4c`, except Tasks 8 and 9.
+
+**4b at build time.** `origin/t3/design-mode-v2-p4b` was still its plan-only head `422707909` when this was built (checked with `git fetch` before the 4b-dependent tasks), so no 4b task was in the merge. `origin/t3/design-mode-v2-p4` was merged in (`b19b5bbb0`).
+
+**Left for after 4b's code merges in:**
+- Task 8 (D1, D2): both bridges and the inspect core report the measured target and the selected element's parent as `{selector, tag, text}`.
+- Task 9 (D3): ⌥S and the inspector popover's Keep, `onKeepMeasure`, and the `canvas-keep-measure` (Alt+S) row in `built-in-keys.ts`. The row and the "⌥S keeps it" phrase in canvas-inspect's description were taken out until then, so the sheet and Settings don't advertise a key that does nothing; `shortcut-sheet.test.ts` asserts Keep isn't listed.
+- D4: hiding kept measurements on a frame's error card. Its test is in `kept-measures.test.tsx`, skipped.
+- D5 and D6: the merge order for `canvas_read`'s `measures` beside 4b's `errors`, and the live-skill lines.
+- E2E cases E (keeping with ⌥S) and G (Keep in the popover). Both run here with a measurement seeded through `designCanvas:save`; switch them to the keys once Task 9 lands.
+
+**Deviations:**
+- Task 1: two small hooks were added to the command system, `useOptionalCommandHandler` and `useOptionalShortcutBinding`, because the design canvas also renders outside `CommandSystemProvider` (in its own tests and in secondary windows), where they register nothing. S202's "⌘F in the inspector's popover opens Find" is covered by the provider-level test of portalled `data-command-scope` content, plus the kept-measurement popover case in `design-canvas.test.tsx`.
+- Task 2: Find keeps its query between opens (⌘F selects it, S204), so a second ⌘F repeats the last search.
+- Task 3: `tidyUp`'s `moved` counts frames that moved, not frames considered, so "Tidied up N frames" says what changed.
+- Task 4: the `copyImage` keymap action and the copy-image key rows landed with Tidy up (Task 4), not Task 6, since both keymap changes touched the same lines.
+- Task 6: copy outcomes are toasts ("Copied as an image.", "Copied the part on screen as an image.", the off-screen hint and the failure), not the canvas's live region; the live region stays for Tidy up. The Arrange section's Copy button title uses a fixed label per platform. Kept measurements are marked as canvas chrome, so Copy as image leaves them out (S209 didn't list them). Its tests were written alongside the code rather than strictly first.
+- Task 7: `KeepMeasureResult` adds `"gone"` for a frame that was removed or is no longer an app or file frame when the keep lands.
+- Task 10: `KeptMeasures` reads zoom from the flow's store and takes `hidden` and `presenting`; `useKeptMeasureLocator` takes `enabled` (the flag). The interfaces above were updated to match. Its tests were written alongside the code rather than strictly first.
+- Task 12: Settings needed no code change; the two new Settings tests pass on the existing rendering. The rebind-conflict test is in `keybindings.test.ts`, where conflicts are computed.
+- Task 13: the "Find saves nothing" check waits for the saved revision to hold still for a second before and after, because the canvas's own debounced saves land after a seeded edit; it compares pages and frames as well as the revision. The original `Pricing.tsx` is read from the fixture, which the seeded workspace copies.
+
+**Probes.** Probe 2 is covered by Task 4's and Task 6's keymap tests. Probes 1 and 3 weren't run on their own: E2E case D passes in the Linux Space (Xvfb), where Ctrl+Shift+C reaches the canvas, DevTools stays closed, and `clipboard.readImage()` returns the copied frame at its size times the device pixel ratio. That covers both.
+
+**Results.**
+- Unit: `test:design-mode` 2406 pass, 2 skipped (one is D4's error-card case); `test:command-system` 266 pass; `test:ci-policy` 132 pass. `tsc`, `type-check:e2e`, ESLint and `check:aiden-rules` are clean. `packages/cli`: `cli:build` passes and its tests pass (376). Task 14's diff for Remote, native and CLI contracts is empty.
+- E2E in the Cua Space (`CUA_SPACE=aiden-p4c-1`): `design-live-board-tools.spec.ts` 3 of 3 pass. On the first run, the relaunch step of the kept-measurements test hit `electronApplication.evaluate: Resulting promise was garbage collected` on the first `setDisplayWidth` after `aiden.relaunch` and passed on retry; the inspect and frames specs use the same pattern.
+- Screenshots (1440 wide, light and dark): find popover, Tidy up before and after, the Copy as image toast, the Arrange section, a kept measurement found and stale, its popover, and Settings → Keyboard shortcuts' Find a frame row.
+
