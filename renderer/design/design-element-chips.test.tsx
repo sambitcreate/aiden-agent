@@ -210,6 +210,20 @@ test("a token chip's label and tooltip name the token; a draft chip's name the a
   assert.ok(within(draftItem!).getByRole("button", { name: "Remove Draft DESIGN.md for docs" }));
 });
 
+test("5b with S286: one token changed in two apps gives two chips whose names and tooltips tell them apart", () => {
+  const web: DesignTokenChip = { kind: "token", id: "t1", appRoot: "web", token: "colors.primary", value: "#1A1C1E", designMdPath: "web/DESIGN.md" };
+  act(() => void addDesignElementChip(CHAT, "ws", web));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...web, id: "t2", appRoot: "docs", value: "#222222", designMdPath: "docs/DESIGN.md" }));
+  render(<Row onFocusComposer={() => {}} />);
+  const list = screen.getByRole("list", { name: "Design elements for Aiden" });
+  const removes = within(list).getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+  assert.equal(removes.length, 2);
+  assert.notEqual(removes[0], removes[1], "no two Remove buttons read alike");
+  const [first, second] = within(list).getAllByRole("listitem");
+  assert.match(first!.getAttribute("title") ?? "", /web\/DESIGN\.md/u);
+  assert.match(second!.getAttribute("title") ?? "", /docs\/DESIGN\.md/u);
+});
+
 test("a hostile token name is shown as its words, never as markup", () => {
   const token: DesignTokenChip = {
     kind: "token",

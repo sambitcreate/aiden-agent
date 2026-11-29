@@ -1249,3 +1249,5 @@ Gemini round 2 on `c02e3e85f` (0/1/1) verified all of round 1's fixes and the 5a
 ### Code review round 3 (2026-11-29)
 
 Gemini round 3 on `01c85a857` came back clean, with one minor finding: `flush()` dropped `app.timer` without clearing it. A flush run straight after the open or a re-locate (through `again`) therefore left a burst's armed debounce behind, and that later ran a second re-locate and a second report. `flush()` now clears the timer first. Test: `watcher.test.ts`, "a re-locate started straight after the open disarms a debounce armed meanwhile". On the old code it gave two reports.
+
+**5a's S286 merged in (`647d22ef5`).** 5a's `uniqueNames` numbers chip labels that are still alike. A token changed in two apps gives two "Change colors.primary" chips, so they now read "(1 of 2)" and "(2 of 2)", and their tooltips name each file. Draft chips are one per app root, so their labels differ unless two roots share their first 512 characters. `design-element-chips.test.tsx` gains the two-app token case.
