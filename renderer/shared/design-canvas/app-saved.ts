@@ -45,14 +45,17 @@ export function parseDesignAppSaved(value: unknown): DesignAppSaved | null {
 // saves won't be told. It names the app, never a path or an error.
 export const DESIGN_APP_SAVE_WATCH_OFF_CHANNEL = "designCanvas:appSaveWatchOff";
 
-export type DesignAppSaveWatchOff = { workspaceId: string; appRoot: string };
+export type DesignAppSaveWatchOff = { workspaceId: string; appRoot: string; run: number };
 
-/** Exactly a workspace id and an app root; anything else makes it null. */
+const WATCH_OFF_KEYS = new Set(["workspaceId", "appRoot", "run"]);
+
+/** Exactly a workspace id, an app root and the watcher's run number (S314); anything else makes it null. */
 export function parseDesignAppSaveWatchOff(value: unknown): DesignAppSaveWatchOff | null {
   const raw = record(value);
-  if (!raw || Object.keys(raw).some((key) => key !== "workspaceId" && key !== "appRoot")) return null;
-  const { workspaceId, appRoot } = raw;
+  if (!raw || Object.keys(raw).length !== WATCH_OFF_KEYS.size || Object.keys(raw).some((key) => !WATCH_OFF_KEYS.has(key))) return null;
+  const { workspaceId, appRoot, run } = raw;
   if (typeof workspaceId !== "string" || workspaceId.length === 0 || workspaceId.length > DESIGN_APP_SAVED_LIMITS.workspaceId) return null;
   if (!isAppRoot(appRoot)) return null;
-  return { workspaceId, appRoot };
+  if (typeof run !== "number" || !Number.isSafeInteger(run) || run < 0) return null;
+  return { workspaceId, appRoot, run };
 }

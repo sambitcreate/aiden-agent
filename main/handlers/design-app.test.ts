@@ -102,6 +102,10 @@ function harness(options: { enabled?: boolean; scaffold?: (input: DesignAppScaff
     },
     pageOnScreen: async (chatId, pageId) => chatId === "site-chat" && pageId === "page-1",
     consent,
+    saveWatchOff: (workspaceId) => {
+      calls.push({ method: "saveWatchOff", input: workspaceId });
+      return workspaceId === "site" ? [{ appRoot: "apps/web", run: 4 }] : [];
+    },
   };
   registerDesignAppHandlers(deps);
   const invoke = async (channel: string, event: Event, ...args: unknown[]) => {
@@ -114,6 +118,7 @@ function harness(options: { enabled?: boolean; scaffold?: (input: DesignAppScaff
 
 const PERSON_CHANNELS: Array<[string, unknown[]]> = [
   ["designApp:status:get", ["site-chat"]],
+  ["designApp:saveWatchOff:get", ["site-chat"]],
   ["designApp:start", ["site-chat"]],
   ["designApp:stop", ["site-chat", "."]],
   ["designApp:restart", ["site-chat", ".", {}]],
@@ -398,4 +403,11 @@ test("3d: the service's own answers resolve, a refused offer and a declined card
     const { invoke } = harness({ scaffold: async () => expected });
     assert.deepEqual(await invoke("designApp:scaffold", windowContents(1).fromMain, "site-chat", { pageId: "page-1" }), expected);
   }
+});
+
+test("saveWatchOff:get answers the chat's workspace apps whose save watch is off this run (S314)", async () => {
+  const { invoke, calls } = harness();
+  const window = windowContents(1);
+  assert.deepEqual(await invoke("designApp:saveWatchOff:get", window.fromMain, "site-chat"), [{ appRoot: "apps/web", run: 4 }]);
+  assert.deepEqual(calls, [{ method: "saveWatchOff", input: "site" }]);
 });

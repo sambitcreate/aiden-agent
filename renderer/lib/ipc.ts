@@ -3046,6 +3046,16 @@ export const designCanvasApi = {
 export const designAppApi = {
   /** Every known server for the chat's workspace, plus its target apps and candidates. */
   status: (chatId: string) => invoke<DesignAppsSnapshot>("designApp:status:get", chatId),
+  /** 4b (S314): the workspace's running apps whose save watch is off this run; anything malformed is left out. */
+  saveWatchOff: (chatId: string, workspaceId: string): Promise<DesignAppSaveWatchOff[]> =>
+    invoke<unknown>("designApp:saveWatchOff:get", chatId).then((value) =>
+      Array.isArray(value)
+        ? value
+            .slice(0, 64)
+            .map((item) => (item && typeof item === "object" && !Array.isArray(item) ? parseDesignAppSaveWatchOff({ ...item, workspaceId }) : null))
+            .filter((item): item is DesignAppSaveWatchOff => item !== null)
+        : [],
+    ),
   /** Start the target app, or this app root. The run-app card comes to this window first. */
   start: (chatId: string, appRoot?: string) =>
     invoke<DesignAppStatus>("designApp:start", ...(appRoot === undefined ? [chatId] : [chatId, appRoot])),

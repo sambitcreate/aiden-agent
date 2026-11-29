@@ -15,7 +15,7 @@ import { DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, DESIGN_APP_SAVED_CHANNEL, type Desig
 import type { DesignFrame } from "../shared/design-canvas/schema";
 import { frameFeedback, noteFrameSignal, notePageError, resetFrameFeedbackForTests } from "./app-frame-feedback";
 import { deliverFrameReply, registerFrameProbe } from "./frame-probe";
-import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
+import { resetSaveWatchNoticesForTests, useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
 
 let clock = 10_000;
 const offs: Array<() => void> = [];
@@ -29,6 +29,7 @@ afterEach(() => {
   cleanup();
   for (const off of offs.splice(0)) off();
   resetFrameFeedbackForTests();
+  resetSaveWatchNoticesForTests();
 });
 
 function frame(id: string, overrides: Partial<DesignFrame> = {}): DesignFrame {
@@ -297,15 +298,40 @@ test("without an own write the toast reads Updated 2 frames; several own files r
   await waitFor(() => assert.match(toastText()[0] ?? "", /3 files saved · 2 frames updated/u));
 });
 
+const watchOff = (workspaceId: string, appRoot: string, run: number) =>
+  act(() => emitBotTestNotification(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, { workspaceId, appRoot, run }));
+const offToasts = () => toastText().filter((text) => /Save updates are off/u.test(text));
+
 test("an app whose save watch stopped says once that save updates are off, naming the app in a monorepo; another workspace's says nothing (S312)", async () => {
   mount([frame("f1")]);
-  act(() => emitBotTestNotification(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, { workspaceId: "ws-2", appRoot: "." }));
-  act(() => emitBotTestNotification(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, { workspaceId: "ws-1", appRoot: "." }));
-  await waitFor(() => assert.equal(toastText().length, 1));
-  assert.match(toastText()[0]!, /Save updates are off for this app/u);
-  assert.match(toastText()[0]!, /Restart the app/u);
-  act(() => emitBotTestNotification(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, { workspaceId: "ws-1", appRoot: "apps/web" }));
-  await waitFor(() => assert.ok(toastText().some((text) => /Save updates are off for apps\/web/u.test(text))));
+  watchOff("ws-2", ".", 1);
+  watchOff("ws-1", ".", 1);
+  await waitFor(() => assert.equal(offToasts().length, 1));
+  assert.match(offToasts()[0]!, /Save updates are off for this app/u);
+  assert.match(offToasts()[0]!, /Restart the app/u);
+  watchOff("ws-1", "apps/web", 1);
+  await waitFor(() => assert.ok(offToasts().some((text) => /Save updates are off for apps\/web/u.test(text))));
+});
+
+test("a canvas that opens after the watch stopped asks main and says it once; a remount or the same run's broadcast says nothing more, a new run does (S314)", async () => {
+  let asked = 0;
+  installBotTestIpc({
+    "designApp:saveWatchOff:get": () => {
+      asked += 1;
+      return [{ appRoot: ".", run: 7 }];
+    },
+  });
+  mount([frame("f1")]);
+  await waitFor(() => assert.equal(offToasts().length, 1));
+  assert.equal(asked, 1);
+  cleanup();
+  mount([frame("f1")]);
+  await waitFor(() => assert.equal(asked, 2));
+  watchOff("ws-1", ".", 7);
+  await pause(50);
+  assert.equal(offToasts().length, 0, "already said for this run");
+  watchOff("ws-1", ".", 8);
+  await waitFor(() => assert.equal(offToasts().length, 1));
 });
 
 test("flag off: no listener, no toast, no expect-update", async () => {

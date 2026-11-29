@@ -64,7 +64,7 @@ export type DesignAppSaveWatcherDeps = {
   readMockAliases(appRootAbsolute: string): Promise<string[]>;
   onSaved(event: DesignAppSaved): void;
   /** S312: the app's watch gave up for this run (a cap, a watch error, a folder it couldn't open); once per run. */
-  onStopped?(event: { workspaceId: string; appRoot: string }): void;
+  onStopped?(event: { workspaceId: string; appRoot: string; run: number }): void;
   /** One short code, never a path. */
   log(code: string): void;
   /** The live-frames flag. */
@@ -122,30 +122,44 @@ const joinRelative = (base: string, rest: string) => (base === "." || base === "
 const isInsideRelative = (parent: string, child: string) => parent === "." || child === parent || child.startsWith(`${parent}/`);
 
 /**
- * The workspace-relative folder confined under S151: inside the workspace's
- * real path, every segment a real folder and none a link. Null otherwise.
+ * Why a folder wasn't confined: `config` when the folder named is itself not
+ * one to watch (a bad shape, a link, a file, missing), else the error that
+ * stopped the check (EACCES, EMFILE, …). An alias may be the first kind and
+ * be skipped; an app root never is (S314).
  */
-async function confinedFolder(workspaceReal: string, relative: string): Promise<Root | null> {
-  if (relative !== "." && aliasPathShapeRefused(relative)) return null;
+type ConfineRefusal = { refused: string; config: boolean };
+const CONFIG_REFUSAL_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
+
+/**
+ * The workspace-relative folder confined under S151: inside the workspace's
+ * real path, every segment a real folder and none a link. A refusal otherwise.
+ */
+async function confinedFolder(workspaceReal: string, relative: string): Promise<Root | ConfineRefusal> {
+  if (relative !== "." && aliasPathShapeRefused(relative)) return { refused: "shape", config: true };
   const segments = relative === "." ? [] : relative.split("/");
   let current = workspaceReal;
   for (const segment of segments) {
-    if (segment === "." || segment === "..") return null;
+    if (segment === "." || segment === "..") return { refused: "shape", config: true };
     current = path.join(current, segment);
     try {
       const stat = await fs.lstat(current);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) return null;
-    } catch {
-      return null;
+      if (stat.isSymbolicLink()) return { refused: "link", config: true };
+      if (!stat.isDirectory()) return { refused: "not-folder", config: true };
+    } catch (error) {
+      const code = codeOf(error);
+      return { refused: code, config: CONFIG_REFUSAL_CODES.has(code) };
     }
   }
   try {
-    if ((await fs.realpath(current)) !== current) return null;
-  } catch {
-    return null;
+    if ((await fs.realpath(current)) !== current) return { refused: "moved", config: true };
+  } catch (error) {
+    const code = codeOf(error);
+    return { refused: code, config: CONFIG_REFUSAL_CODES.has(code) };
   }
   return { absolute: current, relative: relative === "." ? "." : segments.join("/") };
 }
+
+const refusal = (value: Root | ConfineRefusal): value is ConfineRefusal => "refused" in value;
 
 /**
  * Opens `aiden.mock.json` in the app's folder as hostile input (S174): no link
@@ -199,6 +213,8 @@ export class DesignAppSaveWatcher {
   /** Each app's last seen phase, for S181's run edges. */
   private readonly phases = new Map<string, string>();
   private readonly generations = new Map<string, number>();
+  /** S314: apps whose watch gave up in their current run, until that run ends. */
+  private readonly off = new Map<string, { workspaceId: string; appRoot: string; run: number }>();
   private readonly ownWrites: Array<{ workspaceId: string; path: string; at: number }> = [];
 
   constructor(private readonly deps: DesignAppSaveWatcherDeps) {
@@ -266,6 +282,7 @@ export class DesignAppSaveWatcher {
   private close(key: string): void {
     // A later open's generation wins, so a slow walk for this one stops.
     this.generations.set(key, (this.generations.get(key) ?? 0) + 1);
+    this.off.delete(key);
     const app = this.apps.get(key);
     if (!app) return;
     this.apps.delete(key);
@@ -294,9 +311,17 @@ export class DesignAppSaveWatcher {
     if (!app.logged) {
       app.logged = true;
       this.deps.log(`save-watch-${code}`);
-      this.deps.onStopped?.({ workspaceId: app.workspaceId, appRoot: app.appRoot });
+      const key = keyOf(app.workspaceId, app.appRoot);
+      // S314: kept for the run, so a canvas that wasn't on screen can ask.
+      if (this.apps.get(key) === app) this.off.set(key, { workspaceId: app.workspaceId, appRoot: app.appRoot, run: app.generation });
+      this.deps.onStopped?.({ workspaceId: app.workspaceId, appRoot: app.appRoot, run: app.generation });
     }
     this.shut(app);
+  }
+
+  /** S314: this workspace's running apps whose save watch gave up in their current run, with that run's number. */
+  stoppedApps(workspaceId: string): Array<{ appRoot: string; run: number }> {
+    return [...this.off.values()].filter((entry) => entry.workspaceId === workspaceId).map(({ appRoot, run }) => ({ appRoot, run }));
   }
 
   private async open(workspaceId: string, appRoot: string, mock: boolean): Promise<void> {
@@ -306,12 +331,18 @@ export class DesignAppSaveWatcher {
     const app: AppWatch = { workspaceId, appRoot, generation, roots: [], folders: new Map(), burst: null, closed: false, logged: false };
     this.apps.set(key, app);
     try {
+      // S314: a running app whose folder can't be resolved or held gives up out loud, like a cap.
       const workspace = await this.deps.workspaceRoot(workspaceId);
-      if (!workspace || !current()) return;
+      if (!current()) return;
+      if (!workspace) {
+        this.giveUp(app, "workspace");
+        return;
+      }
       const workspaceReal = await fs.realpath(workspace);
       const root = await confinedFolder(workspaceReal, appRoot);
-      if (!root || !current()) {
-        if (current()) this.shut(app);
+      if (!current()) return;
+      if (refusal(root)) {
+        this.giveUp(app, root.refused);
         return;
       }
       const candidates: Root[] = [root];
@@ -321,8 +352,15 @@ export class DesignAppSaveWatcher {
           if (!current()) return;
           if (aliasPathShapeRefused(alias) || aliasTargetRefused(alias)) continue;
           const confined = await confinedFolder(workspaceReal, alias);
+          if (!current()) return;
+          // An alias that names no folder to watch is skipped as S174 says; one that couldn't be checked ends the watch.
+          if (refusal(confined)) {
+            if (confined.config) continue;
+            this.giveUp(app, confined.refused);
+            return;
+          }
           // The workspace root itself is never an alias.
-          if (confined && confined.relative !== ".") candidates.push(confined);
+          if (confined.relative !== ".") candidates.push(confined);
         }
       }
       if (!current()) return;
@@ -341,8 +379,8 @@ export class DesignAppSaveWatcher {
       } else {
         for (const kept of app.roots) if (!this.watchFolder(app, kept.absolute, kept.relative, 0, true)) return;
       }
-    } catch {
-      if (current()) this.shut(app);
+    } catch (error) {
+      if (current()) this.giveUp(app, codeOf(error));
     } finally {
       // Closed meanwhile: nothing it opened stays open.
       if (!current()) this.shut(app);
