@@ -2499,7 +2499,7 @@ test("elementSource refuses a Bot's chat and a chat out of design mode", async (
   const { invoke } = await elementSourceFixture(t, {
     chats: {
       "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true },
-      "chat-2": { id: "chat-2", workspaceId: "workspace-1", designMode: false },
+      "chat-2": { id: "chat-2", workspaceId: "workspace-1" },
       "chat-3": { id: "chat-3", workspaceId: "workspace-1", designMode: true, botId: "bot-1" },
     },
   });
