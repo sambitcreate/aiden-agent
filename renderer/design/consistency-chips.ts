@@ -30,7 +30,7 @@ function refuse(target: Target, answer: "already" | "full", message = FULL_MESSA
   toast.info(message);
 }
 
-/** Update code or Update DESIGN.md on a drift row. The other direction for the same token replaces the first. */
+/** Update code or Update DESIGN.md on a drift row. The other direction for the same drift (S280: token, variable and values) replaces the first. */
 export function addDriftChip(target: Target & { drift: ConsistencyDrift; direction: DesignDriftChip["direction"] }): void {
   const ticket = designElementChipTicket(target.chatId);
   const { drift } = target;

@@ -9,7 +9,8 @@
 
 import * as React from "react";
 import { Button } from "../components/ui";
-import type { ConsistencyDrift, ConsistencyResults, OffScaleExample, OffScaleGroup, SkippedReason } from "../shared/design-canvas/consistency";
+import { driftKey } from "../shared/design-canvas/code-drift";
+import { offScaleKey, type ConsistencyDrift, type ConsistencyResults, type OffScaleExample, type OffScaleGroup, type SkippedReason } from "../shared/design-canvas/consistency";
 import { tokenColorToHex, type ScanProperty } from "../shared/design-canvas/design-tokens";
 
 export type DesignConsistencyPanelProps = {
@@ -56,9 +57,24 @@ const REASON_WORDS: Record<SkippedReason, string> = {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
+/** How many entries share each name, so split rows (S280, S281) can say what sets them apart. */
+function counts<T>(items: readonly T[], nameOf: (item: T) => string): Map<string, number> {
+  const seen = new Map<string, number>();
+  for (const item of items) seen.set(nameOf(item), (seen.get(nameOf(item)) ?? 0) + 1);
+  return seen;
+}
+
+const groupWords = (group: OffScaleGroup) => `${group.value} ${PROPERTY_WORDS[group.property]}`;
+
 export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onShow, onDrift, onFixAll, onAddGroup }: DesignConsistencyPanelProps) {
   const found = results ? results.groups.length + results.drifts.length : 0;
   const offScaleId = React.useId();
+  const driftNames = counts(results?.drifts ?? [], (drift) => drift.token);
+  const groupNames = counts(results?.groups ?? [], groupWords);
+  // A drift split by live value names its variable and value; a group split by judgement, its nearest token.
+  const driftName = (drift: ConsistencyDrift) => ((driftNames.get(drift.token) ?? 0) > 1 ? `${drift.token} (${drift.cssVar} ${drift.liveValue})` : drift.token);
+  const groupName = (group: OffScaleGroup) =>
+    (groupNames.get(groupWords(group)) ?? 0) > 1 ? `${groupWords(group)} (${group.nearest ? `nearest ${group.nearest.name}` : "no nearest token"})` : groupWords(group);
   return (
     <section aria-label="Consistency checks" aria-busy={running || undefined} className="flex flex-col gap-4 py-1">
       {results ? (
@@ -92,7 +108,7 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
       {results && results.drifts.length > 0 ? (
         <Group title="Code drift">
           {results.drifts.map((drift) => (
-            <Row key={`${drift.appRoot}\u0000${drift.token}\u0000${drift.cssVar}`}>
+            <Row key={`${drift.appRoot}\u0000${driftKey(drift)}`}>
               <span className="flex min-w-0 items-baseline gap-1.5">
                 <span className="min-w-0 break-all font-mono text-small text-primary">{drift.token}</span>
                 <span className="shrink-0 rounded-pill bg-status-warning-surface px-1.5 text-mini text-status-warning">Drift</span>
@@ -105,10 +121,10 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
                 <span className="min-w-0 break-all text-tertiary">{drift.cssVar}</span>
               </span>
               <Actions>
-                <Button variant="muted" size="small" aria-label={`Update code: ${drift.token}`} onClick={() => onDrift(drift, "code")}>
+                <Button variant="muted" size="small" aria-label={`Update code: ${driftName(drift)}`} onClick={() => onDrift(drift, "code")}>
                   Update code
                 </Button>
-                <Button variant="muted" size="small" aria-label={`Update DESIGN.md: ${drift.token}`} onClick={() => onDrift(drift, "design-md")}>
+                <Button variant="muted" size="small" aria-label={`Update DESIGN.md: ${driftName(drift)}`} onClick={() => onDrift(drift, "design-md")}>
                   Update DESIGN.md
                 </Button>
               </Actions>
@@ -128,9 +144,9 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
               <Group key={title} title={title} level={4}>
                 {groups.map((group) => {
                   const where = group.examples[0] ? titleOf(group.examples[0].frameId) : "";
-                  const what = `${group.value} ${PROPERTY_WORDS[group.property]}`;
+                  const what = groupName(group);
                   return (
-                    <Row key={`${group.appRoot}\u0000${group.property}\u0000${group.value}`}>
+                    <Row key={offScaleKey(group)}>
                       <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 font-mono text-small text-primary">
                         <Value text={group.value} />
                         {properties.length > 1 ? <span className="font-sans text-tertiary">{PROPERTY_WORDS[group.property]}</span> : null}

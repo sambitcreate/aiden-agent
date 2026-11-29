@@ -72,6 +72,11 @@ function judge(property: ScanProperty, value: string, set: TokenSet): { judgemen
   return px === null ? null : { judgement: judgeLength(px, scale), source: scale.source };
 }
 
+/** An off-scale group's identity (S281): where, what, and how it was judged. */
+export function offScaleKey(group: Pick<OffScaleGroup, "appRoot" | "property" | "value" | "source"> & { nearest?: { name: string; text: string } }): string {
+  return [group.appRoot, group.property, group.value, group.source, group.nearest?.name ?? "", group.nearest?.text ?? ""].join("\u0000");
+}
+
 /** The check's results: merged, judged, sorted by count and capped (S224). */
 export function consistencyResults(input: {
   frames: readonly CheckedFrame[];
@@ -81,7 +86,9 @@ export function consistencyResults(input: {
   now: number;
 }): ConsistencyResults {
   // Each frame's groups are judged against that frame's set (its own variables
-  // and scheme), then the off-scale ones merge by (appRoot, property, value).
+  // and scheme), then the off-scale ones merge by (appRoot, property, value)
+  // and judgement (S281): a value whose nearest token differs by frame is a
+  // row per judgement, each with only its own frames' counts and examples.
   const merged = new Map<string, OffScaleGroup>();
   let truncated = false;
   for (const frame of input.frames) {
@@ -91,10 +98,10 @@ export function consistencyResults(input: {
     for (const group of frame.groups) {
       const judged = judge(group.property, group.value, set);
       if (!judged || judged.judgement.on) continue;
-      const key = `${frame.appRoot}\u0000${group.property}\u0000${group.value}`;
+      const nearest = judged.judgement.nearest;
+      const key = offScaleKey({ appRoot: frame.appRoot, property: group.property, value: group.value, source: judged.source, nearest });
       let entry = merged.get(key);
       if (!entry) {
-        const nearest = judged.judgement.nearest;
         entry = {
           appRoot: frame.appRoot,
           property: group.property,

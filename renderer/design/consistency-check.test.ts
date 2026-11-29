@@ -235,6 +235,18 @@ test("a route whose page has no variables doesn't count DESIGN.md's tokens as un
   assert.deepEqual(results.drifts, []);
 });
 
+test("5a (S282): tokens used as variables on different routes are all used; only a token no route defines counts as not a variable", async () => {
+  const doc = canvas(app("home", { y: 0 }), app("tokens", { y: 400 }));
+  const reply: DesignSystemReply = { ...DESIGN_MD, tokens: [...(DESIGN_MD as { tokens: unknown[] }).tokens, { path: "colors.secondary", kind: "color", value: "#6C7278" }] } as DesignSystemReply;
+  const { api } = fakeApi(reply);
+  const fake = fakeRequest({
+    vars: (frameId) => (frameId === "home" ? [{ name: "--color-primary", value: "#1a1c1e" }] : [{ name: "--spacing-md", value: "16px" }]),
+  });
+  const results = await runConsistencyCheck({ ticket: consistencyTicket("chat-1", "workspace-1", "page-1"), doc, frameIds: "page", skippedReason: live(), api, request: fake.request });
+  assert.ok(results);
+  assert.equal(results.notAsVariables, 1, "colors.primary is a variable on home and spacing.md on tokens; only colors.secondary is on neither");
+});
+
 test("results belong to the workspace they were checked in: another workspace's page of the same id never shows them, and a move forgets them", async () => {
   const { api } = fakeApi();
   const fake = fakeRequest();

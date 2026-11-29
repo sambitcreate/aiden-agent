@@ -240,7 +240,7 @@ export async function runConsistencyCheck(input: {
     const path = reply && !("error" in reply) && reply.status === "ok" ? reply.path : undefined;
     if (!path || tokens.length === 0) continue;
     const lists: CodeDrift[][] = [];
-    let notAsVariables: number | null = null;
+    const unusedOn: string[][] = [];
     // A page with no variables at all (a route without the app's token CSS)
     // says nothing about which tokens the app uses as variables.
     const withVars = rootReads.some(hasVars) ? rootReads.filter(hasVars) : rootReads;
@@ -254,16 +254,24 @@ export async function runConsistencyCheck(input: {
         frameId: read.frame.id,
       });
       lists.push(found.drifts);
-      // A token used as a variable on any checked page counts as used.
-      notAsVariables = notAsVariables === null ? found.notAsVariables : Math.min(notAsVariables, found.notAsVariables);
+      // A token used as a variable on any checked page counts as used (S282):
+      // unused is what no page defines, the intersection of each page's.
+      unusedOn.push(found.unused);
     }
-    if (lists.length > 0) drifts.set(root, { path, drifts: mergeDrifts(lists), notAsVariables: notAsVariables ?? 0 });
+    if (lists.length > 0) drifts.set(root, { path, drifts: mergeDrifts(lists), notAsVariables: unusedOnEvery(unusedOn) });
   }
 
   const found = consistencyResults({ frames: checked, skipped, tokenSets, drifts, now: (input.now ?? Date.now)() });
   keep(ticket, found);
   if (input.person) void Promise.resolve().then(() => api.driftChecked(ticket.chatId, driftCount(found))).catch(() => undefined);
   return found;
+}
+
+/** How many token paths every page lists as unused. */
+function unusedOnEvery(pages: readonly string[][]): number {
+  const [first, ...rest] = pages;
+  if (!first) return 0;
+  return new Set(first.filter((path) => rest.every((page) => page.includes(path)))).size;
 }
 
 /** Test-only: forgets every ticket and result. */

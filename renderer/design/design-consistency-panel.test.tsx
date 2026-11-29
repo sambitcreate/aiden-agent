@@ -76,6 +76,17 @@ test("drifts list both values, the variable, Update code and Update DESIGN.md", 
   assert.deepEqual(calls, [["drift", drift, "code"], ["drift", drift, "design-md"]]);
 });
 
+test("5a (S280, S281): split rows of one token or one value each name what sets them apart and act on their own entry", () => {
+  const pricing = { ...drift, liveValue: "#222222", frames: ["app-2"] };
+  const odd = group({ source: "css-vars", nearest: { name: "--spacing-sm", text: "12px" }, examples: [example({ frameId: "app-2", route: "/odd" })] });
+  const { panel, calls } = mount({ results: results({ drifts: [drift, pricing], groups: [group(), odd] }) });
+  fireEvent.click(within(panel).getByRole("button", { name: "Update code: colors.primary (--color-primary #222222)" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Update DESIGN.md: colors.primary (--color-primary #1b1c1e)" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Add to chat: 13px padding (nearest --spacing-sm)" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Show 13px padding (nearest spacing.md) on Pricing" }));
+  assert.deepEqual(calls, [["drift", pricing, "code"], ["drift", drift, "design-md"], ["add", odd], ["show", example(), group()]]);
+});
+
 test("off-scale groups are grouped by property with Show and Add to chat", () => {
   const { panel, calls } = mount();
   const offScale = within(panel).getByRole("region", { name: "Off scale" });
