@@ -202,8 +202,11 @@ private struct AidenGalleryGit: View {
                 AidenGitReviewFile(path: "Tests/UploaderTests.swift", change: .added, additions: 41, deletions: 0),
                 AidenGitReviewFile(path: "docs/old-notes.md", change: .deleted, additions: 0, deletions: 12),
             ],
-            included: $included,
+            included: included,
             message: $message,
+            onToggleFile: { file in
+                if included.contains(file.id) { included.remove(file.id) } else { included.insert(file.id) }
+            },
             onCommit: {}
         )
     }

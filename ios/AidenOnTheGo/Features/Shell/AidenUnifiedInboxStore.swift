@@ -211,8 +211,9 @@ final class AidenUnifiedInboxStore {
 
     /// The Workspaces tab under `filter`: each listed machine's workspaces by
     /// name, less those archived on this device, in the strip's order. A machine
-    /// hidden from the Inbox is listed too.
+    /// hidden from the Inbox is listed too. Archived lists only those archived.
     func workspaceSections(
+        _ scope: AidenWorkspacesListScope = .active,
         isArchived: (_ instanceId: String, _ workspaceId: String) -> Bool
     ) -> [AidenMachineSection<AidenMachineWorkspaceRow>] {
         AidenMachineSection.grouped(
@@ -222,12 +223,34 @@ final class AidenUnifiedInboxStore {
                     instanceId: label.instanceId,
                     deviceId: connection.installation.deviceId,
                     workspaces: connection.workspaces,
+                    archived: scope == .archived,
                     isArchived: { isArchived(label.instanceId, $0) }
                 )
                 return (instanceId: label.instanceId, rows: rows)
             },
             filter: filter
         )
+    }
+
+    /// The machines the Workspaces tab draws from under `filter`, with or
+    /// without rows yet: a machine still bringing its first list has no
+    /// section under All, but it still holds the list's skeletons.
+    var workspaceMachineIDs: [String] {
+        roster.tabMachines.map(\.instanceId).filter { instanceId in
+            switch filter {
+            case .all: true
+            case .machine(let shown): instanceId == shown
+            }
+        }
+    }
+
+    /// How far each of `workspaceMachineIDs` has got with its workspace list.
+    func workspaceHostLoads() -> [AidenWorkspacesListPlaceholder.HostLoad] {
+        workspaceMachineIDs.compactMap { instanceId in
+            hosts.connection(for: instanceId).map {
+                .init(connectionState: $0.connectionState, hasLoadedWorkspaces: !$0.workspaces.isEmpty)
+            }
+        }
     }
 
     // MARK: Acting on rows

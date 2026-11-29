@@ -368,15 +368,16 @@ struct AidenMachineWorkspaceRow: Identifiable, Equatable {
     let workspace: AidenWorkspace
 
     /// What one machine lists: its workspaces with a page of their own, less
-    /// those archived on this device, by name.
+    /// those archived on this device, by name. `archived` lists only those.
     static func rows(
         instanceId: String,
         deviceId: String,
         workspaces: [AidenWorkspace],
+        archived: Bool = false,
         isArchived: (String) -> Bool
     ) -> [Self] {
         AidenNoWorkspace.choices(workspaces)
-            .filter { !isArchived($0.id) }
+            .filter { isArchived($0.id) == archived }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { Self(id: AidenHostObjectID(instanceId: instanceId, deviceId: deviceId, objectId: $0.id), workspace: $0) }
     }
