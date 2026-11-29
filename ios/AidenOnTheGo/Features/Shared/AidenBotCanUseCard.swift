@@ -28,7 +28,9 @@ struct AidenBotCapabilityItem: Identifiable, Equatable, Sendable {
     let id: String
     let symbol: String
     let title: String
-    let access: AidenBotCapabilityAccess
+    /// Nil when the page doesn't know whether it asks first: the row shows
+    /// the name alone rather than guess.
+    let access: AidenBotCapabilityAccess?
 }
 
 /// A Bot profile's "Can use" section: each tool with its access at the
@@ -53,10 +55,12 @@ struct AidenBotCanUseCard: View {
                 AidenSettingsRow(icon: "hand.raised", title: "Nothing yet", subtitle: "This Bot only chats.")
             }
             ForEach(shown) { item in
-                if let tone = item.access.tone {
-                    AidenSettingsRow(icon: item.symbol, title: "\(item.title)", accessory: .chip(item.access.title, tone: tone))
+                if let access = item.access, let tone = access.tone {
+                    AidenSettingsRow(icon: item.symbol, title: "\(item.title)", accessory: .chip(access.title, tone: tone))
+                } else if let access = item.access {
+                    AidenSettingsRow(icon: item.symbol, title: "\(item.title)", accessory: .value(access.title))
                 } else {
-                    AidenSettingsRow(icon: item.symbol, title: "\(item.title)", accessory: .value(item.access.title))
+                    AidenSettingsRow(icon: item.symbol, title: "\(item.title)")
                 }
             }
             if let onManage {

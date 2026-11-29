@@ -555,6 +555,11 @@ enum AidenDemoHosts {
             installation.serverCapabilities? += [.runsObserve, .runsControl]
             installation.serverFeatures.append(AidenServer.phoneRunControlFeature)
         }
+        if AidenDemoBotProfile.pauses {
+            // Revision 37: the Mac takes Pause and Resume, for the Bot profile.
+            installation.deviceCapabilities.append(.botHandoffs)
+            installation.serverCapabilities?.append(.botHandoffs)
+        }
         if AidenDemoAgentSlider.isRequested {
             // Revision 70: the Mac offers the Agent Slider and this phone holds it.
             installation.deviceCapabilities.append(.chatAgentSlider)

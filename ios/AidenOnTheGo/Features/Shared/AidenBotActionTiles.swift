@@ -46,6 +46,9 @@ struct AidenBotActionTiles: View {
 private struct AidenBotActionTileButton: View {
     let tile: AidenBotActionTile
     let isStacked: Bool
+    /// Every symbol takes the same height, so a tall glyph (a raised hand)
+    /// never pushes its title below its neighbours'.
+    @ScaledMetric(relativeTo: .title3) private var symbolHeight: CGFloat = 26
 
     var body: some View {
         Button(action: tile.action) {
@@ -60,6 +63,7 @@ private struct AidenBotActionTileButton: View {
                 VStack(spacing: AidenSpacing.xs) {
                     Image(systemName: tile.symbol)
                         .font(.title3)
+                        .frame(height: symbolHeight)
                         .accessibilityHidden(true)
                     Text(tile.title)
                         .lineLimit(1)

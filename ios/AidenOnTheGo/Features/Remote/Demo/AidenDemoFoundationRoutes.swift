@@ -88,6 +88,17 @@ enum AidenDemoFull {
         if AidenDemoBotUX.isRequested {
             // The revision 61 screens read per-Bot routes for the second Bot too.
             AidenDemoBotUX.register(instanceId: id, botId: host.botId, responder: responder)
+        } else {
+            // The Bot profile: Can use, routines that switch, and optionally Pause.
+            AidenDemoBotProfile.register(
+                instanceId: id,
+                botIds: [scoutBotId, host.botId],
+                scoutBotId: scoutBotId,
+                routines: Dictionary(grouping: routines(host: host, now: now), by: \.botId)
+                    .mapValues { $0.map { $0.object(host: host, now: now) } },
+                scoutDetail: baseBotDetail,
+                responder: responder
+            )
         }
         responder.reply(instanceId: id, path: "/workspaces", status: 200, json: workspaces(base: baseWorkspaces, now: now))
         let scale = host.scale

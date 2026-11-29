@@ -36,6 +36,9 @@ struct AidenBotProfileHeader: View {
     var line: String?
     var state: AidenBotAvatarState?
     var avatarSize: CGFloat = 96
+    /// Draws the avatar instead of the semantic one, at the size given: a
+    /// Bot's own photo. The wash still takes the semantic colour.
+    var avatarContent: ((CGFloat) -> AnyView)?
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
@@ -46,26 +49,33 @@ struct AidenBotProfileHeader: View {
         name: String,
         line: String? = nil,
         state: AidenBotAvatarState? = nil,
-        avatarSize: CGFloat = 96
+        avatarSize: CGFloat = 96,
+        avatarContent: ((CGFloat) -> AnyView)? = nil
     ) {
         self.avatar = avatar
         self.name = name
         self.line = line
         self.state = state
         self.avatarSize = avatarSize
+        self.avatarContent = avatarContent
     }
 
     var body: some View {
         let wash = Color(aidenHex: AidenBotTint.washHex(avatar.recipe.color, palette: palette, isDark: colorScheme == .dark))
         let page = AidenSettingsTokens.pageBackground(palette)
+        let size = min(avatarSize * avatarScale, avatarSize * 1.6)
         VStack(spacing: AidenSpacing.m) {
-            AidenBotSemanticAvatarView(
-                avatar: avatar,
-                name: name,
-                size: min(avatarSize * avatarScale, avatarSize * 1.6),
-                isDecorative: true,
-                state: state
-            )
+            if let avatarContent {
+                avatarContent(size)
+            } else {
+                AidenBotSemanticAvatarView(
+                    avatar: avatar,
+                    name: name,
+                    size: size,
+                    isDecorative: true,
+                    state: state
+                )
+            }
             VStack(spacing: AidenSpacing.xs) {
                 Text(verbatim: name)
                     .aidenType(.statHero)

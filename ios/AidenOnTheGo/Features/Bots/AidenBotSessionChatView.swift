@@ -104,6 +104,8 @@ struct AidenBotSessionChatView: View {
     @State private var settledAvatar: AidenBotAvatarState = .idle
     /// The profile sheet opens straight to Memory (from "Saved to memory").
     @State private var profileOpensMemory = false
+    /// The profile's Voice tile: dictation starts once the chat is back.
+    @State private var startsVoiceOnReturn = false
     @State private var isShowingAdvanced = false
     @State private var isConfirmingDelete = false
     /// An Advanced Save that didn't reach the Mac after Advanced closed (R15).
@@ -242,6 +244,13 @@ struct AidenBotSessionChatView: View {
 
     private var canCompose: Bool { AidenBotSessionModel.canCompose(on: ownerConnection) }
 
+    /// Whether the mic in this chat's composer would start now.
+    private var canStartVoice: Bool {
+        guard let model, !composerSession.isVoiceBusy else { return false }
+        let controls = model.composerControls(connection: ownerConnection, hasContent: composerSession.hasContent)
+        return controls.offersMic && controls.micIsEnabled
+    }
+
     /// Answering a Bot's tool approval needs `approval:respond` beside Bot write.
     private var canRespondToApprovals: Bool {
         canWrite && ownerConnection?.installation.hasNegotiatedAccess(to: .approvalRespond) == true
@@ -366,7 +375,8 @@ struct AidenBotSessionChatView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingProfile, onDismiss: { profileOpensMemory = false }) {
+        // The profile is pushed over the chat; Chat and Voice come back to it.
+        .navigationDestination(isPresented: $isShowingProfile) {
             if let bot {
                 tools.profile(
                     bot,
@@ -375,9 +385,22 @@ struct AidenBotSessionChatView: View {
                     onDeleted: {
                         isShowingProfile = false
                         dismiss()
-                    }
+                    },
+                    onChat: { isShowingProfile = false },
+                    onVoice: canStartVoice ? {
+                        startsVoiceOnReturn = true
+                        isShowingProfile = false
+                    } : nil
                 )
             }
+        }
+        .onChange(of: isShowingProfile) { _, showing in
+            guard !showing else { return }
+            profileOpensMemory = false
+            guard startsVoiceOnReturn else { return }
+            startsVoiceOnReturn = false
+            guard canStartVoice, !composerSession.isRecording else { return }
+            Task { await composerSession.toggleVoice() }
         }
         .navigationDestination(isPresented: $isShowingAdvanced) {
             // "Set up" and "Advanced" land here; a saved model or access
@@ -2221,7 +2244,9 @@ struct AidenBotSessionTools {
         _ bot: AidenBotSummary,
         opensMemory: Bool,
         onChanged: @escaping () -> Void,
-        onDeleted: @escaping () -> Void
+        onDeleted: @escaping () -> Void,
+        onChat: @escaping () -> Void = {},
+        onVoice: (() -> Void)? = nil
     ) -> AidenBotProfileView {
         AidenBotProfileView(
             coordinator: coordinator,
@@ -2229,7 +2254,10 @@ struct AidenBotSessionTools {
             initialSummary: bot,
             onChanged: onChanged,
             onDeleted: onDeleted,
-            opensMemory: opensMemory
+            showsDismissButton: false,
+            opensMemory: opensMemory,
+            onChat: onChat,
+            onVoice: onVoice
         )
     }
 
