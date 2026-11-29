@@ -22,6 +22,7 @@ import {
   type DesignMdExportFormat,
   type DesignMdFinding,
   type DesignMdLintResult,
+  type DesignMdTypographyParts,
   type LintFailureStatus,
 } from "./lint-client.js";
 import type { DesignMdSource, LocatedDesignMd } from "./locate.js";
@@ -41,7 +42,19 @@ const DEFAULT_MAX_ENTRIES = 16;
 export const DESIGN_MD_TIMED_OUT_RETRY_MS = 5 * 60_000;
 const UNRESOLVED_REF = /^\{[^}]+\}$/;
 
-export type DesignMdToken = { path: string; kind: string; value: string };
+/** `parts` only on typography levels, each part cut to 200 characters (S229). */
+export type DesignMdToken = { path: string; kind: string; value: string; parts?: DesignMdTypographyParts };
+const TYPOGRAPHY_PARTS = ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing"] as const;
+
+function cutParts(parts: unknown): DesignMdTypographyParts | undefined {
+  if (!parts || typeof parts !== "object") return undefined;
+  const out: DesignMdTypographyParts = {};
+  for (const key of TYPOGRAPHY_PARTS) {
+    const value = (parts as Record<string, unknown>)[key];
+    if (typeof value === "string" && value) out[key] = cut(value, MAX_VALUE_CHARS);
+  }
+  return out;
+}
 export type DesignMdSummary = { errors: number; warnings: number; infos: number };
 
 type FileFields = { path: string; source: DesignMdSource };
@@ -132,7 +145,16 @@ function okState(result: DesignMdLintResult, hash: string): Omit<DesignMdOkState
   const withAiden = withAidenFindings(result);
   const tokens = withAiden.symbols
     .flatMap(([key, value]): DesignMdToken[] =>
-      "unresolved" in value ? [] : [{ path: cut(key, MAX_VALUE_CHARS), kind: value.kind, value: cut(value.text, MAX_VALUE_CHARS) }],
+      "unresolved" in value
+        ? []
+        : [
+            {
+              path: cut(key, MAX_VALUE_CHARS),
+              kind: value.kind,
+              value: cut(value.text, MAX_VALUE_CHARS),
+              ...(value.kind === "typography" && value.parts ? { parts: cutParts(value.parts) } : {}),
+            },
+          ],
     )
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return {

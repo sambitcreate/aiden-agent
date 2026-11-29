@@ -380,6 +380,7 @@ import {
 import type { DesignChatView } from "../shared/design-canvas/view";
 import type { AppRouteList } from "../shared/design-canvas/app-routes";
 import type { AppDevice } from "../shared/design-canvas/app-devices";
+import type { DesignMdTokenWire } from "../shared/design-canvas/design-tokens";
 
 /** 3c (S95): why a page can't be copied or trashed (main's `AppPageRefusal`). */
 export type DesignAppPageRefusal =
@@ -2801,26 +2802,32 @@ export type DesignCanvasUpdate = { workspaceId: string; chatId: string; revision
 /** `designCanvas:focus`: Aiden shows a page or frames to one chat. `focusId` orders Aiden's page changes; `own` marks the person's own placement. */
 export type DesignCanvasFocusRequest = { chatId: string; frameIds: string[]; pageId?: string; focusId?: number; own?: true };
 
+/** `designCanvas:designSystem`'s reply (S41, S228). */
+export type DesignSystemReply =
+  | {
+      status: string;
+      appRoot: string;
+      path?: string;
+      hash?: string;
+      tokens?: DesignMdTokenWire[];
+      summary?: { errors: number; warnings: number; infos: number };
+      sections?: string[];
+      findings?: { severity: string; rule?: string; path?: string; message: string }[];
+    }
+  | { error: "unavailable" };
+
 /** The workspace design canvas, through one of its chats. Available only while design mode's flag is on. */
 export const designCanvasApi = {
   getDesignCanvas: (chatId: string) => invoke<DesignCanvas>("designCanvas:get", chatId),
   /**
-   * The app's DESIGN.md, read only: its status, counts, sections and at most
-   * 50 findings. `unavailable` unless the live design flag is on and this is
-   * an attended chat in a workspace folder. No UI reads it yet (Phase 5 will).
+   * The app's DESIGN.md, read only: its status, counts, sections, at most 50
+   * findings and, when `ok`, its content hash and (at most 300) tokens. The
+   * inspector and the consistency check read it (Phase 5a, S228). `unavailable`
+   * unless the live design flag is on and this is an attended chat in a
+   * workspace folder.
    */
   designSystem: (chatId: string, appRoot?: string) =>
-    invoke<
-      | {
-          status: string;
-          appRoot: string;
-          path?: string;
-          summary?: { errors: number; warnings: number; infos: number };
-          sections?: string[];
-          findings?: { severity: string; rule?: string; path?: string; message: string }[];
-        }
-      | { error: "unavailable" }
-    >("designCanvas:designSystem", appRoot === undefined ? { chatId } : { chatId, appRoot }),
+    invoke<DesignSystemReply>("designCanvas:designSystem", appRoot === undefined ? { chatId } : { chatId, appRoot }),
   /** A page's file or an artifact's HTML, for the side panel's Code and Tweaks tabs. */
   designFrameSource: (chatId: string, frameId: string) =>
     invoke<{ text: string; truncated: boolean } | { error: "unavailable" | "missing" }>("designCanvas:source", chatId, frameId),

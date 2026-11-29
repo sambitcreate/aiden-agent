@@ -99,6 +99,20 @@ test("read returns status, path and counts outside the fence, and tokens and sec
   assert.ok(!text.split("\n")[0]!.includes("colors.primary"));
 });
 
+test("design_system read's answer is unchanged by typography parts", async (t) => {
+  const ws = await withWorkspace(t);
+  await writeFile(path.join(ws, "DESIGN.md"), await fixture("valid.md"));
+  const [block] = fences(await call(tool(ws), { action: "read" }));
+  const data = JSON.parse(block!.body) as { tokens: Array<Record<string, unknown>> };
+  // The answer before 5a, for valid.md: three fields per token, typography as one string.
+  assert.deepEqual(data.tokens.find((token) => token.path === "typography.body"), {
+    path: "typography.body",
+    kind: "typography",
+    value: "fontFamily: Inter; fontSize: 16px; fontWeight: 400",
+  });
+  for (const token of data.tokens) assert.deepEqual(Object.keys(token).sort(), ["kind", "path", "value"]);
+});
+
 test("a DESIGN.md whose prose, headings and token names hold instructions reaches Aiden only fenced", async (t) => {
   const ws = await withWorkspace(t);
   await writeFile(

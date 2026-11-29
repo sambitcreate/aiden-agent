@@ -321,6 +321,34 @@ test("tokens are flat, sorted and capped at 300 with truncated; long values are 
   });
 });
 
+test("token parts are cut to 200 characters, and tokens without parts have none", async () => {
+  await withWorkspace(async (ws) => {
+    const family = "F".repeat(300);
+    await writeFile(
+      path.join(ws, "DESIGN.md"),
+      `---\nname: Parts\ncolors:\n  primary: "#1A1C1E"\ntypography:\n  aaa:\n    fontFamily: ${family}\n    fontSize: 16px\n    letterSpacing: -0.01em\n---\n\n## Overview\n`,
+    );
+    const state = ok(await countingReader().reader.read(ws, at("DESIGN.md")));
+    const typography = state.tokens.find((token) => token.path === "typography.aaa")!;
+    assert.equal(typography.parts?.fontFamily?.length, 200);
+    assert.ok(typography.parts?.fontFamily?.startsWith("FFF"));
+    assert.equal(typography.parts?.fontSize, "16px");
+    assert.equal(typography.parts?.letterSpacing, "-0.01em");
+    assert.deepEqual(state.tokens.find((token) => token.path === "colors.primary"), { path: "colors.primary", kind: "color", value: "#1a1c1e" });
+  });
+});
+
+test("300 tokens stay the bound when they're typography levels with parts", async () => {
+  await withWorkspace(async (ws) => {
+    const levels = Array.from({ length: 320 }, (_, index) => `  t${String(index).padStart(3, "0")}:\n    fontSize: ${index + 1}px`);
+    await writeFile(path.join(ws, "DESIGN.md"), `---\nname: Many\ntypography:\n${levels.join("\n")}\n---\n\n## Overview\n`);
+    const state = ok(await countingReader().reader.read(ws, at("DESIGN.md")));
+    assert.equal(state.tokens.length, 300);
+    assert.equal(state.truncated, true);
+    assert.deepEqual(state.tokens[0]?.parts, { fontSize: "1px" });
+  });
+});
+
 test("a file read reports design_md_linted once per new content, bucketed", async () => {
   await withWorkspace(async (ws) => {
     const events: Array<[string, unknown]> = [];

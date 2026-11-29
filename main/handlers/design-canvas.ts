@@ -47,7 +47,7 @@ import { ARTIFACT_FRAME_BOX } from "../services/design-canvas/artifact-frames.js
 import type { DesignGrantRegistry } from "../services/design-canvas/grants.js";
 import { readCanvasConfig } from "../services/design-canvas/canvas-config.js";
 import { locateDesignMd, type DesignAppRoots } from "../services/design-canvas/design-md/locate.js";
-import type { DesignMdReader, DesignMdSummary } from "../services/design-canvas/design-md/reader.js";
+import type { DesignMdReader, DesignMdSummary, DesignMdToken } from "../services/design-canvas/design-md/reader.js";
 import { checkedAppRoot } from "../services/design-canvas/design-md/tool.js";
 import { designTurnPages, type DesignCanvasViews } from "../services/design-canvas/views.js";
 import { validateGenerativeUiHtml } from "../services/generative-ui-html.js";
@@ -217,6 +217,9 @@ export type DesignCanvasDesignSystemResult =
       status: string;
       appRoot: string;
       path?: string;
+      /** Phase 5a (S228): the content hash and the reader's (at most 300) tokens, on `ok` only. */
+      hash?: string;
+      tokens?: DesignMdToken[];
       summary?: DesignMdSummary;
       sections?: string[];
       findings?: { severity: string; rule?: string; path?: string; message: string }[];
@@ -1379,6 +1382,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       status: "ok",
       appRoot: app,
       path: state.path,
+      hash: state.hash,
+      tokens: state.tokens,
       summary: state.summary,
       sections: state.sections,
       findings: state.findings.slice(0, DESIGN_SYSTEM_MAX_FINDINGS).map((finding) => ({

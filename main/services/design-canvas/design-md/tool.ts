@@ -291,7 +291,9 @@ export function createDesignSystemTool(deps: DesignSystemToolDeps): AgentTool {
             );
           }
           const sections = state.sections.slice(0, MAX_SECTIONS);
-          const data = boundedLists(sections, state.omitted, state.tokens);
+          // Parts are for the canvas and `design_inspect` only: `read`'s answer keeps three fields per token (S255).
+          const tokens = state.tokens.map(({ path: tokenPath, kind, value }) => ({ path: tokenPath, kind, value }));
+          const data = boundedLists(sections, state.omitted, tokens);
           return answer(
             { ...stateHead(state, root), truncated: state.truncated || data.cut, sectionCount: state.sections.length },
             fenceAsData(`DESIGN.md tokens and sections from ${JSON.stringify(state.path)}`, data.json),

@@ -25,6 +25,7 @@ import type {
   DesignMdExportResult,
   DesignMdLintResult,
   DesignMdSymbolValue,
+  DesignMdTypographyParts,
   DesignMdWorkerRequest,
 } from "./lint-client.js";
 
@@ -44,14 +45,31 @@ function symbolValue(value: ResolvedValue): DesignMdSymbolValue {
   }
   if (value.type === "color") return { kind: "color", text: value.hex };
   if (value.type === "dimension") return { kind: "dimension", text: dimensionText(value) ?? "" };
+  // `text` stays the one string `design_system read` has always shown; the
+  // parts carry each field apart, letter spacing included (S229).
   const parts: string[] = [];
-  if (value.fontFamily !== undefined) parts.push(`fontFamily: ${value.fontFamily}`);
+  const fields: DesignMdTypographyParts = {};
+  if (value.fontFamily !== undefined) {
+    parts.push(`fontFamily: ${value.fontFamily}`);
+    fields.fontFamily = String(value.fontFamily);
+  }
   const size = dimensionText(value.fontSize);
-  if (size) parts.push(`fontSize: ${size}`);
-  if (value.fontWeight !== undefined) parts.push(`fontWeight: ${value.fontWeight}`);
+  if (size) {
+    parts.push(`fontSize: ${size}`);
+    fields.fontSize = size;
+  }
+  if (value.fontWeight !== undefined) {
+    parts.push(`fontWeight: ${value.fontWeight}`);
+    fields.fontWeight = String(value.fontWeight);
+  }
   const lineHeight = dimensionText(value.lineHeight);
-  if (lineHeight) parts.push(`lineHeight: ${lineHeight}`);
-  return { kind: "typography", text: parts.join("; ") };
+  if (lineHeight) {
+    parts.push(`lineHeight: ${lineHeight}`);
+    fields.lineHeight = lineHeight;
+  }
+  const letterSpacing = dimensionText(value.letterSpacing);
+  if (letterSpacing) fields.letterSpacing = letterSpacing;
+  return { kind: "typography", text: parts.join("; "), parts: fields };
 }
 
 function omittedSections(state: DesignSystemState): DesignMdLintResult["omitted"] {

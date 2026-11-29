@@ -57,6 +57,23 @@ test("the worker reports what the fixtures hold", async () => {
   assert.ok(!motion.symbols.some(([key]) => key.startsWith("motion.")));
 });
 
+test("a typography token reports its parts, letterSpacing included", async () => {
+  // N1: 0.4.0 reads lineHeight only when it's quoted.
+  const content = `---\nname: Parts\ntypography:\n  body:\n    fontFamily: Inter\n    fontSize: 16px\n    fontWeight: 600\n    lineHeight: "1.5"\n    letterSpacing: 0.02em\n  bare:\n    fontSize: 14px\n    lineHeight: 1.5\n---\n\n## Overview\n`;
+  const outcome = await runDesignMdWorker({ op: "lint", content });
+  assert.equal(outcome.ok, true);
+  const { symbols } = (outcome as { ok: true; result: DesignMdLintResult }).result;
+  const body = symbols.find(([key]) => key === "typography.body")?.[1];
+  assert.deepEqual(body, {
+    kind: "typography",
+    text: "fontFamily: Inter; fontSize: 16px; fontWeight: 600; lineHeight: 1.5",
+    parts: { fontFamily: "Inter", fontSize: "16px", fontWeight: "600", lineHeight: "1.5", letterSpacing: "0.02em" },
+  });
+  // An unquoted YAML number is dropped by the linter, so that level has no line height.
+  const bare = symbols.find(([key]) => key === "typography.bare")?.[1];
+  assert.deepEqual(bare, { kind: "typography", text: "fontSize: 14px", parts: { fontSize: "14px" } });
+});
+
 test("a pathological file comes back timed-out within the deadline", async () => {
   let readyAt = 0;
   const outcome = await runDesignMdWorker(

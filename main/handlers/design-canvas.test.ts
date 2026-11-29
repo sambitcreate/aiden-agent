@@ -1278,6 +1278,39 @@ test("designSystem answers for an attended workspace chat with the flag on", asy
   assert.equal(nested.path, "DESIGN.md", "an app without its own DESIGN.md uses the workspace's");
 });
 
+test("designSystem answers ok with hash and tokens, at most 300, with typography parts", async (t) => {
+  const workspace = await designMdWorkspace(t);
+  const { invoke } = await fixture(t, { roots: { "workspace-1": workspace }, designMd: designMdDeps() });
+  const answer = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<string, any>;
+  assert.equal(answer.status, "ok");
+  assert.match(answer.hash, /^[0-9a-f]{64}$/u);
+  assert.ok(Array.isArray(answer.tokens) && answer.tokens.length > 0 && answer.tokens.length <= 300);
+  assert.deepEqual(answer.tokens.find((token: { path: string }) => token.path === "colors.primary"), { path: "colors.primary", kind: "color", value: "#1a1c1e" });
+  assert.deepEqual(answer.tokens.find((token: { path: string }) => token.path === "typography.body")?.parts, {
+    fontFamily: "Inter",
+    fontSize: "16px",
+    fontWeight: "400",
+  });
+  // The packaged acceptance script reads these fields (N5).
+  for (const field of ["status", "path", "summary", "sections", "findings"]) assert.ok(field in answer, field);
+
+  const many = Array.from({ length: 320 }, (_, index) => `  c${String(index).padStart(3, "0")}: "#${index.toString(16).padStart(6, "0")}"`);
+  await fs.writeFile(path.join(workspace, "DESIGN.md"), `---\nname: Many\ncolors:\n${many.join("\n")}\n---\n\n## Overview\n`);
+  const capped = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<string, any>;
+  assert.equal(capped.tokens.length, 300);
+});
+
+test("a missing or too-large DESIGN.md answers its status without tokens", async (t) => {
+  const workspace = await designMdWorkspace(t);
+  const { invoke } = await fixture(t, { roots: { "workspace-1": workspace }, designMd: designMdDeps() });
+  await fs.writeFile(path.join(workspace, "DESIGN.md"), "x".repeat(70_000));
+  const large = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<string, any>;
+  assert.deepEqual(large, { status: "too-large", appRoot: ".", path: "DESIGN.md" });
+  await fs.rm(path.join(workspace, "DESIGN.md"));
+  const missing = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<string, any>;
+  assert.deepEqual(missing, { status: "missing", appRoot: "." });
+});
+
 test("designSystem refuses with the flag off, for an unknown, Bot, owner or folderless chat, and for an unsafe appRoot", async (t) => {
   const workspace = await designMdWorkspace(t);
   let live = false;

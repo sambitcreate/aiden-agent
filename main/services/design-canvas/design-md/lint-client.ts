@@ -24,8 +24,16 @@ export type DesignMdWorkerRequest =
 
 export type DesignMdSeverity = "error" | "warning" | "info";
 export type DesignMdFinding = { severity: DesignMdSeverity; message: string; rule?: string; path?: string };
+/** A typography level's parts as text (design mode v2 Phase 5a, S229). */
+export type DesignMdTypographyParts = {
+  fontFamily?: string;
+  fontSize?: string;
+  fontWeight?: string;
+  lineHeight?: string;
+  letterSpacing?: string;
+};
 export type DesignMdSymbolValue =
-  | { kind: "color" | "dimension" | "typography" | "value"; text: string }
+  | { kind: "color" | "dimension" | "typography" | "value"; text: string; parts?: DesignMdTypographyParts }
   | { unresolved: string };
 
 export type DesignMdLintResult = {
