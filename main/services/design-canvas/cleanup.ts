@@ -46,9 +46,13 @@ export function createDesignChatCleanup(deps: {
   views: Pick<DesignCanvasViews, "forget">;
   /** Tells open canvases what went; the deleted chat is named as the one acting. */
   broadcast?(update: DesignCanvasUpdated): void;
+  /** 5b (S238): the chat's DESIGN.md watches, which go with its view of the canvas. */
+  stylesWatch?: { clearChat(chatId: string): void };
 }): DesignChatCleanup {
   return {
     async forgetChat(chatId, workspaceId, scope) {
+      // First, so a canvas write that fails below still leaves no watch behind.
+      deps.stylesWatch?.clearChat(chatId);
       try {
         const doc = await deps.store.update(workspaceId, (current) => {
           let next = withoutChatComments(current, chatId);

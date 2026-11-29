@@ -55,6 +55,7 @@ import type { DesignMdComponent } from "../services/design-canvas/design-md/lint
 import type { DesignMdProse } from "../services/design-canvas/design-md/prose.js";
 import type { DesignMdReader, DesignMdSummary, DesignMdToken } from "../services/design-canvas/design-md/reader.js";
 import { checkedAppRoot, draftTarget } from "../services/design-canvas/design-md/tool.js";
+import type { DesignMdWatcher } from "../services/design-canvas/design-md/watcher.js";
 import { countBucket } from "../services/analytics/analytics-sanitize.js";
 import type { COUNT_BUCKETS } from "../services/analytics/analytics-events.js";
 import { designTurnPages, type DesignCanvasViews } from "../services/design-canvas/views.js";
@@ -114,6 +115,7 @@ import { PageFileLedger, pageDigest, type PageFileOutcome } from "../services/de
 import type { FrameworkId } from "../../renderer/shared/design-app.js";
 
 export { DESIGN_CANVAS_UPDATED_CHANNEL, type DesignCanvasUpdated };
+export { DESIGN_SYSTEM_CHANGED_CHANNEL, type DesignSystemChanged } from "../services/design-canvas/design-md/watcher.js";
 
 /** The chat fields the canvas handlers decide on. */
 export type DesignCanvasChat = Pick<
@@ -149,6 +151,21 @@ export type DesignCanvasPlaceStylesResult =
   | { placed: string; pageId: string }
   | { already: string; pageId: string }
   | { error: "unavailable" | "unknown-root" | "full" };
+
+/** `designCanvas:stylesWatch` reply (5b, S238): the app roots main couldn't watch, of those it kept. */
+export type DesignCanvasStylesWatchResult = { failed: string[] } | { error: "unavailable" };
+
+/** At most this many app roots are read from one list; the watcher keeps 8 of the known ones (S238). */
+const STYLES_WATCH_MAX_LISTED = 256;
+
+/** `{seq, appRoots}`: a positive safe integer and an array, else null. Roots that aren't strings are dropped. */
+function parseStylesWatchRequest(request: unknown): { seq: number; appRoots: string[] } | null {
+  if (typeof request !== "object" || request === null || Array.isArray(request)) return null;
+  const { seq, appRoots } = request as { seq?: unknown; appRoots?: unknown };
+  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0 || !Array.isArray(appRoots)) return null;
+  const roots = appRoots.slice(0, STYLES_WATCH_MAX_LISTED).filter((root): root is string => typeof root === "string");
+  return { seq, appRoots: [...new Set(roots)] };
+}
 
 /** `designCanvas:addAppView` reply (3c, S93): the new view of a page, beside its set. */
 export type DesignCanvasAddAppViewResult =
@@ -407,9 +424,18 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   views: Pick<DesignCanvasViews, "report" | "unmount" | "kept" | "unmountAll" | "get" | "viewports" | "showPage" | "windowChanged">;
   /**
    * Calls `reset` whenever the window that sent `event` reloads, crashes or is
-   * destroyed, since every canvas in it is then gone; called for every view report.
+   * destroyed, since every canvas in it is then gone. One callback per `key`
+   * per window: registering a key again replaces its callback (5b, S238), so
+   * the view reports, which register on every pan, never pile up.
    */
-  whenSenderResets?(event: Event, reset: () => void): void;
+  whenSenderResets?(event: Event, key: string, reset: () => void): void;
+  /** The window behind `event` (its `sender`), to know which chats a reset clears; null when unknown. */
+  senderOf?(event: Event): object | null;
+  /**
+   * 5b (S238): the DESIGN.md watcher, behind the live flag (`appFrames.enabled`).
+   * Left out, `designCanvas:stylesWatch` answers unavailable.
+   */
+  stylesWatch?: Pick<DesignMdWatcher, "set" | "clearChat">;
   /**
    * Whether the sender's window is shown (not minimized or hidden), for 2b's
    * presence; `changed` runs whenever that may have changed.
@@ -609,7 +635,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     }
     return inViewOrder(chatId, async () => {
       const chat = await requireChat(chatId);
-      deps.whenSenderResets?.(event, () => deps.views.unmountAll());
+      deps.whenSenderResets?.(event, "views", () => deps.views.unmountAll());
       if (parsed.workspaceId !== designCanvasWorkspaceOf(chat)) return;
       const windowShown = deps.senderWindowShown?.(event, () => deps.views.windowChanged());
       await deps.views.report(chat.id, parsed.workspaceId, parsed.view, parsed.focusId, parsed.visible, windowShown);
@@ -947,6 +973,63 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       }
     }
     return result;
+  });
+
+  // ── 5b (S238): DESIGN.md watches for the Styles frames on screen ──
+
+  /** Each window's chats that asked for watches, so its reload clears those and no others. */
+  const stylesSenders = new WeakMap<object, Set<string>>();
+
+  deps.handle("designCanvas:stylesWatch", async (event, chatId, request): Promise<DesignCanvasStylesWatchResult> => {
+    if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    assertDesignCanvasChatId(chatId);
+    const parsed = parseStylesWatchRequest(request);
+    if (!parsed) throw new Error("Invalid Styles watch list.");
+    const watch = deps.stylesWatch;
+    if (!watch) return { error: "unavailable" };
+    // Before any await, so a reload while this waits still clears what it opens.
+    const sender = deps.senderOf?.(event) ?? null;
+    if (sender) {
+      let asked = stylesSenders.get(sender);
+      if (!asked) {
+        asked = new Set();
+        stylesSenders.set(sender, asked);
+      }
+      asked.add(chatId);
+      const chats = asked;
+      deps.whenSenderResets?.(event, "stylesWatch", () => {
+        for (const id of chats) watch.clearChat(id);
+        chats.clear();
+      });
+    }
+    const asked = await liveChat(chatId).catch(() => null);
+    if (!asked) {
+      watch.clearChat(chatId);
+      return { error: "unavailable" };
+    }
+    const { chat, workspaceId, live } = asked;
+    let roots: string[] = [];
+    if (parsed.appRoots.length > 0) {
+      // Which app roots may be watched comes from main's snapshot, never from the page; the rest are dropped.
+      const snapshot = await live.apps.snapshot(workspaceId);
+      if (snapshot.target === "unavailable") {
+        watch.clearChat(chat.id);
+        return { error: "unavailable" };
+      }
+      const known = new Set(pickerApps(snapshot).map((app) => app.appRoot));
+      roots = parsed.appRoots.filter((root) => isAppRoot(root) && known.has(root));
+    }
+    if (!(await stillFraming(chat.id, workspaceId))) {
+      watch.clearChat(chat.id);
+      return { error: "unavailable" };
+    }
+    const answer = await watch.set(chat.id, workspaceId, parsed.seq, roots);
+    // A chat that left design mode or its workspace while the watch opened keeps none.
+    if (!(await stillFraming(chat.id, workspaceId))) {
+      watch.clearChat(chat.id);
+      return { error: "unavailable" };
+    }
+    return answer;
   });
 
   // ── 5b (S235): Add ▸ Styles frame ──

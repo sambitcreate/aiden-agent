@@ -48,6 +48,8 @@ import { runDesignMdWorker } from "./design-md/lint-client.js";
 import { createDesignAppRoots } from "./design-md/locate.js";
 import { DesignMdOffers } from "./design-md/offers.js";
 import { DesignMdReader } from "./design-md/reader.js";
+import { DESIGN_SYSTEM_CHANGED_CHANNEL, DesignMdWatcher } from "./design-md/watcher.js";
+import { createDesignModeExit } from "./design-mode-exit.js";
 import { DesignGrantRegistry } from "./grants.js";
 import { createDesignLiveChats } from "./liveness.js";
 import { DESIGN_CANVAS_UPDATED_CHANNEL, DesignCanvasStore, DesignChatCanvases, type DesignCanvasUpdated } from "./store.js";
@@ -117,11 +119,32 @@ export const designCanvasViews = new DesignCanvasViews({
   onError: (error) => logger.warn("design", "Could not read or save design canvas views.", error),
 });
 
+/**
+ * 5b (S238): watches the folders that decide an app root's DESIGN.md while a
+ * Styles frame shows it, behind the live flag, and tells every window to read
+ * again on `designCanvas:designSystemChanged`. Constructing it does no I/O;
+ * it opens nothing until a canvas asks.
+ */
+export const designMdWatcher = new DesignMdWatcher({
+  platform: process.platform,
+  workspaceRoot: async (workspaceId) => (await configStore.getWorkspace(workspaceId))?.folderPath ?? null,
+  onChanged: (event) => {
+    try {
+      ipcMain.broadcast(DESIGN_SYSTEM_CHANGED_CHANNEL, event);
+    } catch (error) {
+      logger.warn("design", "Could not announce a DESIGN.md change.", error);
+    }
+  },
+  log: (code) => logger.warn("design", "The DESIGN.md watcher stopped.", { code }),
+  enabled: () => designLiveEnabled(),
+});
+
 /** What a deleted chat leaves on its workspace's canvas: its comments and its view go, the canvas stays. */
 export const designCanvasChatCleanup = createDesignChatCleanup({
   store: designWorkspaceCanvasStore,
   views: designCanvasViews,
   broadcast: broadcastDesignCanvasUpdate,
+  stylesWatch: { clearChat: (chatId) => designMdWatcher.clearChat(chatId) },
 });
 
 /** A No workspace chat attached with its files copied brings its canvas pages along. */
@@ -141,6 +164,7 @@ export const designCanvasWorkspaceCleanup = createDesignWorkspaceCleanup({
     forgetWorkspace: async (workspaceId) => {
       // 4b (S181): the workspace's save watches and its frames' errors go with it.
       designAppSaveWatcher.forgetWorkspace(workspaceId);
+      designMdWatcher.forgetWorkspace(workspaceId);
       designAppFrameErrors.forgetWorkspace(workspaceId);
       await designAppServers.forgetWorkspace(workspaceId);
       // Live app frames (S76): the workspace's app service workers go with it.
@@ -162,6 +186,14 @@ export async function removeDesignCanvasWorkspace(workspaceId: string): Promise<
 
 /** Live `aiden-design://` grants. Memory only: a restart ends every grant. */
 export const designGrants = new DesignGrantRegistry();
+
+/** Aiden's `design_mode {action: "exit"}`: the person's switch-off steps, which that path bypasses (5b, S238). */
+export const designModeExit = createDesignModeExit({
+  chatStore,
+  designGrants,
+  stylesWatch: designMdWatcher,
+  broadcast: (event) => ipcMain.broadcast("chats:design-mode-changed", event),
+});
 
 /**
  * Reloads frames when their workspace files change. A chat is watched only

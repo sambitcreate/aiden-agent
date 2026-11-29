@@ -76,7 +76,7 @@ const defaultWatch: WatchFn = (folder, options, listener) =>
   fsWatch(folder, { recursive: options.recursive, persistent: false }, (event, filename) => listener(event, typeof filename === "string" ? filename : null));
 
 /** S310: a folder pin failing with these lost a race with the folder's own change; it is skipped. */
-const PIN_RACE_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
+export const PIN_RACE_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 
 /** A folder held open: a path that reaches exactly that folder, and its real path. */
 export type PinnedFolder = { watchPath: string; real: string; close(): Promise<void> };
@@ -103,7 +103,7 @@ async function defaultListDirectory(folder: string): Promise<DirectoryEntry[]> {
 }
 
 /** One watched root: its absolute folder and its workspace-relative path. */
-type Root = { absolute: string; relative: string };
+export type Root = { absolute: string; relative: string };
 type FolderWatch = { absolute: string; relative: string; depth: number; handle: WatchHandle };
 type Burst = { first: number; paths: string[]; quiet: ReturnType<typeof setTimeout> | null; cap: ReturnType<typeof setTimeout> | null };
 type AppWatch = {
@@ -129,14 +129,14 @@ const isInsideRelative = (parent: string, child: string) => parent === "." || ch
  * stopped the check (EACCES, EMFILE, …). An alias may be the first kind and
  * be skipped; an app root never is (S314).
  */
-type ConfineRefusal = { refused: string; config: boolean };
+export type ConfineRefusal = { refused: string; config: boolean };
 const CONFIG_REFUSAL_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
 
 /**
  * The workspace-relative folder confined under S151: inside the workspace's
  * real path, every segment a real folder and none a link. A refusal otherwise.
  */
-async function confinedFolder(workspaceReal: string, relative: string): Promise<Root | ConfineRefusal> {
+export async function confinedFolder(workspaceReal: string, relative: string): Promise<Root | ConfineRefusal> {
   if (relative !== "." && aliasPathShapeRefused(relative)) return { refused: "shape", config: true };
   const segments = relative === "." ? [] : relative.split("/");
   let current = workspaceReal;
@@ -561,7 +561,7 @@ export class DesignAppSaveWatcher {
   }
 }
 
-function codeOf(error: unknown): string {
+export function codeOf(error: unknown): string {
   const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
   return typeof code === "string" && /^[A-Z0-9_]{1,24}$/u.test(code) ? code : "error";
 }

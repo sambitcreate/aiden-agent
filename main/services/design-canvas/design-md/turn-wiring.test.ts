@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { designModePromptSection } from "../canvas-tools.js";
-import { createDesignNoteOffers, designMdLive, designMdTurnDeps, designOfferable } from "./turn-wiring.js";
+import { createDesignNoteOffers, designMdLive, designMdTurnDeps, designOfferable, designStylesPlaceable } from "./turn-wiring.js";
 
 const chat = { bot: false, assistantMode: false, windowless: false, permission: "workspace-write", writeFileExcluded: false };
 
@@ -111,4 +111,28 @@ test("designMdTurnDeps forwards liveTokens and placeStyles when given, and leave
   assert.ok(!("placeStyles" in bare), "no placement unless one is given");
   // Flag off, neither exists, whatever was given.
   assert.equal(designMdTurnDeps({ ...base, live: false, services: { ...services, liveTokens: async () => null } }), undefined);
+});
+
+test("designStylesPlaceable is false for a Bot, the assistant, a windowless chat, a chat with canvas_place_frame excluded, a non-workspace chat or the flag off, and true for an attended desktop workspace chat", () => {
+  const attended = {
+    designLive: true,
+    workspace: true,
+    bot: false,
+    assistantMode: false,
+    windowless: false,
+    canvasHoldable: true,
+    placeFrameExcluded: false,
+  };
+  assert.equal(designStylesPlaceable(attended), true);
+  for (const [name, change] of [
+    ["the flag off", { designLive: false }],
+    ["a non-workspace chat", { workspace: false }],
+    ["a Bot", { bot: true }],
+    ["the assistant", { assistantMode: true }],
+    ["a windowless turn", { windowless: true }],
+    ["a turn that can't hold the canvas", { canvasHoldable: false }],
+    ["canvas_place_frame excluded", { placeFrameExcluded: true }],
+  ] as const) {
+    assert.equal(designStylesPlaceable({ ...attended, ...change }), false, name);
+  }
 });

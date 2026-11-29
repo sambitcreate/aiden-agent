@@ -15,6 +15,11 @@
 // dropped by the probe, and one that lands after the hook moved on is
 // dropped here. Results are cached by (frame, page load, colour scheme), and
 // never stored in the canvas document.
+//
+// 5b (S238, D1): a saved DESIGN.md reaches the sets through
+// `invalidateDesignSystemReads(appRoot)`, which the canvas calls for main's
+// `designCanvas:designSystemChanged`. It drops that app root's cached sets and
+// has every active hook for it ask `designSystem` again and re-read.
 
 import * as React from "react";
 import { designCanvasApi, type DesignSystemReply } from "../lib/ipc";
@@ -44,7 +49,7 @@ export type FrameTokenRead = {
 
 export type FrameTokenState =
   | { status: "loading" }
-  | ({ status: "ready"; frameId: string; set: TokenSet; scheme: TokenScheme } & FrameTokenRead)
+  | ({ status: "ready"; frameId: string; appRoot: string; set: TokenSet; scheme: TokenScheme } & FrameTokenRead)
   | { status: "unavailable" };
 
 export type TokenApi = Pick<typeof designCanvasApi, "designSystem">;
@@ -62,6 +67,19 @@ function remember<T>(map: Map<string, T>, key: string, value: T): void {
   map.delete(key);
   map.set(key, value);
   while (map.size > CACHE_MAX) map.delete(map.keys().next().value as string);
+}
+
+/** Active hooks, each told to ask `designSystem` again when its app root's DESIGN.md changed (5b, D1). */
+const designMdListeners = new Set<{ appRoot: string; refresh(): void }>();
+
+/**
+ * 5b (S238, D1): `appRoot`'s DESIGN.md changed. Drops every cached set for it,
+ * an `unavailable` reply's too (the set records its own app root), and has
+ * each active hook for it ask `designSystem` again and re-read.
+ */
+export function invalidateDesignSystemReads(appRoot: string): void {
+  for (const [key, set] of sets) if (set.appRoot === appRoot) sets.delete(key);
+  for (const listener of [...designMdListeners]) if (listener.appRoot === appRoot) listener.refresh();
 }
 
 /** Forgets every cached set and scan (tests; a workspace move). */
@@ -132,6 +150,18 @@ export function useFrameTokenSet(input: {
   const startScheme: TokenScheme = frame?.colorScheme === "dark" ? "dark" : "light";
   const schemeRef = React.useRef(startScheme);
   const [state, setState] = React.useState<FrameTokenState>(available ? LOADING : UNAVAILABLE);
+  /** Set by the reading effect while it runs: asks DESIGN.md again and re-reads. */
+  const refresh = React.useRef<(() => void) | null>(null);
+
+  // The invalidation listener is bound to the mount, so it is subscribed in a layout effect (5b, D1).
+  React.useLayoutEffect(() => {
+    if (!available || appRoot === null) return;
+    const listener = { appRoot, refresh: () => refresh.current?.() };
+    designMdListeners.add(listener);
+    return () => {
+      designMdListeners.delete(listener);
+    };
+  }, [available, appRoot]);
 
   React.useEffect(() => {
     if (!available || frameId === null || appRoot === null) {
@@ -148,10 +178,13 @@ export function useFrameTokenSet(input: {
     };
     const cached = cachedKey();
     setState((cached ? sets.get(cached) : undefined) ?? LOADING);
-    // Asked once per activation (S228, S233); the page's reads repeat on its events.
-    const designMd = Promise.resolve()
-      .then(() => (api ?? designCanvasApi).designSystem(chatId, appRoot))
-      .catch((): DesignSystemReply => ({ error: "unavailable" }));
+    // Asked once per activation (S228, S233), and again when main says the file
+    // changed (5b, D1); the page's reads repeat on its events.
+    const askDesignMd = () =>
+      Promise.resolve()
+        .then(() => (api ?? designCanvasApi).designSystem(chatId, appRoot))
+        .catch((): DesignSystemReply => ({ error: "unavailable" }));
+    let designMd = askDesignMd();
 
     const read = async () => {
       const mine = (generation += 1);
@@ -173,11 +206,15 @@ export function useFrameTokenSet(input: {
         ...(groups ? { groups } : {}),
         rootFontSize: tokens.rootFontSize,
       });
-      const ready = { status: "ready" as const, frameId, set, scheme, ...tokens };
+      const ready = { status: "ready" as const, frameId, appRoot, set, scheme, ...tokens };
       remember(sets, `${frameId}|${pageKey}|${scheme}`, ready);
       setState(ready);
     };
     void read();
+    refresh.current = () => {
+      designMd = askDesignMd();
+      void read();
+    };
     const stop = onFrameEvent(frameId, (event) => {
       if (event.type === "ready") {
         if (hmrTimer !== null) clearTimeout(hmrTimer);
@@ -202,11 +239,11 @@ export function useFrameTokenSet(input: {
     });
     return () => {
       active = false;
+      refresh.current = null;
       stop();
       if (hmrTimer !== null) clearTimeout(hmrTimer);
     };
     // The scheme is followed through its event (S264), not as a dependency.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [available, chatId, frameId, appRoot, withFrequency, api, request]);
 
   if (!available) return UNAVAILABLE;

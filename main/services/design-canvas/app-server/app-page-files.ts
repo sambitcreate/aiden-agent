@@ -165,7 +165,7 @@ async function openHeldFolder(dir: string): Promise<FileHandle> {
 }
 
 /** Whether `dir` is still the open folder: the same inode, at its own real path. */
-async function stillAt(handle: FileHandle, dir: string): Promise<boolean> {
+export async function stillAt(handle: FileHandle, dir: string): Promise<boolean> {
   try {
     const [held, now, real] = await Promise.all([handle.stat(), lstat(dir), realpath(dir)]);
     return real === dir && now.isDirectory() && held.dev === now.dev && held.ino === now.ino;
@@ -208,7 +208,7 @@ async function makePageFolder(dir: string): Promise<void> {
  * with ELOOP when any part of the path is a link, not only the last. Node has
  * no name for it, and it can't be combined with `O_NOFOLLOW`.
  */
-const O_NOFOLLOW_ANY = 0x20000000;
+export const O_NOFOLLOW_ANY = 0x20000000;
 
 /** What a test does to the path just before and just after the file is made, as a racing process would. */
 export type CreateRace = { beforeCreate?: () => Promise<void>; afterCreate?: () => Promise<void> };

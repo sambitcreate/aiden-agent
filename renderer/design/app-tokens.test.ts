@@ -7,7 +7,7 @@ import { afterEach, test } from "node:test";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { DesignSystemReply } from "../lib/ipc";
 import type { DesignFrame } from "../shared/design-canvas/schema";
-import { clearFrameTokenCache, useFrameTokenSet, type FrameTokenState, type TokenApi } from "./app-tokens";
+import { clearFrameTokenCache, invalidateDesignSystemReads, useFrameTokenSet, type FrameTokenState, type TokenApi } from "./app-tokens";
 import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "./frame-probe";
 
 const unregister: Array<() => void> = [];
@@ -224,4 +224,58 @@ test("a tokens-read timeout leaves the DESIGN.md set and no CSS-variable scale",
   assert.equal(state.vars, undefined);
   assert.equal(state.set.scales.spacing.source, "design-md");
   assert.equal(state.set.scales.color.source, "none");
+});
+
+/** A DESIGN.md API whose answers come from `replies` in turn (the last one repeats). */
+function sequencedApi(replies: DesignSystemReply[]) {
+  const calls: Array<[string, string | undefined]> = [];
+  const api: TokenApi = {
+    designSystem: async (chatId: string, appRoot?: string) => {
+      calls.push([chatId, appRoot]);
+      return replies[Math.min(calls.length - 1, replies.length - 1)]!;
+    },
+  };
+  return { api, calls };
+}
+
+test("after invalidateDesignSystemReads(appRoot), a mounted useFrameTokenSet for that root asks designSystem again and its set carries the new tokens; one for another root asks nothing", async () => {
+  fakePage();
+  const saved: DesignSystemReply = { ...DESIGN_MD, hash: "h2", tokens: [{ path: "spacing.md", kind: "dimension", value: "24px" }] };
+  const web = sequencedApi([DESIGN_MD, saved]);
+  const other = sequencedApi([{ ...DESIGN_MD, appRoot: "admin" }]);
+  const { result } = renderHook(() => ({
+    web: useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: false, api: web.api }),
+    admin: useFrameTokenSet({ chatId: "chat-1", frame: frame({ appRoot: "admin" }), enabled: true, live: true, withFrequency: false, api: other.api }),
+  }));
+  await waitFor(() => assert.equal(result.current.web.status, "ready"));
+  await waitFor(() => assert.equal(result.current.admin.status, "ready"));
+  assert.deepEqual(ready(result.current.web).set.scales.spacing.tokens.map((token) => token.px), [16]);
+  act(() => invalidateDesignSystemReads("web"));
+  await waitFor(() => assert.equal((ready(result.current.web).designMd as { hash?: string }).hash, "h2"));
+  assert.deepEqual(ready(result.current.web).set.scales.spacing.tokens.map((token) => token.px), [24]);
+  assert.equal(web.calls.length, 2, "web asked DESIGN.md again");
+  assert.equal(other.calls.length, 1, "admin asked nothing");
+});
+
+test("a cached ready set for that root isn't served after the invalidation, including one whose reply was unavailable", async () => {
+  for (const first of [DESIGN_MD, { error: "unavailable" } as DesignSystemReply]) {
+    clearFrameTokenCache();
+    const page = fakePage({ hold: true });
+    const { api } = sequencedApi([first]);
+    const mount = () => renderHook(() => useFrameTokenSet({ chatId: "chat-1", frame: frame(), enabled: true, live: true, withFrequency: false, api }));
+    const before = mount();
+    await flush();
+    page.release();
+    await waitFor(() => assert.equal(before.result.current.status, "ready"));
+    before.unmount();
+    // The control: the cached set shows at once on a remount.
+    const cached = mount();
+    assert.equal(cached.result.current.status, "ready", "cached before the invalidation");
+    cached.unmount();
+    invalidateDesignSystemReads("web");
+    const after = mount();
+    assert.equal(after.result.current.status, "loading", `${"error" in first ? "an unavailable" : "an ok"} reply's set isn't served`);
+    after.unmount();
+    unregister.splice(0).forEach((stop) => stop());
+  }
 });

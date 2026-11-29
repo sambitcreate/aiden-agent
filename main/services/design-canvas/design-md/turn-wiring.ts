@@ -25,6 +25,33 @@ export function designOfferable(chat: {
 }
 
 /**
+ * 5b (S241): whether a drafted DESIGN.md lands as a Styles frame at the turn's
+ * end. Only an attended desktop workspace turn with the live flag on, that
+ * could hold the canvas tools and may place frames: the same exclusions as
+ * `designCanvasToolsAllowed` and `designOfferable`.
+ */
+export function designStylesPlaceable(chat: {
+  designLive: boolean;
+  workspace: boolean;
+  bot: boolean;
+  assistantMode: boolean;
+  windowless: boolean;
+  /** `designCanvasToolsAllowed` with design mode on: the turn could hold the canvas. */
+  canvasHoldable: boolean;
+  placeFrameExcluded: boolean;
+}): boolean {
+  return (
+    chat.designLive &&
+    chat.workspace &&
+    !chat.bot &&
+    !chat.assistantMode &&
+    !chat.windowless &&
+    chat.canvasHoldable &&
+    !chat.placeFrameExcluded
+  );
+}
+
+/**
  * Whether this turn gets DESIGN.md at all: the live flag is on and the turn
  * doesn't exclude `design_system`. When it's false there is no tool, no
  * status sentence or draft offer, and the prompt section is the flag-off one,

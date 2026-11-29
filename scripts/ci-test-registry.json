@@ -518,7 +518,11 @@
         "main/services/design-canvas/design-md/prose.test.ts",
         "main/services/design-canvas/design-md/live-tokens.test.ts",
         "main/services/design-canvas/styles-frames.test.ts",
-        "main/services/design-canvas/app-labels.test.ts"
+        "main/services/design-canvas/app-labels.test.ts",
+        "main/services/design-canvas/design-md/watcher.test.ts",
+        "main/handlers/design-canvas-sender-resets.test.ts",
+        "main/services/design-canvas/design-mode-exit.test.ts",
+        "main/services/design-canvas/cleanup.test.ts"
       ],
       "preserved": [
         "browser"
@@ -1696,7 +1700,8 @@
         "renderer/design/design-element-chips.test.tsx",
         "renderer/design/frame-probe.test.ts",
         "renderer/design/design-inspect.test.tsx",
-        "renderer/design/font-availability.test.ts"
+        "renderer/design/font-availability.test.ts",
+        "renderer/design/styles-frame-data.test.ts"
       ],
       "preserved": [
         "ios-release-policy",

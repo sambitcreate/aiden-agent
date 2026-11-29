@@ -75,6 +75,7 @@ import { DESIGN_LIVE_MIN_ZOOM, selectLiveFrames } from "./live-set-core";
 import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
 import { frameFeedback, useAnyFrameError } from "./app-frame-feedback";
 import { frameProbe } from "./frame-probe";
+import { invalidateDesignSystemReads } from "./app-tokens";
 import {
   clearConsistencyResults,
   consistencyTicket,
@@ -554,6 +555,14 @@ function LoadedDesignCanvas({
     [focusCanvas],
   );
   useAppSaveFeedback({ chatId, workspaceId, pageFrames: savePageFrames, live, fit: fitSaved });
+  // 5b (S238, D1): a watched DESIGN.md changed. Only this workspace's broadcasts
+  // reach the token sets, which drop that app root's cached sets and read again.
+  React.useLayoutEffect(() => {
+    if (!designLive) return;
+    return designCanvasApi.onDesignSystemChanged((event) => {
+      if (event.workspaceId === workspaceId) invalidateDesignSystemReads(event.appRoot);
+    });
+  }, [designLive, workspaceId]);
   useForgetRemovedFrames(chatId, doc.frames);
   // 4b (S164, S182): an app frame showing an error is red in the minimap.
   const erroring = useAnyFrameError();

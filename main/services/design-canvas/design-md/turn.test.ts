@@ -52,6 +52,7 @@ function turnFor(
     offers?: DesignMdOffers;
     appRoots?: DesignAppRoots;
     budgetMs?: number;
+    placeStyles?: (appRoot: string) => Promise<void>;
   } = {},
 ) {
   const offers = options.offers ?? new DesignMdOffers({ file: () => path.join(setup.userData, "design-md-offers.json") });
@@ -67,6 +68,7 @@ function turnFor(
       askOffered: options.askOffered ?? true,
       ...(options.report ? { report: options.report } : {}),
       ...(options.log ? { log: options.log } : {}),
+      ...(options.placeStyles ? { placeStyles: options.placeStyles } : {}),
       draftFor: async () => "---\nname: Draft\n---\n## Overview\n",
     }),
   };
@@ -139,6 +141,117 @@ test("a draft whose target exists at a delivered turn's end sends design_md_draf
   await fs.writeFile(path.join(stopped.workspace, "apps/admin/DESIGN.md"), "---\nname: Admin\n---\n");
   await failed.turn.settle(false);
   assert.equal(events.length, 1, "an undelivered turn sends nothing");
+});
+
+// 5b (S241): a Styles frame after a draft.
+
+/** The monorepo plus `apps/docs`, a second app without a DESIGN.md. */
+async function threeApps(t: test.TestContext) {
+  const setup = await monorepo(t);
+  await fs.mkdir(path.join(setup.workspace, "apps/docs"), { recursive: true });
+  const appRoots: DesignAppRoots = async () => ({ roots: ["apps/web", "apps/admin", "apps/docs"], more: 0 });
+  return { ...setup, appRoots };
+}
+
+const writeDraft = (workspace: string, appRoot: string) => fs.writeFile(path.join(workspace, appRoot, "DESIGN.md"), "---\nname: Drafted\n---\n");
+
+test("a delivered turn whose draft target now exists places one Styles frame for its app root", async (t) => {
+  const setup = await threeApps(t);
+  const placed: string[] = [];
+  const { turn } = turnFor(setup, { appRoots: setup.appRoots, placeStyles: async (appRoot) => void placed.push(appRoot) });
+  assert.equal((await callTool(turn, { action: "draft", appRoot: "apps/admin" })).status, "drafted");
+  assert.deepEqual(placed, [], "nothing is placed while the turn runs");
+  await writeDraft(setup.workspace, "apps/admin");
+  await turn.settle(true);
+  assert.deepEqual(placed, ["apps/admin"]);
+  await turn.settle(true);
+  assert.deepEqual(placed, ["apps/admin"], "a second settle places nothing more");
+});
+
+test("two written drafts in one turn place one frame", async (t) => {
+  const setup = await threeApps(t);
+  const placed: string[] = [];
+  const events: string[] = [];
+  const { turn } = turnFor(setup, {
+    appRoots: setup.appRoots,
+    report: (event) => events.push(event),
+    placeStyles: async (appRoot) => void placed.push(appRoot),
+  });
+  await callTool(turn, { action: "draft", appRoot: "apps/admin" });
+  await callTool(turn, { action: "draft", appRoot: "apps/docs" });
+  await writeDraft(setup.workspace, "apps/admin");
+  await writeDraft(setup.workspace, "apps/docs");
+  await turn.settle(true);
+  assert.deepEqual(placed, ["apps/admin"], "the first written target's app");
+  assert.deepEqual(events, ["design_md_drafted", "design_md_drafted"], "both drafts are still counted");
+});
+
+test("a first draft that wasn't written and a second that was place the second's frame", async (t) => {
+  const setup = await threeApps(t);
+  const placed: string[] = [];
+  const { turn } = turnFor(setup, { appRoots: setup.appRoots, placeStyles: async (appRoot) => void placed.push(appRoot) });
+  await callTool(turn, { action: "draft", appRoot: "apps/admin" });
+  await callTool(turn, { action: "draft", appRoot: "apps/docs" });
+  await writeDraft(setup.workspace, "apps/docs");
+  await turn.settle(true);
+  assert.deepEqual(placed, ["apps/docs"]);
+});
+
+test("an undelivered turn, a target that wasn't written, or no placeStyles dependency places nothing", async (t) => {
+  const placed: string[] = [];
+  const placeStyles = async (appRoot: string) => void placed.push(appRoot);
+
+  const stopped = await threeApps(t);
+  const failed = turnFor(stopped, { appRoots: stopped.appRoots, placeStyles }).turn;
+  await callTool(failed, { action: "draft", appRoot: "apps/admin" });
+  await writeDraft(stopped.workspace, "apps/admin");
+  await failed.settle(false);
+  assert.deepEqual(placed, [], "an undelivered turn");
+
+  const unwritten = await threeApps(t);
+  const missing = turnFor(unwritten, { appRoots: unwritten.appRoots, placeStyles }).turn;
+  await callTool(missing, { action: "draft", appRoot: "apps/admin" });
+  await missing.settle(true);
+  assert.deepEqual(placed, [], "a draft that was never written");
+
+  const bare = await threeApps(t);
+  const events: string[] = [];
+  const without = turnFor(bare, { appRoots: bare.appRoots, report: (event) => events.push(event) }).turn;
+  await callTool(without, { action: "draft", appRoot: "apps/admin" });
+  await writeDraft(bare.workspace, "apps/admin");
+  await without.settle(true);
+  assert.deepEqual(placed, []);
+  assert.deepEqual(events, ["design_md_drafted"], "without placeStyles the draft is still counted");
+});
+
+test("a placement that throws leaves the drafted file, still reports design_md_drafted for every written target, and still settles the offers", async (t) => {
+  const setup = await threeApps(t);
+  const offers = new DesignMdOffers({ file: () => path.join(setup.userData, "design-md-offers.json") });
+  const events: string[] = [];
+  const logged: string[] = [];
+  const tried: string[] = [];
+  const { turn } = turnFor(setup, {
+    offers,
+    appRoots: setup.appRoots,
+    report: (event) => events.push(event),
+    log: (message) => logged.push(message),
+    placeStyles: async (appRoot) => {
+      tried.push(appRoot);
+      throw new Error("canvas gone");
+    },
+  });
+  assert.ok((await turn.statusSentence()).endsWith(designMdOfferSentence("apps/admin")), "the turn made an offer");
+  await callTool(turn, { action: "draft", appRoot: "apps/admin" });
+  await callTool(turn, { action: "draft", appRoot: "apps/docs" });
+  await writeDraft(setup.workspace, "apps/admin");
+  await writeDraft(setup.workspace, "apps/docs");
+  await turn.settle(true);
+  assert.deepEqual(tried, ["apps/admin"], "one attempt, for the first written target");
+  assert.deepEqual(events, ["design_md_drafted", "design_md_drafted"]);
+  assert.equal(logged.length, 1, "the failure is logged");
+  assert.equal((await fs.readFile(path.join(setup.workspace, "apps/admin/DESIGN.md"), "utf8")).includes("Drafted"), true, "the drafted file stays");
+  const restarted = new DesignMdOffers({ file: () => path.join(setup.userData, "design-md-offers.json") });
+  assert.equal(await restarted.offerFor(setup.workspace, "apps/admin"), null, "the delivered offer was logged");
 });
 
 test("two chats in one workspace settle only their own offers", async (t) => {

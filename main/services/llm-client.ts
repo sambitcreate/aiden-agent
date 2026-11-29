@@ -589,6 +589,7 @@ import {
   designCanvasStore,
   designCanvasViews,
   designGrants,
+  designModeExit,
   designLiveChats,
   designModeConsent,
   designPendingEntries,
@@ -601,7 +602,14 @@ import {
   recentWrittenPages,
 } from "./design-canvas/main.js";
 import { createDesignMdTurn, withDesignModeSection, type DesignMdTurn } from "./design-canvas/design-md/turn.js";
-import { createDesignNoteOffers, designMdLive, designMdTurnDeps, designOfferable } from "./design-canvas/design-md/turn-wiring.js";
+import {
+  createDesignNoteOffers,
+  designMdLive,
+  designMdTurnDeps,
+  designOfferable,
+  designStylesPlaceable,
+} from "./design-canvas/design-md/turn-wiring.js";
+import { placeDraftedStylesFrame } from "./design-canvas/styles-frames.js";
 import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import { deviceBucket } from "../../renderer/shared/design-canvas/app-devices.js";
 import { designTurnPages } from "./design-canvas/views.js";
@@ -3157,6 +3165,46 @@ async function prepareGeneration(
                 ),
             }
           : {}),
+        // 5b (S241): the first written draft lands as a Styles frame on the turn's page at the
+        // turn's normal end, with the written-page guards; attended desktop workspace turns only.
+        ...(workspace &&
+        designStylesPlaceable({
+          designLive,
+          workspace: true,
+          bot: botContext !== undefined,
+          assistantMode: Boolean(assistantMode),
+          windowless,
+          canvasHoldable: designCanvasToolsAllowed({ ...designTurn, designMode: true }),
+          placeFrameExcluded: options.excludeToolNames?.has("canvas_place_frame") ?? false,
+        })
+          ? {
+              placeStyles: async (appRoot: string) => {
+                const outcome = await placeDraftedStylesFrame({
+                  chatId: params.chatId,
+                  // The turn's workspace: a chat that moved since places nothing.
+                  workspaceId: workspace.id,
+                  appRoot,
+                  store: designCanvasStore,
+                  pages: designPages,
+                  apps: designAppServers,
+                  // The written-page check: design mode still on, the same folder, access kept.
+                  shouldSave: async () => {
+                    if ((await chatStore.getMeta(params.chatId))?.designMode !== true) return false;
+                    const current = await configStore.getWorkspace(workspace.id);
+                    return current?.folderPath === canvasRoot && current.permission !== "none";
+                  },
+                  pendingEntry: designPendingEntry,
+                  isLive: designLiveChats,
+                  broadcast: announceCanvasChange,
+                  focus: focusDesignCanvas,
+                  newId: randomUUID,
+                });
+                if ("skipped" in outcome && outcome.skipped === "full") {
+                  logger.warn("design", "The canvas page is full, so the drafted DESIGN.md's Styles frame wasn't placed.");
+                }
+              },
+            }
+          : {}),
       },
     });
     const mdTurn = mdTurnDeps ? createDesignMdTurn(mdTurnDeps) : undefined;
@@ -3283,11 +3331,8 @@ async function prepareGeneration(
               if (answer === "entered") enteredDesignModeThisTurn = true;
               return answer;
             },
-            exit: async () => {
-              await chatStore.setDesignMode(params.chatId, false);
-              designGrants.revokeChat(params.chatId);
-              ipcMain.broadcast("chats:design-mode-changed", { chatId: params.chatId, designMode: false });
-            },
+            // The person's switch-off steps, and the chat's DESIGN.md watches (5b, S238).
+            exit: () => designModeExit(params.chatId),
           }),
         ]
       : [];

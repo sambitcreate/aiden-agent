@@ -740,6 +740,25 @@ test("a chat's design grant ends when design mode turns off, the chat moves or t
   assert.equal(designGrants.resolve(bystander), null);
 });
 
+test("turning design mode off clears the chat's style watches", async () => {
+  const cleared: string[] = [];
+  const { service } = fixture({ designStylesWatch: { clearChat: (chatId: string) => void cleared.push(chatId) } });
+  await service.setDesignMode("chat-1", true);
+  assert.deepEqual(cleared, [], "turning it on keeps them");
+  await service.setDesignMode("chat-1", false);
+  assert.deepEqual(cleared, ["chat-1"]);
+});
+
+test("deleting a chat and moving it to another workspace clear its style watches, and no other chat's", async () => {
+  const cleared: string[] = [];
+  const { service } = fixture({ designStylesWatch: { clearChat: (chatId: string) => void cleared.push(chatId) } });
+  await service.moveEmptyToWorkspace("chat-2", "workspace-1");
+  assert.deepEqual([...new Set(cleared)], ["chat-2"]);
+  cleared.length = 0;
+  await service.remove("chat-3");
+  assert.deepEqual([...new Set(cleared)], ["chat-3"]);
+});
+
 test("moving an empty chat clears its view and comments on the old workspace's canvas, and a failure there does not stop the move", async () => {
   const forgotten: Array<[string, string]> = [];
   const { service } = fixture({

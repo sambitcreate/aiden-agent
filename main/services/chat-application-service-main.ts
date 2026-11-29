@@ -24,6 +24,7 @@ import {
   designCanvasStore,
   designCanvasViews,
   designGrants,
+  designMdWatcher,
   designLiveChats,
   designModeConsent,
   designPendingEntries,
@@ -61,6 +62,8 @@ export const chatApplicationService = createChatApplicationService({
   designCanvasCleanup: designCanvasChatCleanup,
   designCanvasCarry,
   designGrants,
+  // 5b (S238): design mode off, a move and a delete end the chat's DESIGN.md watches with its grant.
+  designStylesWatch: designMdWatcher,
   designModeConsent,
   // Tracked whichever way design mode turned on, so the chat's canvas writes wait for its claim.
   designPagesOnEntry: createDesignEntry({

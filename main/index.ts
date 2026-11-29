@@ -187,6 +187,7 @@ import {
   designCanvasChatCleanup,
   designAppServers,
   designAppSaveWatcher,
+  designMdWatcher,
   designCanvasViews,
   designWorkspaceCanvasStore,
   removeDesignCanvasWorkspace,
@@ -474,6 +475,8 @@ function cleanupApplication(): void {
   disposeWorkspaceGitWatchers();
   // Design mode 4b (S181): no app save watch outlives quit.
   designAppSaveWatcher.closeAll();
+  // 5b (S238): nor a DESIGN.md watch.
+  designMdWatcher.closeAll();
   geminiLiveTranscription.dispose();
   void mcpManager.closeAll({ final: true });
 }

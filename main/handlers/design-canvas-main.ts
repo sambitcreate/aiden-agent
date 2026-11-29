@@ -18,6 +18,7 @@ import {
   designAppFrameErrors,
   designAppServers,
   designAppSaveWatcher,
+  designMdWatcher,
 } from "../services/design-canvas/main.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
 import { renderDesignFrame } from "../services/design-canvas/frame-render.js";
@@ -31,9 +32,10 @@ import { reportAnalyticsEvent } from "../services/analytics/analytics-report.js"
 import { deviceBucket } from "../../renderer/shared/design-canvas/app-devices.js";
 import { DESIGN_PAGE_FILE_CHANNEL, registerDesignCanvasHandlers } from "./design-canvas.js";
 import { createDesignModeCardEnter, registerDesignAppHandlers } from "./design-app.js";
+import { createSenderResets } from "./design-canvas-sender-resets.js";
 
-/** Windows whose reload, crash or destruction already unmounts every canvas view. */
-const watchedSenders = new WeakSet<Electron.WebContents>();
+/** Each window's reset callbacks, one per key: its reload, crash or destruction runs them (5b, S238). */
+const senderResets = createSenderResets();
 /** Windows whose minimize, restore, hide and show already re-count canvas presence. */
 const watchedWindows = new WeakSet<Electron.BrowserWindow>();
 
@@ -131,15 +133,10 @@ export function registerDesignCanvasIpc(): void {
       // Electron's own state, not the document's: macOS can report an occluded window's document hidden.
       return () => !window.isDestroyed() && window.isVisible() && !window.isMinimized();
     },
-    whenSenderResets: (event, reset) => {
-      const sender = event.sender;
-      if (watchedSenders.has(sender)) return;
-      watchedSenders.add(sender);
-      // A main-frame navigation is a reload: every canvas in the window is gone.
-      sender.on("did-navigate", reset);
-      sender.on("render-process-gone", reset);
-      sender.once("destroyed", reset);
-    },
+    // A main-frame navigation is a reload: every canvas in the window is gone.
+    whenSenderResets: (event, key, reset) => senderResets(event.sender, key, reset),
+    senderOf: (event) => event.sender,
+    stylesWatch: designMdWatcher,
     sendFocus: (event, request) => {
       if (!event.sender.isDestroyed()) event.sender.send("designCanvas:focus", request);
     },

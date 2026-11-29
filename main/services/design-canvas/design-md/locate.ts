@@ -24,8 +24,20 @@ const PNPM_WORKSPACE_CAP = 64 * 1024;
 
 export type DesignMdSource = "config" | "app" | "ancestor" | "workspace";
 export type LocatedDesignMd =
-  | { path: string; source: DesignMdSource }
-  | { missing: true; searched: string[] }
+  | {
+      path: string;
+      source: DesignMdSource;
+      /** 5b (S238): the lookup folders walked before the hit, nearest first; `[]` for an override. */
+      searched?: string[];
+      /** 5b (S238): a linked file's real target, workspace-relative, from the same real path check. */
+      targetFile?: string;
+    }
+  | {
+      missing: true;
+      searched: string[];
+      /** 5b (S238): an override whose folder is missing: its nearest existing ancestor and the next segment's name. */
+      overrideWait?: { folder: string; name: string };
+    }
   | { invalid: "outside-workspace" | "unsafe-path" };
 
 const abortError = () => new DOMException("The DESIGN.md lookup was cancelled.", "AbortError");
@@ -45,7 +57,7 @@ function parentFolder(folder: string): string {
 }
 
 /** The app root and each folder above it, up to and including `.`. */
-function foldersUp(appRoot: string): string[] {
+export function foldersUp(appRoot: string): string[] {
   const folders = [appRoot];
   let folder = appRoot;
   while (folder !== ".") {
@@ -55,7 +67,8 @@ function foldersUp(appRoot: string): string[] {
   return folders;
 }
 
-type EntryCheck = "file" | "skip" | "outside";
+/** `linked` is a link to a regular file inside the workspace, with that file's real path. */
+type EntryCheck = "file" | { linked: string } | "skip" | "outside";
 
 /**
  * A regular file, or a symlink whose real target is a regular file inside the
@@ -79,7 +92,7 @@ async function checkEntry(realRoot: string, fullPath: string): Promise<EntryChec
   if (!isPathInside(realRoot, target)) return "outside";
   if (isCredentialTarget(realRoot, target)) return "skip";
   try {
-    return (await stat(target)).isFile() ? "file" : "skip";
+    return (await stat(target)).isFile() ? { linked: target } : "skip";
   } catch {
     return "skip";
   }
@@ -93,6 +106,32 @@ async function realFolder(realRoot: string, folder: string): Promise<string | nu
   } catch {
     return null;
   }
+}
+
+/** A real path inside the real workspace root, workspace-relative and POSIX. */
+function relativeTo(realRoot: string, real: string): string {
+  return path.relative(realRoot, real).split(path.sep).join("/");
+}
+
+/** The fields a found answer adds for a link (S238): its target, workspace-relative. */
+function linkFields(realRoot: string, check: EntryCheck): { targetFile?: string } {
+  return typeof check === "object" ? { targetFile: relativeTo(realRoot, check.linked) } : {};
+}
+
+/**
+ * 5b (S238): for an override whose folder is missing, the nearest folder above
+ * it that exists and the name of the segment below it that doesn't yet.
+ */
+async function overrideWaitFor(realRoot: string, override: string): Promise<{ folder: string; name: string } | undefined> {
+  let child = parentFolder(override);
+  while (child !== ".") {
+    const folder = parentFolder(child);
+    const real = await realFolder(realRoot, folder);
+    if (real === false) return undefined;
+    if (real !== null) return { folder, name: path.posix.basename(child) };
+    child = folder;
+  }
+  return undefined;
 }
 
 /** R1: the DESIGN.md for `appRoot`, workspace-relative and POSIX. */
@@ -118,7 +157,9 @@ export async function locateDesignMd(
     if (folder === false) return { invalid: "outside-workspace" };
     const check = folder === null ? "skip" : await checkEntry(realRoot, path.join(folder, path.posix.basename(override)));
     if (check === "outside") return { invalid: "outside-workspace" };
-    return check === "file" ? { path: override, source: "config" } : { missing: true, searched: [override] };
+    if (check !== "skip") return { path: override, source: "config", searched: [], ...linkFields(realRoot, check) };
+    const overrideWait = folder === null ? await overrideWaitFor(realRoot, override) : undefined;
+    return { missing: true, searched: [override], ...(overrideWait ? { overrideWait } : {}) };
   }
 
   const searched: string[] = [];
@@ -141,7 +182,7 @@ export async function locateDesignMd(
     if (check === "outside") return { invalid: "outside-workspace" };
     if (check === "skip") continue;
     const source: DesignMdSource = folder === "." ? "workspace" : folder === appRoot ? "app" : "ancestor";
-    return { path: joinRelative(folder, DESIGN_MD_NAME), source };
+    return { path: joinRelative(folder, DESIGN_MD_NAME), source, searched: searched.slice(0, -1), ...linkFields(realRoot, check) };
   }
   return { missing: true, searched };
 }

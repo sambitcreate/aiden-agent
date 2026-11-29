@@ -48,16 +48,16 @@ const detectIn = (base: string) => (root: string) => detectWebApp(root, { stopAt
 test("the app root's DESIGN.md wins over the workspace root's", async () => {
   await withBase(async (base, ws) => {
     await writeTree(base, { "ws/DESIGN.md": DOC, "ws/apps/web/DESIGN.md": DOC });
-    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), { path: "apps/web/DESIGN.md", source: "app" });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), { path: "apps/web/DESIGN.md", source: "app", searched: [] });
   });
 });
 
 test("with none in the app root, the nearest folder above it wins", async () => {
   await withBase(async (base, ws) => {
     await writeTree(base, { "ws/DESIGN.md": DOC, "ws/apps/DESIGN.md": DOC, "ws/apps/web/src.ts": "" });
-    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), { path: "apps/DESIGN.md", source: "ancestor" });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), { path: "apps/DESIGN.md", source: "ancestor", searched: ["apps/web"] });
     await rm(path.join(ws, "apps/DESIGN.md"));
-    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), { path: "DESIGN.md", source: "workspace" });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), { path: "DESIGN.md", source: "workspace", searched: ["apps/web", "apps"] });
   });
 });
 
@@ -74,7 +74,7 @@ test("nothing above the workspace root is read", async () => {
 test('root "." finds DESIGN.md, not ./DESIGN.md', async () => {
   await withBase(async (base, ws) => {
     await writeTree(base, { "ws/DESIGN.md": DOC });
-    assert.deepEqual(await locateDesignMd(ws, ".", null), { path: "DESIGN.md", source: "workspace" });
+    assert.deepEqual(await locateDesignMd(ws, ".", null), { path: "DESIGN.md", source: "workspace", searched: [] });
   });
 });
 
@@ -85,6 +85,7 @@ test("a designMd override is used, and a missing override is missing rather than
     assert.deepEqual(await locateDesignMd(ws, "web", config({ root: "web", designMd: "web/design/SYSTEM.md" })), {
       path: "web/design/SYSTEM.md",
       source: "config",
+      searched: [],
     });
     assert.deepEqual(await locateDesignMd(ws, "web", config({ root: "web", script: "dev", designMd: "web/gone.md" })), {
       missing: true,
@@ -94,7 +95,68 @@ test("a designMd override is used, and a missing override is missing rather than
     assert.deepEqual(await locateDesignMd(ws, "web", config({ root: "site", designMd: "web/design/SYSTEM.md" })), {
       path: "DESIGN.md",
       source: "workspace",
+      searched: ["web"],
     });
+  });
+});
+
+test("a found DESIGN.md at the workspace root answers source workspace with apps/web and apps as searched", async () => {
+  await withBase(async (base, ws) => {
+    await writeTree(base, { "ws/DESIGN.md": DOC, "ws/apps/web/index.html": "" });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), { path: "DESIGN.md", source: "workspace", searched: ["apps/web", "apps"] });
+  });
+});
+
+test("an override answers no lookup: nothing on the lookup path is searched, found or missing", async () => {
+  await withBase(async (base, ws) => {
+    await writeTree(base, { "ws/DESIGN.md": DOC, "ws/apps/web/DESIGN.md": DOC, "ws/design/system.md": DOC });
+    const found = await locateDesignMd(ws, "apps/web", config({ root: "apps/web", designMd: "design/system.md" }));
+    assert.deepEqual(found, { path: "design/system.md", source: "config", searched: [] });
+    const missing = await locateDesignMd(ws, "apps/web", config({ root: "apps/web", designMd: "design/gone.md" }));
+    assert.deepEqual(missing, { missing: true, searched: ["design/gone.md"] });
+  });
+});
+
+test("a linked DESIGN.md gives targetFile inside the workspace, through the same real path check", async () => {
+  await withBase(async (base, ws) => {
+    await writeTree(base, {
+      "ws/docs/design.md": DOC,
+      "ws/apps/web/DESIGN.md": { symlink: "../../docs/design.md" },
+      "ws/design/system.md": { symlink: "../docs/design.md" },
+    });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", null), {
+      path: "apps/web/DESIGN.md",
+      source: "app",
+      searched: [],
+      targetFile: "docs/design.md",
+    });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", config({ root: "apps/web", designMd: "design/system.md" })), {
+      path: "design/system.md",
+      source: "config",
+      searched: [],
+      targetFile: "docs/design.md",
+    });
+  });
+});
+
+test("an override whose folder is missing gives overrideWait at the nearest existing ancestor", async () => {
+  await withBase(async (base, ws) => {
+    await writeTree(base, { "ws/apps/web/index.html": "" });
+    const choice = config({ root: "apps/web", designMd: "design/tokens/system.md" });
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", choice), {
+      missing: true,
+      searched: ["design/tokens/system.md"],
+      overrideWait: { folder: ".", name: "design" },
+    });
+    await mkdir(path.join(ws, "design"));
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", choice), {
+      missing: true,
+      searched: ["design/tokens/system.md"],
+      overrideWait: { folder: "design", name: "tokens" },
+    });
+    // The folder is there now: only the file is missing, and its folder is the one to wait in.
+    await mkdir(path.join(ws, "design/tokens"));
+    assert.deepEqual(await locateDesignMd(ws, "apps/web", choice), { missing: true, searched: ["design/tokens/system.md"] });
   });
 });
 
@@ -108,7 +170,7 @@ test("only the exact name counts", async () => {
 test("a folder named DESIGN.md is skipped", async () => {
   await withBase(async (base, ws) => {
     await writeTree(base, { "ws/web/DESIGN.md": { dir: true }, "ws/DESIGN.md": DOC });
-    assert.deepEqual(await locateDesignMd(ws, "web", null), { path: "DESIGN.md", source: "workspace" });
+    assert.deepEqual(await locateDesignMd(ws, "web", null), { path: "DESIGN.md", source: "workspace", searched: ["web"] });
   });
 });
 
@@ -121,7 +183,7 @@ test("a symlink inside the workspace is followed; one leading out is invalid; a 
       "ws/site/DESIGN.md": { symlink: path.join(base, "outside.md") },
       "ws/blog/DESIGN.md": { symlink: "./nowhere.md" },
     });
-    assert.deepEqual(await locateDesignMd(ws, "web", null), { path: "web/DESIGN.md", source: "app" });
+    assert.deepEqual(await locateDesignMd(ws, "web", null), { path: "web/DESIGN.md", source: "app", searched: [], targetFile: "docs/system.md" });
     assert.deepEqual(await locateDesignMd(ws, "site", null), { invalid: "outside-workspace" });
     assert.deepEqual(await locateDesignMd(ws, "blog", null), { missing: true, searched: ["blog", "."] });
   });
@@ -136,8 +198,8 @@ test("a DESIGN.md linked to a credential file is skipped, never located", async 
       "ws/admin/DESIGN.md": { symlink: ".npmrc" },
       "ws/DESIGN.md": DOC,
     });
-    assert.deepEqual(await locateDesignMd(ws, "web", null), { path: "DESIGN.md", source: "workspace" });
-    assert.deepEqual(await locateDesignMd(ws, "admin", null), { path: "DESIGN.md", source: "workspace" });
+    assert.deepEqual(await locateDesignMd(ws, "web", null), { path: "DESIGN.md", source: "workspace", searched: ["web"] });
+    assert.deepEqual(await locateDesignMd(ws, "admin", null), { path: "DESIGN.md", source: "workspace", searched: ["admin"] });
     assert.deepEqual(await locateDesignMd(ws, "web", config({ root: "web", designMd: "web/DESIGN.md" })), {
       missing: true,
       searched: ["web/DESIGN.md"],
@@ -296,6 +358,6 @@ test("3d: invalidate makes the next roots call see a new design-app/DESIGN.md", 
     appRoots.invalidate(ws);
     const after = await appRoots(ws, { signal, config: null });
     assert.ok(after.roots.includes("design-app"), JSON.stringify(after));
-    assert.deepEqual(await locateDesignMd(ws, "design-app", null), { path: "design-app/DESIGN.md", source: "app" });
+    assert.deepEqual(await locateDesignMd(ws, "design-app", null), { path: "design-app/DESIGN.md", source: "app", searched: [] });
   });
 });

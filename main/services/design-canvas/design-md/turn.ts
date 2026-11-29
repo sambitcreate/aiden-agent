@@ -55,14 +55,21 @@ export type DesignMdTurn = {
   statusSentence(signal?: AbortSignal): Promise<string>;
   /** The same sentence without the offer, for `canvas_read`; "" on failure. */
   canvasReadLine(signal?: AbortSignal): Promise<string>;
-  /** Settles the offers this turn made (only those) and reports drafts the turn wrote (R7). */
+  /**
+   * Settles the offers this turn made (only those) and reports drafts the turn
+   * wrote (R7); a delivered turn also places one Styles frame for the first
+   * written draft's app (S241).
+   */
   settle(delivered: boolean): Promise<void>;
 };
 
 export function createDesignMdTurn(deps: DesignMdTurnDeps): DesignMdTurn {
   const config = deps.config ?? (() => readCanvasConfig(deps.workspaceRoot));
-  const drafted = new Set<string>();
+  /** Each drafted target, in draft order, with the app root it was drafted for (S241). */
+  const drafted = new Map<string, string>();
   const reported = new Set<string>();
+  /** One Styles frame per turn, used up by the first written target only (S241). */
+  let placed = false;
 
   const tool = createDesignSystemTool({
     workspaceRoot: deps.workspaceRoot,
@@ -73,7 +80,9 @@ export function createDesignMdTurn(deps: DesignMdTurnDeps): DesignMdTurn {
     ...(deps.draftFor ? { draftFor: deps.draftFor } : {}),
     ...(deps.liveTokens ? { liveTokens: deps.liveTokens } : {}),
     // The tool drafts only for an app with no DESIGN.md, so the target was absent.
-    onDraft: ({ target }) => drafted.add(target),
+    onDraft: ({ target, appRoot }) => {
+      if (!drafted.has(target)) drafted.set(target, appRoot);
+    },
   });
 
   /** Keys of the offers this turn's sentences carried, settled by this turn alone. */
@@ -148,13 +157,23 @@ export function createDesignMdTurn(deps: DesignMdTurnDeps): DesignMdTurn {
       const targets = [...drafted];
       drafted.clear();
       if (delivered) {
-        for (const target of targets) {
+        for (const [target, appRoot] of targets) {
           if (reported.has(target)) continue;
           const file = path.join(path.resolve(deps.workspaceRoot), ...target.split("/"));
           const written = await lstat(file).then((info) => info.isFile(), () => false);
           if (!written) continue;
           reported.add(target);
           deps.report?.("design_md_drafted", { source: "app" });
+          // 5b (S241): the first written draft's app gets a Styles frame; a
+          // failed placement is logged and never skips a later report or the offers.
+          if (deps.placeStyles && !placed) {
+            placed = true;
+            try {
+              await deps.placeStyles(appRoot);
+            } catch (error) {
+              deps.log?.("Could not place a Styles frame for the drafted DESIGN.md.", error);
+            }
+          }
         }
       }
       const keys = offered.splice(0);

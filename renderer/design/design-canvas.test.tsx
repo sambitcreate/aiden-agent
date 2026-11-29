@@ -3,7 +3,7 @@ import { emitBotTestNotification, installBotTestIpc, type BotTestIpcCall } from 
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as React from "react";
 import { Toaster } from "../components/ui";
@@ -16,6 +16,7 @@ import { designFrameSnapshots } from "./frame-snapshots";
 import { designCommentTray, type DesignCommentSend } from "./comment-tray-store";
 import { useCanvasFocusRequests } from "./canvas-focus-requests";
 import { DESIGN_CANVAS_SAVE_DELAY_MS } from "./use-design-canvas";
+import { clearFrameTokenCache, useFrameTokenSet, type TokenApi } from "./app-tokens";
 import { DESIGN_VIEW_REPORT_DELAY_MS } from "./use-design-view";
 import { CommandSystemProvider, useCommandHandler } from "../lib/command-system";
 import { designCanvasViewFor } from "../lib/design-mode";
@@ -2020,4 +2021,33 @@ test("5b: a reply after the page changed is dropped", async () => {
   });
   assert.ok(screen.getByRole("button", { name: "Page: Two" }), "the canvas stays on the page the person chose");
   assert.equal(said("Showing Web"), false);
+});
+
+test("5b: a designSystemChanged for this workspace has that app root's token sets ask DESIGN.md again; another workspace's, or one with the flag off, asks nothing", async () => {
+  for (const live of [true, false]) {
+    setup(canvasWith(), { "designApp:status:get": () => APP_SNAPSHOT });
+    await mount({ designLive: live });
+    const asked: Array<string | undefined> = [];
+    const api: TokenApi = {
+      designSystem: async (_chatId: string, appRoot?: string) => {
+        asked.push(appRoot);
+        return { status: "missing", appRoot: appRoot ?? "." };
+      },
+    };
+    // An inspector's token set for the app root ".", as the canvas's frames would hold one.
+    const hook = renderHook(() =>
+      useFrameTokenSet({ chatId: "chat-1", frame: liveAppFrame(), enabled: true, live: true, withFrequency: false, api }),
+    );
+    await waitFor(() => assert.equal(asked.length, 1));
+    act(() => emitBotTestNotification("designCanvas:designSystemChanged", { workspaceId: "workspace-2", appRoot: "." }));
+    act(() => emitBotTestNotification("designCanvas:designSystemChanged", { workspaceId: "workspace-1", appRoot: "web" }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+    assert.equal(asked.length, 1, "another workspace's or another app's change asks nothing");
+    act(() => emitBotTestNotification("designCanvas:designSystemChanged", { workspaceId: "workspace-1", appRoot: "." }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+    assert.equal(asked.length, live ? 2 : 1, live ? "this workspace's change asks again" : "the flag off subscribes nothing");
+    hook.unmount();
+    cleanup();
+    clearFrameTokenCache();
+  }
 });

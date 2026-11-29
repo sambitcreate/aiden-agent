@@ -158,6 +158,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "designCanvas:appSaved",
   // Design mode 4b (S312): a running app's save watch gave up for this run.
   "designCanvas:appSaveWatchOff",
+  // Design mode 5b (S238): a watched DESIGN.md changed, or its watch failed: `{workspaceId, appRoot, watchFailed?}`.
+  "designCanvas:designSystemChanged",
   "chats:fork-summary-changed",
   "chats:btw-event",
   "chats:pull-requests-changed",

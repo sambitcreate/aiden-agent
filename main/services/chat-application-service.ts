@@ -133,6 +133,8 @@ export interface ChatApplicationDependencies {
   designCanvasCarry?: DesignCanvasCarry;
   /** aiden-design grants: a chat's ends when design mode turns off, it moves or it is deleted. */
   designGrants?: { revokeChat(chatId: string): void };
+  /** 5b (S238): a chat's DESIGN.md watches end with its grant: design mode off, a move, a delete. */
+  designStylesWatch?: { clearChat(chatId: string): void };
   /** Forgets the person's "Not now" on Aiden's design mode card once they open design mode themselves. */
   designModeConsent?: { forgetDecline(chatId: string): void };
   /**
@@ -418,8 +420,10 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         turnedOn = chat.designMode !== true;
         workspaceRoot = workspace.folderPath;
       });
-      if (!enabled) deps.designGrants?.revokeChat(chatId);
-      else deps.designModeConsent?.forgetDecline(chatId);
+      if (!enabled) {
+        deps.designGrants?.revokeChat(chatId);
+        deps.designStylesWatch?.clearChat(chatId);
+      } else deps.designModeConsent?.forgetDecline(chatId);
       if (turnedOn && workspaceRoot && deps.designPagesOnEntry) {
         const entry = deps.designPagesOnEntry(updated, workspaceRoot).catch((error) => {
           deps.logError("design", "Could not give the chat its page on the design canvas.", error);
@@ -461,6 +465,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         );
         // A grant names the old workspace root; the canvas asks again for the new one.
         deps.designGrants?.revokeChat(chatId);
+        deps.designStylesWatch?.clearChat(chatId);
         // The chat's view, comments, claim and artifacts on the old workspace's canvas
         // are no one's now, and an empty page made for it goes.
         await deps.designCanvasCleanup
@@ -686,6 +691,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         // Invalidate only workspace-scoped per-chat caches, grants, hooks, ACP scratch, and old memory metadata.
         // Never call `releaseChatContext` here: that clears per-chat spending and interrupted waits.
         deps.designGrants?.revokeChat(chatId);
+        deps.designStylesWatch?.clearChat(chatId);
         deps.invalidateChatWorkspaceContext?.(chatId);
         await deps.resetChatWorkspaceSession?.(chatId).catch((error: unknown) => {
           deps.logError("chats", "Could not reset workspace session after attach.", error);
@@ -858,6 +864,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           throw new Error("Aiden could not delete this chat's pull request links.");
         }
         deps.designGrants?.revokeChat(chatId);
+        deps.designStylesWatch?.clearChat(chatId);
         // The workspace the chat was in, read before the delete: its canvas keeps no trace of the chat.
         const canvasWorkspaceId = persistedChatWorkspaceId(current.workspaceId);
         try {
@@ -878,6 +885,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         // A canvas save or grant that passed its chat check before the remove
         // committed may have landed since the first cleanup; repeat it.
         deps.designGrants?.revokeChat(chatId);
+        deps.designStylesWatch?.clearChat(chatId);
         // Its claim and artifact frames go only now, so a delete that failed keeps them.
         await deps.designCanvasCleanup?.forgetChat(chatId, canvasWorkspaceId, "all").catch((error: unknown) => {
           deps.logError("design", "Could not remove the deleted chat's comments, page claim and artifacts from its design canvas.", error);

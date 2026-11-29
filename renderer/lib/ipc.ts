@@ -2832,6 +2832,17 @@ export type DesignSystemReply =
     }
   | { error: "unavailable" };
 
+/** `designCanvas:designSystemChanged` (5b, S238): no content, only which app's DESIGN.md to read again. */
+export type DesignSystemChanged = { workspaceId: string; appRoot: string; watchFailed?: true };
+
+function parseDesignSystemChanged(payload: unknown): DesignSystemChanged | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const { workspaceId, appRoot, watchFailed } = payload as Record<string, unknown>;
+  if (typeof workspaceId !== "string" || workspaceId.length === 0 || workspaceId.length > 512) return null;
+  if (typeof appRoot !== "string" || appRoot.length === 0 || appRoot.length > 1024) return null;
+  return watchFailed === true ? { workspaceId, appRoot, watchFailed: true } : { workspaceId, appRoot };
+}
+
 /** The workspace design canvas, through one of its chats. Available only while design mode's flag is on. */
 export const designCanvasApi = {
   getDesignCanvas: (chatId: string) => invoke<DesignCanvas>("designCanvas:get", chatId),
@@ -2950,6 +2961,25 @@ export const designCanvasApi = {
       | { already: string; pageId: string }
       | { error: "unavailable" | "unknown-root" | "full" }
     >("designCanvas:placeStyles", chatId, request),
+  /**
+   * 5b (S238): the app roots of the Styles frames mounted on the page on
+   * screen, so main watches their DESIGN.md; `[]` when the canvas hides or
+   * unmounts. `seq` grows with every list a window sends; main ignores one
+   * that isn't newer than the last it took for the chat. `failed` names the
+   * roots whose watch couldn't start.
+   */
+  stylesWatch: (chatId: string, request: { seq: number; appRoots: string[] }) =>
+    invoke<{ failed: string[] } | { error: "unavailable" }>("designCanvas:stylesWatch", chatId, request),
+  /**
+   * 5b (S238): a watched DESIGN.md (or its `canvas.json` override) changed, or
+   * its watch failed later (`watchFailed`). It carries no content: read again.
+   * Malformed events are dropped.
+   */
+  onDesignSystemChanged: (listener: (event: DesignSystemChanged) => void) =>
+    onNotification<unknown>("designCanvas:designSystemChanged", (payload) => {
+      const event = parseDesignSystemChanged(payload);
+      if (event) listener(event);
+    }),
   /**
    * 3c (S93): the person's Add view at width: the app frame's page again, at a
    * device's size or a typed one, beside its variant set. Placed and focused by main.

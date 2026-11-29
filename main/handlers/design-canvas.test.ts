@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -16,6 +17,7 @@ import { DesignGrantRegistry } from "../services/design-canvas/grants.js";
 import { DesignMdReader } from "../services/design-canvas/design-md/reader.js";
 import { DesignCanvasStore, DesignChatCanvases } from "../services/design-canvas/store.js";
 import { DesignCanvasViews } from "../services/design-canvas/views.js";
+import { createSenderResets } from "./design-canvas-sender-resets.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import type { DesignAppStatus, DesignAppsSnapshot } from "../../renderer/shared/design-app.js";
 import {
@@ -74,6 +76,8 @@ async function fixture(
     workspaceAccess?: Parameters<typeof registerDesignCanvasHandlers>[0]["workspaceAccess"];
     pageFs?: Parameters<typeof registerDesignCanvasHandlers>[0]["pageFs"];
     writeClipboardImage?: Parameters<typeof registerDesignCanvasHandlers>[0]["writeClipboardImage"];
+    /** Deps laid over the defaults (5b: the real sender resets, `senderOf`, the Styles watcher). */
+    extraDeps?: Partial<Parameters<typeof registerDesignCanvasHandlers>[0]>;
   } = {},
 ) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-design-canvas-handlers-"));
@@ -91,7 +95,7 @@ async function fixture(
   });
   const grants = new DesignGrantRegistry();
   const views = new DesignCanvasViews();
-  const senderWatches: Array<{ event: unknown; reset: () => void }> = [];
+  const senderWatches: Array<{ event: unknown; key: string; reset: () => void }> = [];
   const focusSent: Array<{ event: unknown; request: unknown }> = [];
   const issued: string[] = [];
   const issuedGrants: string[] = [];
@@ -121,7 +125,7 @@ async function fixture(
     getChat: async (chatId) => chats[chatId] ?? null,
     grants,
     views,
-    whenSenderResets: (event, reset) => senderWatches.push({ event, reset }),
+    whenSenderResets: (event, key, reset) => senderWatches.push({ event, key, reset }),
     ...(options.senderWindowShown ? { senderWindowShown: options.senderWindowShown } : {}),
     sendFocus: (event, request) => focusSent.push({ event, request }),
     workspaceRoot:
@@ -172,6 +176,7 @@ async function fixture(
     ...(options.workspaceAccess ? { workspaceAccess: options.workspaceAccess } : {}),
     ...(options.pageFs ? { pageFs: options.pageFs } : {}),
     ...(options.writeClipboardImage ? { writeClipboardImage: options.writeClipboardImage } : {}),
+    ...options.extraDeps,
   });
   const invokeFrom = async (event: unknown, channel: string, ...args: unknown[]) => {
     const handler = handlers.get(channel);
@@ -1724,12 +1729,14 @@ async function pickerFixture(
     onSnapshot?: () => void;
     /** Leaves route discovery out, as a build without it. */
     noRoutes?: boolean;
+    extraDeps?: Partial<Parameters<typeof registerDesignCanvasHandlers>[0]>;
   } = {},
 ) {
   const reported: number[] = [];
   const routeCalls: Array<string | undefined> = [];
   const result = await fixture(t, {
     ...(options.chats ? { chats: options.chats } : {}),
+    ...(options.extraDeps ? { extraDeps: options.extraDeps } : {}),
     appFrames: {
       enabled: () => options.live ?? true,
       registry: () => null,
@@ -3002,4 +3009,128 @@ test("5b: leaving design mode while placeStyles waits writes nothing", async (t)
   store.update = update;
   assert.deepEqual(stylesFramesIn((await store.get("chat-1", { workspaceId: "workspace-1" })).doc), []);
   assert.deepEqual([broadcasts.length, focusSent.length], [0, 0]);
+});
+
+// ── 5b (S238): DESIGN.md watches ──
+
+function recordingStylesWatch(onSet?: () => void, failed: string[] = []) {
+  const calls: Array<[string, string, number, string[]] | ["clear", string]> = [];
+  return {
+    calls,
+    watch: {
+      set: async (chatId: string, workspaceId: string, seq: number, appRoots: readonly string[]) => {
+        calls.push([chatId, workspaceId, seq, [...appRoots]]);
+        onSet?.();
+        return { failed };
+      },
+      clearChat: (chatId: string) => void calls.push(["clear", chatId]),
+    },
+  };
+}
+
+const twoApps: DesignAppsSnapshot["candidates"] = [
+  { appRoot: ".", framework: "next", frameworkLabel: "Next.js" },
+  { appRoot: "apps/web", framework: "vite", frameworkLabel: "Vite" },
+];
+
+test("5b: stylesWatch passes a known app root list with its seq; an unsafe or unknown root is dropped; flag off answers unavailable and clears", async (t) => {
+  const styles = recordingStylesWatch(undefined, ["apps/web"]);
+  const { invoke } = await pickerFixture(t, { candidates: twoApps, extraDeps: { stylesWatch: styles.watch } });
+  const seq = 1_764_000_000_123;
+  assert.deepEqual(await invoke("designCanvas:stylesWatch", "chat-1", { seq, appRoots: [".", "../x", "apps/other", 7, "/abs", "apps/web", "."] }), {
+    failed: ["apps/web"],
+  });
+  assert.deepEqual(styles.calls, [["chat-1", "workspace-1", seq, [".", "apps/web"]]]);
+  // An empty list still reaches the watcher, so its seq is taken.
+  await invoke("designCanvas:stylesWatch", "chat-1", { seq: seq + 1, appRoots: [] });
+  assert.deepEqual(styles.calls[1], ["chat-1", "workspace-1", seq + 1, []]);
+  for (const bad of [{ seq: 0, appRoots: [] }, { seq: -1, appRoots: [] }, { seq: 1.5, appRoots: [] }, { seq: "2", appRoots: [] }, { seq: 3 }, null, []]) {
+    await assert.rejects(invoke("designCanvas:stylesWatch", "chat-1", bad), /Invalid Styles watch list/u, JSON.stringify(bad));
+  }
+  assert.equal(styles.calls.length, 2, "a malformed list reaches nothing");
+
+  const off = recordingStylesWatch();
+  const flagOff = await pickerFixture(t, { live: false, extraDeps: { stylesWatch: off.watch } });
+  assert.deepEqual(await flagOff.invoke("designCanvas:stylesWatch", "chat-1", { seq: 5, appRoots: ["."] }), { error: "unavailable" });
+  assert.deepEqual(off.calls, [["clear", "chat-1"]]);
+  const none = await pickerFixture(t);
+  assert.deepEqual(await none.invoke("designCanvas:stylesWatch", "chat-1", { seq: 5, appRoots: ["."] }), { error: "unavailable" });
+});
+
+test("5b: a Bot chat or one out of design mode gets no watch, and a chat that leaves design mode while its watch opens keeps none", async (t) => {
+  const chats: Record<string, DesignCanvasChat> = {
+    "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true },
+    "bot-chat": { id: "bot-chat", workspaceId: "workspace-1", designMode: true, botId: "bot-1" },
+    "plain": { id: "plain", workspaceId: "workspace-1" },
+  };
+  const styles = recordingStylesWatch(() => {
+    chats["chat-1"] = { id: "chat-1", workspaceId: "workspace-1" };
+  });
+  const { invoke } = await pickerFixture(t, { chats, extraDeps: { stylesWatch: styles.watch } });
+  assert.deepEqual(await invoke("designCanvas:stylesWatch", "bot-chat", { seq: 1, appRoots: ["."] }), { error: "unavailable" });
+  assert.deepEqual(await invoke("designCanvas:stylesWatch", "plain", { seq: 1, appRoots: ["."] }), { error: "unavailable" });
+  assert.deepEqual(await invoke("designCanvas:stylesWatch", "chat-1", { seq: 1, appRoots: ["."] }), { error: "unavailable" });
+  assert.deepEqual(styles.calls, [["clear", "bot-chat"], ["clear", "plain"], ["chat-1", "workspace-1", 1, ["."]], ["clear", "chat-1"]]);
+});
+
+test("5b: a reset sender clears the chats it asked for and no others, and designCanvas:view's unmount still runs once", async (t) => {
+  const styles = recordingStylesWatch();
+  const resets = createSenderResets();
+  const { invokeFrom, views } = await pickerFixture(t, {
+    chats: {
+      "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true },
+      "chat-2": { id: "chat-2", workspaceId: "workspace-1", designMode: true },
+      "chat-3": { id: "chat-3", workspaceId: "workspace-1", designMode: true },
+    },
+    extraDeps: {
+      stylesWatch: styles.watch,
+      senderOf: (event) => (event as { sender?: object }).sender ?? null,
+      whenSenderResets: (event, key, reset) => resets((event as { sender: EventEmitter }).sender, key, reset),
+    },
+  });
+  let unmounts = 0;
+  const unmountAll = views.unmountAll.bind(views);
+  views.unmountAll = () => {
+    unmounts += 1;
+    unmountAll();
+  };
+  const first = { sender: new EventEmitter() };
+  const second = { sender: new EventEmitter() };
+  const report = { workspaceId: "workspace-1", view: { pageId: "page-1", viewport: { x: 0, y: 0, zoom: 1 } }, focusId: 0 };
+  await invokeFrom(first, "designCanvas:view", "chat-1", report);
+  await invokeFrom(first, "designCanvas:stylesWatch", "chat-1", { seq: 1, appRoots: ["."] });
+  await invokeFrom(first, "designCanvas:stylesWatch", "chat-2", { seq: 1, appRoots: ["."] });
+  await invokeFrom(second, "designCanvas:stylesWatch", "chat-3", { seq: 1, appRoots: ["."] });
+  styles.calls.length = 0;
+  first.sender.emit("did-navigate");
+  assert.deepEqual(styles.calls, [["clear", "chat-1"], ["clear", "chat-2"]]);
+  assert.equal(unmounts, 1);
+  second.sender.emit("destroyed");
+  assert.deepEqual(styles.calls.slice(2), [["clear", "chat-3"]]);
+  assert.equal(unmounts, 1, "the second window reported no view");
+});
+
+test("5b: 200 designCanvas:view reports from one sender leave one views callback: a reset unmounts once", async (t) => {
+  const resets = createSenderResets();
+  const { invokeFrom, views } = await fixture(t, {
+    extraDeps: { whenSenderResets: (event, key, reset) => resets((event as { sender: EventEmitter }).sender, key, reset) },
+  });
+  let unmounts = 0;
+  const unmountAll = views.unmountAll.bind(views);
+  views.unmountAll = () => {
+    unmounts += 1;
+    unmountAll();
+  };
+  const window = { sender: new EventEmitter() };
+  for (let index = 0; index < 200; index += 1) {
+    await invokeFrom(window, "designCanvas:view", "chat-1", {
+      workspaceId: "workspace-1",
+      view: { pageId: "page-1", viewport: { x: index, y: 0, zoom: 1 } },
+      focusId: 0,
+    });
+  }
+  assert.equal(views.mounted("workspace-1"), 1);
+  window.sender.emit("render-process-gone");
+  assert.equal(unmounts, 1);
+  assert.equal(views.mounted("workspace-1"), 0);
 });
