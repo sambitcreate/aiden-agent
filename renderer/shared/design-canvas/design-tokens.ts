@@ -280,19 +280,24 @@ export function deltaE2000(a: string, b: string): number {
 
 const LENGTH = /^(-?(?:\d+(?:\.\d+)?|\.\d+))(px|rem|em)$/u;
 
-/** A single `px`, `rem` or `em` length (em and rem against `base`), or `0`; null otherwise. */
-function lengthPx(value: string | undefined, base: number): number | null {
+/**
+ * A single `px`, `rem` or `em` length, or `0`; null otherwise. `rem` is taken
+ * against `root`, and `em` against `options.em` (a level's own font size)
+ * or else `root`. Negative lengths only with `options.negative` (letter spacing).
+ */
+export function tokenLengthPx(value: string | undefined, root: number, options: { em?: number; negative?: boolean } = {}): number | null {
   if (typeof value !== "string") return null;
   const text = value.trim().toLowerCase();
   if (text === "0") return 0;
   const match = LENGTH.exec(text);
   if (!match) return null;
   const amount = Number(match[1]);
-  if (!Number.isFinite(amount) || amount < 0 || amount > 100_000) return null;
-  return round(match[2] === "px" ? amount : amount * base);
+  if (!Number.isFinite(amount) || Math.abs(amount) > 100_000 || (amount < 0 && !options.negative)) return null;
+  const unit = match[2] === "px" ? 1 : match[2] === "rem" ? root : (options.em ?? root);
+  return round(amount * unit);
 }
 
-function unitless(value: string | undefined): number | null {
+export function tokenUnitless(value: string | undefined): number | null {
   if (typeof value !== "string") return null;
   const text = value.trim();
   if (!NUMBER.test(text)) return null;
@@ -300,16 +305,16 @@ function unitless(value: string | undefined): number | null {
   return Number.isFinite(amount) && amount >= 0 && amount <= 100 ? amount : null;
 }
 
-function firstFamily(value: string): string | null {
+export function tokenFirstFamily(value: string): string | null {
   const first = (value.split(",")[0] ?? "").trim().replace(/^(["'])(.*)\1$/su, "$2").trim();
   return first ? first : null;
 }
 
-function familyKey(value: string): string {
+export function tokenFamilyKey(value: string): string {
   return value.replace(/\s+/gu, " ").trim().toLowerCase();
 }
 
-function weightOf(value: string | undefined): number | null {
+export function tokenWeight(value: string | undefined): number | null {
   if (typeof value !== "string") return null;
   const text = value.trim().toLowerCase();
   if (text === "normal") return 400;
@@ -335,18 +340,18 @@ export function designMdTokens(tokens: readonly DesignMdTokenWire[], rootFontSiz
       const hex = tokenColorToHex(token.value);
       if (hex && !alphaZero(hex)) out.push({ name: path, class: "color", hex, text: hex });
     } else if (path.startsWith("rounded.") || path.startsWith("spacing.")) {
-      const px = lengthPx(token.value, base);
+      const px = tokenLengthPx(token.value, base);
       if (px !== null) out.push({ name: path, class: path.startsWith("rounded.") ? "radius" : "spacing", px, text: pxText(px) });
     } else if (path.startsWith("typography.") && token.kind === "typography" && token.parts) {
       const parts = token.parts;
-      const size = lengthPx(parts.fontSize, base);
+      const size = tokenLengthPx(parts.fontSize, base);
       if (size !== null) out.push({ name: `${path}.fontSize`, class: "fontSize", px: size, text: pxText(size) });
-      const factor = unitless(parts.lineHeight);
-      const lineHeight = factor !== null ? (size !== null ? round(factor * size) : null) : lengthPx(parts.lineHeight, size ?? base);
+      const factor = tokenUnitless(parts.lineHeight);
+      const lineHeight = factor !== null ? (size !== null ? round(factor * size) : null) : tokenLengthPx(parts.lineHeight, base, size !== null ? { em: size } : {});
       if (lineHeight !== null) out.push({ name: `${path}.lineHeight`, class: "lineHeight", px: lineHeight, text: pxText(lineHeight) });
-      const family = parts.fontFamily ? firstFamily(parts.fontFamily) : null;
+      const family = parts.fontFamily ? tokenFirstFamily(parts.fontFamily) : null;
       if (family) out.push({ name: `${path}.fontFamily`, class: "fontFamily", text: family });
-      const weight = weightOf(parts.fontWeight);
+      const weight = tokenWeight(parts.fontWeight);
       if (weight !== null) out.push({ name: `${path}.fontWeight`, class: "fontWeight", text: String(weight) });
     }
   }
@@ -396,7 +401,7 @@ export function classifyCssVars(
       if (!alphaZero(hex)) tokens.push({ name, class: "color", hex, text: hex });
       continue;
     }
-    const px = lengthPx(value, base);
+    const px = tokenLengthPx(value, base);
     const nameWords = words(name);
     if (px !== null) {
       if (name === "--spacing") {
@@ -408,12 +413,12 @@ export function classifyCssVars(
       continue;
     }
     if (nameWords[0] === "font" && hasPhrase(nameWords, "font-weight")) {
-      const weight = weightOf(value);
+      const weight = tokenWeight(value);
       if (weight !== null) named.push({ name, class: "fontWeight", text: String(weight) });
       continue;
     }
     if (nameWords[0] === "font" && !lengthClassOf(name)) {
-      const family = firstFamily(value);
+      const family = tokenFirstFamily(value);
       if (family && !/^[\d.]/u.test(family)) named.push({ name, class: "fontFamily", text: family });
     }
   }
@@ -441,7 +446,7 @@ function scanValue(property: ScanProperty, value: string): { px?: number; hex?: 
 /** A computed `<n>px` value, or null. */
 export function scanPx(value: string): number | null {
   const text = typeof value === "string" ? value.trim().toLowerCase() : "";
-  return /px$/u.test(text) ? lengthPx(text, 16) : null;
+  return /px$/u.test(text) ? tokenLengthPx(text, 16) : null;
 }
 
 /** True for a value S220 says is always on scale; scans never send these (S258). */
@@ -453,7 +458,7 @@ export function alwaysOnScanValue(property: ScanProperty, value: string): boolea
     return hex !== null && alphaZero(hex);
   }
   if (text === "normal") return true;
-  const px = lengthPx(text, 16);
+  const px = tokenLengthPx(text, 16);
   return px === 0 || (cls === "radius" && px !== null && px >= TOKEN_LIMITS.pillRadiusPx);
 }
 
@@ -628,9 +633,9 @@ export function judgeInspectValues(
     if (typeof value !== "number") return;
     push(rowJudgement(row, judgeLength(value, set.scales[cls]), set.scales[cls]));
   };
-  const family = values.font.family ? familyKey(values.font.family) : null;
+  const family = values.font.family ? tokenFamilyKey(values.font.family) : null;
   if (family) {
-    const token = set.named.find((item) => item.class === "fontFamily" && familyKey(item.text) === family);
+    const token = set.named.find((item) => item.class === "fontFamily" && tokenFamilyKey(item.text) === family);
     if (token) out.push({ row: "fontFamily", token: token.name });
   }
   if (values.font.weight !== null) {
