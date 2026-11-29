@@ -1314,3 +1314,10 @@ Each has the answer this plan uses. The owner may override.
 31. **Leaving Inspect in the E2E** uses the Inspect button after Esc closes the popover, because the screenshots' theme switch moves focus off the canvas.
 32. **A row's Add to chat** is named "Add to chat: 17px font size", not "Add 17px font size to chat": axe's `label-content-name-mismatch` (WCAG 2.5.3) in the E2E found the visible label wasn't part of the name. The panel test now checks every button's name starts with its visible text.
 33. **Left open:** with the Checks tab the side panel has five tabs, and at 1440 wide with the chat open their labels truncate ("Che…"). The panel's width and tab layout are 4a's; a follow-up should give the switcher room or icons.
+34. **4a's inspect E2E** expected `Line height` and `Radius` to read exactly `40px` and `12px`. With 5a, a class with under 5 uses takes single-use values onto its frequency scale (S219), so the row reads `40px· used 1×`. The spec now allows the token note after the value.
+
+**E2E (Cua Space `aiden-p5a-1`, Linux):**
+- `design-live-consistency.spec.ts`: 2 of 2 pass. The first two runs found the two Inspect exits (deviation 31) and the Add to chat name (deviation 32).
+- Guards: `design-live-board-tools`, `design-live-feedback` and `design-canvas.spec` (flag off) pass, 19 passed in all. `design-canvas.spec` with `AIDEN_E2E_DESIGN_LIVE_ALL=1`: 10 passed, 1 skipped (S114's flag-off-only case). `design-live-inspect`: 4 of 4 pass after deviation 34.
+- **Flakes, passed on retry:** `design-canvas.spec.ts:648` (drawing tools: `electronApplication.firstWindow` timed out after a relaunch), `design-live-feedback.spec.ts:295` (hostile flood: Fit to screen click timed out, with Electron PID 4723's teardown timing out at 35 s) and `:328` (500 route: the onboarding name field timed out at launch). All three are launch or teardown timeouts in a loaded Space, outside 5a's code. One `design-live-inspect` run timed out at 90 s with its time in ordinary UI steps (7.6 s to open the workspace picker); the rerun passed.
+
