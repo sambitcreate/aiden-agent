@@ -1173,6 +1173,16 @@ Two P1 findings in the template's `vite.config.js`. Both fixed, test first:
   - The template's `isProtectedCredentialPath` must agree with Aiden's over a table, generated from the rule's own lists, of 2,000+ paths times three final kinds, and its data must equal Aiden's. Drift fails CI.
   - The refactor of `model-file-policy.ts` changed no answers: the old and new rule give the same answer on 14,220 (path, kind) checks.
 
+### E2E flake on #1014's CI (2026-11-29)
+
+- **Symptom.** Case D's chip Not now didn't close the card on the first attempt; the retry passed.
+- **Cause.** The shared `DropdownMenuContent` returns focus to its trigger after the 100 ms `popover-content` exit animation. The scaffold card mounts in that window and focuses Not now, so the return took focus back to the chip, and Enter pressed the chip.
+- **Fix.** The shared guard now leaves focus wherever an item moved it, on any connected element other than the body, the root element, the app's focus root or the menu. Previously it left only dialogs alone. The spec also waits for the menu to close after each Add design app… click.
+- **Tests.** In `focus-return.test.tsx` and `design-app-chip.test.tsx`. They fail on the old guard.
+- **E2E.** `design-mock-app.spec.ts --repeat-each=3` passed 21/21 in Space `aiden-p3d-4`.
+
+### Results
+
 Host (macOS), 2026-11-28 and 2026-11-29:
 
 - `npm run test:design-mode`: 2,098 tests, 2,095 pass, 1 skipped, and 2 failed under host load while a Space run was going: `app-attach-process.test.ts` ("Timed out waiting for port … to be listed") and `app-server-process.test.ts` ("running" expected, "stopped" seen). Each passes rerun alone (13/13 and 15/15).
