@@ -356,6 +356,13 @@ test("a consistency chip keeps at most 40 groups, 3 examples each, and 40 drifts
   assert.equal((entry!.groups as unknown[]).length, 40);
 });
 
+test("a frame with only drifts gets its own route from the check, not /", () => {
+  const drift = { token: "colors.primary", designValue: "#1a1c1e", cssVar: "--color-primary", liveValue: "#1b1c1e", frames: ["app-9"], appRoot: "web", designMdPath: "web/DESIGN.md" };
+  const results = { ...resultsWith([], [drift]), frameRoutes: { "app-9": "/tokens" } };
+  const chip = consistencyChipFrom({ id: "c1", pageId: "page-1", results, titleOf: () => "Tokens" });
+  assert.deepEqual(chip.frames, [{ frameId: "app-9", route: "/tokens", title: "Tokens" }]);
+});
+
 test("a consistency chip's app root is several when its groups or drifts come from more than one", () => {
   const chip = consistencyChipFrom({ id: "c1", pageId: "page-1", results: resultsWith([offScale("13px"), offScale("17px", { appRoot: "docs" })]), titleOf: titles });
   assert.equal(chip.appRoot, "several");

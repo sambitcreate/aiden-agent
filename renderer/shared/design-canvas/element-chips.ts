@@ -335,7 +335,10 @@ export function consistencyChipFrom(input: {
   const limits = DESIGN_DRIFT_CHIP_LIMITS;
   const groups = input.results.groups.slice(0, limits.groups).map(chipGroupOf);
   const drifts = input.results.drifts.slice(0, limits.drifts);
-  const routes = new Map(input.results.groups.flatMap((group) => group.examples.map((example) => [example.frameId, example.route] as const)));
+  const routes = new Map([
+    ...Object.entries(input.results.frameRoutes ?? {}),
+    ...input.results.groups.flatMap((group) => group.examples.map((example) => [example.frameId, example.route] as const)),
+  ]);
   return {
     kind: "consistency",
     id: input.id,

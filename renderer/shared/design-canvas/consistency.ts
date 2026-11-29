@@ -57,6 +57,8 @@ export type ConsistencyResults = {
   truncated: boolean;
   /** Where each checked app root's tokens came from (S221's words), one root's line alone, several by name. */
   sources: string;
+  /** Each checked frame's route, from the canvas document, so a frame with only drifts is named by its own route. */
+  frameRoutes?: Readonly<Record<string, string>>;
 };
 
 function judge(property: ScanProperty, value: string, set: TokenSet): { judgement: Judgement; source: TokenSource } | null {
@@ -132,6 +134,7 @@ export function consistencyResults(input: {
     notAsVariables,
     truncated,
     sources: sourcesOf(input.tokenSets),
+    frameRoutes: Object.fromEntries(input.frames.map((frame) => [frame.frameId, frame.route])),
   };
 }
 
