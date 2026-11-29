@@ -863,6 +863,22 @@ test("edit-begin edits the inspector's selected element; Enter commits and edit-
   assert.equal(heading.hasAttribute("contenteditable"), false);
 });
 
+test("a click inside the element being edited (a Space on an edited button) reaches none of the page's own handlers; after the edit it does", async () => {
+  const view = page(`<!doctype html><html><head></head><body><div id="root"><button id="counter" type="button">Count 0</button></div></body></html>`);
+  const root = view.window.document.querySelector("#root")!;
+  const button = view.window.document.querySelector("#counter")!;
+  // React listens on its root container, in both phases.
+  let clicks = 0;
+  root.addEventListener("click", () => (clicks += 1), true);
+  root.addEventListener("click", () => (clicks += 1));
+  await beginEdit(view, "#counter");
+  button.dispatchEvent(new view.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+  assert.equal(clicks, 0, "the edit's words aren't a press of the button");
+  keyDown(view, "Enter", button);
+  button.dispatchEvent(new view.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+  assert.equal(clicks, 2);
+});
+
 test("after edit-end the element holds its original child nodes, the same objects, with their original text", async () => {
   const view = page(WORDS);
   const heading = view.window.document.querySelector("#title")!;

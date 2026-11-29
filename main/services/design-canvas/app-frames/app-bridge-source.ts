@@ -641,10 +641,13 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     send("edit-end", Object.assign({ requestId }, result, { element: element.isConnected ? describeEdited(element) : null }));
   }
   doc.addEventListener("paste", (event) => textEdit.paste(event), true);
-  doc.addEventListener("click", (event) => {
-    // A link being edited is words, not a way out of the page.
+  window.addEventListener("click", (event) => {
+    // A link or button being edited is words: a click in it (or a Space on an
+    // edited button) neither leaves the page nor reaches the page's handlers.
     const element = textEdit.element();
-    if (element && element.contains(event.target)) event.preventDefault();
+    if (!element || !element.contains(event.target)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   }, true);
   doc.addEventListener("focusout", (event) => {
     const element = textEdit.element();
