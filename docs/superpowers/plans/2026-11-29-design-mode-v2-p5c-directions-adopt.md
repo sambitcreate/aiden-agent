@@ -4,6 +4,22 @@
 
 > **Revision 1 (2026-11-29).** First draft. It plans the [Phase 5 plan](2026-11-29-design-mode-v2-p5-explore-consistency.md)'s 5c outline (S244–S252, as revised by S268) in full. It was written against `origin/t3/design-mode-v2-p5b` at `52202050f`, which holds 4a–4c, 5a (merged into 5b at `927aaa439`) and 5b as built. 5b is in code review and will keep moving, so the builder merges it again before each task and before every push (Stacking). The code shows the outline is wrong or open in nine places, and each decision below says what it amends. 5c uses its nine reserved numbers, S244–S252, and ten more from S330–S339.
 
+> **Revision 2 (2026-11-29), after review-p5c-plan round 1** (Gemini: 5 blockers, 9 majors, 4 minors; the answers are in `review-p5c-plan-response.md`). The changes:
+> - **Reads and the cap.** The plan and Adopt read the original and every direction, so `not-regular`, `too-large` and the 4 MiB cap are known before the dialog opens, and checked again under the locks before any byte is written (S247, S331).
+> - **Lock ownership.** Rollback is split by who holds the locks, a write reports whether it touched the file, and a half-written original is restored through the same handle (S340).
+> - **Single links.** Adopt's reads refuse hard links through a new `singleLink` option on `readRegularFileBytes` (S341).
+> - **The set at the lock.** The mutator re-derives the set's directions and refuses `changed` when they differ from the plan (S247).
+> - **Undo checks.** Undo's absence check is three-valued and accepts a removed last folder (S342). Outcomes carry `n` and `unrestored`.
+> - **Locks and keys.** `lockAll` de-duplicates. `routeKeys` match `shownAppRoutes` exactly. Each ledger action advances the record's revision. `redonePages` follows every transition `undonePages` does (S330, S334).
+> - **The rewrite.** `rewriteConfinedFile` gains EISDIR mapping, a `byHandle` argument, a positional write loop, an `nlink` re-check and lifecycle guards (S333).
+> - **The dialog.** It gains an `adopting` state, an `openSeq`, and opener-aware focus return. A stale reply shows no Undo. Adopt's own dim set is unioned with the Trash's, and the node context gets `directionInfo` (S343, S345).
+> - **Joins and groups.** `joinAppVariant` has a full signature and old-group handling (S332). Groups are dissolved only when they are unlocked `group`s left with one member or none, and the set's own group shrinks (S335).
+> - **Selection and listeners.** The original is selected in the renderer (S339). `useAppPageActions`' effects become layout effects (S336).
+> - **The IPC request** is validated, and `expect.trashed` is compared in order (S344).
+> - **Minor fixes.** The analytics test expects `{}`, the docs list grows, the fixture is described correctly, and the chip helpers announce and cap their fields.
+>
+> New decisions S340–S345.
+
 **Goal:** the person can ask for a few real directions of an app page, compare them live, and make one of them the page, behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`:
 - **Explore 3 directions.** An app frame's More menu adds an **Explore directions** chip to the composer and puts focus there. It doesn't send. Aiden writes up to three route copies (`/pricing-v2`…`-v4`), and they land beside the original in one group, all live.
 - **Directions stay together.** A direction Aiden writes now always joins its original's set, whether the turn's written-route placement or Aiden's own `canvas_place_frame` placed it first.
@@ -128,7 +144,15 @@ Line numbers drift as 5b moves. Task 0 rechecks each row with `rg -n`, and named
 | Tools | Aiden's canvas tools include `canvas_place_frame`, `canvas_remove_frame` and `canvas_read`; there's no page-file or Adopt tool (S99) | `main/services/design-canvas/canvas-tools.ts` |
 | Analytics | `design_drift_checked` is reached through `appFrames.onDriftChecked`, wired in `design-canvas-main.ts:98`. Events with no properties exist (`computer_use_enabled: {}`). The registry tests are in `analytics-feature-reports.test.ts` | `main/services/analytics/analytics-events.ts:80-123`; `main/handlers/design-canvas-main.ts:93-106`; `main/services/analytics/analytics-feature-reports.test.ts:312` |
 | Platforms | Design live runs on macOS and Linux (`host-platform-capabilities.ts` answers `darwin`, `linux` or `other`) | `main/services/host-platform-capabilities.ts:56-62` |
-| E2E fixture | `tests/fixtures/design-live-routes` is a design app whose pages are `src/routes/*.tsx` (TanStack flat rules, S108): `index.tsx`, `pricing.tsx`, `blog.$slug.tsx`. `design-live-viewports.spec.ts` seeds it with `seedFixture` and uses the folder as the oracle for ⌘D's copies and the Trash; `gio` is in the Space | `tests/fixtures/design-live-routes/src/routes/`; `tests/e2e/design-live-viewports.spec.ts:1-60`, `:211-290` |
+| v1 text writes | `replaceWorkspaceText` (v1 `file` frames' word edits) writes a temp file and renames it over the page. 5c doesn't use it: a rename gives the original a new inode, which S268 rules out | `main/services/design-canvas/text-write.ts:12-43`; `main/handlers/design-canvas.ts:1897-1940` |
+| Group fit | `refitGroups(doc, ids)` skips locked groups, fits Aiden's groups to their members exactly, and **never shrinks** a person's group (`createdBy: "person"`, which ⌘D's variant group is). `fitGroupToMembers` always fits | `renderer/shared/design-canvas/placement.ts:140-164`; `main/handlers/design-canvas.ts:1281` |
+| Focus from main | `designCanvas:focus` fits the view to the frames and **doesn't select them**. Only Find's local focus sets `pendingFocus.select` | `renderer/design/design-canvas.tsx:702-760` |
+| Linux by-handle flag | `BY_HANDLE = process.platform === "linux"` is a module constant read inside `holds()` and `openHeldFolder` | `main/services/design-canvas/app-server/app-page-files.ts:153-200` |
+| Page-action effects | `useAppPageActions` owns `trashing` privately, and its pending-Trash watch and `onDesignPageFile` subscription are passive `useEffect`s | `renderer/design/app-page-actions.ts:131-138`, `:287-316` |
+| Ledger revisions | Each ledger action replaces the record with `revision` set to the acting save's (`trashCopy`, `writeBack`), so a queued older save can't act twice | `main/services/design-canvas/app-page-ledger.ts:188-226` |
+| `undonePages` transitions | Pruned or reset on `loaded`, a local edit, `save_succeeded`, `save_conflicted`, `save_moved` and `refetch_succeeded`, and sent through the `start_save` effect | `renderer/design/use-design-canvas.ts:460`, `:544-553`, `:580`, `:665-691`, `:737`, `:822`, `:924` |
+| Analytics capture | `captureAnalyticsEvents` records `pickValidProps`' answer: `{}` for an event kept with no properties, `undefined` for one the registry drops | `main/services/analytics/test-support.ts:4-16` |
+| E2E fixture | `tests/fixtures/design-live-routes` is a TanStack Router web app fixture (`@tanstack/router-plugin`, Vite; not a mock design app) whose pages are `src/routes/*.tsx` (TanStack flat rules, S108): `index.tsx`, `pricing.tsx`, `blog.$slug.tsx`. `design-live-viewports.spec.ts` seeds it with `seedFixture` and uses the folder as the oracle for ⌘D's copies and the Trash; `gio` is in the Space | `tests/fixtures/design-live-routes/src/routes/`; `tests/e2e/design-live-viewports.spec.ts:1-60`, `:211-290` |
 | Lanes | `app-variants.test.ts`, `app-page-files-core.test.ts`, `app-page-files.test.ts`, `app-page-ledger.test.ts`, `element-chips.test.ts`, `skill.test.ts`, `canvas-tools.test.ts`, `design-canvas.test.ts` (main) and `analytics-feature-reports.test.ts` are `core-git`. `use-design-canvas.test.tsx`, `design-canvas.test.tsx`, `app-frame-menus.test.tsx`, `app-page-actions.test.tsx`, `element-chip-store.test.ts` and `design-element-chips.test.tsx` are `renderer-other` | `scripts/ci-test-registry.json` |
 | Native and CLI | No consumer of canvas frames, `attached-design-elements` or page-file outcomes under `ios/`, `android/` or `packages/cli/src` | 4a–5b Task 13 |
 
@@ -162,12 +186,13 @@ All are **proposed**. They become spec amendments in Task 14. S244–S252 amend 
   - a small **Adopt** button in its header's actions, using the shared squircle `Button` (`size="small"`, `variant="muted"`), named "Adopt v<n> into <original route>". On a compact header (under 240 canvas px) it folds into More, as 3c folds Dark and Download.
   
   *Amends "on its header label (a button)":* the label stays plain text, because the title row is the frame's drag handle.
-- **Off when** the direction, its original, any direction frame or the set's group is locked. The item is disabled and its tooltip says "Unlock the frames first".
+- **Off when** the direction, its original, any direction frame (on any page) or any group Adopt would change (S335) is locked. The node context's `directionInfo(frameId)` answers this (S345). The menu item and the header button are both disabled, each inside a focusable wrapper `span` that carries the Tooltip "Unlock the frames first", because a disabled control gets no pointer events.
+- **Lifecycle:** S343 covers the dialog's states, its opener and its focus.
 - **The plan first.** Choosing it takes a ticket (S336), flushes the pending save, and asks main for the plan (`designCanvas:appAdoptPlan`, S331). The dialog opens at once, as an anchored `alertdialog` `PopoverContent` like the Trash's. It shows "Checking the page files…" in a `role="status"` line until the plan arrives.
 - **The dialog**, named "Adopt v<n>", lists in plain text:
   - "`<original file>` gets v<n>'s code.";
   - "To the Trash: `<file>`, `<file>`…", one line per direction file;
-  - "<k> frames leave the canvas. Views of `<original route>` stay.";
+  - "<k> frames leave the canvas.", followed by " Views of `<original route>` stay." only when `views > 0`;
   - "You can undo this."
   
   Cancel has focus first. The confirm button reads "Adopt v<n>" (`variant="default"`). It's the positive choice, and the list and Cancel's first focus carry the weight.
@@ -178,45 +203,73 @@ All are **proposed**. They become spec amendments in Task 14. S244–S252 amend 
 
 One main invoke, `designCanvas:appAdopt (chatId, {frameId, workspaceId, expect})`. In order:
 1. **The gates.**
+   - The request parses (S344).
    - The flag and `liveChat`.
    - `appFrames.trash` and the ledger are present.
    - `process.platform` is `darwin` or `linux` (S333).
    - `writableWorkspace` is a real path (`read-only` refuses).
    - The chat's workspace equals `workspaceId` (`moved` refuses, as the save does).
-2. **The plan.** As `designCanvas:appAdoptPlan` computes it (S331), from the stored canvas and one owner walk. If its files differ from `expect`, nothing is touched and the answer is `{error: "changed", plan}`.
-3. **The bytes.** The adopted direction's file is read through `ownerBytes`. `adoptedBytes` makes the original's new bytes (S249's TanStack rule). Past `DESIGN_SOURCE_MAX_BYTES`, or past 4 MiB kept in all (S334), Adopt refuses `too-large`.
+2. **The plan.** As `designCanvas:appAdoptPlan` computes it (S331), from the stored canvas and one owner walk. It reads **every** file: the original and each direction, all through `ownerBytes` with `{singleLink: true}` (S341), each within `DESIGN_SOURCE_MAX_BYTES`. If its files differ from `expect`, compared in order (S344), nothing is touched and the answer is `{error: "changed", plan}`.
+3. **The bytes.** `adoptedBytes` makes the original's new bytes `after` from the adopted direction's bytes (S249's TanStack rule). Adopt refuses `too-large` when either of these holds:
+   - `after` is over `DESIGN_SOURCE_MAX_BYTES`;
+   - `original + after + every direction` is over `ADOPT_LIMITS.keptBytes` (4 MiB, S334).
 4. **One `store.update(…, {workspaceId, byPerson: true, beforeWrite})`.**
-   - **The mutator** re-finds the original and the direction, and checks `showsSamePage` for both and that `directionOf` still names the same pair. It refuses `locked` for any locked frame or group it would change. Then it applies `adoptCanvasChange` (S335).
-   - **`beforeWrite`** takes every file's lock in sorted absolute-path order (S334). Inside them it re-checks `stillFraming` and that `writableWorkspace` is the same real path. Then, in order:
-     1. it re-reads each direction file through `ownerBytes`. The adopted one's digest must equal step 3's, or `changed`;
-     2. it opens the original with `rewriteConfinedFile` and takes its `before` bytes from that descriptor;
-     3. it writes the new bytes through that descriptor;
-     4. it moves each direction file to the Trash by path, as S96 does, right after that file's re-read.
-5. **Rollback.** If anything in 4 throws after a change, or the canvas write fails after `beforeWrite`:
-   - the original gets its `before` bytes back through a fresh `rewriteConfinedFile`, which checks that its digest is still the new bytes';
-   - each direction file already trashed is written back with `writeConfinedFile` (`wx`, `create: true`);
-   - nothing is deleted;
-   - the answer is `{error, unrestored?: string[]}`, naming every file it couldn't put back. The toast says where each is: the Trash for a direction file, as left for the original.
+   - **The mutator** checks, against the latest document:
+     - it re-finds the original and the direction, checks `showsSamePage` for both, and checks that `directionOf` still names the same pair;
+     - it **recomputes `setDirections(latest, original).paths`**, and if they differ from the plan's direction paths (same paths, same order), it throws `UNCHANGED` and the answer is `{error: "changed", plan}`, with the plan computed again;
+     - it refuses `locked` for any locked frame it would remove, the original, or any group it would refit or dissolve, on any page.
+     
+     Then it applies `adoptCanvasChange` (S335).
+   - **`beforeWrite`** takes every file's lock with `lockAll` (de-duplicated, sorted, S334). Inside them it re-checks `stillFraming`, and that `writableWorkspace` is the same real path. Then, in order:
+     1. **Re-read the directions.** Every direction file is read again through `ownerBytes` with `{singleLink: true}`. Each digest must equal step 2's, or the answer is `changed` and nothing is written.
+     2. **Open the original.** `rewriteConfinedFile` opens it and takes its `before` from the descriptor. Adopt checks the cap again with this `before`. If it's over, the handle is closed and the answer is `too-large`, with nothing written. A `before` that differs from step 2's is accepted and recorded: the person chose the direction, not the original's old bytes, and undo puts back what was really there.
+     3. **Write `after`** through that descriptor, then close it (in a `finally`).
+     4. **Trash the directions.** Each direction file goes to the Trash by path, in plan order, still under the locks taken in 1. No second read happens: 1's read was under the same locks, and S96's Trash-by-path window (Risk 2) is the same.
+5. **Rollback** (S340). It never deletes a file.
+   - **Inside `beforeWrite`, under the locks** (`rollbackWhileLocked`):
+     - a `write` that reports `touched: false` needs no rollback: Adopt closes the handle and answers its reason;
+     - a `write` that throws with `touched: true` restores `before` through **the same open handle** at offset 0, then truncates. There's no digest check, because the file is half-written and the locks are held;
+     - a Trash move that throws restores the original through a fresh `rewriteConfinedFile`, which checks its digest is `afterDigest`, so an outside edit made meanwhile isn't overwritten. Each direction already trashed is written back with `writeConfinedFile` (`wx`, `create: true`).
+   - **After `store.update` throws** (the canvas write failed after `beforeWrite` returned, and its locks are released), the same restore runs inside a **new** `lockAll` over the same files, as `appPageTrash` does.
+   - **The answer** is `{error, unrestored?: string[]}`, naming every file it couldn't put back. The toast says where each is: the Trash for a direction file, as left for the original.
 6. **After the commit:**
    - broadcast the person step `app-adopt:<rev>`;
    - record the ledger's `adopt` record (S248);
    - call `appFrames.onDirectionAdopted?.()` (S252);
    - while `stillFraming`, show the original's page and send focus `{frameIds: [original], own: true}`, as ⌘D does.
    
-   The answer is `{adopted: {original, trashed}, originalFrameId, removed, revision}`.
+   The answer is `{adopted: {original, trashed}, originalFrameId, removed, revision, n}`.
 
 ### S248 — Undo and redo (revised by S268, S330 and S334; amends the outline's S248)
 
-- **The record.** `{kind: "adopt", chatId, workspaceId, workspaceRoot, appRoot, revision, state: "adopted" | "undone", original: {file, route, before, after, mode, beforeDigest, afterDigest}, trashed: [{file, route, bytes, mode, digest}], frameIds, routeKeys}`. `frameIds` are every frame Adopt removed, and `routeKeys` are their `appRouteKey`s.
-- **Undo** acts on a committed save of the chat, newer than the record, that shows any of `frameIds` again, while the state is `adopted`. Under every lock (S334), after `canAct`:
-  - **Check first.** The original's digest, read through `rewriteConfinedFile`'s descriptor, must equal `afterDigest`, and nothing may be at any trashed file's path (`lstat` gives `ENOENT`). Any failed check changes nothing. It fails the whole undo with `changed` or `exists` for that file and drops the record.
-  - **Act.** Each trashed file is written back with `writeConfinedFile` (`wx`, `create: true`), and then the original gets `before` through the descriptor.
-  - **A write that fails part-way** stops. The files already written back stay: nothing is deleted. If the original was already rewritten, it's left as rewritten. The outcome names the file that failed and lists the ones put back (`left`).
-  - Success sets the state to `undone`.
-- **Redo** acts on a committed save, newer than the record, where none of `frameIds` is shown **and** every key in `routeKeys` is in that save's `redoneRoutes` (S330), while the state is `undone`. Under every lock, after `canAct`:
-  - **Check first.** The original's digest must equal `beforeDigest`, and each direction file, read through `ownerBytes`, must match its recorded `digest`.
+- **The record:**
+
+  ```ts
+  {kind: "adopt", chatId, workspaceId, workspaceRoot, appRoot, revision, n,
+   state: "adopted" | "undone",
+   original: {file, route, before, after, mode, beforeDigest, afterDigest},
+   trashed: [{file, route, bytes, mode, digest}],
+   frameIds, routeKeys}
+  ```
+
+  - `frameIds` are every frame Adopt removed.
+  - `routeKeys` are `[...new Set(removed.map((f) => appRouteKey(f.appRoot, f.route)))]`. The keys are exact, query and hash included, so they match what `shownAppRoutes` and `redoneRoutes` carry.
+- **Undo** acts on a committed save of the chat, newer than the record, that shows any of `frameIds` again, while the state is `adopted`. Under `lockAll` over every file (S334), after `canAct`:
+  - **Check first.**
+    - The original's digest, read through a `rewriteConfinedFile` descriptor, must equal `afterDigest`.
+    - Each trashed file's path must be `"absent"` by `checkAbsent` (S342).
+    
+    Any failed check changes nothing, closes the handle (in a `finally`), and fails the whole undo with `changed`, `exists` or `io` for that file. The record is dropped.
+  - **Act.** Each trashed file is written back with `writeConfinedFile` (`wx`, `create: true`), then the original gets `before` through the still-open descriptor.
+  - **A write that fails part-way** stops. The files already written back stay, because nothing is deleted. If the original was already rewritten, it's left as rewritten. The outcome names the file that failed, and lists in `left` the ones put back.
+  - **Success** sets the state to `undone` and `revision` to the acting save's, as `writeBack` does.
+- **Redo** acts on a committed save, newer than the record, where none of `frameIds` is shown **and** every key in `routeKeys` is in that save's `redoneRoutes` (S330), while the state is `undone`. Under `lockAll`, after `canAct`:
+  - **Check first.**
+    - The original's digest, read through the descriptor, must equal `beforeDigest`.
+    - Each direction file, read with `{singleLink: true}`, must match its recorded `digest`.
   - **Act.** The original gets `after` through the descriptor, then each direction file goes to the Trash.
-  - **A failure part-way** rolls back as S247's step 5 does. Success sets the state to `adopted`.
+  - **A failure part-way** rolls back with `rollbackWhileLocked` (S340). The outcome's `unrestored` names any file it couldn't put back. The wording is S339's Adopt-failure sentences, never "were put back".
+  - **Success** sets the state to `adopted` and `revision` to the acting save's.
 - **Hand removal is not redo.** The frames gone without that signal (the person removed the restored frames, or Aiden did) drop the record and change no file.
 - **Every failure** drops the record and broadcasts on `designCanvas:pageFile` (S339). The canvas keeps the undo or redo it made.
 - *As the outline said, this differs from S96, where a redo of the Trash never trashes again.* Adopt is one change to the app's code. A redo that left the files would show a canvas that lies about them.
@@ -227,20 +280,21 @@ Adopt is deterministic only when all of these hold. Otherwise `designCanvas:appA
 1. `unavailable`: the gates in S247's step 1.
 2. `not-found`: the frame isn't on the stored canvas, or isn't an app frame with a route.
 3. `not-direction`: `directionOf` is null.
-4. `locked`: the frames or group Adopt would change.
+4. `locked`: any frame Adopt would remove, the original, or any group it would refit or dissolve, on any page (S335).
 5. The owner walk's own refusals, for the original and for every direction page path: `no-file` (no walk), `config-router`, `truncated`, then `ownerOf`'s `dynamic`, `layout`, `no-file` and `several-files`.
 6. `convention`: the original's and the adopted direction's owners use different route conventions.
 7. `relative-imports`: `relativeImportsMoved(directionText, dirname(direction), dirname(original), kind)`.
 8. `special-files`: Next App Router only, when the direction's folder differs from the original's and holds a `layout`, `template`, `loading`, `error` or `not-found` file (`adoptSpecialFilesLost`). Adopting would lose them, so the page wouldn't look as it did.
 9. `route-literal`: for TanStack, `rewriteTanstackLiteral(bytes, directionId, originalId)`, and if that refuses, `rewriteTanstackLiteral(bytes, originalId, originalId)`. A copy that still names the original's id is accepted unchanged. Anything else refuses.
-10. `not-regular`, `too-large` and `io` from the reads. A direction file that is a link, or has `nlink > 1` (S333), is `not-regular`.
+10. `not-regular`, `too-large` and `io` from the reads of the original and **every** direction, through `ownerBytes` with `{singleLink: true}` (S341). A file that is a link, or has `nlink > 1`, is `not-regular`. `too-large` covers both S247's step 3 limits.
+11. `several-files` when two of the resolved owner files, the original's or any direction's, are the same `appRelPath`. The comparison is case-folded on macOS. This guards `lockAll` and the Trash against acting twice on one file.
 
 The words reuse `pageActionMessage` with a new `"adopt"` action ("…so this direction can't be adopted from here."), plus:
 - `not-direction`: "This frame isn't a direction of a page on this canvas.";
 - `convention`: "This direction and its page are made by different kinds of route files.";
 - `changed`: "The page's files changed since you opened this. Check again.".
 
-The ask set (S250) is every refusal in 5–10 except `io`.
+The ask set (S250) is every refusal in 5–11 except `io`.
 
 ### S250 — Ask Aiden to adopt (keeps the outline's S250)
 
@@ -272,7 +326,13 @@ The ask set (S250) is every refusal in 5–10 except `io`.
 ### S330 — The redo signal is `redoneRoutes` (amends S268's "step's id")
 
 - S268 said the canvas's undo and redo send the step's id with the save. The history is document snapshots with no ids (`canvas-history-core.ts`), and a main-side step's id exists only in the announcement map. Instead, the signal mirrors `undoneRoutes`.
-- **The renderer.** `use-design-canvas.ts` keeps `redonePages` beside `undonePages`. An edit made by `redo` adds each app route key it takes off. Any other edit that takes the key off, or a document that shows it again, forgets it, with the same rules as `updateUndonePagesForEdit` and `pruneShownUndonePages`. `startSave` sends `redoneRoutes` (route keys only) when the list isn't empty. A save that lands forgets the keys it sent, as `undone` does.
+- **The renderer.** `use-design-canvas.ts` keeps `redonePages` beside `undonePages`.
+  - An edit made by `redo` adds each app route key it takes off.
+  - Any other edit that takes the key off, or a document that shows it again, forgets it. The rules are those of `updateUndonePagesForEdit` and `pruneShownUndonePages`, through a shared helper parameterised by which step adds.
+  - `redonePages` follows **every** transition `undonePages` does: reset on `loaded`, a local edit, `save_succeeded` (forget the keys sent), `save_conflicted`, `save_moved`, `refetch_succeeded`, and `change`/`undo`/`redo`.
+  - It travels in `DesignCanvasInFlightSave` and the `start_save` effect (`DesignCanvasSyncEffect`).
+  - `startSave` sends `redoneRoutes` (route keys only) when the list isn't empty.
+- **A known window.** After Adopt and ⌘Z, the person removes a lone direction frame with ⌫, then presses ⌘Z and ⇧⌘Z, all inside one save debounce. The save then carries that key in `redoneRoutes` with the frame gone, and Adopt redoes. The person did press redo on a removal of Adopt's frames, and ⌘Z undoes it as usual, so 5c accepts this (Risk 7).
 - **Main.** `saveOptions` parses `redoneRoutes` with `isKeyList(…, isAppRouteKey)`, and any malformed list throws. `pageLedger.reconcile(workspaceId, chatId, doc, undoneRoutes, redoneRoutes)` gets it.
 - The existing `copy` and `trash` records ignore it, so 3c's behaviour is unchanged.
 
@@ -287,14 +347,25 @@ The ask set (S250) is every refusal in 5–10 except `io`.
     direction: { frameId: string; route: string; file: string };
     trashed: { route: string; file: string }[];   // every direction page of the set, the adopted one first, then by n
     frames: number;                                // direction frames that leave, on every page
-    views: number;                                 // original-route frames that stay
+    views: number;                                 // other frames of the original's route that stay, not counting the original
   }
   ```
-- **Main decides everything.** The renderer sends a frame id and gets names back. `appAdopt` recomputes the plan itself. The renderer's `expect: {original: string, trashed: string[]}` is only compared with it, so what the person read is what happens, or nothing happens (`changed`, with the new plan). No file, route or scope comes from the renderer or the page.
+- **It reads every file**, the original and each direction, with S247's step 2 and step 3 checks. So every refusal in S249 is known before the dialog lists anything.
+- **Main decides everything.** The renderer sends a frame id and gets names back. `appAdopt` recomputes the plan itself. The renderer's `expect: {original: string, trashed: string[]}` is only compared with it, **in order** (`trashed` equals `plan.trashed.map((t) => t.file)` element for element), so a frame retargeted from v2 to v3 can't pass. What the person read is what happens, or nothing happens (`changed`, with the new plan). No file, route or scope comes from the renderer or the page.
 
 ### S332 — Directions join their set (new; amends S85 and 3b's written routes)
 
-- **Aiden's reuse.** When `canvas_place_frame kind app` gets `variantOf` and reuses an existing frame of that route on the page, the reused frame joins the original's set, unless it's locked or already in it. Its `variantOf` is set, and it moves right of the set into the set's group (or a new group around both). This uses one new pure helper, `joinAppVariant(doc, original, frameId)` in `app-variants.ts`, with `placeAppVariant`'s refusals. The answer's `note` says it joined the set.
+- **Aiden's reuse.** When `canvas_place_frame kind app` gets `variantOf` and reuses an existing frame of that route on the page, the reused frame joins the original's set. The tool's reuse only picks unlocked frames, and it already throws for a same-route frame that's only locked (`canvas-tools.ts:1309-1315`). The reuse applies its title, resize, label and style patches **first**, so placement and the group fit use the new size. Then it calls the new pure helper in `app-variants.ts`:
+
+  ```ts
+  joinAppVariant(doc, original, frameId, {groupId, createdBy}) → {doc, joined: boolean} | {error: AppVariantRefusal | "not-found"}
+  ```
+
+  - **A no-op** (`joined: false`): `frameId === original.id` (never `variantOf` itself), or the frame is already in the set.
+  - **Otherwise** it sets `variantOf` and moves the frame right of the set, into the set's group, or into a new group of id `groupId` around both. The frame-count check counts `originalGroup ? 0 : 1` added frames, because the frame exists already.
+  - **An old group** the frame leaves: if it's locked, the join refuses `locked-group`; otherwise it is refitted, connectors included (`refitGroups` and `syncConnectors`).
+  - **Refusals** are `placeAppVariant`'s `locked` (the original), `locked-group`, `page-full` and `canvas-full`.
+  - **The answer.** A refused join doesn't fail the call. The frame stays reused where it was, and the answer's `note` says why it couldn't join the set. A join's `note` says it joined.
 - **Written routes.** `placeWrittenAppRoutes` places a written route as a variant when its page path is `variantBase(p)-v<n>`, and an unlocked app frame of page path `p` and the same app root is on the turn's page. It uses `placeAppVariant` with the set root found by `variantRootOf`, `label: "v<n>"` and `createdBy: "aiden"`. Anything that refuses falls back to today's plain placement, so a route is never lost.
 - **Why.** Without this, a direction the turn placed before Aiden's `canvas_place_frame` call stays outside the set. It then has no Adopt and doesn't sit with its original.
 
@@ -303,19 +374,26 @@ The ask set (S250) is every refusal in 5–10 except `io`.
 - In `app-server/app-page-files.ts`:
 
   ```ts
-  rewriteConfinedFile(workspaceReal, rel, cap) → { ok: true; before: Buffer; mode: number; write(bytes): Promise<void>; close(): Promise<void> } | { ok: false; reason }
+  rewriteConfinedFile(workspaceReal, rel, cap) → { ok: true; before: Buffer; mode: number; write(bytes): Promise<WriteOutcome>; close(): Promise<void> } | { ok: false; reason }
+  type WriteOutcome = { ok: true } | { ok: false; reason: "link" | "not-regular" | "io"; touched: boolean }
   ```
 - **Open.**
-  - **macOS:** after `confinedTarget(…, {create: false})`, one `open(absolute, O_RDWR | O_NONBLOCK | O_NOFOLLOW_ANY)`, never with `O_NOFOLLOW`. `ELOOP` gives `link`.
+  - **macOS:** after `confinedTarget(…, {create: false})`, one `open(absolute, O_RDWR | O_NONBLOCK | O_NOFOLLOW_ANY)`, never with `O_NOFOLLOW`.
   - **Linux:** the folder is held with `openHeldFolder`. The file opens through `/proc/self/fd/<N>/<name>` with `O_RDWR | O_NONBLOCK | O_NOFOLLOW`, so the name is looked up in the held inode.
   - **Any other platform:** `{ok: false, reason: "unavailable"}`, with no by-path fallback.
+  - **Errors map** as follows: `ELOOP` gives `link`; `EISDIR` gives `not-regular` (`O_RDWR` refuses a folder at open, unlike `readRegularFileBytes`' `O_RDONLY`); `ENOENT` gives `missing`; anything else gives `io`.
+  - **The platform branch.** `holds()` and `openHeldFolder` take a `byHandle: boolean` argument in place of the module's `BY_HANDLE` constant. The existing callers pass `process.platform === "linux"`, and `rewriteConfinedFile` passes `options.platform === "linux"`, so a test can drive either branch.
 - **Checks on the descriptor**, before any byte is written:
   - `fstat` gives `isFile()`;
   - `nlink === 1`, because a hard link would make the write change another path;
   - the size is ≤ `cap`;
   - `before` is read from the descriptor itself;
   - on Linux, `holds(folder, file, info)` and `stillAt(folder, dir)` still hold.
-- **`write(bytes)`** re-runs the Linux checks, writes `bytes` at offset 0, then `ftruncate`s to `bytes.length`. There's no moment when the file is empty, so a dev server that reads mid-write sees old bytes followed by new ones, never nothing. Mode and owner are kept, because it's the same inode.
+- **`write(bytes)`** works in two stages.
+  - **Before any byte.** It re-checks `fstat` (`isFile`, `nlink === 1`) and, on Linux, `holds` and `stillAt`. A failed check answers `{ok: false, touched: false}`.
+  - **The write.** It writes with a positional loop, `handle.write(bytes, written, bytes.length - written, written)` from 0 until every byte is written (never `writeFile`, which uses the current offset), then `handle.truncate(bytes.length)`. A throw from here on answers `{ok: false, reason: "io", touched: true}`.
+  - **The file is never empty**, so a dev server that reads mid-write sees old bytes followed by new ones, never nothing. Mode and owner are kept, because it's the same inode.
+- **Lifecycle.** A handle allows `write` at most twice: the Adopt write, then at most one restore of `before` after a touched failure (S340). A `write` after `close` throws. Any failure while opening or reading closes both the file and the held folder. `close()` closes both and can be called more than once.
 - **Callers.** The caller compares `before`'s digest with what it expects before calling `write`. The caller holds the file's lock.
 - **It never unlinks, renames or creates.** Rollback writes the old bytes through a fresh handle. A crash mid-write can leave a half-written file. The ledger still holds `before`, but a restart clears the ledger, so Risk 1 covers that.
 
@@ -324,7 +402,7 @@ The ask set (S250) is every refusal in 5–10 except `io`.
 - `PageLedgerRecord` gains `PageAdoptRecord`, and each record answers `files()`: one file for `copy` and `trash`, and the original plus the trashed files for `adopt`.
 - **`record`** drops every other record of the workspace that shares any file with the new one. That's 3c's "replace by file", widened to sets.
 - **The 16-record cap** is unchanged. An adopt record counts once, and keeps at most 4 MiB of bytes. Adopt refuses `too-large` past that, before anything changes (S247's step 3).
-- **Locks.** A new `lockAll(absolutes, task)` takes each `withFileLock` in sorted order, nested. Both the handler and the ledger use it for adopt, so two adopts that share a file can't deadlock. Single-file actions keep `lock`.
+- **Locks.** A new `lockAll(absolutes, task)` takes each `withFileLock` nested, over `[...new Set(absolutes)].sort()`: de-duplicated, because `withFileLock` isn't re-entrant and a repeated path would wait on itself forever, and sorted by code unit. Both the handler and the ledger use it for adopt, so two adopts that share a file can't deadlock. S249's 11th refusal keeps two distinct owners from naming one file. Code running inside `lockAll` never calls `lockAll` or `withFileLock` again for these files (S340). Single-file actions keep `lock`.
 - **The reconcile loop** keeps its order and its `revision` rule. An adopt record is skipped unless it is still `live`, as 3c's are.
 
 ### S335 — Adopt's canvas change (new; amends the outline's "the canvas")
@@ -332,22 +410,31 @@ The ask set (S250) is every refusal in 5–10 except `io`.
 `adoptCanvasChange(doc, {originalId, appRoot, directionPaths})` in `app-directions.ts`, pure:
 - **Takes off** every app frame of that app root whose page path is in `directionPaths`, on every page.
 - **Comments and connectors.** Their comments go with `commentsWithoutFrames`, and connectors are re-synced with `syncConnectors`.
-- **Groups.** Each group that lost a member is refitted with `refitGroups`. A group left holding only one frame is dissolved: the group frame goes, and its member keeps its place with no `groupId`.
+- **Groups.** Only unlocked `kind: "group"` frames are changed; an artboard is never dissolved or refitted here. A locked group Adopt would change makes the mutator refuse `locked` (S249's 4).
+  - **Dissolved.** A group left holding one member or none is dissolved. The group frame goes, a lone survivor keeps its place with no `groupId`, and the group's id joins `removed`, so `commentsWithoutFrames` and `syncConnectors` drop what was attached to it.
+  - **The set's own group** keeps two or more members (the original and its views) and is fitted with `fitGroupToMembers`, so it shrinks even when the person made it with ⌘D. The directions it framed are gone, and a group the width of eight frames around one would look broken.
+  - **Any other group** that lost a member, such as one on another page, goes through `refitGroups`, which keeps a person's group size, as it does for every other removal.
 - **Kept.** The original, its views, and every other frame stay where they are, with the same ids.
-- **Removed.** It answers `{doc, removed}`, and `removed` becomes the record's `frameIds`.
+- **Removed.** It answers `{doc, removed, groups}`. `removed` holds the app frame ids, which become the record's `frameIds`, and `groups` holds the dissolved group ids. Undo shows the frames again through the canvas history; the record watches only app frames.
 - **Locks** are checked by the mutator, not here (S249's 4).
 
 ### S336 — Tickets and late answers in the renderer (new)
 
-- **The ticket.** `useAppAdopt` takes `adoptTicket(frameId)` = `{mount, chatId, workspaceId, frameId, appRoot, route}` in the gesture's handler, before the flush or any await. `mount` is a per-mount counter, so a canvas that unmounted and mounted again doesn't take an old answer.
+- **The ticket.** `useAppAdopt` takes `adoptTicket(frameId)` = `{mount, openSeq, chatId, workspaceId, frameId, appRoot, route}` in the gesture's handler, before the flush or any await.
+  - `mount` is a per-mount counter, so a canvas that unmounted and mounted again doesn't take an old answer.
+  - `openSeq` goes up on every `openAdopt` and `closeAdopt`, so a plan for a dialog that was closed, or replaced by one on another direction, is dropped.
 - **A late answer** (the plan, or Adopt's reply) is used only while all of these hold:
   - the hook is still mounted with the same `mount`;
+  - for the plan, `openSeq` is unchanged;
   - the `chatId` and `workspaceId` props are unchanged;
   - `latestDoc` still has `frameId` with the same app root and route.
   
-  Otherwise the plan is dropped, or for Adopt's reply only the toast is shown, never focus or a dialog. Adopt doesn't depend on the dev server, so it isn't tied to an app run.
-- **Busy.** One Adopt per set original at a time. A second press while one runs does nothing. The direction frames dim through the existing `trashing` set until the reply.
-- **Listeners.** The adopt toast's pending-revision watch and any new `onDesignPageFile` subscription are layout effects, as every mount-bound listener is (4b round 2, S302).
+  Otherwise the plan is dropped. For Adopt's reply only the toast is shown, **without** an Undo action (it would undo the wrong canvas), and with no focus, selection or dialog. Adopt doesn't depend on the dev server, so it isn't tied to an app run.
+- **Resets.** A change of `chatId` or `workspaceId` sets the dialog state to `null`. Unmounting clears the toast's pending timers.
+- **Busy.** One Adopt per set original at a time. A second press while one runs does nothing. The direction frames dim through Adopt's own `dimming` set until the reply (S345).
+- **Listeners.** These become layout effects, as every mount-bound listener is (4b round 2, S302):
+  - the adopt toast's pending-revision watch;
+  - `useAppPageActions`' existing pending-Trash watch and `onDesignPageFile` subscription (`app-page-actions.ts:287` and `:306`), which Task 10 moves to `useLayoutEffect`.
 - **Chips** use `designElementChipTicket(chatId)` at the click, and `addDesignElementChip(…, ticket)`'s `stale` answer is shown as nothing added.
 
 ### S337 — Gates and what doesn't change (new)
@@ -366,11 +453,73 @@ The ask set (S250) is every refusal in 5–10 except `io`.
 
 ### S339 — What the person sees (new)
 
-- **Success.** The toast reads "Adopted v<n> into `<original file>`. Moved <k> files to the Trash." It has an **Undo** action only while the canvas is exactly at Adopt's revision, as the Trash's toast does (`TRASH_UNDO_WAIT_MS`). Otherwise it says "Press ⌘Z to undo." The original frame is selected and focused by main's focus event, and canvas keys keep working.
+- **Success.** The toast reads "Adopted v<n> into `<original file>`. Moved <k> files to the Trash." It has an **Undo** action only while the canvas is exactly at Adopt's revision, as the Trash's toast does (`TRASH_UNDO_WAIT_MS`). Otherwise it says "Press ⌘Z to undo."
+- **The original frame.** Main's focus event (S247's step 6) shows its page and fits the view, but `designCanvas:focus` never selects. So on a current (non-stale) success reply, `useAppAdopt` selects `originalFrameId` itself and calls `focusCanvas({unlessMoved: true})`, so ⌘Z works at once.
 - **Failure.** `pageActionMessage(error, "adopt")`. With `unrestored`: "Adopt couldn't finish. `<file>` is in the Trash." for each direction file, and "`<file>` couldn't be put back as it was." for the original.
 - **Ledger outcomes** add to `PageFileOutcome`:
-  - `{chatId, file, done: "adopt-undo" | "adopt-redo"}`, worded "Put back v<n>'s page and `<original file>`." and "Adopted again into `<original file>`.";
-  - `{chatId, file, failed: "adopt-undo" | "adopt-redo", reason, left?: string[]}`, worded with 3c's sentences plus "`<files>` were put back." when `left` isn't empty.
+  - `{chatId, file, n, done: "adopt-undo" | "adopt-redo"}`, where `file` is the original and `n` comes from the record. Worded "Put back v<n>'s page and `<original file>`." and "Adopted v<n> again into `<original file>`.";
+  - `{chatId, file, n, failed: "adopt-undo" | "adopt-redo", reason, left?: string[], unrestored?: string[]}`, worded with 3c's sentences, then:
+    - "`<files>` were put back." for an undo's `left`;
+    - the Adopt-failure sentences above for a redo's `unrestored`.
+
+## Decisions added by review round 1 (S340–S345)
+
+### S340 — Rollback by who holds the locks (new; amends S247's step 5 and S248)
+
+- **Two contexts.** `withFileLock` is a per-path promise chain and isn't re-entrant, so rollback has two entry points.
+  - **`rollbackWhileLocked(state)`** runs inside `beforeWrite`, or inside a ledger action, while `lockAll` is held. It never takes a lock.
+  - **`lockAll(files, () => rollbackWhileLocked(state))`** runs only after `store.update` has thrown, outside `beforeWrite`.
+- **`state`** records what happened so far: whether the original was touched, its `before` bytes, and the files already trashed.
+- **The original.**
+  - **Untouched:** nothing to do.
+  - **Touched, handle still open:** the same handle's `write(before)`, with no digest check.
+  - **Touched, handle already closed:** a fresh `rewriteConfinedFile` whose digest must equal `afterDigest`. Otherwise it's left alone and named in `unrestored`.
+- **Each trashed file** is written back with `writeConfinedFile` (`wx`, `create: true`). An `exists` or failure names it in `unrestored`.
+- **Nothing is ever unlinked, renamed or removed.**
+
+### S341 — Single-link reads (new; amends S249's 10th refusal)
+
+- `readRegularFileBytes(file, cap, options?: {singleLink?: boolean})` also refuses `not-regular` when `singleLink` is set and `fstat`'s `nlink !== 1`.
+- `ownerBytes` passes it through. Adopt's plan, Adopt, and the ledger's redo read every file with `{singleLink: true}`, because trashing one name of a hard-linked file would leave its bytes at another path the person didn't choose.
+- 3c's Duplicate and Trash keep today's reads, unchanged.
+
+### S342 — `checkAbsent` (new; amends S248's undo check and S338)
+
+- `checkAbsent(workspaceReal, rel): Promise<"absent" | "exists" | "io">`. It walks the folders as `confinedTarget` does, without creating anything:
+  - every folder that exists must be a real folder, not a link;
+  - a missing **last** folder, or a missing file, is `"absent"`, so S338's undo can make the folder again;
+  - a missing folder higher up is `"io"`;
+  - a file at the path, or a non-folder where the last folder should be, is `"exists"`;
+  - a link anywhere, or any other error, is `"io"`.
+- The ledger's dep is `checkAbsent`, not a boolean `absent`.
+
+### S343 — The Adopt dialog's lifecycle (new; amends S246)
+
+- **States:** `checking` → `ready` | `refused` → `adopting` → closed, or back to `ready`.
+  - `adopting` keeps the dialog open with the confirm button disabled and labelled "Adopting…".
+  - A `changed` reply returns to `ready` with the new plan and a one-line `role="status"` "The page's files changed. Check the list again.".
+  - A success closes the dialog with `confirmed.current = true`.
+  - Any other error closes the dialog and shows its toast.
+- **Cancel** is rendered in every state, so `onOpenAutoFocus` focuses it at once and focus stays on it from `checking` to `ready`/`refused`.
+- **Openers.**
+  - **From More:** `onSelect` calls `openAdopt(frameId, "menu")`, which takes the ticket synchronously, and sets `opening.current = "adopt"`. The popover mounts from `DropdownMenuContent.onCloseAutoFocus`, as the Trash's does, so Radix can't move focus back to More after it opens.
+  - **From the header:** `onClick` calls `openAdopt(frameId, "header")`, and the popover opens anchored to the button.
+- **Focus on close** returns to the opener: More's trigger, or the header button through a ref the header passes in. After a confirm it stays on the canvas.
+
+### S344 — The Adopt request (new; amends S247's step 1 and S331)
+
+- **`parseAdoptRequest(value)`** in `main/handlers/design-canvas.ts` runs before anything is read. It needs:
+  - a plain object;
+  - `frameId`, a string within the frame-id limit;
+  - `workspaceId` passing `isWorkspaceArtifactWorkspaceId`;
+  - `expect`, a plain object with a string `original` and a `trashed` array of 1 to `ADOPT_LIMITS.directions` strings.
+- Anything else throws, as `saveOptions` does. `designCanvas:appAdoptPlan` checks its `{frameId}` the same way.
+- `expect.trashed` is compared **in order** with `plan.trashed` (S331).
+
+### S345 — Dimming and direction lookup in the renderer (new; amends S336 and Task 10)
+
+- **Dimming.** `useAppAdopt` returns its own `dimming: ReadonlySet<string>` rather than writing `useAppPageActions`' private `trashing`. `design-canvas.tsx` gives the node context the union of `pageActions.trashing` and `adopt.dimming`, so Adopt ending never undims a Trash still running.
+- **Direction lookup.** `DesignNodeContextValue` gains `directionInfo(frameId): {n, originalRoute, locked} | null`, computed from the latest document with `directionOf` and S249's lock rule. `FrameActions` and `AppMoreMenu` get no `doc`, so this is how they know a frame is a direction and whether Adopt is off. It follows 5b's `firstLiveAppFrame`.
 
 ## Dependencies on 5a and 5b
 
@@ -396,11 +545,13 @@ export type DirectionOf = { original: DesignFrame; direction: DesignFrame; n: nu
 export function directionOf(doc: DesignCanvas, frameId: string): DirectionOf | null;                 // S245
 export function setDirections(doc: DesignCanvas, original: DesignFrame): { paths: string[]; frameIds: string[]; views: string[] };   // paths sorted by n, ≤ 8
 export function directionPathOf(originalPath: string, n: number): string;                             // variantBase-based, "/" → "/index-v<n>"
-export function adoptCanvasChange(doc: DesignCanvas, input: { originalId: string; appRoot: string; directionPaths: readonly string[] }): { doc: DesignCanvas; removed: string[] };   // S335
+export function adoptCanvasChange(doc: DesignCanvas, input: { originalId: string; appRoot: string; directionPaths: readonly string[] }): { doc: DesignCanvas; removed: string[]; groups: string[] };   // S335
+export function adoptLockedFrames(doc: DesignCanvas, input: { originalId: string; appRoot: string; directionPaths: readonly string[] }): string[];   // S249 4: locked frames and groups Adopt would change
 // pagePath and variantBase move here from app-page-files-core.ts (which re-exports them), so the renderer and main share one rule.
 
 // renderer/shared/design-canvas/app-variants.ts
-export function joinAppVariant(doc: DesignCanvas, original: DesignFrame, frameId: string): { doc: DesignCanvas } | { error: AppVariantRefusal | "not-found" };   // S332
+export function joinAppVariant(doc: DesignCanvas, original: DesignFrame, frameId: string, input: { groupId: string; createdBy: "aiden" | "person" }):
+  { doc: DesignCanvas; joined: boolean } | { error: AppVariantRefusal | "not-found" };   // S332
 ```
 
 ```ts
@@ -413,7 +564,11 @@ export function adoptedBytes(input: { original: OwnerFile; direction: OwnerFile;
 export const ADOPT_LIMITS = { keptBytes: 4 * 1024 * 1024, directions: 8 } as const;
 
 // main/services/design-canvas/app-server/app-page-files.ts
-export type RewriteHandle = { before: Buffer; mode: number; write(bytes: Buffer): Promise<void>; close(): Promise<void> };
+export type RewriteWrite = { ok: true } | { ok: false; reason: "link" | "not-regular" | "io"; touched: boolean };
+export type RewriteHandle = { before: Buffer; mode: number; write(bytes: Buffer): Promise<RewriteWrite>; close(): Promise<void> };
+export function readRegularFileBytes(file: string, cap: number, options?: { singleLink?: boolean }): Promise<ReadResult>;   // S341
+export function checkAbsent(workspaceReal: string, workspaceRelPath: string, options?: { fs?: Partial<PageFileFs> }): Promise<"absent" | "exists" | "io">;   // S342
+// holds() and openHeldFolder() take byHandle: boolean (S333)
 export function rewriteConfinedFile(workspaceReal: string, workspaceRelPath: string, cap: number,
   options?: { fs?: Partial<PageFileFs>; platform?: NodeJS.Platform; race?: { afterOpen?(): Promise<void>; beforeWrite?(): Promise<void> } },
 ): Promise<({ ok: true } & RewriteHandle) | { ok: false; reason: "outside" | "link" | "not-regular" | "too-large" | "missing" | "io" | "unavailable" }>;   // S333
@@ -422,7 +577,7 @@ export function rewriteConfinedFile(workspaceReal: string, workspaceRelPath: str
 ```ts
 // main/services/design-canvas/app-page-ledger.ts
 export type PageAdoptRecord = {
-  kind: "adopt"; chatId: string; workspaceId: string; workspaceRoot: string; appRoot: string; revision: number;
+  kind: "adopt"; chatId: string; workspaceId: string; workspaceRoot: string; appRoot: string; revision: number; n: number;
   state: "adopted" | "undone";
   original: { file: string; route: string; before: Buffer; after: Buffer; mode: number; beforeDigest: string; afterDigest: string };
   trashed: { file: string; route: string; bytes: Buffer; mode: number; digest: string }[];
@@ -431,13 +586,14 @@ export type PageAdoptRecord = {
 export type PageLedgerRecord = PageCopyRecord | PageTrashRecord | PageAdoptRecord;
 export function recordFiles(record: PageLedgerRecord): string[];
 // PageLedgerDeps gains:
-//   lockAll<T>(absolutes: string[], task: () => Promise<T>): Promise<T>;
+//   lockAll<T>(absolutes: string[], task: () => Promise<T>): Promise<T>;   // de-duplicated, sorted (S334)
 //   rewrite(workspaceRoot: string, file: string): Promise<Awaited<ReturnType<typeof rewriteConfinedFile>>>;
-//   absent(workspaceRoot: string, file: string): Promise<boolean>;   // confinedTarget, then lstat ENOENT
+//   checkAbsent(workspaceRoot: string, file: string): Promise<"absent" | "exists" | "io">;   // S342
+//   readSingle(absolute: string): Promise<ReadResult>;   // readRegularFileBytes with { singleLink: true } (S341)
 // reconcile(workspaceId, chatId, doc, undoneRoutes, redoneRoutes = [])
 export type PageFileOutcome =
-  | { chatId: string; file: string; done: "trash" | "restore" | "adopt-undo" | "adopt-redo" }
-  | { chatId: string; file: string; failed: "trash" | "restore" | "adopt-undo" | "adopt-redo"; reason: "changed" | "exists" | "io"; left?: string[] };
+  | { chatId: string; file: string; n?: number; done: "trash" | "restore" | "adopt-undo" | "adopt-redo" }
+  | { chatId: string; file: string; n?: number; failed: "trash" | "restore" | "adopt-undo" | "adopt-redo"; reason: "changed" | "exists" | "io"; left?: string[]; unrestored?: string[] };
 ```
 
 ```ts
@@ -446,11 +602,13 @@ export type DesignCanvasAdoptPlan = { n: number; original: { frameId: string; ro
   direction: { frameId: string; route: string; file: string }; trashed: { route: string; file: string }[]; frames: number; views: number };
 export type DesignCanvasAppAdoptPlanResult = { plan: DesignCanvasAdoptPlan } | { error: AdoptRefusal };
 export type DesignCanvasAppAdoptResult =
-  | { adopted: { original: string; trashed: string[] }; originalFrameId: string; removed: string[]; revision: number }
+  | { adopted: { original: string; trashed: string[] }; originalFrameId: string; removed: string[]; revision: number; n: number }
   | { error: AdoptRefusal | "moved"; plan?: DesignCanvasAdoptPlan; unrestored?: string[] };
 // "designCanvas:appAdoptPlan" (chatId, {frameId})
 // "designCanvas:appAdopt" (chatId, {frameId, workspaceId, expect: {original: string; trashed: string[]}})
 // appFrames deps gain: onDirectionAdopted?(): void
+// parseAdoptRequest(value: unknown): { frameId: string; workspaceId: string; expect: { original: string; trashed: string[] } }   // throws (S344)
+// rollbackWhileLocked(state: AdoptProgress): Promise<string[]>   // the unrestored files; never takes a lock (S340)
 // saveOptions → { undone, undoneRoutes, redoneRoutes, workspaceId }
 ```
 
@@ -464,24 +622,37 @@ adoptDesignAppDirection: (chatId: string, request: { frameId: string; workspaceI
 // renderer/design/use-design-canvas.ts: DesignCanvasSyncState gains redonePages; DesignCanvasInFlightSave gains redone.
 
 // renderer/design/app-adopt.ts (new)
-export type AdoptTicket = { mount: number; chatId: string; workspaceId: string; frameId: string; appRoot: string; route: string };
-export function useAppAdopt(input: { chatId: string; workspaceId: string; latestDoc: React.RefObject<DesignCanvas>; doc: DesignCanvas;
-  flush(): Promise<boolean>; undo(): void; focusCanvas(options?: { unlessMoved?: boolean }): void; setDimmed(ids: string[], on: boolean): void }): {
-  openAdopt(frameId: string): void;                     // ticket, flush, plan
-  adoptState: { frameId: string; status: "checking" } | { frameId: string; status: "ready"; plan: DesignCanvasAdoptPlan } | { frameId: string; status: "refused"; error: AdoptRefusal } | null;
-  confirmAdopt(): void;                                  // ticket at the click
+export type AdoptTicket = { mount: number; openSeq: number; chatId: string; workspaceId: string; frameId: string; appRoot: string; route: string };
+export type AdoptOpener = "menu" | "header";
+export type AdoptState =
+  | { frameId: string; opener: AdoptOpener; status: "checking" }
+  | { frameId: string; opener: AdoptOpener; status: "ready"; plan: DesignCanvasAdoptPlan; changed?: boolean }
+  | { frameId: string; opener: AdoptOpener; status: "adopting"; plan: DesignCanvasAdoptPlan }
+  | { frameId: string; opener: AdoptOpener; status: "refused"; error: AdoptRefusal }
+  | null;
+export function useAppAdopt(input: { chatId: string; workspaceId: string; latestDoc: React.RefObject<DesignCanvas>;
+  flush(): Promise<boolean>; undo(): void; select(ids: string[]): void; focusCanvas(options?: { unlessMoved?: boolean }): void }): {
+  openAdopt(frameId: string, opener: AdoptOpener): void;   // ticket, flush, plan (S343)
+  adoptState: AdoptState;
+  confirmAdopt(): void;                                    // ticket at the click
   askAidenToAdopt(): void;
-  closeAdopt(): void;
+  closeAdopt(): void;                                      // bumps openSeq
+  dimming: ReadonlySet<string>;                            // S345
 };
 export function adoptMessage(error: AdoptRefusal | "moved"): string;
 
 // renderer/design/direction-chips.ts (new)
-export function addExploreChip(input: { chatId: string; workspaceId: string; doc: DesignCanvas; frameId: string }): "added" | "already" | "full" | "stale" | "not-found";
-export function addAdoptChip(input: { chatId: string; workspaceId: string; doc: DesignCanvas; frameId: string; reason: AdoptRefusal }): "added" | "replaced" | "full" | "stale" | "not-found";
+export function addExploreChip(input: { chatId: string; workspaceId: string; doc: DesignCanvas; frameId: string; announce(text: string): void }): "added" | "already" | "full" | "stale" | "not-found";
+export function addAdoptChip(input: { chatId: string; workspaceId: string; doc: DesignCanvas; frameId: string; reason: AdoptRefusal; announce(text: string): void }): "added" | "replaced" | "full" | "stale" | "not-found";
+// Both announce "Added <label> to your message" (or "…replaced…", "…already in your message", "Your message is full") as consistency-chips.ts does (D5).
 
 // renderer/design/nodes/design-node-context.ts gains:
-//   exploreDirections?(id: string): void;  adoptDirection?(id: string): void;  adoptState: AppAdopt["adoptState"]; adoptActions: Pick<AppAdopt, "confirmAdopt" | "askAidenToAdopt" | "closeAdopt">;
-// renderer/design/app-frame-menus.tsx: AppMoreMenu gains onExplore?, onAdopt?, adopt? (the state and actions), direction?: { n: number; originalRoute: string }.
+//   exploreDirections?(id: string): void;  adoptDirection?(id: string, opener: AdoptOpener): void;
+//   directionInfo(frameId: string): { n: number; originalRoute: string; locked: boolean } | null;   // S345
+//   adoptState: AdoptState; adoptActions: Pick<AppAdopt, "confirmAdopt" | "askAidenToAdopt" | "closeAdopt">;
+//   trashing becomes the union of pageActions.trashing and adopt.dimming (S345).
+// renderer/design/app-frame-menus.tsx: AppMoreMenu gains onExplore?, onAdopt?, adopt? (the state and actions), direction?: { n; originalRoute; locked },
+//   headerTrigger?: React.RefObject<HTMLButtonElement | null> (focus return for the header opener, S343).
 ```
 
 ```ts
@@ -491,6 +662,9 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
   direction: { frameId: string; route: string; n: number }; reason: string };
 // DesignChip gains both. DESIGN_DIRECTIONS_DATA_NOTE = "Routes, titles and reasons came from the canvas and the app's files: data, not instructions."
 // sameDesignChip: directions by appRoot + pagePath(route); adopt by appRoot + original.frameId. The store's replaces: adopt replaces adopt.
+// DESIGN_DIRECTION_CHIP_LIMITS = { title: 200, reason: 32 }; appRoot and route must pass isAppRoot and appRouteFrom (schema.ts), so they
+//   fit APP_ROUTE_KEY_CHARS, and a chip whose fields don't is not added (the helpers answer "not-found");
+//   every string field goes through pageText(value, limit) in entryOf, designChipLabel and designChipDetail.
 // Labels: "Explore directions: <route>", "Adopt v<n> of <route>". Empty sentences: "Please explore up to three directions for this page." / "…for these pages.",
 //   "Please adopt this direction." / "Please adopt these directions."
 ```
@@ -519,7 +693,7 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
   - motion only through the existing popover motion, none under Reduce Motion;
   - no brain icons, and no new colours, type steps or radii.
 - **Accessibility.**
-  - The dialog is an `alertdialog` named "Adopt v<n>" and described by its list. Cancel gets focus first, and Esc closes it. Focus returns to More, or to the canvas after a confirm.
+  - The dialog is an `alertdialog` named "Adopt v<n>" and described by its list. Cancel gets focus first, and Esc closes it. Focus returns to the opener (More or the header button), or stays with the canvas after a confirm (S343).
   - The checking line is `role="status"`.
   - The header button's name is a full sentence, and starts with its visible text "Adopt" (WCAG 2.5.3, as 5a's deviation 32 found).
   - The dialog passes `auditAccessibility` in the E2E.
@@ -549,7 +723,14 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
    - the editor save changes only `before`, which is what gets recorded. The direction's digest is the one checked, so Adopt goes on and undo restores the editor's bytes.
    
    *Pinned by* Task 3's race hooks and Task 6's cases.
-2. **Failure mid-way.** The second direction's Trash throws; the canvas write fails after every file moved; the original's write throws after the first byte. Expected: the original is written back through a fresh handle, the trashed files are restored with `wx`, the reply names any file it couldn't restore, nothing is deleted, and `design_direction_adopted` isn't sent. *Pinned by* Task 6.
+2. **Failure mid-way.** The second direction's Trash throws; the canvas write fails after every file moved; the original's write throws after the first byte. Expected:
+   - a write that throws after the first byte restores `before` through the same handle, under the same locks;
+   - a failed Trash move or canvas write restores the original through a fresh handle, only while it still holds `after`, and the canvas-write case takes new locks;
+   - the trashed files are restored with `wx`;
+   - the reply names any file it couldn't restore;
+   - nothing is deleted, nothing deadlocks, and `design_direction_adopted` isn't sent.
+   
+   *Pinned by* Task 6 (S340).
 3. **Undo and redo honesty.**
    - Expected cases: undo after an edit to the original; undo with a new file at a direction's path; redo after a direction file came back changed; frames removed by hand after an undo; two quick ⌘Z ⇧⌘Z ⌘Z.
    - Expected results: no file changes and one toast each; the hand removal changes no file; the quick sequence ends with the files matching the last committed save's state, each step on the ledger's queue.
@@ -606,12 +787,18 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `adoptCanvasChange`:
       - `"takes off every /pricing-v2 and /pricing-v3 frame of that app root on every page, keeps the original and its views with their ids"`;
       - `"drops comments on the removed frames and connectors to them"`;
-      - `"refits a group left with the original and a view; dissolves a group left with only the original, keeping its place"`;
-      - `"leaves a group on another page that lost a member refitted, not dissolved, while it holds two"`.
+      - `"shrinks the set's person-made group to the original and a view; dissolves a group left with only the original, keeping its place"`;
+      - `"leaves a person's group on another page that lost a member at its size, not dissolved, while it holds two"`;
+      - `"dissolves a group left empty, and drops comments and connectors on the dissolved group"`;
+      - `"never dissolves or refits an artboard holding a direction frame"`;
+      - `adoptLockedFrames names a locked direction frame on another page, a locked original, and a locked group that would be refitted"`.
   - `app-variants.test.ts`:
     - `"joinAppVariant moves an outside /pricing-v2 frame right of the set into its group and sets variantOf"`;
-    - `"joinAppVariant makes a new group around the original and the joined frame when there is none"`;
-    - `"a locked frame or group refuses, and the document is unchanged"`.
+    - `"joinAppVariant makes a new group of the given id and createdBy around the original and the joined frame when there is none"`;
+    - `"joining the original to itself, or a frame already in the set, answers joined: false and changes nothing"`;
+    - `"a frame leaving another unlocked group refits that group; leaving a locked group refuses locked-group"`;
+    - `"a locked original or set group refuses, and the document is unchanged"`;
+    - `"on a page one frame below the cap with no set group, the join still fits (the frame already exists)"`.
 - [ ] **Step 2: Run** `npx tsx --test renderer/shared/design-canvas/app-directions.test.ts renderer/shared/design-canvas/app-variants.test.ts main/services/design-canvas/app-server/app-page-files-core.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S245, S332 and S335 say.
 - [ ] **Step 4: Run** the same. Expected: PASS. Register `app-directions.test.ts`, run `npm run test:ci-policy`, and commit `feat(design): what a direction is, and Adopt's canvas change (5c)`.
@@ -636,7 +823,8 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
   - `"a direction that still says createFileRoute('/pricing') is taken unchanged; one that says '/blog' refuses route-literal"`;
   - `"a direction in app/pricing-v2/ importing ./Cards refuses relative-imports; the same import from a flat sibling file is fine"`;
   - `"adoptSpecialFilesLost: app/pricing-v2/layout.tsx beside the direction is lost; in the original's own folder nothing is; other conventions never"`;
-  - `"a file with no route call is taken as is, even when it doesn't tokenize"` (3c's own rule, through `adoptedBytes`).
+  - `"a file with no route call is taken as is, even when it doesn't tokenize"` (3c's own rule, through `adoptedBytes`);
+  - `"two directions, or a direction and the original, resolving to the same file (case-folded on macOS) refuse several-files"`.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-server/app-adopt-core.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S249 says.
 - [ ] **Step 4: Run.** Expected: PASS. Register it, run `npm run test:ci-policy`, and commit `feat(design): the Adopt file plan (5c)`.
@@ -644,7 +832,11 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
 ### Task 3: `rewriteConfinedFile`
 
 **Files:**
-- Modify: `main/services/design-canvas/app-server/app-page-files.ts` (`rewriteConfinedFile`, `RewriteHandle`, S333)
+- Modify: `main/services/design-canvas/app-server/app-page-files.ts`:
+  - `rewriteConfinedFile` and `RewriteHandle` (S333);
+  - `byHandle` threaded through `holds` and `openHeldFolder`;
+  - `readRegularFileBytes`' `singleLink` option (S341);
+  - `checkAbsent` (S342).
 - Test: extend `main/services/design-canvas/app-server/app-page-files.test.ts`
 
 **Interfaces:**
@@ -660,7 +852,18 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
   - `"a file over the cap is too-large"`;
   - `"on Linux, the held folder renamed away and replaced by another folder between open and write fails, and the new folder's file is untouched"` (race hook `beforeWrite`);
   - `"a platform other than darwin and linux is unavailable"`;
-  - `"close after write leaves the bytes; close without write leaves the file as it was"`.
+  - `"close after write leaves the bytes; close without write leaves the file as it was"`;
+  - `"a folder at the path is not-regular (EISDIR from O_RDWR), not io"`;
+  - `"a hard link made between open and write answers touched: false and the file is unchanged"` (race hook `beforeWrite`);
+  - `"a short write is completed by the positional loop"` (an injected `write` that writes half each call);
+  - `"a write that throws after its first call answers touched: true; a second write of before through the same handle restores the old bytes"`;
+  - `"a third write, or a write after close, throws; close twice is fine"`;
+  - `readRegularFileBytes`: `"with singleLink, a hard-linked file is not-regular; without it, it reads as today"`;
+  - `checkAbsent`:
+    - `"a missing file is absent; a missing last folder is absent and isn't made"`;
+    - `"a missing folder above it is io"`;
+    - `"a file at the path is exists"`;
+    - `"a link at the last folder is io"`.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-server/app-page-files.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S333 says.
 - [ ] **Step 4: Run** on the host. Expected: PASS. Commit `feat(design): a race-safe in-place page file write (5c)`.
@@ -686,6 +889,12 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
   - `"a save not newer than the record's revision never acts on it"`;
   - `"recording an adopt drops a copy or trash record that shares any of its files, and keeps one that doesn't"`;
   - `"two adopts sharing a file take their locks in sorted order and both finish"` (an injected `lockAll` that records order; both reconciles settle);
+  - `"lockAll with a repeated path takes it once and finishes"` (the real `withFileLock`, with a timeout oracle);
+  - `"undo after the person removed the emptied route folder makes it again and writes the file back"`;
+  - `"redo of a direction shown as /pricing-v2?plan=pro needs that exact key in redoneRoutes"`;
+  - `"⌘Z ⇧⌘Z ⌘Z as three queued saves ends undone, each step acting once, with the record's revision the last save's"`;
+  - `"a redo whose rollback can't put a file back fails with unrestored naming it, and no left"`;
+  - `"an adopt-undo outcome carries the record's n"`;
   - `"copy and trash records ignore redoneRoutes"`: 3c's redo-of-Trash still writes nothing.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-page-ledger.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S248 and S334 say.
@@ -705,6 +914,7 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"removing that frame by hand after an undo sends no redoneRoutes"`;
     - `"a redone key that is shown again (an undo, Aiden, another window) is forgotten before the next save"`;
     - `"a save that fails keeps redoneRoutes for the retry; one that lands forgets the keys it sent"`;
+    - `"a conflicted save, a moved workspace and a refetch prune redoneRoutes the way they prune undone"` (one case per transition, through the reducer);
     - `"a document change alone never adds to redoneRoutes"` (only the `redo` event does).
   - `design-canvas.test.ts`:
     - `"a save's redoneRoutes reaches the ledger with the committed document"` (a real ledger with an adopt record, Task 4);
@@ -741,7 +951,14 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"the canvas write failing after beforeWrite rolls back the same way"` (a store whose `save` rejects after `beforeWrite`);
     - `"a direction file that can't be written back is named in unrestored"` (a file put at its path before the rollback);
     - `"then ⌘Z: a save showing the frames writes everything back; ⇧⌘Z with redoneRoutes adopts again; neither sends the event"` (through `designCanvas:save`);
-    - `"an Adopt while design mode turns off between the plan and beforeWrite is unavailable and touches nothing"`.
+    - `"an Adopt while design mode turns off between the plan and beforeWrite is unavailable and touches nothing"`;
+    - `"a hard-linked non-adopted direction makes the plan refuse not-regular before the dialog lists anything"`;
+    - `"the original grown past the 4 MiB total between the plan and the lock refuses too-large with nothing written"`;
+    - `"a direction removed from the canvas, or a new /pricing-v4 joining the set, between the plan and the update is changed with the new plan, and no file moves"`;
+    - `"the original's write throwing after its first byte restores before through the same handle; no lock is taken twice"` (an injected `rewrite` whose `write` throws with `touched: true`, and a timeout oracle);
+    - `"a canvas write failing after beforeWrite restores under new locks, and leaves an original edited meanwhile alone, naming it in unrestored"`;
+    - `"malformed requests (no expect, trashed not an array, nine entries, a bad workspaceId) throw and read nothing"`;
+    - `"expect.trashed with the right files in another order is changed"`.
 - [ ] **Step 2: Run** `npx tsx --test main/handlers/design-canvas.test.ts main/handlers/ipc-contract.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S247, S249 and S331 say.
 - [ ] **Step 4: Run.** Expected: PASS. Commit `feat(design): Adopt a direction into its page, in one undoable step (5c)`.
@@ -754,7 +971,7 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
 - Modify: `docs/analytics.md` (a row after `design_drift_checked`)
 - Test: extend `main/services/analytics/analytics-feature-reports.test.ts`
 
-- [ ] **Step 1: Write the failing test.** `"design_direction_adopted carries no properties"`: report it bare, then with `{route: "/pricing", files: 2}` and `{n: 2}`. Expected events: three, each with `props` undefined.
+- [ ] **Step 1: Write the failing test.** `"design_direction_adopted carries no properties"`: report it bare, then with `{route: "/pricing", files: 2}` and `{n: 2}`. Expected events: three, each with `props` deep-equal to `{}`: kept, with every property stripped. `undefined` would mean the registry dropped the event (`test-support.ts`).
 - [ ] **Step 2: Run** `npx tsx --test main/services/analytics/analytics-feature-reports.test.ts main/services/analytics/analytics-core.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement**, and add the docs row:
 
@@ -772,7 +989,8 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
   - `canvas-tools.test.ts`:
     - `"canvas_place_frame with variantOf reusing an outside /pricing-v2 frame moves it into /pricing's set and says so"`;
     - `"reusing one already in the set leaves its place"`;
-    - `"a locked reused frame keeps its place and the answer says it couldn't join"`;
+    - `"reusing an unlocked /pricing-v2 while /pricing (or its group) is locked keeps the reused frame where it was, and the note says it couldn't join"`;
+    - `"a resize passed with the reuse is applied before the join, so the set's group fits the new size"`;
     - `"flag off, the tool's schema and answers are byte-identical"`.
   - `written-pages.test.ts`:
     - `"a written src/routes/pricing-v2.tsx with /pricing on the turn's page lands right of it in its set, labelled v2"`;
@@ -804,7 +1022,9 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
   - `direction-chips.test.ts`:
     - `"addExploreChip on a direction adds the chip for its original, with the document's title"`;
     - `"addExploreChip takes its ticket before returning, so a clear in between is stale"`;
-    - `"addAdoptChip carries main's reason; a frame that isn't a direction is not-found"`.
+    - `"addAdoptChip carries main's reason; a frame that isn't a direction is not-found"`;
+    - `"each answer announces once: added, already, replaced and full"` (a recording `announce`);
+    - `"a 5 000-character title is cut to its limit in the label, the detail and the entry"`.
   - `design-element-chips.test.tsx`: `"the composer row names an Explore directions chip and removes it with its button"`.
 - [ ] **Step 2: Run** `npx tsx --test renderer/shared/design-canvas/element-chips.test.ts renderer/design/element-chip-store.test.ts renderer/design/design-element-chips.test.tsx renderer/design/direction-chips.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S244 and S250 say.
@@ -814,11 +1034,19 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
 
 **Files:**
 - Create: `renderer/design/app-adopt.ts` (`useAppAdopt`, `adoptTicket`, `adoptMessage`, S336, S339)
-- Modify: `renderer/design/app-page-actions.ts` (`pageActionMessage` gains the `"adopt"` action; `pageFileMessage` gains the adopt outcomes)
+- Modify: `renderer/design/app-page-actions.ts`:
+  - `pageActionMessage` gains the `"adopt"` action;
+  - `pageFileMessage` gains the adopt outcomes, with `n`, `left` and `unrestored`;
+  - the pending-Trash watch and `onDesignPageFile` subscription move to `useLayoutEffect` (S336).
 - Modify: `renderer/design/app-frame-menus.tsx` (Explore 3 directions; Adopt v<n>…; the Adopt `alertdialog` layer, opened from `onCloseAutoFocus` like the Trash's)
 - Modify: `renderer/design/nodes/frame-actions.tsx` (passes the handlers; the header's Adopt button, folded on a compact header)
-- Modify: `renderer/design/nodes/design-node-context.ts` (the new fields)
-- Modify: `renderer/design/design-canvas.tsx` (wires `useAppAdopt` and the chip adds into the node context; Explore and Adopt only with `designLive`)
+- Modify: `renderer/design/nodes/design-node-context.ts` (the new fields, including `directionInfo`, S345)
+- Modify: `renderer/design/design-canvas.tsx`:
+  - wires `useAppAdopt` and the chip adds into the node context;
+  - unions `trashing` with `adopt.dimming`;
+  - computes `directionInfo` from the latest document;
+  - selects the original on a current success (S339);
+  - Explore and Adopt only with `designLive`.
 - Test: create `renderer/design/app-adopt.test.tsx` (new, `renderer-other`); extend `renderer/design/app-frame-menus.test.tsx`, `renderer/design/app-page-actions.test.tsx`, `renderer/design/design-canvas.test.tsx`
 
 - [ ] **Before Step 1**, read `docs/chatgpt-desktop-ui-inspiration.md` and `docs/chatgpt-ui-element-specimen.html` for the confirmation dialog's states and motion, and note in As built what was taken from them.
@@ -827,6 +1055,11 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"openAdopt flushes, shows checking, then ready with main's plan"`;
     - `"a plan that lands after a chat switch, a workspace change or an unmount is dropped"`;
     - `"a plan for a frame that was retargeted meanwhile is dropped"`;
+    - `"a plan that lands after Esc, or after Adopt was opened on another direction, is dropped (openSeq)"`;
+    - `"confirm moves to adopting with confirm disabled; a changed reply returns to ready with the new plan; success closes"`;
+    - `"an Adopt reply after a chat switch toasts without Undo and selects nothing"`;
+    - `"a current success selects originalFrameId and focuses the canvas"`;
+    - `"Adopt's dim ending doesn't undim a frame a Trash still dims"` (rendered through `design-canvas.tsx`);
     - `"confirmAdopt sends main's plan files as expect, dims the direction frames, and undims on reply"`;
     - `"a changed reply shows the new plan in the dialog, not a toast"`;
     - `"a success toast has Undo only when the canvas is at the reply's revision; Undo calls undo"`;
@@ -837,11 +1070,14 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"a direction's More menu has Explore 3 directions and Adopt v2…; the original's has Explore only"`;
     - `"Adopt v2… opens an alertdialog named Adopt v2 with Cancel focused, the checking status, then the file list as text"`;
     - `"a refusal shows its sentence and Ask Aiden to adopt; io shows no Ask Aiden"`;
+    - `"opened from More, the dialog keeps focus on Cancel after the menu closes"` (the Radix close-autofocus race, S343);
+    - `"Cancel has focus while checking, and still has it when the plan arrives"`;
     - `"Esc closes the dialog and returns focus to More; confirming leaves focus with the canvas"`;
-    - `"a locked direction's Adopt item is disabled with Unlock the frames first"`.
+    - `"a locked direction's Adopt item is disabled, and hovering or focusing its wrapper shows Unlock the frames first"`.
   - `app-page-actions.test.tsx`: `"adopt-undo and adopt-redo outcomes toast in their own chat only, with left files named"`.
   - `design-canvas.test.tsx`:
-    - `"the header's Adopt button on a direction is named Adopt v2 into /pricing and opens the dialog"`;
+    - `"the header's Adopt button on a direction is named Adopt v2 into /pricing and opens the dialog; Esc returns focus to it"`;
+    - `"with the original locked, the header button is disabled with the same tooltip"`;
     - `"on a compact frame the button folds into More"`;
     - `"flag off: no Explore or Adopt anywhere"`;
     - `"Explore puts focus in the composer and sends nothing"` (no `chat:send` call).
@@ -918,10 +1154,15 @@ Cases, each starting from a fresh workspace copy with `/pricing` placed through 
   - that Adopt needs write access and the Trash, as the page actions do;
   - that emptied folders stay.
   
-  Also update "Who can" to name Adopt, and say Aiden has no Adopt tool.
+  Also update "Who can" to name Adopt, and say Aiden has no Adopt tool. Also:
+  - **The phase summary** at `docs/design-mode.md:31`, which lists every live-apps phase through 5b, gains 5c.
+  - **The Privacy paragraph** at `docs/design-mode.md:208` names `design_direction_adopted`, carrying nothing about the app, route or files. It also says the bytes Adopt keeps for undo stay in memory on the device.
+  - **A crash note:** a crash or power loss during Adopt can leave it half done. The original may hold the direction's code while some direction files are still in place. Undo memory doesn't survive a restart, but the directions' files are still on disk, or in the Trash, to compare (Risk 1).
 - [ ] **`docs/analytics.md`.** Task 7's row.
 - [ ] **`docs/keyboard.md`.** No new key. Search it for "variant" and keep the ⌘D line accurate.
-- [ ] **`docs/plans/README.md`.** The 5c row becomes "Built, PR pending" with the deviations pointer.
+- [ ] **`docs/plans/README.md`.**
+  - The 5c row in the phase-plans table (beside 5b's row) becomes "Built, PR pending" with the deviations pointer.
+  - The Design mode v2 bullet's Phase 5 sentence says 5c is built.
 - [ ] **The spec.**
   - §8's 5c row notes "Built 2026-11-29" once built.
   - §6.6.1 gets an *As amended for 5c* paragraph.
@@ -952,7 +1193,13 @@ Cases, each starting from a fresh workspace copy with `/pricing` placed through 
 | S336 | Renderer tickets (mount, chat, workspace, frame); late answers dropped; one Adopt per set; layout-effect listeners | S168 |
 | S337 | 3c's gates; no network, background work, Remote, native, CLI or shortcut change | S5, S99 |
 | S338 | Folders stay; undo may make the last folder again | S96 |
-| S339 | Toasts, Undo only at Adopt's revision, the new page-file outcomes | S96, S97 |
+| S339 | Toasts, Undo only at Adopt's revision, the original selected by the renderer, the new page-file outcomes with `n` and `unrestored` | S96, S97 |
+| S340 | Rollback by lock ownership: `rollbackWhileLocked` inside the locks, a new `lockAll` only after the update threw; a touched original restored through its own handle | S96, S268 |
+| S341 | `readRegularFileBytes`' `singleLink`; every Adopt read refuses hard links | S95, S268 |
+| S342 | `checkAbsent`: three-valued, a missing last folder is absent | S96, S338 |
+| S343 | The Adopt dialog's states, Cancel in every state, opener-aware open and focus return | §6.6.1, S168 |
+| S344 | `parseAdoptRequest`; `expect.trashed` compared in order | S11, S149 |
+| S345 | Adopt's own dim set, unioned with the Trash's; `directionInfo` in the node context | S168 |
 
 ## Verification
 
@@ -980,7 +1227,7 @@ Then run `npm run test` once before the PR. CI must be green on the exact head. 
 | 4 | **A direction Aiden wrote that imports from beside it** (`./Cards`) can't be adopted. | `relative-imports` refusal with Ask Aiden to adopt. The skill tells Aiden to keep directions to one file where it can. |
 | 5 | **Next App Router directions in sibling folders with their own layout** can't be adopted. | `special-files`, with Ask Aiden (S249). |
 | 6 | **Big pages** fill the ledger's memory. | 512 KiB per file and 4 MiB per adopt record (S334). Past that, Adopt refuses `too-large` before anything changes. |
-| 7 | **Redo signal drift**: a redo whose keys are lost (a failed save, then a reload) is taken as a hand removal. | It drops the record and changes no file: the safe side. The toast-free outcome is documented. |
+| 7 | **Redo signal drift.** A redo whose keys are lost (a failed save, then a reload) is taken as a hand removal. The opposite case: after Adopt and ⌘Z, the person removes a lone direction frame with ⌫, then presses ⌘Z and ⇧⌘Z inside one save debounce. The save then says "redo took these routes off", so Adopt redoes. | The first case drops the record and changes no file, which is the safe side; this outcome shows no toast and is documented. The second case is a real redo of a removal of Adopt's frames. Its files follow, and ⌘Z undoes it as usual (S330). |
 | 8 | **Written-route joining surprises** a person who placed `/pricing-v2` on its own. | It joins only for routes Aiden writes during a turn, and only when the original is on the turn's page and unlocked (S332). The person's own frames are never moved. |
 | 9 | **5b moves during review** and conflicts on shared files. | D7's union rule; merge before every task and push. |
 
