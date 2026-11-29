@@ -15,7 +15,7 @@ interface Started {
   tainted?: boolean;
 }
 
-function fixture(options: { approvals?: Record<string, BotChatPlaceApproval>; views?: ChildChatView[] } = {}) {
+function fixture(options: { approvals?: Record<string, BotChatPlaceApproval>; views?: ChildChatView[]; chatPlaces?: Record<string, string> } = {}) {
   const approvals = options.approvals ?? { "ws-repo": "always", "ws-ask": "ask" };
   const starts: Started[] = [];
   const calls: string[] = [];
@@ -42,6 +42,10 @@ function fixture(options: { approvals?: Record<string, BotChatPlaceApproval>; vi
     childChats,
     places: async () => [{ id: "ws-repo", name: "repo", approval: "always", worktrees: [{ id: "ws-tree", branch: "fix" }] }],
     approvalOf: async (workspaceId) => approvals[workspaceId],
+    approvalOfChat: async (chatId) => {
+      const place = options.chatPlaces?.[chatId];
+      return place === undefined ? undefined : approvals[place];
+    },
     started: (leadChatId) => resumed.push(leadChatId),
   };
   const run = async (params: unknown, requestIds: string[] = [PERSON]) => {
@@ -115,6 +119,7 @@ test("a malformed entry refuses the whole call before anything starts", async ()
   for (const [entry, message] of [
     [{ title: "t", task: "x" }, /needs place/u],
     [chat("ws-repo", { task: "  " }), /title and a task/u],
+    [chat(" ws-ask"), /exactly as listed/u],
     [chat("ws-repo", { worktree: "maybe" }), /"none" or "new"/u],
     [chat("ws-repo", { base_ref: "main" }), /need worktree: "new"/u],
     [chat("ws-repo", { worktree: "new", branch_name: " " }), /branch_name must be a branch name/u],
@@ -141,11 +146,14 @@ test("a start asks the person only on an attended turn, only for Ask-each-time w
   const deps = { approvalOf: async (id: string) => approvals[id], nameOf: async (id: string) => (id === "ws-ask" ? "Website" : undefined) };
   const start = (chats: unknown[], requestIds = [PERSON]) => botWorkspaceChatsApproval({ args: { action: "start", chats }, requestIds }, deps);
   assert.deepEqual(await start([chat("ws-repo")]), { approval: null });
+  // Ask each time asks in every approval mode, with no Always.
   assert.deepEqual(await start([{ ...chat("ws-ask"), title: "Fix the footer", worktree: "new" }, chat("ws-repo")]), {
     approval: { summary: "Start a chat: “Fix the footer” in a new worktree of Website" },
+    explicitOnly: true,
   });
   assert.deepEqual(await start([chat("ws-ask"), chat("ws-ask")]), {
     approval: { summary: "Start 2 chats: “Fix ws-ask” in Website; “Fix ws-ask” in Website" },
+    explicitOnly: true,
   });
   // Nobody can answer a routine's card: the tool refuses those chats itself.
   assert.deepEqual(await start([chat("ws-ask")], [ROUTINE]), { approval: null });
@@ -163,4 +171,37 @@ test("a turn reporting that chats ended may follow them up but can't start more"
   assert.equal(starts.length, 0);
   await run({ action: "list" }, [ending]);
   assert.deepEqual(calls, ["list:bot-chat-cos"]);
+});
+
+test("a call the card waved through never starts a chat in an Ask workspace: the card and the start read the same id", async () => {
+  const approvals: Record<string, BotChatPlaceApproval> = { "ws-repo": "always", "ws-ask": "ask" };
+  for (const place of [" ws-ask", "ws-ask ", "WS-ASK", "ws-ask\u200b"]) {
+    const args = { action: "start", chats: [chat(place)] };
+    const card = await botWorkspaceChatsApproval({ args, requestIds: [PERSON] }, { approvalOf: async (id) => approvals[id], nameOf: async () => "Website" });
+    const { run, starts } = fixture({ approvals });
+    await run(args);
+    const startedAsk = starts.some((each) => each.requests.some((request) => request.place !== undefined && approvals[request.place] === "ask"));
+    assert.ok(card.approval !== null || !startedAsk, `${JSON.stringify(place)}: no card, yet it started in an Ask workspace`);
+  }
+});
+
+test("send follows the list: no more work into a workspace taken off it, nor into an Ask one when nobody is here", async () => {
+  const views: ChildChatView[] = [
+    { chatId: "c-ask", title: "a", state: "done" },
+    { chatId: "c-always", title: "b", state: "done" },
+    { chatId: "c-removed", title: "c", state: "done" },
+  ];
+  const { run, calls, resumed } = fixture({ views, chatPlaces: { "c-ask": "ws-ask", "c-always": "ws-repo" } });
+  const send = (chatId: string, requestIds?: string[]) => run({ action: "send", chat_id: chatId, text: "More, please.", mode: "auto" }, requestIds);
+  assert.match((await send("c-removed")).value.error, /no longer one you may start chats in/u);
+  assert.match((await send("c-ask", [ROUTINE])).value.error, /nobody is here to answer/u);
+  assert.equal(calls.filter((call) => call === "send").length, 0);
+  assert.deepEqual(resumed, [], "a refused send isn't the Bot at work");
+  await send("c-ask", [PERSON]);
+  assert.deepEqual(resumed, ["bot-chat-cos"], "a send means the Bot is at work again, so endings reach it after a Stop");
+  await send("c-always", [ROUTINE]);
+  assert.equal(calls.filter((call) => call === "send").length, 2);
+  // A chat this Bot didn't start is the started-chat tool's to refuse.
+  await send("someone-elses");
+  assert.equal(calls.filter((call) => call === "send").length, 3);
 });

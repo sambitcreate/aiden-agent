@@ -19,15 +19,16 @@ Each Bot starts with an empty list: it may start chats nowhere until you add a
 workspace. Open the Bot's side panel → Advanced → Permissions → **Start chats
 in workspaces**, choose **Add a workspace**, and set each row to:
 
-- **Ask each time**: the Bot shows you a card before every start there. Only a
-  turn you are part of can start chats there; a routine or wake-up is told to
-  ask you instead.
+- **Ask each time**: the Bot shows you a card before every start there, in
+  every approval mode (Never ask and Auto included), with no Always on it.
+  Only a turn you are part of can start chats there; a routine or wake-up is
+  told to ask you instead.
 - **Always allow**: the Bot starts chats there without a card, and its
   routines and wake-ups may too.
 
 Only project workspaces are offered (never a scratch chat's or a No workspace
 chat's folder). Allowing a workspace also allows its managed worktrees, with
-the same setting, unless the worktree is on the list itself. **Remove** takes
+the same setting; worktrees aren't listed on their own. **Remove** takes
 a workspace off at once; chats already started keep running. The list lives
 in `bot-chat-places.json` in Aiden's user data (mode 0600), apart from the
 Bot's record, so a Bot can't change it with `update_bot`, and it goes when
@@ -46,7 +47,10 @@ changing it never changes a Bot's tool list.
   workspace or worktree id from `places`; `worktree: "new"` makes a new
   worktree of it (stacked on its branch when `place` is a worktree).
 - `send`, `wait`, `read`, `list`, `stop`: the started-chat actions, acting
-  only on chats this Bot started. A Bot is also told when each ends (below).
+  only on chats this Bot started. `send` is new work, so it follows the list
+  like a start: it refuses a chat whose workspace was removed, and one in an
+  Ask each time workspace on a turn nobody can answer (it needs no card while
+  you are there). A Bot is also told when each ends (below).
 
 A malformed entry refuses the whole call before anything starts. Otherwise
 each chat succeeds or fails on its own, with a sentence the Bot can pass on:
@@ -64,8 +68,9 @@ never the person's: every chat a Bot starts or writes to runs tainted, so
 Auto's approval judge never lets a call through on the Bot's say-so, and the
 Bot's own run treats what comes back from a chat as outside content.
 
-The Bot's card follows the global approval mode like any other Bot card, and
-the rules page can allow or block `workspace_chats` like any tool. A turn from
+A start that needs no card (only Always-allow workspaces) is decided like any
+other Bot call, and the rules page can block `workspace_chats` like any tool;
+a Block row wins over the card. A turn from
 Telegram or an approved peer can't use the tool at all, and a turn answering
 another Bot's message can follow chats but not start them.
 
@@ -89,7 +94,10 @@ reports.
 
 That turn runs like a routine: nobody is on the other end, so it asks no
 questions, saves no memory, isn't read as the person's words, and can't start
-more chats (it can `send` to, `read` or `stop` them). Its request id is
+more chats (it can `send` to, `read` or `stop` them, under the same rules as
+any unattended turn). It belongs to no routine: it gets no routine notepad,
+the legacy "Routines go ahead without asking" switch never covers it, and its
+cost counts against the Bot's per-routine-run spending limit like a wake-up's. Its request id is
 derived from the endings it reports, so telling the same endings twice starts
 one turn. While the Bot is busy the turn waits for the running one. A Bot that
 is paused, interrupted, out of budget or without a model keeps the ending
@@ -99,7 +107,8 @@ owed; it goes with the Bot's next ending, or at Aiden's next start.
 
 The person's **Stop** on the Bot (on the Mac, a phone or Telegram) and
 **Pause** stop the chats it started too, except ones the person took over, and
-their endings aren't reported to it; once the Bot starts another chat, endings
-reach it again. A Bot's own stop of a stalled run leaves its chats running.
-Deleting a Bot stops its chats and forgets that they were its; the chats
-themselves stay in their workspaces as ordinary chats.
+their endings aren't reported to it; once the Bot starts or sends to a chat
+again, endings reach it again. A Bot's own stop of a stalled run leaves its
+chats running. Deleting a Bot stops its chats; the chats stay in their
+workspaces, read "Started by a deleted Bot", and keep the approval they
+started with, and nothing leads them any more.

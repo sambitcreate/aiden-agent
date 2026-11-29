@@ -51,5 +51,6 @@ export async function botWorkspaceChatsApproval(
     asks.push(`“${typeof entry.title === "string" ? entry.title : "A chat"}” in ${where}`);
   }
   if (asks.length === 0) return { approval: null };
-  return { approval: { summary: `Start ${asks.length === 1 ? "a chat" : `${asks.length} chats`}: ${asks.join("; ")}` } };
+  // The person chose Ask each time: the card shows in every approval mode, with no Always.
+  return { approval: { summary: `Start ${asks.length === 1 ? "a chat" : `${asks.length} chats`}: ${asks.join("; ")}` }, explicitOnly: true };
 }

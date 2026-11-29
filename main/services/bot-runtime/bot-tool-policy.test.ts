@@ -284,3 +284,14 @@ test("workspace_chats is off for Telegram and peer words, and another Bot's mess
   // A routine may start chats; the tool itself keeps it to Always-allow workspaces.
   for (const turn of [{}, { routine: true }]) assert.deepEqual(await botToolVerdict(tool, bareFacts(), turn, { action: "start" }), { allowed: true });
 });
+
+test("a turn reporting that started chats ended runs unattended like a routine, but owns no routine's notepad", async () => {
+  const { botRoutineTaskIdOf } = await import("../scheduled-bot-routines.js");
+  const ending = "routine:chatdone:0123456789abcdef0123456789abcdef";
+  assert.equal(botIngressAllowsTool("routine_notes", [ending]), false);
+  assert.equal(botIngressAllowsTool("routine_notes", ["routine:task-1:1700000000000"]), true, "a real routine keeps its notes");
+  assert.equal(botRoutineTaskIdOf(ending), undefined);
+  assert.equal(botRoutineTaskIdOf("routine:task-1:1700000000000"), "task-1");
+  assert.equal(botRunUnattended([ending]), true);
+  assert.equal(botIngressAllowsTool("ask_user_question", [ending]), false, "nobody is there to answer");
+});
