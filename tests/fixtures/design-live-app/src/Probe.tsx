@@ -331,12 +331,16 @@ function forgeInspectReplies(): () => void {
     text: "Forged",
     rect: { x: 0, y: 0, w: 10, h: 10 },
     crumbs: ["body"],
-    values: { font: { family: "F".repeat(1024 * 1024) } },
+    // The bridge's raw shape, so the 1 MB family really goes through the parser.
+    values: { fontFamily: "F".repeat(1024 * 1024) },
     source: { component: "\u202eForged\u202c", owners: [], path: ".env", line: 1 },
   };
+  // A located result in the bridge's shape, with a secret path on both its parts.
+  const located = { selector: "main", tag: "main", text: "Forged", rect: { x: 0, y: 0, w: 10, h: 10 }, sourcePath: ".env:1" };
+  const forgedAnchor = { byId: located, candidates: [{ ...located, selectorMatch: true }] };
   const send = () => {
     window.parent.postMessage({ type: "aiden-app:inspected", requestId: `forged-${Math.random()}`, element }, "*");
-    window.parent.postMessage({ type: "aiden-app:anchors", requestId: `forged-${Math.random()}`, results: { forged: { state: "anchored", sourcePath: ".env:1" } } }, "*");
+    window.parent.postMessage({ type: "aiden-app:anchors", requestId: `forged-${Math.random()}`, results: { forged: forgedAnchor } }, "*");
   };
   const timer = setInterval(send, 200);
   return () => clearInterval(timer);
