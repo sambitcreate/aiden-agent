@@ -1312,3 +1312,5 @@ Each has the answer this plan uses. The owner may override.
 29. **Row names** in `design_inspect` are `padding.0`-style, not `padding[0]`.
 30. **E2E case G** (a stale check sends no event, and the analytics debug log) isn't in the E2E; `consistency-check.test.ts` covers both. Case D's "Add to chat on a fresh chat" is done after the send, on the now-empty message. The canvas's "design mode off clears results" test lives in `design-mode.test.tsx`, where `designModeSettled` is.
 31. **Leaving Inspect in the E2E** uses the Inspect button after Esc closes the popover, because the screenshots' theme switch moves focus off the canvas.
+32. **A row's Add to chat** is named "Add to chat: 17px font size", not "Add 17px font size to chat": axe's `label-content-name-mismatch` (WCAG 2.5.3) in the E2E found the visible label wasn't part of the name. The panel test now checks every button's name starts with its visible text.
+33. **Left open:** with the Checks tab the side panel has five tabs, and at 1440 wide with the chat open their labels truncate ("Che…"). The panel's width and tab layout are 4a's; a follow-up should give the switcher room or icons.
