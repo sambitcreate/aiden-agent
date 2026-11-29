@@ -6,6 +6,8 @@
 
 > **Revision 2 (2026-11-29).** Revised after the round-1 plan review (15 findings: 6 blockers, 6 majors, 3 minors). Every finding was checked against the code at `e8c938b0e` and all 15 hold, a few with a different fix from the one suggested. New decisions are S142–S149. Amended: S118, S120–S126, S128, S129, S132, S134 and S137–S139. Two of the findings are bugs that exist today, and 4a fixes them: a failed send leaves "Design comments.txt" in the composer (S144), and a raw `ws:` stamp can reach a saved comment through `anchors` (S142).
 
+> **Revision 3 (2026-11-29).** Revised after the round-2 plan review (12 findings: 2 blockers, 6 majors, 4 minors). All 12 were checked against the code at `e8c938b0e` and hold. No new decision numbers were needed; amended: S121, S125, S128, S137, S142, S143, S145, S146, S147, S148 and S149.
+
 **Goal:** The person can point at any element of a live app frame (or a design page) and see what it really is: its component, its `file:line`, its size, type, spacing, radius and colours, and the distance to its neighbours. With one key they can hand that element to Aiden as a chip in the composer, or comment on it. Aiden gets the same values from a `design_inspect` tool, so it can check its own work. Later slices add the feedback loop (change toasts, error frames with **Fix with Aiden**) and the board tools (⌘F, Tidy up, Copy as image, kept measurements). Everything is behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`.
 
 - **Inspect, X (§6.4.1, S118–S122).** A canvas tool beside Comment. Hover outlines the element under the pointer. A click opens a popover anchored to the element, showing:
@@ -88,7 +90,7 @@
   - error frames tinted in the minimap.
 - **4c, board tools:**
   - ⌘F to find a frame;
-  - Tidy up (⌃⌥T);
+  - Tidy up (⇧T, S138);
   - Copy as image (⇧⌘C);
   - ⌥S kept measurements listed by `canvas_read`.
 
@@ -227,7 +229,7 @@ All are **proposed**. They become spec amendments in each slice's docs task: S11
   An overlay in screen space (a `ViewportPortal` sibling, counter-scaled like the comment pins) draws the lines and labels in the page's CSS pixels, rounded to whole pixels.
 - **What ends it.** Releasing ⌥, leaving the frame, or the popover closing clears it. Another frame shows nothing.
 - **Keyboard and screen readers.** The popover lists "To parent: top 24 px, right 16 px, bottom 24 px, left 16 px" as text, from the parent rect in the `inspected` reply. A negative distance (a child overflowing its parent) is shown with a minus sign. The row is hidden when there is no parent rect (`body`, or the page gave none). That is the keyboard path, so the overlay itself is decorative (`aria-hidden`). In 4a a keyboard user can read the distances to the parent but not between two siblings; 4c's kept measurements (S140) add that.
-- **⌥ alone.** While Inspect is on and the popover is open, the canvas calls `preventDefault()` on the bare Alt `keydown` and `keyup`, so releasing ⌥ never focuses a window menu bar on Linux or Windows. The Space E2E checks this on Linux.
+- **⌥ alone.** While Inspect is on, `useDesignInspect` adds `keydown`, `keyup` and `blur` listeners on `window`, not on `.studio-canvas`. The popover renders in a portal outside the canvas, and its layer makes `StudioCanvas.onKeyDown` return early (`studio-canvas.tsx:111-116`). These listeners track ⌥ for measure. While the popover is open they `preventDefault()` the bare Alt `keydown` and `keyup`, so releasing ⌥ never focuses a window menu bar on Linux or Windows. They are removed when Inspect turns off. The Space E2E checks this on Linux.
 - **Why ⌥ isn't the parent here:** Comment's ⌥-click picks the parent. Inspect gets the parent through its step buttons (S122) instead, and keeps ⌥ for measure as §6.4.2 says. ⌥S kept marks are 4c's (S141).
 
 ### S122 — The popover, its actions and the keyboard (proposed)
@@ -294,13 +296,15 @@ All are **proposed**. They become spec amendments in each slice's docs task: S11
 
 ### S125 — Element comments on live app frames (proposed; amends S68)
 
-- **Picking.** `useDesignComments` picks, hovers, locates and highlights through `frame-probe.ts` (S128) for both kinds. An app frame's page point is `(clientX − iframeRect.left) × viewport.width / iframeRect.width` (and the same for y). The iframe rect already holds both the canvas zoom and the frame's `scale`.
-- **Source on C + click.** The v2 bridge's `pick-at` handler runs `walkReactSource` on the element it picked (the parent with ⌥), and adds the result to `picked` as `source {component?, owners, path?, line?, base?}`. The parser applies the `source` message's rules to it. The canvas resolves that through `designCanvas:elementSource` before saving the anchor. A comment is saved without a source when there's none, or when it doesn't resolve within the pick's 1.5 s. The `source-at` command isn't used here, because it would read the element under the point and not the parent ⌥ picked.
+- **Picking.** `useDesignComments` picks, hovers, locates and highlights through `frame-probe.ts` (S128) for both kinds. An app frame's page point uses one factor for both axes: `factor = viewport.width / iframeRect.width`, then `x = (clientX − iframeRect.left) × factor` and `y = (clientY − iframeRect.top) × factor`. This matches `pickAt` for pages today. The iframe's CSS height is `contentHeight / scale`, not `viewport.height`, so a separate y factor would drift. The iframe rect already holds both the canvas zoom and the frame's `scale`.
+- **Source on C + click.** The v2 bridge handles `pick-at` itself, before `handleCore`. Synchronously, it picks the element (the parent with ⌥) and snapshots `describe(element, true)` and the document point. Then it awaits `walkReactSource` on that element, with S148's 1 s fetch cap, and posts `picked` with the snapshot and `source {component?, owners, path?, line?, base?}`. A scroll or DOM change during the fetch can't move the anchor. The parser applies the `source` message's rules to it. The canvas resolves that through `designCanvas:elementSource` before saving the anchor. A comment is saved without a source when there's none, or when it doesn't resolve within the pick's 1.5 s. The `source-at` command isn't used here, because it would read the element under the point and not the parent ⌥ picked.
 - **Anchors.** An app frame's anchor takes its `sourcePath` from S120's resolved source, as `path` or `path:line`.
 - **Placing pins (S142).** `comment-geometry.ts` gains `pagePlace(frame, point)`, the one mapping from a page's document point to the canvas. It is used by `pinPlace`, `elementPlace` and the inspector:
   - a `file` frame scales by `w / designWidth`;
-  - an `app` frame scales by `frame.scale ?? APP_DEFAULT_SCALE`, the same value the app node's `transform` uses (exported from one place so they can't disagree);
+  - an `app` frame scales by `frame.scale ?? APP_DEFAULT_SCALE`. The constant is already exported from `renderer/shared/design-canvas/app-frame.ts:151`; the pure geometry imports it from there, and the app node's hard-coded `0.5` at `:418` becomes the constant;
   - both put the page below `DESIGN_FRAME_HEADER_PX` and subtract the frame's current scroll.
+
+  `pagePlace` gives canvas coordinates. `elementPlace` stores frame-relative `x`/`y`, as `DesignCommentPlace` expects, so it subtracts `frame.x` and `frame.y` and clamps to the frame.
 
   Pins hide when they fall outside the frame, as they do on pages today.
 - **What Aiden reads.** `describeComment` gives an app frame's comment `route` (the frame's own), `viewport {width, height}` and `look` (from `colorScheme`, light by default), beside `frame` and `frameId`. A `file` frame's entry is unchanged.
@@ -323,7 +327,7 @@ All are **proposed**. They become spec amendments in each slice's docs task: S11
 - **Preconditions.** The frame's app must be running, checked the way the frame mount checks it (S147), or the tool refuses with "The app isn't running. Start it with design_app start." The route is the frame's `route`, not the in-app path the person may have clicked to.
 - **The load.**
   - It uses 3a's export window rules: default session, both dispatchers, registered as an export window, zoom 1, the frame's viewport and colour scheme, `waitForQuietNetwork` (500 ms quiet, at most 15 s), then settle.
-  - Then one `executeJavaScript(script, false)` (no user gesture) runs the probe: the inspect core plus `walkReactSource`. The probe cuts its own JSON string to 64 KiB before returning it, and main cuts it to 64 KiB again before parsing.
+  - Then one `executeJavaScript(script, false)` (no user gesture) runs the probe: the inspect core plus `walkReactSource`. The probe cuts its own answer to 64 KiB before returning it, by dropping elements from the end, so the IPC stays bounded. Main refuses anything over 64 KiB as unreadable and never slices JSON.
   - The window closes on every path: the answer, an error, the turn's abort, or 30 s. The rules for abort, the queue and gating are S147's.
   - One call at a time runs per workspace, across every chat, and later calls wait their turn. A turn may make at most 10 calls.
 - **Output.**
@@ -353,8 +357,9 @@ All are **proposed**. They become spec amendments in each slice's docs task: S11
 
 - **The API.** `frame-probe.ts` keeps a registry, `frameId → FrameProbe`. Each probe has `post(command)`, `pagePoint(clientX, clientY)`, `screenRect(pageRect)` and `pageKey`.
   - `AppFrame` registers on mount, posts through `postToAppPage`, and dispatches `inspected`, `measured`, `source`, `picked` and `anchors` from its existing listener, after the existing source, origin and rate checks.
-  - It also passes `ready`, `hmr` and `scroll` on as frame events, through `onFrameEvent(listener)`, for the comments hook (S125) and the inspector (S148). A `ready` with a new page key ends every pending request for the old one.
-  - `FileFrame` registers the same around `postToDesignPage`, and the comments hook's receiver feeds it.
+  - Both kinds pass `ready`, `hmr` (app only) and `scroll` on as frame events, through `onFrameEvent(listener)`, for the comments hook (S125) and the inspector (S148). A `ready` with a new page key ends every pending request for the old one.
+  - `FileFrame` registers the same around `postToDesignPage`. Its existing listener (`file-node.tsx:112-134`) dispatches `inspected`, `measured`, `picked` and `anchors` through `deliverFrameReply`, and `ready` and `scroll` through `deliverFrameEvent`. This lands in Task 6, so Inspect works on pages from the start. Task 8 then removes `design-comments.tsx`'s own `message` listener.
+  - **Scroll memory.** The registry keeps each frame's latest scroll (`frameScroll(frameId)`): set on `scroll`, reset on `ready`. Both bridges post one `scroll` right after `ready`, with the current `scrollX` and `scrollY`, so a page that loaded or was left scrolled is placed right even before it scrolls again.
 - **Requests.** `requestFromFrame(frameId, command, timeoutMs)` correlates by `requestId` and resolves `null` on a timeout, a page-key change or unregistering.
 - **Why:** today the comments hook finds iframes by attribute and talks to `file` frames only (D16). One registry keeps both tools honest about which page answered.
 
@@ -362,19 +367,20 @@ All are **proposed**. They become spec amendments in each slice's docs task: S11
 
 - **One space.** Every page rect the canvas keeps or sends is in the page's **document** CSS pixels, with scroll included, the way the pick core's `rectOf` already reports them. That covers the inspect core's `rect` and `parentRect`, the measure target, anchors and chips. The inspect core uses the same `rectOf`.
 - **Screen space.** To draw on screen, the canvas subtracts the frame's latest `scroll` and maps through S125's `pagePlace`. The popover's anchor, the measure overlay and pins all go through that one path.
-- **Scroll on app frames.** The v2 bridge posts `scroll {x, y}`, once per animation frame, and `parseAppBridgeMessage` reads it with finite, clamped numbers.
+- **Scroll on app frames.** The v2 bridge posts `scroll {x, y}`, once per animation frame and once right after `ready`, and `parseAppBridgeMessage` reads it with finite, clamped numbers. The probe remembers the latest value per frame (S128).
 - **Source on anchors.** `parseAppBridgeMessage` drops `sourcePath` from `picked` and from every `anchors` entry (`byId` and each candidate). Only S120's resolved value reaches an anchor.
 - **Stamps.** `isSourceStamp` refuses a colon anywhere in the path part. That shuts out `ws:` stamps and any `scheme:` form. A saved comment with such a stamp loses only its `sourcePath` on the next load.
 - **Why:** mixed viewport and document rects would put pins and overlays off by the scroll on any scrolled page. And `moveAnchor` copies whatever `sourcePath` a locate brings, so stripping `picked` alone left a way in.
 
 ### S143 — Page-reported paths: one check, and what the resolver refuses (proposed; from review round 1)
 
-- **One lexical check.** `app-bridge-messages.ts` stops keeping its own `isAppSourcePath` and imports `app-frame.ts`'s. That version goes through `isDesignRelativePath`: no hidden or dot segments, no `..`, no backslash, no control character, no drive prefix, no `@fs`/`@id`/`node_modules`, no `?` or `#`. So `.env`, `.git/config` and `.ssh/id_rsa` are dropped in the renderer before anything asks main.
+- **One lexical check.** `app-bridge-messages.ts` stops keeping its own `isAppSourcePath` and imports `app-frame.ts`'s. That version goes through `isDesignRelativePath`: no hidden or dot segments, no `..`, no backslash, no control character, no drive prefix, no `@fs`/`@id` prefix, no `?` or `#`. It now refuses a `node_modules` segment **anywhere** in the path (today's check catches only a leading one). So `.env`, `.git/config` and `.ssh/id_rsa` are dropped in the renderer before anything asks main.
 - **The resolver (`resolveElementSource`) refuses:**
   - any hidden segment and any `node_modules` segment;
   - any path `isProtectedCredentialPath` matches (`main/services/model-file-policy.ts`, as 3d's S109 does for template files);
   - any file whose extension isn't a source or style extension: `.tsx`, `.ts`, `.jsx`, `.js`, `.mjs`, `.cjs`, `.vue`, `.svelte`, `.astro`, `.html`, `.css`, `.scss` or `.mdx`;
-  - anything that fails the segment walk. That walk `lstat`s **every** segment from `realpath(workspace)`, through each segment of the app root and then the file. So a symlinked app root refuses too, not only a link under it.
+  - anything that fails the segment walk. That walk `lstat`s **every** segment from `realpath(workspace)`, through each segment of the app root and then the file. So a symlinked app root refuses too, not only a link under it. An app root of `.` (an app at the workspace root) adds no segments and isn't a hidden segment.
+  - Extensions are compared lower-cased (`path.extname(file).toLowerCase()`), so `App.TSX` passes and `KEY.PEM` doesn't.
 - **What a page can learn.** At most whether a non-hidden source file exists, and whether a line number fits inside it. It's never the contents, and never anything about credential or hidden files. The answer only names a file the person's own app already serves as a module.
 - **Why:** the two checks had drifted apart. A credential-shaped path, even one that exists, must never show up in a chip or tool answer, and an existing file's line count is still information about it.
 
@@ -385,19 +391,24 @@ All are **proposed**. They become spec amendments in each slice's docs task: S11
 - Grabbed browser elements and mentions keep today's restore.
 - **Why:** today a failed send with design comments leaves "Design comments.txt" and its crops in the attachment row, and also puts the comments back. The next send then carries them twice, or runs out of attachment budget. Chips would add the same leak.
 
-### S145 — Chips clear when design mode is confirmed off (proposed; from review round 1)
+### S145 — Chips clear when design mode is confirmed off (proposed; from review round 1; amended in round 2)
 
-- `renderer/lib/design-mode.ts` calls `clearDesignElementChips(chatId)` in two cases:
-  - when the save for turning design mode off resolves with `designMode === false`;
-  - when a broadcast applies `designMode: false` to that chat.
+- **One helper.** `designModeSettled(chatId, on)` in `renderer/lib/design-mode.ts` runs wherever a **confirmed** state lands, and clears the chat's chips when `on` is false:
+  - a broadcast applied by `applyDesignModeBroadcast` (`change.designMode === false`, `:129`);
+  - a save that resolves (`:198`). The store deletes the field when design mode goes off (`chat-store-core.ts:2240`), so a saved chat reads off as `saved.designMode !== true`, never as `=== false`;
+  - a deferred broadcast applied in the `finally` block (`deferred === false`, `:209`). It bypasses `applyDesignModeBroadcast`'s body today, so it calls the helper itself.
 
-  An optimistic off that fails and reverts keeps the chips.
-- Unmounting `DesignCanvas` (a chat switch, the workspace changing, or the region hiding at a narrow width) never clears them.
-- **Why:** the canvas is keyed by chat and unmounts on every switch, so clearing there would lose a chat's chips whenever the person looked at another chat.
+  The optimistic applies (`:190`, `:196`) and a failed save's revert never clear.
+- **Gate.** The composer shows and sends chips only when `designLive && designControls?.on === true` (`designControls` is already read at `composer.tsx:1255`). While an off is in flight, or when design mode isn't available (the workspace folder went away, with no broadcast), the row hides and sends skip the chips. They are cleared only once the off is confirmed.
+- **Moving workspace.** Moving an empty chat to another workspace (`moveEmptyChatToWorkspace`, `chat-application-service.ts:452-472`) keeps `designMode` and broadcasts nothing, but main already forgets the chat's old canvas. The composer remembers the workspace id its chat's chips were added under, and clears them when the chat's `workspaceId` changes.
+- **Deleted chats.** The renderer clears a deleted chat's chips wherever it drops other per-chat composer state. Task 5 finds that hook. If none exists, a deleted chat's chips stay in memory until reload, bounded at 8 crops per chat, and As built records that.
+- **Unmounting.** Unmounting `DesignCanvas` (a chat switch, the workspace changing, or the region hiding at a narrow width) never clears chips.
+- **Why:** the canvas is keyed by chat and unmounts on every switch, so clearing there would lose a chat's chips whenever the person looked at another chat. The off state is the field being absent, not `false`, so a check for `false` would never fire.
 
 ### S146 — Inspect's keyboard model (proposed; from review round 1)
 
-- **Selection.** Turning Inspect on keeps the selection. It clears `entered`, the draw tool and the Comment tool. Frames stay selectable in Inspect, so a person can pick a frame with the keyboard and then press Enter.
+- **Selection.** Turning Inspect on keeps the selection. It clears `entered`, the draw tool and the Comment tool. Frames stay selectable in Inspect, so a person can pick a frame with the keyboard and then press Enter. They are **not draggable** in Inspect: `nodesDraggable` gains `&& !inspect.active`, so a click to inspect never moves a frame.
+- **Leaving.** `changeTool` (V, H), `chooseDrawTool` and `toggleComments` turn Inspect off. `case "escape"` closes the popover first, then turns Inspect off.
 - **Enter.** While Inspect is on, `case "enter"` belongs to Inspect and never reaches `setEntered`:
   - one selected live frame runs `inspect-root`;
   - one selected frame that isn't live opens the not-live state;
@@ -411,14 +422,20 @@ All are **proposed**. They become spec amendments in each slice's docs task: S11
 
 - **The running check.** `runningAppOrigin` moves from `main/handlers/design-canvas.ts` into `app-frames/running-app-origin.ts`, and both the frame mount and `design_inspect` use it. It checks the snapshot, a loopback origin, and `appForOrigin` tied back to the same workspace and app root. Then `clearSettled(origin)` runs (S76) before the window loads. A port whose attached holder died during S49's re-bind window therefore refuses as not running.
 - **Abort.**
-  - `withAppExportRegistration`, `waitForQuietNetwork` and the zoom gate's `enter` take an optional `signal`.
-  - An abort stops the quiet-network sleep loop and the 30 s timer, and closes the window at once.
-  - The race wraps nothing that keeps running afterwards.
+  - `withAppExportRegistration` and `waitForQuietNetwork` take an optional `signal`. The zoom gate's `enter` already does (`zoom-gate.ts:12`).
+  - `withAppExportRegistration` makes an inner `AbortController`, aborted by the caller's signal, by its timeout, or in its `finally`. It passes the inner signal to `work(signal)`, which hands it on to `waitForQuietNetwork`.
+  - It attaches `.catch(() => undefined)` to the work promise before racing it. When the timeout wins, or the window is destroyed after an abort, a late `loadURL` or `executeJavaScript` rejection is therefore handled, never an `unhandledRejection` that crash reporting would count.
+  - An abort or timeout stops the quiet-network sleep loop and the 30 s timer, and closes the window at once.
+  - Today's export callers pass no signal and behave as before.
 - **The queue.** A module singleton in `app-inspect.ts`, keyed by workspace id, so two chats in one workspace take turns.
   - Waiting is abortable, and an aborted wait leaves the queue at once.
   - The 30 s cap starts when the call gets its slot.
   - A wait longer than 30 s refuses with "Another inspect is still running. Try again in a moment."
+  - A workspace's entry leaves the map when its last slot is released.
   - The per-turn cap of 10 stays in the tool.
+- **Answer size and settling.**
+  - The probe cuts its answer in the page, to keep the IPC bounded. Main never slices JSON: an answer over 64 KiB is refused as `unreadable`.
+  - A page that hits the 30 s cap before the probe ran answers `not-settled`: "The page didn't finish loading in 30 s."
 - **Types.** `inspectAppFrame` takes `Omit<DesignAppRenderRequest, "format">`.
 - **Gating.**
   - `inspectApp` is wired only where `design_app` is: `designLive && followThroughAvailable && workspace`.
@@ -428,23 +445,38 @@ All are **proposed**. They become spec amendments in each slice's docs task: S11
 
 ### S148 — Slow pages and focus return (proposed; from review round 1)
 
-- **Source fetch.** `walkReactSource`'s module fetch gets a 1 s limit in the page (an `AbortController` when `fetch` takes a signal, and a timer race otherwise). A slow or cold module answers with the path and no line, rather than holding up the reply.
+- **Source fetch.** `walkReactSource`'s module fetch gets a 1 s limit in the page. `fromStack` calls `fetchText(frame.url, signal)` with an `AbortController`'s signal and clears its timer when the fetch settles. The bridge's and `appInspectProbeScript`'s `fetchText` pass the signal on as `window.fetch(url, {credentials: "same-origin", signal})`, so the request itself is cancelled, not just outraced. Where `fetch` takes no signal, a timer race is the fallback. A slow or cold module answers with the path and no line, rather than holding up the reply.
 - **No reply in 2 s.**
   - On the first inspect, the popover opens on the frame in an error state.
   - On a step, the popover stays on the current element.
   - Either way it shows "The page didn't answer." inline, announces it politely, and offers **Try again**. It never closes by itself on a timeout.
-- **Closing.** The popover sets `onCloseAutoFocus` to `preventDefault()` and calls `focusCanvas({unlessMoved: true})` when focus was inside the popover at close. That covers Esc, the frame going away, and a reload that ends the element. If the person had moved focus elsewhere (the composer, say), it stays there.
+- **Closing.** The popover sets `onCloseAutoFocus` to `preventDefault()` and calls `focusCanvas({onlyIfLost: true})`, a new option beside today's `unlessMoved`.
+  - `onlyIfLost` moves focus to `.studio-canvas` only when, on the next animation frame, `document.activeElement` is missing, `document.body`, disconnected, or still inside the closing popover. That covers Esc, the frame going away, and a reload that ends the element.
+  - It does **not** treat focus inside the canvas host as lost, unlike `unlessMoved` (`design-canvas.tsx:477-489`, written for Trash). So the Comment box's textarea, a toolbar button or the side panel keeps focus when the popover closes because the person moved there.
+  - The inspector's **Comment** action closes the popover without any refocus, because the comment box takes focus itself.
+  - Focus the person moved outside the canvas (the composer, say) stays there.
 - **Why:** closing a dialog that someone is reading, because a page was slow, takes their place away and leaves a screen-reader user lost. A cold source-map fetch shouldn't hold up the computed values.
 
-### S149 — Page strings are single-line, and routes come from the canvas (proposed; from review round 1)
+### S149 — Page strings are single-line, and routes come from the canvas (proposed; from review round 1; amended in round 2)
 
-- `parseInspectedElement` handles `tag`, `text`, `selector`, `font.family`, `component`, `owners[]` and each crumb the same way, and the chip block and `elementReference` apply the same rule again:
-  - newlines and tabs are squashed to single spaces;
-  - every other control (`Cc`) and format (`Cf`, which covers bidi controls and zero-width marks) character is removed;
-  - the result is trimmed and clipped surrogate-safe to its cap.
-- A string left empty is dropped.
-- A chip's and an entry's `route` is the frame's own `route` from the canvas document, never the page-reported in-app path (up to 2048 characters, with query strings).
-- **Why:** these strings end up in a one-line clipboard reference, a prompt block and tool output. A newline or a bidi override in any of them can fake a line or hide text.
+- **One sanitizer.** `pageText(value, cap)` in `renderer/shared/design-canvas/page-text.ts` (new, pure). It:
+  - squashes every run of whitespace, including `\r`, `\n`, `\t`, `\v`, `\f`, `\u2028` and `\u2029`, to one space;
+  - removes every other control (`\p{Cc}`) and format (`\p{Cf}`: bidi controls, zero-width marks) character;
+  - trims;
+  - clips surrogate-safe to `cap`.
+- **Who uses it.**
+  - `parseInspectedElement`, for every string field and each crumb.
+  - `parseAppBridgeMessage`, for the `source` message's `component` and `owners`, and for `picked.source`.
+  - `designElementsBlock` and `elementReference` apply it again.
+- **Field rules after cleaning.**
+  - An empty `selector` drops the element.
+  - `tag` must still match `^[a-z][a-z0-9-]*$` (`bridge-messages.ts:66`), or the element is dropped.
+  - An empty `text` stays `""`: images, inputs, icon buttons and empty boxes are real elements.
+  - An empty `font.family` becomes `null`.
+  - An empty `component` is left out.
+  - Empty owners and crumbs are left out of their lists.
+- **Routes.** A chip's and an entry's `route` is the frame's own `route` from the canvas document, never the page-reported in-app path (up to 2048 characters, with query strings).
+- **Why:** these strings end up in a one-line clipboard reference, a prompt block and tool output. A line separator, a newline or a bidi override in any of them can fake a line or hide text.
 
 ### S129–S136 — 4b, Feedback (outline; planned in full before 4b)
 
@@ -466,7 +498,8 @@ All are **proposed**. They become spec amendments in each slice's docs task: S11
   - a new rebindable command, `designCanvas.find`, defaults to `Command+F`;
   - `CommandDispatchContext` gains `designCanvas: boolean`, true while focus is inside the region, the way `fileEditor` works;
   - `resolveCommandForKeyEvent` skips `designCanvas.find` unless that flag is set, and skips `chat.find` when it is;
-  - `commandScopesOverlap` treats the `designCanvas` and `chat` scopes as never overlapping, so the shared default is no conflict;
+  - the overlap exception is only the pair `designCanvas.find` and `chat.find`, matching the one skip in dispatch. Every other `chat` command (`chat.stop`, `chat.previous`, `chat.jump.*`, the Agent Slider keys) still conflicts with `designCanvas.find`, so a rebind onto any of them warns;
+  - `designCanvas.find` has `allowInEditable: false`, and the `designCanvas` flag is false while focus is in an editable field inside the region (a comment box, a rename field). So ⌘F there stays Find in chat, as today;
   - a person who rebinds either command moves only that one. The popover matches every page's frames by title, label, route and path, with `rankMatches`, `MatchText` and `useDebouncedAnnouncement`. Enter shows the frame's page and focuses the frame.
 - **S138 Tidy up (⇧T).** Not ⌃⌥T: on Linux desktops (GNOME, KDE, XFCE, Cinnamon) Ctrl+Alt+T opens a terminal before Electron sees it. ⇧T follows the canvas's ⇧L and ⇧P, works the same on every platform, and 4c checks it is still free. Runs the same layout as `canvas_arrange` on the selection, or on the page when nothing is selected. `layoutBoxes` and `readingOrder` move from `canvas-tools.ts` to `renderer/shared/design-canvas/arrange.ts`, so both callers use one function. It is one undo step, announced, and matched by `event.code` like the other single-letter keys.
 - **S139 Copy as image (⇧⌘C on macOS).** On Linux and Windows, Ctrl+Shift+C is Chromium's DevTools inspect key (see `renderer/lib/ghostty-terminal/surface.ts:1163`). 4c's first task checks in the Space whether a packaged build passes it to the page. If it doesn't, the shortcut off macOS is Ctrl+Alt+Shift+C. It copies the selection's on-screen union, or the view, at screen resolution, through a new `designCanvas:copyImage (rect)` that captures and calls `clipboard.writeImage` in main. Live app frames are included as drawn. Nothing is saved to disk. It announces "Copied".
@@ -532,13 +565,18 @@ type InspectReply =
 // renderer/design/comment-geometry.ts (addition, S125/S142)
 /** A page's document point to canvas coordinates, after the frame's scroll; null when it falls outside the frame. */
 export function pagePlace(frame: DesignFrame, point: [number, number], scroll?: FrameScroll): { x: number; y: number; hidden: boolean };
-// renderer/design/nodes/app-node.tsx exports APP_DEFAULT_SCALE and uses it at both of today's sites (0.5 at :418, the constant at :868).
+// APP_DEFAULT_SCALE is already exported from renderer/shared/design-canvas/app-frame.ts:151; comment-geometry.ts imports it there,
+// and app-node.tsx's hard-coded 0.5 at :418 becomes the constant.
+// renderer/design/design-canvas.tsx: focusCanvas gains { onlyIfLost?: boolean } beside { unlessMoved?: boolean } (S148).
+
+// renderer/shared/design-canvas/page-text.ts (new, pure, S149)
+export function pageText(value: unknown, cap: number): string | null; // null for a non-string
 ```
 
 ```ts
 // renderer/components/composer.tsx (S144): sendComposerPayload's payload
-type ComposerPayload = { /* today's fields */ attachments: Attachment[]; draftAttachments: Attachment[] };
-// The catch path restores draftAttachments only.
+type ComposerPayload = { /* today's fields */ attachments: Attachment[]; draftAttachments?: Attachment[] };
+// The catch path restores `draftAttachments ?? attachments`, so the /goal, /visualize and /btw callers (:2036, :2073, :2083) are unchanged.
 ```
 
 ```ts
@@ -570,6 +608,7 @@ export type FrameProbe = {
 };
 export type FrameEvent = { type: "ready"; pageKey: string } | { type: "hmr" } | { type: "scroll"; x: number; y: number };
 export function registerFrameProbe(probe: FrameProbe): () => void;
+export function frameScroll(frameId: string): { x: number; y: number }; // latest scroll, {0, 0} until the first one
 export function deliverFrameEvent(frameId: string, event: FrameEvent): void;
 export function onFrameEvent(frameId: string, listener: (event: FrameEvent) => void): () => void;
 export function frameProbe(frameId: string): FrameProbe | null;
@@ -600,7 +639,9 @@ export function addDesignElementChip(chatId: string, chip: DesignElementChip, cr
 export function removeDesignElementChip(chatId: string, id: string): void;
 export function clearDesignElementChips(chatId: string): void;
 export function useDesignElementChips(chatId: string): readonly DesignElementChip[];
-/** Takes the chips for a send; `undo` puts them back (keeping chips added meanwhile), `done` drops their crops. */
+/** The chips and crops a send would carry, without taking them, so the attachment fit and markSent can run first. */
+export function peekDesignElementChips(chatId: string): { chips: readonly DesignElementChip[]; crops: ReadonlyMap<string, DesignCommentCrop> } | null;
+/** Takes the chips for a send, only after the fit and markSent succeeded; `undo` puts them back (keeping chips added meanwhile), `done` drops their crops. */
 export function takeDesignElementChips(chatId: string): { chips: readonly DesignElementChip[]; crops: ReadonlyMap<string, DesignCommentCrop>; done(): void; undo(): void } | null;
 export function designElementAttachments(input: {
   chips: readonly DesignElementChip[]; crops: ReadonlyMap<string, DesignCommentCrop>;
@@ -624,7 +665,7 @@ export function readAppInspectArgs(raw: unknown, viewport: { width: number; heig
   { target: AppInspectTarget; limit: number } | { error: string };
 export function appInspectProbeScript(target: AppInspectTarget, limit: number): string;
 export function parseAppInspectProbe(text: unknown):
-  | { matched: number; elements: DesignInspectedElement[] } | { error: "invalid-selector" | "no-page" | "unreadable" };
+  | { matched: number; elements: DesignInspectedElement[] } | { error: "invalid-selector" | "no-page" | "unreadable" }; // over 64 KiB is unreadable, never sliced
 export function formatDesignInspectAnswer(input: {
   frame: DesignFrame; result: { matched: number; elements: (DesignInspectedElement & { resolved?: { path: string; line?: number } })[] };
 }): string;
@@ -634,8 +675,10 @@ export async function runningAppOrigin(
   live: { apps: Pick<DesignAppServers, "snapshot" | "appForOrigin"> }, workspaceId: string, appRoot: string,
 ): Promise<string | null>;
 
-// main/services/design-canvas/app-frames/app-export-core.ts (S147): optional `signal?: AbortSignal`
-// on withAppExportRegistration's options, waitForQuietNetwork's options and the zoom gate's enter.
+// main/services/design-canvas/app-frames/app-export-core.ts (S147):
+//   withAppExportRegistration(registry, contentsId, work: (signal: AbortSignal) => Promise<T>, options & { signal?: AbortSignal })
+//   — an inner AbortController, work's promise caught before the race;
+//   waitForQuietNetwork(options & { signal?: AbortSignal }). The zoom gate's enter already takes a signal (zoom-gate.ts:12).
 
 // main/services/design-canvas/app-frames/app-inspect.ts (new, Electron)
 /** One slot per workspace across every chat; the wait is abortable and capped at 30 s (S147). */
@@ -649,7 +692,7 @@ export async function inspectAppFrame(
 // canvas-tools.ts DesignCanvasToolDeps (addition, flag on only)
 inspectApp?: (input: { workspaceId: string; frame: DesignFrame; target: AppInspectTarget; limit: number; signal?: AbortSignal }) =>
   Promise<{ matched: number; elements: (DesignInspectedElement & { resolved?: { path: string; line?: number } })[] }
-    | { error: "app-not-running" | "busy" | "invalid-selector" | "no-page" | "unreadable" }>;
+    | { error: "app-not-running" | "busy" | "not-settled" | "invalid-selector" | "no-page" | "unreadable" }>;
 // Wired only when designLive && followThroughAvailable && workspace, like design_app (S147).
 ```
 
@@ -757,7 +800,8 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
 - Modify:
   - `renderer/shared/design-canvas/app-bridge-messages.ts` and `renderer/shared/design-canvas/bridge-messages.ts`: the commands and replies in Interfaces. For an app frame, `picked` and `anchors` drop `sourcePath`, `picked` carries `source`, and `scroll` is new (S142). `isAppSourcePath` is imported from `app-frame.ts` (S143).
   - `renderer/shared/design-canvas/schema.ts`: `isSourceStamp` refuses a colon.
-- Test: `renderer/shared/design-canvas/inspect-values.test.ts` (new, `core-git`); extend `app-bridge-messages.test.ts`
+- Create: `renderer/shared/design-canvas/page-text.ts` (S149)
+- Test: `renderer/shared/design-canvas/inspect-values.test.ts` and `renderer/shared/design-canvas/page-text.test.ts` (new, `core-git`); extend `app-bridge-messages.test.ts`, `app-frame.test.ts` and `schema.test.ts`
 
 **Interfaces:**
 - Produces: `parseInspectedElement`, `cssColorToHex`, `measureGaps`, `toParentGaps`, `elementReference`, `INSPECT_LIMITS`, `InspectCommand`, `InspectReply`.
@@ -778,8 +822,11 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
     - a weight of 50 or 1100 → null;
     - a 200-character family → cut to 80 at a surrogate boundary;
     - 10 crumbs → 6;
-    - a crumb with control characters → dropped;
-    - a component, owner, selector, text or family holding `\n`, `\u0000`, `\u202e` or `\u200b` → single-line with those removed (S149), and empty → dropped.
+    - a crumb holding control characters → those characters removed, and a crumb left empty → left out (S149);
+    - a component, owner, selector, text or family holding `\n`, `\u2028`, `\u2029`, `\u0000`, `\u202e` or `\u200b` → one line with those removed;
+    - an `<img>` with no text → kept with `text: ""`; an empty selector or a tag of `"x y"` → the element dropped.
+  - `page-text.test.ts`: `"pageText squashes every whitespace run, removes Cc and Cf, trims and clips at a surrogate boundary"`.
+  - In `app-frame.test.ts`: `"isAppSourcePath refuses node_modules anywhere: design-app/node_modules/react/index.js"`.
   - `"a source in an inspected element follows isAppSourcePath"`: `../x.tsx`, `@fs/…`, `node_modules/…`, `.env`, `.git/config` and `src/.secret/x.tsx` drop path and line; a `ws:`-based path keeps `base: "workspace"`.
   - `"measureGaps: inside gives four edges, apart gives the axis gaps, overlap is null"`: three hand-drawn rect pairs.
   - `"elementReference leaves out unknown parts"`: with and without component, source and viewport.
@@ -788,7 +835,8 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
     - `"an inspected reply with a 2 KB family or a 64 KB message is dropped or clipped"`;
     - `"a picked element from an app frame has no sourcePath and keeps a parsed source"`;
     - `"an anchors reply from an app frame has no sourcePath on byId or any candidate"`;
-    - `"scroll parses finite numbers and drops the rest"`.
+    - `"scroll parses finite numbers and drops the rest"`;
+    - `"a source message's component and owners come out single-line, and so do picked.source's"`.
   - In `schema.test.ts`: `"isSourceStamp refuses ws:src/App.tsx:3 and keeps src/App.tsx:3"`, and a saved comment whose anchor has `ws:…` loads without `sourcePath`.
 - [ ] **Step 2: Run** `npx tsx --test renderer/shared/design-canvas/inspect-values.test.ts renderer/shared/design-canvas/app-bridge-messages.test.ts renderer/shared/design-canvas/schema.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.** `cssColorToHex` converts OKLab to linear sRGB with the standard matrices, gamma-encodes, and clamps to 0–255. Anything outside the sRGB gamut is clamped, not refused.
@@ -802,7 +850,7 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
   - `main/services/design-canvas/app-frames/app-bridge-source.ts`: embed the core; handle `inspect-at`, `inspect-root`, `inspect-step`, `measure-at` and `inspect-clear`; `inspected` includes the `walkReactSource` result; `picked` gets the walk on the picked element (S125); post `scroll` once per animation frame (S142).
   - `main/services/design-canvas/bridge-source.ts`: embed the core with the `aiden-design:` prefix and the `data-aiden-src` stamp as source.
   - `main/services/design-canvas/app-frames/react-source-walk.ts`: the 1 s fetch limit (S148).
-- Test: extend `main/services/design-canvas/app-frames/app-bridge-source.test.ts` and `main/services/design-canvas/bridge-source.test.ts` (happy-dom, the real scripts)
+- Test: extend `main/services/design-canvas/app-frames/app-bridge-source.test.ts`, `main/services/design-canvas/bridge-source.test.ts` (happy-dom, the real scripts) and `main/services/design-canvas/app-frames/react-source-walk.test.ts`
 
 **Interfaces:**
 - Consumes: Task 1's shapes.
@@ -819,8 +867,9 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
   - `"the v1 bridge answers inspect-at on a design page, with its data-aiden-src stamp as the source"`.
   - `"inspected rects are in document pixels: after scrolling 300 px the same element's y grows by 300"` (S142).
   - `"pick-at on an app page reports the walk for the element it picked, the parent with wide"`.
-  - `"the app bridge posts scroll at most once a frame"`.
-  - `"a module fetch that never answers still gives a reply within about 1 s, with the path and no line"` (S148).
+  - `"pick-at keeps the element and point it picked when the page scrolls during the source fetch"`: the fetch stand-in scrolls the page before it answers.
+  - `"the app bridge posts scroll at most once a frame, and once right after ready"`; `"the v1 bridge posts scroll once right after ready"`.
+  - In `react-source-walk.test.ts`: `"a module fetch that never answers is aborted after 1 s: the walk answers with the path and no line, the fetch saw an aborted signal, and no timer is left"` (S148).
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-frames/app-bridge-source.test.ts main/services/design-canvas/bridge-source.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.** The core keeps the selected element in a closure per injection (a `WeakRef`), and never in a page-visible global. Strings are cut in the page too, as a first bound.
 - [ ] **Step 4: Run.** Expected: PASS. Commit `feat(design): inspect, step and measure in the bridges (4a)`.
@@ -843,6 +892,8 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
   - `"hidden segments, node_modules and credential paths refuse even when the file exists"`: `.env`, `.git/config`, `src/.private/a.tsx`, `node_modules/x/index.js`, and a path `isProtectedCredentialPath` matches (S143).
   - `"a file that isn't a source or style file refuses"`: `src/data.json`, `src/key.pem`.
   - `"a symlinked app root refuses"`: `web` → elsewhere, with a real `src/App.tsx` behind it.
+  - `"an app at the workspace root (appRoot '.') resolves src/App.tsx"`.
+  - `"extensions are matched lower-cased: src/App.TSX resolves, src/KEY.PEM doesn't"`.
   - `"a line past the file's end keeps the path and drops the line"`.
   - Handler cases: `"elementSource answers unavailable with the flag off"`; `"a frame that isn't on the chat's canvas refuses"`; `"a file frame's stamp resolves from the workspace"`.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-frames/element-source.test.ts main/handlers/design-canvas.test.ts`. Expected: FAIL.
@@ -880,11 +931,19 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
 - Modify:
   - `renderer/components/composer.tsx`:
     - render the row beside `DesignCommentTray`;
-    - at send, after the comments: `takeDesignElementChips`, `designElementAttachments`, the empty-text sentence, and `done`/`undo` around `sendComposerPayload`. Steer skips them;
-    - chips count wherever `commentTray !== null` counts today: `canSend` (:1054), `draftHasContent` (:1072), the empty-draft return (:2607) and `historyBlocked` (:2896);
-    - `sendComposerPayload` takes `draftAttachments` and restores only those (S144).
+    - at send, in this order:
+      1. `peekDesignElementChips` and `designElementAttachments` fit beside the comments' attachments; a misfit returns before anything is taken or marked;
+      2. the comments' `markSent`; a failure returns with nothing taken;
+      3. then `takeDesignElementChips`;
+      4. `done`/`undo` around `sendComposerPayload`.
+
+      Steer skips them;
+    - chips count wherever `commentTray !== null` counts today: `canSend` (:1054), `draftHasContent` (:1072), the empty-draft return (:2607), `historyBlocked` (:2896), and the `else if (!trimmed && attachments.length === 0 && grabbedElements.length === 0) return` beside the tray branch (:2674), so a send of chips alone goes;
+    - every chip site reads through S145's gate (`designLive && designControls?.on === true`);
+    - `sendComposerPayload` takes an optional `draftAttachments` and restores `draftAttachments ?? attachments` (S144). The `/goal`, `/visualize` and `/btw` callers (:2036, :2073, :2083) are unchanged;
+    - the composer clears a chat's chips when its `workspaceId` changes (S145).
   - `renderer/lib/design-mode.ts`: clear the chat's chips when design mode is confirmed off, by a save or a broadcast (S145). Nothing in `design-canvas.tsx` clears them.
-- Test: extend `renderer/components/composer-attachments-mounted.test.tsx`; `renderer/design/design-element-chips.test.tsx` (new, `renderer-other`)
+- Test: extend `renderer/components/composer-attachments-mounted.test.tsx` and `renderer/lib/design-mode.test.tsx`; `renderer/design/design-element-chips.test.tsx` (new, `renderer-other`)
 
 **Interfaces:**
 - Consumes: Task 4's store.
@@ -903,7 +962,13 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
     - `"Backspace on a focused chip removes it and focus moves to the next chip or the composer"`;
     - `"removing announces politely"`.
   - `"switching to another chat and back keeps the chips"`: the canvas unmounts and mounts again.
-  - `"design mode confirmed off clears the chat's chips; another chat's stay"`; `"a broadcast that turns it off clears them"`; `"an off that fails and reverts keeps them"`.
+  - `"design mode confirmed off clears the chat's chips; another chat's stay"`: the stand-in store answers with the field **absent**, as the real one does.
+  - `"a broadcast that turns it off clears them"`; `"a broadcast deferred behind an in-flight change clears them when it lands"`; `"an off that fails and reverts keeps them"`.
+  - `"while an off is in flight the row hides and a send carries no chips; if it fails, they show again"`.
+  - `"a chat that moves to another workspace loses its chips"`.
+  - `"chips alone, with no text and no comments, send with the default sentence"`.
+  - `"a send blocked for attachment room, or by a failed markSent, leaves every chip in place"`.
+  - `"/btw and /goal sends keep today's restore"`: their callers pass no `draftAttachments`.
   - `"flag off: no row, and a send carries no elements attachment"`.
 - [ ] **Step 2: Run** `npx tsx --test renderer/components/composer-attachments-mounted.test.tsx renderer/design/design-element-chips.test.tsx renderer/lib/design-mode.test.tsx`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
@@ -914,18 +979,21 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
 **Files:**
 - Create: `renderer/design/frame-probe.ts`, `renderer/design/design-inspect.tsx` (the `useDesignInspect` hook, the hover outline, `InspectorPopover`, the steps and the not-live state)
 - Modify:
-  - `renderer/design/nodes/app-node.tsx`: register the probe; dispatch `inspected`, `measured`, `source`, `picked` and `anchors` through `deliverFrameReply`, and `ready`, `hmr` and `scroll` through `deliverFrameEvent`; export `APP_DEFAULT_SCALE`.
-  - `renderer/design/nodes/file-node.tsx`: register the probe.
+  - `renderer/design/nodes/app-node.tsx`: register the probe; dispatch `inspected`, `measured`, `source`, `picked` and `anchors` through `deliverFrameReply`, and `ready`, `hmr` and `scroll` through `deliverFrameEvent`; use `APP_DEFAULT_SCALE` (from `app-frame.ts`) in place of the hard-coded `0.5`.
+  - `renderer/design/nodes/file-node.tsx`: register the probe. The existing listener dispatches `inspected`, `measured`, `picked` and `anchors` through `deliverFrameReply`, and `ready` and `scroll` through `deliverFrameEvent` (S128).
+  - `main/services/design-canvas/bridge-source.ts`: one `scroll` right after `ready` (S128); the rest of that file is Task 2's.
   - `renderer/design/canvas-keymap-core.ts`: `{type: "inspect"}` on `KeyX`.
   - `renderer/design/design-toolbar.tsx`: the Inspect button, after Comment, `designLive` only. Tools show pressed only when `!inspecting` (S146).
   - `renderer/design/design-canvas.tsx`:
     - `toggleInspect` keeps the selection and clears `entered`, the draw tool and Comment;
+    - `changeTool`, `chooseDrawTool`, `toggleComments` and `case "escape"` turn Inspect off (S146);
     - `resolveKey`'s `inspect` case;
     - `case "enter"` belongs to Inspect while it's on (S146);
-    - frames stay selectable.
+    - frames stay selectable, and `nodesDraggable` is off while inspecting;
+    - `focusCanvas` gains `{onlyIfLost: true}` (S148).
   - `renderer/design/design-canvas.css`: `.design-inspecting`, beside `.design-commenting`.
   - `renderer/shared/built-in-keys.ts`: a `canvas-inspect` row, `requiresCapability: "designLive"`.
-- Test: `renderer/design/frame-probe.test.ts` (new, `renderer-other`), `renderer/design/design-inspect.test.tsx` (new, `renderer-other`); extend `renderer/design/canvas-keymap-core.test.ts`, `renderer/design/nodes/app-node.test.tsx`, `renderer/lib/shortcut-sheet.test.ts`
+- Test: `renderer/design/frame-probe.test.ts` (new, `renderer-other`), `renderer/design/design-inspect.test.tsx` (new, `renderer-other`); extend `renderer/design/canvas-keymap-core.test.ts`, `renderer/design/nodes/app-node.test.tsx`, `renderer/lib/shortcut-sheet.test.ts`, `main/services/design-canvas/bridge-source.test.ts`
 
 **Interfaces:**
 - Consumes: Tasks 1–3 and 4's `addDesignElementChip`.
@@ -949,6 +1017,12 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
     - `"Enter while inspecting never enters a frame; on a frame that isn't live it opens the not-live state"`;
     - `"while inspecting, Select doesn't show as pressed"`;
     - `"closing after the person moved focus to the composer leaves focus there"` (S148);
+    - `"Comment in the inspector leaves focus in the comment box's textarea after the next animation frame"`;
+    - `"clicking a toolbar button while the popover is open leaves focus on that button"`;
+    - `"a pointer drag on a frame while inspecting doesn't move it"`;
+    - `"V, H, a draw tool, C and a second Esc each turn Inspect off"`;
+    - `"a page frame inspects before Task 8 lands"`: a `file` frame's stand-in answers through `file-node.tsx`'s listener;
+    - `"a frame scrolled before Inspect turned on places the popover with that scroll"`: from `frameScroll`, no new `scroll` event;
     - `"Ask Aiden adds one chip and announces; again announces Already in your message"`;
     - `"⇧-click adds a chip without opening the popover"`;
     - `"Copy reference writes the one-line reference"`;
@@ -981,7 +1055,8 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
   - `"over another frame nothing is drawn and nothing is posted to it"`.
   - `"the overlay is aria-hidden; the popover's To parent row reads the four numbers with px"`.
   - `"an overflowing child shows a negative distance; body shows no To parent row"`.
-  - `"bare Alt keydown and keyup are default-prevented while the popover is open, and not otherwise"`.
+  - `"bare Alt keydown and keyup on window are default-prevented while the popover is open, and not otherwise"`: dispatched on `window` while focus is inside the popover's portal.
+  - `"the window listeners are removed when Inspect turns off"`.
   - `"window blur while ⌥ is held clears it"` (⌥ never sticks).
 - [ ] **Step 2: Run** `npx tsx --test renderer/design/design-inspect.test.tsx`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
@@ -992,11 +1067,12 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
 **Files:**
 - Modify:
   - `renderer/design/design-comments.tsx`:
-    - `frameIframe`, the receiver, `pickAt`, hover, locate and highlight through `frame-probe.ts`;
+    - `frameIframe`, `pickAt`, hover, locate and highlight through `frame-probe.ts`; its own `message` listener is removed, because both frame nodes feed the probe (S128);
+    - an app frame's page point uses one factor, `viewport.width / iframeRect.width`, for both axes (S125);
     - app anchors take the source resolved from `picked.source`;
     - locate on `ready`, and after `hmr` with S125's settle and one retry;
     - scroll from `onFrameEvent`;
-    - `elementPlace` through `pagePlace`;
+    - `elementPlace` through `pagePlace`, minus `frame.x`/`frame.y`, clamped (S125);
     - no auto-resolve for app frames;
     - a draft started from the inspector carries `origin: "inspect"`.
   - `renderer/design/comment-geometry.ts`: `pagePlace`; `pinPlace` places anchored pins on `app` frames.
@@ -1010,7 +1086,8 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
   - `"⌥ + click picks the parent on an app frame, as on a page"`.
   - `"after hmr the comment is located again once settled; an element found on the retry isn't marked stale; one still lost is"`.
   - `pinPlace`: `"an anchored pin on a 390 px app frame at scale 0.5 sits at frame.x + point.x × 0.5, below the header, and moves with scroll"`; `"a pin scrolled out of the frame is hidden"`.
-  - `"Comment from the inspector on a phone-width app frame places the pin on the element"`, not at the `designWidth`-scaled spot.
+  - `"Comment from the inspector on a phone-width app frame places the pin on the element"`, not at the `designWidth`-scaled spot, and the draft's `x`/`y` are within `0..frame.w` and `0..frame.h`.
+  - `"a pick near the bottom of a tall app frame lands on the element under the pointer"`, with an iframe whose height is `contentHeight / scale`.
   - `describeComment`: `"an app frame's comment names its route, viewport and look"`; `"a file frame's entry is unchanged"`.
   - `"a sent app-frame comment never resolves by itself on a later ready"`.
   - `"Comment in the inspector opens the comment box on that element"`.
@@ -1027,9 +1104,10 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
   - `main/services/design-canvas/canvas-tools.ts`: the tool, defined only with `inspectApp`; `canvas_inspect`'s app refusal text only when `deps.inspectApp` exists; the live prompt section's one line naming `design_inspect`, only when it's offered.
   - `main/services/llm-client.ts`: wire `inspectApp` under `designLive && followThroughAvailable && workspace`, with the per-turn cap and abort. The queue isn't per turn: it lives in `app-inspect.ts` (S147).
   - `main/handlers/design-canvas.ts`: use `running-app-origin.ts`, with no change in behaviour.
-  - `main/services/design-canvas/app-frames/app-export-core.ts` and the zoom gate: optional `signal`.
+  - `main/services/design-canvas/app-frames/app-export-core.ts`: an optional `signal` and the inner `AbortController` (S147). The zoom gate already takes a signal.
+  - `main/services/design-canvas/app-frames/app-export.ts`: `renderAppFrame`'s `work` takes the signal and passes it on, with no other change for export.
   - `main/services/on-demand-tools.test.ts`: the everyday list with the flag on.
-- Test: `main/services/design-canvas/app-frames/app-inspect-core.test.ts` (new, `core-git`); extend `main/services/design-canvas/canvas-tools.test.ts` and `main/services/design-canvas/app-frames/app-network-main.test.ts`
+- Test: `main/services/design-canvas/app-frames/app-inspect-core.test.ts` and `main/services/design-canvas/app-frames/app-inspect.test.ts` (new, `core-git`); extend `main/services/design-canvas/canvas-tools.test.ts`, `main/services/design-canvas/app-frames/app-network-main.test.ts`, `main/services/design-canvas/app-frames/app-export-core.test.ts`, `main/services/on-demand-tools.test.ts` and `main/handlers/design-canvas.test.ts`
 
 **Interfaces:**
 - Consumes: Task 1's parser, Task 2's `INSPECT_CORE_SOURCE`, Task 3's resolver, 3a's export window helpers (`appExportWindowOptions`, `guardAppExportContents`, `withAppExportRegistration`, `waitForQuietNetwork`).
@@ -1042,7 +1120,9 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
     - `"a point outside the viewport refuses"`;
     - `"limit is 1–5"`;
     - `"no element at a point answers 'Nothing is at (x, y) on <route>.'"`.
-  - `"parseAppInspectProbe cuts at 64 KiB before parsing, keeps at most 5 elements and reports invalid-selector"`.
+  - `"parseAppInspectProbe refuses an answer over 64 KiB as unreadable, keeps at most 5 elements and reports invalid-selector"`.
+  - `"the probe script drops elements from the end to stay under 64 KiB"`, run in happy-dom with 5 huge elements.
+  - `"a page that hits the 30 s cap answers not-settled"`.
   - `"formatDesignInspectAnswer fences every page-reported string and ends with the page-data line"`: a probe whose text holds a fake closing fence and instructions stays inside one fence.
   - Tool (fake `inspectApp`):
     - `"file frames refuse toward canvas_inspect"`;
@@ -1056,12 +1136,16 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
     - `"two calls from two chats in one workspace run one after the other; another workspace isn't held up"`;
     - `"an abort while waiting leaves the queue at once"`;
     - `"an abort during the quiet-network wait stops its loop and closes the window with no timer left running"`;
-    - `"a wait past 30 s answers busy"`.
-  - Export core: `"waitForQuietNetwork and withAppExportRegistration stop on an aborted signal"`.
+    - `"a wait past 30 s answers busy"`;
+    - `"the workspace's queue entry is gone after its last call"`.
+  - Export core:
+    - `"waitForQuietNetwork and withAppExportRegistration stop on an aborted signal"`;
+    - `"after a timeout, the work sees its signal aborted, and its late rejection raises no unhandledRejection"`, with a `process.on("unhandledRejection")` spy for the test;
+    - `"today's export call with no signal behaves as before"`.
   - Running origin: `"an origin whose holder is gone, or whose app root differs, isn't running"`, through `runningAppOrigin` with a fake `appForOrigin`.
   - Network: `"an off-host request from an export-registered inspect window is cancelled"`, a table row in `app-network-main.test.ts` beside 3a's export rows, asserting no `reportBlocked`.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-frames/app-inspect-core.test.ts main/services/design-canvas/app-frames/app-inspect.test.ts main/services/design-canvas/app-frames/app-export-core.test.ts main/services/design-canvas/canvas-tools.test.ts main/services/design-canvas/app-frames/app-network-main.test.ts main/services/on-demand-tools.test.ts main/handlers/design-canvas.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement** `inspectAppFrame` on `renderAppFrame`'s skeleton: the same gate, window options, guard and registration, all taking the signal. Check `runningAppOrigin`, then `clearSettled(origin)`. After settling, run `executeJavaScript(appInspectProbeScript(…), false)`. The probe cuts its JSON to 64 KiB in the page. Close in `finally`. The 30 s timer starts after the slot is taken and is cleared on every path. `app-inspect.test.ts` is new (`core-git`).
+- [ ] **Step 3: Implement** `inspectAppFrame` on `renderAppFrame`'s skeleton: the same gate, window options, guard and registration, all taking the signal. Check `runningAppOrigin`, then `clearSettled(origin)`. After settling, run `executeJavaScript(appInspectProbeScript(…), false)`. The probe keeps its answer under 64 KiB in the page, and main refuses anything larger. Close in `finally`. The 30 s timer starts after the slot is taken and is cleared on every path. `app-inspect.test.ts` is new (`core-git`).
 - [ ] **Step 4: Run.** Expected: PASS. Register and run `npm run test:ci-policy`. Commit `feat(design): design_inspect for live app frames (4a)`.
 
 ### Task 10: `design_point_used`
@@ -1094,7 +1178,7 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
   - `"the live prompt section is static per turn"`: the same text for two turns with the same tools.
   - `"flag-off prompt and skill are byte-identical"`.
   - `"limited mode (no design_app) doesn't name design_inspect"`.
-  - `skill.test.ts:99`'s check widens to `\bdesign_(?:system|app|inspect)\b`, so every tool the live texts name is offered.
+  - `skill.test.ts:99`'s check widens to `\bdesign_(?:system|app|inspect)\b`, so every tool the live texts name is offered. Its `createDesignCanvasTools` call (`:80-86`) passes a stub `inspectApp`, so `design_inspect` is in `offered`.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/skill.test.ts main/services/design-canvas/canvas-tools.test.ts main/services/prompt-prefix-stability.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run.** Expected: PASS. Commit `feat(design): teach Inspect, chips and design_inspect (4a)`.
@@ -1112,6 +1196,7 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
   - `renderer/shared/design-canvas/inspect-values`, `renderer/shared/design-canvas/element-chips`, `renderer/shared/design-canvas/app-bridge-messages`, `renderer/shared/design-canvas/bridge-messages`;
   - `renderer/design/design-inspect`, `renderer/design/frame-probe`, `renderer/design/element-chip-store`, `renderer/design/design-element-chips`, `renderer/design/design-comments`, `renderer/design/nodes/app-node`, `renderer/design/nodes/file-node`, `renderer/design/design-canvas`, `renderer/design/design-toolbar`, `renderer/components/composer`;
   - `main/services/design-canvas/inspect-core-source`, `main/services/design-canvas/app-frames/`, `main/services/design-canvas/bridge-source`, `main/services/design-canvas/canvas-tools`, `main/handlers/design-canvas`;
+  - `renderer/shared/design-canvas/schema`, `renderer/shared/design-canvas/comments`, `renderer/shared/design-canvas/app-frame`, `renderer/shared/design-canvas/page-text`, `renderer/design/comment-geometry`, `renderer/design/comment-tray-store`, `renderer/lib/design-mode`, `main/services/design-canvas/bridge-core-source`, `main/services/design-canvas/skill`;
   - `tests/fixtures/design-live-app/`, `tests/e2e/design-live-helpers.ts`.
 
 - [ ] **Step 1: Write the spec** with the 3a/3b helpers. Each test seeds its own workspace copy. Cases:
@@ -1127,7 +1212,7 @@ design_point_used: { action: enumProp("inspect", "ask", "comment") },
   - **J. Flag off.** No Inspect button, X does nothing, and C on an app frame still places the frame pin.
   - **K. Accessibility.** `auditAccessibility(page, …)` passes on the popover (`[data-radix-popper-content-wrapper]`) and the chip row, in this spec's own flag-on launch.
   - **L. Alt on Linux.** In the Space, holding and releasing ⌥ while measuring leaves focus in the canvas, with no menu bar focused.
-- [ ] **Step 2: Run** in the Space: `npm run test:e2e:space -- tests/e2e/design-live-inspect.spec.ts`, then `design-live-frames.spec.ts`, `design-live-routes.spec.ts`, `design-live-viewports.spec.ts`, `design-canvas.spec.ts` (flag off and with `AIDEN_E2E_DESIGN_LIVE_ALL=1`), and `accessibility.spec.ts` (unchanged, as a guard), and `chat-send` E2E for S144's restore path.
+- [ ] **Step 2: Run** in the Space: `npm run test:e2e:space -- tests/e2e/design-live-inspect.spec.ts`, then `design-live-frames.spec.ts`, `design-live-routes.spec.ts`, `design-live-viewports.spec.ts`, `design-canvas.spec.ts` (flag off and with `AIDEN_E2E_DESIGN_LIVE_ALL=1`), and `accessibility.spec.ts` (unchanged, as a guard), and `chat-message-queue.spec.ts` and `lmstudio-chat-attachments.spec.ts` for S144's restore path.
 - [ ] **Step 3: Screenshots** in light and dark:
   - the popover on the title;
   - the popover on a card with the swatches;
@@ -1218,10 +1303,10 @@ Planned in full on its own branch before its build. Expected tasks:
 | S142 | Page rects in document CSS px; app frames post `scroll`; app `picked` and `anchors` drop `sourcePath`; `isSourceStamp` refuses colons | S11, S111 |
 | S143 | One `isAppSourcePath`; the resolver refuses hidden, `node_modules`, credential and non-source paths and walks every segment from the workspace's realpath | S11, S109 |
 | S144 | Design attachments belong to the send; a failed send restores only the draft's own attachments | §6.4.3, P4e |
-| S145 | Chips clear when design mode is confirmed off, never on a canvas unmount | §6.4.3 |
+| S145 | Chips clear when design mode is confirmed off (the field absent, a broadcast, or a deferred broadcast) or the chat's workspace changes, never on a canvas unmount; hidden and unsent while not confirmed on | §6.4.3 |
 | S146 | Inspect keeps the selection, owns Enter, focuses its summary, steps with arrows anywhere in the popover, and uses `aria-disabled` at the ends | §6.4.1 |
 | S147 | `design_inspect` checks the running origin and clears settled workers, aborts cleanly, queues per workspace across chats, and is offered only with `design_app` | §6.5 |
-| S148 | A 1 s cap on the source fetch; a timeout never closes the popover; focus returns to the canvas only when it was in the popover | §6.4.1 |
+| S148 | A 1 s cap on the source fetch that aborts the request; a timeout never closes the popover; `focusCanvas({onlyIfLost})` refocuses only when focus fell away | §6.4.1 |
 | S149 | Page strings are single-line with control and format characters removed; routes come from the canvas document | S11 |
 
 ## Verification
@@ -1253,7 +1338,8 @@ Then run `npm run test` once before the PR. CI must be green on the exact head. 
 | 7 | **Chips and comments together exceed the attachment budget.** | One fitter: comments first, then elements. Text always fits before pictures, and the send blocks with a sentence when even the text can't fit. |
 | 8 | **⌥ conflicts:** Comment's ⌥ means parent, Inspect's means measure. | Different tools, documented, with both rows in the shortcut sheet. Inspect gets the parent through steps. |
 | 9 | **Hover outline over a cross-process frame lags** at low zoom. | Live only at ≥ 25% (S77), and posted once per frame. |
-| 10 | **A `ws:` stamp naming a credential file** in the workspace. | The resolver only confirms a path exists and returns its name. It never reads content into a prompt. Chips send only the name, which the person pointed at. |
+| 10 | **A `ws:` stamp naming a credential file** in the workspace. | S143: hidden segments, `node_modules`, `isProtectedCredentialPath` matches and non-source extensions are refused before anything is read. For any other file, the resolver confirms only that it exists and whether the line fits. It never reads content into a prompt. Chips send only a resolved name. |
+| 11 | **Chips outlive the canvas they name** (design mode off mid-flight, folder gone, chat moved). | S145: hidden and unsent while design mode isn't confirmed on, cleared when the off is confirmed or the chat's workspace changes. |
 
 ## Open questions
 
