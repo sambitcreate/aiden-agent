@@ -1675,7 +1675,55 @@ final class AidenShellUITests: XCTestCase {
 
         item.tap()
 
-        XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "The item didn't open Machines")
+        XCTAssertTrue(app.staticTexts["Run on"].waitForExistence(timeout: 10), "The item didn't open Run on")
+        app.buttons["aiden.runOn.manage"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Manage computers didn't open Machines")
+    }
+
+    /// Run on lists every computer with its state, pairing starts there, and a
+    /// pick is instant: an online computer closes the sheet, the choice holds
+    /// when it opens again, and one that's down holds the choice and says it
+    /// didn't answer.
+    func testRunOnListsEveryComputerAndAPickHolds() {
+        let app = AidenStateMatrix.launch(scenario: .four)
+        XCTAssertTrue(AidenStateMatrix.firstScreen(in: app).waitForExistence(timeout: 10))
+        hideOverlaySidebar(in: app)
+        openRunOn(in: app)
+        let studio = app.buttons["aiden.runOn.studio"].firstMatch
+        let laptop = app.buttons["aiden.runOn.laptop"].firstMatch
+        let build = app.buttons["aiden.runOn.build"].firstMatch
+        XCTAssertTrue(studio.waitForExistence(timeout: 10), "Run on doesn't list Studio Mac")
+        XCTAssertTrue(studio.isSelected, "The default computer isn't the chosen one")
+        XCTAssertTrue(laptop.label.hasPrefix("Laptop, Online"), laptop.label)
+        XCTAssertTrue(build.label.hasPrefix("Build Box, Offline"), build.label)
+        XCTAssertTrue(app.buttons["aiden.runOn.add"].exists, "Pairing doesn't start in Run on")
+        AidenStateMatrix.capture("run-on", in: self)
+
+        laptop.tap()
+
+        XCTAssertTrue(app.staticTexts["Run on"].waitForNonExistence(timeout: 5), "Choosing an online computer left Run on up")
+        openRunOn(in: app)
+        let chosen = app.buttons["aiden.runOn.laptop"].firstMatch
+        XCTAssertTrue(chosen.waitForExistence(timeout: 10))
+        XCTAssertTrue(chosen.isSelected, "The pick didn't hold")
+        XCTAssertFalse(app.buttons["aiden.runOn.studio"].firstMatch.isSelected, "Two computers are chosen")
+
+        // A computer that's down takes the choice at once and keeps the sheet
+        // up; when it doesn't answer, the choice holds and the sheet says so.
+        let down = app.buttons["aiden.runOn.build"].firstMatch
+        down.tap()
+        let noAnswer = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Build Box didn’t answer")).firstMatch
+        XCTAssertTrue(noAnswer.waitForExistence(timeout: 40), "Run on didn't say the computer didn't answer")
+        XCTAssertTrue(app.staticTexts["Run on"].exists, "A computer that didn't answer closed Run on")
+        XCTAssertTrue(down.isSelected, "The choice of a computer that's down didn't hold")
+        XCTAssertFalse(chosen.isSelected, "Two computers are chosen")
+
+        // The sheet said it; putting the sheet away doesn't say it again.
+        app.staticTexts["Run on"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
+        XCTAssertTrue(app.staticTexts["Run on"].waitForNonExistence(timeout: 5), "Run on didn't go away")
+        XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 2), "Run on's message came back as an alert")
+        app.terminate()
     }
 
     func testTheStripNarrowsTheInboxToOneMachine() {
@@ -1744,9 +1792,17 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(laptopRow.waitForExistence(timeout: 10), "Machines doesn't list the laptop")
         laptopRow.tap()
         let hide = app.switches["Hide from Inbox"].firstMatch
-        for _ in 0..<6 where !hide.isHittable { app.swipeUp() }
         XCTAssertTrue(hide.waitForExistence(timeout: 5), "The machine page has no Hide from Inbox")
-        hide.switches.firstMatch.exists ? hide.switches.firstMatch.tap() : hide.tap()
+        // Hittable isn't enough: the row can sit on the screen's bottom edge
+        // with its knob below it, so scroll until the whole row is clear.
+        let bottom = app.windows.firstMatch.frame.maxY - 60
+        for _ in 0..<6 where hide.frame.maxY > bottom { app.swipeUp() }
+        XCTAssertLessThanOrEqual(hide.frame.maxY, bottom, "Hide from Inbox stayed under the screen's edge")
+        // The switch's element runs the row's width; its knob is at the
+        // trailing end, and the label beside it doesn't toggle it.
+        hide.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        let hidden = expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: hide)
+        wait(for: [hidden], timeout: 5)
         XCTAssertEqual(hide.value as? String, "1", "The laptop didn't hide")
 
         // Back past Machines to the Inbox, then over to Workspaces.
@@ -1909,12 +1965,18 @@ final class AidenShellUITests: XCTestCase {
 
     // MARK: Search
 
-    /// Types into the drawer's search field. The demo machines answer from a
-    /// responder in the app, so this reaches no real machine.
+    /// Opens Search from the drawer's entry, unless it's already up, and
+    /// types into its field. The demo machines answer from a responder in the
+    /// app, so this reaches no real machine.
     private func search(_ text: String, in app: XCUIApplication, submit: Bool = true) {
-        openDrawer(in: app)
         let field = AidenStateMatrix.drawerSearchField(in: app)
-        XCTAssertTrue(field.waitForExistence(timeout: 10), "The drawer has no search field")
+        if !field.exists {
+            openDrawer(in: app)
+            let entry = AidenStateMatrix.drawerSearchEntry(in: app)
+            XCTAssertTrue(entry.waitForExistence(timeout: 10), "The drawer has no search")
+            entry.tap()
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "Search did not open")
         field.tap()
         field.typeText(text)
         // The Search key puts the keyboard away and keeps the query, so the results are in view.
@@ -1941,6 +2003,35 @@ final class AidenShellUITests: XCTestCase {
         chat.tap()
 
         XCTAssertTrue(app.buttons["Send message"].firstMatch.waitForExistence(timeout: 10), "The chat did not open")
+        app.terminate()
+    }
+
+    /// The scope bar narrows results to chats or Bots, and Back keeps the
+    /// query for the drawer's entry.
+    func testTheScopesNarrowSearchToChatsOrBots() {
+        let app = AidenStateMatrix.launch(scenario: .four)
+        XCTAssertTrue(openInbox(in: app).waitForExistence(timeout: 10), "No chat rows in the inbox")
+        search("flaky", in: app)
+        let chat = searchRow("Fix the flaky upload test, chat on Studio Mac", in: app)
+        let bot = searchRow("Scout, Bot conversation on Studio Mac", in: app)
+        XCTAssertTrue(chat.waitForExistence(timeout: 10), "No chat result")
+        XCTAssertTrue(bot.waitForExistence(timeout: 10), "No Bot result")
+        let scopes = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Search in")).firstMatch
+        XCTAssertTrue(scopes.exists, "No scope bar")
+
+        scopes.buttons["Chats"].tap()
+        XCTAssertTrue(bot.waitForNonExistence(timeout: 5), "Chats still shows a Bot")
+        XCTAssertTrue(chat.exists, "Chats lost the chat")
+        XCTAssertTrue(scopes.buttons["Chats"].isSelected)
+
+        scopes.buttons["Bots"].tap()
+        XCTAssertTrue(chat.waitForNonExistence(timeout: 5), "Bots still shows a chat")
+        XCTAssertTrue(bot.waitForExistence(timeout: 10), "Bots lost the Bot")
+
+        app.buttons["aiden.search.back"].firstMatch.tap()
+        let entry = AidenStateMatrix.drawerSearchEntry(in: app)
+        XCTAssertTrue(entry.waitForExistence(timeout: 5), "Back didn't return to the drawer")
+        XCTAssertEqual(entry.value as? String, "flaky", "Back dropped the query")
         app.terminate()
     }
 
@@ -1997,16 +2088,19 @@ final class AidenShellUITests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.exists, "The keyboard was not up to begin with")
 
-        // Drag up through the results, which sit above the drawer's bottom
-        // field, so the press never lands on the field or the keyboard,
-        // whatever height the device or the text size gives them.
+        // Drag up through the results, which sit between the page's top
+        // field and the keyboard, so the press never lands on the field or
+        // the keyboard, whatever height the device or the text size gives them.
+        // The keyboard's glass reaches some way above its frame, so the press
+        // starts well clear of it.
         let window = app.windows.firstMatch
         let field = AidenStateMatrix.drawerSearchField(in: app).frame
-        XCTAssertLessThan(field.maxY, keyboard.frame.minY, "The keyboard covers the search field")
-        XCTAssertGreaterThan(field.minY - window.frame.minY, 160, "No room for results above the field")
+        let top = keyboard.frame.minY
+        XCTAssertLessThan(field.maxY, top, "The keyboard covers the search field")
+        XCTAssertGreaterThan(top - field.maxY, 200, "No room for results under the field")
         let origin = window.coordinate(withNormalizedOffset: .zero)
-        let start = origin.withOffset(CGVector(dx: window.frame.midX, dy: field.minY - 24))
-        let end = origin.withOffset(CGVector(dx: window.frame.midX, dy: max(window.frame.minY + 80, field.minY - 224)))
+        let start = origin.withOffset(CGVector(dx: window.frame.midX, dy: top - 80))
+        let end = origin.withOffset(CGVector(dx: window.frame.midX, dy: max(field.maxY + 40, top - 280)))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
 
         let gone = NSPredicate(format: "exists == false")
@@ -2554,7 +2648,7 @@ final class AidenShellUITests: XCTestCase {
     /// The screens the audit must reach, in order, in each appearance. A screen
     /// that can't be reached fails the test instead of passing unaudited.
     private static let auditedScreens = [
-        "inbox", "bots", "bot", "chat", "machines", "machine editor", "settings", "search",
+        "inbox", "bots", "bot", "chat", "run on", "machines", "machine editor", "settings", "search",
     ]
 
     /// One issue the audit raised, with where it sat on screen.
@@ -3066,7 +3160,18 @@ final class AidenShellUITests: XCTestCase {
 
             XCTAssertTrue(AidenStateMatrix.tabRoot("Inbox", in: app).waitForExistence(timeout: 10), "Back didn't return to the Inbox")
             hideOverlaySidebar(in: app)
-            openComputers(in: app)
+            openRunOn(in: app)
+            let studioToRunOn = app.buttons["aiden.runOn.studio"].firstMatch
+            XCTAssertTrue(studioToRunOn.waitForExistence(timeout: 10), "Run on doesn't list the machine")
+            // Audited at the large detent: at the medium one the Inbox shows
+            // above the sheet, out of the accessibility tree behind it.
+            let runOnHeading = app.staticTexts["Run on"].firstMatch
+            runOnHeading.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
+            let raised = NSPredicate { _, _ in runOnHeading.frame.minY < AidenStateMatrix.window(of: app).frame.height * 0.25 }
+            XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: raised, object: nil)], timeout: 5), .completed, "Run on didn't rise to its large detent")
+            try audit("run on")
+            showComputers(fromRunOnIn: app)
             XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Machines did not open")
             let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Studio Mac,")).firstMatch
             XCTAssertTrue(studio.waitForExistence(timeout: 10), "Machines doesn't list the machine")
@@ -3326,13 +3431,35 @@ final class AidenShellUITests: XCTestCase {
         return menu.waitForExistence(timeout: 5) && !app.navigationBars.buttons["Open menu"].exists
     }
 
-    /// Computers: from the Inbox's status item beside the list, else from
-    /// the drawer.
+    /// Computers: the Run on sheet, from the Inbox's status item beside the
+    /// list, else from the drawer, then its Manage computers row.
     private func openComputers(in app: XCUIApplication) {
+        openRunOn(in: app)
+        showComputers(fromRunOnIn: app)
+    }
+
+    /// Manage computers, from a Run on sheet that's up.
+    private func showComputers(fromRunOnIn app: XCUIApplication) {
+        let manage = app.buttons["aiden.runOn.manage"].firstMatch
+        XCTAssertTrue(manage.waitForExistence(timeout: 10), "Run on has no Manage computers")
+        manage.tap()
+        // Run on lists the same computers, so wait for it to go before
+        // anything looks for a row.
+        XCTAssertTrue(app.staticTexts["Run on"].waitForNonExistence(timeout: 5), "Manage computers left Run on up")
+        XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Manage computers didn't open Machines")
+    }
+
+    /// The Run on sheet, from the Inbox's status item beside the list, else
+    /// from the drawer's Computers row.
+    private func openRunOn(in app: XCUIApplication) {
         let item = app.buttons["aiden.machine-status"].firstMatch
-        if item.exists, item.isHittable { return item.tap() }
-        openDrawer(in: app)
-        drawerRow("Computers", in: app).tap()
+        if item.exists, item.isHittable {
+            item.tap()
+        } else {
+            openDrawer(in: app)
+            drawerRow("Computers", in: app).tap()
+        }
+        XCTAssertTrue(app.staticTexts["Run on"].waitForExistence(timeout: 10), "Run on did not open")
     }
 
     private func openDrawer(in app: XCUIApplication) {
@@ -3393,11 +3520,11 @@ final class AidenShellUITests: XCTestCase {
         }
     }
 
-    /// The open drawer's search field, at any width.
+    /// The open drawer's search entry, at any width.
     private func searchField(in app: XCUIApplication) -> XCUIElement {
-        let field = AidenStateMatrix.drawerSearchField(in: app)
-        _ = field.waitForExistence(timeout: 10)
-        return field
+        let entry = AidenStateMatrix.drawerSearchEntry(in: app)
+        _ = entry.waitForExistence(timeout: 10)
+        return entry
     }
 
     private func machinesRow(in app: XCUIApplication) -> XCUIElement {

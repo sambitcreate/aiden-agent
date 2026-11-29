@@ -152,10 +152,14 @@ struct AidenAppShellView: View {
     private enum ShellSheet: Identifiable {
         case runningChats
         case pairing(showsDesktopCheck: Bool)
+        /// Run on (concept 12): every computer, which one new work starts on,
+        /// and pairing another.
+        case runOn
 
         var id: String {
             switch self {
             case .runningChats: "running-chats"
+            case .runOn: "run-on"
             case .pairing(let showsDesktopCheck): "pairing-\(showsDesktopCheck)"
             }
         }
@@ -169,9 +173,19 @@ struct AidenAppShellView: View {
     /// What Home's ambient background shows, read from the inbox.
     @State private var ambient = AidenAmbientActivityModel()
     @State private var activeSheet: ShellSheet?
-    /// Add Computer from the drawer: pairing is the shell's sheet, presented
-    /// once the drawer's cover has gone, not in the same update.
-    @State private var pairsAfterDrawer = false
+    /// A sheet the drawer asked for (Add Computer, Computers): it is the
+    /// shell's, presented once the drawer's cover has gone, not in the same
+    /// update.
+    @State private var sheetAfterDrawer: ShellSheet?
+    /// A page a sheet asked for (Run on's Manage computers): pushed once the
+    /// sheet has gone, so the push doesn't land under a closing sheet.
+    @State private var routeAfterSheet: AidenAppRoute?
+    /// The Search page has finished covering the drawer, so the drawer under
+    /// it is neither drawn nor read. It comes back before the page leaves.
+    @State private var drawerIsUnderSearch = false
+    /// How often Search went back to the open drawer, so VoiceOver lands on
+    /// the search entry rather than the drawer's heading. Zero once it closes.
+    @State private var drawerSearchReturns = 0
     /// Each list tab's split columns.
     @State private var chatsColumns = AidenSplitColumns()
     @State private var inboxColumns = AidenSplitColumns()
@@ -431,9 +445,14 @@ struct AidenAppShellView: View {
         .fullScreenCover(
             isPresented: Binding(get: { drawerCoverIsUp }, set: { if !$0 { closeDrawer() } }),
             onDismiss: {
-                guard pairsAfterDrawer else { return }
-                pairsAfterDrawer = false
-                openAddComputer()
+                // Search is the drawer's page; it goes with the drawer. The
+                // drawer's own task can't clear the flag once it's gone.
+                built.search.isPresented = false
+                drawerIsUnderSearch = false
+                drawerSearchReturns = 0
+                guard let sheet = sheetAfterDrawer else { return }
+                sheetAfterDrawer = nil
+                activeSheet = sheet
             }
         ) {
             drawerOverlay
@@ -466,7 +485,11 @@ struct AidenAppShellView: View {
         }
         // While the cover is up the drawer presents the flow; the shell can't.
         .aidenNewWorkPresentation(newWork, coordinator: coordinator, isActive: !drawerCoverIsUp)
-        .sheet(item: $activeSheet) { sheet in
+        .sheet(item: $activeSheet, onDismiss: {
+            guard let route = routeAfterSheet else { return }
+            routeAfterSheet = nil
+            navigation.open(route)
+        }) { sheet in
             switch sheet {
             case .runningChats:
                 AidenRunningChatsSheet(store: inboxStore) { route in
@@ -479,6 +502,18 @@ struct AidenAppShellView: View {
                     showsDesktopCheck: showsDesktopCheck,
                     onClose: { activeSheet = nil },
                     onPaired: { activeSheet = nil }
+                )
+            case .runOn:
+                AidenRunOnSheet(
+                    coordinator: coordinator,
+                    inboxStore: inboxStore,
+                    // Only Run on itself closes: a late answer can't take
+                    // down a sheet that replaced it.
+                    onClose: { if case .runOn? = activeSheet { activeSheet = nil } },
+                    onManage: {
+                        routeAfterSheet = .machines
+                        activeSheet = nil
+                    }
                 )
             }
         }
@@ -720,7 +755,7 @@ struct AidenAppShellView: View {
             onAddComputer: openAddComputer,
             onOpen: openRow,
             onDelete: deleteChat,
-            onOpenMachines: { navigation.open(.machines) },
+            onOpenMachines: { activeSheet = .runOn },
             onCatchUp: {
                 markViewed(navigation.startCatchUp(in: catchUpQueue))
                 hideOverlaidList(on: .inbox)
@@ -1041,48 +1076,107 @@ struct AidenAppShellView: View {
 
     private var drawerOverlay: some View {
         AidenDrawerOverlay(reveal: drawerReveal, pushesContent: drawerPushesContent, close: closeDrawer) {
-            AidenDrawerView(
-                search: built.search,
-                coordinator: coordinator,
+            // Once Search covers it, the drawer isn't built at all: its list
+            // is UIKit's, and neither hiding nor fading it keeps its rows out
+            // of VoiceOver and the accessibility audit.
+            if drawerIsUnderSearch {
+                Color.clear
+            } else {
+                drawerContent
+            }
+        }
+        // Search covers the drawer, which stops taking touches or VoiceOver
+        // focus as the page slides in.
+        .accessibilityHidden(built.search.isPresented)
+        .allowsHitTesting(!built.search.isPresented)
+        .overlay { searchPage }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: built.search.isPresented)
+        .task(id: built.search.isPresented) {
+            guard built.search.isPresented else {
+                // Back first shows the drawer, then the page slides off it.
+                drawerIsUnderSearch = false
+                return
+            }
+            // After the page's own slide, so nothing shows through it on the way in.
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 50 : 350))
+            guard !Task.isCancelled, built.search.isPresented else { return }
+            drawerIsUnderSearch = true
+        }
+    }
+
+    private var drawerContent: some View {
+        AidenDrawerView(
+            search: built.search,
+            coordinator: coordinator,
+            inboxStore: inboxStore,
+            pins: .shared,
+            usageUnavailable: usageUnavailable,
+            onOpen: { route in
+                // VoiceOver follows the page it opens, not the menu button.
+                closeDrawer(refocusingMenu: false)
+                navigation.open(route)
+            },
+            onShowAllChats: {
+                closeDrawer(refocusingMenu: false)
+                navigation.showAllChats()
+                // Beside the list the open chat stays, so an overlaid
+                // list that its pick put away comes back over it.
+                if navigation.besideList { chatsColumns.visibility = .all }
+            },
+            onOpenComputers: {
+                sheetAfterDrawer = .runOn
+                closeDrawer(refocusingMenu: false)
+            },
+            onClose: closeDrawer,
+            searchReturns: drawerSearchReturns
+        ) {
+            if hasNoComputers {
+                // Pairing is the shell's sheet, so the drawer goes first.
+                Button {
+                    sheetAfterDrawer = .pairing(showsDesktopCheck: hasNoComputers)
+                    closeDrawer(refocusingMenu: false)
+                } label: {
+                    Label("Add Computer", systemImage: "plus")
+                }
+            } else {
+                AidenNewWorkComposeButton(flow: newWork)
+            }
+        }
+        // The compose's workspace choice is a sheet, so it's presented
+        // over the drawer while the drawer is up.
+        .aidenNewWorkPresentation(newWork, coordinator: coordinator, ownsHaptics: false)
+    }
+
+    /// Search, over the whole drawer cover while it's up. Opening a result
+    /// puts the page and the drawer away together.
+    @ViewBuilder private var searchPage: some View {
+        if built.search.isPresented {
+            AidenSearchPage(
+                model: built.search,
                 inboxStore: inboxStore,
-                pins: .shared,
-                usageUnavailable: usageUnavailable,
+                coordinator: coordinator,
                 onOpen: { route in
-                    // VoiceOver follows the page it opens, not the menu button.
+                    built.search.isPresented = false
                     closeDrawer(refocusingMenu: false)
                     navigation.open(route)
                 },
-                onShowAllChats: {
-                    closeDrawer(refocusingMenu: false)
-                    navigation.showAllChats()
-                    // Beside the list the open chat stays, so an overlaid
-                    // list that its pick put away comes back over it.
-                    if navigation.besideList { chatsColumns.visibility = .all }
-                },
-                onClose: closeDrawer
-            ) {
-                if hasNoComputers {
-                    // Pairing is the shell's sheet, so the drawer goes first.
-                    Button {
-                        pairsAfterDrawer = true
-                        closeDrawer(refocusingMenu: false)
-                    } label: {
-                        Label("Add Computer", systemImage: "plus")
-                    }
-                } else {
-                    AidenNewWorkComposeButton(flow: newWork)
+                onBack: {
+                    drawerSearchReturns += 1
+                    built.search.isPresented = false
                 }
-            }
-            // The compose's workspace choice is a sheet, so it's presented
-            // over the drawer while the drawer is up.
-            .aidenNewWorkPresentation(newWork, coordinator: coordinator, ownsHaptics: false)
+            )
+            .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
         }
     }
 
     /// The error alert, from the shell or, while the drawer's cover is up, from the drawer.
+    /// Run on says its errors itself: presenting an alert from here would take it down.
     private func errorBinding(whileDrawerIsOpen: Bool) -> Binding<Bool> {
         Binding(
-            get: { coordinator.presentedError != nil && drawerCoverIsUp == whileDrawerIsOpen },
+            get: {
+                if case .runOn? = activeSheet { return false }
+                return coordinator.presentedError != nil && drawerCoverIsUp == whileDrawerIsOpen
+            },
             set: { if !$0 { coordinator.presentedError = nil } }
         )
     }

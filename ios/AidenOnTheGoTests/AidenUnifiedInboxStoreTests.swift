@@ -1363,6 +1363,29 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         store.stop()
     }
 
+    /// Run on lists every computer, so a machine the Inbox filters out or
+    /// hides still says what's running on it.
+    func testAMachineOutOfTheInboxStillCountsItsRunningChats() async throws {
+        let coordinator = coordinator("studio", "laptop")
+        serve([running("here", age: 3)], on: "studio")
+        serve([running("there", age: 3), running("also", age: 5), row("done", age: 60)], on: "laptop")
+        await connectAll(coordinator)
+        let store = makeStore(coordinator)
+        await startAndSettle(store, machines: 2)
+
+        store.filter = .machine("studio")
+        XCTAssertEqual(store.inbox.running.map(\.id.objectId), ["here"])
+        XCTAssertEqual(store.runningChatCount(on: "laptop"), 2)
+
+        store.filter = .all
+        preferences.update("laptop") { $0.isHidden = true }
+        await waitUntil("the laptop to leave the Inbox") { rowIDs(store.inbox, on: "laptop").isEmpty && store.inbox.running.count == 1 }
+        XCTAssertEqual(store.runningChatCount(on: "laptop"), 2)
+        XCTAssertEqual(store.runningChatCount(on: "studio"), 1)
+        XCTAssertEqual(store.runningChatCount(on: "nowhere"), 0)
+        store.stop()
+    }
+
     func testARunThatEndsTakesTheAccessoryWithIt() async throws {
         let coordinator = coordinator("studio")
         serve([running("run", age: 3)], on: "studio")

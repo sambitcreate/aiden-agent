@@ -16,12 +16,11 @@ struct AidenDrawerPinButton: View {
 }
 
 /// The drawer: the person's pins, recent chats and the pages with no tab of
-/// their own, over a search field that searches every chat and Bot. At
+/// their own, over a search entry that opens Search (`AidenSearchPage`). At
 /// compact width it lies under the screen, which slides aside to show it; at
 /// regular width it lays over the content (`AidenDrawerOverlay`).
 struct AidenDrawerView<Compose: View>: View {
-    /// The shell's, so the query and what it found outlive a fold and the
-    /// drawer closing.
+    /// The shell's. The entry shows its query and opens its page.
     let search: AidenSearchModel
     /// Draws a pinned Bot's avatar as the Bots list does, photo included.
     let coordinator: AidenRemoteCoordinator
@@ -31,42 +30,39 @@ struct AidenDrawerView<Compose: View>: View {
     /// Opens a route and closes the drawer.
     let onOpen: (AidenAppRoute) -> Void
     let onShowAllChats: () -> Void
+    /// The Run on sheet, which the shell presents once the drawer has gone.
+    let onOpenComputers: () -> Void
     let onClose: () -> Void
+    /// Counts the times Search went back to this drawer. Zero lands VoiceOver
+    /// on the heading; after Search it lands on the entry the person left from.
+    var searchReturns = 0
     /// New chat, or Add Computer with none paired.
     @ViewBuilder let compose: () -> Compose
 
     static var recentsLimit: Int { 12 }
 
     @Environment(\.aidenPalette) private var palette
-    @FocusState private var searchIsFocused: Bool
     /// VoiceOver lands on the heading when the drawer opens.
     @AccessibilityFocusState private var headingIsFocused: Bool
+    @AccessibilityFocusState private var searchEntryIsFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Group {
-                if search.hasQuery {
-                    AidenSearchResultsView(
-                        model: search,
-                        inboxStore: inboxStore,
-                        searchIsFocused: $searchIsFocused,
-                        onOpen: onOpen
-                    )
-                } else {
-                    sections
-                }
-            }
-            .frame(maxHeight: .infinity)
+            sections
+                .frame(maxHeight: .infinity)
             bottomBar
         }
         .background(palette.sidebar.ignoresSafeArea())
         .foregroundStyle(palette.foreground)
-        .task(id: search.trimmedQuery) { await search.run() }
-        .task {
-            // After the first frame, so VoiceOver has the heading to move to.
+        .task(id: searchReturns) {
+            // After the first frame, so VoiceOver has somewhere to move to.
             await Task.yield()
-            headingIsFocused = true
+            if searchReturns > 0 {
+                searchEntryIsFocused = true
+            } else {
+                headingIsFocused = true
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
@@ -149,7 +145,7 @@ struct AidenDrawerView<Compose: View>: View {
                 row(String(localized: "Scheduled tasks"), systemImage: "calendar.badge.clock") { onOpen(.scheduled) }
                 row(String(localized: "Usage"), systemImage: "chart.bar.xaxis") { onOpen(.usage) }
                     .disabled(usageUnavailable)
-                row(String(localized: "Computers"), systemImage: "desktopcomputer") { onOpen(.machines) }
+                row(String(localized: "Computers"), systemImage: "desktopcomputer", action: onOpenComputers)
             } header: {
                 sectionHeader("More")
             }
@@ -248,50 +244,33 @@ struct AidenDrawerView<Compose: View>: View {
         .padding(.vertical, AidenSpacing.s)
     }
 
-    /// A filled field. Focus shows in its caret, not a ring.
+    /// Opens Search. It reads as the field it opens: the magnifier and
+    /// "Search", or the query the page still holds.
     private var searchField: some View {
-        @Bindable var search = search
-        return HStack(spacing: AidenSpacing.s) {
-            Image(systemName: "magnifyingglass")
-                .font(.body)
-                .foregroundStyle(palette.secondary)
-                .accessibilityHidden(true)
-            // "Search" on screen, as in the concept; VoiceOver hears what it
-            // searches.
-            TextField(text: $search.query, prompt: Text("Search").foregroundStyle(palette.secondary)) {
-                Text("Search chats and Bots")
+        Button { search.isPresented = true } label: {
+            HStack(spacing: AidenSpacing.s) {
+                Image(systemName: "magnifyingglass")
+                    .font(.body)
+                    .foregroundStyle(palette.secondary)
+                Text(search.hasQuery ? search.query : String(localized: "Search"))
+                    .foregroundStyle(search.hasQuery ? palette.foreground : palette.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-                .accessibilityLabel("Search chats and Bots")
-                .textFieldStyle(.plain)
-                .focused($searchIsFocused)
-                .submitLabel(.search)
-                .autocorrectionDisabled()
-                .frame(maxWidth: .infinity, minHeight: 44)
-            if search.hasQuery {
-                Button {
-                    search.query = ""
-                } label: {
-                    Label("Clear search", systemImage: "xmark.circle.fill")
-                        .labelStyle(.iconOnly)
-                        .foregroundStyle(palette.secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.trailing, -AidenSpacing.m)
+            .padding(.horizontal, AidenSpacing.l)
+            .frame(maxWidth: .infinity, minHeight: AidenDrawerBarMetrics.height)
+            .background {
+                Capsule()
+                    .fill(palette.raised)
+                    .shadow(color: palette.foreground.opacity(0.06), radius: 5, y: 2)
             }
+            .contentShape(Capsule())
         }
-        .padding(.horizontal, AidenSpacing.l)
-        .frame(minHeight: AidenDrawerBarMetrics.height)
-        .background {
-            Capsule()
-                .fill(palette.raised)
-                .shadow(color: palette.foreground.opacity(0.06), radius: 5, y: 2)
-        }
-        // The whole 44pt capsule focuses the field, and it's the frame
-        // accessibility reports for it (the field alone is one line tall).
-        .contentShape(Capsule())
-        .onTapGesture { searchIsFocused = true }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Search chats and Bots")
+        .accessibilityValue(search.hasQuery ? search.query : "")
+        .accessibilityIdentifier("aiden.drawer.search")
+        .accessibilityFocused($searchEntryIsFocused)
     }
 }
 
