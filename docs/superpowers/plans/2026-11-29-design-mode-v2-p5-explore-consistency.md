@@ -1252,7 +1252,7 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-5a was built on `t3/design-mode-v2-p5` in two phases, because 4b's and 4c's code wasn't on `origin/t3/design-mode-v2-p4c` when it started (that branch was still at the plan commit `a3a4feeab`). Phase 2 merged `origin/t3/design-mode-v2-p4c` (4b and 4c built, then 4c's PR-review fixes) and built the rest. All of Tasks 0–14 are done.
+In review as [PR #1018](https://github.com/sambitcreate/aiden-agent/pull/1018). 5a was built on `t3/design-mode-v2-p5` in two phases, because 4b's and 4c's code wasn't on `origin/t3/design-mode-v2-p4c` when it started (that branch was still at the plan commit `a3a4feeab`). Phase 2 merged `origin/t3/design-mode-v2-p4c` (4b and 4c built, then 4c's PR-review fixes) and built the rest. All of Tasks 0–14 are done.
 
 ### Phase 1 (no 4b or 4c code)
 
