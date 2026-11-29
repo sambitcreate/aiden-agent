@@ -43,6 +43,8 @@ enum AidenAppRoute: Hashable, Codable {
     /// as `.chat` of its ID (`screen`).
     case fork(AidenHostObjectID, source: AidenHostObjectID)
     case machines, machine(instanceId: String), settings, scheduled, usage
+    /// Settings → Appearance, pushed over Settings.
+    case appearance
     /// Where a Catch Up run ends. It means nothing after a relaunch, so it's never saved.
     case catchUpFinished(AidenCatchUpEnding)
 
@@ -56,7 +58,7 @@ enum AidenAppRoute: Hashable, Codable {
         case .bot: .bots
         case .workspace: .workspaces
         case .catchUpFinished: .inbox
-        case .machines, .machine, .settings, .scheduled, .usage: nil
+        case .machines, .machine, .settings, .appearance, .scheduled, .usage: nil
         }
     }
 
@@ -107,7 +109,7 @@ enum AidenAppRoute: Hashable, Codable {
         switch self {
         case .chat(let id), .fork(let id, _), .bot(let id), .workspace(let id): id.instanceId
         case .machine(let instanceId): instanceId
-        case .machines, .settings, .scheduled, .usage, .catchUpFinished: nil
+        case .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished: nil
         }
     }
 
@@ -118,7 +120,7 @@ enum AidenAppRoute: Hashable, Codable {
             installations.contains { $0.id == id.instanceId && $0.deviceId == id.deviceId }
         case .machine(let instanceId):
             installations.contains { $0.id == instanceId }
-        case .machines, .settings, .scheduled, .usage, .catchUpFinished:
+        case .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished:
             true
         }
     }
@@ -128,7 +130,7 @@ enum AidenAppRoute: Hashable, Codable {
         switch self {
         case .chat(let id), .fork(let id, _), .bot(let id), .workspace(let id): id.instanceId == instanceId
         case .machine(let id): id == instanceId
-        case .machines, .settings, .scheduled, .usage, .catchUpFinished: false
+        case .machines, .settings, .appearance, .scheduled, .usage, .catchUpFinished: false
         }
     }
 }

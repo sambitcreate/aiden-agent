@@ -122,7 +122,7 @@ final class AidenBotUXUITests: XCTestCase {
         AidenStateMatrix.openArea("Inbox", in: app)
         XCTAssertTrue(AidenStateMatrix.openDrawer(in: app), "The drawer did not open")
         app.buttons["Settings"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["App settings"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         let approvals = app.buttons["Approvals"].firstMatch
         XCTAssertTrue(approvals.waitForExistence(timeout: 10), "No Approvals in Settings")
         app.swipeUp()

@@ -61,8 +61,8 @@ Efforts are S (up to a day), M (a few days), L (a week or more) and XL (a projec
 | 12 | Computers ("Run on") sheet (built 2026-11-27, see Phase 3) | Machine picker | 3B | UI; the platform label needs a server contract | M + M |
 | 22 | Computer detail (built 2026-11-27: a one-dot status, one details card, rename through `AidenMachineEditSheet`, Forget as the only destructive action; the keep-awake row has its slot but waits on the contract) | Machine detail | 3B | UI; the keep-awake switch needs a server contract | S–M (+M) |
 | 23 | Pair (built 2026-11-27: the camera first in `AidenScanViewfinder`, then computers nearby on Wi-Fi, then "Enter address and code", which opens the fields) | Pairing screen | 3B | UI-only | S–M |
-| 19 | Settings | App settings | 4A | UI on the new kit | M |
-| 21 | Appearance | Appearance as a `.sheet` (`AidenAppSettingsView.swift:218-220`) | 4A | UI; accent and app icon need owner calls | M |
+| 19 | Settings (built 2026-11-27 on the new kit, branch `lane/settings-appearance`: the Agent Slider card first, then Computers, Appearance, Providers, Memory and Voice input with a visible privacy footnote, the computer defaults, Read Aloud with its setup and retention note, This iPhone, and Privacy, Support, License and Version) | App settings | 4A | UI on the new kit | M |
+| 21 | Appearance (built 2026-11-27 as the pushed `AidenAppRoute.appearance` page: pill Mode control, the ten themes as a labelled grid, Lock Screen excerpts, ambient background and Home's name; accent and app icon still wait for owner calls) | Appearance as a `.sheet` (`AidenAppSettingsView.swift:218-220`) | 4A | UI; accent and app icon need owner calls | M |
 | 24 | Usage: monthly hero, By Bot, and a computer dropdown (All computers or one) | Usage view | 4A | UI + client model (sums hosts on the phone); the month range and By Bot need a server contract | M + M–L |
 | — | **Aurora** ambient background | Nothing | 4B | Client-only | M–L |
 
@@ -220,7 +220,7 @@ The phases run in order. The screens inside each phase can run in parallel, one 
 | Bots (2A, 2B) | Primitives → Bot chat (04) with demo `routine_proposal` and `memory_update` entries → gallery (10) → Meet your Bot (06) → Memory (25) → Profile (11) → optimistic Delete (26) | Profile editing moves to an Edit page. The hatch uses `AidenBotLookPicker`. |
 | Workspaces (3A) | 15 → 17 → 16 → 08 | Git review needs the demo git routes first. 08 ships on iOS and Android in one PR. |
 | Devices (3B) | Computer (22) → Scheduled (18) → Pair (23) → Computers sheet (12) → Search (14) | 22, 18 and 23 built 2026-11-27 (local, not yet merged). 12 waits for the drawer. Drop the Bot computer row and the "Asleep" copy. |
-| Settings (4A) | Settings (19) → Appearance (21) as a pushed route → Notifications page (phone-local) → Usage restyle (24) | Accent override and app icon wait for owner answers. |
+| Settings (4A) | Settings (19) → Appearance (21) as a pushed route → Notifications page (phone-local) → Usage restyle (24) | Accent override and app icon wait for owner answers. 19 and 21 built 2026-11-27 (`lane/settings-appearance`). |
 | Inbox (1A) | Inbox (07) → dock recents (02) | The Phase 1 spike succeeded: the tab selection setter sees a reselect. Check on a device and the iPad sidebar first. |
 
 - **Bot profile (11), built 2026-11-27 on `lane/bots-profile` (local commits, not pushed).**

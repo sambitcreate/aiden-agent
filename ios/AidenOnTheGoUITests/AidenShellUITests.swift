@@ -295,12 +295,12 @@ final class AidenShellUITests: XCTestCase {
         edgeSwipe(in: app)
         XCTAssertTrue(app.buttons["Close menu"].waitForExistence(timeout: 3), "The edge swipe did not open the drawer")
         app.buttons["Settings"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["App settings"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         // A swipe during the push's animation is dropped, so let it settle.
         XCTAssertTrue(app.buttons["Close menu"].waitForNonExistence(timeout: 5))
         let settled = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "isHittable == true"),
-            object: app.navigationBars["App settings"].buttons.firstMatch
+            object: app.navigationBars["Settings"].buttons.firstMatch
         )
         XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 5), .completed, "The push never settled")
 
@@ -887,8 +887,8 @@ final class AidenShellUITests: XCTestCase {
         AidenStateMatrix.capture("home-full", in: self)
 
         openSettings(in: app)
-        XCTAssertTrue(app.navigationBars["App settings"].waitForExistence(timeout: 10))
-        let appearance = app.buttons["Appearance"].firstMatch
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+        let appearance = app.buttons["settings.appearance"].firstMatch
         XCTAssertTrue(appearance.waitForExistence(timeout: 5), "No Appearance row")
         appearance.tap()
         let aurora = app.descendants(matching: .any).matching(identifier: "settings.appearance.aurora").firstMatch
@@ -1158,7 +1158,7 @@ final class AidenShellUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 5))
         AidenStateMatrix.capture("tabs-drawer-menu", in: self)
         app.buttons["Settings"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["App settings"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         AidenStateMatrix.capture("tabs-settings", in: self)
         goBack(in: app)
 
@@ -1269,7 +1269,7 @@ final class AidenShellUITests: XCTestCase {
         let app = AidenStateMatrix.launch(scenario: .busy)
         XCTAssertTrue(openInbox(in: app).waitForExistence(timeout: 10), "No chat rows in the inbox")
 
-        for (entry, title) in [("Settings", "App settings"), ("Scheduled tasks", "Scheduled"), ("Usage", "Usage")] {
+        for (entry, title) in [("Settings", "Settings"), ("Scheduled tasks", "Scheduled"), ("Usage", "Usage")] {
             openDrawer(in: app)
             let item = drawerRow(entry, in: app)
             XCTAssertTrue(item.waitForExistence(timeout: 5), "No \(entry) in the drawer")
@@ -1477,7 +1477,7 @@ final class AidenShellUITests: XCTestCase {
         goBack(in: app)
         XCTAssertTrue(app.navigationBars["Computers"].waitForExistence(timeout: 10), "Back left Machines")
         goBack(in: app)
-        XCTAssertTrue(app.navigationBars["App settings"].waitForExistence(timeout: 10), "Back left Settings")
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), "Back left Settings")
         app.terminate()
     }
 
@@ -2938,15 +2938,15 @@ final class AidenShellUITests: XCTestCase {
             // them below the bottom of the screen, and the audit reads text it can
             // no longer see as text that stopped growing. All are system text
             // styles: Form headers, footers and rows, and a footnote. In a regular
-            // width the machine editor's lower sections and Settings' Read Aloud
-            // footer go the same way: none of them is on the screen at AX5 (the
-            // regular-width run record in option-a-accessibility.md). The editor's
+            // width the machine editor's lower sections go the same way: none of
+            // them is on the screen at AX5 (the regular-width run record in
+            // option-a-accessibility.md). The editor's
             // Hide from Inbox footer, the section above them, is reported in some
             // runs and not others on iOS 27, and in every iOS 26.5 run.
             // The Inbox's Updates heading sits just above the running accessory
             // at the default size, so the Needs you rows push it under the
             // accessory as they grow.
-            reason: "Text the larger sizes push below the screen (Computers footer and Pair a computer, the computer editor's lower sections, Settings' Read Aloud note, Search's unsearched note, the Inbox's Updates heading)",
+            reason: "Text the larger sizes push below the screen (Computers footer and Pair a computer, the computer editor's lower sections, Search's unsearched note, the Inbox's Updates heading)",
             ceiling: ["machines": 2, "search": 1, "inbox": 1],
             ceilingInRegularWidth: ["machines": 2, "machine editor": 5, "settings": 1, "search": 1],
             matches: { finding in
@@ -3011,7 +3011,7 @@ final class AidenShellUITests: XCTestCase {
         ("machine editor", "Open chats"), ("machine editor", "Reconnect"),
         ("machine editor", "Hide from Inbox"), ("machine editor", "A hidden computer stays paired"),
         ("machine editor", "Forget this computer"),
-        ("settings", "Read Aloud is unavailable"),
+        ("settings", "This iPhone"),
         ("search", "Couldn’t search Bot conversations on "),
         ("inbox", "Updates"),
     ]
@@ -3186,7 +3186,7 @@ final class AidenShellUITests: XCTestCase {
             goBack(in: app)
 
             openSettings(in: app)
-            XCTAssertTrue(app.navigationBars["App settings"].waitForExistence(timeout: 10), "Settings did not open")
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), "Settings did not open")
             try audit("settings")
             // Search is in the drawer, which opens from a tab's root.
             goBack(in: app)
@@ -3299,7 +3299,7 @@ final class AidenShellUITests: XCTestCase {
             goBack(in: app)
 
             openSettings(in: app)
-            XCTAssertTrue(app.navigationBars["App settings"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
             tagged("settings")
             dragResults(in: app, from: 0.7, to: 0.35)
             tagged("settings-scrolled")
@@ -3472,7 +3472,7 @@ final class AidenShellUITests: XCTestCase {
         openDrawer(in: app)
         let entry = app.buttons["Settings"].firstMatch
         entry.tap()
-        if !app.navigationBars["App settings"].waitForExistence(timeout: 3), entry.exists, entry.isHittable {
+        if !app.navigationBars["Settings"].waitForExistence(timeout: 3), entry.exists, entry.isHittable {
             entry.tap()
         }
     }
