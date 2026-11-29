@@ -7,8 +7,11 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { Window } from "happy-dom";
 
+import { getEventListeners } from "node:events";
 import {
   APP_EXPORT_DARK_SCRIPT,
+  AppExportTimeout,
+  abortableSleep,
   appExportPixels,
   appExportWindowOptions,
   guardAppExportContents,
@@ -158,4 +161,110 @@ test("the dark script sets the same three things the bridge's Dark switch does",
   assert.equal(root.style.colorScheme, "dark");
   assert.equal(root.getAttribute("data-theme"), "dark");
   assert.ok(root.classList.contains("dark"));
+});
+
+// ── 4a (S147): the signal design_inspect passes ──
+
+test("4a: withAppExportRegistration and waitForQuietNetwork stop on an aborted signal, with the caller's AbortError", async () => {
+  const registry = new AppFrameRegistry({ mainContents: () => ({}), liveIds: () => new Set() });
+  const caller = new AbortController();
+  let inner: AbortSignal | undefined;
+  let slept = 0;
+  const pending = withAppExportRegistration(
+    registry,
+    9,
+    (signal) => {
+      inner = signal;
+      // A page that never settles: requests keep starting.
+      let clock = 0;
+      return waitForQuietNetwork({
+        lastRequestAt: () => clock,
+        now: () => clock,
+        sleep: async (ms, sleepSignal) => {
+          slept += 1;
+          assert.equal(sleepSignal, signal, "the sleep gets the work's signal");
+          clock += ms;
+          if (slept === 3) caller.abort();
+        },
+        startedAt: 0,
+        capMs: 1_000_000,
+        signal,
+      });
+    },
+    { signal: caller.signal },
+  );
+  await assert.rejects(pending, (error: Error) => error.name === "AbortError" && !(error instanceof AppExportTimeout));
+  assert.equal(inner?.aborted, true, "the work sees its signal aborted");
+  assert.equal(slept, 3, "the quiet-network loop stopped at the abort");
+  assert.equal(registry.isExportContents(9), false);
+});
+
+test("4a: after a timeout the work sees its signal aborted, rejects with AppExportTimeout, and its late rejection raises no unhandledRejection", async () => {
+  const registry = new AppFrameRegistry({ mainContents: () => ({}), liveIds: () => new Set() });
+  const unhandled: unknown[] = [];
+  const spy = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", spy);
+  try {
+    let fire: (() => void) | undefined;
+    let inner: AbortSignal | undefined;
+    let failLate: ((error: Error) => void) | undefined;
+    const pending = withAppExportRegistration(
+      registry,
+      9,
+      (signal) => {
+        inner = signal;
+        return new Promise<never>((_resolve, reject) => (failLate = reject));
+      },
+      { schedule: (callback) => ((fire = callback), { cancel: () => undefined }) },
+    );
+    fire!();
+    await assert.rejects(pending, (error: Error) => error instanceof AppExportTimeout && /too long/u.test(error.message));
+    assert.equal(inner?.aborted, true);
+    // The window is destroyed under a pending loadURL, which then rejects.
+    failLate!(new Error("ERR_ABORTED"));
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", spy);
+  }
+});
+
+test("4a: an already-aborted signal refuses before registering", async () => {
+  let registered = 0;
+  const registry = { addExportContents: () => ((registered += 1), () => undefined) };
+  let ran = false;
+  const caller = new AbortController();
+  caller.abort();
+  await assert.rejects(
+    withAppExportRegistration(registry, 9, async () => ((ran = true), "drawn"), { signal: caller.signal }),
+    (error: Error) => error.name === "AbortError",
+  );
+  assert.equal(registered, 0);
+  assert.equal(ran, false);
+});
+
+test("4a: ten calls sharing one signal leave no abort listeners on it, and a call with no signal works as before", async () => {
+  const registry = new AppFrameRegistry({ mainContents: () => ({}), liveIds: () => new Set() });
+  const turn = new AbortController();
+  for (let call = 0; call < 10; call += 1) {
+    assert.equal(await withAppExportRegistration(registry, 9, async (signal) => (signal.aborted ? "aborted" : "drawn"), { signal: turn.signal }), "drawn");
+  }
+  assert.equal(getEventListeners(turn.signal, "abort").length, 0);
+  assert.equal(await withAppExportRegistration(registry, 9, async (signal) => (signal.aborted ? "aborted" : "drawn")), "drawn");
+});
+
+test("4a: an abort mid-sleep clears the sleep's timer at once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const caller = new AbortController();
+  let done = false;
+  const sleeping = abortableSleep(10_000, caller.signal).then(() => (done = true));
+  caller.abort();
+  await sleeping;
+  assert.equal(done, true, "resolved by the abort, not the clock");
+  // Nothing is left on the clock: advancing it runs no stray callback.
+  t.mock.timers.tick(10_000);
+  const plain = abortableSleep(50).then(() => "slept");
+  t.mock.timers.tick(50);
+  assert.equal(await plain, "slept", "with no signal it is a plain sleep");
 });

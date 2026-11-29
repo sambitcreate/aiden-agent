@@ -13,6 +13,8 @@ import { designFrameZoomGate } from "../frame-render.js";
 import type { AppFrameRegistry } from "./app-frame-registry.js";
 import {
   APP_EXPORT_DARK_SCRIPT,
+  APP_EXPORT_SETTLE_SCRIPT as SETTLE_SCRIPT,
+  abortableSleep,
   appExportPixels,
   appExportWindowOptions,
   guardAppExportContents,
@@ -20,11 +22,6 @@ import {
   withAppExportRegistration,
 } from "./app-export-core.js";
 
-/** Waits for fonts and two frames, so what is captured is what a person would see. */
-const SETTLE_SCRIPT = `new Promise((resolve) => {
-  const settle = () => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 100)));
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(settle, settle); else settle();
-})`;
 const HEIGHT_SCRIPT =
   "Math.ceil(Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0))";
 
@@ -41,7 +38,7 @@ export async function renderAppFrame(
     try {
       const contents = window.webContents;
       const guard = guardAppExportContents(contents as never, request.origin);
-      return await withAppExportRegistration(live, contents.id, async () => {
+      return await withAppExportRegistration(live, contents.id, async (signal) => {
         const startedAt = Date.now();
         await window.loadURL(request.url);
         guard.markLoaded();
@@ -49,8 +46,9 @@ export async function renderAppFrame(
         await waitForQuietNetwork({
           lastRequestAt: () => live?.lastExportRequest(contents.id),
           now: Date.now,
-          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          sleep: abortableSleep,
           startedAt,
+          signal,
         });
         await contents.executeJavaScript(SETTLE_SCRIPT);
         if (request.format === "pdf") {

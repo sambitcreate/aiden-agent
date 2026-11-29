@@ -6,6 +6,7 @@
 // re-checks it the way `chats:setDesignMode` does.
 
 import { resolveElementSource } from "../services/design-canvas/app-frames/element-source.js";
+import { runningAppOrigin } from "../services/design-canvas/app-frames/running-app-origin.js";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import * as fs from "node:fs/promises";
@@ -728,26 +729,6 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     return { grant };
   });
 
-  /**
-   * The origin of the app a live frame shows, when that app root is running
-   * in the chat's own workspace and main can tie the origin back to it; null
-   * otherwise (stopped, elsewhere, or a lost holder).
-   */
-  const runningAppOrigin = async (
-    live: NonNullable<typeof deps.appFrames>,
-    workspaceId: string,
-    appRoot: string,
-  ): Promise<string | null> => {
-    const snapshot = await live.apps.snapshot(workspaceId);
-    const running = snapshot.apps.find(
-      (app) => app.workspaceId === workspaceId && app.appRoot === appRoot && app.phase === "running" && typeof app.origin === "string",
-    );
-    const origin = running?.origin;
-    if (!origin || !LOOPBACK_APP_ORIGIN.test(origin)) return null;
-    const owner = live.apps.appForOrigin(origin);
-    return owner && owner.workspaceId === workspaceId && owner.appRoot === appRoot ? origin : null;
-  };
-
   // The app's DESIGN.md for a workspace chat, read only (S41, R9). Like
   // designCanvas:get it doesn't need design mode on; it never writes, and it
   // reads with report: false, so it sends no event.
@@ -755,7 +736,6 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   // the frame and a fresh token, never a URL. A running app in the chat's own
   // workspace, tied to its origin by 2b/2c's exact address check, gets a
   // one-use placement record the registry admits on the first navigation.
-  const LOOPBACK_APP_ORIGIN = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):\d{1,5}$/u;
   deps.handle(DESIGN_APP_FRAME_MOUNT_CHANNEL, async (_event, chatId, request): Promise<DesignAppFrameMountResult> => {
     const live = deps.appFrames;
     if (!live || !live.enabled()) return { error: "live-off" };

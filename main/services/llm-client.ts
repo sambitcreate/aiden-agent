@@ -613,6 +613,7 @@ import {
 import { createDesignModeTool, DESIGN_MODE_TOOL_NAME } from "./design-canvas/design-mode-tool.js";
 import { createDesignAppTool } from "./design-canvas/app-server/app-tool.js";
 import { installedAppNetwork } from "./design-canvas/app-frames/app-network-main.js";
+import { runDesignInspect } from "./design-canvas/app-frames/app-inspect.js";
 import { chatSurface } from "../../renderer/shared/chat-visibility.js";
 import { CANVAS_STATUS_SECTION, canvasPromptLine, withCanvasStatusNote } from "../../renderer/shared/design-canvas/canvas-summary.js";
 import { withJournaledCanvasStatusNote } from "./design-canvas/status-note.js";
@@ -3165,6 +3166,25 @@ async function prepareGeneration(
               // 3b (S88, call site 1): Aiden's own app frames, once saved.
               onAppFrameAdded: (viewportWidth: number) =>
                 reportAnalyticsEvent("design_app_frame_added", { source: "aiden", device_bucket: deviceBucket(viewportWidth) }),
+            }
+          : {}),
+        // 4a (S126, S147): design_inspect, wherever design_app is offered. A fresh hidden load on the default
+        // session as an export window; the queue is per workspace across chats, so it lives in app-inspect.ts.
+        ...(designLive && followThroughAvailable && workspace
+          ? {
+              inspectApp: (input) =>
+                runDesignInspect(
+                  { ...input, workspaceRoot: canvasRoot, signal: input.signal ?? signal },
+                  {
+                    servers: {
+                      apps: designAppServers,
+                      clearSettled: async (origin) => {
+                        await installedAppNetwork()?.clearSettled(origin);
+                      },
+                    },
+                    registry: () => installedAppNetwork()?.registry ?? null,
+                  },
+                ),
             }
           : {}),
       }),

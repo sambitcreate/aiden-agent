@@ -1,0 +1,237 @@
+// design_inspect's runtime (design mode v2 Phase 4a, S126, S147): one slot
+// per workspace across every chat, a fresh hidden load that stops on abort or
+// after 30 s, and the answer the tool gets. A fake window stands in for
+// Electron's.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { DesignAppsSnapshot } from "../../../../renderer/shared/design-app.ts";
+import type { DesignFrame } from "../../../../renderer/shared/design-canvas/schema.ts";
+import {
+  acquireAppInspectSlot,
+  appInspectQueuedWorkspaces,
+  AppInspectBusy,
+  inspectAppFrame,
+  runDesignInspect,
+  type AppInspectWindow,
+} from "./app-inspect.ts";
+
+const ORIGIN = "http://127.0.0.1:5173";
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const isAbort = (error: Error) => error.name === "AbortError";
+
+test("two calls from two chats in one workspace run one after the other; another workspace isn't held up", async () => {
+  const order: string[] = [];
+  const first = await acquireAppInspectSlot("ws-a");
+  const second = acquireAppInspectSlot("ws-a").then((release) => (order.push("a2"), release));
+  const other = acquireAppInspectSlot("ws-b").then((release) => (order.push("b1"), release));
+  await tick();
+  assert.deepEqual(order, ["b1"], "the other workspace went at once; the second call waits");
+  (await other)();
+  first();
+  (await second)();
+  assert.deepEqual(order, ["b1", "a2"]);
+  assert.equal(appInspectQueuedWorkspaces(), 0, "each workspace's entry is gone after its last call");
+});
+
+test("an abort while waiting leaves the queue at once, and the call after it still gets its turn", async () => {
+  const first = await acquireAppInspectSlot("ws-a");
+  const waiting = new AbortController();
+  const aborted = acquireAppInspectSlot("ws-a", waiting.signal);
+  const third = acquireAppInspectSlot("ws-a");
+  waiting.abort();
+  await assert.rejects(aborted, isAbort);
+  first();
+  (await third)();
+  assert.equal(appInspectQueuedWorkspaces(), 0);
+  const gone = new AbortController();
+  gone.abort();
+  await assert.rejects(acquireAppInspectSlot("ws-a", gone.signal), isAbort, "an aborted signal never queues");
+  assert.equal(appInspectQueuedWorkspaces(), 0);
+});
+
+test("a wait past 30 s answers busy", async () => {
+  const first = await acquireAppInspectSlot("ws-a");
+  let fire: (() => void) | undefined;
+  let waitedMs = 0;
+  const late = acquireAppInspectSlot("ws-a", undefined, {
+    schedule: (callback, ms) => {
+      fire = callback;
+      waitedMs = ms;
+      return { cancel: () => undefined };
+    },
+  });
+  fire!();
+  await assert.rejects(late, (error: Error) => error instanceof AppInspectBusy && error.message === "Another inspect is still running. Try again in a moment.");
+  assert.equal(waitedMs, 30_000);
+  first();
+  await tick();
+  assert.equal(appInspectQueuedWorkspaces(), 0);
+});
+
+/** A hidden window that loads and answers as told; it records what it was asked. */
+function fakeWindow(options: { load?: () => Promise<void>; answer?: (script: string) => unknown } = {}) {
+  const scripts: string[] = [];
+  let destroyed = false;
+  const window: AppInspectWindow = {
+    webContents: {
+      id: 41,
+      on: () => undefined,
+      setZoomFactor: () => undefined,
+      setWindowOpenHandler: () => undefined,
+      setWebRTCIPHandlingPolicy: () => undefined,
+      executeJavaScript: async (script: string) => {
+        scripts.push(script);
+        return options.answer?.(script);
+      },
+    },
+    loadURL: async () => {
+      await (options.load?.() ?? Promise.resolve());
+    },
+    isDestroyed: () => destroyed,
+    destroy: () => {
+      destroyed = true;
+    },
+  };
+  return { window, scripts, destroyed: () => destroyed };
+}
+
+const openGate = { enter: async () => () => undefined };
+const request = {
+  url: `${ORIGIN}/pricing`,
+  origin: ORIGIN,
+  width: 1280,
+  height: 800,
+  target: { selector: ".card" } as const,
+  limit: 1,
+};
+
+test("an abort during the quiet-network wait stops its loop and closes the window with no timer left running", async () => {
+  const { window, destroyed } = fakeWindow();
+  const registered: number[] = [];
+  // The page keeps starting requests, so it never goes quiet on its own.
+  const registry = () => ({ addExportContents: (id: number) => (registered.push(id), () => registered.pop()), lastExportRequest: () => Date.now() });
+  const turn = new AbortController();
+  const timersBefore = process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
+  const started = Date.now();
+  const pending = inspectAppFrame(request, registry, turn.signal, { createWindow: () => window, zoomGate: openGate });
+  setTimeout(() => turn.abort(), 40);
+  await assert.rejects(pending, isAbort);
+  assert.ok(Date.now() - started < 400, "stopped at the abort, not at the 15 s settle cap");
+  assert.equal(destroyed(), true);
+  assert.deepEqual(registered, [], "unregistered");
+  await tick();
+  assert.equal(process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length, timersBefore, "no sleep or 30 s timer is left");
+});
+
+test("a page that hits the 30 s cap answers not-settled", async () => {
+  // The load never finishes.
+  const { window, destroyed } = fakeWindow({ load: () => new Promise<void>(() => undefined) });
+  const answer = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: ".card" }, limit: 1 },
+    {
+      servers: servers(),
+      registry: () => ({ addExportContents: () => () => undefined, lastExportRequest: () => undefined }),
+      inspectWindow: { createWindow: () => window, zoomGate: openGate, timeoutMs: 30 },
+      resolveSource: async () => null,
+    },
+  );
+  assert.deepEqual(answer, { error: "not-settled" });
+  assert.equal(destroyed(), true);
+});
+
+function appFrame(overrides: Partial<DesignFrame> = {}): DesignFrame {
+  return {
+    id: "app-1",
+    kind: "app",
+    title: "Pricing",
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    appRoot: "web",
+    route: "/pricing",
+    viewport: { width: 1280, height: 800 },
+    pageId: "page-1",
+    createdBy: "aiden",
+    ...overrides,
+  } as DesignFrame;
+}
+
+function servers(phase: "running" | "stopped" = "running") {
+  const snapshot: DesignAppsSnapshot = {
+    workspaceId: "ws-1",
+    target: "single",
+    apps: [{ workspaceId: "ws-1", appRoot: "web", source: "started", frameworkLabel: "Vite", phase, since: 1, revision: 1, ...(phase === "running" ? { origin: ORIGIN, port: 5173 } : {}) }],
+    candidates: [],
+    chosen: [],
+  };
+  const cleared: string[] = [];
+  return {
+    cleared,
+    apps: { snapshot: async () => snapshot, appForOrigin: (origin: string) => (origin === ORIGIN ? { workspaceId: "ws-1", appRoot: "web" } : undefined) },
+    clearSettled: async (origin: string) => void cleared.push(origin),
+  };
+}
+
+const probeAnswer = JSON.stringify({
+  matched: 1,
+  elements: [
+    {
+      selector: "main > section",
+      tag: "section",
+      text: "Pro plan",
+      rect: { x: 40, y: 120, w: 320, h: 200 },
+      crumbs: ["body"],
+      values: {},
+      source: { component: "PriceCard", owners: [], path: "src/PriceCard.tsx", line: 12 },
+    },
+  ],
+});
+
+test("a fresh load of the frame's route, after its origin's workers are cleared, with each source resolved by main", async () => {
+  const { window, scripts, destroyed } = fakeWindow({ answer: (script) => (script.startsWith("(async (window, target") ? probeAnswer : undefined) });
+  const loaded: string[] = [];
+  const loading = window.loadURL;
+  window.loadURL = async (url) => {
+    loaded.push(url);
+    await loading(url);
+  };
+  const live = servers();
+  const resolved: unknown[] = [];
+  const answer = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame({ colorScheme: "dark" }), target: { selector: "main > section" }, limit: 1 },
+    {
+      servers: live,
+      registry: () => ({ addExportContents: () => () => undefined, lastExportRequest: () => undefined }),
+      inspectWindow: { createWindow: () => window, zoomGate: openGate, quietMs: 1 },
+      resolveSource: async (root, sourceRequest) => {
+        resolved.push([root, sourceRequest]);
+        return { path: "web/src/PriceCard.tsx", line: 12 };
+      },
+    },
+  );
+  assert.ok("elements" in answer);
+  assert.deepEqual(answer.elements[0]!.resolved, { path: "web/src/PriceCard.tsx", line: 12 });
+  assert.deepEqual(resolved, [["/work", { appRoot: "web", path: "src/PriceCard.tsx", line: 12 }]]);
+  assert.deepEqual(loaded, [`${ORIGIN}/pricing`], "the frame's own route");
+  assert.deepEqual(live.cleared, [ORIGIN]);
+  assert.ok(scripts.some((script) => script.includes('setAttribute("data-theme", "dark")')), "the frame's dark look");
+  assert.equal(destroyed(), true);
+  assert.equal(appInspectQueuedWorkspaces(), 0);
+});
+
+test("an app that isn't running refuses before any window opens", async () => {
+  let opened = 0;
+  const answer = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: ".card" }, limit: 1 },
+    {
+      servers: servers("stopped"),
+      registry: () => ({ addExportContents: () => () => undefined, lastExportRequest: () => undefined }),
+      inspectWindow: { createWindow: () => ((opened += 1), fakeWindow().window), zoomGate: openGate },
+      resolveSource: async () => null,
+    },
+  );
+  assert.deepEqual(answer, { error: "app-not-running" });
+  assert.equal(opened, 0);
+});

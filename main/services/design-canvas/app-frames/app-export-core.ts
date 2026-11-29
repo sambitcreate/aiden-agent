@@ -101,18 +101,59 @@ export function guardAppExportContents(contents: ExportContents, appOrigin: stri
   return { markLoaded: () => (loaded = true) };
 }
 
+/** The render's own time limit ran out (S147); an abort is the caller's AbortError instead. */
+export class AppExportTimeout extends Error {
+  constructor() {
+    super("The app took too long to draw.");
+    this.name = "AppExportTimeout";
+  }
+}
+
+function abortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error && reason.name === "AbortError") return reason;
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
+}
+
+/** A sleep that ends early, with its timer cleared, when `signal` aborts (S147). */
+export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 /**
  * Runs `work` with `contentsId` registered as an export window, giving up
  * after `timeoutMs`; it is unregistered on success, failure and timeout. With
  * no registry (the network policy isn't installed) nothing is drawn.
+ *
+ * 4a (S147): `work` gets a signal aborted by the caller's `signal`, by the
+ * timeout, or once this returns, so its waits stop and the window can close.
+ * A timeout rejects with `AppExportTimeout`, the caller's abort with its
+ * AbortError; an already-aborted signal refuses before registering.
  */
 export async function withAppExportRegistration<T>(
   registry: { addExportContents(webContentsId: number): () => void } | null,
   contentsId: number,
-  work: () => Promise<T>,
-  options: { timeoutMs?: number; schedule?: (callback: () => void, ms: number) => { cancel(): void } } = {},
+  work: (signal: AbortSignal) => Promise<T>,
+  options: { timeoutMs?: number; schedule?: (callback: () => void, ms: number) => { cancel(): void }; signal?: AbortSignal } = {},
 ): Promise<T> {
   if (!registry) throw new Error("Live app frames can't be drawn before the network policy is installed.");
+  const caller = options.signal;
+  if (caller?.aborted) throw abortError(caller);
+  const inner = new AbortController();
   const remove = registry.addExportContents(contentsId);
   const schedule =
     options.schedule ??
@@ -121,13 +162,29 @@ export async function withAppExportRegistration<T>(
       return { cancel: () => clearTimeout(timer) };
     });
   let timer: { cancel(): void } | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = schedule(() => reject(new Error("The app took too long to draw.")), options.timeoutMs ?? APP_EXPORT_TIMEOUT_MS);
+  let onAbort: (() => void) | undefined;
+  const stopped = new Promise<never>((_resolve, reject) => {
+    timer = schedule(() => {
+      reject(new AppExportTimeout());
+      inner.abort();
+    }, options.timeoutMs ?? APP_EXPORT_TIMEOUT_MS);
+    if (caller) {
+      onAbort = () => {
+        reject(abortError(caller));
+        inner.abort();
+      };
+      caller.addEventListener("abort", onAbort, { once: true });
+    }
   });
+  const running = work(inner.signal);
+  // A late loadURL or executeJavaScript rejection after the race is decided is handled here.
+  running.catch(() => undefined);
   try {
-    return await Promise.race([work(), timeout]);
+    return await Promise.race([running, stopped]);
   } finally {
     timer?.cancel();
+    if (caller && onAbort) caller.removeEventListener("abort", onAbort);
+    inner.abort();
     remove();
   }
 }
@@ -135,26 +192,36 @@ export async function withAppExportRegistration<T>(
 /**
  * Waits until the window has started no request for `quietMs` (counting from
  * `startedAt` when it has started none), or `capMs` has passed since then.
+ * An aborted `signal` stops the loop with its AbortError (S147).
  */
 export async function waitForQuietNetwork(options: {
   lastRequestAt(): number | undefined;
   now(): number;
-  sleep(ms: number): Promise<void>;
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
   startedAt?: number;
   quietMs?: number;
   capMs?: number;
+  signal?: AbortSignal;
 }): Promise<"quiet" | "cap"> {
   const quietMs = options.quietMs ?? APP_EXPORT_QUIET_MS;
   const capMs = options.capMs ?? APP_EXPORT_SETTLE_CAP_MS;
   const startedAt = options.startedAt ?? options.now();
+  const { signal } = options;
   for (;;) {
+    if (signal?.aborted) throw abortError(signal);
     const now = options.now();
     const last = Math.max(startedAt, options.lastRequestAt() ?? startedAt);
     if (now - last >= quietMs) return "quiet";
     if (now - startedAt >= capMs) return "cap";
-    await options.sleep(Math.max(1, Math.min(quietMs - (now - last), capMs - (now - startedAt))));
+    await options.sleep(Math.max(1, Math.min(quietMs - (now - last), capMs - (now - startedAt))), signal);
   }
 }
+
+/** Waits for fonts and two frames, so what is captured or inspected is what a person would see. */
+export const APP_EXPORT_SETTLE_SCRIPT = `new Promise((resolve) => {
+  const settle = () => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 100)));
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(settle, settle); else settle();
+})`;
 
 /**
  * The one script an export window runs besides the settle: the frame's dark

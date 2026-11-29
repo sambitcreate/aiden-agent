@@ -380,6 +380,19 @@ test("a request an export window starts is stamped on the registry, so its expor
   remove();
 });
 
+test("an inspect or export window's off-host request is cancelled, its own origin's passes, and no canvas frame hears of it", () => {
+  // 4a (S147): design_inspect's hidden load registers as an export window, so it gets the same rules.
+  const s = setup();
+  // The hidden window's own top frame: outside the main window, so only its registration makes it app context.
+  const page = frame(4200, null, `${ORIGIN}/pricing`);
+  const remove = s.network!.registry.addExportContents(42);
+  assert.equal(s.request({ url: "https://example.com/analytics.js", frame: page, webContentsId: 42, resourceType: "script" }), "cancel");
+  assert.equal(s.request({ url: `${ORIGIN}/src/main.tsx`, frame: page, webContentsId: 42, resourceType: "script" }), "pass");
+  s.flush();
+  assert.deepEqual(s.window().sent, [], "nothing is reported as a frame's blocked request");
+  remove();
+});
+
 /** Emits a chooser event with Electron 43's real arguments; serial has no frame, only its web contents. */
 function choose(s: ReturnType<typeof setup>, event: string, target: { frame?: Frame | null; contents?: { id: number } }) {
   let prevented = false;

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { formatDesignInspectAnswer } from "./app-frames/app-inspect-core.ts";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -2535,4 +2536,112 @@ test("3d: the live DESIGN.md bullet doesn't name design/tokens.css, and comes on
     assert.ok(promptSection(true, mode).endsWith(LIVE_DESIGN_MD_PROMPT_BULLET), mode);
     assert.ok(!promptSection(false, mode).includes(LIVE_DESIGN_MD_PROMPT_BULLET), mode);
   }
+});
+
+// ── 4a (S126, S147): design_inspect ──
+
+type InspectAppDep = NonNullable<ToolDeps["inspectApp"]>;
+const priceCard = {
+  selector: "main > section",
+  tag: "section",
+  text: "Pro plan",
+  rect: { x: 40, y: 120, w: 320, h: 200 },
+  crumbs: ["body"],
+  values: {
+    size: { width: 320, height: 200 },
+    font: { family: null, size: null, weight: null, lineHeight: null, tracking: null },
+    box: { padding: [null, null, null, null], display: null, gap: { row: null, column: null }, align: null, justify: null },
+    radius: [null, null, null, null],
+    color: null,
+    background: null,
+  },
+} as unknown as Parameters<typeof formatDesignInspectAnswer>[0]["result"]["elements"][number];
+
+/** A turn with design_inspect; `answer` stands in for the hidden load. */
+async function inspectTurn(t: test.TestContext, answer: InspectAppDep, more: Partial<ToolDeps> = {}) {
+  const harness = await setup(t, { designLive: true, apps: liveApps(), inspectApp: answer, ...more });
+  const placed = await harness.call("canvas_place_frame", { kind: "app", title: "Pricing", route: "/pricing" });
+  const tools = harness.turn("chat-1", { workspaceRoot: harness.workspace, designLive: true, apps: liveApps(), inspectApp: answer, inspect: async () => ({ text: "drawn" }), ...more });
+  const say = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+    const output = await tools.find((tool) => tool.name === name)!.execute(`call-${name}`, args as never, signal);
+    const first = output.content[0];
+    assert.ok(first && first.type === "text");
+    return first.text;
+  };
+  return { ...harness, tools, say, id: placed.frame.id as string };
+}
+
+test("4a: design_inspect reads an app frame's elements, printing only the sources main resolved", async (t) => {
+  const asked: unknown[] = [];
+  const { say, id } = await inspectTurn(t, async (input) => {
+    asked.push({ workspaceId: input.workspaceId, frameId: input.frame.id, target: input.target, limit: input.limit });
+    return {
+      matched: 2,
+      elements: [
+        { ...priceCard, source: { component: "PriceCard", owners: [], path: "src/PriceCard.tsx", line: 12 }, resolved: { path: "web/src/PriceCard.tsx", line: 12 } },
+        { ...priceCard, selector: "main > footer", source: { owners: [], path: "src/Footer.tsx", line: 3 } },
+      ],
+    };
+  });
+  const text = await say("design_inspect", { frameId: id, selector: "main > *", limit: 2 });
+  assert.deepEqual(asked, [{ workspaceId: "ws-1", frameId: id, target: { selector: "main > *" }, limit: 2 }]);
+  assert.match(text, new RegExp(`^Frame ${id}, /pricing at 1280×800 \\(light\\), a fresh load\\.`, "u"));
+  assert.ok(text.includes('"source": "web/src/PriceCard.tsx:12"'));
+  assert.equal(text.includes("src/Footer.tsx"), false, "an unresolved source isn't printed");
+});
+
+test("4a: design_inspect refuses a file frame toward canvas_inspect, and canvas_inspect an app frame toward design_inspect", async (t) => {
+  const { say, id, call } = await inspectTurn(t, async () => ({ matched: 0, elements: [] }));
+  const page = await call("canvas_place_frame", { kind: "file", path: "design/home.html", title: "Home" });
+  assert.equal(JSON.parse(await say("design_inspect", { frameId: page.frame.id, selector: "h1" })).message, "design_inspect reads live app frames. For a design page, use canvas_inspect.");
+  assert.equal(JSON.parse(await say("canvas_inspect", { frameId: id })).message, "canvas_inspect draws design pages. For a live app frame, use design_inspect.");
+});
+
+test("4a: design_inspect says why it couldn't read the page", async (t) => {
+  let error: "app-not-running" | "busy" | "not-settled" | "invalid-selector" | "no-page" | "unreadable" = "app-not-running";
+  const { say, id } = await inspectTurn(t, async () => ({ error }));
+  const expected = {
+    "app-not-running": "The app isn't running. Start it with design_app start.",
+    busy: "Another inspect is still running. Try again in a moment.",
+    "not-settled": "The page didn't finish loading in 30 s.",
+    "invalid-selector": "The selector isn't valid CSS.",
+    "no-page": "The page didn't load. Check that the route renders, then try again.",
+    unreadable: "The page's answer couldn't be read.",
+  } as const;
+  for (const [kind, message] of Object.entries(expected)) {
+    error = kind as typeof error;
+    assert.equal(JSON.parse(await say("design_inspect", { frameId: id, selector: "h1" })).message, message, kind);
+  }
+  assert.equal(JSON.parse(await say("design_inspect", { frameId: id, point: { x: 2000, y: 1 } })).message, "point must be inside the frame's 1280×800 viewport, in its CSS pixels.");
+});
+
+test("4a: the 11th design_inspect call in a turn refuses", async (t) => {
+  let ran = 0;
+  const { say, id } = await inspectTurn(t, async () => ((ran += 1), { matched: 0, elements: [] }));
+  for (let call = 0; call < 10; call += 1) assert.match(await say("design_inspect", { frameId: id, selector: "h1" }), /^Nothing matches "h1" on \/pricing\.$/u);
+  assert.match(JSON.parse(await say("design_inspect", { frameId: id, selector: "h1" })).message, /10 design_inspect calls/u);
+  assert.equal(ran, 10);
+});
+
+test("4a: an aborted turn rejects design_inspect without an answer", async (t) => {
+  const turn = new AbortController();
+  const { tools, id } = await inspectTurn(t, async (input) => {
+    turn.abort();
+    assert.equal(input.signal, turn.signal, "the turn's signal reaches the load");
+    const error = new Error("aborted");
+    error.name = "AbortError";
+    throw error;
+  });
+  await assert.rejects(tools.find((tool) => tool.name === "design_inspect")!.execute("c", { frameId: id, selector: "h1" } as never, turn.signal), (error: Error) => error.name === "AbortError");
+});
+
+test("4a: with no inspectApp (flag off, or a limited turn) there is no design_inspect and canvas_inspect's app text is today's", async (t) => {
+  const { call } = await setup(t, { designLive: true, apps: liveApps(), inspect: async () => ({ text: "drawn" }) });
+  const placed = await call("canvas_place_frame", { kind: "app", title: "Pricing", route: "/pricing" });
+  assert.equal((await call("canvas_inspect", { frameId: placed.frame.id })).message, "canvas_inspect can't open live app frames yet.");
+  const base = { chatId: "chat-1", workspaceRoot: "/w", store: {} as never, broadcast: () => undefined } as unknown as ToolDeps;
+  for (const deps of [base, { ...base, designLive: true, apps: liveApps() }]) {
+    assert.equal(createDesignCanvasTools(deps).some((tool) => tool.name === "design_inspect"), false);
+  }
+  assert.equal(createDesignCanvasTools({ ...base, designLive: true, apps: liveApps(), inspectApp: async () => ({ error: "busy" }) }).some((tool) => tool.name === "design_inspect"), true);
 });
