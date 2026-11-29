@@ -277,3 +277,32 @@ test("5a (S284): drift chips split only by DESIGN.md value or app root have thei
     "Remove Update code: spacing.md · in docs",
   ]);
 });
+
+test("5a (S285): drift chips whose values share 70 characters show where they differ, and chips that still read alike are numbered", () => {
+  const stack = '"Inter Display Variable", ui-sans-serif, system-ui, -apple-system, Bli';
+  assert.equal(stack.length, 70);
+  const base: DesignDriftChip = {
+    kind: "drift",
+    id: "d1",
+    appRoot: "web",
+    direction: "code",
+    token: "typography.body.fontFamily",
+    designValue: `${stack}nkMacSystemFont, Arial`,
+    cssVar: "--font-body",
+    liveValue: "Georgia, serif",
+    designMdPath: "web/DESIGN.md",
+  };
+  act(() => void addDesignElementChip(CHAT, "ws", base));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d2", designValue: `${stack}nkMacSystemFont, Helvetica` }));
+  // Two that differ only in a control character, which a label drops.
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d3", token: "colors.primary", cssVar: "--color-primary", designValue: "#1a1c1e", liveValue: "#1b1c1e" }));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d4", token: "colors.primary", cssVar: "--color-primary", designValue: "#1a1c1e", liveValue: "#1b1c1e\u200b" }));
+  render(<Row onFocusComposer={() => {}} />);
+  const removes = within(screen.getByRole("list", { name: "Design elements for Aiden" }))
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label") ?? "");
+  assert.equal(new Set(removes).size, 4, removes.join(" | "));
+  assert.match(removes[0]!, /Arial/u);
+  assert.match(removes[1]!, /Helvetica/u);
+  assert.deepEqual(removes.slice(2), ["Remove Update code: colors.primary (1 of 2)", "Remove Update code: colors.primary (2 of 2)"]);
+});
