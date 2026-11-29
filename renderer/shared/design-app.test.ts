@@ -498,6 +498,29 @@ test("a PEM private key spread over several lines is redacted whole", () => {
   assert.equal(lines[lines.length - 1], "crashed");
 });
 
+test("a read that starts inside a PEM key redacts the key's body up to its END, and keeps what follows", () => {
+  const body = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7", "kqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7MIIEvQIBADANBg", "Zm9vYmFyYmF6cXV4", "-----END PRIVATE KEY-----"];
+  // The 16 KiB tail began mid-line, after the BEGIN marker.
+  const lines = lastLogLines(`QIBADANBgkqhkiG9w0BAQEFAA\n${body.join("\n")}\nError: listen EADDRINUSE\ncrashed\n`, { fromMiddle: true });
+  const joined = lines.join("\n");
+  for (const secret of body.slice(0, 3)) assert.equal(joined.includes(secret), false, secret);
+  assert.match(joined, /REDACTED PRIVATE KEY/u);
+  assert.deepEqual(lines.slice(-2), ["Error: listen EADDRINUSE", "crashed"]);
+  // A PuTTY key whose header was before the read: everything up to its Private-MAC goes.
+  const putty = lastLogLines("xx\nPrivate-Lines: 1\nAAAAgQC3secretbody\nPrivate-MAC: 0123456789abcdef\ncrashed\n", { fromMiddle: true });
+  assert.equal(putty.join("\n").includes("AAAAgQC3secretbody"), false);
+  assert.deepEqual(putty, ["[REDACTED PRIVATE KEY]", "crashed"]);
+});
+
+test("a read that lands inside a key block too long to hold its BEGIN or END redacts the run of key lines", () => {
+  const row = (seed: number) => Array.from({ length: 64 }, (_, index) => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(index * 7 + seed) % 64]).join("");
+  const rows = Array.from({ length: 12 }, (_, index) => row(index));
+  const lines = lastLogLines(`dy in 300 ms\nready in 300 ms\n${rows.join("\n")}\n`, { fromMiddle: true });
+  const joined = lines.join("\n");
+  for (const secret of rows) assert.equal(joined.includes(secret), false);
+  assert.equal(lines[0], "ready in 300 ms");
+});
+
 test("a 4 090-byte line with a short secret is still at most 4 096 bytes after redaction, and the total stays at most 16 384", () => {
   const line = `${"x".repeat(4060)} token=abcdefghijklmnop`;
   const text = Array.from({ length: 8 }, () => line).join("\n");

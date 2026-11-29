@@ -1602,3 +1602,15 @@ Built 2026-11-29 on `t3/design-mode-v2-p4b`, stacked on 4a (`t3/design-mode-v2-p
 **Code review round 2** (on `d1f713ce9`, 1 major and 1 minor, both fixed, each with a test that fails on the old code):
 - `useAppFrameEvents` subscribes to main's frame events in a layout effect, like the bridge's listener. Main can tell a failed load the moment the iframe is in the page, which is before a passive effect subscribes, so the card never showed. This also made the -102 test flaky under load.
 - While a page card or the stuck card covers a live page, the iframe is `visibility: hidden`. It stays mounted, so a fix's `hmr` still arrives, and the card's surface is the opaque `bg-popover`.
+
+**PR #1015 review (Pullfrog, 3 findings, all fixed, each with a test that fails on the old code):**
+- **S151/S175 amendment: Linux folders are pinned.** The Linux walk opens each folder, roots too, with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` (`linuxPinFolder`). It watches only when the opened folder's real path (`readlink /proc/self/fd/N`) is the one expected, and it watches and lists through `/proc/self/fd/N`, so a `readdir` result can't be swapped for a link before the watch opens. A refused folder is skipped and doesn't end the app's watch. `followRename`'s walk goes through the same pin.
+  - inotify watches the inode, so swapping a folder after its watch opened doesn't move the watch.
+  - The pin is injectable as `pinFolder`; the unit tests use a real-filesystem stand-in off Linux, and the `/proc` path has its own Linux-only test.
+  - macOS and Windows keep their one recursive watch on a root confined as before.
+- **S162/S181 amendment: re-read the frame after resolving.** `designCanvas:appFrameError` re-reads the canvas after resolving the source. It stores the error only if the frame is still an app frame with the same app root and route. A frame that moved or left while its source resolved stores nothing.
+- **S188 amendment: a tail read can start inside a key.** `lastLogLines` handles that case (`redactKeyRemnants`, after the block redaction):
+  - an END with no BEGIN before it redacts everything up to it;
+  - a PuTTY `Private-MAC:` with no header before it does the same;
+  - a run of two or more base64 body lines (40 or more characters each) becomes `[REDACTED KEY MATERIAL]`, for a block too long to hold either marker;
+  - the marker gets its own line, so dropping a read's partial first line never drops it.
