@@ -1675,7 +1675,11 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       const found = root ? await resolveElementSource(root, { appRoot, path: at.path, ...(at.line !== undefined ? { line: at.line } : {}) }).catch(() => null) : null;
       if (found) source = found.line !== undefined ? `${found.path}:${found.line}` : found.path;
     }
-    if (run === null || errors.runOf(workspaceId, appRoot) !== run || !latest()) return "ok";
+    if (run === null) return "ok";
+    // The canvas may have moved or removed the frame while the source resolved (PR #1015 review).
+    const now = (await deps.store.get(asked.chat.id, { workspaceId })).doc.frames.find((entry) => entry.id === frame.id);
+    if (!now || now.kind !== "app" || now.appRoot !== appRoot || (now.route ?? "/") !== report.route) return "ok";
+    if (errors.runOf(workspaceId, appRoot) !== run || !latest()) return "ok";
     errors.report(workspaceId, frame.id, {
       route: report.route,
       error: { origin, message, ...(source ? { source } : {}), ...(more !== undefined && more > 0 ? { more } : {}), appRoot },

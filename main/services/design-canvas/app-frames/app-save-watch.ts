@@ -53,6 +53,12 @@ export type DesignAppSaveWatcherDeps = {
   platform: NodeJS.Platform;
   watch?: WatchFn;
   listDirectory?(folder: string): Promise<DirectoryEntry[]>;
+  /**
+   * Linux: opens a folder without following a link and names what it opened.
+   * The walk watches and lists through `watchPath`, so a folder swapped for a
+   * link after its parent was listed is never what gets watched (PR #1015 review).
+   */
+  pinFolder?(folder: string): Promise<PinnedFolder>;
   workspaceRoot(workspaceId: string): Promise<string | null>;
   /** Workspace-relative alias folders from a mock app's `aiden.mock.json`, checked as S174 says. */
   readMockAliases(appRootAbsolute: string): Promise<string[]>;
@@ -66,6 +72,25 @@ export type DesignAppSaveWatcherDeps = {
 
 const defaultWatch: WatchFn = (folder, options, listener) =>
   fsWatch(folder, { recursive: options.recursive, persistent: false }, (event, filename) => listener(event, typeof filename === "string" ? filename : null));
+
+/** A folder held open: a path that reaches exactly that folder, and its real path. */
+export type PinnedFolder = { watchPath: string; real: string; close(): Promise<void> };
+
+/**
+ * Linux: `O_DIRECTORY | O_NOFOLLOW` refuses a link in the last segment, and
+ * `/proc/self/fd/N` reaches the folder that was opened, whatever its path
+ * becomes. Its link names the real path, so a parent swapped for a link shows too.
+ */
+export async function linuxPinFolder(folder: string): Promise<PinnedFolder> {
+  const handle = await fs.open(folder, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+  try {
+    const watchPath = `/proc/self/fd/${handle.fd}`;
+    return { watchPath, real: await fs.readlink(watchPath), close: () => handle.close() };
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
 
 async function defaultListDirectory(folder: string): Promise<DirectoryEntry[]> {
   const entries = await fs.readdir(folder, { withFileTypes: true });
@@ -163,6 +188,7 @@ export async function readMockAliases(appRootAbsolute: string): Promise<string[]
 export class DesignAppSaveWatcher {
   private readonly watchFn: WatchFn;
   private readonly listDirectory: (folder: string) => Promise<DirectoryEntry[]>;
+  private readonly pinFolder: ((folder: string) => Promise<PinnedFolder>) | null;
   private readonly now: () => number;
   private readonly apps = new Map<string, AppWatch>();
   /** Each app's last seen phase, for S181's run edges. */
@@ -173,6 +199,7 @@ export class DesignAppSaveWatcher {
   constructor(private readonly deps: DesignAppSaveWatcherDeps) {
     this.watchFn = deps.watch ?? defaultWatch;
     this.listDirectory = deps.listDirectory ?? defaultListDirectory;
+    this.pinFolder = deps.pinFolder ?? (deps.platform === "linux" ? linuxPinFolder : null);
     this.now = deps.now ?? Date.now;
   }
 
@@ -328,15 +355,32 @@ export class DesignAppSaveWatcher {
         this.giveUp(app, "cap");
         return false;
       }
-      if (!this.watchFolder(app, next.absolute, next.relative, next.depth, false)) return false;
-      if (next.depth >= APP_SAVE_WATCH_LIMITS.depth) continue;
-      let entries: DirectoryEntry[];
+      // Hold the folder itself, not its path: what is watched and listed is the folder
+      // whose real path is the one expected, never a link swapped in since its parent was listed.
+      let pinned: PinnedFolder | null = null;
+      if (this.pinFolder) {
+        try {
+          pinned = await this.pinFolder(next.absolute);
+        } catch {
+          continue;
+        }
+        if (!current() || pinned.real !== next.absolute) {
+          await pinned.close().catch(() => undefined);
+          if (!current()) return false;
+          continue;
+        }
+      }
+      const reach = pinned?.watchPath ?? next.absolute;
+      let entries: DirectoryEntry[] | null = null;
       try {
-        entries = await this.listDirectory(next.absolute);
-      } catch {
-        continue;
+        if (!this.watchFolder(app, next.absolute, next.relative, next.depth, false, reach)) return false;
+        if (next.depth >= APP_SAVE_WATCH_LIMITS.depth) continue;
+        entries = await this.listDirectory(reach).catch(() => null);
+      } finally {
+        await pinned?.close().catch(() => undefined);
       }
       if (!current()) return false;
+      if (entries === null) continue;
       for (const entry of entries) {
         if (!entry.isDirectory || entry.isSymbolicLink) continue;
         const childRelative = joinRelative(next.relative, entry.name);
@@ -347,11 +391,11 @@ export class DesignAppSaveWatcher {
     return true;
   }
 
-  private watchFolder(app: AppWatch, absolute: string, relative: string, depth: number, recursive: boolean): boolean {
+  private watchFolder(app: AppWatch, absolute: string, relative: string, depth: number, recursive: boolean, reach = absolute): boolean {
     if (app.closed) return false;
     let handle: WatchHandle;
     try {
-      handle = this.watchFn(absolute, { recursive, persistent: false }, (event, filename) => this.event(app, absolute, relative, depth, event, filename));
+      handle = this.watchFn(reach, { recursive, persistent: false }, (event, filename) => this.event(app, absolute, relative, depth, event, filename));
     } catch (error) {
       this.giveUp(app, codeOf(error));
       return false;
