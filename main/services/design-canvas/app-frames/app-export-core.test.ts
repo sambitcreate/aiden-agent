@@ -109,6 +109,14 @@ test("the export window is registered for the render's life and unregistered on 
     /crashed/u,
   );
   assert.equal(registry.isExportContents(9), false);
+  // A plain function that throws before returning its promise is unregistered too.
+  await assert.rejects(
+    withAppExportRegistration(registry, 9, () => {
+      throw new Error("threw at once");
+    }),
+    /threw at once/u,
+  );
+  assert.equal(registry.isExportContents(9), false);
   let fire: (() => void) | undefined;
   let cancelled = 0;
   const pending = withAppExportRegistration(registry, 9, () => new Promise<never>(() => undefined), {

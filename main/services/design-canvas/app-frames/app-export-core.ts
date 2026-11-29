@@ -176,7 +176,8 @@ export async function withAppExportRegistration<T>(
       caller.addEventListener("abort", onAbort, { once: true });
     }
   });
-  const running = work(inner.signal);
+  // Started inside a promise, so a `work` that throws before returning one still cleans up.
+  const running = Promise.resolve().then(() => work(inner.signal));
   // A late loadURL or executeJavaScript rejection after the race is decided is handled here.
   running.catch(() => undefined);
   try {

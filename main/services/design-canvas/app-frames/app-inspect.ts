@@ -216,8 +216,8 @@ export async function runDesignInspect(
   const { frame, signal } = input;
   if (frame.kind !== "app" || typeof frame.appRoot !== "string") return { error: "app-not-running" };
   const appRoot = frame.appRoot;
-  const origin = await runningAppOrigin(deps.servers, input.workspaceId, appRoot);
-  if (!origin) return { error: "app-not-running" };
+  // Checked before queueing, to refuse at once, and again once the slot is ours.
+  if (!(await runningAppOrigin(deps.servers, input.workspaceId, appRoot))) return { error: "app-not-running" };
   let release: () => void;
   try {
     release = await acquireAppInspectSlot(input.workspaceId, signal);
@@ -226,8 +226,13 @@ export async function runDesignInspect(
     throw error;
   }
   try {
+    // The app may have stopped or moved port while this call waited: a freed
+    // port could now be another local service, so the origin is read again.
+    const origin = await runningAppOrigin(deps.servers, input.workspaceId, appRoot);
+    if (!origin) return { error: "app-not-running" };
     // A page that loads while its origin's workers are cleared could lose its own (S76).
     await deps.servers.clearSettled?.(origin).catch(() => undefined);
+    if (signal?.aborted) throw abortError();
     const viewport = frame.viewport ?? APP_DEFAULT_VIEWPORT;
     let text: string;
     try {
@@ -246,8 +251,10 @@ export async function runDesignInspect(
         deps.inspectWindow,
       );
     } catch (error) {
+      // A stopped turn is an abort wherever it landed, the zoom gate included,
+      // whose own refusal isn't an AbortError.
+      if (signal?.aborted) throw error instanceof Error && error.name === "AbortError" ? error : abortError();
       if (error instanceof AppExportTimeout) return { error: "not-settled" };
-      if (error instanceof Error && error.name === "AbortError") throw error;
       return { error: "no-page" };
     }
     const parsed = parseAppInspectProbe(text);

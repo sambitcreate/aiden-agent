@@ -67,6 +67,11 @@ test("hidden segments, node_modules and credential paths refuse even when the fi
   for (const file of [".env.js", ".git/config.js", "src/.private/a.tsx", "node_modules/x/index.js", "web/node_modules/y/index.js"]) {
     assert.equal(await resolveElementSource(root, { appRoot: ".", path: file }), null, file);
   }
+  // macOS and Windows folders ignore case, so an upper-cased spelling reaches the same folder.
+  for (const file of ["NODE_MODULES/x/index.js", "web/Node_Modules/y/index.js"]) {
+    assert.equal(await resolveElementSource(root, { appRoot: ".", path: file }), null, file);
+    assert.equal(await resolveElementSource(root, { appRoot: ".", path: file, base: "workspace" }), null, file);
+  }
   // Whatever isProtectedCredentialPath matches is refused: a secrets folder is on its list.
   for (const file of ["src/secrets/token.ts"]) {
     assert.equal(await resolveElementSource(root, { appRoot: ".", path: file, base: "workspace" }), null, file);

@@ -15,6 +15,7 @@ import {
   runDesignInspect,
   type AppInspectWindow,
 } from "./app-inspect.ts";
+import { createDesignZoomGate } from "../zoom-gate.ts";
 
 const ORIGIN = "http://127.0.0.1:5173";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -234,4 +235,61 @@ test("an app that isn't running refuses before any window opens", async () => {
   );
   assert.deepEqual(answer, { error: "app-not-running" });
   assert.equal(opened, 0);
+});
+
+test("a turn stopped while the inspect waits behind a 2× export rejects as an abort, not as a page that didn't load", async () => {
+  const gate = createDesignZoomGate();
+  const leaveExport = await gate.enter(2);
+  const turn = new AbortController();
+  let opened = 0;
+  const pending = runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: ".card" }, limit: 1, signal: turn.signal },
+    {
+      servers: servers(),
+      registry: () => ({ addExportContents: () => () => undefined, lastExportRequest: () => undefined }),
+      inspectWindow: { createWindow: () => ((opened += 1), fakeWindow().window), zoomGate: gate },
+      resolveSource: async () => null,
+    },
+  );
+  await tick();
+  turn.abort();
+  await assert.rejects(pending, isAbort);
+  assert.equal(opened, 0);
+  leaveExport();
+  assert.equal(appInspectQueuedWorkspaces(), 0);
+});
+
+test("a call that waited for its turn while the app stopped answers app-not-running and opens no window", async () => {
+  const live = servers();
+  let phase: "running" | "stopped" = "running";
+  const snapshot = await live.apps.snapshot();
+  const changing = {
+    ...live,
+    apps: {
+      ...live.apps,
+      snapshot: async () => ({
+        ...snapshot,
+        apps: snapshot.apps.map((app) => (phase === "running" ? app : { workspaceId: app.workspaceId, appRoot: app.appRoot, source: app.source, frameworkLabel: app.frameworkLabel, phase, since: 2, revision: 2 })),
+      }),
+      appForOrigin: (origin: string) => (phase === "running" ? live.apps.appForOrigin(origin) : undefined),
+    },
+  };
+  const holding = await acquireAppInspectSlot("ws-1");
+  let opened = 0;
+  const pending = runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: ".card" }, limit: 1 },
+    {
+      servers: changing as never,
+      registry: () => ({ addExportContents: () => () => undefined, lastExportRequest: () => undefined }),
+      inspectWindow: { createWindow: () => ((opened += 1), fakeWindow().window), zoomGate: openGate, quietMs: 1 },
+      resolveSource: async () => null,
+    },
+  );
+  await tick();
+  phase = "stopped";
+  holding();
+  assert.deepEqual(await pending, { error: "app-not-running" });
+  assert.equal(opened, 0, "the freed port is never loaded");
+  assert.deepEqual(live.cleared, []);
+  assert.equal(appInspectQueuedWorkspaces(), 0);
 });

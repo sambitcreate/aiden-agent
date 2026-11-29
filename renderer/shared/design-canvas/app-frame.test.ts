@@ -98,7 +98,7 @@ test("isAppSourcePath accepts only bounded relative POSIX paths", () => {
 });
 
 test("isAppSourcePath refuses node_modules anywhere, hidden segments and colons", () => {
-  for (const path of ["design-app/node_modules/react/index.js", "web/node_modules/x", ".env", ".git/config", "src/.secret/x.tsx", "ws:src/App.tsx", "c:/x.tsx"]) {
+  for (const path of ["design-app/node_modules/react/index.js", "web/node_modules/x", ".env", ".git/config", "src/.secret/x.tsx", "ws:src/App.tsx", "c:/x.tsx", "NODE_MODULES/react/index.js", "web/Node_Modules/x/a.js"]) {
     assert.equal(isAppSourcePath(path), false, path);
   }
   assert.equal(isAppSourcePath("app/(marketing)/page.tsx"), true);

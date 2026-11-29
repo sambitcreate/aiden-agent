@@ -255,7 +255,8 @@ export function isAppSourcePath(value: unknown): value is string {
   // A colon would let a raw `ws:` stamp or a `scheme:` form through (S142).
   if (value.includes("?") || value.includes("#") || value.includes(":")) return false;
   if (/^(?:@fs|@id)(?:\/|$)/u.test(value)) return false;
-  if (value.split("/").includes("node_modules")) return false;
+  // Lower-cased: macOS and Windows folders ignore case, so NODE_MODULES is the same folder.
+  if (value.split("/").some((segment) => segment.toLowerCase() === "node_modules")) return false;
   return isDesignRelativePath(value);
 }
 
