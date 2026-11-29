@@ -206,7 +206,6 @@ export function useFrameTokenSet(input: {
       if (hmrTimer !== null) clearTimeout(hmrTimer);
     };
     // The scheme is followed through its event (S264), not as a dependency.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [available, chatId, frameId, appRoot, withFrequency, api, request]);
 
   if (!available) return UNAVAILABLE;
