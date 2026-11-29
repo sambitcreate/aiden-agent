@@ -20,6 +20,17 @@
 >
 > New decisions S340–S345.
 
+> **Revision 3 (2026-11-29), after review-p5c-plan round 2** (Gemini: 0 blockers, 4 majors, 3 minors; the answers are in `review-p5c-plan-2-response.md`). Merged `origin/t3/design-mode-v2-p5b` at `c02e3e85f` (which holds 5a at `8c817442f`). The changes:
+> - Adopt's success reply is no longer dropped as stale because its own frame is gone, and every `changed` carries a fresh plan (S346).
+> - Refusals follow the data they need (S347).
+> - The rollback helpers live in the ledger service, the redo confines its files and closes the handle before Trash moves, and Task 4 wires the new deps so every task type-checks.
+> - `useAppAdopt` takes `revision` and `announce`, and Cancel works while adopting.
+> - The popover's anchor and gating are specified (S348).
+> - `checkAbsent` handles case-only folder names, Adopt's error mapping is stated, and there's a write test hook (S349).
+> - The decision ranges and S335's wording are fixed.
+>
+> New decisions S346–S349.
+
 **Goal:** the person can ask for a few real directions of an app page, compare them live, and make one of them the page, behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`:
 - **Explore 3 directions.** An app frame's More menu adds an **Explore directions** chip to the composer and puts focus there. It doesn't send. Aiden writes up to three route copies (`/pricing-v2`…`-v4`), and they land beside the original in one group, all live.
 - **Directions stay together.** A direction Aiden writes now always joins its original's set, whether the turn's written-route placement or Aiden's own `canvas_place_frame` placed it first.
@@ -158,7 +169,7 @@ Line numbers drift as 5b moves. Task 0 rechecks each row with `rg -n`, and named
 
 ## Decisions
 
-All are **proposed**. They become spec amendments in Task 14. S244–S252 amend the 5a plan's outline entries with the same numbers. S330–S339 are new.
+All are **proposed**. They become spec amendments in Task 14. S244–S252 amend the 5a plan's outline entries with the same numbers. S330–S349 are new (S340–S349 from plan review rounds 1 and 2).
 
 ### S244 — Explore directions (amends the outline's S244 and §6.6.1)
 
@@ -186,7 +197,9 @@ All are **proposed**. They become spec amendments in Task 14. S244–S252 amend 
   - a small **Adopt** button in its header's actions, using the shared squircle `Button` (`size="small"`, `variant="muted"`), named "Adopt v<n> into <original route>". On a compact header (under 240 canvas px) it folds into More, as 3c folds Dark and Download.
   
   *Amends "on its header label (a button)":* the label stays plain text, because the title row is the frame's drag handle.
-- **Off when** the direction, its original, any direction frame (on any page) or any group Adopt would change (S335) is locked. The node context's `directionInfo(frameId)` answers this (S345). The menu item and the header button are both disabled, each inside a focusable wrapper `span` that carries the Tooltip "Unlock the frames first", because a disabled control gets no pointer events.
+- **Off when** the direction, its original, any direction frame (on any page) or any group Adopt would change (S335) is locked. The node context's `directionInfo(frameId)` answers this (S345). Both controls are then disabled, and each says why (S348):
+  - **The menu item** stays a plain disabled `DropdownMenuItem`, with a second line of muted text, "Unlock the frames first". `role="menu"` keeps only menu items as focus targets.
+  - **The header button** sits inside a focusable wrapper `span` that carries that text as a Tooltip, because a disabled button gets no pointer events.
 - **Lifecycle:** S343 covers the dialog's states, its opener and its focus.
 - **The plan first.** Choosing it takes a ticket (S336), flushes the pending save, and asks main for the plan (`designCanvas:appAdoptPlan`, S331). The dialog opens at once, as an anchored `alertdialog` `PopoverContent` like the Trash's. It shows "Checking the page files…" in a `role="status"` line until the plan arrives.
 - **The dialog**, named "Adopt v<n>", lists in plain text:
@@ -221,7 +234,7 @@ One main invoke, `designCanvas:appAdopt (chatId, {frameId, workspaceId, expect})
      
      Then it applies `adoptCanvasChange` (S335).
    - **`beforeWrite`** takes every file's lock with `lockAll` (de-duplicated, sorted, S334). Inside them it re-checks `stillFraming`, and that `writableWorkspace` is the same real path. Then, in order:
-     1. **Re-read the directions.** Every direction file is read again through `ownerBytes` with `{singleLink: true}`. Each digest must equal step 2's, or the answer is `changed` and nothing is written.
+     1. **Re-read the directions.** Every direction file is read again through `ownerBytes` with `{singleLink: true}`. Each digest must equal step 2's. Otherwise nothing is written, and the answer is S346's `changed` reply.
      2. **Open the original.** `rewriteConfinedFile` opens it and takes its `before` from the descriptor. Adopt checks the cap again with this `before`. If it's over, the handle is closed and the answer is `too-large`, with nothing written. A `before` that differs from step 2's is accepted and recorded: the person chose the direction, not the original's old bytes, and undo puts back what was really there.
      3. **Write `after`** through that descriptor, then close it (in a `finally`).
      4. **Trash the directions.** Each direction file goes to the Trash by path, in plan order, still under the locks taken in 1. No second read happens: 1's read was under the same locks, and S96's Trash-by-path window (Risk 2) is the same.
@@ -264,10 +277,13 @@ One main invoke, `designCanvas:appAdopt (chatId, {frameId, workspaceId, expect})
   - **A write that fails part-way** stops. The files already written back stay, because nothing is deleted. If the original was already rewritten, it's left as rewritten. The outcome names the file that failed, and lists in `left` the ones put back.
   - **Success** sets the state to `undone` and `revision` to the acting save's, as `writeBack` does.
 - **Redo** acts on a committed save, newer than the record, where none of `frameIds` is shown **and** every key in `routeKeys` is in that save's `redoneRoutes` (S330), while the state is `undone`. Under `lockAll`, after `canAct`:
+  - **Confine.** Each direction file goes through `deps.target(workspaceRoot, file)` first, which must answer `ok` with the absolute path the record expects, as `trashCopy` checks today. A mismatch is `changed`. The read and the Trash move use that `target.absolute`.
   - **Check first.**
     - The original's digest, read through the descriptor, must equal `beforeDigest`.
-    - Each direction file, read with `{singleLink: true}`, must match its recorded `digest`.
-  - **Act.** The original gets `after` through the descriptor, then each direction file goes to the Trash.
+    - Each direction file, read with `deps.readSingle` (`{singleLink: true}`), must match its recorded `digest`.
+    
+    A failed check closes the handle in a `finally` and changes nothing.
+  - **Act.** The original gets `after` through the descriptor, and the handle is **closed right after that write succeeds**, before any Trash move. Then each direction file goes to the Trash. A Trash failure therefore restores the original through S340's closed-handle path, which checks the digest is still `afterDigest`.
   - **A failure part-way** rolls back with `rollbackWhileLocked` (S340). The outcome's `unrestored` names any file it couldn't put back. The wording is S339's Adopt-failure sentences, never "were put back".
   - **Success** sets the state to `adopted` and `revision` to the acting save's.
 - **Hand removal is not redo.** The frames gone without that signal (the person removed the restored frames, or Aiden did) drop the record and change no file.
@@ -276,25 +292,34 @@ One main invoke, `designCanvas:appAdopt (chatId, {frameId, workspaceId, expect})
 
 ### S249 — Refusals (amends the outline's S249)
 
-Adopt is deterministic only when all of these hold. Otherwise `designCanvas:appAdoptPlan` answers the first refusal, in this order:
+Adopt is deterministic only when all of these hold. Otherwise `designCanvas:appAdoptPlan` answers the first refusal. The order follows what each check needs: the walk first, then the bytes (S347).
 1. `unavailable`: the gates in S247's step 1.
 2. `not-found`: the frame isn't on the stored canvas, or isn't an app frame with a route.
 3. `not-direction`: `directionOf` is null.
 4. `locked`: any frame Adopt would remove, the original, or any group it would refit or dissolve, on any page (S335).
-5. The owner walk's own refusals, for the original and for every direction page path: `no-file` (no walk), `config-router`, `truncated`, then `ownerOf`'s `dynamic`, `layout`, `no-file` and `several-files`.
-6. `convention`: the original's and the adopted direction's owners use different route conventions.
-7. `relative-imports`: `relativeImportsMoved(directionText, dirname(direction), dirname(original), kind)`.
-8. `special-files`: Next App Router only, when the direction's folder differs from the original's and holds a `layout`, `template`, `loading`, `error` or `not-found` file (`adoptSpecialFilesLost`). Adopting would lose them, so the page wouldn't look as it did.
-9. `route-literal`: for TanStack, `rewriteTanstackLiteral(bytes, directionId, originalId)`, and if that refuses, `rewriteTanstackLiteral(bytes, originalId, originalId)`. A copy that still names the original's id is accepted unchanged. Anything else refuses.
-10. `not-regular`, `too-large` and `io` from the reads of the original and **every** direction, through `ownerBytes` with `{singleLink: true}` (S341). A file that is a link, or has `nlink > 1`, is `not-regular`. `too-large` covers both S247's step 3 limits.
-11. `several-files` when two of the resolved owner files, the original's or any direction's, are the same `appRelPath`. The comparison is case-folded on macOS. This guards `lockAll` and the Trash against acting twice on one file.
+5. **The owner walk** (`adoptOwners`), for the original and for every direction page path:
+   - `no-file` when there's no walk;
+   - `config-router` and `truncated`;
+   - then `ownerOf`'s `dynamic`, `layout`, `no-file` and `several-files`;
+   - then `several-files` when two of the resolved owner files, the original's or any direction's, are the same `appRelPath`, case-folded when `caseInsensitive`. This guards `lockAll` and the Trash against acting twice on one file.
+6. `convention`: the original's and the **adopted** direction's owners use different route conventions. Only the adopted direction's code moves into the original, so the other directions are only trashed and may use any convention.
+7. `special-files`: Next App Router only, when the adopted direction's folder differs from the original's and holds a `layout`, `template`, `loading`, `error` or `not-found` file (`adoptSpecialFilesLost`). This needs only the walk's siblings. Adopting would lose those files, so the page wouldn't look as it did.
+8. **The reads** of the original and **every** direction, through `ownerBytes` with `{singleLink: true}` (S341), each within `DESIGN_SOURCE_MAX_BYTES`:
+   - `no-file` for a file that's gone;
+   - `not-regular` for a link, `nlink > 1` or not a regular file;
+   - `too-large` for a file over the cap;
+   - `io` for anything else.
+9. **`adoptedBytes`** on the adopted direction's bytes:
+   - `relative-imports`: `relativeImportsMoved(directionText, dirname(direction), dirname(original), kind)`;
+   - then `route-literal`: for TanStack, `rewriteTanstackLiteral(bytes, directionId, originalId)`, and if that refuses, `rewriteTanstackLiteral(bytes, originalId, originalId)`. A copy that still names the original's id is accepted unchanged. Anything else refuses.
+10. `too-large`: `after` over `DESIGN_SOURCE_MAX_BYTES`, or the total kept over `ADOPT_LIMITS.keptBytes` (S247's step 3).
 
 The words reuse `pageActionMessage` with a new `"adopt"` action ("…so this direction can't be adopted from here."), plus:
 - `not-direction`: "This frame isn't a direction of a page on this canvas.";
 - `convention`: "This direction and its page are made by different kinds of route files.";
 - `changed`: "The page's files changed since you opened this. Check again.".
 
-The ask set (S250) is every refusal in 5–11 except `io`.
+The ask set (S250) is every refusal in 5–10 except `io`.
 
 ### S250 — Ask Aiden to adopt (keeps the outline's S250)
 
@@ -382,6 +407,7 @@ The ask set (S250) is every refusal in 5–11 except `io`.
   - **Linux:** the folder is held with `openHeldFolder`. The file opens through `/proc/self/fd/<N>/<name>` with `O_RDWR | O_NONBLOCK | O_NOFOLLOW`, so the name is looked up in the held inode.
   - **Any other platform:** `{ok: false, reason: "unavailable"}`, with no by-path fallback.
   - **Errors map** as follows: `ELOOP` gives `link`; `EISDIR` gives `not-regular` (`O_RDWR` refuses a folder at open, unlike `readRegularFileBytes`' `O_RDONLY`); `ENOENT` gives `missing`; anything else gives `io`.
+  - **Adopt's words.** Adopt maps these to its refusals as `ownerBytes` does (`design-canvas.ts:1254-1259`): `link` and `outside` become `not-regular`, `missing` becomes `no-file`, and `unavailable` and `io` stay as they are (S349).
   - **The platform branch.** `holds()` and `openHeldFolder` take a `byHandle: boolean` argument in place of the module's `BY_HANDLE` constant. The existing callers pass `process.platform === "linux"`, and `rewriteConfinedFile` passes `options.platform === "linux"`, so a test can drive either branch.
 - **Checks on the descriptor**, before any byte is written:
   - `fstat` gives `isFile()`;
@@ -402,7 +428,7 @@ The ask set (S250) is every refusal in 5–11 except `io`.
 - `PageLedgerRecord` gains `PageAdoptRecord`, and each record answers `files()`: one file for `copy` and `trash`, and the original plus the trashed files for `adopt`.
 - **`record`** drops every other record of the workspace that shares any file with the new one. That's 3c's "replace by file", widened to sets.
 - **The 16-record cap** is unchanged. An adopt record counts once, and keeps at most 4 MiB of bytes. Adopt refuses `too-large` past that, before anything changes (S247's step 3).
-- **Locks.** A new `lockAll(absolutes, task)` takes each `withFileLock` nested, over `[...new Set(absolutes)].sort()`: de-duplicated, because `withFileLock` isn't re-entrant and a repeated path would wait on itself forever, and sorted by code unit. Both the handler and the ledger use it for adopt, so two adopts that share a file can't deadlock. S249's 11th refusal keeps two distinct owners from naming one file. Code running inside `lockAll` never calls `lockAll` or `withFileLock` again for these files (S340). Single-file actions keep `lock`.
+- **Locks.** A new `lockAll(absolutes, task)` takes each `withFileLock` nested, over `[...new Set(absolutes)].sort()`: de-duplicated, because `withFileLock` isn't re-entrant and a repeated path would wait on itself forever, and sorted by code unit. Both the handler and the ledger use it for adopt, so two adopts that share a file can't deadlock. S249's 5th step keeps two distinct owners from naming one file. Code running inside `lockAll` never calls `lockAll` or `withFileLock` again for these files (S340). Single-file actions keep `lock`.
 - **The reconcile loop** keeps its order and its `revision` rule. An adopt record is skipped unless it is still `live`, as 3c's are.
 
 ### S335 — Adopt's canvas change (new; amends the outline's "the canvas")
@@ -411,7 +437,7 @@ The ask set (S250) is every refusal in 5–11 except `io`.
 - **Takes off** every app frame of that app root whose page path is in `directionPaths`, on every page.
 - **Comments and connectors.** Their comments go with `commentsWithoutFrames`, and connectors are re-synced with `syncConnectors`.
 - **Groups.** Only unlocked `kind: "group"` frames are changed; an artboard is never dissolved or refitted here. A locked group Adopt would change makes the mutator refuse `locked` (S249's 4).
-  - **Dissolved.** A group left holding one member or none is dissolved. The group frame goes, a lone survivor keeps its place with no `groupId`, and the group's id joins `removed`, so `commentsWithoutFrames` and `syncConnectors` drop what was attached to it.
+  - **Dissolved.** A group left holding one member or none is dissolved. The group frame goes, a lone survivor keeps its place with no `groupId`, and the group's id joins the set of deleted ids passed to `commentsWithoutFrames` and `syncConnectors`, so they drop what was attached to it. It is reported in `groups`, not `removed`.
   - **The set's own group** keeps two or more members (the original and its views) and is fitted with `fitGroupToMembers`, so it shrinks even when the person made it with ⌘D. The directions it framed are gone, and a group the width of eight frames around one would look broken.
   - **Any other group** that lost a member, such as one on another page, goes through `refitGroups`, which keeps a person's group size, as it does for every other removal.
 - **Kept.** The original, its views, and every other frame stay where they are, with the same ids.
@@ -423,14 +449,20 @@ The ask set (S250) is every refusal in 5–11 except `io`.
 - **The ticket.** `useAppAdopt` takes `adoptTicket(frameId)` = `{mount, openSeq, chatId, workspaceId, frameId, appRoot, route}` in the gesture's handler, before the flush or any await.
   - `mount` is a per-mount counter, so a canvas that unmounted and mounted again doesn't take an old answer.
   - `openSeq` goes up on every `openAdopt` and `closeAdopt`, so a plan for a dialog that was closed, or replaced by one on another direction, is dropped.
-- **A late answer** (the plan, or Adopt's reply) is used only while all of these hold:
-  - the hook is still mounted with the same `mount`;
-  - for the plan, `openSeq` is unchanged;
-  - the `chatId` and `workspaceId` props are unchanged;
-  - `latestDoc` still has `frameId` with the same app root and route.
-  
-  Otherwise the plan is dropped. For Adopt's reply only the toast is shown, **without** an Undo action (it would undo the wrong canvas), and with no focus, selection or dialog. Adopt doesn't depend on the dev server, so it isn't tied to an app run.
-- **Resets.** A change of `chatId` or `workspaceId` sets the dialog state to `null`. Unmounting clears the toast's pending timers.
+- **A late answer** is checked by its kind (S346).
+  - **A plan reply, or a `changed` reply with a plan** (either one fills the dialog) is used only while all of these hold:
+    - the hook is still mounted with the same `mount`;
+    - `openSeq` is unchanged;
+    - the `chatId` and `workspaceId` props are unchanged;
+    - `latestDoc` still has `frameId` with the same app root and route.
+    
+    Otherwise it's dropped.
+  - **Adopt's success or any other error reply** needs only the same `mount`, `chatId` and `workspaceId`. It doesn't check `frameId`, because main broadcasts Adopt's step, which removes the direction frame, before the invoke answers. The canvas may already show that, as `useAppPageActions`' Trash reply allows (`app-page-actions.ts:268-272`).
+  - **A stale success** shows the toast **without** an Undo action (it would undo the wrong canvas), and with no focus, selection or dialog.
+  - Adopt doesn't depend on the dev server, so it isn't tied to an app run.
+- **Cleanup.** `dimming` and `busy` are cleared in a `finally` whatever the reply, stale or not.
+- **Resets.** A change of `chatId` or `workspaceId` sets the dialog state to `null` and clears `dimming`. Unmounting clears the toast's pending timers.
+- **The pending-revision watch.** Adopt's Undo is offered only once the canvas shows Adopt's revision as its own step, as for the Trash. The watch runs in a `useLayoutEffect` keyed on the `revision` prop (`doc.revision`), as `useAppPageActions`' is, because changing `latestDoc.current` re-runs nothing.
 - **Busy.** One Adopt per set original at a time. A second press while one runs does nothing. The direction frames dim through Adopt's own `dimming` set until the reply (S345).
 - **Listeners.** These become layout effects, as every mount-bound listener is (4b round 2, S302):
   - the adopt toast's pending-revision watch;
@@ -466,6 +498,7 @@ The ask set (S250) is every refusal in 5–11 except `io`.
 
 ### S340 — Rollback by who holds the locks (new; amends S247's step 5 and S248)
 
+- **Where it lives.** `rollbackWhileLocked`, `lockAllWith(lock, absolutes, task)` and the `AdoptProgress` type are exported from `main/services/design-canvas/app-page-ledger.ts`, a service, so the ledger's redo and the handler's Adopt share them. The handler never exports anything the ledger needs. `rollbackWhileLocked(progress, {rewrite, write})` takes its file operations as arguments, and the handler passes the same ones it gives the ledger.
 - **Two contexts.** `withFileLock` is a per-path promise chain and isn't re-entrant, so rollback has two entry points.
   - **`rollbackWhileLocked(state)`** runs inside `beforeWrite`, or inside a ledger action, while `lockAll` is held. It never takes a lock.
   - **`lockAll(files, () => rollbackWhileLocked(state))`** runs only after `store.update` has thrown, outside `beforeWrite`.
@@ -477,7 +510,7 @@ The ask set (S250) is every refusal in 5–11 except `io`.
 - **Each trashed file** is written back with `writeConfinedFile` (`wx`, `create: true`). An `exists` or failure names it in `unrestored`.
 - **Nothing is ever unlinked, renamed or removed.**
 
-### S341 — Single-link reads (new; amends S249's 10th refusal)
+### S341 — Single-link reads (new; amends S249's reads, step 8)
 
 - `readRegularFileBytes(file, cap, options?: {singleLink?: boolean})` also refuses `not-regular` when `singleLink` is set and `fstat`'s `nlink !== 1`.
 - `ownerBytes` passes it through. Adopt's plan, Adopt, and the ledger's redo read every file with `{singleLink: true}`, because trashing one name of a hard-linked file would leave its bytes at another path the person didn't choose.
@@ -490,20 +523,23 @@ The ask set (S250) is every refusal in 5–11 except `io`.
   - a missing **last** folder, or a missing file, is `"absent"`, so S338's undo can make the folder again;
   - a missing folder higher up is `"io"`;
   - a file at the path, or a non-folder where the last folder should be, is `"exists"`;
+  - on a case-insensitive volume, a last folder that exists under another case (`Pricing-v2/` for `pricing-v2/`, found with `confinedTarget`'s `caseOnlyRename(parent, real)`) is `"exists"`, as `writeConfinedFile` would refuse it. A file whose name differs only in case is `"exists"` too;
+  - when the last folder is missing, its parent's `realpath` must still be inside the workspace's real path;
   - a link anywhere, or any other error, is `"io"`.
 - The ledger's dep is `checkAbsent`, not a boolean `absent`.
 
 ### S343 — The Adopt dialog's lifecycle (new; amends S246)
 
 - **States:** `checking` → `ready` | `refused` → `adopting` → closed, or back to `ready`.
-  - `adopting` keeps the dialog open with the confirm button disabled and labelled "Adopting…".
-  - A `changed` reply returns to `ready` with the new plan and a one-line `role="status"` "The page's files changed. Check the list again.".
+  - `adopting` keeps the dialog open with the confirm button disabled and labelled "Adopting…". Cancel and Esc still close the dialog, and closing bumps `openSeq`. The Adopt already sent still finishes in main, because it can't be recalled, and its reply is shown as a toast only (S336).
+  - A `changed` reply **with** a plan, while `openSeq` is unchanged, returns to `ready` with the new plan and a one-line `role="status"` "The page's files changed. Check the list again.".
+  - A `changed` reply without a plan can't come back, because main always recomputes it (S346). Any other error, or a `changed` reply that arrives after the dialog closed, closes the dialog if it's still open and shows `adoptMessage(error)` as a toast.
   - A success closes the dialog with `confirmed.current = true`.
   - Any other error closes the dialog and shows its toast.
 - **Cancel** is rendered in every state, so `onOpenAutoFocus` focuses it at once and focus stays on it from `checking` to `ready`/`refused`.
 - **Openers.**
   - **From More:** `onSelect` calls `openAdopt(frameId, "menu")`, which takes the ticket synchronously, and sets `opening.current = "adopt"`. The popover mounts from `DropdownMenuContent.onCloseAutoFocus`, as the Trash's does, so Radix can't move focus back to More after it opens.
-  - **From the header:** `onClick` calls `openAdopt(frameId, "header")`, and the popover opens anchored to the button.
+  - **From the header:** `onClick` calls `openAdopt(frameId, "header")`, and the popover opens at once, anchored to the header button (S348).
 - **Focus on close** returns to the opener: More's trigger, or the header button through a ref the header passes in. After a confirm it stays on the canvas.
 
 ### S344 — The Adopt request (new; amends S247's step 1 and S331)
@@ -520,6 +556,37 @@ The ask set (S250) is every refusal in 5–11 except `io`.
 
 - **Dimming.** `useAppAdopt` returns its own `dimming: ReadonlySet<string>` rather than writing `useAppPageActions`' private `trashing`. `design-canvas.tsx` gives the node context the union of `pageActions.trashing` and `adopt.dimming`, so Adopt ending never undims a Trash still running.
 - **Direction lookup.** `DesignNodeContextValue` gains `directionInfo(frameId): {n, originalRoute, locked} | null`, computed from the latest document with `directionOf` and S249's lock rule. `FrameActions` and `AppMoreMenu` get no `doc`, so this is how they know a frame is a direction and whether Adopt is off. It follows 5b's `firstLiveAppFrame`.
+
+## Decisions added by review round 2 (S346–S349)
+
+### S346 — Late replies by kind, and `changed` always carries a plan (new; amends S336, S343 and S247)
+
+- **Which checks apply.** The renderer checks each reply by what it does (S336).
+  - **A reply that fills the dialog** (a plan, or `changed` with a plan) needs the mount, `openSeq`, chat, workspace and a still-present `frameId`.
+  - **Adopt's success or other error** needs only the mount, chat and workspace. Main broadcasts the step that removes `frameId` before the invoke answers, the same order `appPageTrash` uses (`design-canvas.ts:1524-1540`), so a frame check would make every quick success look stale.
+- **Main always sends a plan with `changed`.** Every `changed` answer from `appAdopt`, from the mutator's set check or from `beforeWrite`'s re-read, recomputes the plan from the latest stored canvas and a new walk.
+  - If that plan is valid, the answer is `{error: "changed", plan}`.
+  - If the new state refuses (say `not-direction`, `locked` or `not-regular`), the answer is `{error: <that refusal>}` instead.
+- **What the renderer does with it.** `changed` with a plan and an unchanged `openSeq` goes back to `ready`. Anything else closes the dialog and shows the toast (S343).
+
+### S347 — Refusals in the order their data allows (new; amends S249)
+
+- **The order** is gates, then walk-only checks (owners, de-duplication, `convention`, `special-files`), then the reads, then `adoptedBytes` (`relative-imports`, `route-literal`), then the size totals. This matches `appPageVariant`, which reads before it rewrites.
+- **`adoptOwners`** takes `adoptedPath`, because `convention` concerns only the adopted direction. It also takes `caseInsensitive` (default: macOS), so the case-fold branch is tested on every host.
+
+### S348 — The Adopt popover's anchor and gating, and disabled reasons (new; amends S246 and S343)
+
+- **The anchor.** `AppMoreMenu`'s Adopt popover uses `<PopoverAnchor virtualRef={opener === "header" ? headerTrigger : trigger} />`, not `asChild`, so it sits under whichever control opened it.
+- **When it's open.** `adoptState?.frameId === frame.id && (adoptState.opener === "header" || layer === "adopt")`. For the menu opener, `layer` becomes `"adopt"` only in `DropdownMenuContent.onCloseAutoFocus`, so the popover never mounts before Radix returns focus from the menu.
+- **Disabled reasons.**
+  - **In the menu,** the reason is a muted second line in the disabled item, so the menu holds only `menuitem`s.
+  - **On the header,** it's a Tooltip on a focusable `span` around the disabled button.
+
+### S349 — `checkAbsent` case folding, Adopt's error mapping and the write test hook (new; amends S333 and S342)
+
+- **`checkAbsent`.** On a case-insensitive volume, a last folder that exists under another case answers `"exists"`, using `caseOnlyRename` as `confinedTarget` does. A missing last folder needs its parent's real path inside the workspace.
+- **Adopt's error mapping.** `rewriteConfinedFile`'s `link` and `outside` become `not-regular`, and `missing` becomes `no-file`, matching `ownerBytes`.
+- **The test hook.** `rewriteConfinedFile` takes a tests-only `handleWrite` wrapper, so Task 3 can make a short write or a throw after the first call on a real file.
 
 ## Dependencies on 5a and 5b
 
@@ -558,9 +625,12 @@ export function joinAppVariant(doc: DesignCanvas, original: DesignFrame, frameId
 // main/services/design-canvas/app-server/app-adopt-core.ts (new, pure)
 export type AdoptRefusal = AppPageRefusal | "unavailable" | "not-found" | "not-direction" | "locked" | "convention" | "changed" | "io";
 export type AdoptOwners = { original: OwnerFile; directions: { path: string; n: number; owner: OwnerFile }[] };
-export function adoptOwners(walk: Pick<RouteFileWalk, "files" | "layouts" | "truncated" | "configRouter">, originalPath: string, directionPaths: readonly { path: string; n: number }[]): AdoptOwners | { refused: AdoptRefusal };   // S249 5–6
-export function adoptSpecialFilesLost(original: OwnerFile, direction: OwnerFile, directionSiblings: readonly string[]): boolean;   // S249 8
-export function adoptedBytes(input: { original: OwnerFile; direction: OwnerFile; bytes: Buffer; text: string }): { bytes: Buffer } | { refused: "relative-imports" | "route-literal" };   // S249 7, 9
+export function adoptOwners(walk: Pick<RouteFileWalk, "files" | "layouts" | "truncated" | "configRouter">, input: {
+  originalPath: string; adoptedPath: string; directionPaths: readonly { path: string; n: number }[];
+  caseInsensitive?: boolean;   // default process.platform === "darwin"; tests pass both values on any host
+}): AdoptOwners | { refused: AdoptRefusal };   // S249 5–6; AdoptOwners.adopted names the adopted direction
+export function adoptSpecialFilesLost(original: OwnerFile, direction: OwnerFile, directionSiblings: readonly string[]): boolean;   // S249 7
+export function adoptedBytes(input: { original: OwnerFile; direction: OwnerFile; bytes: Buffer; text: string }): { bytes: Buffer } | { refused: "relative-imports" | "route-literal" };   // S249 9
 export const ADOPT_LIMITS = { keptBytes: 4 * 1024 * 1024, directions: 8 } as const;
 
 // main/services/design-canvas/app-server/app-page-files.ts
@@ -570,7 +640,9 @@ export function readRegularFileBytes(file: string, cap: number, options?: { sing
 export function checkAbsent(workspaceReal: string, workspaceRelPath: string, options?: { fs?: Partial<PageFileFs> }): Promise<"absent" | "exists" | "io">;   // S342
 // holds() and openHeldFolder() take byHandle: boolean (S333)
 export function rewriteConfinedFile(workspaceReal: string, workspaceRelPath: string, cap: number,
-  options?: { fs?: Partial<PageFileFs>; platform?: NodeJS.Platform; race?: { afterOpen?(): Promise<void>; beforeWrite?(): Promise<void> } },
+  options?: { fs?: Partial<PageFileFs>; platform?: NodeJS.Platform; race?: { afterOpen?(): Promise<void>; beforeWrite?(): Promise<void> };
+    /** Tests only: wraps the handle's positional write, to make a short write or a throw after the first call (S349). */
+    handleWrite?(real: FileHandle["write"]): FileHandle["write"] },
 ): Promise<({ ok: true } & RewriteHandle) | { ok: false; reason: "outside" | "link" | "not-regular" | "too-large" | "missing" | "io" | "unavailable" }>;   // S333
 ```
 
@@ -591,6 +663,10 @@ export function recordFiles(record: PageLedgerRecord): string[];
 //   checkAbsent(workspaceRoot: string, file: string): Promise<"absent" | "exists" | "io">;   // S342
 //   readSingle(absolute: string): Promise<ReadResult>;   // readRegularFileBytes with { singleLink: true } (S341)
 // reconcile(workspaceId, chatId, doc, undoneRoutes, redoneRoutes = [])
+export type AdoptProgress = { originalFile: string; workspaceRoot: string; before: Buffer; afterDigest: string;
+  touched: boolean; handle: RewriteHandle | null; trashed: { file: string; bytes: Buffer; mode: number }[] };
+export function rollbackWhileLocked(progress: AdoptProgress, io: Pick<PageLedgerDeps, "rewrite" | "write">): Promise<string[]>;   // the unrestored files; never takes a lock (S340)
+export function lockAllWith<T>(lock: <R>(file: string, task: () => Promise<R>) => Promise<R>, absolutes: readonly string[], task: () => Promise<T>): Promise<T>;   // de-duplicated, sorted (S334)
 export type PageFileOutcome =
   | { chatId: string; file: string; n?: number; done: "trash" | "restore" | "adopt-undo" | "adopt-redo" }
   | { chatId: string; file: string; n?: number; failed: "trash" | "restore" | "adopt-undo" | "adopt-redo"; reason: "changed" | "exists" | "io"; left?: string[]; unrestored?: string[] };
@@ -608,7 +684,7 @@ export type DesignCanvasAppAdoptResult =
 // "designCanvas:appAdopt" (chatId, {frameId, workspaceId, expect: {original: string; trashed: string[]}})
 // appFrames deps gain: onDirectionAdopted?(): void
 // parseAdoptRequest(value: unknown): { frameId: string; workspaceId: string; expect: { original: string; trashed: string[] } }   // throws (S344)
-// rollbackWhileLocked(state: AdoptProgress): Promise<string[]>   // the unrestored files; never takes a lock (S340)
+// Uses rollbackWhileLocked and lockAllWith from app-page-ledger.ts (S340); it doesn't define them.
 // saveOptions → { undone, undoneRoutes, redoneRoutes, workspaceId }
 ```
 
@@ -631,6 +707,8 @@ export type AdoptState =
   | { frameId: string; opener: AdoptOpener; status: "refused"; error: AdoptRefusal }
   | null;
 export function useAppAdopt(input: { chatId: string; workspaceId: string; latestDoc: React.RefObject<DesignCanvas>;
+  revision: number;                                        // doc.revision; keys the pending-revision layout effect (S336)
+  announce(text: string): void;                            // passed to addAdoptChip by askAidenToAdopt
   flush(): Promise<boolean>; undo(): void; select(ids: string[]): void; focusCanvas(options?: { unlessMoved?: boolean }): void }): {
   openAdopt(frameId: string, opener: AdoptOpener): void;   // ticket, flush, plan (S343)
   adoptState: AdoptState;
@@ -825,6 +903,9 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
   - `"adoptSpecialFilesLost: app/pricing-v2/layout.tsx beside the direction is lost; in the original's own folder nothing is; other conventions never"`;
   - `"a file with no route call is taken as is, even when it doesn't tokenize"` (3c's own rule, through `adoptedBytes`);
   - `"two directions, or a direction and the original, resolving to the same file (case-folded on macOS) refuse several-files"`.
+  - `"with caseInsensitive true, Pricing-v2.tsx and pricing-v2.tsx collide; with false they don't"` (both values on any host);
+  - `"a non-adopted direction in another convention doesn't refuse convention; the adopted one does"`;
+  - `"a direction that both imports ./Cards and is a link refuses not-regular (the read comes before adoptedBytes)"` (through the handler in Task 6).
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-server/app-adopt-core.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S249 says.
 - [ ] **Step 4: Run.** Expected: PASS. Register it, run `npm run test:ci-policy`, and commit `feat(design): the Adopt file plan (5c)`.
@@ -864,6 +945,8 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"a missing folder above it is io"`;
     - `"a file at the path is exists"`;
     - `"a link at the last folder is io"`.
+    - `"on a case-insensitive volume, Pricing-v2/ for pricing-v2/page.tsx is exists"` (skipped with a reason on a case-sensitive host);
+  - `"handleWrite making every call write half still ends with the full new bytes"` (the `handleWrite` hook, S349).
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-server/app-page-files.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S333 says.
 - [ ] **Step 4: Run** on the host. Expected: PASS. Commit `feat(design): a race-safe in-place page file write (5c)`.
@@ -871,7 +954,12 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
 ### Task 4: The ledger's `adopt` record
 
 **Files:**
-- Modify: `main/services/design-canvas/app-page-ledger.ts` (S248, S334: `PageAdoptRecord`, `recordFiles`, `record` drops sharers, `lockAll`, `rewrite` and `absent` deps, `reconcile`'s `redoneRoutes`, the new outcomes)
+- Modify: `main/services/design-canvas/app-page-ledger.ts` (S248, S334, S340):
+  - `PageAdoptRecord`, `recordFiles`, and `record` dropping records that share a file;
+  - the `lockAll`, `rewrite`, `checkAbsent` and `readSingle` deps;
+  - the exported `rollbackWhileLocked`, `lockAllWith` and `AdoptProgress`;
+  - `reconcile`'s `redoneRoutes`, and the new outcomes.
+- Modify: `main/handlers/design-canvas.ts`: the ledger's construction (`:578`) passes the four new deps in **this** task. `lockAll` is `lockAllWith(withFileLock, …)`, `rewrite` is `rewriteConfinedFile`, `checkAbsent` is Task 3's, and `readSingle` is `readRegularFileBytes` with `{singleLink: true}`. So `npx tsc --noEmit -p .` passes at this task's commit, and Task 6 only adds the handlers.
 - Test: extend `main/services/design-canvas/app-page-ledger.test.ts`
 
 **Interfaces:**
@@ -895,10 +983,12 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
   - `"⌘Z ⇧⌘Z ⌘Z as three queued saves ends undone, each step acting once, with the record's revision the last save's"`;
   - `"a redo whose rollback can't put a file back fails with unrestored naming it, and no left"`;
   - `"an adopt-undo outcome carries the record's n"`;
+  - `"a redo whose direction file now resolves elsewhere (a folder swapped for a link) is changed, and nothing is read or trashed through it"`;
+  - `"redo closes the original's handle before the first Trash move"` (an injected `rewrite` recording `close` before `trash`);
   - `"copy and trash records ignore redoneRoutes"`: 3c's redo-of-Trash still writes nothing.
 - [ ] **Step 2: Run** `npx tsx --test main/services/design-canvas/app-page-ledger.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S248 and S334 say.
-- [ ] **Step 4: Run.** Expected: PASS. Commit `feat(design): Adopt's undo and redo in the page-file ledger (5c)`.
+- [ ] **Step 4: Run** the suite and `npx tsc --noEmit -p .` (with `NODE_OPTIONS=--max-old-space-size=8192`). Expected: PASS, because the handler's ledger construction passes the new deps in this task. Commit `feat(design): Adopt's undo and redo in the page-file ledger (5c)`.
 
 ### Task 5: The redo signal on save
 
@@ -959,6 +1049,8 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"a canvas write failing after beforeWrite restores under new locks, and leaves an original edited meanwhile alone, naming it in unrestored"`;
     - `"malformed requests (no expect, trashed not an array, nine entries, a bad workspaceId) throw and read nothing"`;
     - `"expect.trashed with the right files in another order is changed"`.
+    - `"a changed whose new state refuses (the direction frame was locked meanwhile) answers locked, not changed"`;
+    - `"every changed answer carries a plan"` (across the mutator and `beforeWrite` paths).
 - [ ] **Step 2: Run** `npx tsx --test main/handlers/design-canvas.test.ts main/handlers/ipc-contract.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** as S247, S249 and S331 say.
 - [ ] **Step 4: Run.** Expected: PASS. Commit `feat(design): Adopt a direction into its page, in one undoable step (5c)`.
@@ -1060,6 +1152,9 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"an Adopt reply after a chat switch toasts without Undo and selects nothing"`;
     - `"a current success selects originalFrameId and focuses the canvas"`;
     - `"Adopt's dim ending doesn't undim a frame a Trash still dims"` (rendered through `design-canvas.tsx`);
+    - `"a success whose step already removed the frame from latestDoc still gets Undo, selection and focus"` (S346);
+    - `"Esc while adopting closes the dialog; the late success shows only its toast"`;
+    - `"the Undo toast appears when the revision prop reaches Adopt's revision"` (a re-render with a new `revision`);
     - `"confirmAdopt sends main's plan files as expect, dims the direction frames, and undims on reply"`;
     - `"a changed reply shows the new plan in the dialog, not a toast"`;
     - `"a success toast has Undo only when the canvas is at the reply's revision; Undo calls undo"`;
@@ -1071,9 +1166,11 @@ export type DesignAdoptChip = { kind: "adopt"; id: string; appRoot: string; orig
     - `"Adopt v2… opens an alertdialog named Adopt v2 with Cancel focused, the checking status, then the file list as text"`;
     - `"a refusal shows its sentence and Ask Aiden to adopt; io shows no Ask Aiden"`;
     - `"opened from More, the dialog keeps focus on Cancel after the menu closes"` (the Radix close-autofocus race, S343);
+    - `"from More the popover sits under More, from the header under the header button"` (S348, by bounding boxes in happy-dom's layout stubs or by the anchor's ref);
+    - `"a locked direction's menu item is a disabled menuitem whose text includes Unlock the frames first; the menu has no other focus targets"`;
     - `"Cancel has focus while checking, and still has it when the plan arrives"`;
     - `"Esc closes the dialog and returns focus to More; confirming leaves focus with the canvas"`;
-    - `"a locked direction's Adopt item is disabled, and hovering or focusing its wrapper shows Unlock the frames first"`.
+    - `"with the set's group locked, the header Adopt button is disabled, and hovering or focusing its wrapper shows Unlock the frames first"`.
   - `app-page-actions.test.tsx`: `"adopt-undo and adopt-redo outcomes toast in their own chat only, with left files named"`.
   - `design-canvas.test.tsx`:
     - `"the header's Adopt button on a direction is named Adopt v2 into /pricing and opens the dialog; Esc returns focus to it"`;
@@ -1166,12 +1263,12 @@ Cases, each starting from a fresh workspace copy with `/pricing` placed through 
 - [ ] **The spec.**
   - §8's 5c row notes "Built 2026-11-29" once built.
   - §6.6.1 gets an *As amended for 5c* paragraph.
-  - Add "Phase 5c amendments (2026-11-29)" with S244–S252 and S330–S339, the way 5b's section reads.
+  - Add "Phase 5c amendments (2026-11-29)" with S244–S252 and S330–S349, the way 5b's section reads.
 - [ ] **`.memory/design-mode.md`.** A "v2 Phase 5c: directions and Adopt" section with where things live, the probes' results and the gotchas.
 - [ ] **Search the docs** for stale claims: `rg -n "ask which to keep|ask the person which to keep|Adopt" docs README.md PRODUCT.md`, and fix any this change makes stale.
 - [ ] Commit `docs(design): directions and Adopt (5c)`.
 
-## Spec amendments S244–S252 and S330–S339 (Task 14 writes these)
+## Spec amendments S244–S252 and S330–S349 (Task 14 writes these)
 
 | # | Amendment | Section |
 |---|---|---|
@@ -1200,6 +1297,10 @@ Cases, each starting from a fresh workspace copy with `/pricing` placed through 
 | S343 | The Adopt dialog's states, Cancel in every state, opener-aware open and focus return | §6.6.1, S168 |
 | S344 | `parseAdoptRequest`; `expect.trashed` compared in order | S11, S149 |
 | S345 | Adopt's own dim set, unioned with the Trash's; `directionInfo` in the node context | S168 |
+| S346 | Late replies checked by kind (dialog replies need `frameId`, Adopt's answer doesn't); every `changed` carries a fresh plan or becomes the new refusal | S168, §6.6.1 |
+| S347 | Refusals ordered by the data they need; `adoptOwners` takes `adoptedPath` and `caseInsensitive` | S95 |
+| S348 | The Adopt popover's virtual anchor and open gating; disabled reasons as a menu line and a header tooltip | §6.6.1 |
+| S349 | `checkAbsent` case folding and parent confinement; `rewriteConfinedFile` errors mapped like `ownerBytes`; a tests-only write hook | S268, S338 |
 
 ## Verification
 
