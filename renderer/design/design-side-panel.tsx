@@ -45,6 +45,7 @@ import {
   DESIGN_CANVAS_LIMITS,
   DESIGN_COLORS,
   DESIGN_WIDTHS,
+  designMinBox,
   isDesignContainer,
   isDesignLine,
   isDesignPrintable,
@@ -416,8 +417,8 @@ function FrameProperties({
           <NumberField label="Y" value={frame.y} disabled={locked} onCommit={(y) => moveTo(frame.id, frame.x, y)} />
           {frame.kind === "connector" ? null : (
             <>
-              <NumberField label="W" title="Width" value={frame.w} min={1} disabled={locked} onCommit={(w) => resizeTo(frame.id, w, frame.h)} />
-              <NumberField label="H" title="Height" value={frame.h} min={1} disabled={locked} onCommit={(h) => resizeTo(frame.id, frame.w, h)} />
+              <NumberField label="W" title="Width" value={frame.w} min={designMinBox(frame.kind).w} disabled={locked} onCommit={(w) => resizeTo(frame.id, w, frame.h)} />
+              <NumberField label="H" title="Height" value={frame.h} min={designMinBox(frame.kind).h} disabled={locked} onCommit={(h) => resizeTo(frame.id, frame.w, h)} />
             </>
           )}
         </div>

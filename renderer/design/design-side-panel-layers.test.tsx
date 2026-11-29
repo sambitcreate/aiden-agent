@@ -181,7 +181,12 @@ test("hovering the dragged row itself shows no landing spot and drops nowhere", 
 
 // ── 5b (S235): a Styles frame in Layers ──
 
-function stylesPanel(designLive: boolean, tab: "layers" | "properties", selection: ReadonlySet<string> = new Set()) {
+function stylesPanel(
+  designLive: boolean,
+  tab: "layers" | "properties",
+  selection: ReadonlySet<string> = new Set(),
+  resizeTo: (id: string, w: number, h: number) => void = () => {},
+) {
   const page = emptyDesignCanvas().pages[0]!.id;
   const styles: DesignFrame = { id: "s", kind: "styles", title: "Web app", appRoot: "apps/web", x: 0, y: 0, w: 960, h: 720, pageId: page, createdBy: "person" };
   const doc: DesignCanvas = { ...emptyDesignCanvas(), frames: [note("Back"), styles] };
@@ -200,7 +205,7 @@ function stylesPanel(designLive: boolean, tab: "layers" | "properties", selectio
         onSelect={() => {}}
         update={() => {}}
         moveTo={() => {}}
-        resizeTo={() => {}}
+        resizeTo={resizeTo}
         reorder={() => {}}
         step={() => {}}
       />
@@ -217,4 +222,21 @@ test("5b: a styles frame is listed as Styles with its title; flag off it isn't l
   cleanup();
   stylesPanel(false, "layers");
   assert.deepEqual(rows(), ["Back"]);
+});
+
+test("5b: a Styles frame's W and H stop at its 480 × 360 floor, and the fields show the size the frame keeps", () => {
+  const sizes: Array<[string, number, number]> = [];
+  stylesPanel(true, "properties", new Set(["s"]), (id, w, h) => sizes.push([id, w, h]));
+  const width = screen.getByRole("textbox", { name: "Width" }) as HTMLInputElement;
+  fireEvent.change(width, { target: { value: "100" } });
+  fireEvent.keyDown(width, { key: "Enter" });
+  const height = screen.getByRole("textbox", { name: "Height" }) as HTMLInputElement;
+  fireEvent.change(height, { target: { value: "50" } });
+  fireEvent.keyDown(height, { key: "Enter" });
+  assert.deepEqual(sizes, [
+    ["s", 480, 720],
+    ["s", 960, 360],
+  ]);
+  assert.equal(width.value, "480");
+  assert.equal(height.value, "360");
 });

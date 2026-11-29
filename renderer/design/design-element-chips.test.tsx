@@ -224,3 +224,85 @@ test("a hostile token name is shown as its words, never as markup", () => {
   assert.equal(container.querySelector("img"), null);
   assert.ok(screen.getByText("Change colors.<img src=x onerror=alert(1)>"));
 });
+
+test("5a (S283): split drift chips of one token name their live value, in the label and the Remove button, and say it when removed", () => {
+  const base: DesignDriftChip = {
+    kind: "drift",
+    id: "d1",
+    appRoot: "web",
+    direction: "code",
+    token: "colors.primary",
+    designValue: "#1a1c1e",
+    cssVar: "--color-primary",
+    liveValue: "#1b1c1e",
+    designMdPath: "web/DESIGN.md",
+  };
+  act(() => void addDesignElementChip(CHAT, "ws", base));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d2", liveValue: "#222222" }));
+  render(<Row onFocusComposer={() => {}} />);
+  const list = screen.getByRole("list", { name: "Design elements for Aiden" });
+  const removes = within(list).getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+  assert.deepEqual(removes, ["Remove Update code: colors.primary · app #1b1c1e", "Remove Update code: colors.primary · app #222222"]);
+  assert.ok(within(list).getByText("Update code: colors.primary · app #222222"));
+  fireEvent.click(within(list).getByRole("button", { name: "Remove Update code: colors.primary · app #222222" }));
+  assert.equal(screen.getByRole("status").textContent, "Removed Update code: colors.primary · app #222222");
+  // With one left, its label is the token alone again.
+  assert.ok(within(screen.getByRole("list", { name: "Design elements for Aiden" })).getByRole("button", { name: "Remove Update code: colors.primary" }));
+});
+
+test("5a (S284): drift chips split only by DESIGN.md value or app root have their own labels and Remove names", () => {
+  const base: DesignDriftChip = {
+    kind: "drift",
+    id: "d1",
+    appRoot: "web",
+    direction: "code",
+    token: "colors.primary",
+    designValue: "#1a1c1e",
+    cssVar: "--color-primary",
+    liveValue: "#1b1c1e",
+    designMdPath: "web/DESIGN.md",
+  };
+  act(() => void addDesignElementChip(CHAT, "ws", base));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d2", designValue: "#000000" }));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d3", token: "spacing.md", designValue: "16px", cssVar: "--spacing-md", liveValue: "18px" }));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d4", token: "spacing.md", designValue: "16px", cssVar: "--spacing-md", liveValue: "18px", appRoot: "docs" }));
+  render(<Row onFocusComposer={() => {}} />);
+  const removes = within(screen.getByRole("list", { name: "Design elements for Aiden" }))
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label"));
+  assert.deepEqual(removes, [
+    "Remove Update code: colors.primary · DESIGN.md #1a1c1e",
+    "Remove Update code: colors.primary · DESIGN.md #000000",
+    "Remove Update code: spacing.md · in web",
+    "Remove Update code: spacing.md · in docs",
+  ]);
+});
+
+test("5a (S285): drift chips whose values share 70 characters show where they differ, and chips that still read alike are numbered", () => {
+  const stack = '"Inter Display Variable", ui-sans-serif, system-ui, -apple-system, Bli';
+  assert.equal(stack.length, 70);
+  const base: DesignDriftChip = {
+    kind: "drift",
+    id: "d1",
+    appRoot: "web",
+    direction: "code",
+    token: "typography.body.fontFamily",
+    designValue: `${stack}nkMacSystemFont, Arial`,
+    cssVar: "--font-body",
+    liveValue: "Georgia, serif",
+    designMdPath: "web/DESIGN.md",
+  };
+  act(() => void addDesignElementChip(CHAT, "ws", base));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d2", designValue: `${stack}nkMacSystemFont, Helvetica` }));
+  // Two that differ only in a control character, which a label drops.
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d3", token: "colors.primary", cssVar: "--color-primary", designValue: "#1a1c1e", liveValue: "#1b1c1e" }));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d4", token: "colors.primary", cssVar: "--color-primary", designValue: "#1a1c1e", liveValue: "#1b1c1e\u200b" }));
+  render(<Row onFocusComposer={() => {}} />);
+  const removes = within(screen.getByRole("list", { name: "Design elements for Aiden" }))
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label") ?? "");
+  assert.equal(new Set(removes).size, 4, removes.join(" | "));
+  assert.match(removes[0]!, /Arial/u);
+  assert.match(removes[1]!, /Helvetica/u);
+  assert.deepEqual(removes.slice(2), ["Remove Update code: colors.primary (1 of 2)", "Remove Update code: colors.primary (2 of 2)"]);
+});

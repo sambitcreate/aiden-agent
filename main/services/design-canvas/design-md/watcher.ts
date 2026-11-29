@@ -326,13 +326,22 @@ export class DesignMdWatcher {
 
   private async open(app: AppWatch): Promise<string | null> {
     if (app.closed) return app.failure;
+    // One apply per app root at a time: an event on a folder this open already watches waits for it,
+    // then re-locates once (a second apply beside it would replace `folders` and leak its handles).
+    app.running = true;
     try {
       const code = await this.apply(app);
       if (code !== null) this.fail(app, code);
     } catch (error) {
       this.fail(app, codeOf(error));
+    } finally {
+      app.running = false;
     }
     app.opened = true;
+    if (app.again && !app.closed) {
+      app.again = false;
+      this.flush(app);
+    }
     return app.failure;
   }
 

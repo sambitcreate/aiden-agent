@@ -21,6 +21,7 @@ import { driftKey } from "./code-drift.js";
 import type { ConsistencyResults, OffScaleGroup } from "./consistency.js";
 import type { ScanProperty, TokenSource } from "./design-tokens.js";
 import { pageText } from "./page-text.js";
+import { DRIFT_FIELDS, splitSuffixes } from "./split-names.js";
 
 export const DESIGN_ELEMENT_CHIP_LIMITS = { perChat: 8, selector: 300, text: 80, component: 120, owners: 8 } as const;
 
@@ -178,6 +179,29 @@ export function designChipLabel(chip: DesignChip): string {
   }
   const where = chip.route ?? chip.file ?? chip.frameTitle;
   return where ? `Text on ${where}` : "Text";
+}
+
+/**
+ * Each chip's label among its row (S283, S284): a drift chip whose label
+ * another drift chip shares (split rows of one token, S280) adds the fields
+ * of its key that differ from theirs, so no two Remove buttons read alike.
+ */
+export function designChipLabels(chips: readonly DesignChip[]): string[] {
+  const whole = (text: unknown) => pageText(text, 4096) ?? "";
+  const labels = chips.map(designChipLabel);
+  const drifts = chips.flatMap((chip, index) =>
+    chip.kind === "drift"
+      ? // Compared in full (S285): a cut value could hide the difference.
+        [{ index, label: labels[index]!, appRoot: whole(chip.appRoot), cssVar: whole(chip.cssVar), liveValue: whole(chip.liveValue), designValue: whole(chip.designValue) }]
+      : [],
+  );
+  const suffixes = splitSuffixes(drifts, (drift) => drift.label, DRIFT_FIELDS);
+  drifts.forEach((drift, at) => {
+    const { words, count } = suffixes[at]!;
+    if (words.length > 0) labels[drift.index] = `${drift.label} · ${words.join(" · ")}`;
+    if (count) labels[drift.index] = `${labels[drift.index]} (${count})`;
+  });
+  return labels;
 }
 
 /** The tooltip's extra words: the message for errors, the change for text edits (S161). */

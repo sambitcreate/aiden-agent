@@ -10,7 +10,7 @@
 
 import { toast } from "../components/ui";
 import type { ConsistencyDrift, ConsistencyResults, OffScaleGroup } from "../shared/design-canvas/consistency";
-import { consistencyChipFrom, designChipLabel, type DesignDriftChip } from "../shared/design-canvas/element-chips";
+import { consistencyChipFrom, designChipLabel, designChipLabels, type DesignChip, type DesignDriftChip } from "../shared/design-canvas/element-chips";
 import { addDesignConsistencyGroup, addDesignElementChip, designElementChipTicket, peekDesignElementChips } from "./element-chip-store";
 import { PROPERTY_WORDS } from "./design-consistency-panel";
 
@@ -51,7 +51,14 @@ export function addDriftChip(target: Target & { drift: ConsistencyDrift; directi
     refuse(target, added);
     return;
   }
-  target.announce(`Added ${designChipLabel(chip)} to your message`);
+  target.announce(`Added ${labelInRow(target.chatId, chip)} to your message`);
+}
+
+/** The chip's label as its row shows it (S283), so a split drift is announced by its value. */
+function labelInRow(chatId: string, chip: DesignChip): string {
+  const chips = peekDesignElementChips(chatId)?.chips ?? [];
+  const index = chips.findIndex((entry) => entry.id === chip.id);
+  return index === -1 ? designChipLabel(chip) : designChipLabels(chips)[index]!;
 }
 
 /** Fix all with Aiden: every group and drift of the check, replacing the chat's earlier consistency chip. */

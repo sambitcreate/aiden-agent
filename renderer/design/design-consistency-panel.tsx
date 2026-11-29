@@ -10,6 +10,7 @@
 import * as React from "react";
 import { Button } from "../components/ui";
 import { driftKey } from "../shared/design-canvas/code-drift";
+import { DRIFT_FIELDS, GROUP_FIELDS, splitSuffixes, type SplitSuffix } from "../shared/design-canvas/split-names";
 import { offScaleKey, type ConsistencyDrift, type ConsistencyResults, type OffScaleExample, type OffScaleGroup, type SkippedReason } from "../shared/design-canvas/consistency";
 import { tokenColorToHex, type ScanProperty } from "../shared/design-canvas/design-tokens";
 
@@ -57,24 +58,22 @@ const REASON_WORDS: Record<SkippedReason, string> = {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** How many entries share each name, so split rows (S280, S281) can say what sets them apart. */
-function counts<T>(items: readonly T[], nameOf: (item: T) => string): Map<string, number> {
-  const seen = new Map<string, number>();
-  for (const item of items) seen.set(nameOf(item), (seen.get(nameOf(item)) ?? 0) + 1);
-  return seen;
-}
-
 const groupWords = (group: OffScaleGroup) => `${group.value} ${PROPERTY_WORDS[group.property]}`;
 
 export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onShow, onDrift, onFixAll, onAddGroup }: DesignConsistencyPanelProps) {
   const found = results ? results.groups.length + results.drifts.length : 0;
   const offScaleId = React.useId();
-  const driftNames = counts(results?.drifts ?? [], (drift) => drift.token);
-  const groupNames = counts(results?.groups ?? [], groupWords);
-  // A drift split by live value names its variable and value; a group split by judgement, its nearest token.
-  const driftName = (drift: ConsistencyDrift) => ((driftNames.get(drift.token) ?? 0) > 1 ? `${drift.token} (${drift.cssVar} ${drift.liveValue})` : drift.token);
-  const groupName = (group: OffScaleGroup) =>
-    (groupNames.get(groupWords(group)) ?? 0) > 1 ? `${groupWords(group)} (${group.nearest ? `nearest ${group.nearest.name}` : "no nearest token"})` : groupWords(group);
+  // Split rows (S280, S281, S284) add the fields of their key that differ from the rows sharing their name.
+  const drifts = results?.drifts ?? [];
+  const groups = results?.groups ?? [];
+  const driftSuffixes = splitSuffixes(drifts, (drift) => drift.token, DRIFT_FIELDS);
+  const groupSuffixes = splitSuffixes(groups, groupWords, GROUP_FIELDS);
+  const named = (name: string, suffix: SplitSuffix | undefined) => {
+    const words = [...(suffix?.words ?? []), ...(suffix?.count ? [suffix.count] : [])];
+    return words.length > 0 ? `${name} (${words.join(", ")})` : name;
+  };
+  const driftName = (drift: ConsistencyDrift) => named(drift.token, driftSuffixes[drifts.indexOf(drift)]);
+  const groupName = (group: OffScaleGroup) => named(groupWords(group), groupSuffixes[groups.indexOf(group)]);
   return (
     <section aria-label="Consistency checks" aria-busy={running || undefined} className="flex flex-col gap-4 py-1">
       {results ? (
