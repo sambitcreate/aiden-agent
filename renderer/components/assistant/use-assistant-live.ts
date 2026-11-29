@@ -716,7 +716,16 @@ export function useAssistantLiveWithDependencies(
     reason: "live_model_unverified",
     state: "idle",
   });
-  const [availabilityChecked, setAvailabilityChecked] = React.useState(false);
+  const [availabilityCheckedFor, setAvailabilityCheckedFor] = React.useState<{
+    api: AssistantLiveApi;
+    token: number | undefined;
+  } | null>(null);
+  const availabilityChecked =
+    !dependencies.geminiLive ||
+    (dependencies.availabilityRefreshReady !== false &&
+      availabilityCheckedFor !== null &&
+      availabilityCheckedFor.api === dependencies.api &&
+      Object.is(availabilityCheckedFor.token, dependencies.availabilityRefreshToken));
   const liveApi = dependencies.api;
   const busSessionId = activeSnapshot(snapshot) ? (snapshot.sessionId ?? null) : null;
   React.useEffect(() => {
@@ -1043,25 +1052,28 @@ export function useAssistantLiveWithDependencies(
   React.useEffect(() => {
     const generation = ++availabilityGeneration.current;
     if (!dependencies.geminiLive) {
-      setAvailabilityChecked(true);
+      setAvailabilityCheckedFor(null);
       return () => undefined;
     }
+    setAvailabilityCheckedFor(null);
     if (dependencies.availabilityRefreshReady === false) return () => undefined;
+    const settledFor = {
+      api: dependencies.api,
+      token: dependencies.availabilityRefreshToken,
+    };
     void dependencies.api
       .status()
       .then((next) => {
-        if (
-          mounted.current &&
-          !operationInFlight.current &&
-          availabilityGeneration.current === generation
-        ) {
-          setSnapshot(next);
-          setAvailabilityChecked(true);
+        if (mounted.current && availabilityGeneration.current === generation) {
+          if (!operationInFlight.current) {
+            setSnapshot(next);
+          }
+          setAvailabilityCheckedFor(settledFor);
         }
       })
       .catch(() => {
         if (mounted.current && availabilityGeneration.current === generation) {
-          setAvailabilityChecked(true);
+          setAvailabilityCheckedFor(settledFor);
         }
       });
     return () => {

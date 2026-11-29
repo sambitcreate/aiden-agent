@@ -170,15 +170,25 @@ const ReviewPanel = React.lazy(() =>
 const SubagentsPanel = React.lazy(() =>
   import("./subagents-panel").then((module) => ({ default: module.SubagentsPanel })),
 );
-const BrowserPanel = React.lazy(() =>
+const DefaultBrowserPanel = React.lazy(() =>
   import("./browser-panel").then((module) => ({ default: module.BrowserPanel })),
 );
-const DevicesPanel = React.lazy(() =>
+const DefaultDevicesPanel = React.lazy(() =>
   import("./devices-panel").then((module) => ({ default: module.DevicesPanel })),
 );
 const DeviceMiniPlayerHost = React.lazy(() =>
   import("./device-mini-player").then((module) => ({ default: module.DeviceMiniPlayerHost })),
 );
+
+export interface EnvironmentPanelLazyViews {
+  BrowserPanel: React.ComponentType<React.ComponentProps<typeof DefaultBrowserPanel>>;
+  DevicesPanel: React.ComponentType<React.ComponentProps<typeof DefaultDevicesPanel>>;
+}
+
+export const EnvironmentPanelLazyViewsContext = React.createContext<EnvironmentPanelLazyViews>({
+  BrowserPanel: DefaultBrowserPanel,
+  DevicesPanel: DefaultDevicesPanel,
+});
 
 export type { EnvironmentPanelTab } from "../lib/environment-panel-state";
 export type EnvironmentReviewMode = "changes" | "compare";
@@ -1743,6 +1753,7 @@ function EnvironmentPanelSurface({
   persistWidth: (value: number) => void;
 }) {
   const panel = useEnvironmentPanel();
+  const { BrowserPanel, DevicesPanel } = React.useContext(EnvironmentPanelLazyViewsContext);
   const { active } = useActiveWorkspace();
   const fullOpen = panel.toolsOpen;
   const terminal = useWorkspaceTerminal();
@@ -2006,7 +2017,7 @@ function EnvironmentPanelSurface({
         </React.Suspense>
       ) : null,
     browser: () =>
-      active && (
+      active && mountedLazyTabsRef.current.has("browser") ? (
         <React.Suspense fallback={null}>
           <BrowserPanel
             workspaceId={active.id}
@@ -2016,9 +2027,9 @@ function EnvironmentPanelSurface({
             onDock={() => panel.showTools("browser")}
           />
         </React.Suspense>
-      ),
+      ) : null,
     devices: () =>
-      active && (
+      active && mountedLazyTabsRef.current.has("devices") ? (
         <React.Suspense fallback={null}>
           <DevicesPanel
             workspaceId={active.id}
@@ -2039,7 +2050,7 @@ function EnvironmentPanelSurface({
             }}
           />
         </React.Suspense>
-      ),
+      ) : null,
   };
   const views: WorkbenchView[] = environmentPanelViewOrder(
     panel.subagentsEnabled,
