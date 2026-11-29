@@ -97,6 +97,13 @@ test("isAppSourcePath accepts only bounded relative POSIX paths", () => {
   }
 });
 
+test("isAppSourcePath refuses node_modules anywhere, hidden segments and colons", () => {
+  for (const path of ["design-app/node_modules/react/index.js", "web/node_modules/x", ".env", ".git/config", "src/.secret/x.tsx", "ws:src/App.tsx", "c:/x.tsx"]) {
+    assert.equal(isAppSourcePath(path), false, path);
+  }
+  assert.equal(isAppSourcePath("app/(marketing)/page.tsx"), true);
+});
+
 test("the sandbox grants scripts, same-origin and forms, and nothing else", () => {
   assert.deepEqual(new Set(APP_FRAME_SANDBOX.split(" ")), new Set(["allow-scripts", "allow-same-origin", "allow-forms"]));
 });

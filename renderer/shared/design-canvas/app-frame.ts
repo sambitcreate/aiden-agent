@@ -244,14 +244,18 @@ export function isAppFrameId(frameId: string): boolean {
 }
 
 /**
- * A path the page reported (D12): relative POSIX, no `..` or `.` segment, not
- * under `@fs/`, `@id/` or `node_modules/`, no query or fragment, at most 512
- * characters. Main resolves it with `realpath` inside the app root before use.
+ * A path the page reported (D12): relative POSIX, no `..`, `.` or hidden
+ * segment, not under `@fs/` or `@id/`, no `node_modules` segment anywhere, no
+ * colon, query or fragment, at most 512 characters. It is the one lexical check for
+ * page-reported paths (Phase 4a, S143); main resolves it again inside the app
+ * root, or the workspace for a `ws:` stamp, before use.
  */
 export function isAppSourcePath(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.length > APP_FRAME_LIMITS.sourcePathChars) return false;
-  if (value.includes("?") || value.includes("#")) return false;
-  if (/^(?:@fs|@id|node_modules)(?:\/|$)/u.test(value)) return false;
+  // A colon would let a raw `ws:` stamp or a `scheme:` form through (S142).
+  if (value.includes("?") || value.includes("#") || value.includes(":")) return false;
+  if (/^(?:@fs|@id)(?:\/|$)/u.test(value)) return false;
+  if (value.split("/").includes("node_modules")) return false;
   return isDesignRelativePath(value);
 }
 

@@ -497,7 +497,9 @@
         "main/services/design-canvas/app-server/mock-route-path.test.ts",
         "main/services/design-canvas/app-server/mock-app.test.ts",
         "main/services/design-canvas/mock-home.test.ts",
-        "main/services/design-canvas/retired-design-system-offers.test.ts"
+        "main/services/design-canvas/retired-design-system-offers.test.ts",
+        "renderer/shared/design-canvas/inspect-values.test.ts",
+        "renderer/shared/design-canvas/page-text.test.ts"
       ],
       "preserved": [
         "browser"

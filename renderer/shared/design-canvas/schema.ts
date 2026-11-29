@@ -835,10 +835,14 @@ function timestamp(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_TIMESTAMP_CHARS ? value : undefined;
 }
 
-/** A source stamp: a workspace-relative path with an optional `:line`. */
+/**
+ * A source stamp: a workspace-relative path with an optional `:line`. A colon
+ * anywhere in the path part refuses (Phase 4a, S142), so a raw `ws:` stamp or
+ * any `scheme:` form never survives a parse.
+ */
 export function isSourceStamp(value: string): boolean {
   const match = /^(.*?)(?::(\d{1,7}))?$/u.exec(value);
-  return Boolean(match && isDesignRelativePath(match[1]));
+  return Boolean(match && !match[1]!.includes(":") && isDesignRelativePath(match[1]));
 }
 
 function parseMarks(value: unknown): DesignComment["marks"] {

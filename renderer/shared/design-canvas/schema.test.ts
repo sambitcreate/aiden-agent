@@ -10,6 +10,7 @@ import {
   emptyDesignCanvas,
   isAppRouteKey,
   isDesignRelativePath,
+  isSourceStamp,
   parseDesignCanvas,
 } from "./schema.js";
 
@@ -614,4 +615,27 @@ test("3b: isAppRouteKey needs a valid root, one separator and a valid route", ()
   assert.equal(isAppRouteKey(appRouteKey(".", "/a#b")), false);
   assert.equal(isAppRouteKey(`.\u0000/a\u0000/b`), false);
   assert.equal(isAppRouteKey(42), false);
+});
+
+test("isSourceStamp refuses ws:src/App.tsx:3 and keeps src/App.tsx:3", () => {
+  assert.equal(isSourceStamp("src/App.tsx:3"), true);
+  assert.equal(isSourceStamp("src/App.tsx"), true);
+  for (const stamp of ["ws:src/App.tsx:3", "ws:src/App.tsx", "file:src/a.tsx", "src/a:b.tsx:3"]) assert.equal(isSourceStamp(stamp), false, stamp);
+});
+
+test("a saved comment whose anchor has a ws: stamp loads without its sourcePath", () => {
+  const anchor = (sourcePath: string) => ({ commentId: "c1", selector: "#hero", text: "Hero", tag: "h1", sourcePath });
+  const { doc } = parsed(
+    canvas({
+      frames: [frame({ id: "n" })],
+      comments: [
+        { id: "c1", frameId: "n", x: 0, y: 0, note: "", state: "open", anchorState: "anchored", createdAt: "t", anchor: anchor("ws:src/Hero.tsx:4") },
+        { id: "c2", frameId: "n", x: 0, y: 0, note: "", state: "open", anchorState: "anchored", createdAt: "t", anchor: { ...anchor("src/Hero.tsx:4"), commentId: "c2" } },
+      ],
+    }),
+  );
+  const [first, second] = doc.comments;
+  assert.equal(first!.anchor?.selector, "#hero", "the anchor stays");
+  assert.equal(first!.anchor?.sourcePath, undefined);
+  assert.equal(second!.anchor?.sourcePath, "src/Hero.tsx:4");
 });

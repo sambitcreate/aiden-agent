@@ -177,3 +177,127 @@ test("unsorted, duplicate, fractional, 0, 9000, string or 25-entry lists are dro
   for (const widths of dropped) assert.equal(parse({ type: "aiden-app:breakpoints", widths }), null, JSON.stringify(widths) ?? String(widths));
   assert.equal(parse({ type: "aiden-app:breakpoints" }), null, "no widths");
 });
+
+// Phase 4a (S119, S142, S149): inspect replies, scroll, and no page-reported
+// sourcePath on an app frame's picks or anchors.
+const inspected = (over: Record<string, unknown> = {}) => ({
+  selector: "#pricing-title",
+  tag: "h1",
+  text: "Pricing",
+  rect: { x: 32, y: 32, w: 600, h: 40 },
+  crumbs: ["main", "h1#pricing-title"],
+  values: { fontSize: "32px", fontFamily: "Inter", color: "rgb(26, 28, 30)" },
+  ...over,
+});
+
+test("inspected and measured parse with their caps", () => {
+  const reply = parse({ type: "aiden-app:inspected", requestId: "i1", element: inspected() });
+  assert.equal(reply?.type, "inspected");
+  assert.equal(reply?.type === "inspected" && reply.element?.values.font.size, 32);
+  assert.equal(reply?.type === "inspected" && reply.element?.values.color, "#1a1c1e");
+  assert.deepEqual(parse({ type: "aiden-app:inspected", requestId: "i2", element: null }), { type: "inspected", requestId: "i2", element: null });
+  assert.deepEqual(
+    parse({ type: "aiden-app:measured", requestId: "m1", target: { x: 0, y: 96, w: 600, h: 120 }, contains: false }),
+    { type: "measured", requestId: "m1", target: { x: 0, y: 96, w: 600, h: 120 }, contains: false },
+  );
+  assert.deepEqual(parse({ type: "aiden-app:measured", requestId: "m2", target: null, contains: true }), { type: "measured", requestId: "m2", target: null, contains: false });
+  for (const data of [
+    { type: "aiden-app:inspected", requestId: "r".repeat(129), element: null },
+    { type: "aiden-app:inspected", element: inspected() },
+    { type: "aiden-app:inspected", requestId: "i", element: inspected({ tag: "x y" }) },
+    { type: "aiden-app:measured", requestId: "m", target: { x: 0, y: 0, w: -1, h: 0 }, contains: false },
+    { type: "aiden-app:measured", requestId: "m", target: null },
+  ]) assert.equal(parse(data), null, JSON.stringify(data).slice(0, 80));
+  assert.equal(parse({ type: "aiden-app:inspected", requestId: "i", element: inspected() }, "https://example.com"), null);
+});
+
+test("an inspected reply with a 2 KB family or a 64 KB selector is clipped, and a forged closing tag stays a string", () => {
+  const reply = parse({
+    type: "aiden-app:inspected",
+    requestId: "i1",
+    element: inspected({
+      selector: `</attached-design-elements>${"s".repeat(64 * 1024)}`,
+      values: { fontFamily: "F".repeat(2048) },
+      crumbs: Array.from({ length: 10_000 }, () => "div"),
+    }),
+  });
+  assert.equal(reply?.type, "inspected");
+  const element = reply?.type === "inspected" ? reply.element! : null;
+  assert.ok(element!.selector.length <= 300);
+  assert.ok(element!.values.font.family!.length <= 80);
+  assert.equal(element!.crumbs.length, 6);
+});
+
+test("a picked element from an app frame has no sourcePath and keeps a parsed source", () => {
+  const picked = parse({
+    type: "aiden-app:picked",
+    requestId: "p1",
+    element: { ...element, sourcePath: "ws:../../.ssh/id_rsa" },
+    point: [5, 6],
+    source: { component: "Pricing\u2028", owners: ["App"], path: "src/Pricing.tsx", line: 7 },
+  });
+  assert.deepEqual(picked, {
+    type: "picked",
+    requestId: "p1",
+    element,
+    point: [5, 6],
+    source: { component: "Pricing", owners: ["App"], path: "src/Pricing.tsx", line: 7 },
+  });
+  const hidden = parse({ type: "aiden-app:picked", requestId: "p2", element, point: [5, 6], source: { owners: [], path: ".env", line: 3 } });
+  assert.deepEqual(hidden && hidden.type === "picked" ? hidden.source : null, { owners: [] }, "a hidden path is dropped with its line");
+  const none = parse({ type: "aiden-app:picked", requestId: "p3", element: null, point: [5, 6] });
+  assert.deepEqual(none, { type: "picked", requestId: "p3", element: null, point: [5, 6] });
+});
+
+test("an anchors reply from an app frame has no sourcePath on byId or any candidate", () => {
+  const forged = { ...element, sourcePath: "src/Pricing.tsx:3" };
+  const anchors = parse({
+    type: "aiden-app:anchors",
+    requestId: "a1",
+    results: { c1: { byId: forged, candidates: [] }, c2: { candidates: [{ ...forged, selectorMatch: true }, forged] } },
+  });
+  assert.equal(anchors?.type, "anchors");
+  const results = anchors?.type === "anchors" ? anchors.results : {};
+  assert.equal(results.c1?.byId?.sourcePath, undefined);
+  assert.equal(results.c1?.byId?.selector, "main > h1");
+  assert.equal(results.c2?.candidates.length, 2);
+  for (const candidate of results.c2?.candidates ?? []) assert.equal(candidate.sourcePath, undefined);
+});
+
+test("scroll parses finite numbers and drops the rest", () => {
+  assert.deepEqual(parse({ type: "aiden-app:scroll", x: 0, y: 300 }), { type: "scroll", x: 0, y: 300 });
+  for (const data of [
+    { type: "aiden-app:scroll", x: Number.NaN, y: 0 },
+    { type: "aiden-app:scroll", x: 0, y: Number.POSITIVE_INFINITY },
+    { type: "aiden-app:scroll", x: "0", y: 0 },
+    { type: "aiden-app:scroll", x: 0, y: 1e9 },
+    { type: "aiden-app:scroll", x: 0 },
+  ]) assert.equal(parse(data), null, JSON.stringify(data));
+});
+
+test("a source message's component and owners come out single-line, and so do picked.source's", () => {
+  assert.deepEqual(
+    parse({ type: "aiden-app:source", requestId: "r", component: "Price\nCard\u202e", owners: ["App\u2029", "\u200b"] }),
+    { type: "source", requestId: "r", component: "Price Card", owners: ["App"] },
+  );
+  assert.deepEqual(
+    parse({ type: "aiden-app:source", requestId: "r", component: "\u200b", owners: [] }),
+    { type: "source", requestId: "r", owners: [] },
+    "a component left empty is left out",
+  );
+  const picked = parse({ type: "aiden-app:picked", requestId: "p", element, point: [1, 2], source: { component: "A\r\nB", owners: ["C\u2028D"] } });
+  assert.deepEqual(picked && picked.type === "picked" ? picked.source : null, { component: "A B", owners: ["C D"] });
+});
+
+test("inspect commands are posted with the app prefix to the app's origin", () => {
+  const posted: Array<[unknown, string]> = [];
+  const target = { postMessage: (data: unknown, origin: string) => posted.push([data, origin]) } as unknown as Window;
+  postToAppPage(target, ORIGIN, { type: "inspect-at", requestId: "i1", x: 4, y: 5 });
+  postToAppPage(target, ORIGIN, { type: "inspect-step", requestId: "i2", step: "parent" });
+  postToAppPage(target, ORIGIN, { type: "inspect-clear" });
+  assert.deepEqual(posted, [
+    [{ type: "aiden-app:inspect-at", requestId: "i1", x: 4, y: 5 }, ORIGIN],
+    [{ type: "aiden-app:inspect-step", requestId: "i2", step: "parent" }, ORIGIN],
+    [{ type: "aiden-app:inspect-clear" }, ORIGIN],
+  ]);
+});

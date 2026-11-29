@@ -4,7 +4,13 @@
 // and bounded and anything unknown or oversized is dropped. See
 // `app-bridge-source.ts` in main for the other side.
 
-import { parseDesignBridgeMessage, type DesignBridgeMessage } from "./bridge-messages.js";
+import { isAppSourcePath } from "./app-frame.js";
+import { parseDesignBridgeMessage } from "./bridge-messages.js";
+import type { DesignPageElement, DesignLocateResult } from "./comments.js";
+import { parseInspectReply, parseInspectSource, type DesignInspectSource, type InspectCommand, type InspectReply } from "./inspect-values.js";
+import { pageText } from "./page-text.js";
+
+export { isAppSourcePath };
 
 export const APP_BRIDGE_LIMITS = {
   route: 2048,
@@ -34,7 +40,17 @@ export type AppBridgeMessage =
   | { type: "escape" }
   | { type: "breakpoints"; widths: number[] }
   | { type: "source"; requestId: string; component?: string; owners: string[]; path?: string; line?: number; base?: "workspace" }
-  | Extract<DesignBridgeMessage, { type: "picked" | "anchors" }>;
+  /** Document scroll, once per animation frame and once right after `ready` (Phase 4a, S142). */
+  | { type: "scroll"; x: number; y: number }
+  /**
+   * The picked element, with no page-reported `sourcePath` (S142), and the
+   * source walk on that element (S125): only main's resolution of it reaches
+   * an anchor.
+   */
+  | { type: "picked"; requestId: string; element: Omit<DesignPageElement, "sourcePath"> | null; point: [number, number]; source?: DesignInspectSource }
+  /** Located anchors, with no `sourcePath` on `byId` or any candidate (S142). */
+  | { type: "anchors"; requestId: string; results: Record<string, DesignLocateResult> }
+  | InspectReply;
 
 /** A message to an app frame's bridge. */
 export type AppBridgeCommand =
@@ -45,7 +61,8 @@ export type AppBridgeCommand =
   | { type: "pick-at"; requestId: string; x: number; y: number; wide?: boolean }
   | { type: "locate"; requestId: string; items: { commentId: string; selector: string; text: string; tag: string }[] }
   | { type: "highlight"; commentId: string; selector?: string }
-  | { type: "highlight"; clear: true };
+  | { type: "highlight"; clear: true }
+  | InspectCommand;
 
 const PREFIX = "aiden-app:";
 const ERROR_KINDS = new Set<string>(["error", "rejection", "overlay", "module"]);
@@ -62,26 +79,6 @@ function bounded(value: unknown, max: number): string | null {
 
 function lineNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= APP_BRIDGE_LIMITS.line ? value : null;
-}
-
-function hasControlCharacter(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
-/**
- * A page-reported source path the canvas may show: relative POSIX, under the
- * app root, with no `..`, no Vite-internal prefix, no query or fragment. Any
- * main-side use resolves it again inside the app root.
- */
-export function isAppSourcePath(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.length > APP_BRIDGE_LIMITS.path) return false;
-  if (value.startsWith("/") || value.includes("\\") || /[?#]/u.test(value) || hasControlCharacter(value)) return false;
-  if (/^(?:@fs|@id|node_modules)(?:\/|$)/u.test(value)) return false;
-  return !value.split("/").some((segment) => segment === ".." || segment === "." || segment === "");
 }
 
 function sourceAt(value: unknown): AppBridgeSourceAt | null {
@@ -133,17 +130,21 @@ export function parseAppBridgeMessage(data: unknown, origin: string): AppBridgeM
   if (type === "source") {
     const requestId = bounded(raw.requestId, APP_BRIDGE_LIMITS.requestId);
     if (!requestId || !Array.isArray(raw.owners) || raw.owners.length > APP_BRIDGE_LIMITS.owners) return null;
+    // The raw length checks come first and drop the whole message; then the
+    // names are cleaned to one line, and a name left empty is left out (S149).
     const owners: string[] = [];
     for (const owner of raw.owners) {
       const name = bounded(owner, APP_BRIDGE_LIMITS.component);
       if (!name) return null;
-      owners.push(name);
+      const clean = pageText(name, APP_BRIDGE_LIMITS.component);
+      if (clean) owners.push(clean);
     }
     const source: Extract<AppBridgeMessage, { type: "source" }> = { type, requestId, owners };
     if (raw.component !== undefined) {
       const component = bounded(raw.component, APP_BRIDGE_LIMITS.component);
       if (!component) return null;
-      source.component = component;
+      const clean = pageText(component, APP_BRIDGE_LIMITS.component);
+      if (clean) source.component = clean;
     }
     // A line means nothing without its file, and a bad path drops both.
     if (raw.path !== undefined && isAppSourcePath(raw.path)) {
@@ -155,11 +156,54 @@ export function parseAppBridgeMessage(data: unknown, origin: string): AppBridgeM
     }
     return source;
   }
-  if (type === "picked" || type === "anchors") {
-    const parsed = parseDesignBridgeMessage({ ...raw, type: `aiden-design:${type}` });
-    return parsed && (parsed.type === "picked" || parsed.type === "anchors") ? parsed : null;
+  if (type === "scroll") {
+    const parsed = parseDesignBridgeMessage({ ...raw, type: "aiden-design:scroll" });
+    return parsed && parsed.type === "scroll" ? parsed : null;
   }
-  return null;
+  if (type === "picked") {
+    const parsed = parseDesignBridgeMessage({ ...raw, type: "aiden-design:picked" });
+    if (!parsed || parsed.type !== "picked") return null;
+    const picked: Extract<AppBridgeMessage, { type: "picked" }> = {
+      type,
+      requestId: parsed.requestId,
+      element: parsed.element ? withoutSourcePath(parsed.element) : null,
+      point: parsed.point,
+    };
+    const source = raw.source === undefined ? null : pickedSource(raw.source);
+    if (source) picked.source = source;
+    return picked;
+  }
+  if (type === "anchors") {
+    const parsed = parseDesignBridgeMessage({ ...raw, type: "aiden-design:anchors" });
+    if (!parsed || parsed.type !== "anchors") return null;
+    const results: Record<string, DesignLocateResult> = {};
+    for (const [commentId, result] of Object.entries(parsed.results)) {
+      const clean: DesignLocateResult = { candidates: result.candidates.map((candidate) => withoutSourcePath(candidate)) };
+      if (result.byId) clean.byId = withoutSourcePath(result.byId);
+      results[commentId] = clean;
+    }
+    return { type, requestId: parsed.requestId, results };
+  }
+  return parseInspectReply(type, raw);
+}
+
+/** A page element without the page's own `sourcePath`, which an app frame never carries (S142). */
+function withoutSourcePath<T extends DesignPageElement>(element: T): T {
+  const { sourcePath: _dropped, ...rest } = element;
+  return rest as T;
+}
+
+/**
+ * The source walk a `picked` carries, under the `source` message's rules
+ * (S125, S149). Unlike a bad `source` message, a bad source here drops only
+ * itself: the pick still anchors the comment.
+ */
+function pickedSource(value: unknown): DesignInspectSource | null {
+  const raw = record(value);
+  if (!raw || !Array.isArray(raw.owners) || raw.owners.length > APP_BRIDGE_LIMITS.owners) return null;
+  if (raw.owners.some((owner) => !bounded(owner, APP_BRIDGE_LIMITS.component))) return null;
+  if (raw.component !== undefined && !bounded(raw.component, APP_BRIDGE_LIMITS.component)) return null;
+  return parseInspectSource(raw);
 }
 
 /**
