@@ -17,6 +17,7 @@ import {
   noteServerState,
   onFrameSignal,
   resetFrameFeedbackForTests,
+  subscribeFrameFeedback,
 } from "./app-frame-feedback";
 
 afterEach(() => {
@@ -132,4 +133,28 @@ test("more is bounded at 10 000", () => {
   for (let index = 0; index < 10_050; index += 1) notePageError("f1", page("Loop"), index);
   const error = frameFeedback("f1").error;
   assert.equal(error?.origin === "page" ? error.more : null, 10_000);
+});
+
+test("a flood of repeat page errors tells listeners a few times a second, while the entry is current at once; a new error tells them at once (S327)", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let told = 0;
+  const off = subscribeFrameFeedback(() => (told += 1));
+  try {
+    notePageError("f1", page("Boom"), 0);
+    assert.equal(told, 1, "the first error is told at once");
+    for (let index = 1; index <= 100; index += 1) {
+      mock.timers.tick(10);
+      notePageError("f1", page(`Again ${index}`), index * 10);
+      assert.equal(frameFeedback("f1").lastErrorAt, index * 10, "read straight away, the entry is current");
+    }
+    mock.timers.tick(250);
+    const shown = frameFeedback("f1").error;
+    assert.equal(shown?.origin === "page" ? shown.more : null, 100);
+    assert.ok(told <= 1 + 5, `told ${told} times for one second of errors`);
+    const before = told;
+    noteServerState("f1", server);
+    assert.equal(told, before + 1, "a server error over it is told at once");
+  } finally {
+    off();
+  }
 });
