@@ -32,7 +32,7 @@ import type { DesignCanvas, DesignFrame, DesignRect } from "../shared/design-can
 import { isEditableTarget } from "../canvas/canvas-keys";
 import { hasOpenLayer } from "../lib/layer-stack";
 import type { DesignNode } from "./canvas-adapter-core";
-import { addDesignElementChip, designElementChipRoom, designElementChipTicket } from "./element-chip-store";
+import { addDesignElementChip, designElementChipRoom, designElementChipTicket, type DesignElementChipTicket } from "./element-chip-store";
 import { frameProbe, onAnyFrameEvent, onFrameEvent, onFrameProbeGone, requestFromFrame } from "./frame-probe";
 import { rectOf } from "./frame-geometry";
 
@@ -72,6 +72,8 @@ type Inspector = {
 };
 
 type CloseReason = "comment" | "plain";
+/** A chip add's ticket, taken at the gesture; `stale` once a clear or workspace move overtook it. */
+type ChipGesture = { chatId: string; workspaceId: string; ticket: DesignElementChipTicket; stale(): boolean };
 /** What ⌥ measures from the selected element (S121), in the page's document px. */
 type Measure = { frameId: string; target: DesignRect; gaps: DesignGaps };
 /** What the popover asks a page; the request id is added per request. */
@@ -338,14 +340,25 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
   const workspaceRef = React.useRef(workspaceId);
   workspaceRef.current = workspaceId;
 
+  /**
+   * Every chip add starts here, synchronously at the gesture (⇧-click or Ask
+   * Aiden), before anything is awaited (S168). A clear (design mode off) or a
+   * workspace move after that point makes the add stale: it then adds nothing
+   * and says and counts nothing, however late its page reply, source or
+   * picture comes back.
+   */
+  const startChip = React.useCallback((): ChipGesture => {
+    const ticket = designElementChipTicket(chatId);
+    const stale = () => workspaceRef.current !== workspaceId || designElementChipTicket(chatId).generation !== ticket.generation;
+    return { chatId, workspaceId, ticket, stale };
+  }, [chatId, workspaceId]);
+
   const addChip = React.useCallback(
-    async (frameId: string, element: DesignInspectedElement, source: ResolvedSource | null | undefined) => {
+    async (gesture: ChipGesture, frameId: string, element: DesignInspectedElement, source: ResolvedSource | null | undefined) => {
+      const { chatId, workspaceId, ticket, stale } = gesture;
+      if (stale()) return;
       const frame = docRef.current.frames.find((entry) => entry.id === frameId);
       if (!frame) return;
-      // A clear (design mode off) or a workspace move while this waits makes it
-      // stale: it then adds nothing and says nothing.
-      const ticket = designElementChipTicket(chatId);
-      const stale = () => workspaceRef.current !== workspaceId || designElementChipTicket(chatId).generation !== ticket.generation;
       const resolved = source === undefined ? await resolveSource(frameId, element) : source;
       if (stale()) return;
       const chip = chipOf(frame, element, resolved);
@@ -375,7 +388,7 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       pointUsed("ask");
       announce(`Added ${elementChipLabel(chip)} to your message`);
     },
-    [announce, chatId, pointUsed, resolveSource, workspaceId],
+    [announce, pointUsed, resolveSource],
   );
 
   // ── Measure with ⌥ (S121) ──
@@ -484,8 +497,10 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
         announce(notLiveText(frame, liveRef.current));
         return true;
       }
+      const gesture = startChip();
       void requestFromFrame<InspectReply>(frame.id, { type: "inspect-at", requestId: crypto.randomUUID(), x: point[0], y: point[1] }, INSPECT_REPLY_TIMEOUT_MS).then((reply) => {
-        if (reply?.type === "inspected" && reply.element) void addChip(frame.id, reply.element, undefined);
+        if (gesture.stale()) return;
+        if (reply?.type === "inspected" && reply.element) void addChip(gesture, frame.id, reply.element, undefined);
         else announce(reply?.type === "inspected" ? NOTHING_THERE : NO_ANSWER);
       });
       return true;
@@ -629,7 +644,7 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       onRetry={() => retry.current?.()}
       onAsk={() => {
         const open = inspectorRef.current;
-        if (open?.element) void addChip(open.frameId, open.element, open.source);
+        if (open?.element) void addChip(startChip(), open.frameId, open.element, open.source);
       }}
       onComment={() => {
         const open = inspectorRef.current;
