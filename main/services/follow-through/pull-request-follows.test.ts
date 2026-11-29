@@ -901,3 +901,179 @@ test("multi-PR polling through GitHubApi cuts 304 sweeps to 1 wave and 3-PR acti
   assert.equal(posted.filter((item) => item.notice.notice.title === "A check failed").length, 3);
   assert.equal(posted.filter((item) => /new comments/iu.test(item.notice.notice.title)).length, 3);
 });
+
+test("interactive GitHub reads start immediately and ahead of queued follow probes while follow polling is saturated", async () => {
+  interface HeldFetch {
+    url: string;
+    init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal };
+    resolve: (response: Response) => void;
+  }
+
+  const held: HeldFetch[] = [];
+  const startedUrls: string[] = [];
+  let activeBackground = 0;
+  let peakBackground = 0;
+
+  const isInteractiveUrl = (url: string): boolean => {
+    const pathname = new URL(url).pathname;
+    return pathname === "/graphql" || pathname.startsWith("/interactive/");
+  };
+
+  const gate = new GitHubRateLimitGate({ now: () => T0 });
+  const api = new GitHubApi({
+    now: () => T0,
+    gate,
+    credentials: {
+      resolve: async (host) => ({ ok: true, credential: { host, token: "tok", source: "gh", fingerprint: "fp-1" } }),
+      invalidate: () => {},
+    },
+    fetch: (url, init) =>
+      new Promise<Response>((resolve, reject) => {
+        if (init.signal.aborted) {
+          const error = new Error("The operation was aborted");
+          error.name = "AbortError";
+          reject(error);
+          return;
+        }
+        const background = !isInteractiveUrl(url);
+        startedUrls.push(url);
+        if (background) {
+          activeBackground += 1;
+          peakBackground = Math.max(peakBackground, activeBackground);
+        }
+        const onAbort = () => {
+          if (background) activeBackground -= 1;
+          const error = new Error("The operation was aborted");
+          error.name = "AbortError";
+          reject(error);
+        };
+        init.signal.addEventListener("abort", onAbort, { once: true });
+        held.push({
+          url,
+          init,
+          resolve: (response) => {
+            init.signal.removeEventListener("abort", onAbort);
+            if (background) activeBackground -= 1;
+            resolve(response);
+          },
+        });
+      }),
+  });
+
+  const follows = new PullRequestFollows({
+    now: () => T0,
+    chatWasAnswering: () => false,
+    persist: () => {},
+    post: () => {},
+    reader: new PullRequestFollowReader(api, () => T0),
+  });
+
+  // Restore 4 due follows with head SHAs and ETags: kick() dispatches 4 * 3 = 12 background probes at once.
+  const sha = (digit: string) => digit.repeat(40);
+  follows.restore(
+    [1, 2, 3, 4].map((number) => {
+      const head = sha(String(number));
+      return {
+        ...newFollowRecord({ ...input(number, `chat-${number}`), now: T0 - 10 * MINUTE }),
+        headSha: head,
+        reportedPassSha: head,
+        status: "Checks passed",
+        etags: {
+          [`/repos/acme/app/pulls/${number}`]: `W/"pr-${number}"`,
+          [`/repos/acme/app/commits/${head}/check-runs?per_page=100&filter=latest`]: `W/"cr-${number}"`,
+          [`/repos/acme/app/commits/${head}/status`]: `W/"st-${number}"`,
+        },
+        etagsAt: T0 - 5 * MINUTE,
+        lastCheckedAt: T0 - 5 * MINUTE,
+        nextCheckAt: T0,
+      };
+    }),
+  );
+
+  const settleTicks = async () => {
+    for (let tick = 0; tick < 6; tick += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+
+  const sweep = follows.kick();
+  await settleTicks();
+  assert.equal(held.length, 6, "follow probes saturate only the 6 background slots, leaving 2 reserved");
+  assert.equal(activeBackground, 6);
+
+  // Submit 3 interactive reads while all 6 follow probes are in flight and 6 more are queued.
+  const interactiveGraphQl = api.graphql<{ viewer: { login: string } }>({
+    host: "github.com",
+    operation: "pr.summary",
+    interactive: true,
+    query: "query InteractivePr { viewer { login } }",
+  });
+  const interactiveRest1 = api.rest<{ ok: boolean }>({
+    host: "github.com",
+    operation: "pr.detail",
+    interactive: true,
+    path: "/interactive/1",
+  });
+  const interactiveRest2 = api.rest<{ ok: boolean }>({
+    host: "github.com",
+    operation: "pr.detail",
+    interactive: true,
+    path: "/interactive/2",
+  });
+  await settleTicks();
+
+  // The first two interactive reads start immediately in the reserved slots without waiting on probes.
+  assert.equal(held.length, 8);
+  assert.ok(startedUrls.some((url) => url.endsWith("/graphql")), "interactive GraphQL read started immediately");
+  assert.ok(startedUrls.some((url) => url.endsWith("/interactive/1")), "second interactive read started immediately");
+  assert.equal(startedUrls.filter((url) => !isInteractiveUrl(url)).length, 6, "queued follow probes stay queued");
+
+  // Completing one follow probe admits the third interactive read ahead of all 6 earlier-queued follow probes.
+  const probeIndex = held.findIndex((item) => !isInteractiveUrl(item.url));
+  assert.ok(probeIndex >= 0);
+  const completedProbe = held.splice(probeIndex, 1)[0]!;
+  completedProbe.resolve(
+    new Response(null, { status: 304, headers: { etag: completedProbe.init.headers["If-None-Match"] ?? 'W/"same"' } }),
+  );
+  await settleTicks();
+  assert.ok(startedUrls.some((url) => url.endsWith("/interactive/2")), "third interactive read preempted queued follow probes");
+  assert.equal(
+    startedUrls.filter((url) => !isInteractiveUrl(url)).length,
+    6,
+    "no queued follow probe started before the queued interactive read",
+  );
+
+  // Drain all remaining requests and verify clean completion.
+  while (held.length > 0) {
+    const next = held.shift()!;
+    const pathname = new URL(next.url).pathname;
+    if (pathname === "/graphql") {
+      next.resolve(
+        new Response(
+          JSON.stringify({
+            data: {
+              rateLimit: { limit: 5000, remaining: 4999, cost: 1, resetAt: "2026-10-26T13:00:00Z" },
+              viewer: { login: "sambit" },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    } else if (pathname.startsWith("/interactive/")) {
+      next.resolve(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } }));
+    } else {
+      next.resolve(new Response(null, { status: 304, headers: { etag: next.init.headers["If-None-Match"] ?? 'W/"same"' } }));
+    }
+    await settleTicks();
+  }
+
+  const [graphQlResult, restResult1, restResult2] = await Promise.all([
+    interactiveGraphQl,
+    interactiveRest1,
+    interactiveRest2,
+    sweep,
+  ]);
+  assert.equal(graphQlResult.kind, "ok");
+  assert.equal(restResult1.kind, "ok");
+  assert.equal(restResult2.kind, "ok");
+  assert.equal(peakBackground, 6, "background follow probes never occupied the reserved interactive slots");
+  assert.equal(startedUrls.filter((url) => !isInteractiveUrl(url)).length, 12, "all 12 follow probes still completed");
+});

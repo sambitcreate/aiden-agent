@@ -1,7 +1,7 @@
 // The set of followed pull requests: starting and stopping a follow, the
 // polling loop that reads due follows with bounded concurrency, and turning
-// each read's news into chat notices. Up to four due follows run at once so
-// interactive GitHub reads keep transport headroom.
+// each read's news into chat notices. Up to four due follows run at once,
+// while GitHubApi reserves transport slots and priority for interactive reads.
 //
 // Besides the timed sweep, a nudge asks for a follow to be read soon because
 // something Aiden did or saw may have changed it: a push, a `gh` command, the
@@ -35,7 +35,7 @@ import type { FollowReadResult, PullRequestFollowReader } from "./pull-request-f
 
 /** Followed pull requests across every chat. */
 export const MAX_PULL_REQUEST_FOLLOWS = 20;
-/** Due follows polled side by side so GitHubApi keeps interactive slots free. */
+/** Due follows polled side by side to bound background fan-out; GitHubApi reserves interactive slots. */
 export const MAX_CONCURRENT_FOLLOW_POLLS = 4;
 /** Ended follows each chat keeps showing. */
 const MAX_ENDED_PER_CHAT = 3;
