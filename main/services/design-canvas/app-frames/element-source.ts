@@ -1,18 +1,23 @@
 // Resolving a page-reported source in main (design mode v2 Phase 4a, S120,
-// S143). A live frame's bridge reports where an element came from (the React
-// walk's path and line, or a `data-aiden-src` stamp). The page runs first and
-// can say anything (S11), so a path is shown, sent or used only after this
-// resolves it to a workspace-relative file:
+// S143, S150, S151). A live frame's bridge reports where an element came from
+// (the React walk's path and line, or a `data-aiden-src` stamp). The page runs
+// first and can say anything (S11), so a path is shown, sent or used only
+// after this resolves it to a workspace-relative file:
 //
-// - an app-relative path is resolved inside the app root, a `base:
-//   "workspace"` path (a design app's `ws:` stamp, S111) and a design page's
-//   stamp inside the workspace;
-// - every segment from the workspace's real path, through the app root, to
-//   the file is `lstat`ed, and any link refuses;
-// - hidden segments, `node_modules`, protected credential paths and files
-//   that aren't source or style files refuse;
+// - an app-relative path is resolved inside the app root. A `base:
+//   "workspace"` path (a design app's `ws:` stamp, S111) resolves inside the
+//   workspace only when main itself finds the stored app root is a design app
+//   (S150); for any other app it refuses. A design page's stamp comes with app
+//   root ".", the workspace itself;
+// - hidden segments, `node_modules` (in any case), protected credential paths
+//   and files that aren't source or style files refuse;
+// - the file is opened once, and that open is the check (S151): macOS refuses
+//   a link anywhere on the path (`O_NOFOLLOW_ANY`); elsewhere the open handle's
+//   own real path (Linux names it through `/proc/self/fd`) must be exactly the
+//   expected path under the workspace's real path. A folder swapped for a link
+//   at any moment can't lead the read outside;
 // - the target is a regular file of at most 4 MiB, and a line is kept only
-//   when it fits inside the file, counted in one bounded `O_NOFOLLOW` read.
+//   when it fits inside the file, counted from that same handle.
 //
 // What a page can learn is at most whether such a file exists and whether a
 // line number fits in it, never its contents.
@@ -24,6 +29,7 @@ import path from "node:path";
 import { isAppSourcePath } from "../../../../renderer/shared/design-canvas/app-frame.js";
 import { isDesignRelativePath } from "../../../../renderer/shared/design-canvas/schema.js";
 import { isEnvironmentSecretPath, isProtectedCredentialPath } from "../../model-file-policy.js";
+import { isDesignAppRoot } from "../app-server/mock-app.js";
 
 export type ElementSourceRequest = { appRoot: string; path: string; line?: number; base?: "workspace" };
 export type ResolvedElementSource = { path: string; line?: number };
@@ -47,16 +53,41 @@ function lineCount(bytes: Buffer): number {
   return bytes.length > 0 && bytes[bytes.length - 1] !== 0x0a ? count + 1 : count;
 }
 
-async function countLines(file: string, expected: { dev: number; ino: number }): Promise<number | null> {
+/**
+ * macOS's `O_NOFOLLOW_ANY` (`sys/fcntl.h`, macOS 11 and later): the open
+ * fails if any component of the path is a link, as 3c's page-file writer uses.
+ */
+const O_NOFOLLOW_ANY = 0x20000000;
+const NO_FOLLOW = process.platform === "darwin" ? O_NOFOLLOW_ANY : (fsConstants.O_NOFOLLOW ?? 0);
+/** Linux names an open file through `/proc/self/fd/N`, so its real path is the file the handle holds. */
+const BY_HANDLE = process.platform === "linux";
+
+/** For tests: a moment between the request's checks and the one open, where a race would land. */
+export type ElementSourceRace = { beforeOpen?: () => Promise<void> };
+
+/**
+ * The file's line count, from one handle opened without following a link and
+ * confirmed to be at `expected` (the workspace's real path joined with the
+ * checked segments); null when it is anything else or larger than the cap.
+ */
+async function openedLineCount(expected: string, race?: ElementSourceRace): Promise<number | null> {
+  await race?.beforeOpen?.();
   let handle: fs.FileHandle | null = null;
   try {
-    // Non-blocking, so a file swapped for a pipe after the walk can't hold the open.
-    handle = await fs.open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+    // Non-blocking, so a pipe put in the file's place can't hold the open.
+    handle = await fs.open(expected, fsConstants.O_RDONLY | NO_FOLLOW | (fsConstants.O_NONBLOCK ?? 0));
     const stat = await handle.stat();
-    // The file read is the one the walk checked, and it's still small.
-    if (!stat.isFile() || stat.dev !== expected.dev || stat.ino !== expected.ino || stat.size > ELEMENT_SOURCE_MAX_BYTES) return null;
+    if (!stat.isFile() || stat.size > ELEMENT_SOURCE_MAX_BYTES) return null;
+    // Where the handle really is. On macOS O_NOFOLLOW_ANY already refused any
+    // link; the real path also refuses a name that matched by case only.
+    const real = await fs.realpath(BY_HANDLE ? `/proc/self/fd/${handle.fd}` : expected);
+    if (real !== expected) return null;
+    if (!BY_HANDLE) {
+      const now = await fs.lstat(expected);
+      if (now.isSymbolicLink() || now.dev !== stat.dev || now.ino !== stat.ino) return null;
+    }
     // Read to the end, one byte past the size, so a short read can't drop lines
-    // and a file that grew since the stat is caught; a changed file keeps no line.
+    // and a file that grew since the stat is caught.
     const buffer = Buffer.alloc(stat.size + 1);
     let length = 0;
     while (length < buffer.length) {
@@ -75,9 +106,13 @@ async function countLines(file: string, expected: { dev: number; ino: number }):
 
 /**
  * A page-reported source as a workspace-relative `{path, line?}`, or null when
- * it can't be named under S143's rules.
+ * it can't be named under S143's, S150's and S151's rules.
  */
-export async function resolveElementSource(workspaceRoot: string, request: ElementSourceRequest): Promise<ResolvedElementSource | null> {
+export async function resolveElementSource(
+  workspaceRoot: string,
+  request: ElementSourceRequest,
+  race?: ElementSourceRace,
+): Promise<ResolvedElementSource | null> {
   if (!isAppSourcePath(request.path)) return null;
   if (request.appRoot !== "." && !isDesignRelativePath(request.appRoot)) return null;
   if (!ELEMENT_SOURCE_EXTENSIONS.has(path.posix.extname(request.path).toLowerCase())) return null;
@@ -86,31 +121,19 @@ export async function resolveElementSource(workspaceRoot: string, request: Eleme
   const relative = segments.join("/");
   if (isProtectedCredentialPath(relative, "file") || isEnvironmentSecretPath(relative)) return null;
 
-  let current: string;
+  let realRoot: string;
   try {
-    current = await fs.realpath(workspaceRoot);
+    realRoot = await fs.realpath(workspaceRoot);
   } catch {
     return null;
   }
-  let last: import("node:fs").Stats | null = null;
-  for (let index = 0; index < segments.length; index += 1) {
-    current = path.join(current, segments[index]!);
-    try {
-      last = await fs.lstat(current);
-    } catch {
-      return null;
-    }
-    if (last.isSymbolicLink()) return null;
-    const final = index === segments.length - 1;
-    if (!final && !last.isDirectory()) return null;
-  }
-  if (!last || !last.isFile() || last.size > ELEMENT_SOURCE_MAX_BYTES) return null;
+  // S150: the page's word that a path is workspace-based counts only for a design app.
+  if (request.base === "workspace" && !(await isDesignAppRoot(realRoot, request.appRoot))) return null;
 
+  const count = await openedLineCount(path.join(realRoot, ...segments), race);
+  if (count === null) return null;
   const resolved: ResolvedElementSource = { path: relative };
   const line = request.line;
-  if (typeof line === "number" && Number.isInteger(line) && line > 0 && line <= MAX_LINE) {
-    const count = await countLines(current, { dev: last.dev, ino: last.ino });
-    if (count !== null && line <= count) resolved.line = line;
-  }
+  if (typeof line === "number" && Number.isInteger(line) && line > 0 && line <= MAX_LINE && line <= count) resolved.line = line;
   return resolved;
 }

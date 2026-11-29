@@ -94,27 +94,32 @@ export async function mockFolderStates(workspaceRoot: string): Promise<Map<strin
   } catch {
     root = null;
   }
-  for (const folder of MOCK_FOLDERS) {
-    if (!root) {
-      states.set(folder, "taken");
-      continue;
-    }
-    const absolute = path.join(root, folder);
-    let info;
-    try {
-      info = await lstat(absolute);
-    } catch (error) {
-      states.set(folder, (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "missing" : "taken");
-      continue;
-    }
-    if (!info.isDirectory()) {
-      states.set(folder, "taken");
-      continue;
-    }
-    const read = await readRegularFileBytes(path.join(absolute, "package.json"), PACKAGE_JSON_CAP);
-    states.set(folder, read.ok && isMockPackage(parsePackageJson(read.bytes.toString("utf8"))) ? "mock" : "taken");
-  }
+  for (const folder of MOCK_FOLDERS) states.set(folder, root ? await mockFolderState(root, folder) : "taken");
   return states;
+}
+
+/** One folder of the workspace's real path: `missing`, a design app (`mock`), or anything else. Never follows a link. */
+async function mockFolderState(realRoot: string, folder: string): Promise<MockFolderState> {
+  const absolute = path.join(realRoot, folder);
+  let info;
+  try {
+    info = await lstat(absolute);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "missing" : "taken";
+  }
+  if (!info.isDirectory()) return "taken";
+  const read = await readRegularFileBytes(path.join(absolute, "package.json"), PACKAGE_JSON_CAP);
+  return read.ok && isMockPackage(parsePackageJson(read.bytes.toString("utf8"))) ? "mock" : "taken";
+}
+
+/**
+ * 4a (S150): whether an app root is a design app, from main's own look at the
+ * disk: one of `MOCK_FOLDERS`, a real folder whose package.json carries the
+ * marker. Only this lets a page's workspace-based source stamp resolve outside
+ * its app root; what the page says about itself never does.
+ */
+export async function isDesignAppRoot(realRoot: string, appRoot: string): Promise<boolean> {
+  return isMockFolder(appRoot) && (await mockFolderState(realRoot, appRoot)) === "mock";
 }
 
 /** The disk facts the snapshot's offer decides from: folder states, workspace patterns and canvas.json. File reads only. */
