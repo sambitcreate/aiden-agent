@@ -3,7 +3,7 @@
 // temp folders for the walk, the links and the confinement.
 
 import assert from "node:assert/strict";
-import { lstatSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
@@ -95,7 +95,7 @@ function harness(
     // the same checks on the real folders; the /proc pin itself has its own test, on Linux.
     ...((options.platform ?? "darwin") === "linux" ? { pinFolder: options.pinFolder ?? pinLikeLinux } : {}),
     onSaved: (event) => saved.push(event),
-    onStopped: (event: { workspaceId: string; appRoot: string }) => stopped.push(event),
+    onStopped: (event: { workspaceId: string; appRoot: string; run: number }) => stopped.push({ workspaceId: event.workspaceId, appRoot: event.appRoot }),
     log: (code) => logs.push(code),
     enabled: () => enabled,
   });
@@ -501,6 +501,66 @@ test("the cap and a watch error tell the canvas too, once per run", async () => 
   await h.sync([{ appRoot: "web", phase: "stopped" }]);
   await h.sync([{ appRoot: "web", phase: "running" }]);
   assert.equal(h.stopped.length, 2);
+});
+
+test("an app root that is a link, a file, missing, or in a workspace with no folder ends the watch with a code and tells the canvas (S314)", async () => {
+  folders(temp, ["real"]);
+  symlinkSync(path.join(temp, "real"), path.join(temp, "linked"));
+  writeFileSync(path.join(temp, "file"), "x");
+  for (const [platform, appRoot, workspaceId, code] of [
+    ["darwin", "linked", "ws", "save-watch-link"],
+    ["linux", "linked", "ws", "save-watch-link"],
+    ["darwin", "file", "ws", "save-watch-not-folder"],
+    ["darwin", "missing", "ws", "save-watch-ENOENT"],
+    ["darwin", "real", "nowhere", "save-watch-workspace"],
+  ] as const) {
+    const h = harness({ platform });
+    await h.sync([{ appRoot, phase: "running" }], workspaceId);
+    assert.equal(h.open().length, 0, `${platform} ${appRoot}`);
+    assert.deepEqual(h.logs, [code], `${platform} ${appRoot}`);
+    assert.deepEqual(h.stopped, [{ workspaceId, appRoot }], `${platform} ${appRoot}`);
+    h.watcher.closeAll();
+  }
+});
+
+test("an alias that can't be read (EACCES) ends the watch; one that names a missing folder, a link or a file is still skipped (S314)", { skip: process.getuid?.() === 0 }, async () => {
+  folders(temp, ["design-app", "locked/inner", "lib/ui", "other"]);
+  symlinkSync(path.join(temp, "other"), path.join(temp, "lib/linked"));
+  writeFileSync(path.join(temp, "lib/file"), "x");
+  const skipped = harness({ aliases: ["lib/missing", "lib/linked", "lib/file", "lib/ui"] });
+  await skipped.sync([{ appRoot: "design-app", phase: "running", mock: true }]);
+  assert.deepEqual(skipped.open().map((entry) => path.relative(temp, entry.folder)).sort(), ["design-app", "lib/ui"]);
+  assert.deepEqual(skipped.logs, []);
+  skipped.watcher.closeAll();
+
+  chmodSync(path.join(temp, "locked"), 0o000);
+  try {
+    const locked = harness({ aliases: ["locked/inner", "lib/ui"] });
+    await locked.sync([{ appRoot: "design-app", phase: "running", mock: true }]);
+    assert.equal(locked.open().length, 0);
+    assert.deepEqual(locked.logs, ["save-watch-EACCES"]);
+    assert.deepEqual(locked.stopped, [{ workspaceId: "ws", appRoot: "design-app" }]);
+  } finally {
+    chmodSync(path.join(temp, "locked"), 0o755);
+  }
+});
+
+test("the apps whose watch is off are kept for their run, so a canvas opened later can ask; a new run clears them (S314)", async () => {
+  folders(temp, ["web"]);
+  const h = harness({ throwOn: () => "EMFILE" });
+  await h.sync([{ appRoot: "web", phase: "running" }]);
+  const [first] = h.watcher.stoppedApps("ws");
+  assert.equal(first?.appRoot, "web");
+  assert.deepEqual(h.watcher.stoppedApps("ws-2"), []);
+  // The same run's later snapshots keep it.
+  await h.sync([{ appRoot: "web", phase: "running" }]);
+  assert.deepEqual(h.watcher.stoppedApps("ws"), [first]);
+  await h.sync([{ appRoot: "web", phase: "stopped" }]);
+  assert.deepEqual(h.watcher.stoppedApps("ws"), [], "the run ended");
+  await h.sync([{ appRoot: "web", phase: "running" }]);
+  const [second] = h.watcher.stoppedApps("ws");
+  assert.equal(second?.appRoot, "web");
+  assert.notEqual(second?.run, first?.run, "a new run is a new notice");
 });
 
 test("linuxPinFolder opens a real folder with its real path and refuses a link (Linux only)", { skip: process.platform !== "linux" }, async () => {
