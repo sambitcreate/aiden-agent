@@ -1111,3 +1111,54 @@ test("3c: on a narrow frame every header action stays reachable, Dark and Downlo
   assert.ok(await screen.findByRole("menuitemcheckbox", { name: "Dark" }));
   assert.ok(screen.getByRole("menuitem", { name: "Download" }));
 });
+
+// ── 4a: the page's inspect replies reach the canvas's probe ──
+
+test("4a: an inspected reply from the page reaches the probe; one from another window or origin doesn't", async () => {
+  const { frameProbe, requestFromFrame } = await import("../frame-probe");
+  const { rawInspected } = await import("../inspect-test-fixtures");
+  setup();
+  const frame = appFrame();
+  render(<Harness frame={frame} />);
+  const { guest, posted } = giveWindow(await liveIframe());
+  post(guest, { type: "aiden-app:ready" });
+  const probe = frameProbe(frame.id);
+  assert.equal(probe?.kind, "app");
+
+  const answer = requestFromFrame(frame.id, { type: "inspect-root", requestId: "r1" }, 1000);
+  assert.deepEqual(posted[posted.length - 1], { data: { type: "aiden-app:inspect-root", requestId: "r1" }, origin: ORIGIN }, "posted to this page, on its origin");
+  const reply = { type: "aiden-app:inspected", requestId: "r1", element: rawInspected() };
+  post({ postMessage: noop }, reply);
+  post(guest, reply, "http://127.0.0.1:9999");
+  post(guest, reply);
+  const got = (await answer) as { type: string; element: { selector: string; values: { size: { width: number } } } } | null;
+  assert.equal(got?.type, "inspected");
+  assert.equal(got?.element.selector, "#main > section:nth-of-type(2)");
+
+  // A reload: a request sent before it has no answer coming, even a late one.
+  const before = requestFromFrame(frame.id, { type: "inspect-root", requestId: "r2" }, 1000);
+  post(guest, { type: "aiden-app:ready" });
+  post(guest, { ...reply, requestId: "r2" });
+  assert.equal(await before, null);
+});
+
+test("4a: the frame's scroll reaches the probe, and its page and screen points use the frame's scale", async () => {
+  const { frameProbe, frameScroll } = await import("../frame-probe");
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    return { x: 100, y: 50, top: 50, left: 100, width: 640, height: 400, right: 740, bottom: 450, toJSON: () => ({}) } as DOMRect;
+  };
+  setup();
+  // A 1280-wide viewport shown 640 wide: one screen pixel is two page pixels.
+  const frame = appFrame({ viewport: { width: 1280, height: 800 }, scale: 0.5 });
+  render(<Harness frame={frame} />);
+  const { guest } = giveWindow(await liveIframe());
+  post(guest, { type: "aiden-app:ready" });
+  post(guest, { type: "aiden-app:scroll", x: 0, y: 300 });
+  assert.deepEqual(frameScroll(frame.id), { x: 0, y: 300 });
+  const probe = frameProbe(frame.id)!;
+  assert.deepEqual(probe.pagePoint(110, 60), [20, 20]);
+  assert.equal(probe.pagePoint(90, 60), null, "left of the page");
+  const rect = probe.screenRect({ x: 40, y: 400, w: 200, h: 100 })!;
+  // Document y 400 is 100 below the scrolled top: 50 screen pixels into the frame.
+  assert.deepEqual([rect.x, rect.y, rect.width, rect.height], [120, 100, 100, 50]);
+});

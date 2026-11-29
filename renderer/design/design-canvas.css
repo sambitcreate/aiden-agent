@@ -280,3 +280,12 @@ main:has(.design-presenting) {
   color: var(--text-secondary);
   white-space: nowrap;
 }
+
+/* 4a (S118): Inspect keeps the pointer on the canvas, which asks the page about points. */
+.design-inspecting .studio-canvas .react-flow__node > * {
+  pointer-events: none;
+}
+
+.design-inspecting .studio-canvas .react-flow__node {
+  cursor: crosshair;
+}

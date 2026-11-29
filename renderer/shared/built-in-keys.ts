@@ -212,6 +212,14 @@ export const BUILT_IN_KEYS: readonly BuiltInKey[] = [
     requiresCapability: "designMode",
   },
   {
+    id: "canvas-inspect",
+    title: "Inspect tool",
+    description: "Point at an element of a live page to read its sizes, type, spacing and colours. Shift-click adds it to your message; Esc leaves.",
+    keys: ["X"],
+    section: "Design canvas",
+    requiresCapability: "designLive",
+  },
+  {
     id: "canvas-rename",
     title: "Rename the selected frame",
     description: "Or double-click its title. Return keeps the name, Esc cancels.",

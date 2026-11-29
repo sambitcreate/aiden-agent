@@ -37,6 +37,7 @@ import { resolveDesignCanvasKey } from "./canvas-keymap-core";
 import { canvasFocusFrom, focusYieldsToPerson, forgetCanvasFocus, takeCanvasFocus, type CanvasFocusRequest } from "./canvas-focus-requests";
 import { DesignCanvasEmpty } from "./design-canvas-empty";
 import { frameIframe, useDesignComments } from "./design-comments";
+import { useDesignInspect } from "./design-inspect";
 import { usePageTextEdits } from "./page-text-edits";
 import { designFrameSnapshots } from "./frame-snapshots";
 import { DesignTweaksFloat, type DesignTweakOps } from "./design-tweaks-panel";
@@ -474,7 +475,7 @@ function LoadedDesignCanvas({
   const textEdits = usePageTextEdits({ chatId, doc, pageWindow, queueComment: comments.queueOnElement, flush, reload: reloadPath });
   // 3c (S93, S95, S96): the person's actions on a live app frame's page.
   const { designLive } = useAppCapabilities();
-  const focusCanvas = React.useCallback((options?: { unlessMoved?: boolean }) => {
+  const focusCanvas = React.useCallback((options?: { unlessMoved?: boolean; onlyIfLost?: boolean; from?: HTMLElement | null }) => {
     requestAnimationFrame(() => {
       const host = wrapper.current;
       if (options?.unlessMoved) {
@@ -483,28 +484,66 @@ function LoadedDesignCanvas({
         const lost = !active || active === document.body || !active.isConnected || host?.contains(active) === true;
         if (!lost) return;
       }
+      if (options?.onlyIfLost) {
+        // 4a (S148): only focus that went nowhere, or stayed in the closing
+        // popover, comes back. Focus the person moved anywhere else, inside
+        // the canvas host too (a comment box, a toolbar button), stays.
+        const active = document.activeElement;
+        const lost =
+          !active || active === document.body || !active.isConnected || (options.from ? options.from.contains(active) : false);
+        if (!lost) return;
+      }
       // A plain focus straight onto the canvas region, the target ⌘Z needs after a Trash.
       host?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true });
     });
   }, []);
+  // 4a (S118): Inspect, a canvas tool beside Comment.
+  const inspect = useDesignInspect({
+    chatId,
+    workspaceId,
+    doc,
+    wrapper,
+    live,
+    focusCanvas,
+    onComment: (frameId, element) => {
+      inspect.setActive(false);
+      setTool("select");
+      setDrawTool(null);
+      comments.setActive(true);
+      comments.commentOnElement(frameId, { selector: element.selector, text: element.text, tag: element.tag, rect: element.rect });
+    },
+  });
   const pageActions = useAppPageActions({ chatId, doc, latestDoc, flush, undo, queueOnFrame: comments.queueOnFrame, focusCanvas });
   forgetTextEdits.current = textEdits.forget;
   const toggleComments = () => {
     const next = !comments.active;
     comments.setActive(next);
     if (!next) return;
+    inspect.setActive(false);
     setTool("select");
     setDrawTool(null);
     setEntered(null);
     setSelection((current) => (current.size === 0 ? current : new Set()));
   };
+  // Inspect keeps the selection (S146); frames stay selectable, not draggable.
+  const toggleInspect = () => {
+    const next = !inspect.active;
+    inspect.setActive(next);
+    if (!next) return;
+    comments.setActive(false);
+    setTool("select");
+    setDrawTool(null);
+    setEntered(null);
+  };
   const changeTool = (next: CanvasTool) => {
     comments.setActive(false);
+    inspect.setActive(false);
     setDrawTool(null);
     setTool(next);
   };
   const chooseDrawTool = (next: DesignDrawTool) => {
     comments.setActive(false);
+    inspect.setActive(false);
     setTool("select");
     setDrawTool(next);
     setEntered(null);
@@ -909,6 +948,8 @@ function LoadedDesignCanvas({
         });
         return true;
       case "enter": {
+        // While inspecting, Enter is Inspect's and never enters a frame (S146).
+        if (inspect.active) return inspect.enter(selection);
         if (drawing.finish()) return true;
         // Enter does what a double-click does: a selected page or artifact takes input,
         // and text, a shape's label or a note takes typing.
@@ -940,6 +981,10 @@ function LoadedDesignCanvas({
       case "comment":
         toggleComments();
         return true;
+      case "inspect":
+        if (!designLive) return false;
+        toggleInspect();
+        return true;
       case "panel":
         setPanel((current) => ({ ...current, open: !current.open }));
         return true;
@@ -947,6 +992,7 @@ function LoadedDesignCanvas({
         chooseDrawTool(command.tool);
         return true;
       case "escape":
+        if (inspect.escape()) return true;
         if (comments.escape()) return true;
         if (drawing.finish()) return true;
         if (drawTool !== null) setDrawTool(null);
@@ -1028,6 +1074,7 @@ function LoadedDesignCanvas({
     }
     const index = Math.max(0, fromId ? ids.indexOf(fromId) : 0);
     comments.setActive(false);
+    inspect.setActive(false);
     setDrawTool(null);
     setEditing(null);
     setRenaming(null);
@@ -1383,7 +1430,9 @@ function LoadedDesignCanvas({
             ? "design-presenting fixed inset-0 z-[70] bg-background"
             : comments.active
               ? "design-commenting h-full min-w-0 flex-1"
-              : drawTool
+              : inspect.active
+                ? "design-inspecting h-full min-w-0 flex-1"
+                : drawTool
                 ? "design-drawing h-full min-w-0 flex-1"
                 : "h-full min-w-0 flex-1"
         }
@@ -1434,15 +1483,17 @@ function LoadedDesignCanvas({
                 if (!presentation.single) setEntered(null);
                 return;
               }
+              if (inspect.onPaneClick()) return;
               if (comments.onPaneClick(event)) return;
               setEntered(null);
             }}
             onNodeClick={(event, node) => {
+              if (inspect.onNodeClick(event, node)) return;
               comments.onNodeClick(event, node);
             }}
-            onNodeMouseMove={comments.onNodeMouseMove}
-            onNodeMouseLeave={comments.onNodeMouseLeave}
-            nodesDraggable={!comments.active && drawTool === null}
+            onNodeMouseMove={inspect.active ? inspect.onNodeMouseMove : comments.onNodeMouseMove}
+            onNodeMouseLeave={inspect.active ? inspect.onNodeMouseLeave : comments.onNodeMouseLeave}
+            nodesDraggable={!comments.active && !inspect.active && drawTool === null}
             elementsSelectable={!comments.active && drawTool === null}
             deleteKeyCode={null}
             elevateNodesOnSelect={false}
@@ -1499,6 +1550,8 @@ function LoadedDesignCanvas({
                 onToolChange={changeTool}
                 commenting={comments.active}
                 onComment={toggleComments}
+                inspecting={inspect.active}
+                onInspect={designLive ? toggleInspect : undefined}
                 onOpenComment={comments.open}
                 canAddFiles={grant !== null}
                 onAdd={onAdd}
@@ -1510,6 +1563,7 @@ function LoadedDesignCanvas({
             }
           >
             {presentation ? null : comments.layer}
+            {presentation || !designLive ? null : inspect.layer}
             {presentation ? null : drawing.layer}
           </StudioCanvas>
         </DesignNodeContext.Provider>

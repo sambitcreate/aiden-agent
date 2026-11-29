@@ -126,3 +126,12 @@ test("3c: the live-page duplicate row shows only with designLive", () => {
   assert.deepEqual(found?.keys, ["Command+D"]);
   assert.equal(found?.section, "Design canvas");
 });
+
+test("4a: canvas-inspect is listed only with designLive", () => {
+  const plain = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true } });
+  assert.equal(row(plain, "Inspect tool"), null);
+  const live = shortcutSheet(defaults(), { platform: "darwin", capabilities: { designMode: true, designLive: true } });
+  const found = row(live, "Inspect tool");
+  assert.deepEqual(found?.keys, ["X"]);
+  assert.equal(found?.section, "Design canvas");
+});

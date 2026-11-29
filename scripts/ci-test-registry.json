@@ -1658,7 +1658,9 @@
         "renderer/design/app-frame-menus.test.tsx",
         "renderer/design/app-page-actions.test.tsx",
         "renderer/design/element-chip-store.test.ts",
-        "renderer/design/design-element-chips.test.tsx"
+        "renderer/design/design-element-chips.test.tsx",
+        "renderer/design/frame-probe.test.ts",
+        "renderer/design/design-inspect.test.tsx"
       ],
       "preserved": [
         "ios-release-policy",

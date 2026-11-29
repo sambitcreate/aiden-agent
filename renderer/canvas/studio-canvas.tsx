@@ -10,6 +10,7 @@ import {
   type Node,
   type ReactFlowProps,
 } from "@xyflow/react";
+import { isEditableTarget } from "./canvas-keys";
 import * as React from "react";
 import { CanvasToolRail } from "./canvas-tool-rail";
 import { CanvasZoomControls } from "./canvas-zoom-controls";
@@ -48,13 +49,6 @@ export type StudioCanvasProps<N extends Node = Node, E extends Edge = Edge> = Om
   /** Drawn over the canvas inside its keyboard region, such as presentation controls. */
   overlay?: React.ReactNode;
 };
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
-  );
-}
 
 const PRESSABLE_ROLES = new Set(["button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "radio", "switch", "tab", "option"]);
 

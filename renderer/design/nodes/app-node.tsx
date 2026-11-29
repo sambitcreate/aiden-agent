@@ -18,7 +18,7 @@ import { Button, Popover, PopoverContent, PopoverTrigger, toast } from "../../co
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { designAppApi, designCanvasApi } from "../../lib/ipc";
 import { cn } from "../../lib/ui-utils";
-import { parseAppBridgeMessage, postToAppPage } from "../../shared/design-canvas/app-bridge-messages";
+import { parseAppBridgeMessage, postToAppPage, type AppBridgeCommand } from "../../shared/design-canvas/app-bridge-messages";
 import {
   APP_FRAME_ALLOW,
   APP_FRAME_SANDBOX,
@@ -41,6 +41,8 @@ import { APP_FRAME_ENTERED_ATTRIBUTE, holdAppFrameFocusGuard } from "../app-fram
 import { AppViewportRulerToolbar } from "../app-viewport-ruler";
 import { useDesignAppsSnapshot } from "../design-app-chip";
 import { captureFrameSnapshot, designFrameSnapshots, useFrameSnapshot } from "../frame-snapshots";
+import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "../frame-probe";
+import { pageGeometry } from "../frame-geometry";
 import { DESIGN_FRAME_HEADER_PX, useDesignNodeContext } from "./design-node-context";
 import { FrameActions } from "./frame-actions";
 import { AppFrameResizers, DesignNodeResizer, FrameSkeleton, rectOnCanvas, useRetiringFrame } from "./frame-parts";
@@ -415,7 +417,7 @@ export function AppFrame({
   const appRoot = frame.appRoot ?? ".";
   const route = frame.route ?? "/";
   const viewport = frame.viewport ?? APP_DEFAULT_VIEWPORT;
-  const scale = frame.scale ?? 0.5;
+  const scale = frame.scale ?? APP_DEFAULT_SCALE;
   const contentHeight = Math.max(0, frame.h - DESIGN_FRAME_HEADER_PX);
   const { snapshot } = useFrameSnapshot(frame.id, 0);
 
@@ -561,6 +563,7 @@ export function AppFrame({
     setLoadedKey(null);
     setStuckKey(null);
   }
+  const frameId = frame.id;
   const pageState = shown && page.key === shown.key ? page : { key: shown?.key ?? "", path: null, error: null };
   const enteredRef = React.useRef({ entered: inside, onLeave, dark: frame.colorScheme === "dark" });
   React.useLayoutEffect(() => {
@@ -571,6 +574,10 @@ export function AppFrame({
   const pageBreakpoints = shownKey !== null && breakpoints.key === shownKey ? breakpoints.widths : NO_BREAKPOINTS;
   /** The scheme this mount's page was last told (a page starts light until told). */
   const postedScheme = React.useRef<{ key: string | null; dark: boolean }>({ key: null, dark: false });
+  // 4a (S122): which load of this mount's page is on screen; every "ready" is a new one.
+  const pageLoads = React.useRef(0);
+  const viewportWidthRef = React.useRef(viewport.width);
+  viewportWidthRef.current = viewport.width;
   // A layout effect: the frame listens from the commit that shows its page, and a route's old listener never outlives
   // the commit that replaced it. A passive effect left a gap after the iframe was in the page, in which its first
   // message was dropped (or read against the old route's key).
@@ -596,6 +603,8 @@ export function AppFrame({
           // A fresh page starts in its own scheme.
           postedScheme.current = { key: shownKey, dark: enteredRef.current.dark };
           if (enteredRef.current.dark) postToAppPage(guest, shownOrigin, { type: "set-scheme", dark: true });
+          pageLoads.current += 1;
+          deliverFrameEvent(frameId, { type: "ready", pageKey: `${shownKey}#${pageLoads.current}` });
           return;
         case "route":
           setPage((current) => ({ ...(current.key === shownKey ? current : { error: null }), key: shownKey, path: message.path }));
@@ -609,6 +618,18 @@ export function AppFrame({
           return;
         case "hmr":
           requestCapture();
+          deliverFrameEvent(frameId, { type: "hmr" });
+          return;
+        case "scroll":
+          deliverFrameEvent(frameId, { type: "scroll", x: message.x, y: message.y });
+          return;
+        case "inspected":
+        case "measured":
+        case "source":
+        case "picked":
+        case "anchors":
+          // 4a: answers to the canvas's requests, matched by the probe (S122).
+          deliverFrameReply(frameId, `${shownKey}#${pageLoads.current}`, message);
           return;
         case "escape":
           if (enteredRef.current.entered) enteredRef.current.onLeave();
@@ -616,14 +637,28 @@ export function AppFrame({
         case "breakpoints":
           setBreakpoints({ key: shownKey, widths: message.widths });
           return;
-        default:
-          // Source replies, picks and anchors are Phase 4's (S68).
-          return;
       }
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [shownKey, shownOrigin, requestCapture]);
+  }, [shownKey, shownOrigin, requestCapture, frameId]);
+
+  // 4a (S122): the canvas's line to this page, while it is on screen.
+  React.useLayoutEffect(() => {
+    if (shownKey === null || shownOrigin === null) return;
+    const geometry = () => pageGeometry(iframeRef.current, viewportWidthRef.current);
+    const probe: FrameProbe = {
+      frameId,
+      kind: "app",
+      get pageKey() {
+        return `${shownKey}#${pageLoads.current}`;
+      },
+      post: (command) => postToAppPage(iframeRef.current?.contentWindow, shownOrigin, command as AppBridgeCommand),
+      pagePoint: (clientX, clientY) => geometry()?.pagePoint(clientX, clientY) ?? null,
+      screenRect: (page) => geometry()?.screenRect(page, frameId) ?? null,
+    };
+    return registerFrameProbe(probe);
+  }, [shownKey, shownOrigin, frameId]);
 
   // The Dark switch: posted to this frame's page only, once it has loaded,
   // whenever the page wasn't last told the switch's state (so a press before

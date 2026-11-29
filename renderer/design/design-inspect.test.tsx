@@ -1,0 +1,535 @@
+// Inspect on the design canvas (design mode v2 Phase 4a, S118–S122, S146,
+// S148): the mounted canvas with a stand-in page that answers through the
+// frame's own listener and the probe, as a real page's bridge would.
+
+// Installs happy-dom and the fake IPC bridge; must stay the first import.
+import { installBotTestIpc, type BotTestIpcCall } from "../main/bots/test-dom";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { afterEach, test } from "node:test";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
+import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
+import { DesignCanvasRegion } from "./design-canvas-region";
+import { clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
+import { rawInspected } from "./inspect-test-fixtures";
+import { INSPECT_REPLY_TIMEOUT_MS } from "./design-inspect";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css")) return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const ORIGIN = "http://127.0.0.1:5173";
+const GRANT = "b".repeat(52);
+const WAIT = { timeout: 3000 };
+const restoreRect = window.HTMLElement.prototype.getBoundingClientRect;
+
+afterEach(() => {
+  cleanup();
+  window.HTMLElement.prototype.getBoundingClientRect = restoreRect;
+  clearDesignElementChips("chat-1");
+});
+
+/** Every element measures as the 1000 × 800 canvas: a 1280-wide page shows at 1000, 1.28 page px to a screen px. */
+function measureAt1000x800() {
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    return { x: 0, y: 0, top: 0, left: 0, width: 1000, height: 800, right: 1000, bottom: 800, toJSON: () => ({}) } as DOMRect;
+  };
+}
+
+function appFrame(overrides: Partial<DesignFrame> = {}): DesignFrame {
+  return {
+    id: "app-1",
+    kind: "app",
+    title: "Pricing",
+    pageId: "page-1",
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    createdBy: "aiden",
+    appRoot: ".",
+    route: "/pricing",
+    viewport: { width: 1280, height: 800 },
+    scale: 0.5,
+    ...overrides,
+  } as DesignFrame;
+}
+
+const snapshot = (phase: "running" | "stopped") => ({
+  workspaceId: "workspace-1",
+  target: "single",
+  apps: [
+    {
+      workspaceId: "workspace-1",
+      appRoot: ".",
+      source: "started",
+      frameworkLabel: "Vite",
+      phase,
+      since: 1,
+      revision: 1,
+      ...(phase === "running" ? { origin: ORIGIN, port: 5173 } : {}),
+    },
+  ],
+  candidates: [],
+  chosen: [],
+});
+
+type Command = { type: string; requestId?: string; step?: string; x?: number; y?: number };
+type Answer = (command: Command) => Record<string, unknown> | null | undefined;
+
+/** The page's answers: what an inspect command gets, posted back from the page's own window. */
+function componentAnswer(over: Record<string, unknown> = {}): Answer {
+  return (command) =>
+    command.type.startsWith("inspect-") && command.type !== "inspect-clear"
+      ? {
+          type: "inspected",
+          requestId: command.requestId,
+          element: rawInspected({ source: { component: "PriceCard", owners: ["Pricing", "App"], path: "src/PriceCard.tsx", line: 12 }, ...over }),
+        }
+      : undefined;
+}
+
+/** Gives the frame's iframe a stand-in page and returns what it was sent. */
+function standIn(iframe: HTMLIFrameElement, prefix: "aiden-app:" | "aiden-design:", answer: () => Answer) {
+  const sent: Command[] = [];
+  const guest = {
+    postMessage(data: unknown) {
+      const command = data as Command;
+      const type = command.type.slice(prefix.length);
+      sent.push({ ...command, type });
+      const reply = answer()({ ...command, type });
+      if (!reply) return;
+      setTimeout(() => {
+        window.dispatchEvent(
+          new window.MessageEvent("message", {
+            data: { ...reply, type: `${prefix}${reply.type as string}` },
+            source: guest as unknown as Window,
+            ...(prefix === "aiden-app:" ? { origin: ORIGIN } : {}),
+          }),
+        );
+      }, 0);
+    },
+  };
+  Object.defineProperty(iframe, "contentWindow", { configurable: true, get: () => guest });
+  return { sent, guest };
+}
+
+function setup(doc: DesignCanvas, extra: Record<string, (...args: unknown[]) => unknown> = {}): BotTestIpcCall[] {
+  let revision = doc.revision;
+  return installBotTestIpc({
+    "designCanvas:get": () => doc,
+    "designCanvas:save": () => ({ ok: true, revision: (revision += 1) }),
+    "designCanvas:grant": () => ({ grant: GRANT }),
+    "designCanvas:watch": () => undefined,
+    "designCanvas:capture": () => ({ dataUrl: "data:image/png;base64,iVBORw0KGgo=" }),
+    "designCanvas:view:get": () => null,
+    "designCanvas:view": () => undefined,
+    "designApp:status:get": () => snapshot("running"),
+    "designCanvas:appFrameMount": () => ({ origin: ORIGIN }),
+    "designCanvas:elementSource": (_chatId, request) => {
+      const { path, line } = request as { path: string; line?: number };
+      return { path: `web/${path}`, ...(line !== undefined ? { line } : {}) };
+    },
+    ...extra,
+  });
+}
+
+async function mount(options: { designLive?: boolean; composer?: boolean } = {}) {
+  measureAt1000x800();
+  render(
+    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: options.designLive ?? true }}>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        {options.composer ? <textarea aria-label="Composer" /> : null}
+        <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={1000} placement="split" hidden={false} />
+      </QueryClientProvider>
+    </AppCapabilitiesProvider>,
+  );
+  await waitFor(() => assert.equal(screen.queryByRole("status", { name: "Loading canvas" }) === null, true), WAIT);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  return screen.getByRole("region", { name: "Design canvas" });
+}
+
+/** The canvas with a live app frame whose page answers `answer`. */
+async function mountApp(doc: DesignCanvas = canvasWith(appFrame()), answer: Answer = componentAnswer(), extra: Record<string, (...args: unknown[]) => unknown> = {}, options: { composer?: boolean } = {}) {
+  const calls = setup(doc, extra);
+  const region = await mount(options);
+  const iframe = await waitFor(() => {
+    const element = document.querySelector<HTMLIFrameElement>('iframe[data-app-frame-id="app-1"]');
+    assert.ok(element);
+    return element;
+  }, WAIT);
+  let current = answer;
+  const page = standIn(iframe, "aiden-app:", () => current);
+  return { calls, region, iframe, page, answerWith: (next: Answer) => (current = next) };
+}
+
+function canvasWith(...frames: DesignFrame[]): DesignCanvas {
+  return { ...emptyDesignCanvas(), revision: 1, frames };
+}
+
+const nodeOf = (title: string) => screen.getByRole("group", { name: title }).closest(".react-flow__node") as HTMLElement;
+const key = (target: Element, code: string, init: Record<string, unknown> = {}) =>
+  fireEvent.keyDown(target, { key: code.startsWith("Key") ? code.slice(3).toLowerCase() : code, code, ...init });
+const inspector = () => screen.queryByRole("dialog", { name: /^Inspector, / });
+const status = () => Array.from(document.querySelectorAll('[role="status"]')).map((element) => element.textContent ?? "").join(" | ");
+const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed");
+const flush = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+
+async function clickToInspect(title = "Pricing", at = { clientX: 300, clientY: 200 }, init: Record<string, unknown> = {}) {
+  fireEvent.click(nodeOf(title), { ...at, ...init });
+  await flush();
+}
+
+// ── The tool ──
+
+test("X turns Inspect on and Comment off; C turns it back off, and V, H, a draw tool and a second Esc each leave it", async () => {
+  const { region } = await mountApp();
+  region.focus();
+  key(region, "KeyC");
+  assert.equal(pressed("Comment"), "true");
+  key(region, "KeyX");
+  assert.equal(pressed("Inspect"), "true");
+  assert.equal(pressed("Comment"), "false", "Comment is off");
+  assert.equal(pressed("Select"), "false", "while inspecting, Select doesn't show as pressed");
+  key(region, "KeyC");
+  assert.equal(pressed("Inspect"), "false");
+  assert.equal(pressed("Comment"), "true");
+  for (const [code, init] of [["KeyV", {}], ["KeyH", {}], ["KeyR", {}], ["Escape", {}]] as const) {
+    key(region, "KeyX");
+    assert.equal(pressed("Inspect"), "true", `on before ${code}`);
+    key(region, code, init);
+    assert.equal(pressed("Inspect"), "false", `${code} leaves Inspect`);
+    key(region, "Escape");
+  }
+});
+
+test("flag off: no Inspect button, and X does nothing", async () => {
+  setup(canvasWith(appFrame()));
+  const region = await mount({ designLive: false });
+  assert.equal(screen.queryByRole("button", { name: "Inspect" }), null);
+  region.focus();
+  key(region, "KeyX");
+  fireEvent.click(nodeOf("Pricing"), { clientX: 300, clientY: 200 });
+  await flush();
+  assert.equal(inspector(), null);
+});
+
+test("hover posts hover-at once a frame; a click opens the popover with the parsed values, the component and the resolved file:line", async () => {
+  const { region, page, calls } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  fireEvent.mouseMove(nodeOf("Pricing"), { clientX: 100, clientY: 100 });
+  fireEvent.mouseMove(nodeOf("Pricing"), { clientX: 110, clientY: 100 });
+  await flush();
+  const hovers = page.sent.filter((command) => command.type === "hover-at");
+  assert.equal(hovers.length, 1, "one hover-at per animation frame");
+  assert.deepEqual([hovers[0]!.x, hovers[0]!.y], [110 * 1.28, 100 * 1.28], "in page pixels");
+
+  await clickToInspect();
+  const at = page.sent.find((command) => command.type === "inspect-at")!;
+  assert.deepEqual([at.x, at.y], [300 * 1.28, 200 * 1.28]);
+  const dialog = await waitFor(() => {
+    const found = inspector();
+    assert.ok(found);
+    return found;
+  }, WAIT);
+  assert.equal(dialog.getAttribute("aria-label"), "Inspector, PriceCard");
+  await waitFor(() => assert.ok(within(dialog).getByRole("button", { name: /web\/src\/PriceCard\.tsx:12/u })), WAIT);
+  assert.deepEqual(
+    calls.find((call) => call.channel === "designCanvas:elementSource")?.args,
+    ["chat-1", { frameId: "app-1", path: "src/PriceCard.tsx", line: 12 }],
+    "main resolves the page's path",
+  );
+  const text = dialog.textContent ?? "";
+  for (const expected of ["320 × 200", "Inter", "16px · 600", "24px", "24 16 24 16", "flex", "12px normal", "center · space-between", "12px", "#1a1c1e", "#ffffff", "in Pricing › App"]) {
+    assert.ok(text.includes(expected), `shows ${expected}`);
+  }
+  assert.deepEqual(
+    within(within(dialog).getByRole("list", { name: "Breadcrumb" })).getAllByRole("listitem").map((item) => item.textContent?.replace("› ", "")),
+    ["body", "div#root", "main#main", "section.card"],
+  );
+  assert.ok(status().includes("Inspecting PriceCard"));
+});
+
+test("an unresolved source shows the component and 'Source not found in the app's files.'", async () => {
+  const { region } = await mountApp(undefined, componentAnswer(), { "designCanvas:elementSource": () => null });
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  const dialog = await waitFor(() => {
+    assert.ok(inspector()?.textContent?.includes("Source not found in the app's files."));
+    return inspector()!;
+  }, WAIT);
+  assert.equal(dialog.getAttribute("aria-label"), "Inspector, PriceCard");
+  assert.equal(dialog.textContent?.includes("src/PriceCard.tsx"), false, "a path main didn't resolve is never shown");
+});
+
+test("the popover is a labelled dialog, focus lands on its element summary, Esc closes it and returns focus to the canvas, a second Esc leaves Inspect", async () => {
+  const { region } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()), WAIT);
+  const summary = inspector()!.querySelector("h2")!;
+  await waitFor(() => assert.equal(document.activeElement === summary, true), WAIT);
+  key(summary, "Escape", { key: "Escape" });
+  await waitFor(() => assert.equal(inspector() === null, true), WAIT);
+  await flush();
+  assert.equal(document.activeElement === region, true, "focus is back on the canvas");
+  assert.equal(pressed("Inspect"), "true", "Inspect stays on");
+  key(region, "Escape");
+  assert.equal(pressed("Inspect"), "false");
+});
+
+test("arrow keys step from anywhere in the popover; at an end the button is aria-disabled, keeps focus and announces", async () => {
+  const { region, page } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.querySelector("h2")), WAIT);
+  const dialog = inspector()!;
+  key(dialog.querySelector("h2")!, "ArrowUp", { key: "ArrowUp" });
+  await flush();
+  assert.deepEqual(page.sent.filter((command) => command.type === "inspect-step").map((command) => command.step), ["parent"]);
+
+  // The fixture's element has no next sibling.
+  const next = within(inspector()!).getByRole("button", { name: "Next element" });
+  assert.equal(next.getAttribute("aria-disabled"), "true");
+  assert.equal(next.hasAttribute("disabled"), false, "never disabled, so focus stays on it");
+  next.focus();
+  fireEvent.click(next);
+  key(next, "ArrowRight", { key: "ArrowRight" });
+  await flush();
+  assert.equal(document.activeElement === next, true);
+  assert.ok(status().includes("No next element"));
+  assert.equal(page.sent.filter((command) => command.type === "inspect-step").length, 1, "nothing was asked");
+});
+
+test("select a frame, press X, press Enter: the selection survives X and Enter inspects its first element; Enter never enters a frame", async () => {
+  const { region, page } = await mountApp();
+  fireEvent.click(nodeOf("Pricing"));
+  region.focus();
+  key(region, "KeyX");
+  assert.equal(nodeOf("Pricing").classList.contains("selected"), true, "X keeps the selection");
+  key(region, "Enter");
+  await flush();
+  assert.equal(page.sent.some((command) => command.type === "inspect-root"), true);
+  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"), WAIT);
+  assert.equal(document.querySelector('iframe[data-app-frame-id="app-1"]')?.hasAttribute("inert"), true, "the frame wasn't entered");
+});
+
+test("Enter on a frame that isn't live opens the not-live state; a stopped app's frame says Start the app", async () => {
+  // Far off screen, so outside the live set.
+  setup(canvasWith(appFrame({ id: "app-far", title: "Far", x: 40_000, y: 40_000 }), appFrame()), { "designApp:status:get": () => snapshot("stopped") });
+  const region = await mount();
+  fireEvent.click(nodeOf("Pricing"));
+  region.focus();
+  key(region, "KeyX");
+  key(region, "Enter");
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("Start the app to inspect this frame.")), WAIT);
+  key(region, "Escape");
+  await waitFor(() => assert.equal(inspector() === null, true), WAIT);
+  await clickToInspect("Far");
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("This frame isn't live. Zoom in to 25% or more, or bring it into view.")), WAIT);
+});
+
+test("Ask Aiden adds one chip and announces; again announces Already in your message", async () => {
+  const { region, calls } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
+  await waitFor(() => assert.ok(status().includes("Added PriceCard on /pricing to your message")), WAIT);
+  const chips = peekDesignElementChips("chat-1")!;
+  assert.equal(chips.chips.length, 1);
+  assert.equal(chips.chips[0]!.source, "web/src/PriceCard.tsx:12");
+  assert.equal(chips.chips[0]!.route, "/pricing");
+  assert.ok(chips.crops.get(chips.chips[0]!.id), "with a picture of the element");
+  assert.ok(calls.some((call) => call.channel === "designCanvas:capture"));
+  assert.ok(inspector(), "the popover stays open");
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
+  await waitFor(() => assert.ok(status().includes("Already in your message")), WAIT);
+  assert.equal(peekDesignElementChips("chat-1")!.chips.length, 1);
+});
+
+test("⇧-click adds a chip without opening the popover", async () => {
+  const { region } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect("Pricing", undefined, { shiftKey: true });
+  await waitFor(() => assert.equal(peekDesignElementChips("chat-1")?.chips.length, 1), WAIT);
+  assert.equal(inspector(), null);
+  assert.ok(status().includes("Added PriceCard on /pricing to your message"));
+});
+
+test("Copy reference writes the one-line reference", async () => {
+  const written: string[] = [];
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (value: string) => void written.push(value) } });
+  const { region } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Copy reference" }));
+  await flush();
+  assert.deepEqual(written, ["PriceCard · web/src/PriceCard.tsx:12 · #main > section:nth-of-type(2) · /pricing at 1280×800"]);
+});
+
+test("the page reloads under the popover: the late reply is dropped and the popover closes, focus back on the canvas", async () => {
+  const { region, page, answerWith } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()), WAIT);
+  answerWith(() => null);
+  key(inspector()!.querySelector("h2")!, "ArrowUp", { key: "ArrowUp" });
+  act(() => {
+    window.dispatchEvent(new window.MessageEvent("message", { data: { type: "aiden-app:ready" }, source: page.guest as unknown as Window, origin: ORIGIN }));
+  });
+  await waitFor(() => assert.equal(inspector() === null, true), WAIT);
+  await flush();
+  assert.equal(document.activeElement === region, true);
+});
+
+test("the frame is removed while the popover is open: it closes without throwing", async () => {
+  const { region } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  fireEvent.click(nodeOf("Pricing"));
+  await waitFor(() => assert.ok(inspector()), WAIT);
+  region.focus();
+  key(region, "Delete", { key: "Delete" });
+  await waitFor(() => assert.equal(inspector() === null, true), WAIT);
+});
+
+test("no reply in 2 s to a step: the popover stays on the current element, says 'The page didn't answer.' and Try again retries", async () => {
+  const { region, page, answerWith } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"), WAIT);
+  answerWith(() => null);
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Parent" }));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, INSPECT_REPLY_TIMEOUT_MS + 100));
+  });
+  assert.ok(inspector()?.textContent?.includes("The page didn't answer."));
+  assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard", "still on the element");
+  assert.ok(status().includes("The page didn't answer."));
+  answerWith(componentAnswer({ source: { component: "PricingSection", owners: [] } }));
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Try again" }));
+  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PricingSection"), WAIT);
+  assert.equal(page.sent.filter((command) => command.type === "inspect-step").length, 2);
+});
+
+test("on a scrolled page the outline and popover anchor to the element, not the scroll offset; a scroll from before Inspect counts", async () => {
+  const { region, page } = await mountApp();
+  // The page scrolled before Inspect was turned on.
+  act(() => {
+    window.dispatchEvent(new window.MessageEvent("message", { data: { type: "aiden-app:scroll", x: 0, y: 100 }, source: page.guest as unknown as Window, origin: ORIGIN }));
+  });
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(document.querySelector("[data-design-inspect-outline]")), WAIT);
+  const outline = document.querySelector<HTMLElement>("[data-design-inspect-outline]")!;
+  // Document y 120 with the page scrolled 100: 20 page px, 15.625 screen px, below the frame's top.
+  assert.equal(outline.style.top, "15.625px");
+  assert.equal(outline.style.left, "31.25px");
+  act(() => {
+    window.dispatchEvent(new window.MessageEvent("message", { data: { type: "aiden-app:scroll", x: 0, y: 0 }, source: page.guest as unknown as Window, origin: ORIGIN }));
+  });
+  await waitFor(() => assert.equal(document.querySelector<HTMLElement>("[data-design-inspect-outline]")!.style.top, "93.75px"), WAIT);
+});
+
+test("a page frame inspects through its own listener", async () => {
+  const file: DesignFrame = { id: "page-1f", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  setup(canvasWith(file), {
+    "designCanvas:elementSource": (_chatId, request) => ({ path: (request as { path: string }).path }),
+  });
+  const region = await mount();
+  const iframe = await waitFor(() => {
+    const element = document.querySelector<HTMLIFrameElement>('iframe[data-frame-id="page-1f"]');
+    assert.ok(element);
+    return element;
+  }, WAIT);
+  standIn(iframe, "aiden-design:", () => (command) =>
+    command.type === "inspect-at"
+      ? { type: "inspected", requestId: command.requestId, element: rawInspected({ tag: "h1", source: { owners: [], path: "design/hero.html", line: 4 } }) }
+      : undefined,
+  );
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect("Hero");
+  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, h1"), WAIT);
+  await waitFor(() => assert.ok(inspector()?.textContent?.includes("design/hero.html")), WAIT);
+});
+
+test("closing after the person moved focus to the composer leaves focus there", async () => {
+  const { region } = await mountApp(undefined, undefined, {}, { composer: true });
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()), WAIT);
+  const composer = screen.getByRole("textbox", { name: "Composer" });
+  composer.focus();
+  key(composer, "Escape");
+  await waitFor(() => assert.equal(inspector() === null, true), WAIT);
+  await flush();
+  assert.equal(document.activeElement === composer, true);
+});
+
+test("Comment in the inspector opens the comment box on this element, with focus in its textarea", async () => {
+  const { region } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.querySelector("h2")), WAIT);
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Comment" }));
+  await waitFor(() => assert.equal(inspector() === null, true), WAIT);
+  await flush();
+  assert.equal(pressed("Comment"), "true");
+  assert.equal(pressed("Inspect"), "false");
+  const box = screen.getByRole("dialog", { name: "New comment" });
+  assert.equal(document.activeElement === within(box).getByRole("textbox", { name: "Comment" }), true);
+  assert.ok(box.textContent?.includes("Pricing › section"));
+});
+
+test("clicking a toolbar button while the popover is open leaves focus on that button", async () => {
+  const { region } = await mountApp();
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()), WAIT);
+  const select = screen.getByRole("button", { name: "Select" });
+  select.focus();
+  fireEvent.click(select);
+  await waitFor(() => assert.equal(inspector() === null, true), WAIT);
+  await flush();
+  assert.equal(document.activeElement === select, true);
+});
+
+test("frames can't be dragged while inspecting, and can again after", async () => {
+  const { region } = await mountApp();
+  // React Flow only starts a drag on a node it marks draggable.
+  assert.equal(nodeOf("Pricing").classList.contains("draggable"), true, "draggable with Select");
+  region.focus();
+  key(region, "KeyX");
+  await flush();
+  assert.equal(nodeOf("Pricing").classList.contains("draggable"), false, "not while inspecting");
+  key(region, "KeyV");
+  await flush();
+  assert.equal(nodeOf("Pricing").classList.contains("draggable"), true);
+});
+

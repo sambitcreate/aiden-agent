@@ -137,3 +137,14 @@ test("letters choose the drawing tools, with Shift for the arrow and the pen", (
   assert.equal(resolveDesignCanvasKey(key("KeyR", { metaKey: true }), mac), null);
   assert.equal(resolveDesignCanvasKey(key("KeyT", { shiftKey: true }), mac), null);
 });
+
+test("4a: X is inspect; ⇧X, ⌘X, ⌥X and repeats aren't", () => {
+  assert.deepEqual(resolveDesignCanvasKey(key("KeyX"), mac), { type: "inspect" });
+  assert.deepEqual(resolveDesignCanvasKey(key("KeyX"), other), { type: "inspect" });
+  assert.equal(resolveDesignCanvasKey(key("KeyX", { shiftKey: true }), mac)?.type === "inspect", false);
+  assert.equal(resolveDesignCanvasKey(key("KeyX", { metaKey: true }), mac), null, "⌘X cuts");
+  assert.equal(resolveDesignCanvasKey(key("KeyX", { ctrlKey: true }), other), null);
+  assert.equal(resolveDesignCanvasKey(key("KeyX", { altKey: true }), mac)?.type === "inspect", false);
+  assert.equal(resolveDesignCanvasKey(key("KeyX", { repeat: true }), mac)?.type === "inspect", false);
+  assert.equal(resolveDesignCanvasKey(key("KeyX"), { editable: true, platform: "darwin" }), null, "typing x");
+});

@@ -9,6 +9,7 @@ import {
   Frame,
   Hand,
   MessageCircle,
+  ScanSearch,
   Minus,
   MousePointer2,
   MoveUpRight,
@@ -57,6 +58,7 @@ export type DesignPageAction =
 
 export const DESIGN_NOTE_SHORTCUT = "N";
 export const DESIGN_COMMENT_SHORTCUT = "C";
+export const DESIGN_INSPECT_SHORTCUT = "X";
 
 const TOOLS = [
   { tool: "select", label: "Select", Icon: MousePointer2 },
@@ -87,6 +89,8 @@ export function DesignToolbar({
   onToolChange,
   commenting,
   onComment,
+  inspecting = false,
+  onInspect,
   onOpenComment,
   canAddFiles,
   onAdd,
@@ -108,6 +112,10 @@ export function DesignToolbar({
   /** The comment tool is on; it replaces the Select tool while it is. */
   commenting: boolean;
   onComment(): void;
+  /** 4a (S118): Inspect is on; like Comment, it replaces the Select tool while it is. */
+  inspecting?: boolean;
+  /** Shown only with live frames on. */
+  onInspect?(): void;
   /** Brings a comment on screen and opens it. */
   onOpenComment(id: string): void;
   /** False while the chat's grant loads, or when its workspace cannot be framed. */
@@ -133,7 +141,7 @@ export function DesignToolbar({
       <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
       {TOOLS.map(({ tool: item, label, Icon }) => {
         const shortcut = CANVAS_TOOL_SHORTCUTS[item];
-        const on = tool === item && !commenting && drawTool === null;
+        const on = tool === item && !commenting && !inspecting && drawTool === null;
         return (
           <Button
             key={item}
@@ -168,6 +176,20 @@ export function DesignToolbar({
       >
         <MessageCircle />
       </Button>
+      {onInspect ? (
+        <Button
+          variant="bar"
+          size="small"
+          iconOnly
+          aria-label="Inspect"
+          aria-pressed={inspecting}
+          aria-keyshortcuts={DESIGN_INSPECT_SHORTCUT}
+          title={`Inspect (${DESIGN_INSPECT_SHORTCUT})`}
+          onClick={onInspect}
+        >
+          <ScanSearch />
+        </Button>
+      ) : null}
       <DesignCommentsPanel doc={doc} onOpen={onOpenComment} />
       <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
       <Button
