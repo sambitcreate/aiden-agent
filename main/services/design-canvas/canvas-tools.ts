@@ -32,6 +32,15 @@ import {
   replyToComment,
   resolveComment,
 } from "../../../renderer/shared/design-canvas/comments.js";
+import {
+  ARRANGE_DEFAULTS,
+  defaultArrangeLayout,
+  layoutBoxes,
+  readingOrder,
+  translateFrames,
+  type ArrangeAlign as Align,
+  type ArrangeLayout as Layout,
+} from "../../../renderer/shared/design-canvas/arrange.js";
 import { canAttachTo, syncConnectors, translateConnector } from "../../../renderer/shared/design-canvas/connectors.js";
 import {
   bringLayerToFront,
@@ -812,82 +821,6 @@ function boxForWidth(frame: DesignFrame, before: DesignWidth, after: DesignWidth
   const old = defaultFileBox(before);
   if (frame.w === old.w && frame.h === old.h) return defaultFileBox(after);
   return { w: clampSize((frame.w * after) / before, "file"), h: frame.h };
-}
-
-/** Moves a frame by (dx, dy); a group or artboard takes its members along, except those in `skip`. */
-function translateFrames(frames: DesignFrame[], id: string, dx: number, dy: number, skip: ReadonlySet<string>): DesignFrame[] {
-  if (dx === 0 && dy === 0) return frames;
-  const moved = frames.find((entry) => entry.id === id);
-  const container = moved ? isDesignContainer(moved.kind) : false;
-  return frames.map((entry) => {
-    if (entry.id === id || (container && entry.groupId === id && !skip.has(entry.id))) {
-      return entry.kind === "connector"
-        ? translateConnector(entry, dx, dy)
-        : { ...entry, x: clampCoord(entry.x + dx), y: clampCoord(entry.y + dy) };
-    }
-    return entry;
-  });
-}
-
-type Layout = "row" | "column" | "grid";
-type Align = "start" | "center" | "end";
-
-/** Where each box goes in a row, column or grid laid from `anchor`. */
-export function layoutBoxes(
-  boxes: readonly { w: number; h: number }[],
-  options: { layout: Layout; columns: number; gap: number; rowGap: number; align: Align; anchor: { x: number; y: number } },
-): { x: number; y: number }[] {
-  const { layout, gap, rowGap, align, anchor } = options;
-  const offset = (space: number, size: number) => (align === "center" ? (space - size) / 2 : align === "end" ? space - size : 0);
-  if (layout === "column") {
-    const widest = Math.max(...boxes.map((box) => box.w));
-    let y = anchor.y;
-    return boxes.map((box) => {
-      const at = { x: anchor.x + offset(widest, box.w), y };
-      y += box.h + rowGap;
-      return at;
-    });
-  }
-  const columns = layout === "row" ? boxes.length : Math.max(1, Math.min(options.columns, boxes.length));
-  const columnWidths: number[] = [];
-  const rowHeights: number[] = [];
-  boxes.forEach((box, index) => {
-    const column = index % columns;
-    const row = Math.floor(index / columns);
-    columnWidths[column] = Math.max(columnWidths[column] ?? 0, box.w);
-    rowHeights[row] = Math.max(rowHeights[row] ?? 0, box.h);
-  });
-  return boxes.map((box, index) => {
-    const column = index % columns;
-    const row = Math.floor(index / columns);
-    const x = anchor.x + columnWidths.slice(0, column).reduce((sum, width) => sum + width + gap, 0);
-    const y = anchor.y + rowHeights.slice(0, row).reduce((sum, height) => sum + height + rowGap, 0);
-    return { x, y: y + offset(rowHeights[row]!, box.h) };
-  });
-}
-
-/**
- * The order a person reads frames in where they sit now, for an arrange that names no frames. A row or
- * grid reads bands top to bottom, each left to right: a frame joins a band while its top lies above
- * the middle of the band's shortest frame, so a heading above a row stays its own band, ahead of what
- * it heads. A column reads columns left to right, each top to bottom, so frames stacked in a column stay together.
- */
-export function readingOrder<T extends { x: number; y: number; w: number; h: number }>(frames: readonly T[], layout: Layout): T[] {
-  const across = layout === "column";
-  const start = (frame: T) => (across ? frame.x : frame.y);
-  const size = (frame: T) => (across ? frame.w : frame.h);
-  const along = (frame: T) => (across ? frame.y : frame.x);
-  const bands: { reach: number; members: T[] }[] = [];
-  for (const frame of [...frames].sort((a, b) => start(a) - start(b) || along(a) - along(b))) {
-    const band = bands[bands.length - 1];
-    if (band && start(frame) < band.reach) {
-      band.members.push(frame);
-      band.reach = Math.min(band.reach, start(frame) + size(frame) / 2);
-    } else {
-      bands.push({ reach: start(frame) + size(frame) / 2, members: [frame] });
-    }
-  }
-  return bands.flatMap((band) => band.members.sort((a, b) => along(a) - along(b)));
 }
 
 type FrameBox = { x: number; y: number; w: number; h: number };
@@ -2124,8 +2057,8 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
             if (align !== "start" && align !== "center" && align !== "end") {
               throw new CanvasToolError('align must be "start", "center" or "end".');
             }
-            const gap = Math.min(2000, Math.max(0, optionalNumber(p.gap, "gap") ?? DESIGN_FRAME_GAP));
-            const rowGap = Math.min(2000, Math.max(0, optionalNumber(p.rowGap, "rowGap") ?? 80));
+            const gap = Math.min(2000, Math.max(0, optionalNumber(p.gap, "gap") ?? ARRANGE_DEFAULTS.gap));
+            const rowGap = Math.min(2000, Math.max(0, optionalNumber(p.rowGap, "rowGap") ?? ARRANGE_DEFAULTS.rowGap));
             const columnsValue = optionalNumber(p.columns, "columns");
             const anchorX = optionalNumber(p.x, "x");
             const anchorY = optionalNumber(p.y, "y");
@@ -2194,7 +2127,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
                   "A group or artboard moves with its frames; pass either the group or its members in frameIds, or pass groupId: null to ungroup them.",
                 );
               }
-              const layout: Layout = (layoutValue as Layout | undefined) ?? (chosen.length > 4 ? "grid" : "row");
+              const layout: Layout = (layoutValue as Layout | undefined) ?? defaultArrangeLayout(chosen.length);
               // Frames named in frameIds keep the order given; otherwise they keep the order they are read in on the canvas.
               if (!(requested && requested.length > 0)) chosen = readingOrder(chosen, layout);
               if (chosen.length > 0) {
