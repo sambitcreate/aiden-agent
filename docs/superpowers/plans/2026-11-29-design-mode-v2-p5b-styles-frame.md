@@ -1245,3 +1245,7 @@ Gemini round 1 on `52202050f`: main 0/3/5, renderer 0/5/5; all 18 findings fixed
 Gemini round 2 on `c02e3e85f` (0/1/1) verified all of round 1's fixes and the 5a merge. Both findings are fixed, each with a test that failed on the old code, and 5a is merged again at `aee6f45fe` (S283–S284).
 - The watcher's `open` takes the app root's one-apply slot (`running`): an event on a folder the open already watches waits for it, then re-locates once. Before, a second `apply` beside it replaced `folders` and leaked a handle on `.` (`watcher.test.ts`: "an event while the app root is still opening re-locates after the open, not beside it").
 - Properties' W and H take `designMinBox(frame.kind)` as their minimum, so a Styles frame's fields stop at 480 × 360 and show the size the frame keeps (`design-side-panel-layers.test.tsx`).
+
+### Code review round 3 (2026-11-29)
+
+Gemini round 3 on `01c85a857` came back clean, with one minor finding: `flush()` dropped `app.timer` without clearing it. A flush run straight after the open or a re-locate (through `again`) therefore left a burst's armed debounce behind, and that later ran a second re-locate and a second report. `flush()` now clears the timer first. Test: `watcher.test.ts`, "a re-locate started straight after the open disarms a debounce armed meanwhile". On the old code it gave two reports.
