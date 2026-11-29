@@ -13,10 +13,22 @@
 // any kind per chat. A text edit of an element already queued replaces that
 // chip in place, even at the cap, because the page went back to its source's
 // words after every edit.
+//
+// Phase 5a (S226, S263): a drift chip for the other direction of the same
+// token and variable replaces the first in place; a new consistency chip
+// (Fix all) replaces the chat's one; a row's Add to chat merges its group in.
 
 import * as React from "react";
 import type { Attachment } from "../lib/types";
-import { DESIGN_ELEMENT_CHIP_LIMITS, designElementsBlock, sameDesignChip, type DesignChip } from "../shared/design-canvas/element-chips";
+import type { OffScaleGroup } from "../shared/design-canvas/consistency";
+import {
+  DESIGN_ELEMENT_CHIP_LIMITS,
+  designElementsBlock,
+  sameDesignChip,
+  withConsistencyGroup,
+  type DesignChip,
+  type DesignConsistencyChip,
+} from "../shared/design-canvas/element-chips";
 import { fitDesignBlockAttachments, type DesignCommentCrop } from "./comment-tray-store";
 
 type ChatChips = { workspaceId: string | undefined; chips: DesignChip[]; crops: Map<string, DesignCommentCrop> };
@@ -70,13 +82,20 @@ function drop(chatId: string): void {
   if (chats.delete(chatId)) changed();
 }
 
+/** Whether `chip` takes the place of `same`, the matching chip already queued, rather than being "already". */
+function replaces(same: DesignChip, chip: DesignChip): boolean {
+  if (chip.kind === "text-edit" || chip.kind === "consistency") return true;
+  return chip.kind === "drift" && same.kind === "drift" && same.direction !== chip.direction;
+}
+
 /** What adding the chip would answer, without adding it: lets the canvas skip its picture for a refusal. */
 export function designElementChipRoom(chatId: string, workspaceId: string, chip: DesignChip): "room" | "replace" | "already" | "full" {
   const entry = chats.get(chatId);
   // Chips from another workspace would be cleared by the add.
   if (!entry || (entry.workspaceId !== undefined && entry.workspaceId !== workspaceId)) return "room";
   // A replacement comes before the cap (S180).
-  if (entry.chips.some((existing) => sameDesignChip(existing, chip))) return chip.kind === "text-edit" ? "replace" : "already";
+  const same = entry.chips.find((existing) => sameDesignChip(existing, chip));
+  if (same) return replaces(same, chip) ? "replace" : "already";
   return entry.chips.length >= DESIGN_ELEMENT_CHIP_LIMITS.perChat ? "full" : "room";
 }
 
@@ -105,8 +124,8 @@ export function addDesignElementChip(
   }
   const same = entry ? entry.chips.findIndex((existing) => sameDesignChip(existing, chip)) : -1;
   if (entry && same >= 0) {
-    if (chip.kind !== "text-edit") return "already";
     const old = entry.chips[same]!;
+    if (!replaces(old, chip)) return "already";
     entry.chips = entry.chips.map((existing, index) => (index === same ? chip : existing));
     entry.crops.delete(old.id);
     const crop = cropOf(cropDataUrl);
@@ -125,6 +144,32 @@ export function addDesignElementChip(
   if (crop) entry.crops.set(chip.id, crop);
   changed();
   return "added";
+}
+
+/**
+ * A row's Add to chat (S263): merges the group into the chat's consistency
+ * chip in place, or adds one; "already" for a group it holds, "full" at 40
+ * groups or, for a first group, at the cap of 8 chips; "stale" as for adds.
+ */
+export function addDesignConsistencyGroup(
+  chatId: string,
+  workspaceId: string,
+  input: { id: string; pageId: string; group: OffScaleGroup; sources: string; titleOf(frameId: string): string },
+  ticket?: DesignElementChipTicket,
+): "added" | "merged" | "already" | "full" | "stale" {
+  if (ticket && ticket.generation !== (generations.get(chatId) ?? 0)) return "stale";
+  const entry = chats.get(chatId);
+  const sameWorkspace = entry !== undefined && (entry.workspaceId === undefined || entry.workspaceId === workspaceId);
+  const current = sameWorkspace ? (entry.chips.find((chip) => chip.kind === "consistency") as DesignConsistencyChip | undefined) : undefined;
+  const next = withConsistencyGroup(current ?? null, input);
+  if (typeof next === "string") return next;
+  if (current && entry) {
+    entry.chips = entry.chips.map((chip) => (chip === current ? next : chip));
+    changed();
+    return "merged";
+  }
+  const added = addDesignElementChip(chatId, workspaceId, next, undefined, ticket);
+  return added === "replaced" ? "merged" : added;
 }
 
 export function removeDesignElementChip(chatId: string, id: string): void {

@@ -5,10 +5,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { DesignElementChip, DesignErrorChip, DesignTextEditChip } from "../shared/design-canvas/element-chips";
+import type { DesignConsistencyChip, DesignDriftChip, DesignElementChip, DesignErrorChip, DesignTextEditChip } from "../shared/design-canvas/element-chips";
+import type { OffScaleGroup } from "../shared/design-canvas/consistency";
 import { MAX_ATTACHMENTS_PER_MESSAGE as MAX_ATTACHMENTS, MAX_ATTACHMENT_INLINE_BYTES as MAX_INLINE_ATTACHMENT_BYTES } from "../shared/attachment-contract";
 import type { Attachment } from "../lib/types";
 import {
+  addDesignConsistencyGroup,
   addDesignElementChip,
   designElementChipTicket,
   clearDesignElementChips,
@@ -266,4 +268,88 @@ test("a stale text edit replaces nothing", () => {
   addDesignElementChip(chatId, "ws", textEdit("t1", "#hero"));
   assert.equal(addDesignElementChip(chatId, "ws", textEdit("t2", "#hero"), undefined, ticket), "stale");
   assert.deepEqual(ids(chatId), ["t1"]);
+});
+
+// ---- 5a (S226, S263): drift and consistency chips ----------------------------
+
+const drift = (id: string, direction: DesignDriftChip["direction"] = "code", token = "colors.primary"): DesignDriftChip => ({
+  kind: "drift",
+  id,
+  appRoot: "web",
+  direction,
+  token,
+  designValue: "#1a1c1e",
+  cssVar: `--${token.replace(/\./gu, "-")}`,
+  liveValue: "#1b1c1e",
+  designMdPath: "web/DESIGN.md",
+});
+const consistencyChip = (id: string, values: string[]): DesignConsistencyChip => ({
+  kind: "consistency",
+  id,
+  appRoot: "web",
+  pageId: "page-1",
+  frames: [{ frameId: "app-1", route: "/pricing", title: "Pricing" }],
+  groups: values.map((value) => ({ appRoot: "web", property: "padding", value, count: 1, source: "design-md", examples: [] })),
+  drifts: [],
+  sources: "",
+});
+const group = (value: string): OffScaleGroup => ({
+  appRoot: "web",
+  property: "padding",
+  value,
+  count: 1,
+  source: "design-md",
+  examples: [{ selector: ".odd", tag: "div", text: "", rect: { x: 0, y: 0, w: 1, h: 1 }, frameId: "app-1", route: "/pricing" }],
+});
+const addGroup = (chatId: string, value: string, ticket?: ReturnType<typeof designElementChipTicket>) =>
+  addDesignConsistencyGroup(chatId, "ws", { id: `g-${value}`, pageId: "page-1", group: group(value), sources: "", titleOf: () => "Pricing" }, ticket);
+
+test("Update code twice is already; then Update DESIGN.md replaces it in place", () => {
+  const chatId = freshChat();
+  addDesignElementChip(chatId, "ws", chip("a"));
+  assert.equal(addDesignElementChip(chatId, "ws", drift("d1")), "added");
+  addDesignElementChip(chatId, "ws", chip("b"));
+  assert.equal(designElementChipRoom(chatId, "ws", drift("d2")), "already");
+  assert.equal(addDesignElementChip(chatId, "ws", drift("d2")), "already");
+  assert.equal(designElementChipRoom(chatId, "ws", drift("d3", "design-md")), "replace");
+  assert.equal(addDesignElementChip(chatId, "ws", drift("d3", "design-md")), "replaced");
+  assert.deepEqual(ids(chatId), ["a", "d3", "b"]);
+});
+
+test("a second Fix all replaces the first consistency chip", () => {
+  const chatId = freshChat();
+  assert.equal(addDesignElementChip(chatId, "ws", consistencyChip("c1", ["13px"])), "added");
+  addDesignElementChip(chatId, "ws", chip("a"));
+  assert.equal(addDesignElementChip(chatId, "ws", consistencyChip("c2", ["17px"])), "replaced");
+  assert.deepEqual(ids(chatId), ["c2", "a"]);
+});
+
+test("Add to chat merges one group into the consistency chip, already for a repeat, full past 40", () => {
+  const chatId = freshChat();
+  assert.equal(addGroup(chatId, "13px"), "added");
+  assert.equal(addGroup(chatId, "17px"), "merged");
+  assert.equal(addGroup(chatId, "13px"), "already");
+  const only = peekDesignElementChips(chatId)!.chips;
+  assert.equal(only.length, 1, "one consistency chip");
+  assert.deepEqual((only[0] as DesignConsistencyChip).groups.map((entry) => entry.value), ["13px", "17px"]);
+  for (let index = 3; index <= 40; index += 1) assert.equal(addGroup(chatId, `${index + 100}px`), "merged");
+  assert.equal(addGroup(chatId, "999px"), "full");
+});
+
+test("at 8 chips a new drift chip, or a first group, is full", () => {
+  const chatId = freshChat();
+  for (let index = 0; index < 8; index += 1) addDesignElementChip(chatId, "ws", chip(`e${index}`));
+  assert.equal(designElementChipRoom(chatId, "ws", drift("d1")), "full");
+  assert.equal(addDesignElementChip(chatId, "ws", drift("d1")), "full");
+  assert.equal(addGroup(chatId, "13px"), "full");
+  assert.equal(ids(chatId).length, 8);
+});
+
+test("a chip add whose ticket a clear overtook is dropped", () => {
+  const chatId = freshChat();
+  const ticket = designElementChipTicket(chatId);
+  clearDesignElementChips(chatId);
+  assert.equal(addDesignElementChip(chatId, "ws", drift("d1"), undefined, ticket), "stale");
+  assert.equal(addGroup(chatId, "13px", ticket), "stale");
+  assert.deepEqual(ids(chatId), []);
 });

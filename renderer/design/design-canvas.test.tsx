@@ -21,6 +21,8 @@ import { CommandSystemProvider, useCommandHandler } from "../lib/command-system"
 import { designCanvasViewFor } from "../lib/design-mode";
 import { noteLoadFailed, resetFrameFeedbackForTests } from "./app-frame-feedback";
 import { deliverFrameReply, registerFrameProbe, type FrameProbe } from "./frame-probe";
+import { clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
+import { designChipLabel } from "../shared/design-canvas/element-chips";
 import { effectiveBindings, setUnavailableCommandCapabilities } from "../shared/keybindings";
 
 // The canvas imports React Flow's CSS, which Node cannot load; tests get an empty module.
@@ -1730,11 +1732,14 @@ const DESIGN_MD_OK = {
   appRoot: ".",
   path: "DESIGN.md",
   hash: "h1",
-  tokens: [{ path: "spacing.md", kind: "dimension", value: "16px" }],
+  tokens: [
+    { path: "spacing.md", kind: "dimension", value: "16px" },
+    { path: "colors.primary", kind: "color", value: "#1A1C1E" },
+  ],
 };
 
 /** A page for app-1 that answers tokens-read and scan as a live page would; what it was sent is kept. */
-function fakeAppPage() {
+function fakeAppPage(vars: Array<{ name: string; value: string }> = []) {
   const posted: Array<Record<string, unknown>> = [];
   const probe: FrameProbe = {
     frameId: "app-1",
@@ -1745,7 +1750,7 @@ function fakeAppPage() {
       posted.push(message);
       queueMicrotask(() => {
         if (message.type === "tokens-read") {
-          deliverFrameReply("app-1", "p1", { type: "tokens", requestId: message.requestId!, rootFontSize: 16, vars: [], truncated: false });
+          deliverFrameReply("app-1", "p1", { type: "tokens", requestId: message.requestId!, rootFontSize: 16, vars, truncated: false });
         } else if (message.type === "scan") {
           const example = { selector: "main > .odd", tag: "div", text: "Odd", rect: { x: 0, y: 0, w: 10, h: 10 } };
           deliverFrameReply("app-1", "p1", { type: "scanned", requestId: message.requestId!, groups: [{ property: "padding", value: "13px", count: 2, examples: [example] }], elements: 3, truncated: false });
@@ -1847,5 +1852,33 @@ test("5a: flag off: no Check consistency items and no Checks tab, and a stored C
     assert.equal(screen.queryByRole("menuitem", { name: "Check consistency on this page" }), null);
   } finally {
     window.localStorage.removeItem("aiden.design.sidePanel");
+  }
+});
+
+test("5a: Update code, Update DESIGN.md, Add to chat and Fix all put chips in the message, and none counts as a point used", async () => {
+  measureCanvasAt1000x800();
+  const page = fakeAppPage([{ name: "--color-primary", value: "#1b1c1e" }]);
+  try {
+    const { calls } = await mountLiveApp(canvasWith(liveAppFrame()), {
+      "designCanvas:designSystem": () => DESIGN_MD_OK,
+      "designCanvas:driftChecked": () => undefined,
+    });
+    await choosePageItem("Check consistency on this page");
+    fireEvent.click(await screen.findByRole("button", { name: "Update code: colors.primary" }));
+    const kinds = () => (peekDesignElementChips("chat-1")?.chips ?? []).map((chip) => designChipLabel(chip));
+    assert.deepEqual(kinds(), ["Update code: colors.primary"]);
+    assert.ok(said("Added Update code: colors.primary to your message"));
+    fireEvent.click(screen.getByRole("button", { name: "Update DESIGN.md: colors.primary" }));
+    assert.deepEqual(kinds(), ["Update DESIGN.md: colors.primary"], "the other direction replaces it");
+    fireEvent.click(screen.getByRole("button", { name: "Add 13px padding to chat" }));
+    assert.deepEqual(kinds(), ["Update DESIGN.md: colors.primary", "Consistency: 1 value, 0 drifts"]);
+    fireEvent.click(screen.getByRole("button", { name: "Add 13px padding to chat" }));
+    assert.ok(said("Already in your message"));
+    fireEvent.click(screen.getByRole("button", { name: "Fix all with Aiden" }));
+    assert.deepEqual(kinds(), ["Update DESIGN.md: colors.primary", "Consistency: 1 value, 1 drift"], "Fix all replaces the consistency chip");
+    assert.equal(calledWith(calls, "designCanvas:pointUsed").length, 0);
+  } finally {
+    page.stop();
+    clearDesignElementChips("chat-1");
   }
 });

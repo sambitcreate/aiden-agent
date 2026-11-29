@@ -84,6 +84,7 @@ import {
   useConsistencyResults,
 } from "./consistency-check";
 import { DesignConsistencyPanel } from "./design-consistency-panel";
+import { addConsistencyRow, addDriftChip, addFixAllChip } from "./consistency-chips";
 import { consistencyAnnouncement, type OffScaleExample, type SkippedReason } from "../shared/design-canvas/consistency";
 import {
   DesignNodeContext,
@@ -1870,9 +1871,13 @@ function LoadedDesignCanvas({
                     titleOf={titleOfFrame}
                     onCheck={() => checkConsistency("page")}
                     onShow={showExample}
-                    onDrift={() => undefined}
-                    onFixAll={() => undefined}
-                    onAddGroup={() => undefined}
+                    onDrift={(drift, direction) => addDriftChip({ chatId, workspaceId, announce, drift, direction })}
+                    onFixAll={() => {
+                      if (consistency) addFixAllChip({ chatId, workspaceId, announce, pageId, results: consistency, titleOf: titleOfFrame });
+                    }}
+                    onAddGroup={(group) =>
+                      addConsistencyRow({ chatId, workspaceId, announce, pageId, group, sources: consistency?.sources ?? "", titleOf: titleOfFrame })
+                    }
                   />
                 ),
               }

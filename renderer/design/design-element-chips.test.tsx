@@ -3,7 +3,7 @@ import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { DesignElementChip, DesignErrorChip, DesignTextEditChip } from "../shared/design-canvas/element-chips";
+import type { DesignDriftChip, DesignElementChip, DesignErrorChip, DesignTextEditChip } from "../shared/design-canvas/element-chips";
 import { addDesignElementChip, clearDesignElementChips } from "./element-chip-store";
 import { DesignElementChips } from "./design-element-chips";
 
@@ -157,4 +157,27 @@ test("a text-edit chip is labelled Text on /pricing", () => {
   assert.ok(within(item!).getByText("Text on /pricing"));
   assert.match(item!.getAttribute("title") ?? "", /Pro → Team/u);
   assert.ok(within(item!).getByRole("button", { name: "Remove Text on /pricing" }));
+});
+
+// ---- Phase 5a: drift chips (S226) ----
+
+test("a drift chip's label and tooltip name the token and the direction", () => {
+  const drift: DesignDriftChip = {
+    kind: "drift",
+    id: "d1",
+    appRoot: "web",
+    direction: "design-md",
+    token: "colors.primary",
+    designValue: "#1a1c1e",
+    cssVar: "--color-primary",
+    liveValue: "#1b1c1e",
+    designMdPath: "web/DESIGN.md",
+  };
+  act(() => void addDesignElementChip(CHAT, "ws", drift));
+  render(<Row onFocusComposer={() => {}} />);
+  const [item] = within(screen.getByRole("list", { name: "Design elements for Aiden" })).getAllByRole("listitem");
+  assert.ok(within(item!).getByText("Update DESIGN.md: colors.primary"));
+  assert.match(item!.getAttribute("title") ?? "", /Change colors\.primary to #1b1c1e/u);
+  assert.match(item!.getAttribute("title") ?? "", /DESIGN\.md #1a1c1e, the app #1b1c1e/u);
+  assert.ok(within(item!).getByRole("button", { name: "Remove Update DESIGN.md: colors.primary" }));
 });

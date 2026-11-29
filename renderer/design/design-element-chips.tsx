@@ -5,15 +5,17 @@
 // Chips use the soft accent fill with no border, like the composer's
 // mentions (docs/design-guide.md). Phase 4b (S161): error chips use the soft
 // danger fill with a warning sign, and text-edit chips the accent fill with a
-// type mark.
+// type mark. Phase 5a (S226): drift and consistency chips use the soft warning
+// fill with a ruler.
 
-import { ScanSearch, TriangleAlert, Type, X } from "lucide-react";
+import { Ruler, ScanSearch, TriangleAlert, Type, X } from "lucide-react";
 import * as React from "react";
 import { designChipDetail, designChipLabel, type DesignChip } from "../shared/design-canvas/element-chips";
 
 function ChipIcon({ chip }: { chip: DesignChip }) {
   if (chip.kind === "error") return <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-red" />;
   if (chip.kind === "text-edit") return <Type aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "drift" || chip.kind === "consistency") return <Ruler aria-hidden="true" className="size-3.5 shrink-0 text-status-warning" />;
   return <ScanSearch aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
 }
 import { removeDesignElementChip, useDesignElementChips } from "./element-chip-store";
@@ -70,7 +72,11 @@ export function DesignElementChips({
                 title={[label, designChipDetail(chip)].filter(Boolean).join(" · ")}
                 data-chip-kind={chip.kind}
                 className={`flex min-h-10 min-w-0 max-w-full items-center gap-1.5 rounded-control pl-2 pr-0 text-small text-primary ${
-                  chip.kind === "error" ? "bg-status-red-surface" : "bg-status-accent-surface"
+                  chip.kind === "error"
+                    ? "bg-status-red-surface"
+                    : chip.kind === "drift" || chip.kind === "consistency"
+                      ? "bg-status-warning-surface"
+                      : "bg-status-accent-surface"
                 }`}
               >
                 <ChipIcon chip={chip} />
