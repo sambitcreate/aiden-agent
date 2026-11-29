@@ -445,7 +445,10 @@ function crashLogLines(chatId: string, app: DesignAppStatus): Promise<string[]> 
 
 /** 4b (S162, S181): the last error each frame told main, with its run and route, so a remount never repeats it or sends a null it didn't mean. */
 const reportedErrors = new Map<string, { run: string; route: string; key: string }>();
-/** A report waits this long after the error changes, so a burst of more is one report. */
+/**
+ * A report goes this long after the error first changes, with the error as it is then, so a burst of more
+ * is one report. S328: a later change doesn't push it back, so a page that never stops erroring still reports.
+ */
 export const APP_FRAME_ERROR_REPORT_MS = 250;
 
 export function resetReportedFrameErrorsForTests(): void {
@@ -471,27 +474,40 @@ function useReportFrameError(
         }
       : null;
   const key = report === null ? null : JSON.stringify(report);
+  const latest = React.useRef({ enabled, run, key, chatId, frameId, route });
+  latest.current = { enabled, run, key, chatId, frameId, route };
+  const pending = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   React.useEffect(() => {
     // Main keeps a run's errors only while it runs (S181): nothing is told between runs,
     // and a new run, or another route, hears the error again.
-    if (!enabled || run === null) return;
-    const timer = setTimeout(() => {
-      const last = reportedErrors.get(frameId);
-      const same = last !== undefined && last.run === run && last.route === route;
-      if (key === null) {
+    if (!enabled || run === null || pending.current !== null) return;
+    pending.current = setTimeout(() => {
+      pending.current = null;
+      // S328: what the frame shows when the report goes, not when it was first due.
+      const now = latest.current;
+      if (!now.enabled || now.run === null) return;
+      const last = reportedErrors.get(now.frameId);
+      const same = last !== undefined && last.run === now.run && last.route === now.route;
+      if (now.key === null) {
         if (last === undefined) return;
-        reportedErrors.delete(frameId);
+        reportedErrors.delete(now.frameId);
         // Main already forgot an older run's or route's error.
         if (!same) return;
       } else {
-        if (same && last.key === key) return;
-        reportedErrors.set(frameId, { run, route, key });
+        if (same && last.key === now.key) return;
+        reportedErrors.set(now.frameId, { run: now.run, route: now.route, key: now.key });
       }
-      const sent = key === null ? null : (JSON.parse(key) as AppFrameErrorReport["error"]);
-      void designCanvasApi.reportAppFrameError(chatId, { frameId, route, error: sent }).catch(() => undefined);
+      const sent = now.key === null ? null : (JSON.parse(now.key) as AppFrameErrorReport["error"]);
+      void designCanvasApi.reportAppFrameError(now.chatId, { frameId: now.frameId, route: now.route, error: sent }).catch(() => undefined);
     }, APP_FRAME_ERROR_REPORT_MS);
-    return () => clearTimeout(timer);
   }, [enabled, run, key, chatId, frameId, route]);
+  React.useEffect(
+    () => () => {
+      if (pending.current !== null) clearTimeout(pending.current);
+      pending.current = null;
+    },
+    [],
+  );
 }
 
 /** The error card's source: main's name for a page error's `at`, resolved once per error (S157). */
@@ -790,8 +806,8 @@ export function AppFrame({
       const guest = iframeRef.current?.contentWindow;
       // A detached frame has no window; a sourceless message must never match.
       if (!guest || event.source !== guest || event.origin !== shownOrigin) return;
-      const message = parseAppBridgeMessage(event.data, event.origin);
-      if (!message) return;
+      // S326: the budget is counted before `data` is read. Chromium unpacks a message's data only when it
+      // is read, so a page flooding megabyte messages has those past the budget dropped unread.
       const now = Date.now();
       if (now - windowStart >= 1000) {
         windowStart = now;
@@ -799,6 +815,8 @@ export function AppFrame({
       }
       if (used >= APP_BRIDGE_MESSAGES_PER_SECOND) return;
       used += 1;
+      const message = parseAppBridgeMessage(event.data, event.origin);
+      if (!message) return;
       switch (message.type) {
         case "ready":
           // A fresh page starts in its own scheme.
