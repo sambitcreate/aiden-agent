@@ -365,8 +365,10 @@ test("Ask Aiden adds one chip and announces; again announces Already in your mes
   await waitFor(() => assert.ok(status().includes("Added PriceCard on /pricing to your message")), WAIT);
   const chips = peekDesignElementChips("chat-1")!;
   assert.equal(chips.chips.length, 1);
-  assert.equal(chips.chips[0]!.source, "web/src/PriceCard.tsx:12");
-  assert.equal(chips.chips[0]!.route, "/pricing");
+  const only = chips.chips[0]!;
+  assert.equal(only.kind, "element");
+  assert.equal(only.kind === "element" ? only.source : undefined, "web/src/PriceCard.tsx:12");
+  assert.equal(only.kind === "element" ? only.route : undefined, "/pricing");
   assert.ok(chips.crops.get(chips.chips[0]!.id), "with a picture of the element");
   assert.ok(calls.some((call) => call.channel === "designCanvas:capture"));
   assert.ok(inspector(), "the popover stays open");
