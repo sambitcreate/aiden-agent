@@ -39,3 +39,20 @@ export function parseDesignAppSaved(value: unknown): DesignAppSaved | null {
   }
   return saved;
 }
+
+// designCanvas:appSaveWatchOff (S312): main's watch for a running app gave up
+// for this run (a cap, a watch error, or a folder it couldn't open), so its
+// saves won't be told. It names the app, never a path or an error.
+export const DESIGN_APP_SAVE_WATCH_OFF_CHANNEL = "designCanvas:appSaveWatchOff";
+
+export type DesignAppSaveWatchOff = { workspaceId: string; appRoot: string };
+
+/** Exactly a workspace id and an app root; anything else makes it null. */
+export function parseDesignAppSaveWatchOff(value: unknown): DesignAppSaveWatchOff | null {
+  const raw = record(value);
+  if (!raw || Object.keys(raw).some((key) => key !== "workspaceId" && key !== "appRoot")) return null;
+  const { workspaceId, appRoot } = raw;
+  if (typeof workspaceId !== "string" || workspaceId.length === 0 || workspaceId.length > DESIGN_APP_SAVED_LIMITS.workspaceId) return null;
+  if (!isAppRoot(appRoot)) return null;
+  return { workspaceId, appRoot };
+}

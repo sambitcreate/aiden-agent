@@ -1614,3 +1614,14 @@ Built 2026-11-29 on `t3/design-mode-v2-p4b`, stacked on 4a (`t3/design-mode-v2-p
   - a PuTTY `Private-MAC:` with no header before it does the same;
   - a run of two or more base64 body lines (40 or more characters each) becomes `[REDACTED KEY MATERIAL]`, for a block too long to hold either marker;
   - the marker gets its own line, so dropping a read's partial first line never drops it.
+
+**PR #1015 re-review (Pullfrog r4732381654, fixed, with tests that fail on the old code):**
+- **S310: two kinds of pin failure.**
+  - A folder that lost a race with its own change is skipped: `ENOENT`, `ENOTDIR` or `ELOOP`, or a real path other than the one expected.
+  - Any other failure (`EMFILE`, `ENFILE`, `EACCES`, …) ends the app's watch through the same `giveUp` as the cap and watch errors, with one `save-watch-<code>` log. Before pinning, `fs.watch` on such a folder threw and ended the watch the same way.
+- **S311: a root that can't be held ends the watch.** An app root or alias root that can't be pinned, for any reason, ends the app's watch, and so does one whose real path isn't the confined one (`save-watch-moved`). Before, a root that failed was skipped, leaving a "running" app with no watch and nothing said.
+- **S312: the canvas says save updates are off.**
+  - Whenever an app's watch gives up (cap, watch error, or a pin failure), main broadcasts `designCanvas:appSaveWatchOff {workspaceId, appRoot}` once per run (`parseDesignAppSaveWatchOff`).
+  - The canvas shows one info toast: "Save updates are off for this app (or <root>): Aiden couldn't watch its files. Restart the app to turn them back on."
+  - It carries no path or error code, and nothing is stored or counted.
+- **S313: no automatic retry.** A watch that gave up stays off for that run; the next run (Restart, or the app starting again) opens a fresh one. Retrying `EMFILE` or `ENFILE` while the process is at its limit would only fail again, and a run has no later edge to retry on.

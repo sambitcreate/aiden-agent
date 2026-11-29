@@ -63,6 +63,8 @@ export type DesignAppSaveWatcherDeps = {
   /** Workspace-relative alias folders from a mock app's `aiden.mock.json`, checked as S174 says. */
   readMockAliases(appRootAbsolute: string): Promise<string[]>;
   onSaved(event: DesignAppSaved): void;
+  /** S312: the app's watch gave up for this run (a cap, a watch error, a folder it couldn't open); once per run. */
+  onStopped?(event: { workspaceId: string; appRoot: string }): void;
   /** One short code, never a path. */
   log(code: string): void;
   /** The live-frames flag. */
@@ -72,6 +74,9 @@ export type DesignAppSaveWatcherDeps = {
 
 const defaultWatch: WatchFn = (folder, options, listener) =>
   fsWatch(folder, { recursive: options.recursive, persistent: false }, (event, filename) => listener(event, typeof filename === "string" ? filename : null));
+
+/** S310: a folder pin failing with these lost a race with the folder's own change; it is skipped. */
+const PIN_RACE_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 
 /** A folder held open: a path that reaches exactly that folder, and its real path. */
 export type PinnedFolder = { watchPath: string; real: string; close(): Promise<void> };
@@ -289,6 +294,7 @@ export class DesignAppSaveWatcher {
     if (!app.logged) {
       app.logged = true;
       this.deps.log(`save-watch-${code}`);
+      this.deps.onStopped?.({ workspaceId: app.workspaceId, appRoot: app.appRoot });
     }
     this.shut(app);
   }
@@ -357,16 +363,29 @@ export class DesignAppSaveWatcher {
       }
       // Hold the folder itself, not its path: what is watched and listed is the folder
       // whose real path is the one expected, never a link swapped in since its parent was listed.
+      // S310/S311: a folder that went away or became a link since it was listed is skipped;
+      // anything else (EMFILE, ENFILE, EACCES, …), or a root that can't be held, ends the app's watch like a cap.
       let pinned: PinnedFolder | null = null;
       if (this.pinFolder) {
+        const root = next.depth === 0;
         try {
           pinned = await this.pinFolder(next.absolute);
-        } catch {
+        } catch (error) {
+          if (!current()) return false;
+          const code = codeOf(error);
+          if (root || !PIN_RACE_CODES.has(code)) {
+            this.giveUp(app, code);
+            return false;
+          }
           continue;
         }
         if (!current() || pinned.real !== next.absolute) {
           await pinned.close().catch(() => undefined);
           if (!current()) return false;
+          if (root) {
+            this.giveUp(app, "moved");
+            return false;
+          }
           continue;
         }
       }

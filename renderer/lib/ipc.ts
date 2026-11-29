@@ -1,4 +1,11 @@
-import { DESIGN_APP_SAVED_CHANNEL, parseDesignAppSaved, type DesignAppSaved } from "../shared/design-canvas/app-saved";
+import {
+  DESIGN_APP_SAVE_WATCH_OFF_CHANNEL,
+  DESIGN_APP_SAVED_CHANNEL,
+  parseDesignAppSaved,
+  parseDesignAppSaveWatchOff,
+  type DesignAppSaved,
+  type DesignAppSaveWatchOff,
+} from "../shared/design-canvas/app-saved";
 import { parseStartedChatViews, type StartedChatView } from "../shared/child-chats";
 import { parseBotRoutineModelDirectory } from "../shared/bot-routine-model-directory";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
@@ -3016,6 +3023,12 @@ export const designCanvasApi = {
   onDesignAppSaved: (handler: (event: DesignAppSaved) => void) =>
     onNotification<unknown>(DESIGN_APP_SAVED_CHANNEL, (payload) => {
       const event = parseDesignAppSaved(payload);
+      if (event) handler(event);
+    }),
+  /** 4b (S312): a running app's save watch gave up for this run. Malformed events are dropped. */
+  onDesignAppSaveWatchOff: (handler: (event: DesignAppSaveWatchOff) => void) =>
+    onNotification<unknown>(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, (payload) => {
+      const event = parseDesignAppSaveWatchOff(payload);
       if (event) handler(event);
     }),
   /** A live app frame's blocked count, refused navigation or suppressed dialog, from main. Malformed events are dropped. */

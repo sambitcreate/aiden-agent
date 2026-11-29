@@ -159,8 +159,18 @@ export function useAppSaveFeedback(input: {
       }
     });
 
+    // S312: this run's saves won't be told; say so once, with the way back.
+    const offWatch = designCanvasApi.onDesignAppSaveWatchOff((off) => {
+      if (off.workspaceId !== latest.current.workspaceId) return;
+      const app = off.appRoot === "." ? "this app" : off.appRoot;
+      toast.info(`Save updates are off for ${app}: Aiden couldn't watch its files. Restart the app to turn them back on.`, {
+        id: `design-app-save-watch-off:${off.workspaceId}:${off.appRoot}`,
+      });
+    });
+
     return () => {
       offSaved();
+      offWatch();
       offSignal();
       for (const save of saves) {
         if (save.toast !== null) clearTimeout(save.toast);
