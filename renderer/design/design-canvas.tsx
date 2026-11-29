@@ -516,6 +516,8 @@ function LoadedDesignCanvas({
   useAppSaveFeedback({ chatId, workspaceId, pageFrames: savePageFrames, live, fit: fitSaved });
   useForgetRemovedFrames(chatId, doc.frames);
   // 4a (S118): Inspect, a canvas tool beside Comment.
+  /** The frame-leave the node context uses, read late: it is defined below. */
+  const leaveFrameRef = React.useRef<(id: string) => void>(() => undefined);
   const inspect = useDesignInspect({
     chatId,
     workspaceId,
@@ -524,6 +526,9 @@ function LoadedDesignCanvas({
     wrapper,
     live,
     focusCanvas,
+    // 4b (S171): Edit text enters the app frame; the edit's end leaves it as the page's Esc does.
+    onEditText: (frameId) => setEntered(frameId),
+    leaveFrame: (frameId) => leaveFrameRef.current(frameId),
     onComment: (frameId, element, source) => {
       inspect.setActive(false);
       setTool("select");
@@ -1352,6 +1357,16 @@ function LoadedDesignCanvas({
   // The side panel's Tweaks tab already shows this page's controls.
   const panelShowsTweaks = panel.open && panel.tab === "tweaks" && selection.size === 1 && entered !== null && selection.has(entered);
 
+  const leaveFrame = React.useCallback((id: string) => {
+    // Only when focus was in that frame (its page's Esc, or the page went while
+    // focused) does the next key go to the canvas; focus elsewhere stays put.
+    const active = document.activeElement;
+    const wasInFrame =
+      active === null || active === document.body || (active.tagName === "IFRAME" && active.getAttribute(APP_FRAME_ID_ATTRIBUTE) === id);
+    setEntered((current) => (current === id ? null : current));
+    if (wasInFrame) wrapper.current?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true });
+  }, []);
+  leaveFrameRef.current = leaveFrame;
   const context = React.useMemo<DesignNodeContextValue>(
     () => ({
       chatId,
@@ -1362,17 +1377,7 @@ function LoadedDesignCanvas({
       frameVersionOf,
       autoFocusId,
       enter: setEntered,
-      leave: (id) => {
-        // Only when focus was in that frame (its page's Esc, or the page went while
-        // focused) does the next key go to the canvas; focus elsewhere stays put.
-        const active = document.activeElement;
-        const wasInFrame =
-          active === null ||
-          active === document.body ||
-          (active.tagName === "IFRAME" && active.getAttribute(APP_FRAME_ID_ATTRIBUTE) === id);
-        setEntered((current) => (current === id ? null : current));
-        if (wasInFrame) wrapper.current?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true });
-      },
+      leave: leaveFrame,
       openInBrowser: (url) => {
         void browserApi.command(workspaceId, { action: "open_link", url }).catch(() => {
           toast.error("The Aiden browser couldn't open this link.");
@@ -1439,6 +1444,7 @@ function LoadedDesignCanvas({
       textEdits.onMessage,
       textEdits.command,
       textEdits.finish,
+      leaveFrame,
     ],
   );
 

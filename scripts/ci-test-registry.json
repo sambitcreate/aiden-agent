@@ -1031,6 +1031,7 @@
         "renderer/design/app-frame-error-card.test.tsx",
         "renderer/design/app-frame-feedback.test.ts",
         "renderer/design/app-route-picker.test.tsx",
+        "renderer/design/app-text-edits.test.tsx",
         "renderer/design/use-app-save-feedback.test.tsx",
         "renderer/main/bots/bot-health-section.test.tsx",
         "renderer/main/bots/bot-interruptions-page.test.tsx",

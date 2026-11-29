@@ -56,6 +56,7 @@ import {
   useFrameFeedback,
 } from "../app-frame-feedback";
 import { AppFrameErrorCard, type ErrorCardLogs, type ErrorCardSource } from "../app-frame-error-card";
+import { dropAppTextEdit, leaveAppTextEdit, takePendingAppTextEdit, usePendingAppTextEdit } from "../app-text-edits";
 import { addErrorChip } from "../app-error-chips";
 import { pageGeometry } from "../frame-geometry";
 import { DESIGN_FRAME_HEADER_PX, useDesignNodeContext } from "./design-node-context";
@@ -826,6 +827,25 @@ export function AppFrame({
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
   }, [shownKey, shownOrigin, requestCapture, frameId, markSeen]);
+
+  // 4b (S171, S187): Edit text. Once the frame is entered (not inert) on the session's page load, the iframe
+  // takes focus and its page is asked to edit the inspector's element; leaving with an edit open commits it.
+  const pendingEdit = usePendingAppTextEdit(frameId);
+  React.useEffect(() => {
+    if (!inside || !pendingEdit || shownKey === null || shownOrigin === null) return;
+    const requestId = takePendingAppTextEdit(frameId, `${shownKey}#${pageLoads.current}`);
+    if (requestId === null) return;
+    iframeRef.current?.focus({ preventScroll: true });
+    postToAppPage(iframeRef.current?.contentWindow, shownOrigin, { type: "edit-begin", requestId });
+  }, [inside, pendingEdit, shownKey, shownOrigin, frameId]);
+  const wasInside = React.useRef(false);
+  React.useEffect(() => {
+    const was = wasInside.current;
+    wasInside.current = inside;
+    if (!was || inside || shownOrigin === null) return;
+    if (leaveAppTextEdit(frameId)) postToAppPage(iframeRef.current?.contentWindow, shownOrigin, { type: "edit-finish", cancel: false });
+  }, [inside, shownOrigin, frameId]);
+  React.useEffect(() => () => dropAppTextEdit(frameId), [frameId]);
 
   // 4a (S122): the canvas's line to this page, while it is on screen.
   React.useLayoutEffect(() => {
