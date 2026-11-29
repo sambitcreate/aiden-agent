@@ -66,6 +66,7 @@ import { useAppPageActions } from "./app-page-actions";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { selectLiveFrames } from "./live-set-core";
 import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
+import { useAnyFrameError } from "./app-frame-feedback";
 import {
   DesignNodeContext,
   DESIGN_DEFAULT_WIDTH,
@@ -515,6 +516,9 @@ function LoadedDesignCanvas({
   );
   useAppSaveFeedback({ chatId, workspaceId, pageFrames: savePageFrames, live, fit: fitSaved });
   useForgetRemovedFrames(chatId, doc.frames);
+  // 4b (S164, S182): an app frame showing an error is red in the minimap.
+  const erroring = useAnyFrameError();
+  const minimapNodeClassName = React.useCallback((node: DesignNode) => (erroring.has(node.id) ? "design-minimap-error" : ""), [erroring]);
   // 4a (S118): Inspect, a canvas tool beside Comment.
   /** The frame-leave the node context uses, read late: it is defined below. */
   const leaveFrameRef = React.useRef<(id: string) => void>(() => undefined);
@@ -1478,6 +1482,7 @@ function LoadedDesignCanvas({
             onToolChange={changeTool}
             minimap={minimap}
             onMinimapChange={setMinimap}
+            minimapNodeClassName={minimapNodeClassName}
             nodes={shownNodes}
             edges={NO_EDGES}
             nodeTypes={designNodeTypes}

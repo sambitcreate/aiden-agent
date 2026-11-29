@@ -291,6 +291,12 @@ main:has(.design-presenting) {
 }
 
 /* Design mode v2 Phase 4b (S155, S182): a save updated this app frame. */
+/* 4b (S164, S182): an app frame showing an error, in the minimap; solid, with no stroke. */
+.react-flow__minimap .design-minimap-error {
+  fill: var(--status-red);
+  stroke: none;
+}
+
 .design-updated-dot {
   width: 6px;
   height: 6px;
