@@ -10,7 +10,7 @@ import { workspaceHasOwnSettings } from "../lib/workspace-settings-view";
 import { useNewChatActions } from "../lib/new-chat-actions";
 import { HistoryNavButtons } from "./history-nav";
 import { forkedFromLabel } from "../lib/chat-copy-view";
-import { startedByChatLabel } from "../lib/chat-lineage";
+import { startedByLabel, type ChatLeadNames } from "../lib/chat-lineage";
 // Unified workspace/chat sidebar with workspace-grouped, recent, and
 // Inbox (Beta) views, route-driven selection, and workspace/chat actions.
 
@@ -68,6 +68,7 @@ import { useHeldModifierReveal } from "../lib/use-held-modifier-reveal";
 import {
   queryKeys,
   useAllRegularChats,
+  useBots,
   useFoundationModelsConnection,
   useScheduledTasks,
   useSidebarChatPullRequests,
@@ -513,6 +514,13 @@ function WorkspaceChatSidebar({
     () => new Map((chats.data ?? []).map((chat) => [chat.id, chat.title])),
     [chats.data],
   );
+  // A Bot that started a chat is named by the Bot list (docs/bots-start-chats.md).
+  const botStartedChats = (chats.data ?? []).some((chat) => chat.startedBy?.kind === "bot");
+  const bots = useBots(false, botStartedChats);
+  const leadNames = React.useMemo<ChatLeadNames>(() => {
+    const botNames = new Map((bots.data ?? []).map((bot) => [bot.id, bot.name]));
+    return { chatTitle: (id) => chatTitlesById.get(id), botName: (id) => botNames.get(id) };
+  }, [bots.data, chatTitlesById]);
   const workspacesById = React.useMemo(
     () => new Map(workspaces.map((workspace) => [workspace.id, workspace])),
     [workspaces],
@@ -1668,7 +1676,7 @@ function WorkspaceChatSidebar({
     const forkedFrom = chat.forkedFrom
       ? forkedFromLabel(chatTitlesById.get(chat.forkedFrom.chatId))
       : undefined;
-    const startedByChat = chat.startedBy ? startedByChatLabel(chatTitlesById.get(chat.startedBy.chatId)) : undefined;
+    const startedByChat = chat.startedBy ? startedByLabel(chat.startedBy, leadNames) : undefined;
     const titleContent =
       titleReveal?.chatId === chat.id ? (
         <GeneratedTitleReveal

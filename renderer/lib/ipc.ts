@@ -2024,6 +2024,9 @@ export const botsApi = {
     parseBotChatPlacesView(await invoke<unknown>("bots:chatPlaces", botId)),
   setChatPlaces: async (botId: string, places: BotChatPlace[]): Promise<BotChatPlacesView> =>
     parseBotChatPlacesView(await invoke<unknown>("bots:setChatPlaces", { botId, places })),
+  startedChats: async (botId: string): Promise<StartedChatView[]> =>
+    parseStartedChatViews(await invoke<unknown>("bots:startedChats", botId)),
+  stopStartedChat: (botId: string, chatId: string) => invoke<unknown>("bots:stopStartedChat", { botId, chatId }),
   getAccessNotice: () => invoke<BotNoticeStatus>("bots:getAccessNotice"),
   acknowledgeAccessNotice: (acknowledgement: BotNoticeAcknowledgement) =>
     invoke<BotNoticeStatus>("bots:acknowledgeAccessNotice", acknowledgement),

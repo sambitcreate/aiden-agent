@@ -4,7 +4,8 @@ Status: In progress (2026-11-29). The owner approved the plan with the
 recommended answers to all three decisions. PR 1 (the hidden core) is built on
 `feature/bots-start-threads-aiden-6766a5` and PR 2 (the tool) on
 `feature/bots-start-chats-2-tool` and PR 3 (hearing back) on
-`feature/bots-start-chats-3-hearing-back`, stacked; PR 4 follows; PR 5 is later.
+`feature/bots-start-chats-3-hearing-back` and PR 4 (desktop UI) on
+`feature/bots-start-chats-4-desktop-ui`, stacked; PR 5 is later.
 
 ## Why
 
@@ -216,7 +217,15 @@ Stacked PRs, each with its docs.
    grouping, `wait` dedupe, quiet hours, pause hold, recovery of owed endings
    at startup, the running-chats cap. Tests in `test:chat-orchestration` and
    `test:bot-proactive`. Size M.
-4. **Desktop UI and onboarding.** Lineage header, sidebar glyph, "From COS",
+4. **Desktop UI and onboarding. Built.** As built: `startedByLabel` /
+   `fromLeadLabel` in `renderer/lib/chat-lineage.ts` name a Bot lead from
+   the Bot list in the chat header (opens the Bot's chat), the sidebar row
+   and lead messages; the Profile dialog lists Chats it started
+   (`bots:startedChats`, `bots:stopStartedChat`) with Open and Stop; the
+   "Meet your Bots" gallery copy mentions it (no new tile or art). The
+   Playwright spec was not written: the flow needs a fake provider driving a
+   Bot tool call, and the behaviour is covered by the unit suites. iOS and
+   Android don't read `startedBy`, so they are unaffected. Original scope: Lineage header, sidebar glyph, "From COS",
    tool row, Profile list, the feature-gallery tile's copy and art test.
    Playwright spec with a fake provider in a Cua Space: Bot starts a chat in a
    new worktree, approval card, chat ends, Bot is told, Pause stops it. Check
