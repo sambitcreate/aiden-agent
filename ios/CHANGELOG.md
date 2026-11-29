@@ -6,7 +6,7 @@
   - Bot tiles read Done for a day after a clean turn and Failed after a failed one; an older Mac's quiet Bots stay Idle.
   - The Bot chat's memory line names what was saved ("Saved to memory: no mushrooms") when the Mac sends it.
   - The Bot profile says when the Bot was last active.
-  - Usage reads this month when every computer can give it, with the hosted cost as the large figure (never "$0.00"), and falls back to 30 days for all of them when one can't. A By Bot section lists each Bot's spend this billing month, most spent first, with its limit, following the computer dropdown.
+  - Usage reads this month when every computer can give it, with the hosted cost as the large figure (never "$0.00"), and falls back to 30 days for all of them when one can't. A By Bot section lists each Bot's spend this spending month (its footer names the start when the computer's month does not begin on the 1st), most spent first, with its limit, following the computer dropdown.
 - **2026-11-27 — Remote revision 71 decoding (phone direction).** Decoding and client calls only; no new screens.
   - On a Mac that lists them, the app asks for `bot:last-active` and `bot:memory-text`, each in a call of its own.
   - `GET /bots` summaries then carry `lastActiveAt` and `lastTurnEnd` (`failed` or `stopped`; an unknown ending reads as none).
