@@ -58,7 +58,7 @@ import { skillRegistry } from "../services/skill-registry-main.js";
 import { workspaceSkillChoices } from "../services/skill-registry.js";
 import { transcribeCloud } from "../services/transcription.js";
 import { geminiLiveTranscription } from "../services/gemini-live-transcription.js";
-import { asString } from "./voice-codec.js";
+import { asString } from "../shared/guards.js";
 import { parseSkill, parseMcpServer } from "./phase2-parse.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import type { RendererDocumentOwner } from "../services/renderer-document-owner.js";
@@ -165,10 +165,7 @@ function webSearchMutationOwner(event: Electron.IpcMainInvokeEvent): RendererDoc
 function webSearchSettingsSnapshot(
   settings: WebSearchSettingsV2,
   statuses: Partial<Record<WebSearchProviderId, WebSearchProviderStatus>>,
-  existingAuth: {
-    options: readonly WebSearchExistingAuthRendererOption[];
-    status: WebSearchExistingAuthRendererStatus;
-  },
+  existingAuth: WebSearchExistingAuthSnapshot,
 ): WebSearchRendererSnapshot {
   const selection = structuredClone(settings.selection);
   const route =
@@ -222,6 +219,25 @@ function supportsApiKeyCredential(
   );
 }
 
+interface WebSearchExistingAuthSnapshot {
+  options: readonly WebSearchExistingAuthRendererOption[];
+  status: WebSearchExistingAuthRendererStatus;
+}
+
+async function readWebSearchExistingAuth(): Promise<WebSearchExistingAuthSnapshot> {
+  try {
+    const [options, status] = await Promise.all([
+      webSearchExistingAuthReuse.options(),
+      webSearchExistingAuthReuse.status(),
+    ]);
+    return { options, status };
+  } catch {
+    // A missing/corrupt local binding or unavailable Pi catalog is a redacted
+    // setup state, never a reason to expose details or ask the network.
+    return { options: [], status: webSearchExistingAuthRendererStatus("invalid") };
+  }
+}
+
 async function readWebSearchSnapshot(): Promise<WebSearchRendererSnapshot> {
   // The rollout is an immutable main-process projection. The durable settings
   // document remains untouched so re-enabling the zoo restores the user's
@@ -231,19 +247,8 @@ async function readWebSearchSnapshot(): Promise<WebSearchRendererSnapshot> {
     webSearchRollout,
   );
   const statuses: Partial<Record<WebSearchProviderId, WebSearchProviderStatus>> = {};
-  let existingAuthOptions: readonly WebSearchExistingAuthRendererOption[] = [];
-  let existingAuthStatus = webSearchExistingAuthRendererStatus("not-consented");
-  try {
-    [existingAuthOptions, existingAuthStatus] = await Promise.all([
-      webSearchExistingAuthReuse.options(),
-      webSearchExistingAuthReuse.status(),
-    ]);
-  } catch {
-    // A missing/corrupt local binding or unavailable Pi catalog is a redacted
-    // setup state, never a reason to expose details or ask the network.
-    existingAuthOptions = [];
-    existingAuthStatus = webSearchExistingAuthRendererStatus("invalid");
-  }
+  const existingAuth = await readWebSearchExistingAuth();
+  const existingAuthStatus = existingAuth.status;
   await Promise.all(
     WEB_SEARCH_PROVIDER_REGISTRY.filter((definition) =>
       webSearchProviderVisible(definition.id, webSearchRollout),
@@ -306,10 +311,7 @@ async function readWebSearchSnapshot(): Promise<WebSearchRendererSnapshot> {
       };
     }),
   );
-  return webSearchSettingsSnapshot(settings, statuses, {
-    options: existingAuthOptions,
-    status: existingAuthStatus,
-  });
+  return webSearchSettingsSnapshot(settings, statuses, existingAuth);
 }
 
 async function updateWebSearchSnapshot(
@@ -658,9 +660,9 @@ export function registerPhase2Handlers(): void {
   ipcMain.handle("webSearch:existingAuth:get", async (event) => {
     const owner = webSearchMutationOwner(event);
     if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
-    const snapshot = await readWebSearchSnapshot();
+    const existingAuth = await readWebSearchExistingAuth();
     if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
-    return snapshot.existingAuth;
+    return existingAuth;
   });
   ipcMain.handle("webSearch:existingAuth:consent", async (event, value: unknown) => {
     const owner = webSearchMutationOwner(event);
