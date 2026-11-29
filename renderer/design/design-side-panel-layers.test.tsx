@@ -34,7 +34,6 @@ function Harness({ initial, changes }: { initial: DesignCanvas; changes: string[
       tab="layers"
       tweaks={noTweaks}
       onTab={() => {}}
-      onClose={() => {}}
       readSource={async () => ({ error: "unavailable" })}
       versionOf={() => 0}
       onSelect={select}

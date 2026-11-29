@@ -24,7 +24,6 @@ import {
   StickyNote,
   Trash2,
   Type,
-  X,
   type LucideIcon,
 } from "lucide-react";
 import * as React from "react";
@@ -126,7 +125,6 @@ export type DesignSidePanelProps = {
   selection: ReadonlySet<string>;
   tab: DesignPanelTab;
   onTab(tab: DesignPanelTab): void;
-  onClose(): void;
   /** How many times a workspace file changed since the canvas opened, so the Code tab reloads. */
   versionOf(path: string | undefined): number;
   onSelect(ids: string[]): void;
@@ -152,7 +150,7 @@ export type DesignArrangeActions = {
 };
 
 export function DesignSidePanel(props: DesignSidePanelProps) {
-  const { doc, pageId, selection, onTab, onClose, checks } = props;
+  const { doc, pageId, selection, onTab, checks } = props;
   // A stored Checks tab opens Properties while there is no Checks tab (S262).
   const tab = props.tab === "consistency" && checks === undefined ? "properties" : props.tab;
   const selected = doc.frames.filter((frame) => selection.has(frame.id) && frame.pageId === pageId);
@@ -164,16 +162,13 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
     <aside
       ref={asideRef}
       aria-label="Side panel"
-      // A fifth tab, Checks, needs the room to keep every label whole (S277).
-      className={cn("flex h-full shrink-0 flex-col border-l border-separator bg-background", checks === undefined ? "w-88" : "w-96")}
+      className="flex h-full w-88 shrink-0 flex-col border-l border-separator bg-background"
       style={underControls ? { paddingTop: WINDOW_CONTROLS_HEIGHT } : undefined}
       data-typing-surface="canvas"
     >
-      <div className="flex shrink-0 items-center gap-1 p-2">
+      {/* The canvas's Hide side panel button and I close it (S277): the row is the switcher's. */}
+      <div className="flex shrink-0 items-center p-2">
         <PanelSwitcher tab={tab} onTab={onTab} options={checks === undefined ? TABS : LIVE_TABS} />
-        <Button iconOnly size="small" variant="transparent" aria-label="Close side panel" title="Close (I)" onClick={onClose}>
-          <X aria-hidden />
-        </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
         {tab === "properties" ? (
@@ -196,9 +191,9 @@ const SWITCHER_FADE_PX = 16;
 
 /**
  * The panel switcher. Every label stays whole (5a: a fifth tab, Checks, cut
- * them all short at the panel's width, so the panel widens with it): the
- * segments share the row's width, and when they outgrow it (a larger UI font
- * size) the strip scrolls, its
+ * them all short at the panel's width, so the row is the switcher's alone):
+ * the segments share the row's width, and when they outgrow it (a larger UI
+ * font size) the strip scrolls, its
  * scrolled-past edges fade, and the chosen tab is kept clear of the fade.
  */
 function PanelSwitcher({ tab, onTab, options }: { tab: DesignPanelTab; onTab(tab: DesignPanelTab): void; options: readonly { value: DesignPanelTab; label: string }[] }) {

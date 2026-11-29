@@ -1875,10 +1875,6 @@ function LoadedDesignCanvas({
           selection={selection}
           tab={panel.tab}
           onTab={(tab) => setPanel((current) => ({ ...current, tab }))}
-          onClose={() => {
-            setPanel((current) => ({ ...current, open: false }));
-            wrapper.current?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true });
-          }}
           versionOf={versionOf}
           onSelect={(ids) => setSelection(new Set(ids))}
           update={update}
