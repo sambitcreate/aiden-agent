@@ -16,7 +16,7 @@ import { attachTargetAt, syncConnectors, type DesignPoint } from "../shared/desi
 import { withAppViewport, type AppResizeMode } from "../shared/design-canvas/app-frame";
 import { refitGroups } from "../shared/design-canvas/placement";
 import { tidyUp } from "../shared/design-canvas/arrange";
-import { removeMeasure } from "../shared/design-canvas/measures";
+import { keepMeasure, removeMeasure } from "../shared/design-canvas/measures";
 import type { DesignExportFormat } from "../shared/design-canvas/frame-export";
 import { presentationOrder } from "../shared/design-canvas/presentation";
 import { containerAt, regroupFrames } from "../shared/design-canvas/drawing";
@@ -548,6 +548,16 @@ function LoadedDesignCanvas({
     // 4b (S171): Edit text enters the app frame; the edit's end leaves it as the page's Esc does.
     onEditText: (frameId) => setEntered(frameId),
     leaveFrame: (frameId) => leaveFrameRef.current(frameId),
+    // 4c (S197): one change, so one undo step; the id and time are fixed at the gesture.
+    onKeepMeasure: designLive
+      ? (frameId, input) => {
+          const id = crypto.randomUUID();
+          const at = new Date().toISOString();
+          const { result } = keepMeasure(latestDoc.current, frameId, input, id, at);
+          if (result === "kept") change((current) => keepMeasure(current, frameId, input, id, at).doc);
+          return result;
+        }
+      : undefined,
     onComment: (frameId, element, source) => {
       inspect.setActive(false);
       setTool("select");

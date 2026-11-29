@@ -9,7 +9,7 @@
 // main resolved it.
 
 import { useStore, type Node } from "@xyflow/react";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, Pin } from "lucide-react";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { Button, Popover, PopoverAnchor, PopoverContent, toast } from "../components/ui";
@@ -21,6 +21,7 @@ import {
   elementReference,
   measureGaps,
   toParentGaps,
+  type DesignElementBrief,
   type DesignGaps,
   type DesignInspectedElement,
   type InspectCommand,
@@ -29,6 +30,7 @@ import {
   type InspectStep,
 } from "../shared/design-canvas/inspect-values";
 import type { DesignCanvas, DesignFrame, DesignRect } from "../shared/design-canvas/schema";
+import type { DesignMeasureInput, KeepMeasureResult } from "../shared/design-canvas/measures";
 import { isEditableTarget } from "../canvas/canvas-keys";
 import { hasOpenLayer } from "../lib/layer-stack";
 import type { DesignNode } from "./canvas-adapter-core";
@@ -47,6 +49,15 @@ const NOT_LIVE = "This frame isn't live. Zoom in to 25% or more, or bring it int
 const NOT_RUNNING = "Start the app to inspect this frame.";
 const NO_ANSWER = "The page didn't answer.";
 const NO_SOURCE = "Source not found in the app's files.";
+// 4c (S197): what keeping a measurement says.
+const KEEP_HINT = "Hold ⌥ over another element to measure it first.";
+const KEPT: Record<KeepMeasureResult, string> = {
+  kept: "Kept the measurement",
+  already: "That measurement is already kept",
+  "full-frame": "This frame has 20 measurements. Remove one first.",
+  "full-page": "This page has 100 measurements. Remove one first.",
+  gone: "That frame can't keep measurements now.",
+};
 const STEP_ENDS: Record<InspectStep, string> = {
   parent: "No parent",
   child: "No children",
@@ -78,7 +89,7 @@ type CloseReason = "comment" | "edit" | "plain";
 /** A chip add's ticket, taken at the gesture; `stale` once a clear or workspace move overtook it. */
 type ChipGesture = { chatId: string; workspaceId: string; ticket: DesignElementChipTicket; stale(): boolean };
 /** What ⌥ measures from the selected element (S121), in the page's document px. */
-type Measure = { frameId: string; target: DesignRect; gaps: DesignGaps };
+type Measure = { frameId: string; target: DesignRect; gaps: DesignGaps; contains: boolean; element?: DesignElementBrief };
 /** What the popover asks a page; the request id is added per request. */
 type InspectAsk = { type: "inspect-at"; x: number; y: number } | { type: "inspect-root" } | { type: "inspect-step"; step: InspectStep };
 
@@ -103,6 +114,8 @@ export type DesignInspectInput = {
   /** 4b (S171): Edit text enters this app frame; the edit's end leaves it through `leaveFrame`. Left out, no Edit text. */
   onEditText?(frameId: string): void;
   leaveFrame?(frameId: string): void;
+  /** 4c (S197): keeps a measurement on its frame and says how it went. Left out, no ⌥S and no Keep. */
+  onKeepMeasure?(frameId: string, input: DesignMeasureInput): KeepMeasureResult;
 };
 
 function nextFrame(): Promise<void> {
@@ -148,7 +161,7 @@ function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: Res
   return chip;
 }
 
-export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wrapper, live, onComment, focusCanvas, onEditText, leaveFrame }: DesignInspectInput) {
+export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wrapper, live, onComment, focusCanvas, onEditText, leaveFrame, onKeepMeasure }: DesignInspectInput) {
   const [active, setActiveState] = React.useState(false);
   const [inspector, setInspectorState] = React.useState<Inspector | null>(null);
   const [announcement, setAnnouncement] = React.useState("");
@@ -442,12 +455,56 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
             setMeasure(null);
             return;
           }
-          setMeasure({ frameId, target: reply.target, gaps: measureGaps(now.element.rect, reply.target, reply.contains) });
+          setMeasure({
+            frameId,
+            target: reply.target,
+            gaps: measureGaps(now.element.rect, reply.target, reply.contains),
+            contains: reply.contains,
+            ...(reply.element ? { element: reply.element } : {}),
+          });
         });
       });
     },
     [stopMeasuring],
   );
+
+  // 4c (S197): keeping. Read through refs, so the window listener below needn't be rebuilt.
+  const measureNow = React.useRef<Measure | null>(null);
+  measureNow.current = measure;
+  const keepRef = React.useRef(onKeepMeasure);
+  keepRef.current = onKeepMeasure;
+  const keep = React.useCallback(
+    (frameId: string, input: DesignMeasureInput) => {
+      const result = keepRef.current?.(frameId, input);
+      if (result) announce(KEPT[result]);
+    },
+    [announce],
+  );
+  /** ⌥S: the measurement on screen, from the selected element to the one ⌥ points at. */
+  const keepShown = React.useCallback(() => {
+    const open = inspectorRef.current;
+    const shown = measureNow.current;
+    if (!open?.element || !shown?.element || shown.frameId !== open.frameId) {
+      announce(KEEP_HINT);
+      return;
+    }
+    const { selector, tag, text, rect } = open.element;
+    keep(open.frameId, {
+      from: { selector, tag, text, rect },
+      to: { ...shown.element, rect: shown.target },
+      relation: shown.contains ? "inside" : "apart",
+      gaps: shown.gaps,
+    });
+  }, [announce, keep]);
+  /** Keep on the To parent row: the selected element inside its parent. */
+  const keepToParent = React.useCallback(() => {
+    const open = inspectorRef.current;
+    const element = open?.element;
+    const gaps = element ? toParentGaps(element) : null;
+    if (!open || !element?.parent || !element.parentRect || !gaps) return;
+    const { selector, tag, text, rect } = element;
+    keep(open.frameId, { from: { selector, tag, text, rect }, to: { ...element.parent, rect: element.parentRect }, relation: "inside", gaps });
+  }, [keep]);
 
   // While the popover is open, ⌥ is tracked on window: the popover's portal sits
   // outside the canvas, and its layer keeps the canvas's own key handler out.
@@ -460,6 +517,13 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       hasOpenLayer((layer) => layer.kind === "modal" || layer.kind === "menu");
     const bareAlt = (event: KeyboardEvent) => event.key === "Alt" && !event.ctrlKey && !event.metaKey && !event.shiftKey;
     const onKeyDown = (event: KeyboardEvent) => {
+      // ⌥S keeps the measurement on screen (S197). The code, not the key: macOS reports "ß".
+      if (event.code === "KeyS" && event.altKey) {
+        if (!keepRef.current || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat || event.isComposing || guarded(event)) return;
+        event.preventDefault();
+        keepShown();
+        return;
+      }
       if (!bareAlt(event) || event.isComposing || guarded(event)) return;
       // Releasing a bare Alt would focus the window's menu bar on Linux and Windows.
       event.preventDefault();
@@ -483,7 +547,7 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       window.removeEventListener("blur", releaseAlt);
       releaseAlt();
     };
-  }, [popoverOpen, wrapper, measureAt, releaseAlt]);
+  }, [popoverOpen, wrapper, measureAt, releaseAlt, keepShown]);
   // A new selected element measures afresh.
   const selectedElement = inspector?.element ?? null;
   React.useEffect(() => stopMeasuring(), [selectedElement, stopMeasuring]);
@@ -686,6 +750,7 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
         if (reason !== "comment" && reason !== "edit") focusCanvas({ onlyIfLost: true, from });
       }}
       onStep={step}
+      onKeep={onKeepMeasure ? keepToParent : undefined}
       onRetry={() => retry.current?.()}
       onAsk={() => {
         const open = inspectorRef.current;
@@ -834,6 +899,7 @@ function InspectLayer({
   onClose,
   onCloseAutoFocus,
   onStep,
+  onKeep,
   onRetry,
   onAsk,
   onComment,
@@ -850,6 +916,8 @@ function InspectLayer({
   onClose(): void;
   onCloseAutoFocus(from: HTMLElement | null): void;
   onStep(step: InspectStep): void;
+  /** 4c (S197): Keep on the To parent row; left out, no button. */
+  onKeep?(): void;
   onRetry(): void;
   onAsk(): void;
   onComment(): void;
@@ -1046,7 +1114,24 @@ function InspectLayer({
                     <Row name="Align">{`${values.box.align ?? "—"} · ${values.box.justify ?? "—"}`}</Row>
                     <Row name="Radius">{sides(values.radius)}</Row>
                     {toParent?.kind === "inside" ? (
-                      <Row name="To parent" wrap>{`top ${signedPx(toParent.top)}, right ${signedPx(toParent.right)}, bottom ${signedPx(toParent.bottom)}, left ${signedPx(toParent.left)}`}</Row>
+                      <Row name="To parent" wrap>
+                        {`top ${signedPx(toParent.top)}, right ${signedPx(toParent.right)}, bottom ${signedPx(toParent.bottom)}, left ${signedPx(toParent.left)}`}
+                        {onKeep ? (
+                          // No aria-keyshortcuts: ⌥S keeps the hovered measurement, not this one (S207).
+                          <Button
+                            variant="transparent"
+                            size="small"
+                            iconOnly
+                            aria-label="Keep this measurement"
+                            title="Keep this measurement"
+                            aria-disabled={element?.parent ? undefined : "true"}
+                            className={cn("ml-1 align-middle", !element?.parent && "opacity-50")}
+                            onClick={() => (element?.parent ? onKeep() : undefined)}
+                          >
+                            <Pin />
+                          </Button>
+                        ) : null}
+                      </Row>
                     ) : null}
                     <Row name="Colour">
                       <Colour value={values.color} other={values.otherSpace?.color} />

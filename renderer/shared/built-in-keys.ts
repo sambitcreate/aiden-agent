@@ -214,8 +214,16 @@ export const BUILT_IN_KEYS: readonly BuiltInKey[] = [
   {
     id: "canvas-inspect",
     title: "Inspect tool",
-    description: "Point at an element of a live frame to read its sizes, type, spacing and colours. Shift-click adds it to your message; ⌥ measures. Esc leaves.",
+    description: "Point at an element of a live frame to read its sizes, type, spacing and colours. Shift-click adds it to your message; ⌥ measures; ⌥S keeps it. Esc leaves.",
     keys: ["X"],
+    section: "Design canvas",
+    requiresCapability: "designLive",
+  },
+  {
+    id: "canvas-keep-measure",
+    title: "Keep a measurement",
+    description: "With Inspect measuring, keeps it on the frame. Its label opens it to remove.",
+    keys: ["Alt+S"],
     section: "Design canvas",
     requiresCapability: "designLive",
   },
