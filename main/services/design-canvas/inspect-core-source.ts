@@ -7,9 +7,12 @@
 // - the design page bridge (`bridge-source.ts`, `aiden-design:`);
 // - `design_inspect`'s probe (`app-frames/app-inspect-core.ts`).
 //
-// It is a function expression `(window, page) => core`, where `page` is the
-// pick core's helpers (`selectorOf`, `textOf`, `tagOf`, `rectOf`, `ours`, see
-// `bridge-core-source.ts`). The selected element lives in this closure, as a
+// It is a function expression `(window, page, options) => core`, where `page`
+// is the pick core's helpers (`selectorOf`, `textOf`, `tagOf`, `rectOf`,
+// `ours`, see `bridge-core-source.ts`). `options.editable(element)`, which
+// only the app bridge passes (Phase 4b, S189), marks the inspected element
+// itself `editable: true` when the text-edit core could edit it; a `file`
+// frame's element never carries the field. The selected element lives in this closure, as a
 // WeakRef where the engine has one, never in a page-visible global.
 //
 // Everything it returns is page-reported and untrusted (S11): the page runs
@@ -18,7 +21,7 @@
 // main is the boundary. Every rect is in document CSS px, scroll included
 // (S142), from the pick core's `rectOf`.
 
-export const INSPECT_CORE_SOURCE = String.raw`(function (window, page) {
+export const INSPECT_CORE_SOURCE = String.raw`(function (window, page, options) {
   "use strict";
   var VALUE = 64;
   var FAMILY = 80;
@@ -122,6 +125,9 @@ export const INSPECT_CORE_SOURCE = String.raw`(function (window, page) {
     };
     var parent = parentOf(element);
     if (parent) found.parentRect = page.rectOf(parent);
+    var editable = false;
+    try { editable = Boolean(options && typeof options.editable === "function" && options.editable(element) === true); } catch (error) { editable = false; }
+    if (editable) found.editable = true;
     return found;
   }
   function inspect(element) {

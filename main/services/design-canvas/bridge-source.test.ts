@@ -411,3 +411,13 @@ test("the v1 bridge posts scroll once right after ready", () => {
   assert.equal(types[ready + 1], "scroll");
   assert.equal(types.filter((type) => type === "scroll").length, 1);
 });
+
+test("a file frame's inspected heading has no editable field (4b, S189)", () => {
+  const view = page(HERO);
+  view.pointAt("section h1");
+  view.send({ type: "aiden-design:inspect-at", requestId: "i1", x: 1, y: 1 });
+  const reply = view.sent.find((message) => message.type === "inspected");
+  assert.ok(reply && reply.type === "inspected" && reply.element);
+  assert.equal(reply.element.tag, "h1");
+  assert.equal("editable" in reply.element, false);
+});
