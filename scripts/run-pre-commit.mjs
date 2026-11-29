@@ -7,13 +7,6 @@ import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
-import {
-  checkStagedAidenRules,
-  indexHasRegularFile,
-  isRelevantAidenRuleFile,
-  parseStagedRawDiff,
-} from "./check-aiden-rules.mjs";
-
 const ESLINT_FILE = /\.(?:[cm]?[jt]s|tsx|jsx)$/u;
 const ESLINT_CONFIG_FILES = ["eslint.config.js", "eslint.config.mjs", "eslint.config.cjs"];
 const AIDEN_RULES_SCRIPT = "scripts/check-aiden-rules.mjs";
@@ -69,17 +62,83 @@ export function shouldRunCiPolicy({ present, deleted }) {
   return false;
 }
 
-export function shouldRunAidenRules({ present, deleted }) {
+export function shouldRunAidenRules({ present, deleted }, isRelevantFile) {
+  if (typeof isRelevantFile !== "function") {
+    throw new TypeError("shouldRunAidenRules requires an isRelevantFile predicate");
+  }
   for (const file of [...present.keys(), ...deleted]) {
     if (
       file === "scripts/aiden-rules-allowlist.json" ||
       file === AIDEN_RULES_SCRIPT ||
-      isRelevantAidenRuleFile(file)
+      isRelevantFile(file)
     ) {
       return true;
     }
   }
   return false;
+}
+
+function parseStagedRawDiff(rawOutput) {
+  const present = new Map();
+  const deleted = new Set();
+  if (!rawOutput) {
+    return { present, deleted };
+  }
+  const tokens = rawOutput.split("\0");
+  for (let index = 0; index < tokens.length; ) {
+    const meta = tokens[index++];
+    if (!meta) continue;
+    const match = meta.match(/^:(\d+)\s+(\d+)\s+[0-9a-f]+\s+[0-9a-f]+\s+([A-Z]\d*)$/iu);
+    if (!match) continue;
+    const [, , newMode, status] = match;
+    const code = status[0];
+    if (code === "R" || code === "C") {
+      const oldPath = tokens[index++] ?? "";
+      const newPath = tokens[index++] ?? "";
+      if (code === "R" && oldPath) deleted.add(oldPath);
+      if (newPath) {
+        deleted.delete(newPath);
+        present.set(newPath, { status: code, mode: newMode });
+      }
+    } else {
+      const filePath = tokens[index++] ?? "";
+      if (!filePath) continue;
+      if (code === "D") {
+        present.delete(filePath);
+        deleted.add(filePath);
+      } else {
+        deleted.delete(filePath);
+        present.set(filePath, { status: code, mode: newMode });
+      }
+    }
+  }
+  return { present, deleted };
+}
+
+function getIndexRegularFileBlobSha(root, file, env) {
+  const output = execFileSync("git", ["ls-files", "--stage", "-z", "--", file], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  for (const record of output.split("\0")) {
+    if (!record) continue;
+    const tabIndex = record.indexOf("\t");
+    if (tabIndex === -1) continue;
+    const fields = record.slice(0, tabIndex).trim().split(/\s+/u);
+    const mode = fields[0] ?? "";
+    const blobSha = fields[1] ?? "";
+    const entryPath = record.slice(tabIndex + 1);
+    if (entryPath === file && (mode === "100644" || mode === "100755")) {
+      return blobSha || "staged";
+    }
+  }
+  return null;
+}
+
+function indexHasRegularFile(root, file, env) {
+  return getIndexRegularFileBlobSha(root, file, env) !== null;
 }
 
 function readIndexBlob(root, file, env) {
@@ -187,8 +246,9 @@ async function runStagedEslint(topLevel, commonRoot, present, env, stderr) {
   }
 }
 
-async function runStagedAidenRules(topLevel, commonRoot, env) {
-  if (!indexHasRegularFile(topLevel, AIDEN_RULES_SCRIPT, env)) {
+async function runStagedAidenRules(topLevel, commonRoot, changes, env) {
+  const rulesBlobSha = getIndexRegularFileBlobSha(topLevel, AIDEN_RULES_SCRIPT, env);
+  if (!rulesBlobSha) {
     return { problems: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
   }
 
@@ -199,24 +259,44 @@ async function runStagedAidenRules(topLevel, commonRoot, env) {
   if (workingTreeDiff.error) {
     throw workingTreeDiff.error;
   }
-  if (workingTreeDiff.status === 0) {
-    return checkStagedAidenRules(topLevel, { env });
-  }
 
-  const baseRoot = resolveDependencyRoot(topLevel, commonRoot);
-  const rulesDir = realpathSync(mkdtempSync(path.join(tmpdir(), "aiden-pre-commit-rules-")));
+  let rulesDir = null;
   try {
-    linkNodeModules(baseRoot, rulesDir);
-    if (indexHasRegularFile(topLevel, "package.json", env)) {
-      writeFileSync(path.join(rulesDir, "package.json"), readIndexBlob(topLevel, "package.json", env), "utf8");
+    let stagedRulesModule;
+    const workingScriptPath = path.join(topLevel, AIDEN_RULES_SCRIPT);
+    const canImportWorkingScript =
+      workingTreeDiff.status === 0 &&
+      existsSync(workingScriptPath) &&
+      existsSync(path.join(topLevel, "node_modules"));
+
+    if (canImportWorkingScript) {
+      const moduleUrl = `${pathToFileURL(workingScriptPath).href}?blob=${encodeURIComponent(rulesBlobSha)}`;
+      stagedRulesModule = await import(moduleUrl);
+    } else {
+      const baseRoot = resolveDependencyRoot(topLevel, commonRoot);
+      rulesDir = realpathSync(mkdtempSync(path.join(tmpdir(), "aiden-pre-commit-rules-")));
+      linkNodeModules(baseRoot, rulesDir);
+      if (indexHasRegularFile(topLevel, "package.json", env)) {
+        writeFileSync(path.join(rulesDir, "package.json"), readIndexBlob(topLevel, "package.json", env), "utf8");
+      }
+      const scriptPath = path.join(rulesDir, AIDEN_RULES_SCRIPT);
+      mkdirSync(path.dirname(scriptPath), { recursive: true });
+      writeFileSync(scriptPath, readIndexBlob(topLevel, AIDEN_RULES_SCRIPT, env), "utf8");
+      stagedRulesModule = await import(pathToFileURL(scriptPath).href);
     }
-    const scriptPath = path.join(rulesDir, AIDEN_RULES_SCRIPT);
-    mkdirSync(path.dirname(scriptPath), { recursive: true });
-    writeFileSync(scriptPath, readIndexBlob(topLevel, AIDEN_RULES_SCRIPT, env), "utf8");
-    const stagedRulesModule = await import(pathToFileURL(scriptPath).href);
+
+    const isRelevantFile =
+      typeof stagedRulesModule.isRelevantAidenRuleFile === "function"
+        ? stagedRulesModule.isRelevantAidenRuleFile
+        : () => true;
+    if (!shouldRunAidenRules(changes, isRelevantFile)) {
+      return { problems: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
+    }
     return stagedRulesModule.checkStagedAidenRules(topLevel, { env });
   } finally {
-    rmSync(rulesDir, { recursive: true, force: true });
+    if (rulesDir) {
+      rmSync(rulesDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -283,17 +363,15 @@ export async function runPreCommit({
     failed = true;
   }
 
-  if (shouldRunAidenRules(changes)) {
-    const { problems } = await runStagedAidenRules(topLevel, commonRoot, env);
-    if (problems.length > 0) {
-      for (const problem of problems) {
-        stderr(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
-      }
-      stderr(
-        `\n${problems.length} Aiden rule problem(s) in staged changes (see docs/design-guide.md "Enforced rules").`,
-      );
-      failed = true;
+  const { problems } = await runStagedAidenRules(topLevel, commonRoot, changes, env);
+  if (problems.length > 0) {
+    for (const problem of problems) {
+      stderr(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
     }
+    stderr(
+      `\n${problems.length} Aiden rule problem(s) in staged changes (see docs/design-guide.md "Enforced rules").`,
+    );
+    failed = true;
   }
 
   if (shouldRunCiPolicy(changes)) {

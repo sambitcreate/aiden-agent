@@ -4,6 +4,7 @@ import console from "node:console";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { clearTimeout, setTimeout } from "node:timers";
 import { pathToFileURL } from "node:url";
 
 export const STATIC_VERIFICATION_GATES = [
@@ -44,11 +45,52 @@ function scheduleGates(gates) {
   });
 }
 
+const DEFAULT_KILL_GRACE_MS = 5_000;
+
+function terminateChildTree(child, signal) {
+  const pid = child.pid;
+  if (!pid) {
+    return;
+  }
+  if (process.platform === "win32") {
+    const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    killer.unref();
+    try {
+      child.kill(signal);
+    } catch {
+      // Ignore already-exited children.
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    if (error?.code === "ESRCH") {
+      return;
+    }
+    try {
+      child.kill(signal);
+    } catch {
+      // Ignore already-exited children.
+    }
+  }
+}
+
+function exitCodeForSignal(signal) {
+  if (signal === "SIGINT") return 130;
+  if (signal === "SIGTERM") return 143;
+  return 1;
+}
+
 export async function runVerifyStatic({
   gates = STATIC_VERIFICATION_GATES,
   cwd = process.cwd(),
   env = process.env,
   concurrency,
+  killGraceMs = DEFAULT_KILL_GRACE_MS,
   stdout = (line) => console.log(line),
   stderr = (line) => console.error(line),
 } = {}) {
@@ -59,47 +101,69 @@ export async function runVerifyStatic({
       : resolveConcurrency({ gateCount: orderedGates.length, env });
 
   const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
+  const detachChildren = process.platform !== "win32";
   const startedAt = Date.now();
   const activeChildren = new Set();
   const results = [];
   let nextIndex = 0;
+  let canceledSignal = null;
+  let forceKillTimer = null;
 
-  const forwardSignal = (signal) => {
+  const cancelRun = (signal) => {
+    const firstCancel = canceledSignal === null;
+    if (firstCancel) {
+      canceledSignal = signal;
+    }
     for (const child of activeChildren) {
-      try {
-        child.kill(signal);
-      } catch {
-        // Ignore already-exited children.
-      }
+      terminateChildTree(child, signal);
+    }
+    if (firstCancel && activeChildren.size > 0 && Number.isFinite(killGraceMs) && killGraceMs > 0) {
+      forceKillTimer = setTimeout(() => {
+        for (const child of activeChildren) {
+          terminateChildTree(child, "SIGKILL");
+        }
+      }, killGraceMs);
+      forceKillTimer.unref();
     }
   };
-  const onSigInt = () => forwardSignal("SIGINT");
-  const onSigTerm = () => forwardSignal("SIGTERM");
+  const onSigInt = () => cancelRun("SIGINT");
+  const onSigTerm = () => cancelRun("SIGTERM");
   process.on("SIGINT", onSigInt);
   process.on("SIGTERM", onSigTerm);
 
   const runGate = (gate) =>
     new Promise((resolve) => {
+      if (canceledSignal) {
+        resolve(null);
+        return;
+      }
       const gateStartedAt = Date.now();
       const stdoutChunks = [];
       const stderrChunks = [];
       const child = spawn(npmCommand, ["run", gate], {
         cwd,
         env,
+        detached: detachChildren,
         stdio: ["ignore", "pipe", "pipe"],
       });
       activeChildren.add(child);
+      if (canceledSignal) {
+        terminateChildTree(child, canceledSignal);
+      }
 
       child.stdout?.on("data", (chunk) => stdoutChunks.push(chunk));
       child.stderr?.on("data", (chunk) => stderrChunks.push(chunk));
 
+      let settled = false;
       const finish = (code, signal, error) => {
+        if (settled) return;
+        settled = true;
         activeChildren.delete(child);
         const durationMs = Date.now() - gateStartedAt;
         const durationSeconds = (durationMs / 1000).toFixed(2);
         const outText = Buffer.concat(stdoutChunks).toString("utf8").trimEnd();
         const errText = Buffer.concat(stderrChunks).toString("utf8").trimEnd();
-        const exitCode = error ? 1 : (code ?? (signal ? 1 : 0));
+        const exitCode = error ? 1 : (code ?? (signal ? exitCodeForSignal(signal) : 0));
 
         if (exitCode === 0) {
           stdout(`[verify:static] ok   ${gate} (${durationSeconds}s)`);
@@ -129,19 +193,33 @@ export async function runVerifyStatic({
 
   try {
     const workers = Array.from({ length: workerCount }, async () => {
-      while (nextIndex < orderedGates.length) {
+      while (!canceledSignal && nextIndex < orderedGates.length) {
         const gate = orderedGates[nextIndex++];
         const result = await runGate(gate);
-        results.push(result);
+        if (result) {
+          results.push(result);
+        }
       }
     });
     await Promise.all(workers);
   } finally {
+    if (forceKillTimer) {
+      clearTimeout(forceKillTimer);
+      forceKillTimer = null;
+    }
     process.off("SIGINT", onSigInt);
     process.off("SIGTERM", onSigTerm);
   }
 
   const totalSeconds = ((Date.now() - startedAt) / 1000).toFixed(2);
+  if (canceledSignal) {
+    const exitCode = exitCodeForSignal(canceledSignal);
+    stderr(
+      `[verify:static] canceled by ${canceledSignal} after ${totalSeconds}s (${results.length} of ${orderedGates.length} gate(s) started)`,
+    );
+    return { exitCode, signal: canceledSignal, canceled: true, results };
+  }
+
   const failed = results.filter((entry) => entry.exitCode !== 0);
   if (failed.length > 0) {
     stderr(

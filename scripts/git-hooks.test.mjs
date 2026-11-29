@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -16,7 +16,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { DEFAULT_HOOKS_PATH, installGitHooks } from "./install-git-hooks.mjs";
 import { runVerifyStatic } from "./run-verify-static.mjs";
@@ -596,6 +597,277 @@ test("pre-commit validates staged policy, allowlist, and ESLint config against t
   assert.equal(passedWithBrokenWorkingConfig.status, 0, passedWithBrokenWorkingConfig.stderr);
   assert.equal(readFileSync(eslintConfigPath, "utf8"), "export default (((broken syntax;\n");
   writeFileSync(eslintConfigPath, originalEslintConfig, "utf8");
+});
+
+test("pre-commit uses the index-backed Aiden rule predicate even when working-tree check-aiden-rules.mjs is weakened or broken", (t) => {
+  const workspace = createTempWorkspace(t);
+  const repoDir = path.join(workspace, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  seedHookedRepo(repoDir);
+  assert.equal(installGitHooks({ cwd: repoDir, env: sanitizedEnv() }).status, 0);
+
+  const rulesScriptPath = path.join(repoDir, "scripts/check-aiden-rules.mjs");
+  const originalRulesScript = readFileSync(rulesScriptPath, "utf8");
+  const weakenedRulesScript = originalRulesScript.replace(
+    /export function isRelevantAidenRuleFile\(file\)\s*\{[\s\S]*?\n\}/u,
+    "export function isRelevantAidenRuleFile() {\n  return false;\n}",
+  );
+  assert.notEqual(weakenedRulesScript, originalRulesScript, "expected to replace isRelevantAidenRuleFile");
+
+  // 1. Staged brain-icon violation must still be blocked when working-tree isRelevantAidenRuleFile returns false.
+  mkdirSync(path.join(repoDir, "renderer/components"), { recursive: true });
+  const badIconPath = path.join(repoDir, "renderer/components/predicate-bypass.tsx");
+  writeFileSync(
+    badIconPath,
+    'import { BrainCircuit } from "lucide-react";\nexport const Icon = () => <BrainCircuit />;\n',
+    "utf8",
+  );
+  assert.equal(runGit(repoDir, ["add", "renderer/components/predicate-bypass.tsx"]).status, 0);
+  writeFileSync(rulesScriptPath, weakenedRulesScript, "utf8");
+
+  const blockedCommit = runGit(repoDir, ["commit", "-m", "unstaged weakened rule predicate"]);
+  assert.equal(blockedCommit.status, 1);
+  assert.match(blockedCommit.stderr, /renderer\/components\/predicate-bypass\.tsx:1 no-brain-icon/u);
+  assert.equal(readFileSync(rulesScriptPath, "utf8"), weakenedRulesScript);
+
+  // 2. Valid staged file must still commit cleanly even when working-tree check-aiden-rules.mjs has a syntax error.
+  writeFileSync(badIconPath, "export const Icon = () => <span>clean</span>;\n", "utf8");
+  assert.equal(runGit(repoDir, ["add", "renderer/components/predicate-bypass.tsx"]).status, 0);
+  const brokenRulesScript = "export function isRelevantAidenRuleFile( { syntax error;\n";
+  writeFileSync(rulesScriptPath, brokenRulesScript, "utf8");
+
+  const cleanCommit = runGit(repoDir, ["commit", "-m", "valid file despite broken working rules script"]);
+  assert.equal(cleanCommit.status, 0, cleanCommit.stderr);
+  assert.equal(readFileSync(rulesScriptPath, "utf8"), brokenRulesScript);
+});
+
+async function waitForFile(filePath, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(filePath)) {
+      return;
+    }
+    await delay(15);
+  }
+  throw new Error(`Timed out waiting for ${filePath}`);
+}
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== "ESRCH";
+  }
+}
+
+async function waitForPidExit(pid, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) {
+      return;
+    }
+    await delay(20);
+  }
+  throw new Error(`Process ${pid} did not exit within ${timeoutMs}ms`);
+}
+
+test("runVerifyStatic stops scheduling queued gates, terminates active process trees, and exits nonzero on SIGTERM and SIGINT", async (t) => {
+  const runnerModuleUrl = pathToFileURL(path.join(REPO_ROOT, "scripts/run-verify-static.mjs")).href;
+
+  for (const signal of ["SIGTERM", "SIGINT"]) {
+    const workspace = createTempWorkspace(t);
+    const pidFile = path.join(workspace, "grandchild.pid");
+    const readyFile = path.join(workspace, "gate-first.ready");
+    const secondStartedFile = path.join(workspace, "gate-second.started");
+    const grandchildScriptPath = path.join(workspace, "grandchild.cjs");
+    const gateFirstScriptPath = path.join(workspace, "gate-first.cjs");
+    const gateSecondScriptPath = path.join(workspace, "gate-second.cjs");
+
+    writeFileSync(
+      grandchildScriptPath,
+      [
+        'const fs = require("node:fs");',
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        `fs.writeFileSync(${JSON.stringify(readyFile)}, "ready");`,
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      gateFirstScriptPath,
+      [
+        'const { spawn } = require("node:child_process");',
+        `const child = spawn(process.execPath, [${JSON.stringify(grandchildScriptPath)}], { stdio: "inherit" });`,
+        "child.on('exit', (code, sig) => process.exit(code ?? (sig ? 1 : 0)));",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      gateSecondScriptPath,
+      [
+        'const fs = require("node:fs");',
+        `fs.writeFileSync(${JSON.stringify(secondStartedFile)}, "started");`,
+        "process.exit(0);",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    writeFileSync(
+      path.join(workspace, "package.json"),
+      `${JSON.stringify(
+        {
+          name: `verify-static-cancel-${signal.toLowerCase()}`,
+          private: true,
+          scripts: {
+            "gate-first": `node ${JSON.stringify(gateFirstScriptPath)}`,
+            "gate-second": `node ${JSON.stringify(gateSecondScriptPath)}`,
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+
+    const runnerCode = [
+      `import { runVerifyStatic } from ${JSON.stringify(runnerModuleUrl)};`,
+      `const result = await runVerifyStatic({ gates: ["gate-first", "gate-second"], cwd: ${JSON.stringify(workspace)}, concurrency: 1 });`,
+      "process.exit(result.exitCode);",
+    ].join("\n");
+
+    const runner = spawn(process.execPath, ["--input-type=module", "-e", runnerCode], {
+      cwd: workspace,
+      env: sanitizedEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderrText = "";
+    runner.stderr.on("data", (chunk) => {
+      stderrText += chunk.toString("utf8");
+    });
+
+    let grandchildPid = null;
+    t.after(() => {
+      if (grandchildPid && isPidAlive(grandchildPid)) {
+        try {
+          process.kill(grandchildPid, "SIGKILL");
+        } catch {
+          // Ignore already-exited process.
+        }
+      }
+      if (runner.exitCode === null && runner.signalCode === null) {
+        try {
+          runner.kill("SIGKILL");
+        } catch {
+          // Ignore already-exited process.
+        }
+      }
+    });
+
+    await waitForFile(readyFile);
+    grandchildPid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+    assert.equal(isPidAlive(grandchildPid), true);
+
+    const exitPromise = new Promise((resolve, reject) => {
+      runner.once("error", reject);
+      runner.once("close", (code, sig) => resolve({ code, sig }));
+    });
+    runner.kill(signal);
+
+    const { code, sig } = await exitPromise;
+    assert.equal(sig, null);
+    assert.equal(code, signal === "SIGINT" ? 130 : 143, stderrText);
+    assert.match(stderrText, new RegExp(`canceled by ${signal}`, "u"));
+    assert.equal(existsSync(secondStartedFile), false, "queued gate must not start after cancellation");
+    await waitForPidExit(grandchildPid);
+  }
+
+  // Even if the active gate catches SIGTERM and exits 0, cancellation must still skip queued gates and exit nonzero.
+  const trapWorkspace = createTempWorkspace(t);
+  const trapReadyFile = path.join(trapWorkspace, "trap.ready");
+  const neverStartedFile = path.join(trapWorkspace, "never.started");
+  const trapScriptPath = path.join(trapWorkspace, "trap-zero.cjs");
+  const neverScriptPath = path.join(trapWorkspace, "never.cjs");
+
+  writeFileSync(
+    trapScriptPath,
+    [
+      'const fs = require("node:fs");',
+      'process.on("SIGTERM", () => process.exit(0));',
+      `fs.writeFileSync(${JSON.stringify(trapReadyFile)}, "ready");`,
+      "setInterval(() => {}, 1000);",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  writeFileSync(
+    neverScriptPath,
+    [
+      'const fs = require("node:fs");',
+      `fs.writeFileSync(${JSON.stringify(neverStartedFile)}, "started");`,
+      "process.exit(0);",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  writeFileSync(
+    path.join(trapWorkspace, "package.json"),
+    `${JSON.stringify(
+      {
+        name: "verify-static-cancel-trap-zero",
+        private: true,
+        scripts: {
+          "gate-trap-zero": `node ${JSON.stringify(trapScriptPath)}`,
+          "gate-never": `node ${JSON.stringify(neverScriptPath)}`,
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+
+  const trapRunnerCode = [
+    `import { runVerifyStatic } from ${JSON.stringify(runnerModuleUrl)};`,
+    `const result = await runVerifyStatic({ gates: ["gate-trap-zero", "gate-never"], cwd: ${JSON.stringify(trapWorkspace)}, concurrency: 1 });`,
+    "process.exit(result.exitCode);",
+  ].join("\n");
+
+  const trapRunner = spawn(process.execPath, ["--input-type=module", "-e", trapRunnerCode], {
+    cwd: trapWorkspace,
+    env: sanitizedEnv(),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let trapStderr = "";
+  trapRunner.stderr.on("data", (chunk) => {
+    trapStderr += chunk.toString("utf8");
+  });
+  t.after(() => {
+    if (trapRunner.exitCode === null && trapRunner.signalCode === null) {
+      try {
+        trapRunner.kill("SIGKILL");
+      } catch {
+        // Ignore already-exited process.
+      }
+    }
+  });
+
+  await waitForFile(trapReadyFile);
+  const trapExitPromise = new Promise((resolve, reject) => {
+    trapRunner.once("error", reject);
+    trapRunner.once("close", (code, sig) => resolve({ code, sig }));
+  });
+  trapRunner.kill("SIGTERM");
+
+  const trapOutcome = await trapExitPromise;
+  assert.equal(trapOutcome.sig, null);
+  assert.equal(trapOutcome.code, 143, trapStderr);
+  assert.match(trapStderr, /canceled by SIGTERM/u);
+  assert.equal(existsSync(neverStartedFile), false, "queued gate must not start even if active gate exits 0 on SIGTERM");
 });
 
 test("runVerifyStatic overlaps independent gates concurrently and reports failures cleanly", async (t) => {
