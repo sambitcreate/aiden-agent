@@ -156,19 +156,22 @@ final class AidenLiveVoiceCallModelTests: XCTestCase {
 
     // MARK: - Sending audio
 
-    func testAudioWaitsForReadyThenGoesInWholeChunksOnePostAtATimeAndInOrder() async {
+    func testAudioWaitsForReadyKeepingItsLastMomentThenGoesInWholeChunksOnePostAtATimeAndInOrder() async {
         let computer = Computer()
         let microphone = Microphone()
         let model = AidenLiveVoiceCallModel(machineName: "Studio Mac", transport: computer, audio: microphone)
         model.start()
         await eventually("the call to connect") { microphone.isOpen && computer.state.withLock { $0.starts } == 1 }
-        for marker in UInt8(1)...5 { microphone.hear(marker) }
+        // Eight hundred milliseconds of talk while the call connects.
+        for marker in UInt8(1)...20 { microphone.hear(marker) }
         try? await Task.sleep(for: .milliseconds(30))
         XCTAssertTrue(computer.posted.isEmpty, "nothing is sent before the computer says it's ready")
 
         computer.feed.yield(.ready)
-        for marker in UInt8(6)...30 { microphone.hear(marker) }
-        let heard = (UInt8(1)...30).reduce(into: Data()) { $0.append(Data(repeating: $1, count: Self.chunk)) }
+        await eventually("the call to be ready") { model.phase == .listening }
+        for marker in UInt8(21)...45 { microphone.hear(marker) }
+        // Only the last 200 ms from before ready goes, so the call opens close to live.
+        let heard = (UInt8(16)...45).reduce(into: Data()) { $0.append(Data(repeating: $1, count: Self.chunk)) }
         // Whatever is left is under four chunks and waits for more.
         await eventually("most of the audio to be posted") { computer.posted.count > heard.count - 4 * Self.chunk }
 

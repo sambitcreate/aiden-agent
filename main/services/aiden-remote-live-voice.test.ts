@@ -37,7 +37,8 @@ class FakeProtocol {
 interface Harness {
   service: AidenRemoteLiveVoiceService;
   protocols: FakeProtocol[];
-  advance(ms: number): void;
+  /** Moves the clock on, firing the pacing timer every `step` ms (the pace, unless a test slows it). */
+  advance(ms: number, step?: number): void;
   settle(): Promise<void>;
   keys: string[];
 }
@@ -74,10 +75,10 @@ function harness(overrides: Partial<AidenRemoteLiveVoiceOptions> & { credential?
     service,
     protocols,
     keys,
-    advance(ms) {
+    advance(ms, step = AIDEN_REMOTE_LIVE_VOICE_PACE_MS) {
       const end = now + ms;
       while (now < end) {
-        now = Math.min(end, now + AIDEN_REMOTE_LIVE_VOICE_PACE_MS);
+        now = Math.min(end, now + step);
         tick?.();
       }
     },
@@ -141,13 +142,13 @@ describe("AidenRemoteLiveVoiceService", () => {
     assert.equal(h.protocols[0]!.started, true);
   });
 
-  it("paces microphone audio one chunk a tick and never faster than the provider allows", async () => {
+  it("paces microphone audio and never feeds the provider faster than it allows", async () => {
     const h = harness();
     const who = authority();
     const { sessionId } = await h.service.start(who, {});
     await h.settle();
     for (let post = 0; post < 5; post += 1) h.service.sendAudio(who, sessionId, chunks(10));
-    // A backlog past about a second keeps only the newest audio.
+    // A 2 s backlog keeps only its newest 240 ms.
     h.advance(1_000);
     const sent = h.protocols[0]!.audio;
     assert.ok(sent.length > 0 && sent.length <= 29, `sent ${sent.length} chunks in one second`);
@@ -155,7 +156,47 @@ describe("AidenRemoteLiveVoiceService", () => {
     const bytesPerSecond = sent.reduce((sum, chunk) => sum + chunk.byteLength, 0);
     assert.ok(bytesPerSecond <= 38_400, `${bytesPerSecond} bytes in one second`);
     h.advance(2_000);
-    assert.equal(h.protocols[0]!.audio.length, 25, "only the newest second of a 2 s backlog reaches the provider");
+    assert.equal(h.protocols[0]!.audio.length, 6, "only the newest 240 ms of a 2 s backlog reaches the provider");
+
+    // A phone flooding four times faster than real time still stays under the ceiling.
+    for (let second = 0; second < 3; second += 1) {
+      const before = h.protocols[0]!.audio.length;
+      for (let slice = 0; slice < 10; slice += 1) {
+        h.service.sendAudio(who, sessionId, chunks(10));
+        h.advance(100);
+      }
+      const inSecond = h.protocols[0]!.audio.length - before;
+      assert.ok(inSecond > 0 && inSecond <= 29, `sent ${inSecond} chunks in second ${second + 1} of a flood`);
+    }
+  });
+
+  it("keeps the provider close to live after audio held while connecting, even when the timer runs late", async () => {
+    const h = harness();
+    const who = authority();
+    const { sessionId } = await h.service.start(who, {});
+    await h.settle();
+    let heard = 0;
+    // Each chunk carries its place in the call in its first two bytes.
+    const post = (count: number) => {
+      const pcm = new Uint8Array(1_280 * count);
+      for (let index = 0; index < count; index += 1) {
+        pcm[index * 1_280] = heard & 0xff;
+        pcm[index * 1_280 + 1] = heard >> 8;
+        heard += 1;
+      }
+      h.service.sendAudio(who, sessionId, pcm);
+    };
+    // Two seconds the phone held while the call connected arrive at once.
+    for (let burst = 0; burst < 5; burst += 1) post(10);
+    // Then the phone talks live, four chunks every 160 ms, while the
+    // computer's timer fires every 40 ms instead of every 36 ms.
+    for (let step = 0; step < 25; step += 1) {
+      post(4);
+      h.advance(160, 40);
+    }
+    const last = lastOf(h.protocols[0]!.audio)!;
+    const lag = heard - 1 - (last[0]! | (last[1]! << 8));
+    assert.ok(lag <= 4, `the provider is ${lag} chunks behind the phone after four seconds`);
   });
 
   it("rejects audio that is not whole 40 ms chunks", async () => {

@@ -76,6 +76,9 @@ final class AidenLiveVoiceCallModel {
     static let levelHistory = 12
     /// At most this much unsent microphone audio is kept (2 s); the oldest goes first.
     static let pendingLimit = 64_000
+    /// Before the computer is ready, only the last 200 ms is kept, so a call
+    /// opens on what the person is saying now rather than on stale audio.
+    static let preReadyLimit = 6_400
     /// Chunks gathered before a post, so a call doesn't post every 40 ms.
     static let chunksPerPost = 4
     /// How often a held call (muted, or paused by the system) checks that
@@ -277,9 +280,10 @@ final class AidenLiveVoiceCallModel {
     private func enqueue(_ pcm: Data) {
         queuedSinceCheck = true
         pending.append(pcm)
-        if pending.count > Self.pendingLimit {
-            // Whole samples only: both sizes are even, so the cut is too.
-            pending = Data(pending.suffix(Self.pendingLimit))
+        let limit = isReady ? Self.pendingLimit : Self.preReadyLimit
+        if pending.count > limit {
+            // Whole samples only: every size is even, so the cut is too.
+            pending = Data(pending.suffix(limit))
         }
         sendIfReady()
     }

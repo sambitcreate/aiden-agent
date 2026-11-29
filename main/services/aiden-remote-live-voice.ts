@@ -73,12 +73,19 @@ export interface AidenRemoteLiveVoiceSubscription {
   close(): void;
 }
 
-/** Microphone audio is fed to the provider no faster than this, one chunk a tick. */
+/** Microphone audio is fed to the provider on this tick, one chunk at a time while it keeps up. */
 export const AIDEN_REMOTE_LIVE_VOICE_PACE_MS = 36;
 /** Admitted chunks in any rolling second stay under the provider's input ceiling. */
 const MAX_CHUNKS_PER_SECOND = 29;
-/** About a second of microphone audio may wait; older chunks are dropped first. */
-const MAX_BACKLOG_CHUNKS = 25;
+/**
+ * At most 240 ms of microphone audio may wait; older chunks are dropped
+ * first. The pace only smooths jitter between posts, so the provider always
+ * hears the call close to live, even after audio held while connecting or a
+ * network stall that bunches posts.
+ */
+const MAX_BACKLOG_CHUNKS = 6;
+/** Past this many waiting chunks, a tick sends a second one so a late timer still catches up. */
+const CATCH_UP_BACKLOG_CHUNKS = 2;
 const MAX_QUEUED_EVENTS = 512;
 const ENDED_RETENTION_MS = 30_000;
 const DEFAULT_MAX_SESSIONS = 4;
@@ -501,7 +508,7 @@ export class AidenRemoteLiveVoiceService {
     this.cancelTimer = scheduler.every(AIDEN_REMOTE_LIVE_VOICE_PACE_MS, () => this.tick());
   }
 
-  /** One pacing tick: at most one chunk per open call, then the time limits. */
+  /** One pacing tick: a chunk per open call (two while it is behind), after the time limits. */
   private tick(): void {
     const now = this.now();
     for (const session of [...this.sessions.values()]) {
@@ -523,13 +530,15 @@ export class AidenRemoteLiveVoiceService {
       }
       if (!session.open || !session.protocol || session.backlog.length === 0) continue;
       session.sentAt = session.sentAt.filter((time) => time > now - 1_000);
-      if (session.sentAt.length >= MAX_CHUNKS_PER_SECOND) continue;
-      const chunk = session.backlog.shift()!;
-      try {
-        session.protocol.sendAudio(chunk);
-        session.sentAt.push(now);
-      } catch {
-        // A chunk the protocol refuses is dropped; a failed transport ends the call by event.
+      const quota = session.backlog.length > CATCH_UP_BACKLOG_CHUNKS ? 2 : 1;
+      for (let sent = 0; sent < quota && session.backlog.length > 0 && session.sentAt.length < MAX_CHUNKS_PER_SECOND; sent += 1) {
+        const chunk = session.backlog.shift()!;
+        try {
+          session.protocol.sendAudio(chunk);
+          session.sentAt.push(now);
+        } catch {
+          // A chunk the protocol refuses is dropped; a failed transport ends the call by event.
+        }
       }
     }
     if (this.sessions.size === 0) {
