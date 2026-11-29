@@ -577,6 +577,37 @@ test("two app roots opening at once can't pass the 64-folder cap together while 
   assert.ok(h.logs.includes("cap"));
 });
 
+test("an event while the app root is still opening re-locates after the open, not beside it: no handle leaks and the cap counts every folder", async (t) => {
+  const ws = await workspace(t, { "apps/web/DESIGN.md": DOC, ".aiden": { dir: true } });
+  let pins = 0;
+  let release = () => undefined as void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const h = harness(t, ws, {
+    pinFolder: async (folder) => {
+      pins += 1;
+      // The open's second folder waits, so its first is already watched and can see an event.
+      if (pins === 2) await gate;
+      return process.platform === "linux" ? linuxPin(folder) : macPinFolder(folder);
+    },
+  });
+  const opening = h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]);
+  await until(() => pins === 2 && h.fake.open().length === 1);
+  h.fake.open()[0]!.listener("rename", null);
+  h.tick(DESIGN_MD_WATCH_LIMITS.debounceMs);
+  await settle();
+  release();
+  assert.deepEqual(await opening, { failed: [] });
+  await until(() => h.events.length > 0);
+  await settle();
+  // One handle per folder: a second re-locate beside the open would have pinned them twice.
+  assert.deepEqual(h.folders(), [".", ".aiden", "apps/web"]);
+  assert.deepEqual(h.events, [{ workspaceId: "ws-1", appRoot: "apps/web" }]);
+  h.watcher.clearChat("chat-1");
+  assert.deepEqual(h.folders(), [], "every handle closes with the app root");
+});
+
 test("confinedFolder's ENOENT on a waiting folder is the missing state (no failure); a link refusal refuses that folder; EACCES fails the app root's watch with its code", async (t) => {
   const ws = await workspace(t, { "apps/web/DESIGN.md": DOC, ".aiden": { dir: true } });
   const answers: Record<string, { refused: string; config: boolean }> = {};
