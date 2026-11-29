@@ -328,7 +328,10 @@ live("a probe in an app frame reaches nothing outside localhost: each try fails 
     await shoot(page, testInfo, "design-live-blocked-popover");
     await page.keyboard.press("Escape");
 
-    // D1: a mailto: link opens nothing outside Aiden.
+    // D1: a mailto: link opens nothing outside Aiden. The probe's refused tries can leave an
+    // error card on the frame (4b, S179), which blocks entering until Show page.
+    const errorCard = frameGroup(page, "Probe").getByRole("group", { name: "Error in this page" });
+    if (await errorCard.isVisible()) await errorCard.getByRole("button", { name: "Show page" }).click();
     await enter(page, "Probe");
     await activate(inside(page, "Probe").locator("#mailto"));
     await page.waitForTimeout(1_000);
