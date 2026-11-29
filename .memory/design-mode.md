@@ -601,3 +601,9 @@ Gotchas:
 - A `/,\s*0\)$/` alpha test takes `rgb(255, 0, 0)` for transparent: match only a fourth component or a `/ 0` alpha.
 - E2E fixture: `/tokens` in `tests/fixtures/design-live-app` is a lazy route so its CSS doesn't leak into the other live specs' pages. The spec is `tests/e2e/design-live-consistency.spec.ts`; like board-tools it launches with `--disable-seccomp-filter-sandbox` on Linux, since gVisor in the Cua Space kills the seccomp-filtered renderer.
 - Task 8 was committed before tsc finished and needed a fix commit: narrow `DesignChip` by `kind` in tests before reading element fields.
+
+Code review round 1 (S269–S278):
+- Each checked frame is judged against its own token set (`CheckedFrame.tokenSet`); a frame without variables borrows a same-scheme frame's. Results live per chat with their workspace (`noteConsistencyWorkspace` clears them and `clearFrameTokenCache` on a move); `useConsistencyResults(chatId, workspaceId, pageId)`.
+- `useFrameTokenSet` has three stale-frame guards (the effect's `active`, the hook's `state.frameId` check, and the inspector's `tokens.frameId === frame.id`); the inspect test only fails when all three go, by design.
+- `Segmented whole` never truncates; the side panel's `PanelSwitcher` scrolls it under edge fades. Use it for any switcher whose labels must stay whole.
+- `CanvasFocusRequest.keepFocus` lets a caller show a frame without moving focus (Checks' Show).
