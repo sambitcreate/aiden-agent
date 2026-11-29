@@ -433,6 +433,17 @@ struct AidenComposerSurface<
         } else if config.showsMic, controls.offersMic {
             dictateButton
         }
+        // Live voice takes Talk's place while the field is empty, as it takes
+        // Send's in a chat; the mic beside it still dictates.
+        if let idle = controls.idleAction, let onIdleAction,
+           !session.hasContent, !session.isRecording {
+            AidenComposerIdleActionButton(idle: idle, action: onIdleAction)
+        } else {
+            holdToTalkPrimaryAction
+        }
+    }
+
+    private var holdToTalkPrimaryAction: some View {
         AidenComposerPrimaryAction(
             state: .resolve(
                 hasText: session.hasContent,
