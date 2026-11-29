@@ -5,6 +5,8 @@
  * diagnostics remain untrusted input and are never used as an error message.
  */
 
+import { boundedText } from "./web-search-bounded-text.js";
+
 export const PERPLEXITY_ORIGIN = "https://api.perplexity.ai";
 export const PERPLEXITY_ENDPOINT = `${PERPLEXITY_ORIGIN}/chat/completions`;
 export const PERPLEXITY_MODEL = "sonar";
@@ -19,7 +21,6 @@ const MAX_API_KEY_CHARACTERS = 4_096;
 const MAX_API_KEY_BYTES = 8 * 1_024;
 const MAX_RESULTS = 10;
 const CONTROL_CHARACTERS = /\p{Cc}/u;
-const CONTROL_CHARACTERS_GLOBAL = /\p{Cc}/gu;
 
 export interface PerplexityRequestContract {
   url: typeof PERPLEXITY_ENDPOINT;
@@ -91,19 +92,6 @@ function utf8ByteLength(value: string): number {
 
 function responseBytes(body: string | Uint8Array): number {
   return typeof body === "string" ? utf8ByteLength(body) : body.byteLength;
-}
-
-function sliceUtf8(value: string, maximum: number): string {
-  if (utf8ByteLength(value) <= maximum) return value;
-  let result = "";
-  let used = 0;
-  for (const character of value) {
-    const bytes = utf8ByteLength(character);
-    if (used + bytes > maximum) break;
-    result += character;
-    used += bytes;
-  }
-  return result;
 }
 
 function closedError(category: PerplexityErrorCategory): PerplexityErrorContract {
@@ -264,12 +252,6 @@ function safeResultUrl(value: unknown): string | undefined {
     return undefined;
   }
   return url;
-}
-
-function boundedText(value: unknown, maximum: number): string {
-  if (typeof value !== "string") return "";
-  const normalized = value.replace(CONTROL_CHARACTERS_GLOBAL, " ").replace(/\s+/gu, " ").trim();
-  return sliceUtf8(normalized, maximum);
 }
 
 function textValue(value: JsonRecord): string {

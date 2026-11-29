@@ -6,6 +6,8 @@
  * MCP result into the provider-independent search evidence shape.
  */
 
+import { boundedText } from "./web-search-bounded-text.js";
+
 export const PARALLEL_MCP_ORIGIN = "https://search.parallel.ai";
 export const PARALLEL_MCP_ENDPOINT = `${PARALLEL_MCP_ORIGIN}/mcp`;
 export const PARALLEL_MCP_TOOL = "web_search";
@@ -22,7 +24,6 @@ const MAX_RESULTS = 10;
 const MAX_SSE_EVENTS = 64;
 const JSON_RPC_ID = 1;
 const CONTROL_CHARACTERS = /\p{Cc}/u;
-const CONTROL_CHARACTERS_GLOBAL = /\p{Cc}/gu;
 
 export type ParallelMcpCredential = { mode: "anonymous" } | { mode: "api-key"; apiKey: string };
 
@@ -91,19 +92,6 @@ function utf8ByteLength(value: string): number {
 
 function responseBytes(body: string | Uint8Array): number {
   return typeof body === "string" ? utf8ByteLength(body) : body.byteLength;
-}
-
-function sliceUtf8(value: string, maximum: number): string {
-  if (utf8ByteLength(value) <= maximum) return value;
-  let result = "";
-  let used = 0;
-  for (const character of value) {
-    const bytes = utf8ByteLength(character);
-    if (used + bytes > maximum) break;
-    result += character;
-    used += bytes;
-  }
-  return result;
 }
 
 function closedError(category: ParallelMcpErrorCategory): ParallelMcpErrorContract {
@@ -302,12 +290,6 @@ function jsonRpcCandidates(body: string, contentType?: string): unknown[] | unde
   } catch {
     return undefined;
   }
-}
-
-function boundedText(value: unknown, maximum: number): string {
-  if (typeof value !== "string") return "";
-  const normalized = value.replace(CONTROL_CHARACTERS_GLOBAL, " ").replace(/\s+/gu, " ").trim();
-  return sliceUtf8(normalized, maximum);
 }
 
 function safeResultUrl(value: unknown): string | undefined {

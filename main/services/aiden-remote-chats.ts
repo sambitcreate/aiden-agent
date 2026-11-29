@@ -603,6 +603,19 @@ function projectedVisualTitle(value: string): string {
   return boundedUnicodeScalarPrefix(value.replace(/\s+/gu, " ").trim(), 120).trim() || "Visual";
 }
 
+/**
+ * A cheap pre-check for one visual id: false only when the message cannot
+ * project it (not an assistant message, or no raw html artifact or ui visual
+ * entry carries that id), so the full projection runs on candidates only.
+ */
+function messageMayHoldVisual(message: ChatMessage, visualId: string): boolean {
+  if (message.role !== "assistant") return false;
+  const hasId = (entries: unknown, key: "mediaId" | "id") =>
+    Array.isArray(entries) &&
+    entries.some((entry) => typeof entry === "object" && entry !== null && (entry as Record<string, unknown>)[key] === visualId);
+  return hasId(message.htmlArtifacts, "mediaId") || hasId(message.uiVisuals, "id");
+}
+
 function projectMessageVisuals(
   message: ChatMessage,
   attachments: readonly AidenRemoteMessageAttachmentProjection[],
@@ -2477,6 +2490,7 @@ export class AidenRemoteChatService {
     const chat = await this.chat(chatId);
     const unavailable = () => new AidenRemoteServiceError("not_found", "This visual is unavailable.", 404);
     for (const message of chat.messages) {
+      if (!messageMayHoldVisual(message, visualId)) continue;
       const projected = projectMessageVisuals(message, projectMessageAttachments(message))
         .find((visual) => visual.id === visualId);
       if (!projected) continue;
