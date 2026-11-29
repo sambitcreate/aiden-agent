@@ -2006,11 +2006,24 @@ export const DropdownMenuContent = React.forwardRef<
         {...liveGuard}
         onCloseAutoFocus={(event) => {
           onCloseAutoFocus?.(event);
-          // An item that opened a dialog has already moved focus into it. Sending
-          // focus back to the menu button now would pull it out of whatever the
-          // person has started typing in the dialog.
+          // This runs once the menu has unmounted (after its exit animation),
+          // so focus that was in the menu has fallen back to the body or the
+          // app's focus root. Focus anywhere else was moved there by the chosen
+          // item: a dialog, a field, or a card that took focus as it opened (the
+          // design app's scaffold card). Sending it back to the menu button
+          // would pull it out from under the person, and their next Enter would
+          // press the button.
           const active = document.activeElement;
-          if (!event.defaultPrevented && active instanceof Element && active.closest('[role="dialog"], [role="alertdialog"]')) {
+          const menu = event.currentTarget instanceof Element ? event.currentTarget : null;
+          if (
+            !event.defaultPrevented &&
+            active instanceof Element &&
+            active.isConnected &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            !active.hasAttribute("data-app-focus-root") &&
+            !menu?.contains(active)
+          ) {
             event.preventDefault();
           }
         }}

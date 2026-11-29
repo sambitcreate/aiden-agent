@@ -284,6 +284,8 @@ mock.describe("with live apps on", () => {
     await shootMenu(page, testInfo, "design-mock-chip-add");
     const again = await openMenu(page);
     await again.getByRole("menuitem", { name: "Add design app…", exact: true }).click();
+    // The menu is gone before the card's button is pressed.
+    await expect(again).toHaveCount(0);
     await expect(scaffoldCard(page, STARTER_QUESTION)).toBeVisible({ timeout: 30_000 });
     await pressButton(page, "Not now");
     await expect(anyScaffoldCard(page)).toHaveCount(0);
@@ -349,6 +351,7 @@ mock.describe("with live apps on and an install that fails", () => {
     await expect(chip(page)).toHaveText("Connect", { timeout: 20_000 });
     const menu = await openMenu(page);
     await menu.getByRole("menuitem", { name: "Add design app…", exact: true }).click();
+    await expect(menu).toHaveCount(0);
     await expect(scaffoldCard(page, STARTER_QUESTION)).toBeVisible({ timeout: 30_000 });
     await pressButton(page, "Add design app");
     await expect(anyScaffoldCard(page)).toHaveCount(0, { timeout: 30_000 });
