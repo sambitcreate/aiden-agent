@@ -9517,7 +9517,8 @@
           {
             "name": "period",
             "in": "query",
-            "required": true,
+            "required": false,
+            "description": "Optional. Left out, it means current.",
             "schema": {
               "enum": [
                 "current"
