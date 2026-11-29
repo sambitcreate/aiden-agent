@@ -280,6 +280,8 @@ live("kept measurements are drawn, listed by canvas_read, go stale after an edit
     .toMatchObject([{ relation: "apart", state: "ok", gaps: { vertical: 24 }, from: { selector: ends[0]!.selector, tag: "section" }, to: { selector: ends[1]!.selector, tag: "section" } }]);
   await page.keyboard.press("Escape");
   await expect(inspector).toHaveCount(0);
+  // The popover hands focus back to the canvas before the second Esc leaves Inspect.
+  await expect(page.locator(".studio-canvas")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(inspectButton).toHaveAttribute("aria-pressed", "false");
   const label = designCanvas(page).getByRole("button", { name: /^Measurement: 24 px apart vertically, from section "Starter/u });
@@ -365,7 +367,10 @@ live("kept measurements are drawn, listed by canvas_read, go stale after an edit
     })
     .toMatchObject({ relation: "inside", from: { selector: ends[0]!.selector }, to: { tag: "main" }, gaps: { kind: "inside" } });
   await page.keyboard.press("Escape");
+  await expect(inspector).toHaveCount(0);
+  await expect(page.locator(".studio-canvas")).toBeFocused();
   await page.keyboard.press("Escape");
+  await expect(inspectButton).toHaveAttribute("aria-pressed", "false");
 
   // Two notes far apart, so Tidy up would have something to do if it ran with the flag off.
   await editCanvas(aiden, chatId, (doc) => ({
