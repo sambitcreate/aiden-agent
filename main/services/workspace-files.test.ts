@@ -5,14 +5,17 @@ import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
+import { isProtectedAgentConfigPath } from "./protected-agent-config-paths.js";
 import { mapWorkspaceMetadata } from "./workspace-metadata.js";
 import {
+  hasWorkspaceGitSegment,
   linuxRecoveryUse,
   listWorkspaceFiles,
   listWorkspaceDirectory,
   readWorkspaceFile,
   WorkspaceFileError,
   writeWorkspaceFile,
+  writeWorkspaceFileInstalling,
 } from "./workspace-files.js";
 
 async function workspace(t: test.TestContext): Promise<string> {
@@ -634,4 +637,155 @@ test("workspace enumeration, reads, and writes hide .git entries while keeping .
     { recoveryUse: async () => "clear" },
   );
   assert.equal(savedHooks.content, "{\"hooks\":[{\"event\":\"stop\"}]}\n");
+});
+
+test("identity-bound writes fail closed across target, ancestor, hardlink, and symlink swaps", async (t) => {
+  const root = await workspace(t);
+  const realRoot = await fs.realpath(root);
+  const shared = "{\"permissions\":{\"allow\":[\"Read\"]}}\n";
+  const canary = "{\"pwned\":true}\n";
+  const isAllowed = (...candidates: readonly string[]) =>
+    !candidates.some((candidate) => hasWorkspaceGitSegment(candidate) || isProtectedAgentConfigPath(candidate));
+
+  await fs.mkdir(path.join(realRoot, ".claude"), { recursive: true });
+  const protectedPath = path.join(realRoot, ".claude", "settings.json");
+  await fs.writeFile(protectedPath, shared, "utf8");
+  const protectedBefore = await fs.stat(protectedPath, { bigint: true });
+
+  const makeTarget = async (relativePath: string) => {
+    const canonicalPath = await fs.realpath(path.join(realRoot, relativePath));
+    const info = await fs.stat(canonicalPath, { bigint: true });
+    return {
+      canonicalRootPath: realRoot,
+      canonicalPath,
+      exclusiveIdentity: { device: info.dev.toString(), inode: info.ino.toString() },
+      isTargetAllowed: isAllowed,
+    };
+  };
+
+  // 1. Target symlink swap in beforeResolve (authorization -> save gap).
+  const leafBenign = path.join(realRoot, "notes.json");
+  await fs.writeFile(leafBenign, shared, "utf8");
+  const leafOpened = await readWorkspaceFile(realRoot, "notes.json");
+  const leafTarget = await makeTarget("notes.json");
+  await assert.rejects(
+    writeWorkspaceFileInstalling(
+      realRoot,
+      "notes.json",
+      canary,
+      leafOpened.version,
+      undefined,
+      {
+        beforeResolve: async () => {
+          await fs.rm(leafBenign);
+          await fs.symlink(protectedPath, leafBenign);
+        },
+        recoveryUse: async () => "clear",
+      },
+      { authorizedTarget: leafTarget },
+    ),
+    (error) => error instanceof WorkspaceFileError && error.code === "target_denied",
+  );
+  assert.equal(await fs.readFile(protectedPath, "utf8"), shared);
+  assert.deepEqual(await fs.readdir(path.join(realRoot, ".claude")), ["settings.json"]);
+
+  // 2. Ancestor directory swaps at beforeStage, beforeDisplace, and beforeInstall.
+  for (const phase of ["beforeStage", "beforeDisplace", "beforeInstall"] as const) {
+    const workDir = path.join(realRoot, `work-${phase}`);
+    const asideDir = path.join(realRoot, `aside-${phase}`);
+    await fs.mkdir(workDir, { recursive: true });
+    const benignPath = path.join(workDir, "settings.json");
+    await fs.writeFile(benignPath, shared, "utf8");
+    const opened = await readWorkspaceFile(realRoot, `work-${phase}/settings.json`);
+    const authorizedTarget = await makeTarget(`work-${phase}/settings.json`);
+    await assert.rejects(
+      writeWorkspaceFileInstalling(
+        realRoot,
+        `work-${phase}/settings.json`,
+        canary,
+        opened.version,
+        undefined,
+        {
+          [phase]: async () => {
+            await fs.rename(workDir, asideDir);
+            await fs.symlink(path.join(realRoot, ".claude"), workDir);
+          },
+          recoveryUse: async () => "clear",
+        },
+        { authorizedTarget },
+      ),
+      (error) => error instanceof WorkspaceFileError && error.code === "target_denied",
+    );
+    assert.equal(await fs.readFile(protectedPath, "utf8"), shared);
+    const protectedAfter = await fs.stat(protectedPath, { bigint: true });
+    assert.equal(protectedAfter.ino, protectedBefore.ino);
+    assert.deepEqual(await fs.readdir(path.join(realRoot, ".claude")), ["settings.json"]);
+  }
+
+  // 3. Authorized benign inode gains a second hard link before displacement.
+  const linkedFile = path.join(realRoot, "single.txt");
+  const extraLink = path.join(realRoot, "extra-hardlink.txt");
+  await fs.writeFile(linkedFile, shared, "utf8");
+  const linkedOpened = await readWorkspaceFile(realRoot, "single.txt");
+  const linkedTarget = await makeTarget("single.txt");
+  await assert.rejects(
+    writeWorkspaceFileInstalling(
+      realRoot,
+      "single.txt",
+      canary,
+      linkedOpened.version,
+      undefined,
+      {
+        beforeDisplace: async () => {
+          await fs.link(linkedFile, extraLink);
+        },
+        recoveryUse: async () => "clear",
+      },
+      { authorizedTarget: linkedTarget },
+    ),
+    (error) => error instanceof WorkspaceFileError && error.code === "identity_changed",
+  );
+  assert.equal(await fs.readFile(linkedFile, "utf8"), shared);
+  assert.equal(await fs.readFile(extraLink, "utf8"), shared);
+
+  // 4. Stable intra-workspace benign symlink saves cleanly, then fails closed if re-pointed.
+  const targetFile = path.join(realRoot, "target.json");
+  const aliasFile = path.join(realRoot, "alias.json");
+  await fs.writeFile(targetFile, shared, "utf8");
+  await fs.symlink(targetFile, aliasFile);
+  const aliasOpened = await readWorkspaceFile(realRoot, "alias.json");
+  const aliasTarget = await makeTarget("alias.json");
+  const savedAlias = await writeWorkspaceFileInstalling(
+    realRoot,
+    "alias.json",
+    "{\"ok\":2}\n",
+    aliasOpened.version,
+    undefined,
+    { recoveryUse: async () => "clear" },
+    { authorizedTarget: aliasTarget },
+  );
+  assert.equal(savedAlias.document.content, "{\"ok\":2}\n");
+  assert.equal(await fs.readFile(targetFile, "utf8"), "{\"ok\":2}\n");
+
+  const rePointTarget = await makeTarget("alias.json");
+  await assert.rejects(
+    writeWorkspaceFileInstalling(
+      realRoot,
+      "alias.json",
+      canary,
+      savedAlias.document.version,
+      undefined,
+      {
+        beforeDisplace: async () => {
+          await fs.rm(aliasFile);
+          await fs.symlink(protectedPath, aliasFile);
+        },
+        recoveryUse: async () => "clear",
+      },
+      { authorizedTarget: rePointTarget },
+    ),
+    (error) => error instanceof WorkspaceFileError && error.code === "target_denied",
+  );
+  assert.equal(await fs.readFile(protectedPath, "utf8"), shared);
+  assert.equal(await fs.readFile(targetFile, "utf8"), "{\"ok\":2}\n");
 });

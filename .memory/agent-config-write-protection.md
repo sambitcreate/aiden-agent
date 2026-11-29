@@ -30,10 +30,15 @@ Call sites:
   `aiden-remote-bot-files.ts` `AidenRemoteBotFileService.write`: validate both
   lexical `displayPath` and canonical target path before reserving save handles
   or writing bytes, failing closed with `403 capability_denied` and a path-free
-  error envelope. Local desktop IPC editing (`main/handlers/workspaces.ts`
-  `workspaces:writeFile`) remains unguarded for non-`.git` config files so the
-  computer owner can still edit `.aiden/hooks.json` or `.claude/settings.json`
-  by hand in the local Files panel.
+  error envelope. Snapshot saves also bind that authorization to the handle's
+  verified canonical root/path and exclusive single-link `(device, inode)`
+  identity inside `writeWorkspaceFileInstalling`, re-verifying across resolve,
+  stage, displace, post-displace descriptor inspection, and install so
+  concurrent target or ancestor swaps fail closed. Local desktop IPC editing
+  (`main/handlers/workspaces.ts` `workspaces:writeFile`) remains unguarded for
+  non-`.git` config files so the computer owner can still edit
+  `.aiden/hooks.json` or `.claude/settings.json` by hand in the local Files
+  panel.
 
 Correction to the plan's premise: `SAFE_HIDDEN_DIRECTORY_NAMES` only governs
 what subagents may read. The real gap was that parent `write_file`/`edit_file`

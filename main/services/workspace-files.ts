@@ -4,6 +4,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
+import { constants, type BigIntStats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { assertPathInside } from "../shared/path-containment.js";
@@ -62,7 +63,7 @@ export interface WorkspaceFileDocument {
   warning?: string;
 }
 
-export type WorkspaceFileErrorCode = "changed_on_disk" | "io_error";
+export type WorkspaceFileErrorCode = "changed_on_disk" | "identity_changed" | "target_denied" | "io_error";
 
 export class WorkspaceFileError extends Error {
   readonly cause: unknown;
@@ -78,9 +79,33 @@ export class WorkspaceFileError extends Error {
   }
 }
 
+export interface WorkspaceFileWriteTarget {
+  /** Authorized canonical workspace root path from handle resolution. */
+  canonicalRootPath: string;
+  /** Authorized canonical target file path from handle resolution. */
+  canonicalPath: string;
+  /** Verified exclusive (single-link) device and inode of the authorized target file. */
+  exclusiveIdentity: RegularFileIdentity;
+  /**
+   * Optional policy predicate re-evaluated against lexical and canonical
+   * target paths before any disk mutation.
+   */
+  isTargetAllowed?: (...candidates: readonly string[]) => boolean;
+}
+
+export interface WorkspaceFileWriteOptions {
+  authorizedTarget?: WorkspaceFileWriteTarget;
+}
+
 export interface WorkspaceFileWriteHooks {
-  /** Test-only interleaving point after the optimistic read and before displacement. */
+  /** Test-only interleaving point before the writer resolves the target path. */
+  beforeResolve?: () => Promise<void>;
+  /** Test-only interleaving point after the optimistic read and before staging the temp file. */
+  beforeStage?: () => Promise<void>;
+  /** Test-only interleaving point after staging and before displacement. */
   beforeDisplace?: () => Promise<void>;
+  /** Test-only interleaving point after displacement and before linking the new file. */
+  beforeInstall?: () => Promise<void>;
   /** Test-only interleaving point after verification, before recovery cleanup. */
   beforeRecoveryCleanup?: (recoveryPath: string) => Promise<void>;
   /** Test-only override for the open-descriptor safety probe. */
@@ -197,7 +222,10 @@ export function hasWorkspaceGitSegment(candidate: string): boolean {
 
 function assertNoGitSegment(...candidates: readonly string[]): void {
   if (candidates.some(hasWorkspaceGitSegment)) {
-    throw new Error("Git metadata paths cannot be accessed as workspace files.");
+    throw new WorkspaceFileError(
+      "target_denied",
+      "Git metadata paths cannot be accessed as workspace files.",
+    );
   }
 }
 
@@ -452,6 +480,253 @@ export interface InstalledWorkspaceFileIdentity {
   inode: string;
 }
 
+interface VerifiedFileIdentity {
+  device: string;
+  inode: string;
+  /** Require nlink === 1 (used for authorized remote targets and displaced originals). */
+  exclusive: boolean;
+}
+
+interface ParentDirectoryIdentity {
+  path: string;
+  dev: bigint;
+  ino: bigint;
+}
+
+async function readRegularFileForWrite(
+  filePath: string,
+  relativePath: string,
+  maxBytes: number,
+  expectedIdentity?: VerifiedFileIdentity,
+): Promise<{ buffer: Buffer; stats: BigIntStats }> {
+  let handle: fs.FileHandle;
+  try {
+    handle = await fs.open(
+      filePath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+  } catch (error) {
+    if (expectedIdentity && (error as NodeJS.ErrnoException).code === "ELOOP") {
+      throw new WorkspaceFileError(
+        "identity_changed",
+        `${relativePath} changed while Aiden verified the save.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  const verify = async (): Promise<BigIntStats> => {
+    const info = await handle.stat({ bigint: true });
+    if (!info.isFile()) {
+      if (expectedIdentity) {
+        throw new WorkspaceFileError(
+          "identity_changed",
+          `${relativePath} changed while Aiden verified the save.`,
+        );
+      }
+      throw new Error(`${relativePath} is not a file.`);
+    }
+    if (
+      expectedIdentity &&
+      (info.dev.toString() !== expectedIdentity.device ||
+        info.ino.toString() !== expectedIdentity.inode ||
+        (expectedIdentity.exclusive && info.nlink !== 1n))
+    ) {
+      throw new WorkspaceFileError(
+        "identity_changed",
+        `${relativePath} changed while Aiden verified the save.`,
+      );
+    }
+    return info;
+  };
+  try {
+    const before = await verify();
+    if (before.size > BigInt(maxBytes)) {
+      throw new WorkspaceFileError(
+        "changed_on_disk",
+        `${relativePath} changed on disk. Reload it before saving so newer work is not overwritten.`,
+      );
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (total <= maxBytes) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - total));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.byteLength, total);
+      if (bytesRead === 0) break;
+      chunks.push(chunk.subarray(0, bytesRead));
+      total += bytesRead;
+    }
+    if (total > maxBytes) {
+      throw new WorkspaceFileError(
+        "changed_on_disk",
+        `${relativePath} changed on disk. Reload it before saving so newer work is not overwritten.`,
+      );
+    }
+    const after = await verify();
+    if (after.dev !== before.dev || after.ino !== before.ino) {
+      throw new WorkspaceFileError(
+        "identity_changed",
+        `${relativePath} changed while Aiden verified the save.`,
+      );
+    }
+    return { buffer: Buffer.concat(chunks, total), stats: after };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function matchesParentDirectory(
+  parentDir: string,
+  expected: ParentDirectoryIdentity,
+): Promise<boolean> {
+  if (parentDir !== expected.path) return false;
+  try {
+    const [canonicalParent, parentStat] = await Promise.all([
+      fs.realpath(parentDir),
+      fs.lstat(parentDir, { bigint: true }),
+    ]);
+    return (
+      canonicalParent === expected.path &&
+      parentStat.isDirectory() &&
+      !parentStat.isSymbolicLink() &&
+      parentStat.dev === expected.dev &&
+      parentStat.ino === expected.ino
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function verifyAuthorizedTarget(
+  root: string,
+  suppliedPath: string,
+  authorizedTarget: WorkspaceFileWriteTarget,
+  expectedParent?: ParentDirectoryIdentity,
+): Promise<{ root: string; fullPath: string; relativePath: string; parentIdentity: ParentDirectoryIdentity }> {
+  const resolved = await resolveExistingPath(root, suppliedPath);
+  const lexicalTargetPath = path.join(resolved.root, resolved.relativePath);
+  if (
+    authorizedTarget.isTargetAllowed &&
+    !authorizedTarget.isTargetAllowed(
+      suppliedPath,
+      lexicalTargetPath,
+      resolved.fullPath,
+      authorizedTarget.canonicalPath,
+    )
+  ) {
+    throw new WorkspaceFileError(
+      "target_denied",
+      "The target file cannot be written through this surface.",
+    );
+  }
+  if (
+    resolved.root !== authorizedTarget.canonicalRootPath ||
+    resolved.fullPath !== authorizedTarget.canonicalPath
+  ) {
+    throw new WorkspaceFileError(
+      "identity_changed",
+      `${resolved.relativePath} changed before Aiden could save it.`,
+    );
+  }
+  const parentDir = path.dirname(resolved.fullPath);
+  const [canonicalParent, parentStat, leafStat] = await Promise.all([
+    fs.realpath(parentDir),
+    fs.lstat(parentDir, { bigint: true }),
+    fs.lstat(resolved.fullPath, { bigint: true }),
+  ]);
+  if (
+    authorizedTarget.isTargetAllowed &&
+    !authorizedTarget.isTargetAllowed(path.join(canonicalParent, path.basename(resolved.fullPath)))
+  ) {
+    throw new WorkspaceFileError(
+      "target_denied",
+      "The target file cannot be written through this surface.",
+    );
+  }
+  if (
+    canonicalParent !== parentDir ||
+    !parentStat.isDirectory() ||
+    parentStat.isSymbolicLink() ||
+    (expectedParent &&
+      (parentStat.dev !== expectedParent.dev || parentStat.ino !== expectedParent.ino)) ||
+    !leafStat.isFile() ||
+    leafStat.isSymbolicLink() ||
+    leafStat.nlink !== 1n ||
+    leafStat.dev.toString() !== authorizedTarget.exclusiveIdentity.device ||
+    leafStat.ino.toString() !== authorizedTarget.exclusiveIdentity.inode
+  ) {
+    throw new WorkspaceFileError(
+      "identity_changed",
+      `${resolved.relativePath} changed before Aiden could save it.`,
+    );
+  }
+  return {
+    ...resolved,
+    parentIdentity: { path: parentDir, dev: parentStat.dev, ino: parentStat.ino },
+  };
+}
+
+async function verifyBeforeInstall(
+  root: string,
+  suppliedPath: string,
+  fullPath: string,
+  temporaryPath: string,
+  tempStats: BigIntStats,
+  authorizedTarget: WorkspaceFileWriteTarget,
+  expectedParent: ParentDirectoryIdentity,
+): Promise<void> {
+  const realRoot = await canonicalRoot(root);
+  if (realRoot !== authorizedTarget.canonicalRootPath) {
+    throw new WorkspaceFileError("identity_changed", "The workspace folder changed while saving.");
+  }
+  const parentDir = path.dirname(fullPath);
+  const [canonicalParent, parentStat] = await Promise.all([
+    fs.realpath(parentDir),
+    fs.lstat(parentDir, { bigint: true }),
+  ]);
+  const targetCandidate = path.join(canonicalParent, path.basename(fullPath));
+  if (
+    hasWorkspaceGitSegment(targetCandidate) ||
+    (authorizedTarget.isTargetAllowed && !authorizedTarget.isTargetAllowed(targetCandidate))
+  ) {
+    throw new WorkspaceFileError(
+      "target_denied",
+      "The target file cannot be written through this surface.",
+    );
+  }
+  if (
+    canonicalParent !== expectedParent.path ||
+    !parentStat.isDirectory() ||
+    parentStat.isSymbolicLink() ||
+    parentStat.dev !== expectedParent.dev ||
+    parentStat.ino !== expectedParent.ino
+  ) {
+    throw new WorkspaceFileError("identity_changed", "The target folder changed while saving.");
+  }
+  const lexicalParent = path.dirname(path.resolve(realRoot, assertRelativePath(suppliedPath)));
+  const canonicalLexicalParent = await fs.realpath(lexicalParent);
+  const lexicalCandidate = path.join(canonicalLexicalParent, path.basename(suppliedPath));
+  if (
+    hasWorkspaceGitSegment(lexicalCandidate) ||
+    (authorizedTarget.isTargetAllowed && !authorizedTarget.isTargetAllowed(lexicalCandidate))
+  ) {
+    throw new WorkspaceFileError(
+      "target_denied",
+      "The target file cannot be written through this surface.",
+    );
+  }
+  const stagedStat = await fs.lstat(temporaryPath, { bigint: true });
+  if (
+    !stagedStat.isFile() ||
+    stagedStat.isSymbolicLink() ||
+    stagedStat.nlink !== 1n ||
+    stagedStat.dev !== tempStats.dev ||
+    stagedStat.ino !== tempStats.ino
+  ) {
+    throw new WorkspaceFileError("identity_changed", "The staged save file changed before install.");
+  }
+}
+
 export async function writeWorkspaceFileInstalling(
   root: string,
   suppliedPath: string,
@@ -459,6 +734,7 @@ export async function writeWorkspaceFileInstalling(
   expectedVersion: string,
   signal?: AbortSignal,
   hooks?: WorkspaceFileWriteHooks,
+  options?: WorkspaceFileWriteOptions,
 ): Promise<{ document: WorkspaceFileDocument; installed: InstalledWorkspaceFileIdentity }> {
   throwIfAborted(signal);
   const nextBuffer = Buffer.from(content, "utf8");
@@ -469,10 +745,22 @@ export async function writeWorkspaceFileInstalling(
     throw new Error(`${suppliedPath} has too many lines to save safely in Aiden.`);
   }
 
-  const { fullPath, relativePath } = await resolveExistingPath(root, suppliedPath);
-  const stats = await fs.stat(fullPath);
-  if (!stats.isFile()) throw new Error(`${relativePath} is not a file.`);
-  const currentBuffer = await fs.readFile(fullPath);
+  await hooks?.beforeResolve?.();
+  throwIfAborted(signal);
+  const authorizedTarget = options?.authorizedTarget;
+  const resolved = authorizedTarget
+    ? await verifyAuthorizedTarget(root, suppliedPath, authorizedTarget)
+    : { ...(await resolveExistingPath(root, suppliedPath)), parentIdentity: undefined };
+  const { fullPath, relativePath, parentIdentity: initialParentIdentity } = resolved;
+  const exclusiveTargetIdentity: VerifiedFileIdentity | undefined = authorizedTarget
+    ? { ...authorizedTarget.exclusiveIdentity, exclusive: true }
+    : undefined;
+  const { buffer: currentBuffer, stats } = await readRegularFileForWrite(
+    fullPath,
+    relativePath,
+    MAX_EDITOR_BYTES,
+    exclusiveTargetIdentity,
+  );
   if (contentVersion(currentBuffer) !== expectedVersion) {
     throw new WorkspaceFileError(
       "changed_on_disk",
@@ -480,43 +768,80 @@ export async function writeWorkspaceFileInstalling(
     );
   }
 
+  const parentDir = path.dirname(fullPath);
   const temporaryPath = path.join(
-    path.dirname(fullPath),
+    parentDir,
     `.${path.basename(fullPath)}.aiden-${randomUUID()}.tmp`,
   );
   const recoveryPath = path.join(
-    path.dirname(fullPath),
+    parentDir,
     `.${path.basename(fullPath)}.aiden-recovery-${randomUUID()}`,
   );
   let displaced = false;
   let installed = false;
   let installedIdentity: InstalledWorkspaceFileIdentity | undefined;
+  let savedModifiedAt = 0;
   let warning: string | undefined;
   try {
-    await fs.writeFile(temporaryPath, nextBuffer, { flag: "wx", mode: stats.mode });
-    // Creation mode is filtered through the process umask. Restore the exact
-    // permission and special bits before the inode can become the saved file.
-    await fs.chmod(temporaryPath, stats.mode & 0o7777);
+    await hooks?.beforeStage?.();
+    throwIfAborted(signal);
+    if (authorizedTarget) {
+      await verifyAuthorizedTarget(root, suppliedPath, authorizedTarget, initialParentIdentity);
+    }
+    const tempMode = Number(stats.mode & 0o7777n);
+    const tempHandle = await fs.open(
+      temporaryPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      tempMode,
+    );
+    let tempStats: BigIntStats;
+    try {
+      await tempHandle.writeFile(nextBuffer);
+      // Creation mode is filtered through the process umask. Restore the exact
+      // permission and special bits on the open descriptor before installation.
+      await tempHandle.chmod(tempMode);
+      tempStats = await tempHandle.stat({ bigint: true });
+    } finally {
+      await tempHandle.close();
+    }
     await hooks?.beforeDisplace?.();
     throwIfAborted(signal);
+    if (authorizedTarget) {
+      await verifyAuthorizedTarget(root, suppliedPath, authorizedTarget, initialParentIdentity);
+    }
     await fs.rename(fullPath, recoveryPath);
     displaced = true;
-    const displacedBuffer = await fs.readFile(recoveryPath);
+    const { buffer: displacedBuffer } = await readRegularFileForWrite(
+      recoveryPath,
+      relativePath,
+      MAX_EDITOR_BYTES,
+      exclusiveTargetIdentity,
+    );
     if (contentVersion(displacedBuffer) !== expectedVersion) {
       throw new WorkspaceFileError(
         "changed_on_disk",
         `${relativePath} changed while Aiden prepared the save. The newer on-disk file was not overwritten.`,
       );
     }
+    await hooks?.beforeInstall?.();
     throwIfAborted(signal);
+    if (authorizedTarget && initialParentIdentity) {
+      await verifyBeforeInstall(
+        root,
+        suppliedPath,
+        fullPath,
+        temporaryPath,
+        tempStats,
+        authorizedTarget,
+        initialParentIdentity,
+      );
+    }
     try {
       // A hard link is an atomic create-if-absent. Unlike rename, it refuses
       // to overwrite a file recreated by an external editor after displacement.
       await fs.link(temporaryPath, fullPath);
       installed = true;
-      // The temporary name still holds the inode just linked into place.
-      const linked = await fs.stat(temporaryPath);
-      installedIdentity = { device: String(linked.dev), inode: String(linked.ino) };
+      installedIdentity = { device: tempStats.dev.toString(), inode: tempStats.ino.toString() };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") {
         throw new WorkspaceFileError(
@@ -527,10 +852,15 @@ export async function writeWorkspaceFileInstalling(
       }
       throw error;
     }
-    const [savedBuffer, verifiedDisplaced] = await Promise.all([
-      fs.readFile(fullPath),
-      fs.readFile(recoveryPath),
+    const [{ buffer: savedBuffer, stats: savedFileStats }, { buffer: verifiedDisplaced }] = await Promise.all([
+      readRegularFileForWrite(fullPath, relativePath, MAX_EDITOR_BYTES, {
+        device: tempStats.dev.toString(),
+        inode: tempStats.ino.toString(),
+        exclusive: false,
+      }),
+      readRegularFileForWrite(recoveryPath, relativePath, MAX_EDITOR_BYTES, exclusiveTargetIdentity),
     ]);
+    savedModifiedAt = Number(savedFileStats.mtimeMs);
     if (
       contentVersion(savedBuffer) !== contentVersion(nextBuffer)
       || contentVersion(verifiedDisplaced) !== expectedVersion
@@ -546,11 +876,19 @@ export async function writeWorkspaceFileInstalling(
       : await recoveryUse(recoveryPath);
     let recoveryMatches: boolean | undefined;
     try {
-      recoveryMatches = contentVersion(await fs.readFile(recoveryPath)) === expectedVersion;
+      const { buffer: finalRecovery } = await readRegularFileForWrite(
+        recoveryPath,
+        relativePath,
+        MAX_EDITOR_BYTES,
+        exclusiveTargetIdentity,
+      );
+      recoveryMatches = contentVersion(finalRecovery) === expectedVersion;
     } catch {
       recoveryMatches = undefined;
     }
-    if (use === "clear" && recoveryMatches) {
+    const parentStable = !authorizedTarget || !initialParentIdentity ||
+      await matchesParentDirectory(parentDir, initialParentIdentity);
+    if (use === "clear" && recoveryMatches && parentStable) {
       await fs.rm(recoveryPath);
       displaced = false;
     } else if (recoveryMatches === false) {
@@ -594,13 +932,12 @@ export async function writeWorkspaceFileInstalling(
     await fs.rm(temporaryPath, { force: true }).catch(() => undefined);
   }
 
-  const savedStats = await fs.stat(fullPath);
   return {
     document: {
       path: relativePath,
       content,
       size: nextBuffer.byteLength,
-      modifiedAt: savedStats.mtimeMs,
+      modifiedAt: savedModifiedAt,
       version: contentVersion(nextBuffer),
       ...(warning ? { warning } : {}),
     },

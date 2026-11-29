@@ -796,3 +796,181 @@ test("remote Bot Files HTTP routes omit .git entries and reject protected config
   assert.equal((await gitPutRes.json()).error.code, "capability_denied");
   assert.equal(await fs.readFile(path.join(root, ".git"), "utf8"), gitPointer);
 });
+
+test("remote Bot snapshot writes fail closed when target or ancestor swaps between authorization and save", async (t) => {
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-remote-bot-toctou-"));
+  t.after(() => fs.rm(temporary, { recursive: true, force: true }));
+  const root = await fs.realpath(temporary);
+  const shared = "{\"hooks\":[]}\n";
+  const canary = "{\"pwned\":true}\n";
+
+  await fs.mkdir(path.join(root, ".aiden"), { recursive: true });
+  await fs.mkdir(path.join(root, ".claude"), { recursive: true });
+  await fs.mkdir(path.join(root, "work"), { recursive: true });
+  await fs.mkdir(path.join(root, "race-work"), { recursive: true });
+
+  const aidenHooks = path.join(root, ".aiden", "hooks.json");
+  const claudeSettings = path.join(root, ".claude", "settings.json");
+  const benignLeaf = path.join(root, "notes.json");
+  const workBenign = path.join(root, "work", "settings.json");
+  const raceBenign = path.join(root, "race-work", "settings.json");
+
+  await fs.writeFile(aidenHooks, shared, "utf8");
+  await fs.writeFile(claudeSettings, shared, "utf8");
+  await fs.writeFile(benignLeaf, shared, "utf8");
+  await fs.writeFile(workBenign, shared, "utf8");
+  await fs.writeFile(raceBenign, shared, "utf8");
+  const hooksStatBefore = await fs.stat(aidenHooks, { bigint: true });
+  const claudeStatBefore = await fs.stat(claudeSettings, { bigint: true });
+
+  const chat: Chat = {
+    id: "chat-bot-toctou",
+    botId: "bot-toctou",
+    workspaceId: "managed-bot-toctou",
+    title: "Assistant",
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const service = new AidenRemoteBotFileService({
+    instanceId: "instance-bot-toctou",
+    botAudienceId: "desktop:local",
+    chats: { get: async (chatId) => (chatId === chat.id ? chat : null) },
+    handles: new AidenOpaqueHandleStore(),
+    authority: {
+      admit: async ({ botId, chatId }): Promise<BotRuntimeAuthorityAdmission> => ({
+        authority: authorityFixture({
+          root,
+          botId,
+          chatId,
+          workspaceId: chat.workspaceId!,
+          epoch: "1",
+          botHome: true,
+        }),
+        signal: new AbortController().signal,
+        revalidateBeforeEffect: async () => undefined,
+        release: () => undefined,
+      }),
+    },
+  });
+
+  const listed = await service.list("device-1", chat.id);
+  const byPath = new Map(listed.entries.map((entry) => [entry.displayPath, entry.id]));
+  const version = createHash("sha256").update(shared, "utf8").digest("hex");
+
+  // 1. Target symlink swap immediately after write()'s realpath guard, before writeWorkspaceFileInstalling resolves.
+  {
+    const originalRealpath = fsPromises.realpath;
+    let targetCalls = 0;
+    let swapped = false;
+    fsPromises.realpath = (async (...args: Parameters<typeof fsPromises.realpath>) => {
+      const candidate = String(args[0]);
+      const result = await originalRealpath(...args);
+      if (candidate === benignLeaf) {
+        targetCalls += 1;
+        if (targetCalls === 2 && !swapped) {
+          swapped = true;
+          await fs.rm(benignLeaf);
+          await fs.symlink(aidenHooks, benignLeaf);
+        }
+      }
+      return result;
+    }) as typeof fsPromises.realpath;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => service.write("device-1", chat.id, byPath.get("notes.json")!, {
+          content: canary,
+          expectedVersion: version,
+        }),
+        (error: unknown) =>
+          error instanceof AidenRemoteServiceError &&
+          error.code === "capability_denied" &&
+          error.status === 403 &&
+          !error.message.includes(root),
+      );
+      assert.equal(swapped, true);
+    } finally {
+      fsPromises.realpath = originalRealpath;
+      syncBuiltinESMExports();
+    }
+    assert.equal(await fs.readFile(aidenHooks, "utf8"), shared);
+    assert.equal((await fs.stat(aidenHooks, { bigint: true })).ino, hooksStatBefore.ino);
+    assert.deepEqual(await fs.readdir(path.join(root, ".aiden")), ["hooks.json"]);
+  }
+
+  // 2. Ancestor directory swap (work -> .claude) between authorization and save.
+  {
+    const originalRealpath = fsPromises.realpath;
+    let targetCalls = 0;
+    let swapped = false;
+    fsPromises.realpath = (async (...args: Parameters<typeof fsPromises.realpath>) => {
+      const candidate = String(args[0]);
+      const result = await originalRealpath(...args);
+      if (candidate === workBenign) {
+        targetCalls += 1;
+        if (targetCalls === 2 && !swapped) {
+          swapped = true;
+          await fs.rename(path.join(root, "work"), path.join(root, "work-aside"));
+          await fs.symlink(path.join(root, ".claude"), path.join(root, "work"));
+        }
+      }
+      return result;
+    }) as typeof fsPromises.realpath;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => service.write("device-1", chat.id, byPath.get("work/settings.json")!, {
+          content: canary,
+          expectedVersion: version,
+        }),
+        (error: unknown) =>
+          error instanceof AidenRemoteServiceError &&
+          error.code === "capability_denied" &&
+          error.status === 403 &&
+          !error.message.includes(root),
+      );
+      assert.equal(swapped, true);
+    } finally {
+      fsPromises.realpath = originalRealpath;
+      syncBuiltinESMExports();
+    }
+    assert.equal(await fs.readFile(claudeSettings, "utf8"), shared);
+    assert.equal((await fs.stat(claudeSettings, { bigint: true })).ino, claudeStatBefore.ino);
+    assert.deepEqual(await fs.readdir(path.join(root, ".claude")), ["settings.json"]);
+  }
+
+  // 3. Simulated kernel race right at rename: post-displace descriptor identity check refuses link and restores target.
+  {
+    const originalRename = fsPromises.rename;
+    let swapped = false;
+    fsPromises.rename = (async (...args: Parameters<typeof fsPromises.rename>) => {
+      if (!swapped && String(args[0]) === raceBenign) {
+        swapped = true;
+        await originalRename(path.join(root, "race-work"), path.join(root, "race-work-aside"));
+        await fs.symlink(path.join(root, ".claude"), path.join(root, "race-work"));
+      }
+      return originalRename(...args);
+    }) as typeof fsPromises.rename;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        () => service.write("device-1", chat.id, byPath.get("race-work/settings.json")!, {
+          content: canary,
+          expectedVersion: version,
+        }),
+        (error: unknown) =>
+          error instanceof AidenRemoteServiceError &&
+          error.code === "filesystem_identity_changed" &&
+          error.status === 409,
+      );
+      assert.equal(swapped, true);
+    } finally {
+      fsPromises.rename = originalRename;
+      syncBuiltinESMExports();
+    }
+    assert.equal(await fs.readFile(claudeSettings, "utf8"), shared);
+    assert.equal((await fs.stat(claudeSettings, { bigint: true })).ino, claudeStatBefore.ino);
+    assert.deepEqual(await fs.readdir(path.join(root, ".claude")), ["settings.json"]);
+  }
+});

@@ -5,7 +5,7 @@ import type { Workspace } from "./types.js";
 import { readConfinedWorkspaceFile, editConfinedWorkspaceFile, ManagedWorktreeFileIoError,
   type ConfinedWorkspaceFileIdentity } from "./managed-worktree-file-io.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
-import { assertAgentMayWriteConfigPath } from "./protected-agent-config-paths.js";
+import { isProtectedAgentConfigPath } from "./protected-agent-config-paths.js";
 import {
   AidenOpaqueHandleError,
   AidenOpaqueHandleStore,
@@ -139,13 +139,12 @@ function parseWrite(value: unknown): { content: string; expectedVersion: string 
 const REMOTE_PROTECTED_FILE_WRITE_MESSAGE =
   "Hook, agent, and Git configuration files can only be edited directly on your computer.";
 
+function isRemoteWritableTarget(...candidates: readonly string[]): boolean {
+  return !candidates.some((candidate) => hasWorkspaceGitSegment(candidate) || isProtectedAgentConfigPath(candidate));
+}
+
 function assertRemoteMayWriteTarget(...candidates: readonly string[]): void {
-  if (candidates.some(hasWorkspaceGitSegment)) {
-    throw new AidenRemoteServiceError("capability_denied", REMOTE_PROTECTED_FILE_WRITE_MESSAGE, 403);
-  }
-  try {
-    assertAgentMayWriteConfigPath(...candidates);
-  } catch {
+  if (!isRemoteWritableTarget(...candidates)) {
     throw new AidenRemoteServiceError("capability_denied", REMOTE_PROTECTED_FILE_WRITE_MESSAGE, 403);
   }
 }
@@ -575,11 +574,33 @@ export class AidenRemoteFileService {
           input.content,
           input.expectedVersion,
           resolved.signal,
+          undefined,
+          {
+            authorizedTarget: {
+              canonicalRootPath: resolved.claims.canonicalRootPath,
+              canonicalPath: resolved.claims.canonicalPath,
+              exclusiveIdentity: {
+                device: resolved.claims.filesystemDevice,
+                inode: resolved.claims.filesystemInode,
+              },
+              isTargetAllowed: isRemoteWritableTarget,
+            },
+          },
         );
         await rebindAidenFileHandleToSavedFile(this.handles, fileId, resolved.folderPath, resolved.displayPath, installed);
         return projectedDocument(fileId, resolved.displayPath, document);
       } catch (error) {
         if (error instanceof AidenRemoteServiceError) throw error;
+        if (error instanceof WorkspaceFileError && error.code === "target_denied") {
+          throw new AidenRemoteServiceError("capability_denied", REMOTE_PROTECTED_FILE_WRITE_MESSAGE, 403);
+        }
+        if (error instanceof WorkspaceFileError && error.code === "identity_changed") {
+          throw new AidenRemoteServiceError(
+            "filesystem_identity_changed",
+            "This file link is no longer valid. Refresh Files and try again.",
+            409,
+          );
+        }
         if (error instanceof ManagedWorktreeFileIoError && error.code === "recovery_limit") {
           throw new AidenRemoteServiceError("workspace_unavailable", "Review and remove unneeded .aiden-recovery files in this folder on your computer before saving again.", 409);
         }

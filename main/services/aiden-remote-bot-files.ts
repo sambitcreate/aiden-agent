@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { mapWorkspaceMetadata } from "./workspace-metadata.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
-import { assertAgentMayWriteConfigPath } from "./protected-agent-config-paths.js";
+import { isProtectedAgentConfigPath } from "./protected-agent-config-paths.js";
 import type {
   AidenRemoteFileDocument,
   AidenRemoteFileEntry,
@@ -149,13 +149,12 @@ function parseWrite(value: unknown): { content: string; expectedVersion: string 
 const REMOTE_PROTECTED_FILE_WRITE_MESSAGE =
   "Hook, agent, and Git configuration files can only be edited directly on your computer.";
 
+function isRemoteBotWritableTarget(...candidates: readonly string[]): boolean {
+  return !candidates.some((candidate) => hasWorkspaceGitSegment(candidate) || isProtectedAgentConfigPath(candidate));
+}
+
 function assertRemoteBotMayWriteTarget(...candidates: readonly string[]): void {
-  if (candidates.some(hasWorkspaceGitSegment)) {
-    throw new AidenRemoteServiceError("capability_denied", REMOTE_PROTECTED_FILE_WRITE_MESSAGE, 403);
-  }
-  try {
-    assertAgentMayWriteConfigPath(...candidates);
-  } catch {
+  if (!isRemoteBotWritableTarget(...candidates)) {
     throw new AidenRemoteServiceError("capability_denied", REMOTE_PROTECTED_FILE_WRITE_MESSAGE, 403);
   }
 }
@@ -383,6 +382,7 @@ export class AidenRemoteBotFileService {
     operation: (input: {
       folderPath: string;
       displayPath: string;
+      canonicalRootPath: string;
       canonicalPath: string;
       signal: AbortSignal;
       identity: { device: string; inode: string };
@@ -414,6 +414,7 @@ export class AidenRemoteBotFileService {
           return await operation({
             folderPath: authority.workingDirectory,
             displayPath,
+            canonicalRootPath: current.canonicalRootPath,
             canonicalPath: current.canonicalPath,
             signal: authority.signal,
             identity: { device: current.filesystemDevice, inode: current.filesystemInode },
@@ -475,11 +476,30 @@ export class AidenRemoteBotFileService {
           input.content,
           input.expectedVersion,
           resolved.signal,
+          undefined,
+          {
+            authorizedTarget: {
+              canonicalRootPath: resolved.canonicalRootPath,
+              canonicalPath: resolved.canonicalPath,
+              exclusiveIdentity: resolved.identity,
+              isTargetAllowed: isRemoteBotWritableTarget,
+            },
+          },
         );
         await rebindAidenFileHandleToSavedFile(this.handles, fileId, resolved.folderPath, resolved.displayPath, installed);
         return projectedDocument(fileId, resolved.displayPath, document);
       } catch (error) {
         if (error instanceof AidenRemoteServiceError) throw error;
+        if (error instanceof WorkspaceFileError && error.code === "target_denied") {
+          throw new AidenRemoteServiceError("capability_denied", REMOTE_PROTECTED_FILE_WRITE_MESSAGE, 403);
+        }
+        if (error instanceof WorkspaceFileError && error.code === "identity_changed") {
+          throw new AidenRemoteServiceError(
+            "filesystem_identity_changed",
+            "This file link is no longer valid. Refresh Files and try again.",
+            409,
+          );
+        }
         if (error instanceof WorkspaceFileError && error.code === "changed_on_disk") {
           throw new AidenRemoteServiceError(
             "revision_conflict",
