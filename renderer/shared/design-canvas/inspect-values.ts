@@ -57,6 +57,8 @@ export type DesignInspectedElement = {
   crumbs: string[];
   values: DesignInspectValues;
   source?: DesignInspectSource;
+  /** Which steps can go anywhere from this element; a missing one reads as false (S122, S146). */
+  steps?: Record<InspectStep, boolean>;
 };
 
 /** A command to either bridge (both prefixes take the same shapes). */
@@ -125,6 +127,8 @@ function keyword(value: unknown): string | null {
 
 function weight(value: unknown): number | null {
   const text = typeof value === "number" ? String(value) : rawValue(value);
+  if (text === "normal") return 400;
+  if (text === "bold") return 700;
   if (!text || !/^\d{1,4}$/u.test(text)) return null;
   const number = Number(text);
   return number >= 100 && number <= 1000 ? number : null;
@@ -356,6 +360,10 @@ export function parseInspectedElement(raw: unknown): DesignInspectedElement | nu
   };
   const parentRect = parseInspectRect(value.parentRect);
   if (parentRect) element.parentRect = parentRect;
+  const steps = record(value.steps);
+  if (steps) {
+    element.steps = { parent: steps.parent === true, child: steps.child === true, previous: steps.previous === true, next: steps.next === true };
+  }
   if (value.source !== undefined) {
     const source = parseInspectSource(value.source);
     if (source) element.source = source;

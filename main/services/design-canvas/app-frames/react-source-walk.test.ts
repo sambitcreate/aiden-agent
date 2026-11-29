@@ -201,3 +201,60 @@ test("owners stop at 8 and names are bounded", async () => {
   assert.equal(result.owners.length, 8);
   assert.ok(result.owners.every((name) => name.length <= 120));
 });
+
+/** Runs `work` with setTimeout and clearTimeout watched; answers the timers still pending afterwards. */
+async function pendingTimersAfter<T>(work: () => Promise<T>): Promise<{ result: T; pending: number }> {
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const active = new Set<unknown>();
+  globalThis.setTimeout = ((callback: () => void, ms?: number) => {
+    const handle: unknown = realSet(() => {
+      active.delete(handle);
+      callback();
+    }, ms);
+    active.add(handle);
+    return handle;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((handle: unknown) => {
+    active.delete(handle);
+    realClear(handle as ReturnType<typeof setTimeout>);
+  }) as typeof clearTimeout;
+  try {
+    const result = await work();
+    return { result, pending: active.size };
+  } finally {
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
+}
+
+test("a module fetch that never answers is aborted after 1 s: the walk answers with the path and no line, the fetch saw an aborted signal, and no timer is left", async () => {
+  const window = page("<h1>Pricing</h1>");
+  const h1 = window.document.querySelector("h1");
+  const { pricing } = components();
+  attach(h1, { type: "h1", return: pricing, _debugStack: Object.assign(new Error("x"), { stack: `Error\n    at Pricing (${ORIGIN}/src/Pricing.tsx:3:5)` }) });
+  let seen: AbortSignal | undefined;
+  const started = Date.now();
+  const { result, pending } = await pendingTimersAfter(() =>
+    walkReactSource(h1, ORIGIN, (_url, signal) => {
+      seen = signal;
+      return new Promise<string>(() => {});
+    }),
+  );
+  const took = Date.now() - started;
+  assert.ok(took >= 900 && took < 3000, `answered after ${took} ms`);
+  assert.equal(result.path, "src/Pricing.tsx");
+  assert.equal(result.line, undefined);
+  assert.equal(seen?.aborted, true, "the request itself was cancelled");
+  assert.equal(pending, 0);
+});
+
+test("a module fetch that answers in time clears its 1 s timer", async () => {
+  const window = page("<h1>Pricing</h1>");
+  const h1 = window.document.querySelector("h1");
+  const { pricing } = components();
+  attach(h1, { type: "h1", return: pricing, _debugStack: Object.assign(new Error("x"), { stack: `Error\n    at Pricing (${ORIGIN}/src/Pricing.tsx:3:5)` }) });
+  const { result, pending } = await pendingTimersAfter(() => walkReactSource(h1, ORIGIN, async () => "export {}"));
+  assert.equal(result.path, "src/Pricing.tsx");
+  assert.equal(pending, 0);
+});

@@ -108,21 +108,24 @@ test("the injected expression's value is undefined, even with Promise.prototype.
   assert.equal(value, undefined);
 });
 
-test("the bridge answers only its parent, and only aiden-app requests", () => {
+test("the bridge answers only its parent, and only aiden-app requests", async () => {
   const view = page(PRICING);
   view.pointAt("h1");
   view.send({ type: "aiden-app:pick-at", requestId: "r1", x: 1, y: 1 }, { postMessage() {} });
   view.send({ type: "aiden-design:pick-at", requestId: "r2", x: 1, y: 1 });
+  await settle();
   assert.deepEqual(of(view, "picked"), []);
   view.send({ type: "aiden-app:pick-at", requestId: "r3", x: 1, y: 1 });
+  await settle();
   assert.deepEqual(of(view, "picked").map((message) => message.requestId), ["r3"]);
   assert.ok(view.raw.every((message) => String(message.type).startsWith("aiden-app:")), "every message is prefixed");
 });
 
-test("the shared core answers pick-at and locate as the design bridge does", () => {
+test("the shared core answers pick-at and locate as the design bridge does", async () => {
   const view = page(PRICING);
   view.pointAt("#plan");
   view.send({ type: "aiden-app:pick-at", requestId: "r1", x: 3, y: 4 });
+  await settle();
   const [picked] = of(view, "picked");
   assert.equal(picked?.element?.selector, "#plan");
   assert.equal(picked?.element?.text, "Pro");
@@ -451,4 +454,223 @@ test("breakpointsOf follows the tick table: min and >= ceil, max and > floor + 1
     ["", []],
   ];
   for (const [text, expected] of cases) assert.deepEqual(breakpointsOf(text), expected, text);
+});
+
+// Phase 4a (S119, S121, S122, S125, S142): inspect, step and measure. happy-dom
+// has no layout, so rects come from a stubbed getBoundingClientRect.
+const CARDS = `<!doctype html><html><head><title>Pricing</title></head><body>
+  <main id="main" style="display:flex;row-gap:24px;padding:32px">
+    <h1 id="pricing-title" class="title big" style="font-size:32px;line-height:40px;letter-spacing:0.5px;color:rgb(26, 28, 30);font-family:'Inter', sans-serif">Pricing</h1>
+    <section class="price-card" style="padding:16px;border-radius:12px;background-color:rgb(240, 246, 252)"><h2>Free</h2></section>
+    <section class="price-card" style="padding:16px;border-radius:12px"><h2>Pro</h2></section>
+  </main>
+</body></html>`;
+const boxes: Record<string, { x: number; y: number; w: number; h: number }> = {
+  "#main": { x: 0, y: 0, w: 664, h: 600 },
+  "#pricing-title": { x: 32, y: 32, w: 600, h: 40 },
+  "section:nth-of-type(1)": { x: 32, y: 96, w: 600, h: 120 },
+  "section:nth-of-type(2)": { x: 32, y: 240, w: 600, h: 120 },
+};
+function laidOut(view: Page) {
+  for (const [selector, box] of Object.entries(boxes)) {
+    const element = view.window.document.querySelector(selector)!;
+    // Viewport coordinates: the document position minus the current scroll.
+    Object.defineProperty(element, "getBoundingClientRect", {
+      value: () => ({ left: box.x - view.window.scrollX, top: box.y - view.window.scrollY, width: box.w, height: box.h, right: 0, bottom: 0, x: 0, y: 0 }),
+      configurable: true,
+    });
+  }
+  return view;
+}
+const inspectedOf = (view: Page, requestId: string) =>
+  of(view, "inspected").find((message) => message.requestId === requestId);
+
+test("inspect-at reports the element under the point with its values and parent rect", async () => {
+  const view = laidOut(page(CARDS));
+  view.pointAt("#pricing-title");
+  view.send({ type: "aiden-app:inspect-at", requestId: "i1", x: 40, y: 40 });
+  await settle();
+  const element = inspectedOf(view, "i1")?.element;
+  assert.ok(element, "an element came back");
+  assert.equal(element.selector, "#pricing-title");
+  assert.equal(element.tag, "h1");
+  assert.equal(element.text, "Pricing");
+  assert.deepEqual(element.rect, { x: 32, y: 32, w: 600, h: 40 });
+  assert.deepEqual(element.parentRect, { x: 0, y: 0, w: 664, h: 600 });
+  assert.equal(element.values.font.size, 32);
+  assert.equal(element.values.font.lineHeight, 40);
+  assert.equal(element.values.font.tracking, 0.5);
+  assert.equal(element.values.font.family, "Inter");
+  assert.equal(element.values.color, "#1a1c1e");
+  assert.deepEqual(element.crumbs, ["body", "main#main", "h1#pricing-title.title.big"]);
+  assert.deepEqual(element.steps, { parent: true, child: false, previous: false, next: true });
+  view.pointAt(null);
+  view.send({ type: "aiden-app:inspect-at", requestId: "i2", x: 1, y: 1 });
+  await settle();
+  assert.deepEqual(inspectedOf(view, "i2"), { type: "inspected", requestId: "i2", element: null });
+});
+
+test("inspect-step walks parent, child and siblings from the selected element, and answers null at the ends", async () => {
+  const view = laidOut(page(CARDS));
+  view.pointAt("section:nth-of-type(1)");
+  view.send({ type: "aiden-app:inspect-at", requestId: "i1", x: 40, y: 100 });
+  const steps: Array<[string, string, string | null]> = [
+    ["s1", "next", "#main > section:nth-of-type(2)"],
+    ["s2", "next", null],
+    ["s3", "previous", "#main > section:nth-of-type(1)"],
+    ["s4", "previous", "#pricing-title"],
+    ["s5", "previous", null],
+    ["s6", "parent", "#main"],
+    ["s7", "child", "#pricing-title"],
+    ["s8", "child", null],
+  ];
+  for (const [requestId, step] of steps) view.send({ type: "aiden-app:inspect-step", requestId, step });
+  await settle();
+  for (const [requestId, step, selector] of steps) {
+    assert.equal(inspectedOf(view, requestId)?.element?.selector ?? null, selector, `${requestId} ${step}`);
+  }
+  assert.equal(inspectedOf(view, "s2")?.element, null);
+});
+
+test("inspect-root inspects the first element under body", async () => {
+  const view = laidOut(page(CARDS));
+  view.send({ type: "aiden-app:inspect-root", requestId: "r1" });
+  await settle();
+  assert.equal(inspectedOf(view, "r1")?.element?.selector, "#main");
+});
+
+test("measure-at reports the hovered rect and whether it contains the selected element", async () => {
+  const view = laidOut(page(CARDS));
+  view.pointAt("section:nth-of-type(1)");
+  view.send({ type: "aiden-app:inspect-at", requestId: "i1", x: 1, y: 1 });
+  view.pointAt("section:nth-of-type(2)");
+  view.send({ type: "aiden-app:measure-at", requestId: "m1", x: 1, y: 1 });
+  view.pointAt("#main");
+  view.send({ type: "aiden-app:measure-at", requestId: "m2", x: 1, y: 1 });
+  view.pointAt("section:nth-of-type(1)");
+  view.send({ type: "aiden-app:measure-at", requestId: "m3", x: 1, y: 1 });
+  const measured = of(view, "measured");
+  assert.deepEqual(measured.find((message) => message.requestId === "m1"), { type: "measured", requestId: "m1", target: boxes["section:nth-of-type(2)"], contains: false });
+  assert.deepEqual(measured.find((message) => message.requestId === "m2"), { type: "measured", requestId: "m2", target: boxes["#main"], contains: true });
+  assert.deepEqual(measured.find((message) => message.requestId === "m3"), { type: "measured", requestId: "m3", target: null, contains: false }, "the selected element itself measures nothing");
+});
+
+test("inspect-clear forgets the selection: a step after it answers null", async () => {
+  const view = laidOut(page(CARDS));
+  view.pointAt("#pricing-title");
+  view.send({ type: "aiden-app:inspect-at", requestId: "i1", x: 1, y: 1 });
+  view.send({ type: "aiden-app:inspect-clear" });
+  view.send({ type: "aiden-app:inspect-step", requestId: "s1", step: "next" });
+  view.send({ type: "aiden-app:measure-at", requestId: "m1", x: 1, y: 1 });
+  await settle();
+  assert.equal(inspectedOf(view, "s1")?.element, null);
+  assert.equal(of(view, "measured")[0]?.target, null);
+});
+
+test("inspect commands from another window are ignored", async () => {
+  const view = laidOut(page(CARDS));
+  view.pointAt("#pricing-title");
+  view.send({ type: "aiden-app:inspect-at", requestId: "i1", x: 1, y: 1 }, { postMessage() {} });
+  view.send({ type: "aiden-app:measure-at", requestId: "m1", x: 1, y: 1 }, view.window);
+  await settle();
+  assert.deepEqual(of(view, "inspected"), []);
+  assert.deepEqual(of(view, "measured"), []);
+});
+
+test("a page that replaced getComputedStyle still gets a reply the parser bounds", async () => {
+  const view = laidOut(page(CARDS));
+  const huge = "x".repeat(100_000);
+  view.window.getComputedStyle = (() => new Proxy({}, { get: () => huge })) as never;
+  view.pointAt("#pricing-title");
+  view.send({ type: "aiden-app:inspect-at", requestId: "i1", x: 1, y: 1 });
+  await settle();
+  const raw = view.raw.find((message) => message.type === "aiden-app:inspected")!;
+  assert.ok(JSON.stringify(raw).length < 8_000, "the page cut its own values as a first bound");
+  const element = inspectedOf(view, "i1")?.element;
+  assert.ok(element);
+  assert.equal(element.values.font.size, null);
+  assert.ok((element.values.font.family ?? "").length <= 80);
+});
+
+test("inspected rects are in document pixels: after scrolling 300 px the same element's y grows by 300", async () => {
+  const view = laidOut(page(CARDS));
+  view.pointAt("section:nth-of-type(2)");
+  // The element sits at document y 240; the viewport rect moves up as the page scrolls.
+  view.send({ type: "aiden-app:inspect-at", requestId: "a", x: 1, y: 1 });
+  await settle();
+  const before = inspectedOf(view, "a")!.element!.rect.y;
+  Object.defineProperty(view.window, "scrollY", { value: 300, configurable: true });
+  const element = view.window.document.querySelector("section:nth-of-type(2)")!;
+  Object.defineProperty(element, "getBoundingClientRect", { value: () => ({ left: 32, top: 240, width: 600, height: 120 }), configurable: true });
+  view.send({ type: "aiden-app:inspect-at", requestId: "b", x: 1, y: 1 });
+  await settle();
+  assert.equal(inspectedOf(view, "b")!.element!.rect.y, before + 300);
+});
+
+test("inspect-at includes the React walk's source", async () => {
+  const view = laidOut(page(CARDS));
+  function Pricing() {}
+  const component = { type: Pricing, _debugOwner: null, _debugSource: { fileName: "src/Pricing.tsx", lineNumber: 9 }, return: null };
+  Object.assign(view.window.document.querySelector("h1")!, { "__reactFiber$x": { type: "h1", return: component } });
+  view.pointAt("h1");
+  view.send({ type: "aiden-app:inspect-at", requestId: "i1", x: 1, y: 1 });
+  await settle();
+  assert.deepEqual(inspectedOf(view, "i1")?.element?.source, { component: "Pricing", owners: [], path: "src/Pricing.tsx", line: 9 });
+});
+
+test("pick-at on an app page reports the walk for the element it picked, the parent with wide", async () => {
+  const view = laidOut(page(CARDS));
+  function Card() {}
+  function Pricing() {}
+  const pricing = { type: Pricing, _debugOwner: null, _debugSource: { fileName: "src/Pricing.tsx", lineNumber: 3 }, return: null };
+  const card = { type: Card, _debugOwner: pricing, _debugSource: { fileName: "src/Card.tsx", lineNumber: 5 }, return: pricing };
+  Object.assign(view.window.document.querySelector("section h2")!, { "__reactFiber$x": { type: "h2", return: card } });
+  Object.assign(view.window.document.querySelector("section")!, { "__reactFiber$x": { type: "section", return: pricing } });
+  view.pointAt("section h2");
+  view.send({ type: "aiden-app:pick-at", requestId: "p1", x: 1, y: 1 });
+  view.send({ type: "aiden-app:pick-at", requestId: "p2", x: 1, y: 1, wide: true });
+  await settle();
+  const picked = of(view, "picked");
+  const narrow = picked.find((message) => message.requestId === "p1")!;
+  const wide = picked.find((message) => message.requestId === "p2")!;
+  assert.equal(narrow.element?.tag, "h2");
+  assert.deepEqual(narrow.source, { component: "Card", owners: ["Pricing"], path: "src/Card.tsx", line: 5 });
+  assert.equal(wide.element?.tag, "section");
+  assert.deepEqual(wide.source, { component: "Pricing", owners: [], path: "src/Pricing.tsx", line: 3 });
+  assert.equal("sourcePath" in narrow.element!, false);
+});
+
+test("pick-at keeps the element and point it picked when the page scrolls during the source fetch", async () => {
+  const view = laidOut(page(CARDS));
+  // A React 19 stack frame, so the walk fetches the module for its map.
+  const component = { type: function Pricing() {}, _debugOwner: null, return: null };
+  const host = { type: "h1", return: component, _debugStack: { stack: `Error\n    at Pricing (${ORIGIN}/src/Pricing.tsx:4:10)` } };
+  Object.assign(view.window.document.querySelector("h1")!, { "__reactFiber$x": host });
+  view.window.fetch = (async () => {
+    Object.defineProperty(view.window, "scrollY", { value: 500, configurable: true });
+    view.pointAt("section:nth-of-type(2)");
+    return { text: async () => "export {}" };
+  }) as never;
+  view.pointAt("h1");
+  view.send({ type: "aiden-app:pick-at", requestId: "p1", x: 10, y: 20 });
+  await settle();
+  const [picked] = of(view, "picked");
+  assert.equal(picked?.element?.selector, "#pricing-title");
+  assert.deepEqual(picked?.element?.rect, boxes["#pricing-title"]);
+  assert.deepEqual(picked?.point, [10, 20]);
+  assert.deepEqual(picked?.source, { component: "Pricing", owners: [], path: "src/Pricing.tsx" });
+});
+
+test("the app bridge posts scroll at most once a frame, and once right after ready", async () => {
+  const view = page(CARDS);
+  await settle();
+  const initial = of(view, "scroll");
+  assert.deepEqual(initial, [{ type: "scroll", x: 0, y: 0 }], "one scroll right after ready");
+  const readyAt = view.sent.findIndex((message) => message.type === "ready");
+  const scrollAt = view.sent.findIndex((message) => message.type === "scroll");
+  assert.ok(readyAt >= 0 && scrollAt > readyAt);
+  Object.defineProperty(view.window, "scrollY", { value: 120, configurable: true });
+  for (let index = 0; index < 5; index += 1) view.window.dispatchEvent(new view.window.Event("scroll"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(of(view, "scroll").slice(1), [{ type: "scroll", x: 0, y: 120 }]);
 });

@@ -28,14 +28,26 @@
 // - `escape` {}: an unmodified Escape keydown, so the canvas can leave the frame;
 // - `source` {requestId, component?, owners, path?, line?}: the React
 //   component under a point (D14);
-// - `picked` and `anchors`, as the design bridge's core sends them.
+// - `picked` {requestId, element, point, source}: the pick core's element and
+//   point, snapshot when the pick happened, plus the React walk on that
+//   element (Phase 4a, S125);
+// - `anchors`, as the design bridge's core sends them;
+// - `scroll` {x, y}: once right after `ready`, then at most once per animation
+//   frame while the page scrolls (S142);
+// - `inspected` {requestId, element} and `measured` {requestId, target,
+//   contains}: the inspect core's replies (S119, S121), with the React walk's
+//   source on `inspected`.
 // Messages from the canvas:
-// - `hover-at`, `pick-at`, `locate`, `highlight`, as the design bridge's core;
+// - `hover-at`, `locate`, `highlight`, as the design bridge's core;
+// - `pick-at`, answered here with the walk (S125);
+// - `inspect-at`, `inspect-root`, `inspect-step`, `measure-at`,
+//   `inspect-clear` (Phase 4a);
 // - `source-at` {requestId, x, y};
 // - `set-scheme` {dark}: sets `color-scheme`, `data-theme="dark"` and
 //   `class="dark"` on `<html>`, and puts back exactly what it changed when off.
 
 import { DESIGN_BRIDGE_CORE_SOURCE } from "../bridge-core-source.js";
+import { INSPECT_CORE_PAGE_HELPERS, INSPECT_CORE_SOURCE } from "../inspect-core-source.js";
 import { REACT_SOURCE_WALK_SOURCE } from "./react-source-walk.js";
 
 export const APP_BRIDGE_PREFIX = "aiden-app:";
@@ -348,8 +360,10 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     send("breakpoints", { widths });
   };
 
+  const postScroll = () => send("scroll", { x: window.scrollX || 0, y: window.scrollY || 0 });
   const onReady = () => {
     send("ready", {});
+    postScroll();
     postBreakpoints();
   };
   if (doc.readyState === "complete") onReady();
@@ -374,6 +388,18 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
   }
   window.addEventListener("popstate", postRoute);
   postRoute();
+
+  // Scroll (S142): at most once per animation frame.
+  let scrolling = false;
+  window.addEventListener("scroll", () => {
+    if (scrolling) return;
+    scrolling = true;
+    const next = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame.bind(window) : (callback) => setTimeout(callback, 16);
+    next(() => {
+      scrolling = false;
+      postScroll();
+    });
+  }, { passive: true });
 
   window.addEventListener("error", (event) => {
     const target = event.target;
@@ -484,7 +510,57 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
   };
 
   const reactWalk = ${REACT_SOURCE_WALK_SOURCE};
-  const fetchText = (url) => window.fetch(url, { credentials: "same-origin" }).then((response) => response.text());
+  // The walk passes an AbortSignal and aborts it after 1 s (S148).
+  const fetchText = (url, signal) =>
+    window.fetch(url, signal ? { credentials: "same-origin", signal } : { credentials: "same-origin" }).then((response) => response.text());
+  const walkOf = (element) =>
+    Promise.resolve()
+      .then(() => reactWalk.walk(element, origin(), fetchText))
+      .catch(() => ({ owners: [] }));
+
+  // Inspect (Phase 4a): the values are read at once, so a later scroll or DOM
+  // change can't move them; the walk's source joins them when it answers.
+  const inspector = (${INSPECT_CORE_SOURCE})(window, ${INSPECT_CORE_PAGE_HELPERS});
+  const sendInspected = (requestId, element, found) => {
+    if (!found) {
+      send("inspected", { requestId, element: null });
+      return;
+    }
+    walkOf(element).then((source) => send("inspected", { requestId, element: Object.assign(found, { source }) }));
+  };
+  const inspectCommand = (type, data) => {
+    if (type === "inspect-at") {
+      const element = at(data.x, data.y);
+      sendInspected(data.requestId, element, element ? inspector.inspect(element) : null);
+    } else if (type === "inspect-root" || type === "inspect-step") {
+      const found = type === "inspect-root" ? inspector.root() : inspector.step(data.step);
+      sendInspected(data.requestId, inspector.selected(), found);
+    } else if (type === "measure-at") {
+      const element = at(data.x, data.y);
+      const measured = element ? inspector.measure(element) : { target: null, contains: false };
+      send("measured", { requestId: data.requestId, target: measured.target, contains: measured.contains });
+    } else if (type === "inspect-clear") {
+      inspector.clear();
+    } else return false;
+    return true;
+  };
+  // A comment's pick (S125): the element and point are snapshot now, then the
+  // walk on that same element answers, the parent with wide.
+  const pickAt = (data) => {
+    let element = at(data.x, data.y);
+    if (element && data.wide) element = widen(element);
+    outline("hover", null);
+    const sx = window.scrollX || 0;
+    const sy = window.scrollY || 0;
+    const point = [Math.round(data.x + sx), Math.round(data.y + sy)];
+    if (!element) {
+      send("picked", { requestId: data.requestId, element: null, point });
+      return;
+    }
+    const found = describe(element, true);
+    delete found.sourcePath;
+    walkOf(element).then((source) => send("picked", { requestId: data.requestId, element: found, point, source }));
+  };
   const sourceAt = (data) => {
     const requestId = data.requestId;
     const element = at(data.x, data.y);
@@ -503,7 +579,12 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     const data = event.data;
     if (!data || typeof data !== "object" || typeof data.type !== "string") return;
     const type = data.type.indexOf(PREFIX) === 0 ? data.type.slice(PREFIX.length) : "";
-    if (!type || handleCore(type, data)) return;
+    if (!type) return;
+    if (type === "pick-at") {
+      pickAt(data);
+      return;
+    }
+    if (inspectCommand(type, data) || handleCore(type, data)) return;
     if (type === "source-at") sourceAt(data);
     else if (type === "set-scheme") setScheme(data.dark === true);
   });

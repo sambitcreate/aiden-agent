@@ -3,7 +3,8 @@
 // The walk runs inside the app's page (the v2 bridge embeds this source), so
 // it is a plain script string, evaluated to an object with two functions:
 //
-// - `walk(element, origin, fetchText)` finds the element's React fiber, the
+// - `walk(element, origin, fetchText)` (`fetchText(url, signal?)`, cut off
+//   after 1 s, Phase 4a S148) finds the element's React fiber, the
 //   nearest component above it and up to 8 owners (`_debugOwner`), then its
 //   source: React <= 18's `_debugSource`, or React 19's `_debugStack` mapped
 //   through the module's inline source map (fetched from the frame's own
@@ -21,6 +22,7 @@ export const REACT_SOURCE_WALK_SOURCE = String.raw`(function () {
   var MAX_NAME = 120;
   var MAX_PATH = 512;
   var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  var FETCH_MS = 1000;
   var REACT_FRAME = /(?:jsxDEV|jsx-dev-runtime|jsx_dev_runtime|jsx-runtime|react-dom|react_dom|\/deps\/|\/node_modules\/)/;
 
   function decodeSegment(text) {
@@ -160,6 +162,32 @@ export const REACT_SOURCE_WALK_SOURCE = String.raw`(function () {
     return null;
   }
 
+  // The module fetch gets 1 s (Phase 4a, S148): its signal is aborted and the
+  // timer cleared however it ends, and an engine whose fetch ignores the
+  // signal still loses the race.
+  function fetchWithin(fetchText, url) {
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = null;
+    var timeout = new Promise(function (resolve, reject) {
+      timer = setTimeout(function () {
+        timer = null;
+        if (controller) {
+          try { controller.abort(); } catch (error) {}
+        }
+        reject(new Error("The module took too long."));
+      }, FETCH_MS);
+    });
+    var done = function () {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+    };
+    var request = Promise.resolve().then(function () { return fetchText(url, controller ? controller.signal : undefined); });
+    return Promise.race([request, timeout]).then(
+      function (text) { done(); return text; },
+      function (error) { done(); throw error; }
+    );
+  }
+
   function fromStack(fiber, origin, fetchText) {
     var stack = null;
     try { stack = fiber && fiber._debugStack ? fiber._debugStack.stack : null; } catch (error) { stack = null; }
@@ -175,7 +203,7 @@ export const REACT_SOURCE_WALK_SOURCE = String.raw`(function () {
     var path = relativePath(origin, frame.url);
     if (!path) return Promise.resolve(null);
     return Promise.resolve()
-      .then(function () { return fetchText(frame.url); })
+      .then(function () { return fetchWithin(fetchText, frame.url); })
       .then(function (text) {
         var map = typeof text === "string" ? inlineMap(text) : null;
         var mapped = map ? decodeSourceMapLine(map, frame.line, frame.column) : null;
@@ -242,7 +270,7 @@ export type ReactSourceResult = {
   base?: "workspace";
 };
 type ReactSourceWalk = {
-  walk(element: unknown, origin: string, fetchText: (url: string) => Promise<string>): Promise<ReactSourceResult>;
+  walk(element: unknown, origin: string, fetchText: (url: string, signal?: AbortSignal) => Promise<string>): Promise<ReactSourceResult>;
   decodeSourceMapLine(map: SourceMapLike, line: number, column: number): { source: string; line: number } | null;
 };
 
@@ -258,6 +286,10 @@ export function decodeSourceMapLine(map: SourceMapLike, line: number, column: nu
 }
 
 /** The in-page walk, evaluated here so tests can run it against a fake DOM. */
-export function walkReactSource(element: unknown, origin: string, fetchText: (url: string) => Promise<string>): Promise<ReactSourceResult> {
+export function walkReactSource(
+  element: unknown,
+  origin: string,
+  fetchText: (url: string, signal?: AbortSignal) => Promise<string>,
+): Promise<ReactSourceResult> {
   return instance().walk(element, origin, fetchText);
 }

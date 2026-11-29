@@ -39,6 +39,7 @@
 // Points are in the frame's viewport CSS pixels; rects and points sent back
 // are in document CSS pixels (scroll included).
 
+import { INSPECT_CORE_PAGE_HELPERS, INSPECT_CORE_SOURCE } from "./inspect-core-source.js";
 import { DESIGN_BRIDGE_CORE_SOURCE } from "./bridge-core-source.js";
 
 export const DESIGN_BRIDGE_SOURCE = `(() => {
@@ -152,8 +153,14 @@ export const DESIGN_BRIDGE_SOURCE = `(() => {
   // A page drawn on its own (an export, an inspect) takes its look from the
   // address above and talks to no one.
   if (!host || host === window) return;
-  if (doc.readyState === "complete") post("ready");
-  else window.addEventListener("load", () => post("ready"), { once: true });
+  // One scroll right after ready (Phase 4a, S128), so a page left scrolled is
+  // placed right before it scrolls again.
+  const ready = () => {
+    post("ready");
+    send("scroll", { x: window.scrollX || 0, y: window.scrollY || 0 });
+  };
+  if (doc.readyState === "complete") ready();
+  else window.addEventListener("load", ready, { once: true });
   let scheduled = false;
   const schedule = () => {
     if (scheduled) return;
@@ -177,6 +184,35 @@ export const DESIGN_BRIDGE_SOURCE = `(() => {
   }, { passive: true });
 
 ${DESIGN_BRIDGE_CORE_SOURCE}
+  // Inspect (Phase 4a, S119): the shared core, with the nearest
+  // data-aiden-src stamp as the element's source.
+  const inspector = (${INSPECT_CORE_SOURCE})(window, ${INSPECT_CORE_PAGE_HELPERS});
+  const stampOf = (element) => {
+    const stamped = element && element.closest ? element.closest("[data-aiden-src]") : null;
+    if (!stamped) return { owners: [] };
+    const value = String(stamped.getAttribute("data-aiden-src") || "").slice(0, 1024);
+    const match = /^(.*):(\\d{1,7})$/.exec(value);
+    return match ? { owners: [], path: match[1], line: Number(match[2]) } : { owners: [], path: value };
+  };
+  const inspected = (requestId, found) =>
+    send("inspected", { requestId, element: found ? Object.assign(found, { source: stampOf(inspector.selected()) }) : null });
+  const inspectCommand = (type, data) => {
+    if (type === "inspect-at") {
+      const element = at(data.x, data.y);
+      inspected(data.requestId, element ? inspector.inspect(element) : null);
+    } else if (type === "inspect-root") {
+      inspected(data.requestId, inspector.root());
+    } else if (type === "inspect-step") {
+      inspected(data.requestId, inspector.step(data.step));
+    } else if (type === "measure-at") {
+      const element = at(data.x, data.y);
+      const measured = element ? inspector.measure(element) : { target: null, contains: false };
+      send("measured", { requestId: data.requestId, target: measured.target, contains: measured.contains });
+    } else if (type === "inspect-clear") {
+      inspector.clear();
+    } else return false;
+    return true;
+  };
 
   // Editing words in place, only while the canvas allows it. A double-click
   // makes one element editable; Enter or a click elsewhere keeps the edit, Esc
@@ -372,7 +408,7 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
     const data = event.data;
     if (!data || typeof data !== "object" || typeof data.type !== "string") return;
     const type = data.type.indexOf(PREFIX) === 0 ? data.type.slice(PREFIX.length) : "";
-    if (handleCore(type, data)) return;
+    if (handleCore(type, data) || inspectCommand(type, data)) return;
     if (type === "set-tweaks") {
       applyTweaks(data);
     } else if (type === "tweak-action") {
