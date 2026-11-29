@@ -15,6 +15,7 @@ import { Type } from "typebox";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { CHILD_CHATS_LIMITS, CHILD_CHATS_SEND_MODES } from "../../../renderer/shared/child-chats.js";
 import {
+  BOT_CHAT_ENDING_REQUEST_PREFIX,
   BOT_WORKSPACE_CHATS_LIMITS,
   BOT_WORKSPACE_CHATS_TOOL_NAME,
   type BotChatPlaceApproval,
@@ -43,6 +44,8 @@ export interface BotWorkspaceChatsDeps {
   places(): Promise<BotWorkspaceChatsPlace[]>;
   /** The approval for one workspace (a worktree takes its repository's), or undefined when the Bot may not start chats there. */
   approvalOf(workspaceId: string): Promise<BotChatPlaceApproval | undefined>;
+  /** A start means the Bot is at work again: endings are reported to it after a Stop. */
+  started?(leadChatId: string): void;
 }
 
 /** States in which a started chat counts as working: running, or waiting on the person. */
@@ -158,7 +161,12 @@ export function createBotWorkspaceChatsTool(
         requests.push(request);
       }
       try {
-        const attended = call?.runRequestIds ? botTurnAttended(await call.runRequestIds()) : false;
+        const requestIds = call?.runRequestIds ? await call.runRequestIds() : [];
+        // Told that chats ended, a Bot may follow them up but not start more: no chain of starts runs on its own.
+        if (requestIds.some((id) => id?.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX))) {
+          return refuse("A turn reporting that your chats ended can't start more. Tell the person what they found, or follow up with send.");
+        }
+        const attended = botTurnAttended(requestIds);
         const working = (await deps.childChats.list(deps.leadChatId)).filter((view) => WORKING.has(view.state) && view.tookOver !== true).length;
         let slots = Math.max(0, BOT_WORKSPACE_CHATS_LIMITS.running - working);
         // Decided per chat before anything starts; the started-chat core still checks each place.
@@ -179,6 +187,7 @@ export function createBotWorkspaceChatsTool(
           return { title, error: "" };
         });
         if (allowed.length > 0) {
+          deps.started?.(deps.leadChatId);
           // Each start is keyed by this call and the chat's index in it, so a replay finds the chats it made.
           // A refused chat keeps its index but names no place, so the core makes nothing for it.
           const started = await deps.childChats.start(deps.leadChatId, call?.callId ?? toolCallId, requests.map((request, index) =>

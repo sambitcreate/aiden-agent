@@ -51,6 +51,7 @@ export async function botWorkspaceChatsOffer(botId: string, leadChatId: string):
     childChats: chats,
     places: () => placesFor(botId),
     approvalOf: (workspaceId) => approvalOf(botId, workspaceId),
+    started: (chatId) => void import("../chat-orchestration/child-chats-main.js").then(({ leadChatResumed }) => leadChatResumed(chatId)),
   };
   return botWorkspaceChatsCandidate(deps);
 }

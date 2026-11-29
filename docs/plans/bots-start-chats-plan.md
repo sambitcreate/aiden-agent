@@ -3,7 +3,8 @@
 Status: In progress (2026-11-29). The owner approved the plan with the
 recommended answers to all three decisions. PR 1 (the hidden core) is built on
 `feature/bots-start-threads-aiden-6766a5` and PR 2 (the tool) on
-`feature/bots-start-chats-2-tool`, stacked; PRs 3–4 follow; PR 5 is later.
+`feature/bots-start-chats-2-tool` and PR 3 (hearing back) on
+`feature/bots-start-chats-3-hearing-back`, stacked; PR 4 follows; PR 5 is later.
 
 ## Why
 
@@ -202,7 +203,16 @@ Stacked PRs, each with its docs.
    chats, card Once/Always/Not now, Remove revokes. New
    `docs/bots-start-chats.md`; README, PRODUCT, `docs/chats-that-run-chats.md`.
    Size L. Screenshots.
-3. **Hearing back, Pause and Stop.** Completion delivery into the Bot,
+3. **Hearing back, Pause and Stop. Built.** As built: `ChildChatCompletions`
+   takes a `toBot` port that sends one unattended turn per group under a
+   `routine:chatdone:<hash of the endings>` request id (so the routine
+   restrictions apply and a resend dedupes), labelled with the notice title;
+   a held ending goes with the Bot's next one or at the next start. The
+   person's Stop (via the `stopping` turn intent, so a stall stop doesn't
+   count) and Pause stop the Bot's chats and quiet their endings until the
+   Bot starts again; deleting a Bot stops its chats and drops their links.
+   An ending turn can't start chats. Quiet hours don't apply: the turn
+   notifies nobody by itself. Original scope: Completion delivery into the Bot,
    grouping, `wait` dedupe, quiet hours, pause hold, recovery of owed endings
    at startup, the running-chats cap. Tests in `test:chat-orchestration` and
    `test:bot-proactive`. Size M.

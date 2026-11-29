@@ -9,8 +9,17 @@
 //
 // After the person presses Stop in the lead, notices are only recorded, never
 // waking it, until the person next sends there.
+//
+// A Bot's conversation as lead (docs/bots-start-chats.md) is told with a turn
+// of its own instead of a chat notice: `toBot` sends it under a `routine:`
+// request id, so it runs as an unattended turn, and the id is derived from the
+// endings it reports, so a repeat delivers nothing twice. A Bot told nothing
+// yet is told every ending still owed to it. After the person stops or pauses
+// a Bot, the endings of the chats that stopped with it are not reported.
 
+import { createHash } from "node:crypto";
 import { agentNotice, fenceAsData, type AgentNoticeTone } from "../../../renderer/shared/agent-notices.js";
+import { BOT_CHAT_ENDING_REQUEST_PREFIX, BOT_WORKSPACE_CHATS_TOOL_NAME } from "../../../renderer/shared/bot-workspace-chats.js";
 import type { AgentNoticeOutcome, AgentNoticePost } from "../follow-through/notice-delivery.js";
 import type { ChildChatRunEnded } from "./child-chats.js";
 import type { ChatLink, ChatLinkRunEnd, ChatLinkStore } from "./links.js";
@@ -20,9 +29,27 @@ export const CHILD_COMPLETION_GROUP_MS = 10_000;
 /** The most of a reply a notice carries; the lead reads the rest with `child_chats read`. */
 export const CHILD_COMPLETION_REPLY_CHARS = 4_000;
 
+/** One turn telling a Bot that chats it started ended. */
+export interface BotChatEndingDelivery {
+  botId: string;
+  /** The Bot's conversation, which leads them. */
+  leadChatId: string;
+  /** Derived from the endings, so sending it again is a no-op. */
+  requestId: string;
+  /** The turn's label, such as "“Fix the footer” finished". */
+  label: string;
+  text: string;
+}
+
 export interface ChildChatCompletionDeps {
   links: Pick<ChatLinkStore, "restore" | "get" | "update" | "all">;
   post(post: AgentNoticePost): Promise<AgentNoticeOutcome>;
+  /**
+   * Tells a Bot with a turn. `dropped` keeps the endings owed (the Bot is
+   * paused, busy past its queue, out of budget); `dropped` with `gone` ends
+   * them (the Bot is deleted). Without it, a Bot's endings stay owed.
+   */
+  toBot?(delivery: BotChatEndingDelivery): Promise<AgentNoticeOutcome>;
   /** The started chat's newest assistant reply, if any. */
   lastReply(chatId: string): Promise<string | undefined>;
   setTimer(run: () => void, ms: number): unknown;
@@ -56,9 +83,7 @@ export class ChildChatCompletions {
       await this.deps.links.update(event.chatId, (draft) => {
         draft.owed = { runId: event.runId, end: event.end, at: this.deps.now() };
       });
-      // A Bot's conversation takes no chat notice: its ending stays owed until
-      // the Bot is told its own way (docs/plans/bots-start-chats-plan.md, PR 3).
-      if (link.leadBotId !== undefined) return;
+      if (link.leadBotId !== undefined && !this.deps.toBot) return;
       const group = this.groups.get(event.leadChatId);
       if (group) {
         group.chats.add(event.chatId);
@@ -98,7 +123,8 @@ export class ChildChatCompletions {
       await this.deps.links.restore();
       const byLead = new Map<string, string[]>();
       for (const link of this.deps.links.all()) {
-        if (!link.owed || link.delivered?.includes(link.owed.runId) || link.leadBotId !== undefined) continue;
+        if (!link.owed || link.delivered?.includes(link.owed.runId)) continue;
+        if (link.leadBotId !== undefined && !this.deps.toBot) continue;
         const group = this.groups.get(link.leadChatId);
         if (group) {
           group.chats.add(link.childChatId);
@@ -112,6 +138,10 @@ export class ChildChatCompletions {
           // may have returned some of these meanwhile, so read them again.
           const owed = this.stillOwed(chatIds, leadChatId);
           if (owed.length === 0) continue;
+          if (owed[0]!.leadBotId !== undefined) {
+            await this.tellBot(leadChatId, owed);
+            continue;
+          }
           const replies = await Promise.all(owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)));
           const outcome = await this.deps.post({ chatId: leadChatId, notice: noticeFor(owed), text: noticeText(owed, replies), wake: false });
           await this.settle(owed, outcome);
@@ -122,6 +152,38 @@ export class ChildChatCompletions {
     } catch (error) {
       this.deps.onError?.(error);
     }
+  }
+
+  /** Every ending still owed to this lead. */
+  private owedTo(leadChatId: string): OwedLink[] {
+    return this.stillOwed(
+      this.deps.links.all().filter((link) => link.leadChatId === leadChatId).map((link) => link.childChatId),
+      leadChatId,
+    );
+  }
+
+  /**
+   * One turn in the Bot's conversation for these endings. After the person
+   * stopped the Bot, they count as told without one: those chats stopped
+   * with it.
+   */
+  private async tellBot(leadChatId: string, owed: readonly OwedLink[]): Promise<AgentNoticeOutcome> {
+    if (this.quiet.has(leadChatId)) {
+      const outcome: AgentNoticeOutcome = { kind: "recorded", messageId: "", reason: "not-waking" };
+      await this.settle(owed, outcome);
+      return outcome;
+    }
+    const replies = await Promise.all(owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)));
+    const runs = owed.map((link) => `${link.childChatId}:${link.owed.runId}`).sort();
+    const outcome = await this.deps.toBot!({
+      botId: owed[0]!.leadBotId!,
+      leadChatId,
+      requestId: `${BOT_CHAT_ENDING_REQUEST_PREFIX}${createHash("sha256").update(runs.join("\n")).digest("hex").slice(0, 32)}`,
+      label: noticeFor(owed).title,
+      text: noticeText(owed, replies, BOT_VOICE),
+    });
+    await this.settle(owed, outcome);
+    return outcome;
   }
 
   /** The chats whose ending is still owed to this lead and not yet told. */
@@ -161,6 +223,8 @@ export class ChildChatCompletions {
       // `wait` may have returned some in the meantime.
       const owed = this.stillOwed(group.chats, leadChatId);
       if (owed.length === 0) return undefined;
+      // A Bot is told everything still owed to it, so one held back earlier goes too.
+      if (owed[0]!.leadBotId !== undefined) return await this.tellBot(leadChatId, this.owedTo(leadChatId));
       const replies = await Promise.all(owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)));
       const outcome = await this.deps.post({
         chatId: leadChatId,
@@ -190,27 +254,37 @@ function noticeFor(links: readonly OwedLink[]) {
   return agentNotice({ source: "chat", tone, title, summary, ...(outside ? { outside: true as const } : {}) });
 }
 
+interface NoticeVoice {
+  one: string;
+  many: string;
+  tool: string;
+}
+
+const CHAT_VOICE: NoticeVoice = { one: "A chat this chat started has ended.", many: "Chats this chat started have ended.", tool: "child_chats" };
+const BOT_VOICE: NoticeVoice = { one: "A chat you started has ended.", many: "Chats you started have ended.", tool: BOT_WORKSPACE_CHATS_TOOL_NAME };
+
 function noticeText(
   links: readonly OwedLink[],
   replies: ReadonlyArray<string | undefined>,
+  voice: NoticeVoice = CHAT_VOICE,
 ): string {
-  const parts = [links.length === 1 ? "A chat this chat started has ended." : "Chats this chat started have ended."];
+  const parts = [links.length === 1 ? voice.one : voice.many];
   links.forEach((link, index) => {
     parts.push(`“${link.title}” (chat_id ${link.childChatId}) ${END_WORDS[link.owed.end]}.`);
     if (link.result) {
       const json = JSON.stringify(link.result.value, null, 2);
       const cut = [...json].length > CHILD_COMPLETION_REPLY_CHARS;
       const text = cut ? [...json].slice(0, CHILD_COMPLETION_REPLY_CHARS).join("") : json;
-      parts.push(fenceAsData(`Its submitted result (JSON${cut ? "; cut, use child_chats wait or read for all of it" : ""})`, text));
+      parts.push(fenceAsData(`Its submitted result (JSON${cut ? `; cut, use ${voice.tool} wait or read for all of it` : ""})`, text));
     }
     else if (link.resultSchema) parts.push("It hasn't submitted a result yet.");
     const reply = replies[index];
     if (reply) {
       const cut = [...reply].length > CHILD_COMPLETION_REPLY_CHARS;
       const text = cut ? [...reply].slice(0, CHILD_COMPLETION_REPLY_CHARS).join("") : reply;
-      parts.push(fenceAsData(`Its last reply${cut ? " (cut; use child_chats read for the rest)" : ""}`, text));
+      parts.push(fenceAsData(`Its last reply${cut ? ` (cut; use ${voice.tool} read for the rest)` : ""}`, text));
     }
   });
-  parts.push("Carry on with your task: read or send to these chats with child_chats, or tell the person what they found.");
+  parts.push(`Carry on with your task: read or send to these chats with ${voice.tool}, or tell the person what they found.`);
   return parts.join("\n\n");
 }

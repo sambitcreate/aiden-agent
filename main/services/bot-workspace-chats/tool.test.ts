@@ -19,6 +19,7 @@ function fixture(options: { approvals?: Record<string, BotChatPlaceApproval>; vi
   const approvals = options.approvals ?? { "ws-repo": "always", "ws-ask": "ask" };
   const starts: Started[] = [];
   const calls: string[] = [];
+  const resumed: string[] = [];
   const childChats: BotWorkspaceChatsDeps["childChats"] = {
     async start(leadChatId, callKey, requests, send) {
       starts.push({ leadChatId, callKey, requests, ...(send?.tainted ? { tainted: true } : {}) });
@@ -41,13 +42,14 @@ function fixture(options: { approvals?: Record<string, BotChatPlaceApproval>; vi
     childChats,
     places: async () => [{ id: "ws-repo", name: "repo", approval: "always", worktrees: [{ id: "ws-tree", branch: "fix" }] }],
     approvalOf: async (workspaceId) => approvals[workspaceId],
+    started: (leadChatId) => resumed.push(leadChatId),
   };
   const run = async (params: unknown, requestIds: string[] = [PERSON]) => {
     const tool = createBotWorkspaceChatsTool(deps, { callId: "call-1", runRequestIds: async () => requestIds, signal: new AbortController().signal });
     const outcome = await tool.execute("tool-1", params as never, undefined, undefined);
     return { isError: (outcome as { isError?: boolean }).isError === true, value: JSON.parse((outcome.content[0] as { text: string }).text) };
   };
-  return { run, starts, calls };
+  return { run, starts, calls, resumed };
 }
 
 const chat = (place: string, extra: Record<string, unknown> = {}) => ({ place, title: `Fix ${place}`, task: "Do the thing.", ...extra });
@@ -59,8 +61,9 @@ test("places lists where the Bot may start chats, with each workspace's worktree
 });
 
 test("a start runs each chat in the place it names, led by the Bot's chat, tainted, keyed by the call", async () => {
-  const { run, starts } = fixture();
+  const { run, starts, resumed } = fixture();
   const { value } = await run({ action: "start", chats: [chat("ws-repo"), chat("ws-tree", { worktree: "new", branch_name: "bot/fix" })] });
+  assert.deepEqual(resumed, ["bot-chat-cos"], "a start means the Bot is at work again, so endings reach it after a Stop");
   assert.equal(value.ok, true);
   assert.deepEqual(value.started.map((outcome: { chatId?: string }) => outcome.chatId), ["chat-0", "chat-1"]);
   assert.equal(starts.length, 1);
@@ -149,4 +152,15 @@ test("a start asks the person only on an attended turn, only for Ask-each-time w
   // A workspace the Bot may not use shows no card; the start refuses it.
   assert.deepEqual(await start([chat("ws-unknown")]), { approval: null });
   assert.deepEqual(await botWorkspaceChatsApproval({ args: { action: "list" }, requestIds: [PERSON] }, deps), { approval: null });
+});
+
+test("a turn reporting that chats ended may follow them up but can't start more", async () => {
+  const { run, starts, calls } = fixture();
+  const ending = "routine:chatdone:0123456789abcdef0123456789abcdef";
+  const { isError, value } = await run({ action: "start", chats: [chat("ws-repo")] }, [ending]);
+  assert.equal(isError, true);
+  assert.match(value.error, /can't start more/u);
+  assert.equal(starts.length, 0);
+  await run({ action: "list" }, [ending]);
+  assert.deepEqual(calls, ["list:bot-chat-cos"]);
 });
