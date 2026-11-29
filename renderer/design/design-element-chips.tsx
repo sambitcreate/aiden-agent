@@ -1,0 +1,90 @@
+// The elements the person pointed at with Inspect, as chips above the
+// composer (design mode v2 Phase 4a, S123). Each chip is one unit: its remove
+// button, or Backspace or Delete while it has focus, takes it out, and focus
+// moves to the chip that took its place, the one before it, or the composer.
+// Chips use the soft accent fill with no border, like the composer's
+// mentions (docs/design-guide.md).
+
+import { ScanSearch, X } from "lucide-react";
+import * as React from "react";
+import { elementChipLabel } from "../shared/design-canvas/element-chips";
+import { removeDesignElementChip, useDesignElementChips } from "./element-chip-store";
+
+export function DesignElementChips({
+  chatId,
+  disabled,
+  onFocusComposer,
+}: {
+  chatId: string;
+  /** Removing is not possible right now (a send is on its way, say). */
+  disabled: boolean;
+  /** Puts focus back in the composer once the last chip is gone. */
+  onFocusComposer(): void;
+}) {
+  const chips = useDesignElementChips(chatId);
+  const listRef = React.useRef<HTMLUListElement>(null);
+  const [announcement, setAnnouncement] = React.useState("");
+  // The index whose chip takes focus after a removal re-renders the row.
+  const focusAfterRemove = React.useRef<number | null>(null);
+
+  React.useLayoutEffect(() => {
+    const index = focusAfterRemove.current;
+    if (index === null) return;
+    focusAfterRemove.current = null;
+    const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>("button[data-element-chip-remove]");
+    if (!buttons || buttons.length === 0) {
+      onFocusComposer();
+      return;
+    }
+    buttons[Math.min(index, buttons.length - 1)]?.focus({ preventScroll: true });
+  }, [chips, onFocusComposer]);
+
+  const remove = (index: number) => {
+    const chip = chips[index];
+    if (!chip) return;
+    focusAfterRemove.current = index;
+    setAnnouncement(`Removed ${elementChipLabel(chip)}`);
+    removeDesignElementChip(chatId, chip.id);
+  };
+
+  return (
+    <>
+      {chips.length > 0 ? (
+        <ul ref={listRef} aria-label="Design elements for Aiden" className="mb-1.5 flex flex-wrap gap-2 px-1.5">
+          {chips.map((chip, index) => {
+            const label = elementChipLabel(chip);
+            return (
+              <li
+                key={chip.id}
+                title={chip.source ? `${label} · ${chip.source}` : label}
+                className="flex min-h-10 min-w-0 max-w-full items-center gap-1.5 rounded-control bg-status-accent-surface pl-2 pr-0 text-small text-primary"
+              >
+                <ScanSearch aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />
+                <span className="max-w-[16rem] truncate font-medium">{label}</span>
+                <button
+                  type="button"
+                  data-element-chip-remove=""
+                  disabled={disabled}
+                  aria-label={`Remove ${label}`}
+                  onClick={() => remove(index)}
+                  onKeyDown={(event) => {
+                    if ((event.key === "Backspace" || event.key === "Delete") && !event.metaKey && !event.ctrlKey && !event.altKey) {
+                      event.preventDefault();
+                      remove(index);
+                    }
+                  }}
+                  className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary transition-colors hover:bg-list-hover hover:text-primary outline-none focus-visible:bg-list-selection focus-visible:text-primary focus-visible:ring-2 focus-visible:ring-focus-ring"
+                >
+                  <X aria-hidden="true" className="size-3.5" />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      <span className="sr-only" role="status" aria-live="polite">
+        {announcement}
+      </span>
+    </>
+  );
+}

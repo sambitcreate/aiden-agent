@@ -5,6 +5,7 @@ import {
   getChatDraft, listChatDrafts, reopenClosedChatDraft, requestChatDraftComposerFocus, retainChatDraft, setChatDraftHasContent,
   subscribeChatDraftComposerFocus, subscribeChatDrafts, updateChatDraft,
 } from "./chat-draft";
+import { addDesignElementChip, peekDesignElementChips } from "../design/element-chip-store";
 
 const flush = async () => { await Promise.resolve(); };
 
@@ -124,6 +125,15 @@ test("successful promotion removes only the submitted draft and keeps its identi
   assert.equal(getChatDraft(second.chat.id), second);
   releaseFirst();
   releaseSecond();
+});
+
+test("discarding a draft drops its pointed-at design elements", () => {
+  const { chat } = createChatDraft("workspace-a");
+  addDesignElementChip(chat.id, "workspace-a", {
+    id: "e1", frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: "#a", tag: "div", text: "",
+  });
+  discardChatDraft(chat.id);
+  assert.equal(peekDesignElementChips(chat.id), null);
 });
 
 test("draft mutation subscriptions are removable and failed navigation can discard", () => {

@@ -5,6 +5,7 @@ import { isChatCacheDeleted, removeDeletedChatFromCache } from "./chat-deletion-
 import { queryKeys } from "./queries.js";
 import { chatMessageQueue } from "./chat-message-queue.js";
 import { loadComposerDraft, saveComposerDraftText } from "./composer-draft-store.js";
+import { addDesignElementChip, peekDesignElementChips } from "../design/element-chip-store.js";
 
 test("successful deletion removes the exact transcript and tombstones late terminal delivery", async () => {
   const values = new Map<string, string>();
@@ -23,11 +24,15 @@ test("successful deletion removes the exact transcript and tombstones late termi
     const queue = chatMessageQueue("deleted-chat");
     queue.add({ id: "queued", text: "unsent", attachments: [] });
     saveComposerDraftText("deleted-chat", "unsent draft");
+    addDesignElementChip("deleted-chat", "ws", {
+      id: "e1", frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: "#a", tag: "div", text: "",
+    });
 
     await removeDeletedChatFromCache(queryClient, "deleted-chat");
     assert.deepEqual(queue.getSnapshot().messages, []);
     assert.equal(queue.getSnapshot().paused, true);
     assert.equal(loadComposerDraft("deleted-chat").text, "");
+    assert.equal(peekDesignElementChips("deleted-chat"), null, "the chat's pointed-at elements go with it");
 
     assert.equal(queryClient.getQueryData(deletedKey), undefined);
     assert.deepEqual(queryClient.getQueryData(retainedKey), {

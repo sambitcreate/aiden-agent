@@ -1,4 +1,5 @@
 import * as React from "react";
+import { clearDesignElementChips } from "../design/element-chip-store";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "../components/ui";
 import { ASSISTANT_WORKSPACE_ID } from "../shared/assistant";
@@ -118,6 +119,16 @@ export function designCanvasViewFor(chatId: string): DesignViewState | undefined
   return view ? { selection: [...view.selection], ...(view.viewSize ? { viewSize: { ...view.viewSize } } : {}) } : undefined;
 }
 
+/**
+ * Runs wherever a confirmed design mode lands for a chat (Phase 4a, S145): a
+ * broadcast, a save that answered, or a broadcast deferred behind our own
+ * change. Off clears the chat's element chips, which name canvas frames.
+ * Optimistic applies and a failed save's revert never call it.
+ */
+function designModeSettled(chatId: string, on: boolean): void {
+  if (!on) clearDesignElementChips(chatId);
+}
+
 /** Apply another window's (or main's echo of our own) design mode change. */
 export function applyDesignModeBroadcast(qc: QueryClient, change: ChatDesignModeChanged | null | undefined): void {
   if (typeof change?.chatId !== "string" || typeof change.designMode !== "boolean") return;
@@ -127,6 +138,7 @@ export function applyDesignModeBroadcast(qc: QueryClient, change: ChatDesignMode
     return;
   }
   applyDesignModeToCache(qc, change.chatId, change.designMode);
+  designModeSettled(change.chatId, change.designMode);
 }
 
 /**
@@ -195,7 +207,11 @@ export function useDesignMode(chatId: string | undefined) {
           await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
           if (isLatest()) applyDesignModeToCache(qc, chatId, enabled);
           const saved = await chatsApi.setDesignMode(chatId, enabled, source);
-          if (isLatest() && saved) applyDesignModeToCache(qc, chatId, saved.designMode === true);
+          if (isLatest() && saved) {
+            // The store deletes the field when design mode goes off, so off is "not true".
+            applyDesignModeToCache(qc, chatId, saved.designMode === true);
+            designModeSettled(chatId, saved.designMode === true);
+          }
         } catch (error) {
           if (isLatest()) {
             applyDesignModeToCache(qc, chatId, previous);
@@ -206,7 +222,10 @@ export function useDesignMode(chatId: string | undefined) {
             changesInFlight.delete(chatId);
             const deferred = deferredBroadcasts.get(chatId);
             deferredBroadcasts.delete(chatId);
-            if (deferred !== undefined) applyDesignModeToCache(qc, chatId, deferred);
+            if (deferred !== undefined) {
+              applyDesignModeToCache(qc, chatId, deferred);
+              designModeSettled(chatId, deferred);
+            }
           }
         }
       })();

@@ -14,6 +14,8 @@ import {
   useDesignModeBroadcasts,
 } from "./design-mode";
 import { queryKeys } from "./queries";
+import { addDesignElementChip, peekDesignElementChips } from "../design/element-chip-store";
+import type { DesignElementChip } from "../shared/design-canvas/element-chips";
 import type { Chat, ChatMeta, Workspace } from "./types";
 
 const ON = { designMode: true };
@@ -239,4 +241,65 @@ test("with the capability off nothing is offered and nothing is saved", () => {
   queryClient.setQueryData(queryKeys.chat("chat-1"), chat({ designMode: true }));
   act(() => result.current.toggle("slash"));
   assert.deepEqual([result.current.available, result.current.on, saves], [false, false, 0]);
+});
+
+// Phase 4a (S145): element chips name canvas frames, so they clear once design
+// mode is confirmed off: a save answering with the field absent, a broadcast,
+// or a broadcast deferred behind our own change. Optimistic applies and a
+// failed save's revert never clear.
+const elementChip = (id: string): DesignElementChip => ({
+  id, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", route: "/pricing", look: "light", owners: [], selector: `#${id}`, tag: "h1", text: id,
+});
+const chipIds = (chatId: string) => peekDesignElementChips(chatId)?.chips.map((entry) => entry.id) ?? [];
+
+test("design mode confirmed off clears the chat's chips; another chat's stay", async () => {
+  queryClient.setQueryData(queryKeys.chat("chat-1"), chat({ designMode: true }));
+  server = chat({ designMode: true });
+  addDesignElementChip("chat-1", "site", elementChip("a"));
+  addDesignElementChip("chat-2", "site", elementChip("b"));
+  let answer: (saved: Chat) => void = () => undefined;
+  // The real store deletes the field when design mode goes off.
+  saveDesignMode = () => new Promise<Chat>((resolve) => (answer = resolve));
+  const { result } = renderHook(() => useDesignMode("chat-1"), { wrapper });
+  act(() => result.current.set(false, "toggle"));
+  await waitFor(() => assert.equal(result.current.on, false));
+  assert.deepEqual(chipIds("chat-1"), ["a"], "an off still in flight keeps them");
+  await act(async () => answer(chat()));
+  assert.deepEqual(chipIds("chat-1"), []);
+  assert.deepEqual(chipIds("chat-2"), ["b"]);
+});
+
+test("a broadcast that turns it off clears them", async () => {
+  queryClient.setQueryData(queryKeys.chat("chat-1"), chat({ designMode: true }));
+  addDesignElementChip("chat-1", "site", elementChip("a"));
+  renderHook(() => useOpenChat("chat-1"), { wrapper });
+  act(() => emitBotTestNotification("chats:design-mode-changed", { chatId: "chat-1", designMode: true }));
+  assert.deepEqual(chipIds("chat-1"), ["a"], "a broadcast that it's on keeps them");
+  act(() => emitBotTestNotification("chats:design-mode-changed", { chatId: "chat-1", designMode: false }));
+  await waitFor(() => assert.deepEqual(chipIds("chat-1"), []));
+});
+
+test("a broadcast deferred behind an in-flight change clears them when it lands", async () => {
+  let answer: (saved: Chat) => void = () => undefined;
+  saveDesignMode = (_id, enabled) => new Promise<Chat>((resolve) => (answer = resolve)).then(() => savedAs(enabled === true));
+  const { result } = renderHook(() => useOpenChat("chat-1"), { wrapper });
+  act(() => result.current.set(true, "toggle"));
+  await waitFor(() => assert.equal(result.current.on, true));
+  addDesignElementChip("chat-1", "site", elementChip("a"));
+  otherWindowSaves("chat-1", false);
+  assert.deepEqual(chipIds("chat-1"), ["a"], "deferred while ours saves");
+  await act(async () => answer(server));
+  await waitFor(() => assert.deepEqual(chipIds("chat-1"), []));
+});
+
+test("an off that fails and reverts keeps them", async () => {
+  queryClient.setQueryData(queryKeys.chat("chat-1"), chat({ designMode: true }));
+  addDesignElementChip("chat-1", "site", elementChip("a"));
+  saveDesignMode = async () => {
+    throw new Error("Couldn't save.");
+  };
+  const { result } = renderHook(() => useDesignMode("chat-1"), { wrapper });
+  act(() => result.current.set(false, "toggle"));
+  await waitFor(() => assert.equal(result.current.on, true, "reverted"));
+  assert.deepEqual(chipIds("chat-1"), ["a"]);
 });

@@ -1,0 +1,105 @@
+// Installs happy-dom and the fake IPC bridge; must stay the first import.
+import "../main/bots/test-dom";
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { DesignElementChip } from "../shared/design-canvas/element-chips";
+import { addDesignElementChip, clearDesignElementChips } from "./element-chip-store";
+import { DesignElementChips } from "./design-element-chips";
+
+const CHAT = "chips-row-chat";
+
+afterEach(() => {
+  cleanup();
+  clearDesignElementChips(CHAT);
+});
+
+const chip = (id: string, component: string, route: string): DesignElementChip => ({
+  id,
+  frameId: "app-1",
+  frameTitle: "Pricing",
+  frameKind: "app",
+  route,
+  look: "light",
+  component,
+  owners: [],
+  selector: `#${id}`,
+  tag: "section",
+  text: "",
+});
+
+function Row({ onFocusComposer }: { onFocusComposer(): void }) {
+  return (
+    <>
+      <DesignElementChips chatId={CHAT} disabled={false} onFocusComposer={onFocusComposer} />
+      <textarea aria-label="Message" />
+    </>
+  );
+}
+
+function seed() {
+  addDesignElementChip(CHAT, "ws", chip("a", "PriceCard", "/pricing"));
+  addDesignElementChip(CHAT, "ws", chip("b", "Hero", "/"));
+  addDesignElementChip(CHAT, "ws", chip("c", "Footer", "/"));
+}
+
+test("each chip is a list item with a labelled remove button", () => {
+  seed();
+  render(<Row onFocusComposer={() => {}} />);
+  const list = screen.getByRole("list", { name: "Design elements for Aiden" });
+  const items = within(list).getAllByRole("listitem");
+  assert.equal(items.length, 3);
+  assert.equal(items[0]!.textContent?.includes("PriceCard on /pricing"), true);
+  assert.equal(within(items[0]!).getByRole("button").getAttribute("aria-label"), "Remove PriceCard on /pricing");
+});
+
+test("no chips, no list", () => {
+  render(<Row onFocusComposer={() => {}} />);
+  assert.equal(screen.queryByRole("list"), null);
+});
+
+test("Backspace on a focused chip removes it and focus moves to the next chip or the composer", async () => {
+  seed();
+  let composerFocused = 0;
+  render(<Row onFocusComposer={() => { composerFocused += 1; }} />);
+  const first = screen.getByRole("button", { name: "Remove PriceCard on /pricing" });
+  first.focus();
+  await act(async () => {
+    fireEvent.keyDown(first, { key: "Backspace" });
+  });
+  assert.equal(screen.queryByRole("button", { name: "Remove PriceCard on /pricing" }), null);
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "Remove Hero on /", "focus moves to the chip that took its place");
+
+  const last = screen.getByRole("button", { name: "Remove Footer on /" });
+  last.focus();
+  await act(async () => {
+    fireEvent.keyDown(last, { key: "Delete" });
+  });
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "Remove Hero on /", "the last chip hands focus to the one before it");
+
+  const only = screen.getByRole("button", { name: "Remove Hero on /" });
+  await act(async () => {
+    fireEvent.click(only);
+  });
+  assert.equal(screen.queryByRole("list"), null);
+  assert.equal(composerFocused, 1, "with no chip left, focus goes back to the composer");
+});
+
+test("removing announces politely", async () => {
+  seed();
+  render(<Row onFocusComposer={() => {}} />);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Remove Hero on /" }));
+  });
+  const status = screen.getByRole("status");
+  assert.equal(status.getAttribute("aria-live"), "polite");
+  assert.equal(status.textContent, "Removed Hero on /");
+});
+
+test("a chip added elsewhere shows up in the row", async () => {
+  render(<Row onFocusComposer={() => {}} />);
+  await act(async () => {
+    addDesignElementChip(CHAT, "ws", chip("late", "Nav", "/docs"));
+  });
+  assert.ok(screen.getByRole("button", { name: "Remove Nav on /docs" }));
+});

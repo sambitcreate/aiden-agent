@@ -50,6 +50,15 @@ import {
   type DesignCommentSend,
 } from "../design/comment-tray-store";
 import { DesignCommentTray } from "../design/design-comment-tray";
+import {
+  designElementAttachments,
+  noteDesignElementChipsWorkspace,
+  peekDesignElementChips,
+  takeDesignElementChips,
+  useDesignElementChips,
+} from "../design/element-chip-store";
+import { DesignElementChips } from "../design/design-element-chips";
+import type { DesignElementChip } from "../shared/design-canvas/element-chips";
 import { useComposerContextChips } from "./use-composer-context-chips";
 import { FollowThroughChips } from "./follow-through-chips";
 import { StartedChatsChip } from "./started-chats-chip";
@@ -238,6 +247,7 @@ const CLIPBOARD_IMAGE_MIME_TYPES = new Set([
   "image/heif",
 ]);
 const MAX_CLIPBOARD_IMAGE_BYTES = 8 * 1024 * 1024;
+const NO_ELEMENT_CHIPS: readonly DesignElementChip[] = Object.freeze([]);
 
 
 /** Palette commands that run the / command of the same name, so both stay one action. */
@@ -583,7 +593,7 @@ export function Composer({
   remoteContext,
   historyEntries,
 }: ComposerProps) {
-  const { platform } = useAppCapabilities();
+  const { platform, designLive } = useAppCapabilities();
   const fallbackInputRef = React.useRef<HTMLTextAreaElement | null>(null);
   const resolvedInputRef = inputRef ?? fallbackInputRef;
   const restoredText = React.useMemo(
@@ -962,6 +972,18 @@ export function Composer({
   const permissionMenuOpen = permissionMenuState && approvalsChipShown;
   // Design comments waiting to go to Aiden; they go with the next send.
   const commentTray = useDesignCommentTray(chatId);
+  // /design is offered only where this chat's design mode can be switched.
+  const designControls = useDesignModeControls(chatId);
+  // The elements the person pointed at (S123). They count, show and send only
+  // while the flag is on and this chat's design mode is on, so an off still
+  // in flight hides them, and a failed off shows them again (S145).
+  const storedElementChips = useDesignElementChips(chatId);
+  const elementChipsLive = designLive && designControls?.on === true;
+  const elementChips = elementChipsLive ? storedElementChips : NO_ELEMENT_CHIPS;
+  const workspaceIdForChips = workspace?.id;
+  React.useLayoutEffect(() => {
+    noteDesignElementChipsWorkspace(chatId, workspaceIdForChips);
+  }, [chatId, workspaceIdForChips]);
   // Read at transcript time so dictionary edits apply to an in-flight recording.
   const dictationDictionaryRef = React.useRef<unknown>(undefined);
   dictationDictionaryRef.current = settings.data?.dictationDictionary;
@@ -1051,7 +1073,8 @@ export function Composer({
       attachments.length > 0 ||
       grabbedElements.length > 0 ||
       mentions.length > 0 ||
-      commentTray !== null) &&
+      commentTray !== null ||
+      elementChips.length > 0) &&
     submissionAllowed &&
     !composing &&
     !dictationPreviewing &&
@@ -1070,6 +1093,7 @@ export function Composer({
         grabbedElements.length > 0 ||
         attaching ||
         commentTray !== null ||
+        elementChips.length > 0 ||
         Boolean(selectedSkill) ||
         dictationPreviewing,
       running: isGenerating || sending || firstSendPending,
@@ -1251,8 +1275,6 @@ export function Composer({
       text,
     ],
   );
-  // /design is offered only where this chat's design mode can be switched.
-  const designControls = useDesignModeControls(chatId);
   const designCommandOffered = designControls !== null;
   const slashCommands = React.useMemo(
     () =>
@@ -1706,6 +1728,12 @@ export function Composer({
       draftText: string;
       sendText: string;
       attachments: Attachment[];
+      /**
+       * The draft's own attachments, when `attachments` adds ones that belong
+       * to the send alone (design comments and elements): a failed send puts
+       * back only these (S144).
+       */
+      draftAttachments?: Attachment[];
       grabbedElements?: GrabbedElementContextV1[];
       selectedSkill?: SelectedSkillInvocation;
       skillRevision: number;
@@ -1808,7 +1836,7 @@ export function Composer({
 
         const currentAttachments = attachmentsRef.current;
         const restoredAttachments = failedSendAttachments(
-          payload.attachments,
+          payload.draftAttachments ?? payload.attachments,
           currentAttachments,
         );
         let finalAttachments = currentAttachments;
@@ -2604,7 +2632,7 @@ export function Composer({
       return;
     }
     if (
-      (!trimmed && attachments.length === 0 && grabbedElements.length === 0 && !commentTray) ||
+      (!trimmed && attachments.length === 0 && grabbedElements.length === 0 && !commentTray && elementChips.length === 0) ||
       !submissionAllowed
     ) {
       return;
@@ -2648,8 +2676,10 @@ export function Composer({
       blockSend("Switch to a vision-capable model before sending these images.");
       return;
     }
-    // Steer takes text only, so queued design comments wait for the next send.
+    // Steer takes text only, so queued design comments and pointed-at
+    // elements wait for the next send.
     const trayComments = commentTray && mode !== "steer" ? commentTray : null;
+    const peekedChips = elementChipsLive && mode !== "steer" ? peekDesignElementChips(chatId) : null;
     let sendText = trimmed;
     let sendAttachments = attachments;
     if (trayComments) {
@@ -2671,7 +2701,30 @@ export function Composer({
             ? "Please make the change in my design comment."
             : "Please make the changes in my design comments.";
       }
-    } else if (!trimmed && attachments.length === 0 && grabbedElements.length === 0) {
+    }
+    // The elements fit in the room the comments left; nothing is taken or
+    // marked until both fit (S123).
+    if (peekedChips) {
+      const extra = designElementAttachments({
+        chips: peekedChips.chips,
+        crops: peekedChips.crops,
+        existing: sendAttachments,
+        supportsImages: visionSupported !== false,
+        id: crypto.randomUUID(),
+      });
+      if (!extra) {
+        blockSend("Remove some attachments to send the design elements you pointed at.");
+        return;
+      }
+      sendAttachments = [...sendAttachments, ...extra];
+      if (!sendText) {
+        sendText =
+          peekedChips.chips.length === 1
+            ? "Please look at the design element I pointed at."
+            : "Please look at the design elements I pointed at.";
+      }
+    }
+    if (!trayComments && !peekedChips && !trimmed && attachments.length === 0 && grabbedElements.length === 0) {
       return;
     }
     // Marked sent and saved before the message goes, so Aiden's turn finds them sent.
@@ -2688,11 +2741,16 @@ export function Composer({
         return;
       }
     }
+    // Exactly the chips that went into the attachments; one added while
+    // markSent was pending stays for the next send.
+    const chipSend = peekedChips ? takeDesignElementChips(chatId, peekedChips.chips.map((chip) => chip.id)) : null;
     try {
       const sent = await sendComposerPayload({
         draftText: text,
         sendText,
         attachments: sendAttachments,
+        // The design attachments belong to this send, not the draft (S144).
+        draftAttachments: attachments,
         grabbedElements,
         selectedSkill,
         skillRevision: skillSelection.revision,
@@ -2701,10 +2759,16 @@ export function Composer({
         afterForkSummary: !isGenerating && !queueDuringCompaction && queueForForkSummary,
         mentions,
       });
-      if (sent) commentSend?.done();
-      else commentSend?.undo();
+      if (sent) {
+        commentSend?.done();
+        chipSend?.done();
+      } else {
+        commentSend?.undo();
+        chipSend?.undo();
+      }
     } catch (error) {
       commentSend?.undo();
+      chipSend?.undo();
       // Cancelling a worktree send puts the text back without an error.
       if (isWorktreeSendCancelled(error)) return;
       toast.error(error instanceof Error ? error.message : "Couldn't send this message.");
@@ -2894,6 +2958,7 @@ export function Composer({
       mentions.length === 0 &&
       !selectedSkill &&
       commentTray === null &&
+      elementChips.length === 0 &&
       effectiveHistoryEntries.length > 0
     ) {
       event.preventDefault();
@@ -3305,6 +3370,13 @@ export function Composer({
                 requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
               }}
             />
+            {elementChipsLive ? (
+              <DesignElementChips
+                chatId={chatId}
+                disabled={composerInputLocked}
+                onFocusComposer={() => requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }))}
+              />
+            ) : null}
             {visibleAttachments.length > 0 ? (
               <div className="mb-1.5 flex flex-wrap gap-2 px-1.5">
                 {visibleAttachments.map((a) => (
