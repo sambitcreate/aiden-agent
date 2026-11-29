@@ -17,7 +17,9 @@ struct AidenRunOnComputer: Identifiable, Equatable {
     let symbol: AidenMachineSymbol
     let color: AidenMachineColor
     let isSelected: Bool
-    /// "Online · 3 Bots running", "Offline · last seen 2 hr. ago".
+    /// "Online · 3 Bots running", "Offline · last seen 2 hr. ago", with what
+    /// the computer is first when it isn't a Mac running the app:
+    /// "Aiden Server · Linux · Online".
     let status: String
     let tone: AidenStatusTone
 
@@ -54,14 +56,33 @@ enum AidenRunOnResolver {
                 symbol: row.symbol,
                 color: row.color,
                 isSelected: row.isSelected,
-                status: status(
-                    power: power,
-                    activity: activity[row.id] ?? Activity(),
-                    lastConnectedAt: row.lastConnectedAt,
-                    now: now
-                ),
+                status: [
+                    platformLabel(for: row.host),
+                    status(
+                        power: power,
+                        activity: activity[row.id] ?? Activity(),
+                        lastConnectedAt: row.lastConnectedAt,
+                        now: now
+                    ),
+                ].compactMap(\.self).joined(separator: " · "),
                 tone: tone(of: power)
             )
+        }
+    }
+
+    /// What kind of computer this is, when it says and it isn't the default.
+    /// A Mac running the Aiden app is what most people pair, so it gets no
+    /// label; the row's own symbol already reads as that Mac. The headless
+    /// `aiden serve` and Linux are named. A host older than revision 71 says
+    /// nothing, and nothing is guessed.
+    static func platformLabel(for host: AidenServerHost?) -> String? {
+        guard let host else { return nil }
+        switch (host.kind, host.platform) {
+        case (.server, .linux): return String(localized: "Aiden Server · Linux")
+        case (.server, .darwin): return String(localized: "Aiden Server · Mac")
+        case (.server, .other): return String(localized: "Aiden Server")
+        case (.desktop, .linux): return String(localized: "Linux")
+        case (.desktop, .darwin), (.desktop, .other): return nil
         }
     }
 
