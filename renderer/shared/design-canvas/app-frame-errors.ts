@@ -37,7 +37,13 @@ const NETWORK_SENTENCES: Readonly<Record<number, string>> = {
 
 /** A failed load as a fixed sentence (S159). Nothing in it comes from the page. */
 export function loadFailureSentence(event: { reason: "network"; code: number } | { reason: "http"; status: number }, route: string): string {
-  if (event.reason === "http") return `The app answered ${event.status} for ${route}.`;
+  if (event.reason === "http") {
+    // A route may be 2 048 characters, but a report's message holds 500: clip the route so the sentence still fits.
+    const head = `The app answered ${event.status} for `;
+    const room = APP_FRAME_ERROR_LIMITS.message - head.length - 1;
+    const shown = route.length > room ? `${route.slice(0, room - 1)}…` : route;
+    return `${head}${shown}.`;
+  }
   return NETWORK_SENTENCES[event.code] ?? `The page didn't load (error ${event.code}).`;
 }
 

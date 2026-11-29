@@ -17,6 +17,15 @@ test("loadFailureSentence gives the fixed sentence for -102, -7, -324, -101 and 
   assert.equal(loadFailureSentence({ reason: "network", code: -999 }, "/"), "The page didn't load (error -999).");
 });
 
+test("an http failure on a 2 048-character route gives a sentence the error report accepts, with the route's start kept", () => {
+  const route = `/search?q=${"x".repeat(2038)}`;
+  const message = loadFailureSentence({ reason: "http", status: 500 }, route);
+  assert.ok(message.startsWith("The app answered 500 for /search?q=xxx"));
+  assert.ok(message.endsWith("."));
+  const report = parseAppFrameErrorReport({ frameId: "11111111-1111-4111-8111-111111111111", route, error: { origin: "load", message } });
+  assert.equal(report?.error?.message, message);
+});
+
 test("serverStoppedSentence names the exit code or the signal", () => {
   assert.equal(serverStoppedSentence({ exitCode: 1 }), "The app's dev server stopped (exit code 1).");
   assert.equal(serverStoppedSentence({ exitCode: null, signal: "SIGKILL" }), "The app's dev server stopped (signal SIGKILL).");

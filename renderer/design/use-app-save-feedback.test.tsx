@@ -195,6 +195,19 @@ test("a frame with no Vite answers settled changed and counts; one that answers 
   assert.equal(frameFeedback("f2").updated, false);
 });
 
+test("a page whose DOM never went quiet answers at the bridge's 5 s deadline, a little after the window, and still counts", async () => {
+  const posted = stand("f1", null);
+  mount([frame("f1")]);
+  save();
+  const asked = posted.find((command) => command.type === "expect-update");
+  assert.ok(asked && asked.type === "expect-update");
+  // The bridge answers at its own 5 s; the reply crosses back 50 ms later.
+  clock += 5050;
+  act(() => deliverFrameReply("f1", "f1#1", { type: "settled", requestId: asked.requestId, changed: true }));
+  await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
+  assert.equal(frameFeedback("f1").updated, true);
+});
+
 test("a frame of another app root, a frame not in the live set, and a frame not on the page are never asked", async () => {
   const other = stand("f-other", true);
   const idle = stand("f-idle", true);

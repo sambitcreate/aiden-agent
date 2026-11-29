@@ -755,6 +755,25 @@ test("expect-update with no mutation answers changed false at 5 s, and a page th
   }
 });
 
+test("two overlapping expect-updates count one mutation once: the second stays open and answers changed false at 5 s", async () => {
+  timed();
+  try {
+    const view = page(WORDS);
+    view.send({ type: "aiden-app:expect-update", requestId: "r1", sinceMs: 0 });
+    view.send({ type: "aiden-app:expect-update", requestId: "r2", sinceMs: 0 });
+    mock.timers.tick(100);
+    view.window.document.querySelector("#title")!.firstChild!.textContent = "Plans";
+    await flush();
+    mock.timers.tick(400);
+    const answered = [...settledOf(view, "r1"), ...settledOf(view, "r2")];
+    assert.deepEqual(answered, [{ type: "settled", requestId: "r1", changed: true }], "one mutation answers one save");
+    mock.timers.tick(5000);
+    assert.deepEqual(settledOf(view, "r2"), [{ type: "settled", requestId: "r2", changed: false }]);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test("attribute changes alone don't count as a mutation", async () => {
   timed();
   try {

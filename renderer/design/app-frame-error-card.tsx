@@ -52,7 +52,9 @@ function CardButton({ children, onClick, variant = "muted" }: { children: React.
 
 export function AppFrameErrorCard({ error, source, logs, onFix, onCopy, onShowPage, onReload, onRetry }: AppFrameErrorCardProps) {
   const headingId = React.useId();
-  const [all, setAll] = React.useState(false);
+  // Show all belongs to one message: another error in its place starts clamped.
+  const [all, setAll] = React.useState<string | null>(null);
+  const expanded = all === error.message;
   const long = error.message.length > CLAMP_CHARS;
   const more = error.origin === "page" ? error.more : 0;
   return (
@@ -68,15 +70,23 @@ export function AppFrameErrorCard({ error, source, logs, onFix, onCopy, onShowPa
         {HEADINGS[error.origin]}
       </span>
       <span
-        data-clamped={long && !all ? "" : undefined}
-        className={cn("whitespace-pre-wrap break-words text-small text-primary", long && !all && "line-clamp-6")}
+        data-clamped={long && !expanded ? "" : undefined}
+        className={cn("whitespace-pre-wrap break-words text-small text-primary", long && !expanded && "line-clamp-6")}
       >
         {error.message}
       </span>
       {long ? (
-        <button type="button" className="nodrag self-start text-small text-secondary underline" onPointerDown={stop} onClick={() => setAll((value) => !value)}>
-          {all ? "Show less" : "Show all"}
-        </button>
+        <Button
+          variant="transparent"
+          size="small"
+          aria-expanded={expanded}
+          className="nodrag nopan -ml-3 self-start text-secondary"
+          onPointerDown={stop}
+          onDoubleClick={stop}
+          onClick={() => setAll(expanded ? null : error.message)}
+        >
+          {expanded ? "Show less" : "Show all"}
+        </Button>
       ) : null}
       {more > 0 ? <span className="text-small text-secondary">{`+${more} more`}</span> : null}
       {error.origin === "page" && source?.state === "found" ? <span className="break-all font-mono text-small text-secondary">{source.text}</span> : null}

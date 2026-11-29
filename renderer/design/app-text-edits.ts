@@ -107,7 +107,8 @@ async function finish(current: Session, message: Extract<FrameEvent, { type: "ed
     toast.info(FULL_MESSAGE);
     return;
   }
-  current.pointUsed();
+  // A replaced chip sends nothing: the person already pointed at that element (S180).
+  if (added === "added") current.pointUsed();
   current.announce(TEXT_EDIT_ADDED);
 }
 
@@ -153,6 +154,7 @@ export function takePendingAppTextEdit(frameId: string, pageKey: string): string
   current.state = "begun";
   // The page answers edit-start at once; one that never does is dropped like a frame never entered.
   arm(current, APP_TEXT_EDIT_ENTER_MS);
+  emit();
   return current.requestId;
 }
 

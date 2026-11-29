@@ -17,6 +17,7 @@ import {
   startAppTextEdit,
   takePendingAppTextEdit,
   TEXT_EDIT_ADDED,
+  usePendingAppTextEdit,
   TEXT_EDIT_TOO_LONG,
 } from "./app-text-edits";
 import { clearDesignElementChips, designElementChipTicket, peekDesignElementChips } from "./element-chip-store";
@@ -143,7 +144,7 @@ test("an edit-end with another request id, from another frame or page load, befo
   assert.deepEqual((chips()[0] as { changes: DesignTextChange[] }).changes, [{ before: "Ship faster", after: "Ship sooner" }]);
 });
 
-test("a second edit of the same element replaces the chip", async () => {
+test("a second edit of the same element replaces the chip and sends no second ask", async () => {
   const first = start();
   editStart(first.requestId);
   editEnd(first.requestId);
@@ -154,6 +155,8 @@ test("a second edit of the same element replaces the chip", async () => {
   await settle();
   assert.equal(chips().length, 1);
   assert.deepEqual((chips()[0] as { changes: DesignTextChange[] }).changes, [{ before: "Ship faster", after: "Ship today" }]);
+  assert.equal(first.used, 1);
+  assert.equal(second.used, 0, "the person already pointed at that element (S180)");
 });
 
 test("a non-plain edit-end adds a chip with after and no html", async () => {
@@ -253,4 +256,31 @@ test("a pending edit not taken within 1 s, taken on another page load, or outliv
   editEnd(requestId);
   await settle();
   await waitFor(() => assert.equal(chips().length, 0));
+});
+
+test("a frame showing a pending edit stops showing it once its edit-begin is taken", async () => {
+  function Pending() {
+    return <span data-testid="pending">{usePendingAppTextEdit("app-1") ? "pending" : "idle"}</span>;
+  }
+  render(<Pending />);
+  act(() => {
+    startAppTextEdit({
+      frameId: "app-1",
+      pageKey: "page#1",
+      chatId: "chat-1",
+      workspaceId: "ws-1",
+      ticket: designElementChipTicket("chat-1"),
+      stale: () => false,
+      element: async () => ELEMENT,
+      crop: async () => undefined,
+      leave: () => undefined,
+      announce: () => undefined,
+      pointUsed: () => undefined,
+    });
+  });
+  assert.equal(screen.getByTestId("pending").textContent, "pending");
+  act(() => {
+    assert.ok(takePendingAppTextEdit("app-1", "page#1"));
+  });
+  assert.equal(screen.getByTestId("pending").textContent, "idle", "a taken edit isn't begun twice");
 });

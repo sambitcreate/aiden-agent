@@ -527,7 +527,10 @@ ${DESIGN_BRIDGE_CORE_SOURCE}
         clearTimeout(quiet);
         quiet = null;
         if (!(lastMutationAt > Math.max(floor, lastReportedMutationAt))) return;
-        quiet = setTimeout(() => answer(true), Math.max(0, QUIET_MS - (Date.now() - lastMutationAt)));
+        // Another wait may have counted this mutation while the timer ran (S176: once per save).
+        quiet = setTimeout(() => {
+          if (lastMutationAt > Math.max(floor, lastReportedMutationAt)) answer(true);
+        }, Math.max(0, QUIET_MS - (Date.now() - lastMutationAt)));
       },
     };
     expecting.set(requestId, wait);

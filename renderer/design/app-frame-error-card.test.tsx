@@ -95,7 +95,19 @@ test("a long message is clamped with Show all, which shows it whole", () => {
   card({ error: { origin: "page", kind: "error", message: "x ".repeat(300).trim(), more: 0 } });
   const text = screen.getByText("x ".repeat(300).trim());
   assert.equal(text.hasAttribute("data-clamped"), true);
-  fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+  const toggle = screen.getByRole("button", { name: "Show all" });
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  fireEvent.click(toggle);
   assert.equal(text.hasAttribute("data-clamped"), false);
-  assert.ok(screen.getByRole("button", { name: "Show less" }));
+  assert.equal(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded"), "true");
+});
+
+test("a different long message in the same card starts clamped again", () => {
+  const first = "a ".repeat(300).trim();
+  const second = "b ".repeat(300).trim();
+  const view = render(<AppFrameErrorCard error={{ origin: "page", kind: "error", message: first, more: 0 }} onFix={() => undefined} onCopy={() => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+  view.rerender(<AppFrameErrorCard error={{ origin: "load", message: second }} onFix={() => undefined} onCopy={() => undefined} />);
+  assert.equal(screen.getByText(second).hasAttribute("data-clamped"), true);
+  assert.ok(screen.getByRole("button", { name: "Show all" }));
 });

@@ -1195,6 +1195,25 @@ test("4b: hmr and a reload's ready are save signals, a mount's first ready isn't
   assert.deepEqual(error, { origin: "page", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 }, more: 1 });
 });
 
+test("4b: a new route's first ready on the same mount isn't a save signal", async () => {
+  const { onFrameSignal } = await import("../app-frame-feedback");
+  setup();
+  const frame = appFrame();
+  const view = render(<Harness frame={frame} />);
+  const iframe = await liveIframe();
+  const { guest } = giveWindow(iframe);
+  post(guest, { type: "aiden-app:ready" });
+  const heard: string[] = [];
+  const off = onFrameSignal((frameId) => {
+    if (frameId === frame.id) heard.push("signal");
+  });
+  view.rerender(<Harness frame={{ ...frame, route: "/about" }} />);
+  assert.equal(iframes()[0], iframe, "the same mount");
+  post(guest, { type: "aiden-app:ready" });
+  off();
+  assert.deepEqual(heard, [], "a route change is not a save");
+});
+
 test("4b: an updated frame has a dot with the hidden text Updated before its title", async () => {
   const { markFrameUpdated } = await import("../app-frame-feedback");
   setup();
@@ -1646,6 +1665,30 @@ test("4b: the card is a group labelled by its heading, its buttons are reachable
   assert.equal(changes, 0, "a further error of the same run says nothing");
 });
 
+test("4b: a new error after the card cleared, and one that replaces it inside the 500 ms, each announce again", async () => {
+  const { guest } = await erroringFrame();
+  post(guest, { type: "aiden-app:error", kind: "error", message: "First" });
+  assert.equal(announced().trim(), "Error in Pricing");
+  const region = document.querySelector("[data-app-frame-announcement]")!;
+  let changes = 0;
+  const observer = new MutationObserver((records) => (changes += records.length));
+  observer.observe(region, { childList: true, characterData: true, subtree: true });
+  post(guest, { type: "aiden-app:hmr" });
+  await settle(650);
+  assert.equal(pageCardOf(), null);
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Second" });
+  await settle(20);
+  assert.ok(changes > 0, "the second error is heard");
+  assert.equal(announced().trim(), "Error in Pricing");
+  changes = 0;
+  post(guest, { type: "aiden-app:hmr" });
+  await settle(200);
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Third" });
+  await settle(20);
+  observer.disconnect();
+  assert.ok(changes > 0, "a replacing error is heard too");
+});
+
 test("4b: an error while the frame is entered leaves it and makes the iframe inert; double-clicking the card doesn't enter; Show page makes it enterable again", async () => {
   let left = 0;
   let entered = 0;
@@ -1684,6 +1727,21 @@ test("4b: an error reports once 250 ms after it changes, and null once after it 
   assert.deepEqual(errorReports(calls).slice(1), [{ frameId: frame.id, route: "/pricing", error: null }]);
   await settle(300);
   assert.equal(errorReports(calls).length, 2, "nothing more once clear");
+});
+
+test("4b: an error the card still shows reports again on a new run of the app, since main forgot the old run's errors", async () => {
+  const { guest, calls, frame } = await erroringFrame({ extra: { "designCanvas:appFrameError": () => "ok" } });
+  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
+  await settle(350);
+  assert.equal(errorReports(calls).length, 1);
+  // The dev server restarted: main dropped this frame's error at the run's edge (S181), while the card keeps it.
+  act(() => emitBotTestNotification("designApp:status", snapshotOf(app({ phase: "starting", origin: undefined, since: 2, revision: 4 }))));
+  await settle(350);
+  assert.equal(errorReports(calls).length, 1, "nothing is told while the app isn't running");
+  act(() => emitBotTestNotification("designApp:status", snapshotOf(app({ since: 2, revision: 5 }))));
+  await settle(350);
+  assert.ok(pageCardOf(), "the card still shows the error");
+  assert.deepEqual(errorReports(calls).slice(1), [{ frameId: frame.id, route: "/pricing", error: { origin: "page", message: "Boom" } }]);
 });
 
 test("4b: a remount with no change sends nothing, so main's error stays; a frame that never erred sends no null", async () => {

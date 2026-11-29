@@ -1615,19 +1615,35 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   // canvas_read. Flag-gated, for an app frame of the chat's own canvas on the
   // route it reports. Main resolves the page's `at` itself and keeps only what
   // it found; a run that changed while it looked drops the report.
+  // Each frame's reports are numbered as they arrive, before any await, so a
+  // report still resolving its source never lands over a newer one (a clear included).
+  const frameErrorTurns = new Map<string, number>();
+  let frameErrorTurn = 0;
   deps.handle("designCanvas:appFrameError", async (_event, chatId, request): Promise<"ok" | { error: "unavailable" }> => {
     if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    const unavailable = { error: "unavailable" } as const;
+    const report = parseAppFrameErrorReport(request);
+    if (!report) return unavailable;
+    const turnKey = `${typeof chatId === "string" ? chatId : ""}\u0000${report.frameId}`;
+    const turn = ++frameErrorTurn;
+    frameErrorTurns.set(turnKey, turn);
+    try {
+      return await recordFrameError(chatId, report, () => frameErrorTurns.get(turnKey) === turn);
+    } finally {
+      if (frameErrorTurns.get(turnKey) === turn) frameErrorTurns.delete(turnKey);
+    }
+  });
+  async function recordFrameError(chatId: unknown, report: NonNullable<ReturnType<typeof parseAppFrameErrorReport>>, latest: () => boolean): Promise<"ok" | { error: "unavailable" }> {
     const unavailable = { error: "unavailable" } as const;
     const asked = await liveChat(chatId);
     const errors = asked?.live.errors;
     if (!asked || !errors) return unavailable;
-    const report = parseAppFrameErrorReport(request);
-    if (!report) return unavailable;
     const { workspaceId } = asked;
     const { doc } = await deps.store.get(asked.chat.id, { workspaceId });
     const frame = doc.frames.find((entry) => entry.id === report.frameId);
     if (!frame || frame.kind !== "app" || frame.appRoot === undefined || (frame.route ?? "/") !== report.route) return unavailable;
     const appRoot = frame.appRoot;
+    if (!latest()) return "ok";
     if (report.error === null) {
       errors.report(workspaceId, frame.id, { route: report.route, error: null });
       return "ok";
@@ -1640,13 +1656,13 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       const found = root ? await resolveElementSource(root, { appRoot, path: at.path, ...(at.line !== undefined ? { line: at.line } : {}) }).catch(() => null) : null;
       if (found) source = found.line !== undefined ? `${found.path}:${found.line}` : found.path;
     }
-    if (run === null || errors.runOf(workspaceId, appRoot) !== run) return "ok";
+    if (run === null || errors.runOf(workspaceId, appRoot) !== run || !latest()) return "ok";
     errors.report(workspaceId, frame.id, {
       route: report.route,
       error: { origin, message, ...(source ? { source } : {}), ...(more !== undefined && more > 0 ? { more } : {}), appRoot },
     });
     return "ok";
-  });
+  }
 
   // Phase 4a (S127): design_point_used, after the action happened. Flag-gated,
   // for an attended chat in design mode, with nothing but a named action.

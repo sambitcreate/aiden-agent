@@ -1522,10 +1522,10 @@ Built 2026-11-29 on `t3/design-mode-v2-p4b`, stacked on 4a (`t3/design-mode-v2-p
   - The server chip's label is "App server stopped" (or "<root> server stopped").
   - Element block entries carry `kind`.
   - Error chips carry no picture.
-  - "replaced" counts as an add: it sends `ask`.
+  - A "replaced" text-edit chip sends nothing, as S180 says. (The first build sent `ask` for it; review round 1 fixed that.)
 - Watcher (Task 3):
   - The watcher has an `enabled()` dependency, and a cap or a watch error closes that app's whole watch.
-  - `readMockAliases` is split out of the watcher's confinement, into `mock-app-core.ts`.
+  - `readMockAliases` is split out of the watcher's confinement. It lives in `app-save-watch.ts`, and its path-shape check, `aliasPathShapeRefused`, in `mock-app-core.ts`.
   - `noteOwnAppWrite` goes through `designLiveEnabled()`.
 - Bridge (Task 4):
   - The v1 bridge shares only the text-edit core's helpers (no `restore: false` begin/finish), and the core has no `editableFrom`.
@@ -1583,3 +1583,18 @@ Built 2026-11-29 on `t3/design-mode-v2-p4b`, stacked on 4a (`t3/design-mode-v2-p
 - `npm run lint`, `check:aiden-rules` and `test:ci-policy` pass.
 
 **Screenshots.** Light and dark, at 1440 wide. They show the save toast with dots, the page error card, the load card, the crashed-server card with Last output, the three chip kinds, Edit text in progress, and the minimap tint. Each card also has a close-up of its frame. They're in the build's scratchpad `p4b-shots/`, for the PR body.
+
+**Code review round 1** (two reviewers on `589e117ab`, 16 findings, all fixed, each with a test that fails on the old code except the card's background, which the load-card screenshots show):
+- The Linux save watcher rechecks the app between folders, opens nothing on a closed app, and closes a new folder's walk once the app is gone.
+- `own.name` goes through `pageText` and the 120-character cap, so a long or unprintable file name no longer drops the whole save.
+- A failed load's sentence clips its route to fit the 500-character message, so a long route still reaches `canvas_read`.
+- `designCanvas:appFrameError` numbers each frame's reports before any await: a report still resolving its source never lands over a newer one, a clear included.
+- Overlapping `expect-update`s count one mutation once: the quiet timer checks again before it answers.
+- Mock aliases sort with the app's own folder by depth, so an alias that holds the app's folder is watched once, in its place.
+- The page card's surface is opaque (`bg-background`), so a broken page under it doesn't show through.
+- A save takes a `settled` reply from its own `expect-update` up to the request's 5.5 s timeout, counted at the window's end. It stays until its toast has shown.
+- A new error, or one that replaces another, announces again (the NBSP toggle), and so does Fix with Aiden pressed again in the status chip.
+- `useReportFrameError` remembers each frame's run and route along with the error. It tells main nothing between runs, and a new run or route hears the error again.
+- A replaced text-edit chip sends no `ask`, and `takePendingAppTextEdit` tells its listeners.
+- A new route on the same mount resets the ready count and the load-and-ready pair.
+- Show all is the shared `<Button>` with `aria-expanded`, and another message starts clamped.

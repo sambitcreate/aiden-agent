@@ -2601,6 +2601,22 @@ test("appFrameError drops a report whose app restarted while its source resolved
   assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined);
 });
 
+test("appFrameError keeps a clear that lands while an older report's source still resolves", async (t) => {
+  const { invoke, errors } = await appFrameErrorFixture(t);
+  // The page reports an error with an at, then clears it before main finishes resolving that at.
+  const older = invoke("designCanvas:appFrameError", "chat-1", {
+    frameId: "app-1",
+    route: "/pricing",
+    error: { origin: "page", message: "Boom", at: { path: "src/Pricing.tsx", line: 3 } },
+  });
+  assert.equal(await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: null }), "ok");
+  assert.equal(await older, "ok");
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" }), undefined, "the page's last word was a clear");
+  // A report after that still lands.
+  await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "Again" } });
+  assert.equal(errors.errorFor("workspace-1", { id: "app-1", route: "/pricing" })?.message, "Again");
+});
+
 test("appFrameError answers unavailable with the flag off and stores nothing", async (t) => {
   const { invoke, errors } = await appFrameErrorFixture(t, { live: false });
   assert.deepEqual(await invoke("designCanvas:appFrameError", "chat-1", { frameId: "app-1", route: "/pricing", error: { origin: "page", message: "Boom" } }), {
