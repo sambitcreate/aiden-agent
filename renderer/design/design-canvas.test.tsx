@@ -1544,6 +1544,11 @@ test("5a (S279): I closes the side panel from inside it and puts focus back on t
   act(() => field.focus());
   fireEvent.keyDown(field, { key: "i", code: "KeyI" });
   assert.ok(screen.queryByRole("complementary", { name: "Side panel" }), "the panel stays open while typing");
+  // On a closed Select, i is typeahead for its choices (a colour, a guide).
+  const select = within(screen.getByRole("complementary", { name: "Side panel" })).getAllByRole("combobox")[0]!;
+  act(() => select.focus());
+  fireEvent.keyDown(select, { key: "i", code: "KeyI" });
+  assert.equal(screen.queryByRole("complementary", { name: "Side panel" }) !== null, true, "a Select's typeahead keeps the panel open");
   // Shortcuts with a modifier aren't the panel's.
   const tab = within(screen.getByRole("complementary", { name: "Side panel" })).getByRole("radio", { name: "Properties" });
   act(() => tab.focus());

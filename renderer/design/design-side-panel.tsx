@@ -174,7 +174,7 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
         // while typing, with a modifier (⌥⌘I is the developer tools) or under a menu.
         if (event.defaultPrevented || event.code !== "KeyI" || event.repeat || event.nativeEvent.isComposing) return;
         if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-        if (isEditableTarget(event.target) || hasOpenLayer(isOverlayLayer)) return;
+        if (isEditableTarget(event.target) || typesAhead(event.target) || hasOpenLayer(isOverlayLayer)) return;
         event.preventDefault();
         onClose();
       }}
@@ -201,6 +201,12 @@ export function DesignSidePanel(props: DesignSidePanelProps) {
 }
 
 const SWITCHER_FADE_PX = 16;
+
+/** Controls whose letters pick a choice (a closed Select's typeahead, a list or menu): i is theirs (S279). */
+const TYPEAHEAD = '[role="combobox"], [role="listbox"], [role="menu"], [role="menubar"], [role="tree"], [role="treegrid"], [role="grid"], [aria-haspopup]:not([aria-haspopup="false"])';
+function typesAhead(target: EventTarget | null): boolean {
+  return typeof Element !== "undefined" && target instanceof Element && target.closest(TYPEAHEAD) !== null;
+}
 
 /**
  * The panel switcher. Every label stays whole (5a: a fifth tab, Checks, cut
