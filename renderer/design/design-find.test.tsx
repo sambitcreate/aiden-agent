@@ -141,3 +141,17 @@ test("the Find button names its action and opens the popover", async () => {
   fireEvent.click(button);
   assert.ok(await screen.findByRole("dialog", { name: "Find a frame" }));
 });
+
+test("closing and opening again keeps the last search, selected, so typing replaces it (S300)", async () => {
+  const { field } = await openFind();
+  fireEvent.change(field, { target: { value: "hero" } });
+  fireEvent.keyDown(field, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Find a frame" }), null));
+  fireEvent.click(screen.getByRole("button", { name: "Find a frame" }));
+  const dialog = await screen.findByRole("dialog", { name: "Find a frame" });
+  const again = within(dialog).getByRole("combobox", { name: "Find a frame" }) as HTMLInputElement;
+  await waitFor(() => assert.equal(document.activeElement, again));
+  assert.equal(again.value, "hero");
+  assert.deepEqual([again.selectionStart, again.selectionEnd], [0, 4]);
+  assert.deepEqual(options(dialog).map((option) => option.textContent?.startsWith("Hero")), [true]);
+});

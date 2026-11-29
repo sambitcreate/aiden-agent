@@ -75,6 +75,23 @@ test("keepMeasure adds one, answers already for the same ends and relation, and 
   assert.equal(keepMeasure(otherPage, "last", input(), "new", "t").result, "kept", "the other page has room");
 });
 
+test("an end whose tag changed is another end: keeping it again after the old one went stale is kept, not already (S301)", () => {
+  // An id selector survives a tag change; finding again needs the tag too (S205), so the old one is stale.
+  const heading = { selector: "#hero", tag: "h1", text: "Pricing", rect: title.rect };
+  const kept = keepMeasure(canvas(app("a")), "a", input(heading), "m1", "t");
+  assert.equal(kept.result, "kept");
+  const stale = applyMeasureLocate(kept.doc.frames[0]!, {
+    "m1:from": { candidates: [found({ ...heading, tag: "h2" }, heading.rect)] },
+    "m1:to": { candidates: [found(card, card.rect)] },
+  });
+  assert.equal(stale?.[0]?.state, "stale", "the h2 isn't the kept h1");
+  const withStale = { ...kept.doc, frames: [{ ...kept.doc.frames[0]!, measures: stale! }] };
+  const again = keepMeasure(withStale, "a", input({ ...heading, tag: "h2" }), "m2", "t");
+  assert.equal(again.result, "kept");
+  assert.deepEqual(again.doc.frames[0]!.measures!.map((entry) => [entry.id, entry.from.tag, entry.state]), [["m1", "h1", "stale"], ["m2", "h2", "ok"]]);
+  assert.equal(keepMeasure(again.doc, "a", input({ ...heading, tag: "h2" }), "m3", "t").result, "already", "the same ends and tags are still already kept");
+});
+
 test("only app and file frames keep measurements", () => {
   const note: DesignFrame = { id: "n", kind: "note", title: "n", x: 0, y: 0, w: 10, h: 10, pageId: "page-1", createdBy: "person" };
   const kept = keepMeasure(canvas(note), "n", input(), "m1", "t");
