@@ -92,7 +92,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "create",
     title: "Helpers",
     description:
-      "Delegate research, plans, reviews, or coding to a helper. Each helper has its own chat you can open and follow. Helper edits and commands follow your workspace permission.",
+      "Delegate research, plans, reviews, or coding to a helper. Each helper has its own chat where you can read its findings and ask a follow-up. Helper edits and commands follow your workspace permission.",
     icon: UsersRound,
     size: "standard",
   },

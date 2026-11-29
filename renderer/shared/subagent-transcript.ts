@@ -29,6 +29,7 @@ const MAX_REVISION = Number.MAX_SAFE_INTEGER - 1;
 export interface SubagentTranscriptTaskEntry {
   kind: "task";
   text: string;
+  previousRunId?: string;
 }
 
 export interface SubagentTranscriptMessageEntry {
@@ -133,10 +134,11 @@ function parseSteps(value: unknown, textLength: number): AgentStep[] | undefined
 function parseEntry(value: unknown, index: number): SubagentTranscriptEntry | undefined {
   if (!isPlainRecord(value)) return undefined;
   if (index === 0) {
-    if (!hasOnlyKeys(value, ["kind", "text"]) || value.kind !== "task" || !boundedText(value.text)) {
+    if (!hasOnlyKeys(value, ["kind", "text"], ["previousRunId"]) ||
+      (value.previousRunId !== undefined && !isSafeSubagentIdentifier(value.previousRunId)) || value.kind !== "task" || !boundedText(value.text)) {
       return undefined;
     }
-    return { kind: "task", text: value.text };
+    return { kind: "task", text: value.text, ...(typeof value.previousRunId === "string" ? { previousRunId: value.previousRunId } : {}) };
   }
   if (
     !hasOnlyKeys(value, ["kind", "text", "steps", "startedAt"], ["finishedAt"]) ||

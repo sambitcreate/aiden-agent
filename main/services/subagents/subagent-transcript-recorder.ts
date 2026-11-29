@@ -53,6 +53,7 @@ export interface SubagentTranscriptSink {
 export interface SubagentTranscriptRecorderOptions {
   runId: string;
   task: string;
+  previousRunId?: string;
   sink: SubagentTranscriptSink;
   now?: () => number;
   intervalMs?: number;
@@ -150,7 +151,7 @@ export class SubagentTranscriptRecorder {
     this.setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
     this.clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
     this.onError = options.onError ?? (() => {});
-    this.taskEntry = { kind: "task", text: clip(this.sanitize(options.task)) };
+    this.taskEntry = { kind: "task", text: clip(this.sanitize(options.task)), ...(options.previousRunId ? { previousRunId: options.previousRunId } : {}) };
     this.taskJson = JSON.stringify(this.taskEntry);
     this.taskBytes = subagentTranscriptEntryBytes(this.taskEntry);
     // Revision 1 holds the task alone: the snapshot is taken here, before any

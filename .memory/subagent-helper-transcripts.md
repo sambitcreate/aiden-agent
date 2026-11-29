@@ -104,3 +104,7 @@ Other approvals are out of view while a helper chat is expanded (the waiting bar
 - Main cut the README down to an overview, so the helper reference that was there (roles, time limits, saved conversations, the helper chat) moved to `docs/helpers.md`. The README and `docs/README.md` link to it.
 
 Tests: `subagent-helper-chat.test.tsx`, `subagent-helper-chat-state.test.ts`, `subagent-helper-chat-store.test.ts`, `scroll-area-follow.test.tsx`, `ask-user-question-composer-keys.test.tsx` (questionnaire focus entry), E2E `tests/e2e/subagent-helper-chat.spec.ts`.
+
+## 2026-11-28 desktop helper follow-ups
+
+The task entry optionally records the previous run ID. The ordinary desktop chat resolves a finished run against its own persisted workspace and chat references, then reuses bounded, filtered assistant evidence from that lineage. An older run can resume from its latest linked round. The follow-up gets a new authority. Steer can release the parent tool wait while the generation continues to own the helpers. Each top-level helper gets a share of the remaining batch tokens, and a shared ceiling settles individual reports.
