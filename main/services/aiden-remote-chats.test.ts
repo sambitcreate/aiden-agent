@@ -38,6 +38,7 @@ import type { VisualViewerAppearance, VisualViewerSource } from "./visual-viewer
 import { HostRunRegistry } from "./host-run-registry.js";
 import { chatTurnAudienceFor, chatTurnToolRefusal, type ChatTurnAudienceOptions } from "./chat-turn-tool-policy.js";
 import { ChatTriageStore } from "./chat-triage.js";
+import type { ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
 import { workspaceFolderMissing, workspaceFolderRemoteRefusal } from "./workspace-folder-presence.js";
 
 const ONE_PIXEL_PNG =
@@ -88,6 +89,7 @@ function fixture(
     imageArtifactRecoveryUnavailable?: boolean;
     deviceSupportsQuestionPrompts?: (deviceId: string) => Promise<boolean>;
     deviceIsOutsideApp?: (deviceId: string) => Promise<boolean>;
+    botOfChat?: (chatId: string) => Promise<string | undefined>;
     deviceSupportsSkillInvocation?: (deviceId: string) => Promise<boolean>;
     skillCatalog?: (workspaceId: string) => Promise<readonly SkillCatalogEntry[]>;
     botSkillCatalog?: (
@@ -112,7 +114,7 @@ function fixture(
 ) {
   let current: Chat | null = structuredClone(initial);
   let creates = 0;
-  const createOptions: Array<{ reportAnalytics?: boolean; startedBy?: { chatId: string } } | undefined> = [];
+  const createOptions: Array<{ reportAnalytics?: boolean; startedBy?: ChatStartedByV1 } | undefined> = [];
   let appends = 0;
   let notifications = 0;
   let begins = 0;
@@ -337,6 +339,7 @@ function fixture(
       ? { deviceSupportsQuestionPrompts: fixtureOptions.deviceSupportsQuestionPrompts }
       : {}),
     ...(fixtureOptions.deviceIsOutsideApp ? { deviceIsOutsideApp: fixtureOptions.deviceIsOutsideApp } : {}),
+    ...(fixtureOptions.botOfChat ? { botOfChat: fixtureOptions.botOfChat } : {}),
     ...(fixtureOptions.deviceSupportsSkillInvocation
       ? { deviceSupportsSkillInvocation: fixtureOptions.deviceSupportsSkillInvocation }
       : {}),
@@ -3750,6 +3753,22 @@ test("a lead chat's started chat records its lead, sends no usage data and can a
   const phoneMessage = lastUserMessage();
   assert.equal(phoneMessage?.content, "From the phone");
   assert.equal(phoneMessage?.fromLeadChat, undefined);
+});
+
+test("a chat a Bot's conversation starts records the Bot, and a lead chat's records the chat", async () => {
+  const app = fixture(chat({ workspaceId: "workspace-9" }), {
+    botOfChat: async (chatId) => (chatId === "bot-chat-1" ? "bot-cos" : undefined),
+  });
+  await app.service.create("chat:bot-chat-1", "agent-chat:bot-chat-1:k:0", { workspaceId: "workspace-1" });
+  await app.service.create("chat:lead-1", "agent-chat:lead-1:k:0000", { workspaceId: "workspace-1" });
+  await app.service.create("device-1", "chat-create-key-phone9", { workspaceId: "workspace-1" });
+  const [byBot, byChat, byPhone] = app.createOptions().map((options) => options?.startedBy);
+  assert.equal(byBot?.kind, "bot");
+  assert.equal(byBot?.kind === "bot" ? byBot.botId : undefined, "bot-cos");
+  assert.equal(byBot?.chatId, "bot-chat-1");
+  assert.equal(byChat?.kind, "chat");
+  assert.equal(byChat?.chatId, "lead-1");
+  assert.equal(byPhone, undefined);
 });
 
 test("a phone's message outside a real workspace is not counted as in one", async (t) => {

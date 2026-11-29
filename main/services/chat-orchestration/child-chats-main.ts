@@ -5,6 +5,9 @@ import { chatStore } from "../chat-store.js";
 import { approvalCeilingOf, currentWorkspaceApproval } from "../approval-gate/run-approval.js";
 import { ipcMain, logger } from "../../platform.js";
 import { ChildChats } from "./child-chats.js";
+import { botLeadCeiling, botStartPlace } from "./bot-lead.js";
+import { botStore } from "../bot-store.js";
+import { effectiveApprovalMode } from "../../../renderer/shared/approval-mode.js";
 import { ChildChatCompletions } from "./completion-delivery.js";
 import { chatLinks, markPersonTookOver } from "./links-main.js";
 
@@ -35,11 +38,33 @@ export const childChats = new ChildChats({
   links: chatLinks,
   lead: async (leadChatId) => {
     const meta = await chatStore.getMeta(leadChatId);
+    if (meta?.botId) {
+      // A Bot's own conversation: its home is private, so each start names a workspace.
+      const bot = await botStore.get(meta.botId);
+      if (!bot) throw new Error("This Bot is gone.");
+      return {
+        title: bot.name,
+        botId: meta.botId,
+        ceiling: botLeadCeiling(effectiveApprovalMode(await configStore.getSettings(), true)),
+      };
+    }
     if (!meta?.workspaceId) throw new Error("This chat has no workspace to start chats in.");
     const policy = await currentWorkspaceApproval(configStore, meta.workspaceId);
     if (!policy) throw new Error("This chat's workspace is gone.");
     return { workspaceId: meta.workspaceId, title: meta.title, ceiling: approvalCeilingOf(policy) };
   },
+  place: (lead, workspaceId) =>
+    botStartPlace(
+      {
+        getWorkspace: (id) => configStore.getWorkspace(id),
+        workspacePolicy: (id) => currentWorkspaceApproval(configStore, id),
+        // Nothing lets a Bot start chats yet: its per-Bot list of workspaces
+        // comes with the tool (docs/plans/bots-start-chats-plan.md, PR 2).
+        allowed: async () => false,
+      },
+      lead,
+      workspaceId,
+    ),
   answerIn: async () => `Aiden on ${await (await remote()).aidenHostDisplayName()}`,
   discardWorktree: async (workspaceId) => {
     const { workspaceWorktreeApplicationService } = await import("../workspace-worktree-application-service-main.js");

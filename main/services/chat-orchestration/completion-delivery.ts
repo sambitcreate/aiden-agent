@@ -56,6 +56,9 @@ export class ChildChatCompletions {
       await this.deps.links.update(event.chatId, (draft) => {
         draft.owed = { runId: event.runId, end: event.end, at: this.deps.now() };
       });
+      // A Bot's conversation takes no chat notice: its ending stays owed until
+      // the Bot is told its own way (docs/plans/bots-start-chats-plan.md, PR 3).
+      if (link.leadBotId !== undefined) return;
       const group = this.groups.get(event.leadChatId);
       if (group) {
         group.chats.add(event.chatId);
@@ -95,7 +98,7 @@ export class ChildChatCompletions {
       await this.deps.links.restore();
       const byLead = new Map<string, string[]>();
       for (const link of this.deps.links.all()) {
-        if (!link.owed || link.delivered?.includes(link.owed.runId)) continue;
+        if (!link.owed || link.delivered?.includes(link.owed.runId) || link.leadBotId !== undefined) continue;
         const group = this.groups.get(link.leadChatId);
         if (group) {
           group.chats.add(link.childChatId);

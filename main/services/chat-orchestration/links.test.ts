@@ -132,6 +132,30 @@ test("a chat keeps its first link, an edit can't damage or move a link, and dele
   assert.deepEqual(memory.saved()?.links, []);
 });
 
+test("a Bot-led link keeps its Bot across a restart, can't lose or change it, and a damaged Bot id drops the link", async () => {
+  const memory = memoryStorage();
+  const store = new ChatLinkStore(memory.storage);
+  await store.restore();
+  await store.add(link("child-1", { leadChatId: "bot-chat-1", leadBotId: "bot-cos", key: "agent-chat:bot:k:0" }));
+  const restarted = new ChatLinkStore(memory.storage);
+  await restarted.restore();
+  assert.equal(restarted.get("child-1")?.leadBotId, "bot-cos");
+  await assert.rejects(restarted.update("child-1", (draft) => {
+    delete draft.leadBotId;
+  }));
+  await assert.rejects(restarted.update("child-1", (draft) => {
+    draft.leadBotId = "bot-other";
+  }));
+  assert.equal(restarted.get("child-1")?.leadBotId, "bot-cos");
+
+  // Fails closed: a damaged Bot id never turns a Bot's chat into a chat's.
+  const document = parseChatLinkDocument({
+    version: 1,
+    links: [link("child-2", { leadBotId: "../escape" }), link("child-3", { leadBotId: 7 as never })],
+  });
+  assert.deepEqual(document.links, []);
+});
+
 test("the delivered list keeps the newest 16 runs, and links beyond the memory guard drop the oldest", async () => {
   const store = new ChatLinkStore(memoryStorage().storage);
   await store.restore();

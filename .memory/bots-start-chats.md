@@ -1,0 +1,18 @@
+# Bots that start chats — 2026-11-29
+
+Plan: `docs/plans/bots-start-chats-plan.md`. Owner wants a Bot tool that starts ordinary Aiden chats in chosen workspaces, existing managed worktrees or new worktrees (not the Bot itself working in the project). Owner approved the recommended answers: unattended (routine/wake-up) starts only in Always-allow workspaces; per-Bot setting off by default; started chat is plain Aiden.
+
+## PR 1 (hidden core), built on feature/bots-start-threads-aiden-6766a5
+- Lead = the Bot's own conversation chat id. Audience stays `chat:<botChatId>`, so links, `childrenOf`, 30-min prompts, `leadChatTurn`, no analytics all apply unchanged.
+- `ChatStartedByV1` is a union: `{kind:"chat", chatId}` | `{kind:"bot", botId, chatId}` (chatId = Bot's conversation). Strict parser, exact key sets. Renderer consumers still read `.chatId` (label shows the Bot chat's title = Bot name until PR 4).
+- `AidenRemoteChatService` option `botOfChat(chatId)` (main: `chatStore.getMeta(id)?.botId`) makes create record `kind:"bot"`. Not wired on `aiden serve`.
+- `ChatLink.leadBotId?` (BOT_ID regex); `update` refuses changing/dropping it; damaged value drops the whole link (fail closed → lost-link Ask ceiling).
+- `ChildChatLead.workspaceId` optional + `botId`; `ChildChatStartRequest.place`; dependency `place(lead, workspaceId)`. Chat leads refuse a `place` other than their own workspace. `child_chats` tool builds requests field by field, so `place` isn't reachable from it.
+- `chat-orchestration/bot-lead.ts`: `botLeadCeiling(mode)` = Bot mode + all Mac grants (workspace supplies grants), `botStartPlace(ports, lead, id)` refuses unknown, scratch/noWorkspace/no-folder, not-allowed; ceiling = narrow(workspace policy, Bot ceiling). Bot homes are not config workspaces, so they can't be targets.
+- Main: `child-chats-main` lead() for Bot chats (title = Bot name, mode = `effectiveApprovalMode(settings, true)`), `allowed: async () => false` until PR 2. `links-main` per-turn lead ceiling for a Bot chat = Bot mode now.
+- `ChildChatCompletions`: Bot-led endings stay `owed`, never grouped/posted, skipped by `recoverOwed` (PR 3 delivers via `sessions.send`).
+- Tests: child-chats (Bot start, Ask-mode Bot can't get Never-ask work, refusals, worktree replay, chat lead can't name another place), links, completion-delivery, chat-store-core, aiden-remote-chats.
+
+## Open for later PRs
+- PR 2: per-Bot workspace list (Ask each time / Always allow) replacing the `false` allow port; Bot tool candidate; ingress rules; allow-list target kind.
+- Bot deletion doesn't drop its links yet (stored ceiling holds; leadCeiling undefined once the chat is gone). Handle with PR 3's Pause/Stop work.
