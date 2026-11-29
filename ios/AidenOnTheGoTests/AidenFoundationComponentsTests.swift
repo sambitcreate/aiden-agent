@@ -83,6 +83,47 @@ final class AidenFoundationComponentsTests: XCTestCase {
         XCTAssertEqual(tracker.activated(), .tap, "the spent flag of the last hold must not swallow this tap")
     }
 
+    func testAHoldWhoseButtonTurnsIntoSendUnderTheFingerEndsWithoutSending() {
+        // Release first, then the action.
+        var tracker = AidenHoldToTalkTracker()
+        tracker.press()
+        XCTAssertEqual(tracker.holdTimerFired(), .holdBegan)
+        tracker.stateChanged(acceptsHold: false)
+        XCTAssertEqual(tracker.pressEnded(), .holdEnded)
+        XCTAssertNil(tracker.activation(in: .send(isEnabled: true)))
+
+        // The action first, then the release.
+        tracker.press()
+        XCTAssertEqual(tracker.holdTimerFired(), .holdBegan)
+        tracker.stateChanged(acceptsHold: false)
+        XCTAssertEqual(tracker.activation(in: .send(isEnabled: true)), .talk(.holdEnded))
+        XCTAssertNil(tracker.pressEnded())
+    }
+
+    func testATapThatMeantToStopARecordingThatAlreadyStoppedDoesNothing() {
+        var tracker = AidenHoldToTalkTracker()
+        tracker.stateChanged(acceptsHold: true)
+        tracker.press()
+        tracker.stateChanged(acceptsHold: false)
+        XCTAssertNil(tracker.pressEnded())
+        XCTAssertNil(tracker.activation(in: .send(isEnabled: true)), "neither a send nor a new recording")
+        // A late hold timer for that press begins nothing on Send.
+        tracker.press()
+        tracker.stateChanged(acceptsHold: false)
+        XCTAssertNil(tracker.holdTimerFired())
+    }
+
+    func testSendAndStopStillWorkAfterATalkPressSlidOff() {
+        var tracker = AidenHoldToTalkTracker()
+        tracker.press()
+        // Slid off: only the release, no action. Then the person types.
+        XCTAssertNil(tracker.pressEnded())
+        tracker.stateChanged(acceptsHold: false)
+        XCTAssertEqual(tracker.activation(in: .send(isEnabled: true)), .send)
+        XCTAssertEqual(tracker.activation(in: .stop(isEnabled: true)), .stop)
+        XCTAssertEqual(tracker.activation(in: .talk(isEnabled: true)), .talk(.tap), "an activation with no press, as VoiceOver gives, still talks")
+    }
+
     // MARK: Search scope
 
     func testSearchScopesSplitResultsWithoutLosingOrder() {

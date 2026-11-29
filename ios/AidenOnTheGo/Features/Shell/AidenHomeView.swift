@@ -513,7 +513,7 @@ final class AidenHomeComposerModel {
         return .standard
     }
 
-    let session = AidenComposerSession()
+    let session: AidenComposerSession
     /// "Starting a chat on Studio…" while sends are on their way.
     private(set) var status: String?
     /// Why the last Send made no chat, or that it made one the person can
@@ -552,7 +552,13 @@ final class AidenHomeComposerModel {
     /// by hand, and is left alone.
     @ObservationIgnored private var aimed: (picker: ObjectIdentifier, machine: String?)?
 
-    init(store: AidenChatDraftStore = .shared, defaults: UserDefaults? = nil, saveDelay: Duration = .milliseconds(250)) {
+    init(
+        store: AidenChatDraftStore = .shared,
+        defaults: UserDefaults? = nil,
+        saveDelay: Duration = .milliseconds(250),
+        voice: (any AidenComposerVoiceCapture)? = nil
+    ) {
+        session = AidenComposerSession(voice: voice)
         let defaults = defaults ?? Self.appDefaults
         self.store = store
         self.defaults = defaults
@@ -653,6 +659,12 @@ final class AidenHomeComposerModel {
     /// can still take a chat, otherwise the picker's own default. A machine
     /// picked by hand stays picked.
     func aim(_ picker: AidenNewWorkPicker) {
+        // Dictation in Paired computer mode turns words into text on the
+        // computer the chip shows.
+        session.macTranscriber = { [weak picker] pcm16 in
+            guard let picker else { throw AidenComposerSession.noComputerToTranscribe }
+            return try await picker.transcribeSpeech(pcm16)
+        }
         let id = ObjectIdentifier(picker)
         let current = picker.target?.instanceId
         if let aimed, aimed.picker == id, aimed.machine != current, picker.canStart { return }
@@ -746,7 +758,8 @@ final class AidenHomeComposerModel {
 }
 
 /// Home's composer on the shared composer surface. Send starts a chat on the
-/// machine the chip shows; the mic starts a voice chat.
+/// machine the chip shows; a tap on Talk starts a voice chat, and a hold, or
+/// the mic beside it, dictates into the field.
 struct AidenHomeComposerSlot: View {
     let flow: AidenNewWorkChatFlow
     let model: AidenHomeComposerModel

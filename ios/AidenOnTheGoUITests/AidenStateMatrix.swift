@@ -186,6 +186,34 @@ enum AidenStateMatrix {
         window(of: app).coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.96)).tap()
     }
 
+    /// The New chat sheet's workspace row whose name starts with `name`.
+    static func newChatWorkspace(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "newchat.choice.workspace.", name
+        )).firstMatch
+    }
+
+    /// In an open New chat sheet: picks the workspace and starts the chat there.
+    static func startNewChat(inWorkspace name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let start = app.buttons["newchat.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5), "New chat did not open", file: file, line: line)
+        let workspace = newChatWorkspace(name, in: app)
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5), "New chat doesn't offer \(name)", file: file, line: line)
+        workspace.tap()
+        XCTAssertTrue(workspace.isSelected, "\(name) wasn't picked", file: file, line: line)
+        start.tap()
+    }
+
+    /// Closes the New chat sheet with Cancel.
+    static func cancelNewChat(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let cancel = app.buttons["newchat.cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "New chat has no Cancel", file: file, line: line)
+        cancel.tap()
+        let gone = NSPredicate(format: "exists == false")
+        let closed = XCTNSPredicateExpectation(predicate: gone, object: app.buttons["newchat.start"])
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "New chat didn't close", file: file, line: line)
+    }
+
     /// Drags a bottom corner of the window to `x`, as a person resizes one.
     private static func dragCorner(of app: XCUIApplication, left: Bool, toX x: CGFloat) {
         let frame = window(of: app).frame

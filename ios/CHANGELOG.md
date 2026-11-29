@@ -43,6 +43,13 @@
   - Outlines show while the first figures load. Pull to refresh asks every computer again.
   - The old dashboard's streak, cost and breakdown cards are gone until the monthly view arrives.
 
+- **2026-11-28 — New chat sheet and hold to talk on Home.** Client-only; no Remote wire or revision change.
+  - Compose and the dock's New chat and New workspace chat open one New chat sheet: the computer, then where the chat runs (Just chat, the computer's latest workspaces, All workspaces, New workspace with a name field, Scratch), the agent and permission chips, and **Start chat**. The sheet fits its contents and grows to full height when they don't fit. New workspace chat starts on the latest workspace, or on naming one when there is none. The permission chip is a menu for a new or scratch workspace and shows that it opens choices.
+  - Just chat on a computer without a No workspace home says so instead of doing nothing.
+  - Home's composer reads "Ask anything or hold to talk". The mic beside the voice button dictates into the field with a tap; a tap on the voice button starts a voice chat, and holding it dictates, with a level meter, until you let go. The words stay in the field, and they go to the computer the chip shows. The keyboard stays up while you hold.
+  - A hold ends, keeping its words, when the composer goes away, the app leaves the foreground, or the recording stops by itself, so the next hold starts again.
+  - VoiceOver reads the voice button as "New voice chat", says that holding dictates, and offers Dictate as an action.
+
 - **2026-11-27 — Three tabs, and the drawer slides out from the edge.** Client-only; no Remote wire or revision change.
   - The tabs are Chats, Bots and Workspaces. The Inbox is now a filter of Chats: an **All / Inbox** switch at the top of the list, with a dot on Inbox while chats need you. Chats remembers the filter you left it on, and the dock's Chats tab carries the dot and VoiceOver's count. Links, Catch Up, widgets and saved places that opened the Inbox open Chats on its Inbox filter. On an iPad the filter sits in the list's bar.
   - On an iPhone and a closed iPhone Duo the Inbox shares Home's header, so the computers count is no longer in its bar there; Computers stays in the drawer, and offline computers still show in the list.
@@ -80,7 +87,7 @@
     - The card says "Nothing new" only after Home has read every shown computer's whole feed itself. While a connected computer is still being read it shows skeletons. If some computers answered and others failed or are offline, it says so and asks for a pull to refresh. If none answered, it says the read failed or that the computer is offline. With no Bots it offers "Make your first Bot".
     - Send starts a chat on the computer the chip shows (the one you last used, until you pick another; a pick stays) and sends the message at once. Text typed after Send stays. The draft, including words still on their way to a new chat, survives folding a Duo and relaunching. Once the chat exists on the Mac, Home's saved draft drops those words at once, and the new chat sends them exactly once without putting them back in its field. If the chat can't start, the words come back to Home's composer with the reason, which stays until you type.
     - Home opens the new chat only if you are still on Home and it is your latest Send. Otherwise it says "Chat started. Tap to open it."
-    - The feed refreshes every minute while Home shows and with pull to refresh. Unpairing a computer or narrowing its access drops its rows at once. The mic says "New voice chat".
+    - The feed refreshes every minute while Home shows and with pull to refresh. Unpairing a computer or narrowing its access drops its rows at once. The voice button says "New voice chat".
   - Settings → Appearance → Home sets the name Home greets you by. It stays on this iPhone; empty gives a plain greeting.
   - Settings → Appearance → Ambient background (Off, Subtle, Vivid; Subtle by default) draws a soft light behind Home's lower 400 pt that shows when work runs, finishes or needs you. Follow activity off keeps it at rest.
   - Done shows only after a run you were not watching really finishes. Archiving or deleting a chat, pausing a Bot, a Bot going unavailable, a computer going offline and a reconnect's first read never show it.

@@ -60,14 +60,15 @@ extension AidenRemoteCoordinator {
         }
     }
 
-    /// The workspace back with this phone's default permission, or as it was
-    /// when the machine wouldn't take it.
+    /// The workspace back with `permission`, or this phone's default when
+    /// it's nil, or as it was when the machine wouldn't take it.
     fileprivate func applyDefaultPermission(
         to workspace: AidenWorkspace,
-        on target: AidenNewWorkTarget
+        on target: AidenNewWorkTarget,
+        permission chosen: AidenWorkspacePermission? = nil
     ) async -> AidenWorkspaceDefaultApplication {
-        let raw = UserDefaults.standard.string(forKey: AidenWorkspaceDefaultApplication.permissionKey)
-        return await .applying(raw.flatMap(AidenWorkspacePermission.init(rawValue:)) ?? .ask, to: workspace) { permission in
+        let permission = chosen ?? AidenNewWorkChatFlow.storedDefaultPermission
+        return await .applying(permission, to: workspace) { permission in
             guard let owner = try? ownerContext(for: target.instanceId) else { return nil }
             return try? await remoteClient(for: owner).updateWorkspace(
                 id: workspace.id,
@@ -99,9 +100,12 @@ extension AidenRemoteCoordinator {
 final class AidenNewWorkChatFlow {
     private(set) var isCreating = false
     private(set) var status = ""
-    var isChoosingWorkspace = false
-    var isNamingWorkspace = false
-    var workspaceName = ""
+    /// The New chat sheet, opened from the dock's recents. The compose
+    /// buttons present their own.
+    var isShowingNewChat = false
+    /// The dock's New workspace chat: the sheet starts on a workspace
+    /// instead of Just chat.
+    var newChatStartsInWorkspace = false
 
     let picker: AidenNewWorkPicker
     let hapticScope = UUID()
@@ -155,6 +159,42 @@ final class AidenNewWorkChatFlow {
         ))
     }
 
+    /// What the New chat sheet offers on the picked machine. `pinned` is the
+    /// workspace the sheet picked from All workspaces, kept among the recents.
+    func newChatChoices(keeping pinned: String? = nil) -> AidenNewChatChoices {
+        AidenNewChatChoices(listed: connection?.workspaces ?? [], existing: existingWorkspaces, pinned: pinned)
+    }
+
+    /// The permission this phone gives a new workspace (Settings → Defaults).
+    static var storedDefaultPermission: AidenWorkspacePermission {
+        UserDefaults.standard.string(forKey: AidenWorkspaceDefaultApplication.permissionKey)
+            .flatMap(AidenWorkspacePermission.init(rawValue:)) ?? .ask
+    }
+
+    /// Whether the machine offers the Agent Slider to this phone, so the
+    /// sheet shows the agent a chat starts on.
+    func offersAgentSlider(on target: AidenNewWorkTarget) -> Bool {
+        guard let server = coordinator.hosts.connection(for: target.instanceId)?.server else { return false }
+        return server.serverCapabilities?.contains(.chatAgentSlider) == true
+            && server.capabilities.contains(.chatAgentSlider)
+    }
+
+    /// The Agent Slider stop a new chat on `target` starts on, or nil when the
+    /// machine has none or didn't answer.
+    func agentStopLabel(on target: AidenNewWorkTarget) async -> String? {
+        guard offersAgentSlider(on: target), let owner = try? coordinator.ownerContext(for: target.instanceId) else {
+            return nil
+        }
+        do {
+            let catalog = try await coordinator.remoteClient(for: owner).modelCatalog()
+            guard coordinator.isLive(owner), let slider = catalog.agentSlider, !slider.stops.isEmpty else { return nil }
+            return slider.stops[AidenAgentSliderResolver.homeStopIndex(slider)].label
+        } catch {
+            _ = await coordinator.handleCredentialRevocation(error, context: owner)
+            return nil
+        }
+    }
+
     var choices: [AidenNewAgentChoice] {
         AidenNewAgentChoice.available(noWorkspace: AidenNoWorkspace.home(in: connection?.workspaces ?? []) != nil)
     }
@@ -169,21 +209,43 @@ final class AidenNewWorkChatFlow {
         if latestReceipt?.id == id { latestReceipt = nil }
     }
 
-    func select(_ choice: AidenNewAgentChoice) async {
-        switch choice {
-        case .noWorkspace:
-            // The machine gives the chat a folder of its own if the home already holds one.
-            if let home = AidenNoWorkspace.home(in: connection?.workspaces ?? []) {
-                await create(in: home)
-            }
-        case .existingWorkspace:
-            isChoosingWorkspace = true
-        case .newWorkspace:
-            workspaceName = ""
-            isNamingWorkspace = true
-        case .scratchWorkspace:
-            await create(workspace: .scratch, status: String(localized: "Preparing scratch workspace…"))
+    /// The New chat sheet's Start chat. `permission` is what a new or scratch
+    /// workspace starts with; nil keeps this phone's default.
+    func start(
+        _ destination: AidenNewChatDestination,
+        workspaceName: String = "",
+        permission: AidenWorkspacePermission? = nil
+    ) async {
+        // The sheet has closed by now, so a start that can't go ahead says why.
+        guard picker.target != nil else {
+            refuseStart(AidenNewWorkMachine.noLongerPaired)
+            return
         }
+        switch destination {
+        case .justChat:
+            guard let home = AidenNoWorkspace.home(in: connection?.workspaces ?? []) else {
+                refuseStart(String(localized: "This computer can’t start a chat outside a workspace right now. Choose a workspace."))
+                return
+            }
+            await create(in: home)
+        case .workspace(let id):
+            guard let workspace = existingWorkspaces.first(where: { $0.id == id }) else {
+                refuseStart(String(localized: "That workspace isn’t on this computer any more. Choose another."))
+                return
+            }
+            await create(in: workspace)
+        case .newWorkspace:
+            let name = workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return }
+            await create(workspace: .folderless(name: name), status: String(localized: "Creating workspace…"), permission: permission)
+        case .scratch:
+            await create(workspace: .scratch, status: String(localized: "Preparing scratch workspace…"), permission: permission)
+        }
+    }
+
+    private func refuseStart(_ message: String) {
+        coordinator.presentedError = message
+        coordinator.haptics.play(.error, scope: hapticScope)
     }
 
     func create(in workspace: AidenWorkspace) async {
@@ -199,7 +261,11 @@ final class AidenNewWorkChatFlow {
         await create(workspace: .folderless(name: name), status: String(localized: "Creating workspace…"))
     }
 
-    private func create(workspace create: AidenWorkspaceCreate, status: String) async {
+    private func create(
+        workspace create: AidenWorkspaceCreate,
+        status: String,
+        permission: AidenWorkspacePermission? = nil
+    ) async {
         guard !isCreating, let target = picker.target else { return }
         isCreating = true
         self.status = status
@@ -210,7 +276,7 @@ final class AidenNewWorkChatFlow {
         }
         do {
             guard let created = try await coordinator.createWorkspace(create, on: target) else { return }
-            let application = await coordinator.applyDefaultPermission(to: created, on: target)
+            let application = await coordinator.applyDefaultPermission(to: created, on: target, permission: permission)
             self.status = String(localized: "Opening chat…")
             await createChat(in: application.workspace, on: target, feedback: application.feedback)
         } catch let error where aidenIsCancellation(error) {
@@ -422,22 +488,8 @@ struct AidenNewWorkComposeButton: View {
         }
         .disabled(flow.isUnavailable(offeringHidden: offersHiddenMachines))
         .accessibilityHint("Choose where the new chat runs.")
-        .popover(isPresented: $isShowingChoices, arrowEdge: .top) {
-            AidenNewAgentPopover(
-                choices: flow.choices,
-                canUseExistingWorkspace: !flow.existingWorkspaces.isEmpty,
-                machinePicker: AidenNewWorkMachinePicker(picker: flow.picker),
-                canStart: flow.canStart,
-                onSelect: { choice in
-                    isShowingChoices = false
-                    Task { @MainActor in
-                        await Task.yield()
-                        await flow.select(choice)
-                    }
-                }
-            )
-            .frame(width: 320)
-            .presentationCompactAdaptation(.popover)
+        .sheet(isPresented: $isShowingChoices) {
+            AidenNewChatSheet(flow: flow)
         }
     }
 }
@@ -475,37 +527,8 @@ private struct AidenNewWorkPresentation: ViewModifier {
                     }
                 }
             }
-            .sheet(isPresented: whileActive(\.isChoosingWorkspace)) {
-                NavigationStack {
-                    List(flow.existingWorkspaces) { workspace in
-                        Button {
-                            flow.isChoosingWorkspace = false
-                            Task { await flow.create(in: workspace) }
-                        } label: {
-                            AidenWorkspaceRow(workspace: workspace)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .navigationTitle("Choose workspace")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { flow.isChoosingWorkspace = false }
-                        }
-                    }
-                }
-            }
-            .alert("New workspace", isPresented: whileActive(\.isNamingWorkspace)) {
-                TextField("Workspace name", text: $flow.workspaceName)
-                Button("Cancel", role: .cancel) { flow.workspaceName = "" }
-                Button("Create") {
-                    let name = flow.workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    flow.workspaceName = ""
-                    Task { await flow.create(inNewWorkspaceNamed: name) }
-                }
-                .disabled(flow.workspaceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            } message: {
-                Text("Aiden will create a reusable workspace, then open a new chat in it.")
+            .sheet(isPresented: whileActive(\.isShowingNewChat)) {
+                AidenNewChatSheet(flow: flow, startsInWorkspace: flow.newChatStartsInWorkspace)
             }
             .onAppear { if ownsHaptics { coordinator.haptics.activate(scope: flow.hapticScope) } }
             .onDisappear { if ownsHaptics { coordinator.haptics.deactivate(scope: flow.hapticScope) } }

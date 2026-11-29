@@ -398,17 +398,13 @@ extension AidenDockRecents {
         }
     }
 
-    /// The list's own "new" action, on the compose flow the shell presents.
-    /// A workspace chat goes to the workspace choice, or to naming one with
-    /// none to choose; a plain chat starts in the machine's Chats home when
-    /// it has one.
+    /// The list's own "new" action opens the same New chat sheet as the
+    /// compose buttons, which the shell presents. A workspace chat starts the
+    /// sheet on the latest workspace, or on naming one with none to choose.
     @MainActor
     static func start(_ footer: AidenDockRecentsList.Footer, with flow: AidenNewWorkChatFlow) {
         flow.picker.startOver(preferring: nil, offeringHidden: footer == .newWorkspaceChat)
-        let inWorkspace: AidenNewAgentChoice = flow.existingWorkspaces.isEmpty ? .newWorkspace : .existingWorkspace
-        let choice = footer == .newChat && flow.choices.contains(.noWorkspace) ? .noWorkspace : inWorkspace
-        Task { @MainActor in
-            await flow.select(choice)
-        }
+        flow.newChatStartsInWorkspace = footer == .newWorkspaceChat
+        flow.isShowingNewChat = true
     }
 }
