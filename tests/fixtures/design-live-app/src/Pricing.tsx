@@ -1,3 +1,5 @@
+import "./pricing.css";
+
 function PriceCard({ name, price }: { name: string; price: string }) {
   return (
     <section className="price-card">

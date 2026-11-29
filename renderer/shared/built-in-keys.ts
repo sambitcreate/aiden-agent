@@ -214,7 +214,7 @@ export const BUILT_IN_KEYS: readonly BuiltInKey[] = [
   {
     id: "canvas-inspect",
     title: "Inspect tool",
-    description: "Point at an element of a live page to read its sizes, type, spacing and colours. Shift-click adds it to your message; Esc leaves.",
+    description: "Point at an element of a live frame to read its sizes, type, spacing and colours. Shift-click adds it to your message; Esc leaves.",
     keys: ["X"],
     section: "Design canvas",
     requiresCapability: "designLive",
