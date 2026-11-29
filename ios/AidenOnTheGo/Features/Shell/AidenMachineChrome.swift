@@ -6,14 +6,14 @@ struct AidenMachineLabel: Equatable {
     /// The person's name for it, else the machine's own, with the last four
     /// characters of `instanceId` when another machine reads the same.
     let name: String
-    let symbol: AidenMachineSymbol
-    let color: AidenMachineColor
+    let kind: AidenMachineKind
+    let finish: AidenMachineFinish
 
     /// What VoiceOver says for the chip, so colour is never the only signal.
     var accessibilityLabel: String { String(localized: "On \(name)") }
 
     /// Reads and assigns nothing, so a view can build these from `body`. A machine
-    /// nobody has registered yet draws in slate until the Inbox store settles it.
+    /// nobody has registered yet draws as a silver iMac until the Inbox store settles it.
     @MainActor
     static func labels(
         connections: [AidenHostConnection],
@@ -31,8 +31,8 @@ struct AidenMachineLabel: Equatable {
             labels[connection.instanceId] = Self(
                 instanceId: connection.instanceId,
                 name: isShared ? "\(names[index]) (\(connection.instanceId.suffix(4).lowercased()))" : names[index],
-                symbol: saved?.symbol ?? .desktop,
-                color: saved?.color ?? .slate
+                kind: saved?.kind ?? .imac,
+                finish: saved?.finish ?? .silver
             )
         }
         return labels
@@ -113,8 +113,8 @@ struct AidenMachineRoster: Equatable {
     }
 }
 
-/// A machine's symbol on its colour, small enough to sit in a row. Its fill and
-/// symbol are the same in every theme, so the contrast holds in all of them.
+/// A machine's pixel art on its finish, small enough to sit in a row. Its wash
+/// and art are the same in every theme, so the contrast holds in all of them.
 struct AidenMachineChip: View {
     private let label: AidenMachineLabel
     private let namesItselfWithoutColor: Bool
@@ -127,7 +127,7 @@ struct AidenMachineChip: View {
     private var size: CGFloat { min(scaledSize, 28) }
 
     /// `namesItselfWithoutColor` is for a chip with no name beside it. Machines
-    /// share a symbol until someone picks another, so with Differentiate Without
+    /// share a device until someone picks another, so with Differentiate Without
     /// Colour on, colour can't be what tells them apart: the chip shows the name.
     init(label: AidenMachineLabel, namesItselfWithoutColor: Bool = false) {
         self.label = label
@@ -139,10 +139,9 @@ struct AidenMachineChip: View {
     var body: some View {
         HStack(spacing: AidenSpacing.xs) {
             AidenMachineChipImage(
-                symbol: label.symbol,
-                color: label.color,
+                kind: label.kind,
+                finish: label.finish,
                 size: size,
-                symbolScale: 0.66,
                 cornerRadius: size * 0.29
             )
             if showsName {

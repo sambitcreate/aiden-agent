@@ -128,14 +128,14 @@ final class AidenNewWorkTargetTests: XCTestCase {
     /// with one name read apart here too.
     func testThePickerNamesMachinesAsTheInboxDoes() async throws {
         await connectAll()
-        preferences.update("laptop") { $0.nameOverride = "Studio"; $0.symbol = .laptop }
+        preferences.update("laptop") { $0.nameOverride = "Studio"; $0.kind = .macbook }
 
         let machines = picker().machines
         let labels = AidenMachineLabel.labels(connections: coordinator.hosts.ordered, preferences: preferences)
 
         XCTAssertEqual(machines.map(\.name), ["studio", "laptop", "mini"].map { labels[$0]?.name })
         XCTAssertNotEqual(machines[0].name, machines[1].name, "Two machines called Studio read apart")
-        XCTAssertEqual(machines[1].symbol, .laptop)
+        XCTAssertEqual(machines[1].kind, .macbook)
     }
 
     func testThePickerStaysOnAnOfflineDefaultAndSaysItCantBeUsed() async throws {
@@ -287,7 +287,7 @@ final class AidenNewWorkTargetTests: XCTestCase {
     func testReadingAMachineWritesNoAppearance() throws {
         _ = picker().machines
 
-        XCTAssertNil(preferences.saved(for: "laptop"), "A view reads machines, so the read must not assign a colour")
+        XCTAssertNil(preferences.saved(for: "laptop"), "A view reads machines, so the read must not assign a finish")
     }
 
     // MARK: What the picked machine can do

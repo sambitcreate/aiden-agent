@@ -6,6 +6,8 @@ import SwiftUI
 /// An optional status dot says whether that choice is reachable right now.
 struct AidenRadioListRow: View {
     var icon: String?
+    /// A computer's pixel art in place of `icon`.
+    var machine: AidenMachineLook?
     let title: LocalizedStringKey
     var subtitle: LocalizedStringKey?
     /// A small dot before the subtitle: online (success), asleep (warning), off (neutral).
@@ -20,6 +22,7 @@ struct AidenRadioListRow: View {
 
     init(
         icon: String? = nil,
+        machine: AidenMachineLook? = nil,
         title: LocalizedStringKey,
         subtitle: LocalizedStringKey? = nil,
         statusTone: AidenStatusTone? = nil,
@@ -28,6 +31,7 @@ struct AidenRadioListRow: View {
         action: @escaping () -> Void
     ) {
         self.icon = icon
+        self.machine = machine
         self.title = title
         self.subtitle = subtitle
         self.statusTone = statusTone
@@ -40,7 +44,15 @@ struct AidenRadioListRow: View {
         let column = AidenSettingsTokens.iconColumnWidth(uiFontSize: uiFontSize, percent: iconPercent)
         Button(action: action) {
             HStack(spacing: AidenSpacing.m) {
-                if let icon {
+                if let machine {
+                    AidenMachineChipImage(
+                        kind: machine.kind,
+                        finish: machine.finish,
+                        size: column,
+                        cornerRadius: column * 0.29
+                    )
+                    .frame(width: column)
+                } else if let icon {
                     Image(systemName: icon)
                         .aidenType(.rowTitle)
                         .foregroundStyle(palette.secondary)
@@ -85,15 +97,15 @@ struct AidenRadioListRow: View {
         .disabled(!isEnabled)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: icon == nil ? nil : column))
+        .aidenSeparatorInset(AidenSettingsTokens.separatorInset(iconColumn: icon == nil && machine == nil ? nil : column))
     }
 }
 
 #Preview("Radio list") {
     @Previewable @State var chosen = "studio"
     AidenGroupedCard(footer: "Relay runs its chats and routines here.") {
-        AidenRadioListRow(icon: "desktopcomputer", title: "Studio Mac", subtitle: "Online", statusTone: .success, isSelected: chosen == "studio") { chosen = "studio" }
-        AidenRadioListRow(icon: "laptopcomputer", title: "MacBook Air", subtitle: "Asleep", statusTone: .warning, isSelected: chosen == "laptop") { chosen = "laptop" }
+        AidenRadioListRow(machine: AidenMachineLook(kind: .imac, finish: .blue), title: "Studio Mac", subtitle: "Online", statusTone: .success, isSelected: chosen == "studio") { chosen = "studio" }
+        AidenRadioListRow(machine: AidenMachineLook(kind: .macbook, finish: .indigo), title: "MacBook Air", subtitle: "Asleep", statusTone: .warning, isSelected: chosen == "laptop") { chosen = "laptop" }
         AidenRadioListRow(icon: "server.rack", title: "Home server", subtitle: "Off", statusTone: .neutral, isSelected: chosen == "server", isEnabled: false) { chosen = "server" }
     }
     .padding()

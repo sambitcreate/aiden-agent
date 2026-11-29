@@ -14,8 +14,8 @@ struct AidenRunOnComputer: Identifiable, Equatable {
     let id: String
     let name: String
     let power: Power
-    let symbol: AidenMachineSymbol
-    let color: AidenMachineColor
+    let kind: AidenMachineKind
+    let finish: AidenMachineFinish
     let isSelected: Bool
     /// "Online · 3 Bots running", "Offline · last seen 2 hr. ago", with the
     /// platform first when it isn't a Mac running the app: "Linux · Online".
@@ -28,9 +28,9 @@ struct AidenRunOnComputer: Identifiable, Equatable {
     /// Revoked or unpaired: it has to be paired again before it takes work.
     var canBeChosen: Bool { power != .revoked && power != .needsPairing }
 
-    /// The outline symbol the row draws: the server glyph for `aiden serve`,
-    /// else the one the person chose for it.
-    var systemImage: String { isServer ? AidenMachineSymbol.server.systemName : symbol.systemName }
+    /// The outline glyph an `aiden serve` row draws in place of the machine's
+    /// pixel art. Nil for a computer, which draws its kind in its finish.
+    var serverSystemImage: String? { isServer ? "server.rack" : nil }
 
     var accessibilityLabel: String {
         isServer
@@ -60,8 +60,8 @@ enum AidenRunOnResolver {
                 id: row.id,
                 name: row.name,
                 power: power,
-                symbol: row.symbol,
-                color: row.color,
+                kind: row.kind,
+                finish: row.finish,
                 isSelected: row.isSelected,
                 status: [
                     platformLabel(for: row.host),
@@ -80,7 +80,7 @@ enum AidenRunOnResolver {
 
     /// The platform, when the computer says and it isn't the default. A Mac
     /// running the Aiden app is what most people pair, so it gets no label;
-    /// the row's own symbol already reads as that Mac. Linux is named, and so
+    /// the row's own art already reads as that Mac. Linux is named, and so
     /// is a Mac running `aiden serve`, which the server glyph marks (concept
     /// 12 reads "Linux · online"). A host older than revision 71 says
     /// nothing, and nothing is guessed.
@@ -367,7 +367,7 @@ struct AidenRunOnSheet: View {
     }
 }
 
-/// One computer: an outline symbol, the name, a soft status dot and line, and
+/// One computer: its pixel art (the server glyph for `aiden serve`), the name, a soft status dot and line, and
 /// a checkmark when it's the one new work starts on. The chosen row takes an
 /// inset fill; no row has a border.
 private struct AidenRunOnRow: View {
@@ -380,11 +380,22 @@ private struct AidenRunOnRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: AidenSpacing.m) {
-                Image(systemName: computer.systemImage)
-                    .font(.body)
-                    .foregroundStyle(palette.foreground)
-                    .frame(width: min(iconWidth, 44))
-                    .accessibilityHidden(true)
+                Group {
+                    if let server = computer.serverSystemImage {
+                        Image(systemName: server)
+                            .font(.body)
+                            .foregroundStyle(palette.foreground)
+                    } else {
+                        AidenMachineChipImage(
+                            kind: computer.kind,
+                            finish: computer.finish,
+                            size: min(iconWidth, 44),
+                            cornerRadius: min(iconWidth, 44) * 0.29
+                        )
+                    }
+                }
+                .frame(width: min(iconWidth, 44))
+                .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(computer.name)
                         .font(.body.weight(.semibold))

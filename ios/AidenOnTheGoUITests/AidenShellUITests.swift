@@ -2114,7 +2114,8 @@ final class AidenShellUITests: XCTestCase {
     }
 
     /// A name given on this phone is the name Search shows, for chats and Bots
-    /// alike. The demo keeps each launch's machine choices apart.
+    /// alike, and the device and finish picked with it are the ones the editor
+    /// says it will save. The demo keeps each launch's machine choices apart.
     func testSearchShowsTheNameThisPhoneGaveTheMachine() {
         let app = AidenStateMatrix.launch(scenario: .four)
         XCTAssertTrue(openInbox(in: app).waitForExistence(timeout: 15), "No chat rows in the inbox")
@@ -2129,11 +2130,30 @@ final class AidenShellUITests: XCTestCase {
         app.buttons["Edit"].firstMatch.tap()
         let name = app.textFields["aiden.machine-name"].firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 10), "The edit sheet did not open")
+
+        let workstation = app.buttons["aiden.machine-kind.linux-workstation"].firstMatch
+        let blush = app.descendants(matching: .any)["aiden.machine-finish.blush"].firstMatch
+        scrollUntilHittable(blush, in: app)
+        XCTAssertTrue(workstation.exists, "The editor offers no Linux Workstation")
+        XCTAssertFalse(workstation.isSelected, "A machine the demo calls a Mac starts as a workstation")
+        workstation.tap()
+        blush.tap()
+        XCTAssertTrue(workstation.isSelected, "The picked device isn't marked as picked for VoiceOver")
+        XCTAssertTrue(blush.isSelected, "The picked finish isn't marked as picked for VoiceOver")
+        XCTAssertFalse(app.buttons["aiden.machine-kind.imac"].firstMatch.isSelected, "Two devices are picked at once")
+        XCTAssertEqual(app.descendants(matching: .any)["aiden.machine-look"].firstMatch.label, "Linux Workstation, Blush")
+        attachScreenshot("Machine editor", of: app)
         name.tap()
         name.typeText("Desk")
+
         app.navigationBars["Edit Computer"].buttons["Save"].tap()
         XCTAssertTrue(app.navigationBars["Desk"].waitForExistence(timeout: 5), "The name didn't save")
         goBack(in: app)
+        XCTAssertTrue(
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Desk,")).firstMatch.waitForExistence(timeout: 5),
+            "Machines doesn't list the renamed machine"
+        )
+        attachScreenshot("Computers list", of: app)
         goBack(in: app)
 
         search("flaky", in: app)
@@ -3535,6 +3555,26 @@ final class AidenShellUITests: XCTestCase {
 
     private func botRow(in app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Scout")).firstMatch
+    }
+
+    /// Scrolls the frontmost scroll view until `element` can take a tap.
+    private func scrollUntilHittable(_ element: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10), "\(element) never appeared")
+        var swipes = 0
+        while !element.isHittable, swipes < 6 {
+            app.scrollViews.firstMatch.swipeUp(velocity: .slow)
+            swipes += 1
+        }
+        XCTAssertTrue(element.isHittable, "\(element) stayed out of reach")
+    }
+
+    /// Keeps a screenshot with the run's results, in whichever appearance the
+    /// simulator is in.
+    private func attachScreenshot(_ name: String, of app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     private func goBack(in app: XCUIApplication) {

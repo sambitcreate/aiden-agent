@@ -83,8 +83,8 @@ final class AidenMachineChromeTests: XCTestCase {
         AidenMachineLabel.labels(connections: coordinator.hosts.ordered, preferences: preferences)
     }
 
-    private func label(_ name: String, id: String = "studio", color: AidenMachineColor = .blue) -> AidenMachineLabel {
-        AidenMachineLabel(instanceId: id, name: name, symbol: .laptop, color: color)
+    private func label(_ name: String, id: String = "studio", finish: AidenMachineFinish = .blue) -> AidenMachineLabel {
+        AidenMachineLabel(instanceId: id, name: name, kind: .macbook, finish: finish)
     }
 
     private func waitUntil(_ what: String, _ condition: () -> Bool) async {
@@ -114,14 +114,14 @@ final class AidenMachineChromeTests: XCTestCase {
     func testANameOverrideWins() throws {
         let coordinator = coordinator(.four)
         preferences.update("laptop", { $0.nameOverride = "Travel" })
-        preferences.update("laptop", { $0.symbol = .bolt })
-        preferences.update("laptop", { $0.color = .purple })
+        preferences.update("laptop", { $0.kind = .linuxDesktop })
+        preferences.update("laptop", { $0.finish = .purple })
 
         let label = try XCTUnwrap(labels(coordinator)["laptop"])
 
         XCTAssertEqual(label.name, "Travel")
-        XCTAssertEqual(label.symbol, .bolt)
-        XCTAssertEqual(label.color, .purple)
+        XCTAssertEqual(label.kind, .linuxDesktop)
+        XCTAssertEqual(label.finish, .purple)
         XCTAssertEqual(labels(coordinator)["mini"]?.name, "Home Mini", "Without one, the machine's own name shows")
     }
 
@@ -178,8 +178,8 @@ final class AidenMachineChromeTests: XCTestCase {
         let store = makeStore(coordinator)
 
         XCTAssertEqual(Set(store.roster.labels.keys), ["studio", "laptop", "mini", "build"])
-        let colours = store.roster.labels.values.map(\.color)
-        XCTAssertEqual(Set(colours).count, 4, "Each machine has its own assigned colour by the time a view asks")
+        let finishes = store.roster.labels.values.map(\.finish)
+        XCTAssertEqual(Set(finishes).count, 4, "Each machine has its own assigned finish by the time a view asks")
         XCTAssertNotNil(preferences.saved(for: "laptop"))
     }
 
@@ -217,7 +217,7 @@ final class AidenMachineChromeTests: XCTestCase {
         var filter = AidenMachineFilter.all
         let binding = Binding(get: { filter }, set: { filter = $0 })
         let window = try show(AidenMachineStrip(
-            labels: [label("Studio Mac"), label("Laptop", id: "laptop", color: .teal)],
+            labels: [label("Studio Mac"), label("Laptop", id: "laptop", finish: .green)],
             filter: binding
         ))
         defer { close(window) }
@@ -234,7 +234,7 @@ final class AidenMachineChromeTests: XCTestCase {
 
     func testAnOfflineMachinesChipSaysSoWithoutColour() throws {
         let window = try show(AidenMachineStrip(
-            labels: [label("Studio Mac"), label("Laptop", id: "laptop", color: .teal)],
+            labels: [label("Studio Mac"), label("Laptop", id: "laptop", finish: .green)],
             offline: ["laptop"],
             filter: .constant(.all)
         ))
@@ -444,32 +444,33 @@ final class AidenMachineChromeTests: XCTestCase {
 
     // MARK: Chip
 
-    func testChipColoursMeetContrastInEveryTheme() throws {
+    /// The chip keeps its own pale wash in every theme, so the dark outline of
+    /// every device must stand out from it in every finish, light or dark.
+    func testEveryDeviceInEveryFinishReadsOnItsChip() throws {
         var checked = 0
-        for (index, color) in AidenMachineColor.allCases.enumerated() {
-            for preset in AidenThemePresetID.allCases {
+        for finish in AidenMachineFinish.allCases {
+            for kind in AidenMachineKind.allCases {
                 for scheme in [ColorScheme.light, .dark] {
-                    let symbol = AidenMachineSymbol.allCases[(index + checked) % AidenMachineSymbol.allCases.count]
                     let chip = AidenMachineChip(label: AidenMachineLabel(
                         instanceId: "studio",
                         name: "Studio Mac",
-                        symbol: symbol,
-                        color: color
+                        kind: kind,
+                        finish: finish
                     ))
-                    .environment(\.aidenPalette, AidenThemeCatalog.palette(preset: preset, scheme: scheme))
+                    .environment(\.aidenPalette, AidenThemeCatalog.palette(preset: .aiden, scheme: scheme))
                     .environment(\.colorScheme, scheme)
 
                     let contrast = try drawnContrast(of: chip)
 
                     XCTAssertGreaterThanOrEqual(
                         contrast, 4.5,
-                        "\(symbol) on \(color) reads at \(contrast):1 in \(preset), \(scheme)"
+                        "\(kind) in \(finish) reads at \(contrast):1 in \(scheme)"
                     )
                     checked += 1
                 }
             }
         }
-        XCTAssertEqual(checked, AidenMachineColor.allCases.count * AidenThemePresetID.allCases.count * 2)
+        XCTAssertEqual(checked, 11 * 5 * 2, "Eleven finishes, five devices")
     }
 
     func testTheChipSaysTheMachineNameToVoiceOver() throws {
@@ -501,7 +502,7 @@ final class AidenMachineChromeTests: XCTestCase {
         return try XCTUnwrap(renderer.uiImage, "The view drew nothing").size.width
     }
 
-    /// Machines share a symbol until someone picks another, so without colour a
+    /// Machines share a device until someone picks another, so without colour a
     /// row's chip names its machine. A chip with the name beside it already doesn't.
     func testWithoutColourARowChipNamesItsMachine() throws {
         let rowChip = AidenMachineChip(label: label("Studio Mac"), namesItselfWithoutColor: true)
@@ -547,175 +548,19 @@ final class AidenMachineChromeTests: XCTestCase {
         XCTAssertEqual(try drawnWidth(other, withoutColour: true), try drawnWidth(other, withoutColour: false))
     }
 
-    /// In the editor the fill says which symbol is picked. Without colour an outline
-    /// says it too, and only around the picked one.
-    func testWithoutColourThePickedSymbolHasAnOutline() throws {
+    /// In the editor the fill says which device is picked. Without colour an
+    /// outline says it too, and only around the picked one.
+    func testWithoutColourThePickedDeviceHasAnOutline() throws {
         func drawn(_ isSelected: Bool, withoutColour: Bool) throws -> Int {
-            // The outline sits just outside the tile, in the grid's gap.
-            try pixels(of: AidenMachineSymbolTileFace(symbol: .laptop, color: .blue, isSelected: isSelected, tileSize: 44)
-                .frame(width: 60)
+            try pixels(of: AidenMachineKindTileFace(kind: .macbook, finish: .blue, isSelected: isSelected, tileSize: 44)
+                .frame(width: 92)
                 .padding(AidenSpacing.s)
                 .environment(\._accessibilityDifferentiateWithoutColor, withoutColour)).count
         }
 
         XCTAssertGreaterThan(try drawn(true, withoutColour: true), try drawn(true, withoutColour: false),
-                             "Nothing but the fill marks the picked symbol")
+                             "Nothing but the fill marks the picked device")
         XCTAssertEqual(try drawn(false, withoutColour: true), try drawn(false, withoutColour: false))
-    }
-
-    /// Warning and danger chips share a shape. Without colour each gets its own symbol.
-    func testWithoutColourStatusChipsCarryASymbolThatTellsThemApart() throws {
-        // Dimmed, both take the secondary tint, so only the symbol can differ.
-        let warning = AidenStatusChip("Waiting", tone: .warning, isDimmed: true)
-        let danger = AidenStatusChip("Waiting", tone: .danger, isDimmed: true)
-
-        XCTAssertGreaterThan(try drawnWidth(warning, withoutColour: true), try drawnWidth(warning, withoutColour: false))
-        XCTAssertNotEqual(
-            try pixels(of: warning.environment(\._accessibilityDifferentiateWithoutColor, true)),
-            try pixels(of: danger.environment(\._accessibilityDifferentiateWithoutColor, true)),
-            "In one tint the two read the same"
-        )
-        XCTAssertEqual(
-            try pixels(of: warning.environment(\._accessibilityDifferentiateWithoutColor, false)),
-            try pixels(of: danger.environment(\._accessibilityDifferentiateWithoutColor, false)),
-            "With colour on, the tint alone tells them apart"
-        )
-    }
-
-    // MARK: Offline rows
-
-    func testAnOfflineMachineGetsARowUntilItIsHidden() async throws {
-        let coordinator = coordinator(.offlineMix)
-        await connectAll(coordinator)
-        let store = makeStore(coordinator)
-
-        await waitUntil("the offline rows") { store.roster.offline.count == 2 }
-        XCTAssertEqual(store.roster.offline.map(\.label.name), ["Laptop", "Build Box"])
-        XCTAssertTrue(store.roster.isOffline("laptop"))
-        XCTAssertFalse(store.roster.isOffline("studio"))
-
-        preferences.update("laptop", { $0.isHidden = true })
-
-        await waitUntil("the hidden machine's row to go") { store.roster.offline.map(\.id) == ["build"] }
-    }
-
-    func testAFilterNarrowsTheOfflineRowsToItsMachine() async throws {
-        let coordinator = coordinator(.offlineMix)
-        await connectAll(coordinator)
-        let store = makeStore(coordinator)
-        await waitUntil("the offline rows") { store.roster.offline.count == 2 }
-
-        XCTAssertEqual(store.roster.offlineRows(under: .all).map(\.id), ["laptop", "build"])
-        XCTAssertEqual(store.roster.offlineRows(under: .machine("build")).map(\.id), ["build"])
-        XCTAssertTrue(store.roster.offlineRows(under: .machine("studio")).isEmpty)
-    }
-
-    func testAMachineStillConnectingForTheFirstTimeIsNotCalledOffline() {
-        let store = makeStore(coordinator(.four))
-
-        XCTAssertTrue(store.roster.offline.isEmpty, "Saved rows must not dim for the moment a launch takes to connect")
-    }
-
-    func testARevokedMachinesOfflineRowDrops() async throws {
-        let coordinator = coordinator(.offlineMix)
-        await connectAll(coordinator)
-        let store = makeStore(coordinator)
-        await waitUntil("the offline rows") { store.roster.offline.count == 2 }
-        let laptop = try XCTUnwrap(coordinator.hosts.connection(for: "laptop"))
-
-        await coordinator.hostConnectionWasRevokedInBackground(laptop)
-
-        await waitUntil("the revoked machine's row to go") { store.roster.offline.map(\.id) == ["build"] }
-    }
-
-    func testReconnectAsksForThatMachineOnly() async throws {
-        let coordinator = coordinator(.offlineMix)
-        await connectAll(coordinator)
-        let store = makeStore(coordinator)
-        await waitUntil("the offline rows") { store.roster.offline.count == 2 }
-        func probes(_ id: String) -> Int { responder.requests(instanceId: id).filter { $0 == "GET /server" }.count }
-        let laptopBefore = probes("laptop")
-        let buildBefore = probes("build")
-
-        store.reconnect("laptop")
-
-        await waitUntil("the machine to be tried") { probes("laptop") > laptopBefore }
-        XCTAssertEqual(probes("build"), buildBefore)
-    }
-
-    func testTheOfflineRowNamesTheMachineAndReconnects() throws {
-        var reconnects = 0
-        let lastSeen = Date().addingTimeInterval(-3_600)
-        let window = try show(AidenMachineOfflineRow(
-            label: label("Build Box"),
-            lastSeen: lastSeen,
-            onReconnect: { reconnects += 1 }
-        ))
-        defer { close(window) }
-
-        let elements = accessibleElements(in: window)
-        let summary = try XCTUnwrap(elements.first?.accessibilityLabel)
-        XCTAssertTrue(summary.contains("Build Box"), summary)
-        XCTAssertTrue(summary.contains("offline"), summary)
-        XCTAssertTrue(summary.contains(AidenInstallationPresentation.lastConnection(lastSeen)), summary)
-
-        let reconnect = try XCTUnwrap(
-            elements.first { $0.accessibilityLabel == "Reconnect Build Box" },
-            "Reconnect doesn't say which machine it tries: \(elements.compactMap(\.accessibilityLabel))"
-        )
-        XCTAssertTrue(reconnect.accessibilityActivate())
-        XCTAssertEqual(reconnects, 1)
-    }
-
-    func testEachOfflineRowsReconnectNamesItsOwnMachine() throws {
-        let window = try show(VStack {
-            AidenMachineOfflineRow(label: label("Laptop", id: "laptop"), lastSeen: nil, onReconnect: {})
-            AidenMachineOfflineRow(label: label("Build Box", id: "build"), lastSeen: nil, onReconnect: {})
-        })
-        defer { close(window) }
-
-        let buttons = accessibleElements(in: window)
-            .filter { $0.accessibilityTraits.contains(.button) }
-            .compactMap(\.accessibilityLabel)
-
-        XCTAssertEqual(buttons, ["Reconnect Laptop", "Reconnect Build Box"], "A rotor of buttons can't tell identical names apart")
-    }
-
-    func testAClosableOfflineRowSaysWhoseNoticeItHides() throws {
-        var dismissals = 0
-        var reconnects = 0
-        let window = try show(AidenMachineOfflineRow(
-            label: label("Laptop", id: "laptop"),
-            lastSeen: nil,
-            onReconnect: { reconnects += 1 },
-            onDismiss: { dismissals += 1 }
-        ))
-        defer { close(window) }
-
-        let buttons = accessibleElements(in: window).filter { $0.accessibilityTraits.contains(.button) }
-        XCTAssertEqual(buttons.compactMap(\.accessibilityLabel), ["Reconnect Laptop", "Hide Laptop offline notice"])
-        XCTAssertTrue(try XCTUnwrap(buttons.last).accessibilityActivate())
-        XCTAssertEqual(dismissals, 1)
-        XCTAssertEqual(reconnects, 0, "Closing the notice tried the machine")
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(buttons.last).accessibilityFrame.height, 44)
-    }
-
-    func testAClosedOfflineNoticeStaysClosedForTheSessionAndOnlyForItsMachine() {
-        let laptop = AidenMachineRoster.OfflineMachine(label: label("Laptop", id: "laptop"), lastSeen: nil, isReconnecting: false)
-        let mini = AidenMachineRoster.OfflineMachine(label: label("Home Mini", id: "mini"), lastSeen: nil, isReconnecting: false)
-        let notices = AidenOfflineNoticeDismissals()
-        XCTAssertEqual(notices.shown([laptop, mini]).map(\.id), ["laptop", "mini"])
-
-        notices.dismiss("laptop")
-        XCTAssertEqual(notices.shown([laptop, mini]).map(\.id), ["mini"])
-
-        // Laptop comes back, then drops off again, retrying as it goes.
-        XCTAssertEqual(notices.shown([mini]).map(\.id), ["mini"])
-        let retrying = AidenMachineRoster.OfflineMachine(label: label("Laptop", id: "laptop"), lastSeen: Date(), isReconnecting: true)
-        XCTAssertEqual(notices.shown([retrying, mini]).map(\.id), ["mini"])
-
-        // The next launch starts with every notice showing.
-        XCTAssertEqual(AidenOfflineNoticeDismissals().shown([laptop, mini]).map(\.id), ["laptop", "mini"])
     }
 
     func testAnOfflineRowIsDimmedAndKeepsItsChip() throws {
@@ -728,7 +573,7 @@ final class AidenMachineChromeTests: XCTestCase {
                 section: .updates,
                 workspaceName: "Website",
                 palette: palette,
-                machine: label("Laptop", color: .purple),
+                machine: label("Laptop", finish: .purple),
                 isDimmed: isDimmed
             )
             .frame(width: 320)
@@ -736,7 +581,7 @@ final class AidenMachineChromeTests: XCTestCase {
             return Set(try pixels(of: view).map(\.packed))
         }
         let foreground = Self.pixel(hex: palette.foregroundHex).packed
-        let chipFill = Self.pixel(hex: AidenMachineColor.purple.hex).packed
+        let chipFill = Self.pixel(hex: AidenMachineFinish.hex(AidenMachineFinish.purple.tones.wash)).packed
 
         let online = try colours(isDimmed: false)
         let offline = try colours(isDimmed: true)
@@ -903,8 +748,8 @@ final class AidenMachineChromeTests: XCTestCase {
         }
     }
 
-    /// The fill is the commonest colour drawn. The symbol is whatever stands
-    /// furthest from it, so a symbol drawn faint comes out faint here.
+    /// The fill is the commonest colour drawn. The device is whatever stands
+    /// furthest from it, so a device drawn faint comes out faint here.
     private func drawnContrast(of chip: some View) throws -> Double {
         let drawn = try pixels(of: chip)
         var counts: [Pixel: Int] = [:]

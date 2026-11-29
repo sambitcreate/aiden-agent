@@ -220,9 +220,13 @@ private struct AidenGalleryDevices: View {
     var body: some View {
         AidenLargeTitlePage("Computers") {
             AidenSettingsSection("Usage on") {
-                ForEach(AidenDemoFleet.computers) { computer in
+                ForEach(Array(AidenDemoFleet.computers.enumerated()), id: \.element.id) { index, computer in
+                    // A Mac wears its pixel device in a first-seen finish; a server
+                    // or Bot computer keeps its glyph, as on the Run on sheet.
+                    let finish = AidenMachineFinish.assignmentOrder[index % AidenMachineFinish.assignmentOrder.count]
                     AidenRadioListRow(
-                        icon: computer.kind.symbol,
+                        icon: computer.kind == .mac ? nil : computer.kind.symbol,
+                        machine: computer.kind == .mac ? AidenMachineLook(kind: index == 0 ? .imac : .macbook, finish: finish) : nil,
                         title: LocalizedStringKey(computer.name),
                         subtitle: LocalizedStringKey(computer.power.title),
                         statusTone: computer.power.tone,

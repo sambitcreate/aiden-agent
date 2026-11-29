@@ -221,7 +221,7 @@ struct AidenBotHatchView: View {
             AidenGroupedCard(footer: "\(AidenBotHatchCopy.computerFooter)") {
                 ForEach(picker.machines) { machine in
                     AidenRadioListRow(
-                        icon: machine.symbol.systemName,
+                        machine: AidenMachineLook(kind: machine.label.kind, finish: machine.label.finish),
                         title: "\(machine.name)",
                         subtitle: machine.detail.map { "\($0)" },
                         statusTone: machine.isOffline ? .neutral : nil,

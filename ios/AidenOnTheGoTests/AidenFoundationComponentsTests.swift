@@ -257,15 +257,16 @@ final class AidenFoundationComponentsTests: XCTestCase {
     func testChangingOnlyTheLookCanBeSaved() {
         var draft = AidenMachineEditDraft(
             name: "Studio Mac", ownName: "Studio Mac",
-            look: AidenMachineLook(symbol: .desktop, color: .blue)
+            look: AidenMachineLook(kind: .imac, finish: .blue)
         )
         XCTAssertFalse(draft.canSave)
-        draft.look?.color = .pink
+        draft.look?.finish = .pink
         XCTAssertTrue(draft.canSave)
         XCTAssertEqual(draft.savedName, "Studio Mac")
-        draft.look?.color = .blue
-        XCTAssertFalse(draft.canSave, "putting the colour back leaves nothing to save")
-        draft.look?.symbol = .server
+        draft.look?.finish = .blue
+        XCTAssertFalse(draft.canSave, "putting the finish back leaves nothing to save")
+        draft.look?.kind = .linuxMini
+        XCTAssertTrue(draft.canSave)
         draft.text = String(repeating: "w", count: AidenMachineEditDraft.maxLength + 1)
         XCTAssertFalse(draft.canSave, "a name that doesn't fit blocks the look too")
     }

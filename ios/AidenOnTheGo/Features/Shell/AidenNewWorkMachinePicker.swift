@@ -82,7 +82,7 @@ struct AidenNewWorkMachine: Identifiable, Equatable {
     let refusal: Refusal?
 
     var name: String { label.name }
-    var symbol: AidenMachineSymbol { label.symbol }
+    var kind: AidenMachineKind { label.kind }
     var canBePicked: Bool { refusal == nil }
 
     /// The second line of the row, when it has anything to say.
@@ -262,8 +262,8 @@ final class AidenNewWorkPicker {
             label: label ?? AidenMachineLabel(
                 instanceId: connection.instanceId,
                 name: connection.installation.name,
-                symbol: .desktop,
-                color: .slate
+                kind: .imac,
+                finish: .silver
             ),
             isDefault: connection.instanceId == coordinator.defaultInstanceId,
             isOffline: connection.isKnownOffline,
@@ -317,13 +317,14 @@ struct AidenNewWorkMachinePicker: View {
             VStack(alignment: .leading, spacing: AidenSpacing.xs) {
                 Menu {
                     ForEach(picker.machines) { machine in
-                        // In this order a menu row shows the name, a line under it, and the symbol.
+                        // In this order a menu row shows the name, a line under it, and the chip.
                         Toggle(isOn: isPicked(machine)) {
                             Text(machine.label.name)
                             if let detail = machine.detail {
                                 Text(detail)
                             }
-                            Image(systemName: machine.label.symbol.systemName)
+                            Image(uiImage: machine.label.menuImage)
+                                .renderingMode(.original)
                         }
                         .disabled(!machine.canBePicked)
                     }

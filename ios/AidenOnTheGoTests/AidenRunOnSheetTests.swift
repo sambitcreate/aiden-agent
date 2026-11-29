@@ -11,13 +11,13 @@ final class AidenRunOnSheetTests: XCTestCase {
         _ id: String,
         _ name: String,
         status: AidenMachineStatus = .online,
-        symbol: AidenMachineSymbol = .desktop,
+        kind: AidenMachineKind = .imac,
         selected: Bool = false,
         lastConnected: Date? = nil,
         host: AidenServerHost? = nil
     ) -> AidenMachineRow {
         AidenMachineRow(
-            id: id, ownName: name, name: name, identitySuffix: nil, symbol: symbol, color: .blue,
+            id: id, ownName: name, name: name, identitySuffix: nil, kind: kind, finish: .blue,
             isHidden: false, isSelected: selected, status: status, isReconnecting: false,
             transport: "Local Network", lastConnectedAt: lastConnected, workspaceCount: 1, host: host
         )
@@ -33,7 +33,7 @@ final class AidenRunOnSheetTests: XCTestCase {
 
     func testAnOnlineComputerSaysWhatIsRunningOnIt() {
         let listed = computers(
-            [row("studio", "Studio Mac"), row("laptop", "Laptop", symbol: .laptop), row("mini", "Mini")],
+            [row("studio", "Studio Mac"), row("laptop", "Laptop", kind: .macbook), row("mini", "Mini")],
             activity: [
                 "studio": .init(runningBots: 3, runningChats: 0),
                 "laptop": .init(runningBots: 1, runningChats: 2),
@@ -46,7 +46,8 @@ final class AidenRunOnSheetTests: XCTestCase {
             "Online",
         ])
         XCTAssertEqual(listed.map(\.tone), [.success, .success, .success])
-        XCTAssertEqual(listed[1].systemImage, AidenMachineSymbol.laptop.systemName)
+        XCTAssertEqual(listed[1].kind, .macbook)
+        XCTAssertNil(listed[1].serverSystemImage, "A computer draws its own art, not a glyph")
         XCTAssertTrue(listed.allSatisfy(\.canBeChosen))
     }
 
@@ -129,9 +130,7 @@ final class AidenRunOnSheetTests: XCTestCase {
             "Online",
             "Online",
         ])
-        XCTAssertEqual(listed.map(\.systemImage), [
-            "server.rack", "server.rack", "server.rack", "desktopcomputer", "desktopcomputer", "desktopcomputer",
-        ])
+        XCTAssertEqual(listed.map(\.serverSystemImage), ["server.rack", "server.rack", "server.rack", nil, nil, nil])
         XCTAssertEqual(listed.first?.accessibilityLabel, "Build Server, Aiden Server, Linux · Online · 1 Bot running")
         XCTAssertEqual(listed[3].accessibilityLabel, "Desk, Linux · Online")
     }
