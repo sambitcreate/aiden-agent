@@ -357,7 +357,10 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
     /// as Done.
     let lastTurnEndedUncleanly: Bool
 
-    init(detail: AidenBotDetail) {
+    /// A summary from a Bot's detail. A detail never carries when the Bot was
+    /// last active, so `listed`, the same Bot's summary from the Bot list,
+    /// lends its revision 71 recency; without one the time is left out.
+    init(detail: AidenBotDetail, listed: AidenBotSummary? = nil) {
         id = detail.id
         name = detail.name
         purpose = detail.purpose
@@ -371,9 +374,10 @@ struct AidenBotSummary: Codable, Equatable, Identifiable, Sendable {
         issueCount = detail.issueCount
         // A detail never carries these; the next Bot list says again.
         needsYou = false
-        lastActiveAt = nil
-        lastTurnEnd = nil
-        lastTurnEndedUncleanly = false
+        let recency = listed?.id == detail.id ? listed : nil
+        lastActiveAt = recency?.lastActiveAt
+        lastTurnEnd = recency?.lastTurnEnd
+        lastTurnEndedUncleanly = recency?.lastTurnEndedUncleanly ?? false
     }
 
     init(from decoder: Decoder) throws {
