@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **2026-11-29 — Drawer polish.**
+  - Recents and the search entry use the same body text size as the Chats list; they were a step smaller.
+  - Scheduled, Usage and Computers are a row of buttons that stays in view above the bar, so nothing needs a scroll to reach them. At accessibility text sizes they stack.
+
 - **2026-11-29 — Revision 71 on Bots and Usage.**
   - Bot tiles read Done for a day after a clean turn and Failed after a failed one; an older Mac's quiet Bots stay Idle.
   - The Bot chat's memory line names what was saved ("Saved to memory: no mushrooms") when the Mac sends it.
