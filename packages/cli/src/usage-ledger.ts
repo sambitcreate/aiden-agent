@@ -18,28 +18,63 @@ const tails = new Map<string, Promise<unknown>>();
  * each write small and never refusing new usage.
  */
 const ACCOUNTED_ATTEMPT_WINDOW = MAX_ADVISOR_ATTEMPTS * 8;
-export async function recordUsage(agentDir: string, source: UsageRequestSource, message: AssistantMessage, attemptId?: string) {
+function usageRecordFor(source: UsageRequestSource, message: AssistantMessage): UsageRequestRecord {
   const usage = message.usage;
   const tokens = reportedTokens(usage);
-  return recordUsageRecord(agentDir, { timestamp: message.timestamp, source, providerId: message.provider, providerLabel: message.provider,
+  return { timestamp: message.timestamp, source, providerId: message.provider, providerLabel: message.provider,
     modelId: message.model, modelLabel: message.model, local: /^(ollama|lmstudio)$/.test(message.provider),
     status: message.stopReason === "aborted" ? "cancelled" : message.stopReason === "error" || message.stopReason === "length" ? "failed" : "completed",
     tokens,
     costStatus: usage?.cost && (tokens !== null || usage.cost.total > 0) ? "reported" : "unavailable",
-    ...(usage?.cost && (tokens !== null || usage.cost.total > 0) ? { costUsd: usage.cost.total } : {}) }, attemptId);
+    ...(usage?.cost && (tokens !== null || usage.cost.total > 0) ? { costUsd: usage.cost.total } : {}) };
+}
+export async function recordUsage(agentDir: string, source: UsageRequestSource, message: AssistantMessage, attemptId?: string) {
+  return recordUsageRecord(agentDir, usageRecordFor(source, message), attemptId);
+}
+/**
+ * Records a turn's messages under one lease, one read and one write of
+ * usage.json, with the same result as recording each message on its own.
+ * A message whose record cannot be built or applied is skipped and the rest
+ * are still recorded; only a lease, read or write failure rejects the batch.
+ */
+export async function recordUsages(agentDir: string, source: UsageRequestSource, messages: readonly AssistantMessage[]) {
+  const records: UsageRequestRecord[] = [];
+  for (const message of messages) {
+    try { records.push(usageRecordFor(source, message)); } catch { /* one bad message never blocks the others */ }
+  }
+  if (records.length === 0) return;
+  await applyUsageRecords(agentDir, records.map((record) => ({ record })), false);
 }
 export async function recordUsageRecord(agentDir: string, record: UsageRequestRecord, attemptId?: string) {
+  return applyUsageRecords(agentDir, [{ record, attemptId }], true);
+}
+/**
+ * Chains on the agentDir's tail and holds the cross-process lease for the
+ * whole operation. Each record is applied in order to the same in-memory
+ * database and the file is written once. `rethrow` surfaces a record's own
+ * failure (single calls); a batch skips it and keeps the others.
+ */
+function applyUsageRecords(agentDir: string, entries: readonly { record: UsageRequestRecord; attemptId?: string }[], rethrow: boolean) {
   const operation = (tails.get(agentDir) ?? Promise.resolve()).catch(() => undefined).then(async () => {
     const release = acquireLease(join(agentDir, "usage-writer"));
     try {
       const file = join(agentDir, "usage.json");
       const database = await readJson(file, { ...createEmptyUsageDatabase(), accountedAttempts: [] as string[] });
       const accounted = Array.isArray(database.accountedAttempts) ? database.accountedAttempts.filter((id): id is string => typeof id === "string" && /^[a-f0-9]{64}$/.test(id)) : [];
-      const key = attemptId === undefined ? undefined : createHash("sha256").update(`${record.source}\0${attemptId}`).digest("hex");
-      if (key && accounted.includes(key)) return;
-      await createUsageStore({ load: async () => database, save: async (value) => atomicJson(file, {
-        ...value, accountedAttempts: (key ? [...accounted, key] : accounted).slice(-ACCOUNTED_ATTEMPT_WINDOW),
-      }) }).record(record);
+      let latest: unknown;
+      const store = createUsageStore({ load: async () => database, save: async (value) => { latest = value; } });
+      for (const { record, attemptId } of entries) {
+        const key = attemptId === undefined ? undefined : createHash("sha256").update(`${record.source}\0${attemptId}`).digest("hex");
+        if (key && accounted.includes(key)) continue;
+        try {
+          await store.record(record);
+          if (key) accounted.push(key);
+        } catch (error) {
+          if (rethrow) throw error;
+        }
+      }
+      if (latest === undefined) return;
+      atomicJson(file, { ...(latest as object), accountedAttempts: accounted.slice(-ACCOUNTED_ATTEMPT_WINDOW) });
     } finally { release(); }
   });
   tails.set(agentDir, operation);

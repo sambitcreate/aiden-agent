@@ -47,7 +47,7 @@ import { deleteCliBotSubagentHistory } from "./bot-subagents.ts";
 import { DaemonGenerationRun, DaemonTurnOwner } from "./daemon-turn-lifecycle.ts";
 import { createDaemonApprovals } from "./daemon-approvals.ts";
 import { workspaceStore, accessFor, assertCliWorkspaceFolderPresent, type CliWorkspace } from "./workspaces.ts";
-import { recordUsage } from "./usage-ledger.ts";
+import { recordUsage, recordUsages } from "./usage-ledger.ts";
 import { messageText } from "./sessions.ts";
 import { GenerationTimelineProjector } from "../../../main/services/generation-timeline.js";
 import type { GenerationCancellationOrigin } from "../../../renderer/shared/generation-timeline.js";
@@ -648,7 +648,7 @@ export function createDaemonChats(agentDir: string) {
           for (const handler of shutdownHandlers) await Promise.resolve().then(() => handler({ type: "session_shutdown", reason: "quit" })).catch(() => {});
         }
         await Promise.allSettled(closers.map((close) => close()));
-        for (const message of produced) await recordUsage(agentDir, options.usageSource, message).catch(() => {});
+        await recordUsages(agentDir, options.usageSource, produced).catch(() => {});
       }
   }
   return { chatStore, llmClient, activity, runs, admission, deletion, sessionPath,

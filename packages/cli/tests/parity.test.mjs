@@ -755,6 +755,33 @@ test("source-attributed usage is stored in the desktop ledger format", async (t)
   assert.equal(raw.buckets.reduce((total, bucket) => total + bucket.tokens.total, 0), 30);
 });
 
+test("a turn's usage recorded as one batch leaves the same ledger as recording each message, and skips a message it cannot read", async (t) => {
+  const batched = temporary(t), single = temporary(t);
+  const cost = (total) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total });
+  const message = (overrides) => ({ role: "assistant", provider: "test", model: "one", timestamp: Date.UTC(2026, 10, 2, 12), stopReason: "stop", content: [], usage: { input: 10, output: 5, cacheRead: 2, cacheWrite: 0, totalTokens: 17, cost: cost(0.3) }, ...overrides });
+  const turn = [
+    message({}),
+    message({ model: "two", stopReason: "toolUse" }),
+    null,
+    message({ stopReason: "aborted", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: cost(0) } }),
+    message({ provider: "ollama", model: "local", stopReason: "error" }),
+    message({ stopReason: "length", timestamp: Date.UTC(2026, 10, 3, 12), usage: undefined }),
+    message({}),
+  ];
+  // Both ledgers already hold an advisor attempt, which the batch keeps.
+  for (const dir of [batched, single]) await api.recordUsageRecord(dir, { timestamp: Date.UTC(2026, 10, 1, 12), source: "advisor", providerId: "p", providerLabel: "p", modelId: "m", modelLabel: "m", local: false, status: "failed", tokens: null, costStatus: "unavailable" }, "attempt");
+  await api.recordUsages(batched, "chat", turn);
+  for (const entry of turn) await api.recordUsage(single, "chat", entry).catch(() => {});
+  const ledger = (dir) => JSON.parse(readFileSync(join(dir, "usage.json"), "utf8"));
+  assert.deepEqual(ledger(batched), ledger(single));
+  assert.equal((await api.usageSummary(batched)).totals.requests, 7, "six readable messages plus the earlier attempt");
+  assert.equal(ledger(batched).accountedAttempts.length, 1);
+  // An empty turn writes nothing.
+  const empty = temporary(t);
+  await api.recordUsages(empty, "chat", []);
+  assert.equal(existsSync(join(empty, "usage.json")), false);
+});
+
 test("portable chat import persists user-only conversations and never changes its source", async (t) => {
   const dir = temporary(t), source = join(dir, "source.aiden-chat.json");
   api.atomicJson(source, { schema: "aiden.chat.export", version: 1, chat: { title: "Imported chat", messages: [{ id: "one", role: "user", content: "Hello", createdAt: 100 }] } });
