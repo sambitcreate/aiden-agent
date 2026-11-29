@@ -159,6 +159,27 @@ export function designChipLabel(chip: DesignChip): string {
   return where ? `Text on ${where}` : "Text";
 }
 
+/**
+ * Each chip's label among its row (S283): a drift chip whose label another
+ * chip shares (split rows of one token, S280) adds its live value, and its
+ * variable too if that still isn't enough, so no two Remove buttons read alike.
+ */
+export function designChipLabels(chips: readonly DesignChip[]): string[] {
+  const shared = (labels: readonly string[]) => {
+    const seen = new Map<string, number>();
+    for (const label of labels) seen.set(label, (seen.get(label) ?? 0) + 1);
+    return (label: string) => (seen.get(label) ?? 0) > 1;
+  };
+  const extend = (labels: readonly string[], more: (chip: DesignDriftChip) => string) => {
+    const isShared = shared(labels);
+    return chips.map((chip, index) => (chip.kind === "drift" && isShared(labels[index]!) ? `${designChipLabel(chip)} · ${more(chip)}` : labels[index]!));
+  };
+  const labels = chips.map(designChipLabel);
+  const byValue = extend(labels, (chip) => value(chip.liveValue));
+  // Only labels still shared after the value get the variable as well.
+  return extend(byValue, (chip) => `${tokenName(chip.cssVar)} ${value(chip.liveValue)}`);
+}
+
 /** The tooltip's extra words: the message for errors, the change for text edits (S161). */
 export function designChipDetail(chip: DesignChip): string {
   if (chip.kind === "element") return [chip.selector, chip.source].filter(Boolean).join(" · ");

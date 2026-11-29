@@ -181,3 +181,28 @@ test("a drift chip's label and tooltip name the token and the direction", () => 
   assert.match(item!.getAttribute("title") ?? "", /DESIGN\.md #1a1c1e, the app #1b1c1e/u);
   assert.ok(within(item!).getByRole("button", { name: "Remove Update DESIGN.md: colors.primary" }));
 });
+
+test("5a (S283): split drift chips of one token name their live value, in the label and the Remove button, and say it when removed", () => {
+  const base: DesignDriftChip = {
+    kind: "drift",
+    id: "d1",
+    appRoot: "web",
+    direction: "code",
+    token: "colors.primary",
+    designValue: "#1a1c1e",
+    cssVar: "--color-primary",
+    liveValue: "#1b1c1e",
+    designMdPath: "web/DESIGN.md",
+  };
+  act(() => void addDesignElementChip(CHAT, "ws", base));
+  act(() => void addDesignElementChip(CHAT, "ws", { ...base, id: "d2", liveValue: "#222222" }));
+  render(<Row onFocusComposer={() => {}} />);
+  const list = screen.getByRole("list", { name: "Design elements for Aiden" });
+  const removes = within(list).getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+  assert.deepEqual(removes, ["Remove Update code: colors.primary · #1b1c1e", "Remove Update code: colors.primary · #222222"]);
+  assert.ok(within(list).getByText("Update code: colors.primary · #222222"));
+  fireEvent.click(within(list).getByRole("button", { name: "Remove Update code: colors.primary · #222222" }));
+  assert.equal(screen.getByRole("status").textContent, "Removed Update code: colors.primary · #222222");
+  // With one left, its label is the token alone again.
+  assert.ok(within(screen.getByRole("list", { name: "Design elements for Aiden" })).getByRole("button", { name: "Remove Update code: colors.primary" }));
+});

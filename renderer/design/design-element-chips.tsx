@@ -10,7 +10,7 @@
 
 import { Ruler, ScanSearch, TriangleAlert, Type, X } from "lucide-react";
 import * as React from "react";
-import { designChipDetail, designChipLabel, type DesignChip } from "../shared/design-canvas/element-chips";
+import { designChipDetail, designChipLabels, type DesignChip } from "../shared/design-canvas/element-chips";
 
 function ChipIcon({ chip }: { chip: DesignChip }) {
   if (chip.kind === "error") return <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-red" />;
@@ -49,11 +49,13 @@ export function DesignElementChips({
     buttons[Math.min(index, buttons.length - 1)]?.focus({ preventScroll: true });
   }, [chips, onFocusComposer]);
 
+  // S283: labels are worked out across the row, so split drift chips read apart.
+  const labels = designChipLabels(chips);
   const remove = (index: number) => {
     const chip = chips[index];
     if (!chip) return;
     focusAfterRemove.current = index;
-    const text = `Removed ${designChipLabel(chip)}`;
+    const text = `Removed ${labels[index]}`;
     // The same words twice are still said twice.
     setAnnouncement((previous) => (previous === text ? `${text}\u00a0` : text));
     removeDesignElementChip(chatId, chip.id);
@@ -64,7 +66,7 @@ export function DesignElementChips({
       {chips.length > 0 ? (
         <ul ref={listRef} aria-label="Design elements for Aiden" className="mb-1.5 flex flex-wrap gap-2 px-1.5">
           {chips.map((chip, index) => {
-            const label = designChipLabel(chip);
+            const label = labels[index]!;
             return (
               <li
                 key={chip.id}
