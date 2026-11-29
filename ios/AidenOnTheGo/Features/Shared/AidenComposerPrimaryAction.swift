@@ -143,12 +143,12 @@ struct AidenComposerPrimaryAction: View {
     var onTalkTap: () -> Void = {}
     var onHoldBegan: () -> Void = {}
     var onHoldEnded: () -> Void = {}
+    /// Dictation without a hold, offered to VoiceOver as an action on Talk.
+    var onDictate: (() -> Void)? = nil
     /// The surface's own VoiceOver name for Send ("Send message") or Stop
     /// ("Stop response"), in place of the plain one.
     var sendLabel: String? = nil
     var stopLabel: String? = nil
-    /// Dictation without a hold, offered to VoiceOver as an action on Talk.
-    var onDictate: (() -> Void)? = nil
     /// What a tap on Talk does, said the surface's way ("New voice chat"),
     /// and its hint; the hold is added to the hint.
     var talkLabel: String? = nil
