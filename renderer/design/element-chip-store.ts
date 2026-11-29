@@ -60,6 +60,9 @@ export function designElementChipRoom(chatId: string, workspaceId: string, chip:
 
 /** Adds a chip; "already" when the same frame and selector is in the list, "full" at the cap. */
 export function addDesignElementChip(chatId: string, workspaceId: string, chip: DesignElementChip, cropDataUrl?: string): "added" | "already" | "full" {
+  // A send in flight from another workspace can't come back into this one,
+  // even when the chat has no chips left to say which workspace it was in.
+  forgetInFlight(chatId, (send) => send.workspaceId === undefined || send.workspaceId === workspaceId);
   let entry = chats.get(chatId);
   if (entry && entry.workspaceId !== undefined && entry.workspaceId !== workspaceId) {
     // Chips from another workspace name frames this one doesn't have.

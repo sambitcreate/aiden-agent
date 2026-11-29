@@ -537,6 +537,16 @@ test("the app stopping under an open inspector closes it, rather than outlining 
   assert.equal(document.querySelector("[data-design-inspect-outline]"), null);
 });
 
+test("the app stopping while the first inspect is still waiting closes it, rather than leaving a Try again that can't work", async () => {
+  const { region } = await mountApp(undefined, () => null);
+  region.focus();
+  key(region, "KeyX");
+  await clickToInspect();
+  assert.ok(inspector()?.textContent?.includes("Inspecting…"), "waiting for the page");
+  act(() => emitBotTestNotification("designApp:status", snapshot("stopped")));
+  await waitFor(() => assert.equal(inspector(), null), WAIT);
+});
+
 test("on a scrolled page the outline and popover anchor to the element, not the scroll offset; a scroll from before Inspect counts", async () => {
   const { region, page } = await mountApp();
   // The page scrolled before Inspect was turned on.
@@ -809,6 +819,24 @@ test("holding ⌥ over a sibling draws the horizontal and vertical gaps in page 
   assert.deepEqual([sent[0]!.x, sent[0]!.y], [400 * 1.28, 300 * 1.28]);
   await waitFor(() => assert.deepEqual(labels(), ["30", "50"]), WAIT);
   assert.equal(overlay()?.getAttribute("aria-hidden"), "true", "decorative: the numbers are in the popover");
+});
+
+test("a target panned past the canvas's edge is drawn only inside the canvas, never over the Chat pane", async () => {
+  const { summary, at } = await openForMeasure();
+  // Mostly left of the 1000 × 800 canvas region.
+  at.target = { x: -400, y: 350, w: 200, h: 100 };
+  alt(summary, "keyDown");
+  await moveWithAlt("Pricing");
+  await waitFor(() => assert.ok(labels().length > 0), WAIT);
+  const painted = Array.from(overlay()!.querySelectorAll<HTMLElement>(":scope > div"));
+  assert.ok(painted.length > 0);
+  for (const piece of painted) {
+    const left = Number.parseFloat(piece.style.left);
+    const top = Number.parseFloat(piece.style.top);
+    const right = left + Number.parseFloat(piece.style.width);
+    const bottom = top + Number.parseFloat(piece.style.height);
+    assert.ok(left >= 0 && top >= 0 && right <= 1000 && bottom <= 800, `inside the canvas: ${left},${top} → ${right},${bottom}`);
+  }
 });
 
 test("over the parent it draws four edge distances", async () => {

@@ -571,17 +571,19 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
   React.useEffect(() => {
     if (openFrameId !== null && !doc.frames.some((frame) => frame.id === openFrameId)) close();
   }, [doc, openFrameId, close]);
-  // An element's page stopped being live (zoomed out, scrolled away, the app
-  // stopped): its outline and steps would point at nothing.
-  const openOnElement = inspector?.element != null;
+  // The page stopped being live (zoomed out, scrolled away, the app stopped):
+  // the outline, steps and Try again would point at nothing.
+  // Any inspect of a live page: one still waiting, or one that timed out, would
+  // otherwise keep a Try again that can't reach the page. A not-live popover stays.
+  const openOnLive = inspector !== null && !inspector.notLive;
   React.useEffect(() => {
-    if (openFrameId === null || !openOnElement) return;
+    if (openFrameId === null || !openOnLive) return;
     if (!live.has(openFrameId) || !frameProbe(openFrameId)) {
       close();
       return;
     }
     return onFrameProbeGone(openFrameId, () => close());
-  }, [openFrameId, openOnElement, live, close]);
+  }, [openFrameId, openOnLive, live, close]);
 
   // The popover, outline and measure are portalled outside the region, so its
   // inert and invisible don't reach them: hiding the canvas closes them (Inspect stays on).
@@ -691,12 +693,30 @@ function measureSegments(selected: DOMRect, target: DOMRect, gaps: DesignGaps): 
   return segments;
 }
 
-/** Decorative: the popover has the distances to the parent as text (S121). */
-function MeasureOverlay({ selected, target, gaps }: { selected: DOMRect; target: DOMRect; gaps: DesignGaps }) {
+/** A segment cut to the canvas region, or null when none of it is inside. */
+function clipSegment(segment: Segment, region: Clipped): Segment | null {
+  if (segment.vertical) {
+    if (segment.x < region.left || segment.x > region.right) return null;
+    const start = Math.max(segment.y, region.top);
+    const end = Math.min(segment.y + segment.length, region.bottom);
+    return end > start ? { ...segment, y: start, length: end - start } : null;
+  }
+  if (segment.y < region.top || segment.y > region.bottom) return null;
+  const start = Math.max(segment.x, region.left);
+  const end = Math.min(segment.x + segment.length, region.right);
+  return end > start ? { ...segment, x: start, length: end - start } : null;
+}
+
+/** Decorative: the popover has the distances to the parent as text (S121). Drawn inside the canvas region only, as the outline is. */
+function MeasureOverlay({ selected, target, gaps, region }: { selected: DOMRect; target: DOMRect; gaps: DesignGaps; region: Clipped }) {
+  const tint = clipBox(target, region);
+  const segments = measureSegments(selected, target, gaps).flatMap((segment) => clipSegment(segment, region) ?? []);
   return (
     <div aria-hidden="true" data-design-measure="" className="pointer-events-none fixed inset-0 z-40">
-      <div className="absolute rounded-[2px] bg-accent/10" style={{ left: target.left, top: target.top, width: target.width, height: target.height }} />
-      {measureSegments(selected, target, gaps).map((segment, index) => (
+      {tint ? (
+        <div className="absolute rounded-[2px] bg-accent/10" style={{ left: tint.left, top: tint.top, width: tint.right - tint.left, height: tint.bottom - tint.top }} />
+      ) : null}
+      {segments.map((segment, index) => (
         <div
           key={index}
           className="absolute bg-accent"
@@ -741,7 +761,16 @@ function Colour({ value, other }: { value: string | null; other?: boolean }) {
 }
 
 type Clipped = { left: number; top: number; right: number; bottom: number };
-type Placed = { clipped: Clipped | null; measured: { selected: DOMRect; target: DOMRect; gaps: DesignGaps } | null };
+type Placed = { clipped: Clipped | null; measured: { selected: DOMRect; target: DOMRect; gaps: DesignGaps; region: Clipped } | null };
+
+/** A box cut to the canvas region, or null when none of it is inside. */
+function clipBox(box: Clipped | DOMRect, region: Clipped): Clipped | null {
+  const left = Math.max(box.left, region.left);
+  const top = Math.max(box.top, region.top);
+  const right = Math.min(box.right, region.right);
+  const bottom = Math.min(box.bottom, region.bottom);
+  return right > left && bottom > top ? { left, top, right, bottom } : null;
+}
 const NOTHING_PLACED: Placed = { clipped: null, measured: null };
 
 function sameBox(a: Clipped | DOMRect | null | undefined, b: Clipped | DOMRect | null | undefined): boolean {
@@ -753,7 +782,12 @@ function sameBox(a: Clipped | DOMRect | null | undefined, b: Clipped | DOMRect |
 function samePlaced(a: Placed, b: Placed): boolean {
   if (!sameBox(a.clipped, b.clipped)) return false;
   if (!a.measured || !b.measured) return a.measured === b.measured;
-  return sameBox(a.measured.selected, b.measured.selected) && sameBox(a.measured.target, b.measured.target) && a.measured.gaps === b.measured.gaps;
+  return (
+    sameBox(a.measured.selected, b.measured.selected) &&
+    sameBox(a.measured.target, b.measured.target) &&
+    sameBox(a.measured.region, b.measured.region) &&
+    a.measured.gaps === b.measured.gaps
+  );
 }
 
 function InspectLayer({
@@ -847,7 +881,7 @@ function InspectLayer({
       const probe = frameProbe(measure.frameId);
       const selected = probe?.screenRect(element.rect);
       const target = probe?.screenRect(measure.target);
-      return selected && target ? { selected, target, gaps: measure.gaps } : null;
+      return selected && target && region ? { selected, target, gaps: measure.gaps, region: { left: region.left, top: region.top, right: region.right, bottom: region.bottom } } : null;
     })();
     const next: Placed = { clipped, measured };
     setPlaced((previous) => (samePlaced(previous, next) ? previous : next));

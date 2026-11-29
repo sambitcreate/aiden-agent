@@ -140,3 +140,22 @@ test("a failed send from one workspace never puts its chips into the chat's chip
   going.undo();
   assert.equal(peekDesignElementChips(other), null);
 });
+
+test("a chip added in the chat's new workspace before the move is noted stops an older send from coming back", () => {
+  const chatId = freshChat();
+  addDesignElementChip(chatId, "ws-1", chip("a"));
+  const going = takeDesignElementChips(chatId, ["a"])!;
+  // The canvas opens on ws-2 before the chat's metadata says so.
+  assert.equal(addDesignElementChip(chatId, "ws-2", chip("b")), "added");
+  removeDesignElementChip(chatId, "b");
+  going.undo();
+  assert.equal(peekDesignElementChips(chatId), null, "the ws-1 chip doesn't come back into the ws-2 chat");
+
+  // A send from the same workspace still comes back after an add.
+  const same = freshChat();
+  addDesignElementChip(same, "ws-1", chip("c"));
+  const sending = takeDesignElementChips(same, ["c"])!;
+  addDesignElementChip(same, "ws-1", chip("d"));
+  sending.undo();
+  assert.deepEqual(ids(same), ["d", "c"]);
+});
