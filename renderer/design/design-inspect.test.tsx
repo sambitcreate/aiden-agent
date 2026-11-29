@@ -10,6 +10,7 @@ import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
+import { openLayer } from "../lib/layer-stack";
 import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import { DesignCanvasRegion } from "./design-canvas-region";
 import { clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
@@ -533,3 +534,205 @@ test("frames can't be dragged while inspecting, and can again after", async () =
   assert.equal(nodeOf("Pricing").classList.contains("draggable"), true);
 });
 
+// ── Measure (S121) ──
+
+/** The page's answers, with `measure-at` answered from what the test points at. */
+function measuringAnswer(at: { target: { x: number; y: number; w: number; h: number } | null; contains: boolean }): Answer {
+  const inspect = componentAnswer();
+  return (command) =>
+    command.type === "measure-at" ? { type: "measured", requestId: command.requestId, target: at.target, contains: at.contains } : inspect(command);
+}
+
+async function openForMeasure(options: { composer?: boolean; doc?: DesignCanvas } = {}) {
+  const at: { target: { x: number; y: number; w: number; h: number } | null; contains: boolean } = { target: null, contains: false };
+  const mounted = await mountApp(options.doc, measuringAnswer(at), {}, { composer: options.composer ?? false });
+  mounted.region.focus();
+  key(mounted.region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()?.querySelector("dl")), WAIT);
+  const summary = inspector()!.querySelector("h2")!;
+  await waitFor(() => assert.equal(document.activeElement === summary, true), WAIT);
+  return { ...mounted, at, summary };
+}
+
+const alt = (target: Element | Window, type: "keyDown" | "keyUp", init: Record<string, unknown> = {}) =>
+  // fireEvent returns false when the event was default-prevented.
+  !fireEvent[type](target, { key: "Alt", code: "AltLeft", altKey: type === "keyDown", ...init });
+const measures = (page: { sent: Command[] }) => page.sent.filter((command) => command.type === "measure-at");
+const labels = () => Array.from(document.querySelectorAll("[data-design-measure] [data-measure-label]")).map((label) => label.textContent).sort();
+const overlay = () => document.querySelector("[data-design-measure]");
+async function moveWithAlt(title: string, at = { clientX: 400, clientY: 300 }, altKey = true) {
+  fireEvent.mouseMove(nodeOf(title), { ...at, altKey });
+  await flush();
+}
+
+test("holding ⌥ over a sibling draws the horizontal and vertical gaps in page pixels", async () => {
+  const { summary, page, at } = await openForMeasure();
+  at.target = { x: 410, y: 350, w: 100, h: 100 };
+  assert.equal(alt(summary, "keyDown"), true, "the bare Alt is default-prevented");
+  await moveWithAlt("Pricing");
+  const sent = measures(page);
+  assert.equal(sent.length, 1);
+  assert.deepEqual([sent[0]!.x, sent[0]!.y], [400 * 1.28, 300 * 1.28]);
+  await waitFor(() => assert.deepEqual(labels(), ["30", "50"]), WAIT);
+  assert.equal(overlay()?.getAttribute("aria-hidden"), "true", "decorative: the numbers are in the popover");
+});
+
+test("over the parent it draws four edge distances", async () => {
+  const { summary, at } = await openForMeasure();
+  at.target = { x: 16, y: 96, w: 368, h: 260 };
+  at.contains = true;
+  alt(summary, "keyDown");
+  await moveWithAlt("Pricing");
+  await waitFor(() => assert.deepEqual(labels(), ["24", "24", "24", "36"]), WAIT);
+});
+
+test("releasing ⌥, leaving the frame or closing the popover clears it", async () => {
+  const { summary, at } = await openForMeasure();
+  at.target = { x: 410, y: 350, w: 100, h: 100 };
+  const draw = async () => {
+    alt(document.activeElement ?? summary, "keyDown");
+    await moveWithAlt("Pricing");
+    await waitFor(() => assert.ok(overlay()), WAIT);
+  };
+  await draw();
+  assert.equal(alt(summary, "keyUp"), true, "the bare Alt keyup is default-prevented too");
+  await flush();
+  assert.equal(overlay(), null, "released");
+  await draw();
+  fireEvent.mouseLeave(nodeOf("Pricing"));
+  await flush();
+  assert.equal(overlay(), null, "left the frame");
+  await draw();
+  key(summary, "Escape", { key: "Escape" });
+  await waitFor(() => assert.equal(inspector() === null, true), WAIT);
+  assert.equal(overlay(), null, "closed");
+});
+
+test("over another frame nothing is drawn and nothing is posted to it", async () => {
+  const file: DesignFrame = { id: "page-2", kind: "file", title: "Hero", x: 700, y: 0, w: 280, h: 200, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const { summary, at, page } = await openForMeasure({ doc: canvasWith(appFrame(), file) });
+  at.target = { x: 410, y: 350, w: 100, h: 100 };
+  const hero = standIn(document.querySelector<HTMLIFrameElement>('iframe[data-frame-id="page-2"]')!, "aiden-design:", () => () => undefined);
+  alt(summary, "keyDown");
+  await moveWithAlt("Hero", { clientX: 800, clientY: 100 });
+  await flush();
+  assert.equal(measures(hero).length, 0);
+  assert.equal(measures(page).length, 0);
+  assert.equal(overlay(), null);
+});
+
+test("the popover's To parent row reads the four numbers with px; an overflowing child shows a minus; body has no row", async () => {
+  const { answerWith, page } = await openForMeasure();
+  const row = () => {
+    const name = Array.from(inspector()!.querySelectorAll("dt")).find((dt) => dt.textContent === "To parent");
+    return name ? name.nextElementSibling?.textContent : null;
+  };
+  assert.equal(row(), "top 24 px, right 24 px, bottom 24 px, left 24 px");
+  answerWith(componentAnswer({ rect: { x: 0, y: 120, w: 400, h: 200 } }));
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "First child" }));
+  await waitFor(() => assert.equal(row(), "top 24 px, right −16 px, bottom 24 px, left −16 px"), WAIT);
+  answerWith(componentAnswer({ tag: "body", parentRect: undefined, source: undefined }));
+  fireEvent.click(within(inspector()!).getByRole("button", { name: "Parent" }));
+  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, body"), WAIT);
+  assert.equal(row(), null);
+  assert.equal(page.sent.filter((command) => command.type === "inspect-step").length, 2);
+});
+
+test("bare Alt on window is default-prevented only while the popover is open: not before, not after it closes, Inspect turns off or the canvas unmounts", async () => {
+  const { region, summary } = await openForMeasure();
+  assert.equal(alt(summary, "keyDown"), true);
+  assert.equal(alt(summary, "keyUp"), true);
+  key(summary, "Escape", { key: "Escape" });
+  await waitFor(() => assert.equal(inspector() === null, true), WAIT);
+  assert.equal(alt(window, "keyDown"), false, "closed");
+  assert.equal(alt(window, "keyUp"), false);
+
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()), WAIT);
+  assert.equal(alt(window, "keyDown"), true, "open again");
+  // Focus moving to the canvas closes the popover, then V turns Inspect off.
+  region.focus();
+  await flush();
+  key(region, "KeyV");
+  await flush();
+  assert.equal(pressed("Inspect"), "false");
+  assert.equal(alt(window, "keyDown"), false, "Inspect is off");
+
+  key(region, "KeyX");
+  await clickToInspect();
+  await waitFor(() => assert.ok(inspector()), WAIT);
+  assert.equal(alt(window, "keyDown"), true);
+  cleanup();
+  assert.equal(alt(window, "keyDown"), false, "unmounted");
+});
+
+test("a bare Alt from the composer textarea is neither default-prevented nor tracked", async () => {
+  const { page, at } = await openForMeasure({ composer: true });
+  at.target = { x: 410, y: 350, w: 100, h: 100 };
+  const composer = screen.getByRole("textbox", { name: "Composer" });
+  composer.focus();
+  assert.equal(alt(composer, "keyDown"), false);
+  await moveWithAlt("Pricing");
+  assert.equal(measures(page).length, 0);
+  assert.equal(alt(composer, "keyUp"), false);
+});
+
+test("with the canvas inert behind the stacked Chat pane, a bare Alt is neither default-prevented nor tracked", async () => {
+  const { region, page, at } = await openForMeasure();
+  at.target = { x: 410, y: 350, w: 100, h: 100 };
+  region.parentElement!.setAttribute("inert", "");
+  try {
+    assert.equal(alt(window, "keyDown"), false);
+    await moveWithAlt("Pricing");
+    assert.equal(measures(page).length, 0);
+  } finally {
+    region.parentElement!.removeAttribute("inert");
+  }
+});
+
+test("with a dialog or menu open, Alt does nothing to measure", async () => {
+  const { summary, page, at } = await openForMeasure();
+  at.target = { x: 410, y: 350, w: 100, h: 100 };
+  for (const kind of ["modal", "menu"] as const) {
+    const layer = openLayer(kind);
+    try {
+      assert.equal(alt(summary, "keyDown"), false, kind);
+      await moveWithAlt("Pricing");
+      assert.equal(measures(page).length, 0, kind);
+    } finally {
+      layer.close();
+    }
+  }
+});
+
+test("Alt with Ctrl, Meta or Shift held isn't default-prevented", async () => {
+  const { summary } = await openForMeasure();
+  for (const held of ["ctrlKey", "metaKey", "shiftKey"]) {
+    assert.equal(alt(summary, "keyDown", { [held]: true }), false, held);
+    assert.equal(alt(summary, "keyUp", { [held]: true }), false, held);
+  }
+});
+
+test("⌥ never sticks: a window blur, or a keyup a guard skipped, clears it", async () => {
+  const { summary, page, at } = await openForMeasure();
+  at.target = { x: 410, y: 350, w: 100, h: 100 };
+  alt(summary, "keyDown");
+  act(() => {
+    window.dispatchEvent(new window.Event("blur"));
+  });
+  await moveWithAlt("Pricing");
+  assert.equal(measures(page).length, 0, "blur");
+
+  // A menu opened while ⌥ was held: its keyup isn't prevented, but still lets go.
+  alt(summary, "keyDown");
+  const menu = openLayer("menu");
+  try {
+    assert.equal(alt(summary, "keyUp"), false);
+  } finally {
+    menu.close();
+  }
+  await moveWithAlt("Pricing");
+  assert.equal(measures(page).length, 0, "released under a menu");
+  assert.ok(inspector(), "the popover stayed open throughout");
+});

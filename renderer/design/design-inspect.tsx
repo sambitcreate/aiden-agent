@@ -19,13 +19,18 @@ import { APP_DEFAULT_VIEWPORT } from "../shared/design-canvas/app-frame";
 import { elementChipLabel, type DesignElementChip } from "../shared/design-canvas/element-chips";
 import {
   elementReference,
+  measureGaps,
+  toParentGaps,
+  type DesignGaps,
   type DesignInspectedElement,
   type InspectCommand,
   type InspectPx,
   type InspectReply,
   type InspectStep,
 } from "../shared/design-canvas/inspect-values";
-import type { DesignCanvas, DesignFrame } from "../shared/design-canvas/schema";
+import type { DesignCanvas, DesignFrame, DesignRect } from "../shared/design-canvas/schema";
+import { isEditableTarget } from "../canvas/canvas-keys";
+import { hasOpenLayer } from "../lib/layer-stack";
 import type { DesignNode } from "./canvas-adapter-core";
 import { addDesignElementChip } from "./element-chip-store";
 import { frameProbe, onFrameEvent, requestFromFrame } from "./frame-probe";
@@ -65,6 +70,8 @@ type Inspector = {
 };
 
 type CloseReason = "comment" | "plain";
+/** What ⌥ measures from the selected element (S121), in the page's document px. */
+type Measure = { frameId: string; target: DesignRect; gaps: DesignGaps };
 /** What the popover asks a page; the request id is added per request. */
 type InspectAsk = { type: "inspect-at"; x: number; y: number } | { type: "inspect-root" } | { type: "inspect-step"; step: InspectStep };
 
@@ -133,6 +140,7 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
   const [announcement, setAnnouncement] = React.useState("");
   const [capturing, setCapturing] = React.useState(false);
   const [tick, setTick] = React.useState(0);
+  const [measure, setMeasure] = React.useState<Measure | null>(null);
   // Read synchronously by late answers: state lags a render behind.
   const inspectorRef = React.useRef<Inspector | null>(null);
   const closeReason = React.useRef<CloseReason>("plain");
@@ -318,6 +326,94 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
     [announce, chatId, resolveSource, workspaceId],
   );
 
+  // ── Measure with ⌥ (S121) ──
+  const altHeld = React.useRef(false);
+  const measureFrame = React.useRef<number | null>(null);
+  const measureRequest = React.useRef<string | null>(null);
+  /** The pointer's last place over a frame, so pressing ⌥ measures without a move. */
+  const pointer = React.useRef<{ frameId: string; clientX: number; clientY: number } | null>(null);
+  const stopMeasuring = React.useCallback(() => {
+    if (measureFrame.current !== null) cancelAnimationFrame(measureFrame.current);
+    measureFrame.current = null;
+    measureRequest.current = null;
+    setMeasure(null);
+  }, []);
+  const releaseAlt = React.useCallback(() => {
+    altHeld.current = false;
+    stopMeasuring();
+  }, [stopMeasuring]);
+  const measureAt = React.useCallback(
+    (frameId: string, clientX: number, clientY: number) => {
+      const open = inspectorRef.current;
+      const probe = frameProbe(frameId);
+      // Measure stays inside the selected element's page: another frame shows nothing and is asked nothing.
+      if (!altHeld.current || !open?.element || open.frameId !== frameId || !probe) {
+        stopMeasuring();
+        return;
+      }
+      if (measureFrame.current !== null) cancelAnimationFrame(measureFrame.current);
+      measureFrame.current = requestAnimationFrame(() => {
+        measureFrame.current = null;
+        const point = probe.pagePoint(clientX, clientY);
+        if (!point) {
+          stopMeasuring();
+          return;
+        }
+        const requestId = crypto.randomUUID();
+        measureRequest.current = requestId;
+        void requestFromFrame<InspectReply>(frameId, { type: "measure-at", requestId, x: point[0], y: point[1] }, INSPECT_REPLY_TIMEOUT_MS).then((reply) => {
+          if (measureRequest.current !== requestId || !altHeld.current) return;
+          const now = inspectorRef.current;
+          if (reply?.type !== "measured" || !reply.target || !now?.element || now.frameId !== frameId) {
+            setMeasure(null);
+            return;
+          }
+          setMeasure({ frameId, target: reply.target, gaps: measureGaps(now.element.rect, reply.target, reply.contains) });
+        });
+      });
+    },
+    [stopMeasuring],
+  );
+
+  // While the popover is open, ⌥ is tracked on window: the popover's portal sits
+  // outside the canvas, and its layer keeps the canvas's own key handler out.
+  const popoverOpen = active && inspector !== null;
+  React.useEffect(() => {
+    if (!popoverOpen) return;
+    const guarded = (event: KeyboardEvent) =>
+      isEditableTarget(event.target) ||
+      wrapper.current?.closest("[inert]") != null ||
+      hasOpenLayer((layer) => layer.kind === "modal" || layer.kind === "menu");
+    const bareAlt = (event: KeyboardEvent) => event.key === "Alt" && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!bareAlt(event) || event.isComposing || guarded(event)) return;
+      // Releasing a bare Alt would focus the window's menu bar on Linux and Windows.
+      event.preventDefault();
+      if (altHeld.current) return;
+      altHeld.current = true;
+      const last = pointer.current;
+      if (last) measureAt(last.frameId, last.clientX, last.clientY);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== "Alt") return;
+      // Always let go, wherever the keyup lands, so ⌥ never sticks.
+      releaseAlt();
+      if (bareAlt(event) && !guarded(event)) event.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", releaseAlt);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", releaseAlt);
+      releaseAlt();
+    };
+  }, [popoverOpen, wrapper, measureAt, releaseAlt]);
+  // A new selected element measures afresh.
+  const selectedElement = inspector?.element ?? null;
+  React.useEffect(() => stopMeasuring(), [selectedElement, stopMeasuring]);
+
   // ── Pointer and keys on the canvas ──
   const onNodeClick = (event: React.MouseEvent, node: Node): boolean => {
     if (!active) return false;
@@ -356,10 +452,15 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
     const frame = (node as DesignNode).data.frame;
     const probe = inspectable(frame) && liveRef.current.has(frame.id) ? frameProbe(frame.id) : null;
     if (!probe) {
+      pointer.current = null;
       clearHover();
+      stopMeasuring();
       return;
     }
     const { clientX, clientY } = event;
+    pointer.current = { frameId: frame.id, clientX, clientY };
+    if (altHeld.current && !event.altKey) releaseAlt();
+    else if (altHeld.current) measureAt(frame.id, clientX, clientY);
     if (hoverFrame.current !== null) cancelAnimationFrame(hoverFrame.current);
     hoverFrame.current = requestAnimationFrame(() => {
       hoverFrame.current = null;
@@ -418,9 +519,16 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
     if (openFrameId !== null && !doc.frames.some((frame) => frame.id === openFrameId)) close();
   }, [doc, openFrameId, close]);
 
+  const onNodeMouseLeave = () => {
+    pointer.current = null;
+    clearHover();
+    stopMeasuring();
+  };
+
   const layer = (
     <InspectLayer
       inspector={inspector}
+      measure={measure}
       doc={doc}
       tick={tick}
       wrapper={wrapper}
@@ -454,7 +562,7 @@ export function useDesignInspect({ chatId, workspaceId, doc, wrapper, live, onCo
     />
   );
 
-  return { active, setActive, open: inspector !== null, onNodeClick, onPaneClick, onNodeMouseMove, onNodeMouseLeave: clearHover, enter, escape, layer };
+  return { active, setActive, open: inspector !== null, onNodeClick, onPaneClick, onNodeMouseMove, onNodeMouseLeave, enter, escape, layer };
 }
 
 // ── The popover ──
@@ -466,6 +574,75 @@ function px(value: InspectPx | "normal"): string {
 
 function sides(values: readonly InspectPx[]): string {
   return values.every((value) => value === values[0]) ? px(values[0]!) : values.map((value) => (value === null ? "—" : `${Math.round(value)}`)).join(" ");
+}
+
+/** A distance as text, with a real minus sign for a child overflowing its parent. */
+function signedPx(value: number): string {
+  return value < 0 ? `\u2212${-value} px` : `${value} px`;
+}
+
+type Segment = { x: number; y: number; length: number; vertical: boolean; value: number };
+
+/** The lines ⌥ draws between the selected box and the target, on screen, labelled in page px. */
+function measureSegments(selected: DOMRect, target: DOMRect, gaps: DesignGaps): Segment[] {
+  const midX = selected.left + selected.width / 2;
+  const midY = selected.top + selected.height / 2;
+  const across = (from: number, to: number) => ({ start: Math.min(from, to), length: Math.abs(to - from) });
+  if (gaps.kind === "inside") {
+    const top = across(target.top, selected.top);
+    const bottom = across(selected.bottom, target.bottom);
+    const left = across(target.left, selected.left);
+    const right = across(selected.right, target.right);
+    return [
+      { x: midX, y: top.start, length: top.length, vertical: true, value: gaps.top },
+      { x: midX, y: bottom.start, length: bottom.length, vertical: true, value: gaps.bottom },
+      { x: left.start, y: midY, length: left.length, vertical: false, value: gaps.left },
+      { x: right.start, y: midY, length: right.length, vertical: false, value: gaps.right },
+    ];
+  }
+  const segments: Segment[] = [];
+  // Where the boxes share a band, the line runs through its middle; otherwise through the selected box's.
+  const band = (startA: number, endA: number, startB: number, endB: number, fallback: number) => {
+    const start = Math.max(startA, startB);
+    const end = Math.min(endA, endB);
+    return end > start ? (start + end) / 2 : fallback;
+  };
+  if (gaps.horizontal !== null) {
+    const span = target.left >= selected.right ? across(selected.right, target.left) : across(target.right, selected.left);
+    segments.push({ x: span.start, y: band(selected.top, selected.bottom, target.top, target.bottom, midY), length: span.length, vertical: false, value: gaps.horizontal });
+  }
+  if (gaps.vertical !== null) {
+    const span = target.top >= selected.bottom ? across(selected.bottom, target.top) : across(target.bottom, selected.top);
+    segments.push({ x: band(selected.left, selected.right, target.left, target.right, midX), y: span.start, length: span.length, vertical: true, value: gaps.vertical });
+  }
+  return segments;
+}
+
+/** Decorative: the popover has the distances to the parent as text (S121). */
+function MeasureOverlay({ selected, target, gaps }: { selected: DOMRect; target: DOMRect; gaps: DesignGaps }) {
+  return (
+    <div aria-hidden="true" data-design-measure="" className="pointer-events-none fixed inset-0 z-40">
+      <div className="absolute rounded-[2px] bg-accent/10" style={{ left: target.left, top: target.top, width: target.width, height: target.height }} />
+      {measureSegments(selected, target, gaps).map((segment, index) => (
+        <div
+          key={index}
+          className="absolute bg-accent"
+          style={
+            segment.vertical
+              ? { left: segment.x, top: segment.y, width: 1, height: segment.length }
+              : { left: segment.x, top: segment.y, width: segment.length, height: 1 }
+          }
+        >
+          <span
+            data-measure-label=""
+            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-[4px] bg-accent px-1 font-mono text-[11px] leading-4 text-accent-foreground tabular-nums"
+          >
+            {segment.value}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function Row({ name, children }: { name: string; children: React.ReactNode }) {
@@ -491,6 +668,7 @@ function Colour({ value, other }: { value: string | null; other?: boolean }) {
 
 function InspectLayer({
   inspector,
+  measure,
   doc,
   tick,
   wrapper,
@@ -505,6 +683,7 @@ function InspectLayer({
   onCopy,
 }: {
   inspector: Inspector | null;
+  measure: Measure | null;
   doc: DesignCanvas;
   tick: number;
   wrapper: React.RefObject<HTMLDivElement | null>;
@@ -553,6 +732,15 @@ function InspectLayer({
         }
       : null;
 
+  const measured = (() => {
+    if (!measure || !element || capturing || measure.frameId !== inspector?.frameId) return null;
+    const probe = frameProbe(measure.frameId);
+    const selected = probe?.screenRect(element.rect);
+    const target = probe?.screenRect(measure.target);
+    return selected && target ? { selected, target, gaps: measure.gaps } : null;
+  })();
+  const toParent = element ? toParentGaps(element) : null;
+
   const label = element ? inspectedLabel(element) : (frame?.title ?? "Frame");
   const source = sourceText(inspector?.source);
   const values = element?.values;
@@ -584,6 +772,7 @@ function InspectLayer({
             document.body,
           )
         : null}
+      {measured ? createPortal(<MeasureOverlay {...measured} />, document.body) : null}
       <Popover open={inspector !== null} onOpenChange={(open) => (open ? undefined : onClose())} modal={false}>
         <PopoverAnchor virtualRef={virtualRef} />
         {inspector ? (
@@ -668,6 +857,9 @@ function InspectLayer({
                     <Row name="Gap">{`${px(values.box.gap.row)} ${px(values.box.gap.column)}`}</Row>
                     <Row name="Align">{`${values.box.align ?? "—"} · ${values.box.justify ?? "—"}`}</Row>
                     <Row name="Radius">{sides(values.radius)}</Row>
+                    {toParent?.kind === "inside" ? (
+                      <Row name="To parent">{`top ${signedPx(toParent.top)}, right ${signedPx(toParent.right)}, bottom ${signedPx(toParent.bottom)}, left ${signedPx(toParent.left)}`}</Row>
+                    ) : null}
                     <Row name="Colour">
                       <Colour value={values.color} other={values.otherSpace?.color} />
                     </Row>
