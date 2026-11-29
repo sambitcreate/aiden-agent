@@ -108,7 +108,13 @@ resets the zoom, `+` / `-` zoom, `V` / `H` pick the Select or Hand tool,
 `N` adds a note, `C` turns on the comment tool (a click on an element of a
 live page, a frame or the canvas opens a comment there; `⌥` picks the
 element's parent; in the comment box `↩` saves and `Esc` closes; `Esc` again
-leaves the tool), `F2` renames the selected frame (as does a double-click on
+leaves the tool), `X` turns on Inspect with live apps on (a click on an
+element of a live frame inspects it and `⇧`-click adds it to your message;
+with a frame selected, `↩` inspects its first element; in the inspector `↑`
+goes to the parent, `↓` to the first child and `←` / `→` to the previous and
+next element, holding `⌥` over another element measures to it, `Esc` closes
+the inspector and `Esc` again leaves Inspect; see
+[design mode](design-mode.md#inspect)), `F2` renames the selected frame (as does a double-click on
 its title; `↩` keeps the name, `Esc` cancels), `M` shows the minimap and
 `I` shows or hides the side panel (in its Layers list, `F2` renames a row and
 `⌥↑` / `⌥↓` bring the item forward or send it back; on a row's grip, `Space`

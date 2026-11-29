@@ -1395,4 +1395,23 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-(Filled in during the build.)
+Built 2026-11-29 on `t3/design-mode-v2-p4` (4a only: Tasks 0–14), stacked on 3d (PR #1012), behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`. No PR is open yet. The open questions took the plan's defaults. Builder notes applied: the composer reads `workspace?.id`; `onCloseAutoFocus` falls back from `currentTarget`; `AppExportTimeout` keeps a message matching `/too long/u`; `waitForQuietNetwork` checks `signal.aborted` in its loop; `not-settled` is mapped at the `inspectApp` boundary (`runDesignInspect`) and an AbortError is rethrown; a bare Alt keyup always resets `altHeld`. The note about a stale `bridge-source.test.ts` reference didn't apply here: the file exists on this branch, so its `test:design-mode` entry stays.
+
+Deviations and decisions made while building:
+
+- **The inspect core takes a `page` helpers argument** (`INSPECT_CORE_PAGE_HELPERS`), so both bridges and `design_inspect`'s probe share one copy of the pick core's helpers.
+- **`isAppSourcePath` refuses colons** as well as the plan's list, so a `path:line` can't be smuggled in as a path.
+- **Chips are added after their crop is taken**, so the chip and its picture appear together. Copy reference announces politely in the popover's live region instead of showing a toast.
+- **The outline, popover anchor and measure overlay are fixed-position portals on `body`**, placed through `probe.screenRect`, instead of a React Flow `ViewportPortal`. They stay on top of the canvas chrome and don't scale with the zoom.
+- **One frame-event fan-out.** `frame-probe.ts` gained `onAnyFrameEvent(listener(frameId, event))`. `useDesignComments` no longer keeps its own `message` listener, `pageWindow` or pick and locate maps: picks, locates, hover and highlight all go through the probe.
+- **`elementPlace` adds the frame header for file frames too**, so both kinds share `pagePlace` (scale by `frame.scale` for app frames, by `w / designWidth` for file frames, plus `DESIGN_FRAME_HEADER_PX`, minus the scroll).
+- **`CommentDraft.origin?: "inspect"`** marks a draft the inspector's Comment started, which is what `design_point_used`'s comment action counts.
+- **App frames never auto-resolve.** `changedSince` applies to file frames only; after an `hmr` the canvas waits 250 ms and locates with `keepLost`, then retries once 500 ms later if anything came back lost.
+- **`design_inspect`'s runtime.** `runDesignInspect` in `app-frames/app-inspect.ts` is the `inspectApp` implementation: the running check, the workspace slot, `clearSettled`, the load and probe, then main's source resolution. A load failure maps to `no-page` ("The page didn't load. Check that the route renders, then try again."), and an answer main can't read maps to `unreadable` ("The page's answer couldn't be read."); the plan named both errors but not their sentences. A file frame refuses toward `canvas_inspect`; any other kind answers "design_inspect reads live app frames only.". The 11th call in a turn refuses with "This turn has used its 10 design_inspect calls. Work from what you read, or ask the person to send another message.".
+- **The settle script moved into `app-export-core.ts`** (`APP_EXPORT_SETTLE_SCRIPT`), shared by Download and `design_inspect`. `runningAppOrigin` moved from the handler into `app-frames/running-app-origin.ts`, so both use one check.
+- **`formatDesignInspectAnswer` takes the `target`**, so a no-match answer names the selector or point. The probe takes a `maxBytes` parameter (64 KiB in production), so its trimming is testable with a small limit.
+- **`designCanvas:pointUsed` is strict:** the request must be exactly `{action}`; anything else is dropped. It never throws, even for a Bot's chat.
+- **The live prompt line and the skill.** `LIVE_DESIGN_MODE_PROMPT_SECTION` names `design_inspect` statically, because it is offered exactly where `design_app` is. The live skill's new "Pointing and checking" section opens its `design_inspect` line with "When design_inspect is among your tools", as the other live lines do for `design_app`.
+
+Native clients (Task 13): no Remote, projection or native contract changed (`git diff origin/t3/design-mode-v2-p3d -- main/services/aiden-remote* main/services/visible-chat-projection.ts renderer/shared/browser-element-grab.ts ios android` is empty). "Design elements.txt" is an ordinary `text` attachment, like "Design comments.txt", so iOS and Android render it through their existing attachment rows.
+

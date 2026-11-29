@@ -1,6 +1,6 @@
 # Design mode v2: the live app canvas
 
-Status: approved by the owner, 2026-11-23. Pre-build checks recorded in §11, and the PR split revised in §8. Phase 1a is in progress; its plan is [`2026-11-23-design-mode-v2-p1a-workspace-canvas.md`](../plans/2026-11-23-design-mode-v2-p1a-workspace-canvas.md). Phase 2a (app detection) is built from [`2026-11-24-design-mode-v2-p2a-app-detection.md`](../plans/2026-11-24-design-mode-v2-p2a-app-detection.md); its decisions are S19–S24. Phase DM (DESIGN.md) is built from [`2026-11-24-design-mode-v2-dm-design-md.md`](../plans/2026-11-24-design-mode-v2-dm-design-md.md) behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`; its decisions are S33–S44. Phase 2b (the dev server process) is built from [`2026-11-24-design-mode-v2-p2b-dev-server.md`](../plans/2026-11-24-design-mode-v2-p2b-dev-server.md) behind the same flag; its decisions are S25–S32. Phase 2c (app status, logs and attaching) is built from [`2026-11-24-design-mode-v2-p2c-app-status.md`](../plans/2026-11-24-design-mode-v2-p2c-app-status.md) behind the same flag; its decisions are S45–S56. Phase 3a (live app frames) is built from [`2026-11-24-design-mode-v2-p3a-live-frames.md`](../plans/2026-11-24-design-mode-v2-p3a-live-frames.md) behind the same flag; its decisions are S57–S77, with S75's focus guard decided on 2026-11-27. The two gaps found in its E2E were decided the same day: Blink's `BlockingFocusWithoutUserActivation` stops a page's `focus()` loop (S75), and a redirect out is refused with a toast and the frame put back (S1). Phase 3b (routes and skill) is built from [`2026-11-27-design-mode-v2-p3b-routes-skill.md`](../plans/2026-11-27-design-mode-v2-p3b-routes-skill.md) behind the same flag; its decisions are S78–S88. Phase 3c (viewports and actions) is built from [`2026-11-27-design-mode-v2-p3c-viewports-actions.md`](../plans/2026-11-27-design-mode-v2-p3c-viewports-actions.md) behind the same flag; its decisions are S89–S101. Phase 3d (mock apps) is built from [`2026-11-27-design-mode-v2-p3d-mock-apps.md`](../plans/2026-11-27-design-mode-v2-p3d-mock-apps.md) behind the same flag; its decisions are S102–S116. Phase 4 (see and point) is planned in [`2026-11-29-design-mode-v2-p4-see-and-point.md`](../plans/2026-11-29-design-mode-v2-p4-see-and-point.md), split into 4a (Inspect and point, planned in full), 4b (feedback) and 4c (board tools); its decisions are S117–S149, all proposed (revised after the round-1 plan review). Builds on [Design mode v1](2026-10-31-design-mode-design.md) (P0–P5 shipped, on by default). Project memory: `.memory/design-mode.md`.
+Status: approved by the owner, 2026-11-23. Pre-build checks recorded in §11, and the PR split revised in §8. Phase 1a is in progress; its plan is [`2026-11-23-design-mode-v2-p1a-workspace-canvas.md`](../plans/2026-11-23-design-mode-v2-p1a-workspace-canvas.md). Phase 2a (app detection) is built from [`2026-11-24-design-mode-v2-p2a-app-detection.md`](../plans/2026-11-24-design-mode-v2-p2a-app-detection.md); its decisions are S19–S24. Phase DM (DESIGN.md) is built from [`2026-11-24-design-mode-v2-dm-design-md.md`](../plans/2026-11-24-design-mode-v2-dm-design-md.md) behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`; its decisions are S33–S44. Phase 2b (the dev server process) is built from [`2026-11-24-design-mode-v2-p2b-dev-server.md`](../plans/2026-11-24-design-mode-v2-p2b-dev-server.md) behind the same flag; its decisions are S25–S32. Phase 2c (app status, logs and attaching) is built from [`2026-11-24-design-mode-v2-p2c-app-status.md`](../plans/2026-11-24-design-mode-v2-p2c-app-status.md) behind the same flag; its decisions are S45–S56. Phase 3a (live app frames) is built from [`2026-11-24-design-mode-v2-p3a-live-frames.md`](../plans/2026-11-24-design-mode-v2-p3a-live-frames.md) behind the same flag; its decisions are S57–S77, with S75's focus guard decided on 2026-11-27. The two gaps found in its E2E were decided the same day: Blink's `BlockingFocusWithoutUserActivation` stops a page's `focus()` loop (S75), and a redirect out is refused with a toast and the frame put back (S1). Phase 3b (routes and skill) is built from [`2026-11-27-design-mode-v2-p3b-routes-skill.md`](../plans/2026-11-27-design-mode-v2-p3b-routes-skill.md) behind the same flag; its decisions are S78–S88. Phase 3c (viewports and actions) is built from [`2026-11-27-design-mode-v2-p3c-viewports-actions.md`](../plans/2026-11-27-design-mode-v2-p3c-viewports-actions.md) behind the same flag; its decisions are S89–S101. Phase 3d (mock apps) is built from [`2026-11-27-design-mode-v2-p3d-mock-apps.md`](../plans/2026-11-27-design-mode-v2-p3d-mock-apps.md) behind the same flag; its decisions are S102–S116. Phase 4 (see and point) is planned in [`2026-11-29-design-mode-v2-p4-see-and-point.md`](../plans/2026-11-29-design-mode-v2-p4-see-and-point.md), split into 4a (Inspect and point), 4b (feedback) and 4c (board tools). 4a is built behind the same flag (2026-11-29); its decisions S117–S128 and S142–S149 are recorded below as the Phase 4a amendments, with the deviations in the plan's As built. 4b's and 4c's decisions (S129–S141) are still proposed. Builds on [Design mode v1](2026-10-31-design-mode-design.md) (P0–P5 shipped, on by default). Project memory: `.memory/design-mode.md`.
 
 ## 1. Intent
 
@@ -297,6 +297,7 @@ Without Node, design mode still opens. Notes, shapes, flows, images and existing
 ### 6.4 See and point
 
 **6.4.1 Inspector (Inspect tool, X)**
+- *As amended for 4a (S118, S119, S120, S122, S146, S148): a canvas tool exclusive with Comment and drawing, on live frames only, picking from the canvas without entering; colours as hex from rgb, srgb, oklch and oklab; sources resolved by main; token names wait for Phase 5.*
 - A new tool in the toolbar, separate from Comment. **Comment stays on C, unchanged.**
 - It reuses the Comment tool's pick machinery (hover outline, `pick-at`), but its result is a popover anchored to the element.
 - It shows:
@@ -314,9 +315,10 @@ Without Node, design mode still opens. Notes, shapes, flows, images and existing
   - **Copy reference**.
 - ⇧-click with Inspect adds a chip directly.
 
-**6.4.2 Measure.** With Inspect active, hold ⌥ to show distances from the selected element to the hovered one, or to the parent edges. ⌥S keeps a measurement as a canvas mark that `canvas_read` lists.
+**6.4.2 Measure.** With Inspect active, hold ⌥ to show distances from the selected element to the hovered one, or to the parent edges. ⌥S keeps a measurement as a canvas mark that `canvas_read` lists. *As amended for 4a (S121): inside one frame only; ⌥S kept measurements move to 4c.*
 
 **6.4.3 Element chips**
+- *As amended for 4a (S123, S124, S144, S145): at most 8 per chat in memory, sent as "Design elements.txt" plus pictures, back on a failed send, cleared when design mode is confirmed off or the workspace changes.*
 - An Inspect click with ⇧ (or Ask Aiden) adds a chip above the composer: component name, route, viewport, selector, `file:line` and a crop picture.
 - On send they become an `<attached-design-elements>` block, modelled on `<attached-design-comments>` with the same data-not-instructions guard.
 - Chips clear after send. Unlike comments they are not stored on the canvas.
@@ -346,7 +348,7 @@ Without Node, design mode still opens. Notes, shapes, flows, images and existing
   - `canvas_read` lists app frames with route, viewport, live state, errors and blocked count. As built (S85): `device`, `variantOf` (by id) and `label` on place; `route`, the viewport, `device` and `label` on update, keeping scale; `blocked` is a count only, and errors move to Phase 4.
   - `design_app {action: "routes", root?}` lists an app's routes (S82).
   - `canvas_read {snapshot: true}` is unchanged.
-- New tool: `design_inspect {frameId, selector | point}`, which returns the inspector values and source, so Aiden can check its own work. It replaces v1's page-inspect paths for app frames; `file` frames keep the v1 behaviour.
+- New tool: `design_inspect {frameId, selector | point}`, which returns the inspector values and source, so Aiden can check its own work. It replaces v1's page-inspect paths for app frames; `file` frames keep the v1 behaviour. *As amended for 4a (S126, S147): app frames only, `limit` 1–5, a fresh load in an export-registered hidden window, one at a time per workspace, 10 per turn, 30 s, page-reported output fenced as data with only resolved sources, no picture, offered only where `design_app` is.*
 - **Where Aiden's work lands (S84, rewritten in 3b):**
   - Every placement (the tool, written routes and entry) goes on the page the turn resolves, in S18's order: the page shown this turn, then the message's page, then the chat's kept view, then its claimed page (`chatPages[chatId]`), then the first page.
   - A tool call that names a page uses that page.
@@ -478,7 +480,7 @@ Aiden follows the tokens as normative values and the prose as guidance.
 Registry additions, each with a docs row and a test. No paths, routes, URLs or names. Each event lands in the PR of the phase that introduces its feature, not in Phase 7.
 - `design_app_started {framework, manager, outcome: running|crashed|failed}`
 - `design_app_frame_added {source: person|aiden, device_bucket}` (3b, S88: `phone` ≤ 480, `tablet` 481–1023, `laptop` 1024–1439, `desktop` ≥ 1440, from four call sites, each after commit; 3c, S100, adds Add view at width and Duplicate page as variant as call sites 5 and 6)
-- `design_point_used {action: inspect|ask|comment}`
+- `design_point_used {action: inspect|ask|comment}` (4a, S127: from main through `designCanvas:pointUsed`; inspect once per activation that inspected something, ask per chip added, comment per comment saved from the inspector; nothing from `design_inspect`)
 - `design_drift_checked {count_bucket}`
 - `design_direction_adopted {}`
 - `design_md_drafted {source: app|mock}` and `design_md_linted {errors_bucket, warnings_bucket}`
@@ -532,7 +534,9 @@ Each row is one PR that leaves main shippable. A plan is written before each PR'
 | 3c | Viewports and actions | §6.3.8–6.3.9: edge-drag reflow and breakpoint ticks, device menu, Add view at width, ⌘D variant, delete page to Trash | 3a | M |
 | 3d | Mock apps | §6.8: `resources/design-app-template/` with its starter `DESIGN.md` and `theme.css` (moved from DM, S6), the two ask-first flows, stubs and aliases for `react-nonweb`, Node-missing and install-failed states, and the v1 mockup path removed (`design-system.ts`, `design-system-offers.ts`, the skill text; moved from 3b, S6) | 3b, DM | L |
 | DM | DESIGN.md | §6.9: pinned `@google/design.md/linter`, lookup and `apps[].designMd`, cached lint, `design_system` tool (outputs fenced as data, S11), prompt line, Draft DESIGN.md flow, `design_md_*` events | 2a (lands before 3b) | L |
-| 4 | See and point | §6.4: Inspect (X), measure, element chips, change toasts, error frames with Fix with Aiden, ⌘F, minimap, Tidy up, Copy as image, `design_inspect`, `design_point_used` event | 3a (can run beside 3b) | L |
+| 4a | Inspect and point | §6.4.1–6.4.3, §6.5: Inspect (X), measure with ⌥, element chips, element comments on live app frames, `design_inspect`, `design_point_used` event (S117) | 3d | L |
+| 4b | Feedback | §6.4.4–6.4.5: change toasts, error frames with Fix with Aiden, log lines, `canvas_read` errors | 4a | M |
+| 4c | Board tools | §6.4.6, §6.4.2's ⌥S: ⌘F, Tidy up, Copy as image, kept measurements (the minimap already ships) | 4a (can run beside 4b) | M |
 | 5 | Explore and consistency | §6.6: directions and Adopt, token sources and drift, code drift against DESIGN.md, consistency check, Styles frame, `design_drift_checked` and `design_direction_adopted` events | 3b, DM, 4 | L |
 | 7 | Launch | §6.11: turn the live-app flag on by default (S6), onboarding tile and `DesignModeArt` redraw, final pass over `docs/design-mode.md` and `docs/keyboard.md` | 5 | M |
 | 6 | Component cards | §6.7: spike, own spec, build | independent, last | XL |
@@ -839,3 +843,26 @@ Phase 3b (routes and skill) is built from [`2026-11-27-design-mode-v2-p3b-routes
 - **S114. The tokens offer and design/ HTML (3d; §5.4, §8).** The tokens offer is deleted in both flag states; flag on, no prompt or skill teaches `design/` HTML and written pages don't auto-place; flag off keeps v1's HTML method until Phase 7 deletes it. As built, v1's `design-system-offers.json` and its key are deleted once at startup by `cleanUpRetiredDesignSystemOffers`.
 - **S115. Analytics (3d; §6.10).** `design_app_scaffolded {kind, outcome}`; `design_md_drafted` source `mock`; `design_app_frame_added` call site 7.
 - **S116. Gates (3d; §6.2.4, §6.8).** The gates; `design_app` stays cardless because scaffold has its own card; desktop only; no Remote contract change.
+
+### Phase 4a amendments (2026-11-29)
+
+- **S117 (4a; §8).** Phase 4 ships as 4a (Inspect and point), 4b (feedback) and 4c (board tools), in that order, with 4c allowed beside 4b; the minimap already ships.
+- **S118 (4a; §6.4.1).** Inspect is a canvas tool on X, exclusive with Comment and drawing, picking from the canvas without entering; live frames only, with a not-live state; flag-gated for both kinds.
+- **S119 (4a; §6.4.1).** The core reports raw bounded strings; one parser makes numbers, keywords and hex (rgb, srgb, oklch, oklab, transparent); no token names until Phase 5.
+- **S120 (4a; §6.4.1, S11, S111).** Sources are resolved by main inside the app root, or the workspace for `ws:` stamps, with no links, regular files ≤ 4 MiB and lines checked; only resolved paths are shown or sent; app `picked` drops `sourcePath`.
+- **S121 (4a; §6.4.2).** Measure with ⌥ inside one frame; inside gives edges and apart gives axis gaps; the popover's To parent row is the keyboard and screen-reader path.
+- **S122 (4a; §6.4.1).** The popover: a labelled dialog, the actions, Copy reference's format, step buttons and arrows, Enter starts on a selected frame, ⇧-click adds a chip, stale replies dropped, 2 s timeout.
+- **S123 (4a; §6.4.3).** Chips: in memory per chat, 8 at most, deduplicated, cleared after send and on leaving design mode, back on a failed send, skipped by Steer; sent as "Design elements.txt" plus pictures through the comments' fitter; not browser grabs.
+- **S124 (4a; §6.4.3).** The `<attached-design-elements>` block, its guard line, fields and caps; no html.
+- **S125 (4a; S68, S86).** Element comments on live app frames through the probe; re-anchored on `ready` and `hmr`; no auto-resolve; `data-aiden-comment` in JSX in the live skill.
+- **S126 (4a; §6.5).** `design_inspect`: app frames only; one of selector or point, limit 1–5; a fresh load in an export-registered hidden window, one at a time per workspace, 10 per turn, 30 s; fenced page-reported output with resolved sources; no picture.
+- **S127 (4a; §6.10).** `design_point_used {action}` from main through `designCanvas:pointUsed`; inspect once per activation, ask per chip added, comment per comment saved from the inspector; nothing from Aiden's tool.
+- **S128 (4a; §6.4).** One probe registry for app and file frames, with requests correlated by id and page key, and `ready`/`hmr`/`scroll` passed on as frame events.
+- **S142 (4a; S11, S111).** Page rects in document CSS px; app frames post `scroll`; app `picked` and `anchors` drop `sourcePath`; `isSourceStamp` refuses colons.
+- **S143 (4a; S11, S109).** One `isAppSourcePath`; the resolver refuses hidden, `node_modules`, credential and non-source paths and walks every segment from the workspace's realpath.
+- **S144 (4a; §6.4.3, P4e).** Design attachments belong to the send; a failed send restores only the draft's own attachments.
+- **S145 (4a; §6.4.3).** Chips clear when design mode is confirmed off (the field absent, a broadcast, or a deferred broadcast) or the chat's workspace changes, never on a canvas unmount; hidden and unsent while not confirmed on.
+- **S146 (4a; §6.4.1).** Inspect keeps the selection, owns Enter, focuses its summary, steps with arrows anywhere in the popover, and uses `aria-disabled` at the ends.
+- **S147 (4a; §6.5).** `design_inspect` checks the running origin and clears settled workers, aborts cleanly, queues per workspace across chats, and is offered only with `design_app`.
+- **S148 (4a; §6.4.1).** A 1 s cap on the source fetch that aborts the request; a timeout never closes the popover; `focusCanvas({onlyIfLost})` refocuses only when focus fell away.
+- **S149 (4a; S11).** Page strings are single-line with control and format characters removed; routes come from the canvas document.
