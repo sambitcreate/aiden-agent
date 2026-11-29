@@ -1073,3 +1073,124 @@ test("MCP fetch policy enforces DNS and socket IP guards for public and private 
   assert.equal(enterpriseCalls, 1);
 });
 
+test("MCP fetch policy classifies NAT64 and IPv4-embedded IPv6 addresses consistently for public and private isolation", async () => {
+  const { createMcpFetchPolicy } = await import("./mcp-fetch-policy.js");
+  type LookupCallback = (err: NodeJS.ErrnoException | null, addresses: { address: string; family: number }[]) => void;
+
+  const lookupFrom = (table: Record<string, { address: string; family: number }[]>) =>
+    ((hostname: string, _options: unknown, callback: LookupCallback) => {
+      const entries = table[hostname];
+      if (!entries) {
+        callback(Object.assign(new Error(`ENOTFOUND ${hostname}`), { code: "ENOTFOUND" }), []);
+        return;
+      }
+      callback(null, entries);
+    }) as unknown as typeof import("node:dns").lookup;
+
+  // 1. Public service reached via NAT64 / IPv4-embedded IPv6 blocks private OAuth targets (RFC1918, NAT64-embedded private, ULA).
+  for (const serviceAddress of [
+    "64:ff9b::5db8:d822",
+    "64:ff9b::93.184.216.34",
+    "0064:ff9b:0:0:0:0:5db8:d822",
+    "64:ff9b:1::5db8:d822",
+    "::ffff:5db8:d822",
+  ]) {
+    for (const privateTarget of [
+      { address: "10.0.0.8", family: 4 },
+      { address: "64:ff9b::a00:8", family: 6 },
+      { address: "64:ff9b::10.0.0.8", family: 6 },
+      { address: "64:ff9b:1::a00:8", family: 6 },
+      { address: "fd00::1", family: 6 },
+    ]) {
+      let dispatched = false;
+      const policy = createMcpFetchPolicy({
+        serviceUrl: "https://public-nat64.example/mcp",
+        lookup: lookupFrom({
+          "public-nat64.example": [{ address: serviceAddress, family: 6 }],
+          "private-oauth.example": [privateTarget],
+        }),
+        fetch: async () => {
+          dispatched = true;
+          return Response.json({ ok: true });
+        },
+      });
+      await assert.rejects(
+        policy("https://private-oauth.example/token", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: "grant_type=refresh_token",
+        }),
+        /Could not reach private-oauth\.example/u,
+        `service=${serviceAddress} target=${privateTarget.address}`,
+      );
+      assert.equal(dispatched, false, `private OAuth target ${privateTarget.address} must not dispatch for NAT64 public service ${serviceAddress}`);
+    }
+  }
+
+  // 2. Public service on NAT64 permits NAT64-embedded public OAuth targets, rejects mixed answers, and enforces post-latch rebinding.
+  let nat64Calls = 0;
+  let nat64Dispatched = 0;
+  const nat64PublicPolicy = createMcpFetchPolicy({
+    serviceUrl: "https://public-nat64.example/mcp",
+    lookup: ((hostname: string, _options: unknown, callback: LookupCallback) => {
+      if (hostname === "public-oauth-nat64.example") {
+        callback(null, [{ address: "64:ff9b::5db8:d823", family: 6 }]);
+        return;
+      }
+      if (hostname === "mixed-nat64.example") {
+        callback(null, [{ address: "64:ff9b::5db8:d822", family: 6 }, { address: "64:ff9b::a00:8", family: 6 }]);
+        return;
+      }
+      nat64Calls += 1;
+      callback(null, nat64Calls === 1 ? [{ address: "64:ff9b::5db8:d822", family: 6 }] : [{ address: "64:ff9b::a00:8", family: 6 }]);
+    }) as unknown as typeof import("node:dns").lookup,
+    fetch: async () => {
+      nat64Dispatched += 1;
+      return Response.json({ ok: true });
+    },
+  });
+  assert.equal((await nat64PublicPolicy("https://public-nat64.example/.well-known/oauth-authorization-server")).status, 200);
+  assert.equal((await nat64PublicPolicy("https://public-oauth-nat64.example/.well-known/oauth-authorization-server")).status, 200);
+  assert.equal(nat64Dispatched, 2);
+  await assert.rejects(nat64PublicPolicy("https://mixed-nat64.example/token", { method: "POST", body: "a=1" }), /Could not reach mixed-nat64\.example/u);
+  await assert.rejects(nat64PublicPolicy("https://public-nat64.example/token", { method: "POST", body: "a=1" }), /Could not reach public-nat64\.example/u);
+  assert.equal(nat64Dispatched, 2);
+
+  // 3. Private enterprise service reached via NAT64 allows private OAuth targets while still blocking NAT64-embedded loopback, link-local, and 0.0.0.0/8.
+  let privateNat64Dispatched = 0;
+  const privateNat64Policy = createMcpFetchPolicy({
+    serviceUrl: "https://mcp-nat64.corp.internal/mcp",
+    lookup: lookupFrom({
+      "mcp-nat64.corp.internal": [{ address: "64:ff9b::a00:8", family: 6 }],
+      "sso-nat64.corp.internal": [{ address: "64:ff9b::a00:9", family: 6 }],
+      "sso-v4.corp.internal": [{ address: "10.0.0.9", family: 4 }],
+      "loopback-nat64.corp.internal": [{ address: "64:ff9b::7f00:1", family: 6 }],
+      "loopback-expanded.corp.internal": [{ address: "0064:ff9b:0:0:0:0:7f00:1", family: 6 }],
+      "loopback-local-nat64.corp.internal": [{ address: "64:ff9b:1::7f00:1", family: 6 }],
+      "imds-nat64.corp.internal": [{ address: "64:ff9b::a9fe:a9fe", family: 6 }],
+      "zero-nat64.corp.internal": [{ address: "64:ff9b::1", family: 6 }],
+    }),
+    fetch: async () => {
+      privateNat64Dispatched += 1;
+      return Response.json({ ok: true });
+    },
+  });
+  assert.equal((await privateNat64Policy("https://sso-nat64.corp.internal/.well-known/oauth-authorization-server")).status, 200);
+  assert.equal((await privateNat64Policy("https://sso-v4.corp.internal/.well-known/oauth-authorization-server")).status, 200);
+  assert.equal(privateNat64Dispatched, 2);
+  for (const blockedHost of [
+    "loopback-nat64.corp.internal",
+    "loopback-expanded.corp.internal",
+    "loopback-local-nat64.corp.internal",
+    "imds-nat64.corp.internal",
+    "zero-nat64.corp.internal",
+  ]) {
+    await assert.rejects(
+      privateNat64Policy(`https://${blockedHost}/token`, { method: "POST", body: "a=1" }),
+      new RegExp(`Could not reach ${blockedHost.replace(/\./gu, "\\.")}`, "u"),
+      blockedHost,
+    );
+  }
+  assert.equal(privateNat64Dispatched, 2);
+});
+
