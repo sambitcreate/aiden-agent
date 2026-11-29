@@ -83,7 +83,8 @@ struct AidenUsagePage: View {
                     if let detail = machine.detail {
                         Text(detail)
                     }
-                    Image(systemName: machine.symbol.systemName)
+                    Image(uiImage: machine.label.menuImage)
+                        .renderingMode(.original)
                 }
             }
         } label: {

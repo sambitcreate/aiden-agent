@@ -1,141 +1,5 @@
 import SwiftUI
 
-// MARK: Symbol and colour presentation
-
-extension AidenMachineSymbol {
-    /// What VoiceOver says for the symbol button.
-    var title: String {
-        switch self {
-        case .desktop: String(localized: "Desktop")
-        case .laptop: String(localized: "Laptop")
-        case .mini: String(localized: "Small desktop")
-        case .studio: String(localized: "Tall desktop")
-        case .server: String(localized: "Server rack")
-        case .home: String(localized: "Home")
-        case .work: String(localized: "Work")
-        case .bolt: String(localized: "Bolt")
-        case .flask: String(localized: "Flask")
-        case .moon: String(localized: "Moon")
-        case .star: String(localized: "Star")
-        case .cloud: String(localized: "Cloud")
-        case .game: String(localized: "Game controller")
-        }
-    }
-}
-
-extension AidenMachineColor {
-    /// What VoiceOver says for the colour swatch, so colour is never the only signal.
-    var title: String {
-        switch self {
-        case .blue: String(localized: "Blue")
-        case .teal: String(localized: "Teal")
-        case .green: String(localized: "Green")
-        case .amber: String(localized: "Amber")
-        case .orange: String(localized: "Orange")
-        case .red: String(localized: "Red")
-        case .pink: String(localized: "Pink")
-        case .purple: String(localized: "Purple")
-        case .slate: String(localized: "Slate")
-        }
-    }
-
-    var color: Color { AidenMachineSwatch.color(hex: hex) }
-
-    /// The symbol colour drawn on this fill: whichever of white and black reads better.
-    var glyphColor: Color { AidenMachineSwatch.glyphIsLight(for: self) ? .white : .black }
-}
-
-enum AidenMachineSwatch {
-    private static func components(hex: String) -> (red: Double, green: Double, blue: Double) {
-        var value: UInt64 = 0
-        Scanner(string: hex).scanHexInt64(&value)
-        return (
-            Double((value >> 16) & 0xFF) / 255,
-            Double((value >> 8) & 0xFF) / 255,
-            Double(value & 0xFF) / 255
-        )
-    }
-
-    static func color(hex: String) -> Color {
-        let c = components(hex: hex)
-        return Color(.sRGB, red: c.red, green: c.green, blue: c.blue, opacity: 1)
-    }
-
-    /// WCAG relative luminance.
-    private static func luminance(hex: String) -> Double {
-        func linear(_ channel: Double) -> Double {
-            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
-        }
-        let c = components(hex: hex)
-        return 0.2126 * linear(c.red) + 0.7152 * linear(c.green) + 0.0722 * linear(c.blue)
-    }
-
-    private static func contrast(_ a: Double, _ b: Double) -> Double {
-        (max(a, b) + 0.05) / (min(a, b) + 0.05)
-    }
-
-    static func glyphIsLight(for color: AidenMachineColor) -> Bool {
-        let fill = luminance(hex: color.hex)
-        return contrast(1, fill) >= contrast(0, fill)
-    }
-
-    /// Contrast of the better of white and black against the fill. The fill is the
-    /// same in light and dark, so this holds in both.
-    static func glyphContrast(for color: AidenMachineColor) -> Double {
-        let fill = luminance(hex: color.hex)
-        return max(contrast(1, fill), contrast(0, fill))
-    }
-}
-
-/// A machine's symbol on its colour.
-struct AidenMachineChipImage: View {
-    let symbol: AidenMachineSymbol
-    let color: AidenMachineColor
-    let size: CGFloat
-    var symbolScale: CGFloat = 0.46
-    var cornerRadius = AidenRadius.code
-
-    var body: some View {
-        Image(systemName: symbol.systemName)
-            .symbolRenderingMode(.monochrome)
-            .font(.system(size: size * symbolScale, weight: .semibold))
-            .foregroundStyle(color.glyphColor)
-            .frame(width: size, height: size)
-            .background(color.color, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .accessibilityHidden(true)
-    }
-}
-
-/// One symbol in the editor's grid. The fill says which is picked. Without colour,
-/// an outline does, as on the colours.
-struct AidenMachineSymbolTileFace: View {
-    let symbol: AidenMachineSymbol
-    let color: AidenMachineColor
-    let isSelected: Bool
-    let tileSize: CGFloat
-
-    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
-
-    var body: some View {
-        Image(systemName: symbol.systemName)
-            .font(.title3)
-            .foregroundStyle(isSelected ? color.glyphColor : Color.primary)
-            .frame(maxWidth: .infinity, minHeight: tileSize)
-            .background(
-                isSelected ? color.color : Color(.tertiarySystemFill),
-                in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous)
-            )
-            .overlay {
-                if isSelected && differentiateWithoutColor {
-                    RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous)
-                        .strokeBorder(Color.primary, lineWidth: 2)
-                        .padding(-AidenSpacing.xs)
-                }
-            }
-            .contentShape(Rectangle())
-    }
-}
-
 // MARK: Machine page facts
 
 extension AidenMachineStatus {
@@ -194,8 +58,8 @@ enum AidenMachineDetailFacts {
 // MARK: Machine page
 
 /// One computer: its status, how it's reached, whether it shows in the Inbox,
-/// and Forget, the only destructive action, at the bottom. The name, symbol
-/// and colour change in the edit sheet behind the ••• menu.
+/// and Forget, the only destructive action, at the bottom. The name, device
+/// and finish change in the edit sheet behind the ••• menu.
 struct AidenMachineDetailView: View {
     let instanceId: String
     let coordinator: AidenRemoteCoordinator
@@ -304,7 +168,7 @@ struct AidenMachineDetailView: View {
             AidenMachineEditSheet(
                 name: row.name,
                 ownName: row.ownName,
-                look: AidenMachineLook(symbol: row.symbol, color: row.color),
+                look: AidenMachineLook(kind: row.kind, finish: row.finish),
                 onSave: { name, look in save(name: name, look: look, for: row) },
                 onCancel: { editing = false }
             )
@@ -436,8 +300,8 @@ struct AidenMachineDetailView: View {
         editing = false
         model.setName(instanceId, AidenMachineDetailFacts.nameOverride(saving: name, for: row))
         if let look {
-            if look.symbol != row.symbol { model.setSymbol(instanceId, look.symbol) }
-            if look.color != row.color { model.setColor(instanceId, look.color) }
+            if look.kind != row.kind { model.setKind(instanceId, look.kind) }
+            if look.finish != row.finish { model.setFinish(instanceId, look.finish) }
         }
     }
 

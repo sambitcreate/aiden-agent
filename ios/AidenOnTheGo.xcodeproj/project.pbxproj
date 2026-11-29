@@ -402,6 +402,7 @@
 		FB1D0000000000000000001B /* AidenSearchScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D0000000000000000001C /* AidenSearchScope.swift */; };
 		FB1D0000000000000000001D /* AidenScheduledTaskRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D0000000000000000001E /* AidenScheduledTaskRow.swift */; };
 		FB1D0000000000000000001F /* AidenMachineEditSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000020 /* AidenMachineEditSheet.swift */; };
+		FB1E00000000000000000001 /* AidenMachinePixelArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1E00000000000000000002 /* AidenMachinePixelArt.swift */; };
 		FB1D00000000000000000021 /* AidenScanViewfinder.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000022 /* AidenScanViewfinder.swift */; };
 		FB1D00000000000000000023 /* AidenAudioLevelMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000024 /* AidenAudioLevelMeter.swift */; };
 		FB1D00000000000000000025 /* AidenSkeletonRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1D00000000000000000026 /* AidenSkeletonRow.swift */; };
@@ -877,6 +878,7 @@
 		FB1D0000000000000000001C /* AidenSearchScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSearchScope.swift; sourceTree = "<group>"; };
 		FB1D0000000000000000001E /* AidenScheduledTaskRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenScheduledTaskRow.swift; sourceTree = "<group>"; };
 		FB1D00000000000000000020 /* AidenMachineEditSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenMachineEditSheet.swift; sourceTree = "<group>"; };
+		FB1E00000000000000000002 /* AidenMachinePixelArt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenMachinePixelArt.swift; sourceTree = "<group>"; };
 		FB1D00000000000000000022 /* AidenScanViewfinder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenScanViewfinder.swift; sourceTree = "<group>"; };
 		FB1D00000000000000000024 /* AidenAudioLevelMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenAudioLevelMeter.swift; sourceTree = "<group>"; };
 		FB1D00000000000000000026 /* AidenSkeletonRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AidenSkeletonRow.swift; sourceTree = "<group>"; };
@@ -1398,6 +1400,7 @@
 				FB1D0000000000000000001C /* AidenSearchScope.swift */,
 				FB1D0000000000000000001E /* AidenScheduledTaskRow.swift */,
 				FB1D00000000000000000020 /* AidenMachineEditSheet.swift */,
+				FB1E00000000000000000002 /* AidenMachinePixelArt.swift */,
 				FB1D00000000000000000022 /* AidenScanViewfinder.swift */,
 				FB1D00000000000000000024 /* AidenAudioLevelMeter.swift */,
 				FB1D00000000000000000026 /* AidenSkeletonRow.swift */,
@@ -1904,6 +1907,7 @@
 				FB1D0000000000000000001B /* AidenSearchScope.swift in Sources */,
 				FB1D0000000000000000001D /* AidenScheduledTaskRow.swift in Sources */,
 				FB1D0000000000000000001F /* AidenMachineEditSheet.swift in Sources */,
+				FB1E00000000000000000001 /* AidenMachinePixelArt.swift in Sources */,
 				FB1D00000000000000000021 /* AidenScanViewfinder.swift in Sources */,
 				FB1D00000000000000000023 /* AidenAudioLevelMeter.swift in Sources */,
 				FB1D00000000000000000025 /* AidenSkeletonRow.swift in Sources */,

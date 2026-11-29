@@ -53,8 +53,8 @@ struct AidenMachineRow: Identifiable, Equatable {
     let name: String
     /// The last four characters of the instance ID, when another machine reads the same.
     let identitySuffix: String?
-    let symbol: AidenMachineSymbol
-    let color: AidenMachineColor
+    let kind: AidenMachineKind
+    let finish: AidenMachineFinish
     let isHidden: Bool
     let isSelected: Bool
     let status: AidenMachineStatus
@@ -99,7 +99,7 @@ struct AidenMachineRow: Identifiable, Equatable {
 /// Reads and edits every paired machine. Machine appearance lives in the
 /// preferences store and is never sent to a machine.
 ///
-/// `AidenMachinePreferencesStore.preferences(for:)` assigns a colour the first
+/// `AidenMachinePreferencesStore.preferences(for:)` assigns a finish the first
 /// time it sees a machine. That is a write, and `NavigationLink` builds its
 /// destination as soon as the row does, so nothing here writes while a model
 /// or a view is being built. `register()` does it, from a page's `.task` once
@@ -141,8 +141,8 @@ final class AidenMachinesModel {
                 ownName: connection.installation.name,
                 name: name,
                 identitySuffix: isShared ? String(connection.instanceId.suffix(4)).lowercased() : nil,
-                symbol: appearance.symbol,
-                color: appearance.color,
+                kind: appearance.kind,
+                finish: appearance.finish,
                 isHidden: appearance.isHidden,
                 isSelected: coordinator.defaultInstanceId == connection.instanceId,
                 status: Self.status(of: connection),
@@ -164,7 +164,7 @@ final class AidenMachinesModel {
         machineIDs.contains(instanceId) && !registered.contains(instanceId)
     }
 
-    /// Gives every paired machine its saved appearance, assigning a colour to one
+    /// Gives every paired machine its saved appearance, assigning a finish to one
     /// seen for the first time. Call from model code or `.task`.
     func register() {
         let ids = coordinator.hosts.ordered.map(\.instanceId)
@@ -180,12 +180,12 @@ final class AidenMachinesModel {
         edit(instanceId) { $0.isHidden = hidden }
     }
 
-    func setSymbol(_ instanceId: String, _ symbol: AidenMachineSymbol) {
-        edit(instanceId) { $0.symbol = symbol }
+    func setKind(_ instanceId: String, _ kind: AidenMachineKind) {
+        edit(instanceId) { $0.kind = kind }
     }
 
-    func setColor(_ instanceId: String, _ color: AidenMachineColor) {
-        edit(instanceId) { $0.color = color }
+    func setFinish(_ instanceId: String, _ finish: AidenMachineFinish) {
+        edit(instanceId) { $0.finish = finish }
     }
 
     /// Saves the name this phone shows. Blank text goes back to the machine's own name.
@@ -259,7 +259,7 @@ final class AidenMachinesModel {
 
     /// What the forget confirmation says will happen.
     func forgetMessage(for instanceId: String) -> String {
-        var message = String(localized: "This removes its pairing from this phone, along with its name, symbol and colour here, drafts, queued Bot messages and chats saved on this phone. Nothing is deleted on the computer, and you can pair it again later.")
+        var message = String(localized: "This removes its pairing from this phone, along with its name, device and finish here, drafts, queued Bot messages and chats saved on this phone. Nothing is deleted on the computer, and you can pair it again later.")
         if coordinator.installationStore.installations.count == 1 {
             message += " " + String(localized: "It is your only computer, so you will be asked to pair again.")
         } else if coordinator.defaultInstanceId == instanceId {
@@ -481,7 +481,7 @@ struct AidenMachinesRouteView: View {
     }
 }
 
-/// One machine on the page: symbol, name, state, and what hiding it means.
+/// One machine on the page: its art, name, state, and what hiding it means.
 private struct AidenMachineRowView: View {
     let row: AidenMachineRow
     @Environment(\.aidenPalette) private var palette
@@ -492,7 +492,7 @@ private struct AidenMachineRowView: View {
     var body: some View {
         let stacked = dynamicTypeSize.isAccessibilitySize
         AidenListRowLayout(isStacked: stacked, hasSummary: true, markStyle: .avatar(chipSize)) {
-            AidenMachineChipImage(symbol: row.symbol, color: row.color, size: chipSize)
+            AidenMachineChipImage(kind: row.kind, finish: row.finish, size: chipSize)
         } title: {
             Text(row.name)
                 .font(.body)

@@ -1298,7 +1298,7 @@ final class AidenRemoteCoordinator {
         await AidenBotOutboxStore.shared.purge(instanceId: installationId)
         AidenModelPreferenceStore.shared.purge(instanceID: installationId)
         // A machine that is still paired, such as one pairing again with a new device ID, keeps
-        // the name, symbol and colour the person gave it.
+        // the name, device and finish the person gave it.
         if !installationStore.installations.contains(where: { $0.id == installationId }) {
             machinePreferences.remove(installationId)
         }
