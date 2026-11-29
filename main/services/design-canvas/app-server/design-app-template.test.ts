@@ -257,6 +257,7 @@ test("the dev server serves the alias's files and never a credential file, by na
     "src/renderer/server.key": `${SECRET}\n`,
     // Protected by isProtectedCredentialPath, though no deny glob names it.
     "src/renderer/auth.json": `{"token":"${SECRET}"}\n`,
+    "src/renderer/service-account.json": `{"private_key":"${SECRET}"}\n`,
     "src/renderer/config/client_secret.json": `{"s":"${SECRET}"}\n`,
     "src/renderer/.docker/config.json": `{"auths":"${SECRET}"}\n`,
     "src/other/Thing.tsx": "export const Thing = 1;\n",
@@ -265,7 +266,7 @@ test("the dev server serves the alias's files and never a credential file, by na
   try {
     const alias = path.join(ws.root, "src", "renderer");
     assert.equal((await get(`/@fs${alias}/components/Button.tsx`)).status, 200);
-    for (const rel of [".npmrc", ".env", "server.key", "auth.json", "config/client_secret.json", ".docker/config.json"]) {
+    for (const rel of [".npmrc", ".env", "server.key", "auth.json", "service-account.json", "config/client_secret.json", ".docker/config.json"]) {
       for (const query of ["", "?import", "?raw"]) {
         const answer = await get(`/@fs${alias}/${rel}${query}`);
         assert.equal(answer.status, 403, `${rel}${query}`);
@@ -323,6 +324,14 @@ test("a link inside an alias or the design app is served only when its real path
     // (Vite answers its error page or the SPA's index.html, never the file).
     for (const specifier of ["@app/outside.txt?raw", "@app/outside.txt?import&raw", "@app/linked-dir/notes.ts", "@app/linked-dir/notes.ts?import", "@app/env.txt?import&raw", "@app/other.tsx"]) {
       assert.equal((await get(`/@id/${specifier}`)).text.includes(SECRET), false, `${specifier} is never read`);
+    }
+    // A link made while the server runs is checked on each request too.
+    link("src/renderer/later.txt", path.join(outside, "secret.txt"));
+    link("src/renderer/later-dir", path.join(outside, "dir"));
+    for (const url of [`/@fs${alias}/later.txt`, `/@fs${alias}/later-dir/notes.ts?import`]) {
+      const answer = await get(url);
+      assert.equal(answer.status, 403, url);
+      assert.equal(answer.text.includes(SECRET), false, `${url} is never read`);
     }
     assert.equal((await get(`/@fs${alias}/again.tsx`)).status, 200, "a link to a file in the same alias");
     assert.equal((await get(`/@fs${alias}/shared-format.ts`)).status, 200, "a link to a file in another alias");
