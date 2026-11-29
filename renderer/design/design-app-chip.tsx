@@ -412,13 +412,13 @@ export function DesignAppStatusChip({
   const fixWithAiden = (app: DesignAppStatus) => {
     const workspaceId = snapshot?.workspaceId;
     if (!workspaceId) return;
-    setAnnouncement("");
     void addErrorChip({
       chatId,
       workspaceId,
       chip: { origin: "server", appRoot: app.appRoot, message: serverStoppedSentence(app) },
       ...(app.source === "attached" ? {} : { logs: { appRoot: app.appRoot } }),
-      announce: setAnnouncement,
+      // The same words twice still change the live region, so each press is heard.
+      announce: (text) => setAnnouncement((previous) => (previous === text ? `${text}\u00a0` : text)),
     });
   };
   const items = (app: DesignAppStatus) => {

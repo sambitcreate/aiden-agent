@@ -89,6 +89,8 @@ export function useAppSaveFeedback(input: {
 
     const showToast = (save: Save) => {
       save.toast = null;
+      // The save's window and replies are over: nothing of it is left to cancel.
+      if (save.done === null) saves.delete(save);
       // An error that came after the frame's signal still keeps it out (S170).
       const counted = save.counted.filter((frameId) => {
         const feedback = frameFeedback(frameId);
@@ -134,7 +136,11 @@ export function useAppSaveFeedback(input: {
       if (frames.size === 0) return;
       const save: Save = { frames, from: at - lookBack, until: at + APP_SAVE_WINDOW_MS, counted: [], saved, toast: null, done: null };
       saves.add(save);
-      save.done = setTimeout(() => saves.delete(save), APP_SAVE_WINDOW_MS + APP_SAVE_TOAST_DELAY_MS);
+      // The save stays until its frames' replies are in, and its toast, if one is waiting, has shown.
+      save.done = setTimeout(() => {
+        save.done = null;
+        if (save.toast === null) saves.delete(save);
+      }, EXPECT_TIMEOUT_MS);
       // A signal that came before the broadcast, inside the look-back.
       for (const frameId of frames) {
         const signal = frameFeedback(frameId).lastSignalAt;
@@ -146,7 +152,9 @@ export function useAppSaveFeedback(input: {
         const requestId = `save-${requests}-${Math.random().toString(36).slice(2, 10)}`;
         void requestFromFrame(frameId, { type: "expect-update", requestId, sinceMs: lookBack }, EXPECT_TIMEOUT_MS).then((reply) => {
           if (!saves.has(save) || !reply || reply.type !== "settled" || !reply.changed) return;
-          noteFrameSignal(frameId, "settled", clock());
+          // The bridge answers a page that never went quiet at its own 5 s (S153), which
+          // reaches here just after the window: the answer is about the window, so it counts at its end.
+          noteFrameSignal(frameId, "settled", Math.min(clock(), save.until));
         });
       }
     });

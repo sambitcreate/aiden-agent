@@ -23,7 +23,8 @@ import { constants as fsConstants, watch as fsWatch } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import type { DesignAppSaved } from "../../../../renderer/shared/design-canvas/app-saved.js";
+import { DESIGN_APP_SAVED_LIMITS, type DesignAppSaved } from "../../../../renderer/shared/design-canvas/app-saved.js";
+import { pageText } from "../../../../renderer/shared/design-canvas/page-text.js";
 import type { DesignAppsSnapshot } from "../../../../renderer/shared/design-app.js";
 import { aliasPathShapeRefused, aliasTargetRefused } from "../app-server/mock-app-core.js";
 
@@ -292,8 +293,10 @@ export class DesignAppSaveWatcher {
         }
       }
       if (!current()) return;
-      // Watch each folder once: a root inside another root is left out.
-      const ordered = [candidates[0]!, ...candidates.slice(1).sort((a, b) => a.relative.split("/").length - b.relative.split("/").length)];
+      // Watch each folder once: a root inside another root is left out, the
+      // app's own folder too when an alias holds it. Shallowest first; on a tie the app's folder leads.
+      const depth = (root: Root) => (root.relative === "." ? 0 : root.relative.split("/").length);
+      const ordered = candidates.map((root, index) => ({ root, index })).sort((a, b) => depth(a.root) - depth(b.root) || a.index - b.index).map(({ root }) => root);
       for (const candidate of ordered) {
         if (app.roots.some((kept) => isInsideRelative(kept.relative, candidate.relative))) continue;
         app.roots.push(candidate);
@@ -317,6 +320,8 @@ export class DesignAppSaveWatcher {
   private async walk(app: AppWatch, current: () => boolean, absolute: string, relative: string, depth: number): Promise<boolean> {
     const queue: Array<{ absolute: string; relative: string; depth: number }> = [{ absolute, relative, depth }];
     while (queue.length > 0) {
+      // A failed listing skips its folder, so check here too: a closed app opens nothing.
+      if (!current()) return false;
       const next = queue.shift()!;
       if (app.folders.has(next.absolute)) continue;
       if (app.folders.size >= APP_SAVE_WATCH_LIMITS.folders) {
@@ -343,6 +348,7 @@ export class DesignAppSaveWatcher {
   }
 
   private watchFolder(app: AppWatch, absolute: string, relative: string, depth: number, recursive: boolean): boolean {
+    if (app.closed) return false;
     let handle: WatchHandle;
     try {
       handle = this.watchFn(absolute, { recursive, persistent: false }, (event, filename) => this.event(app, absolute, relative, depth, event, filename));
@@ -410,7 +416,13 @@ export class DesignAppSaveWatcher {
     if (app.closed || stat.isSymbolicLink() || !stat.isDirectory() || app.folders.has(absolute)) return;
     if (depth + 1 > APP_SAVE_WATCH_LIMITS.depth) return;
     const key = keyOf(app.workspaceId, app.appRoot);
-    await this.walk(app, () => !app.closed && this.generations.get(key) === app.generation, absolute, relative, depth + 1);
+    const current = () => !app.closed && this.generations.get(key) === app.generation;
+    try {
+      await this.walk(app, current, absolute, relative, depth + 1);
+    } finally {
+      // Closed meanwhile: nothing this walk opened stays open.
+      if (!current()) this.shut(app);
+    }
   }
 
   private note(app: AppWatch, changed: string | null): void {
@@ -438,7 +450,8 @@ export class DesignAppSaveWatcher {
     const saved: DesignAppSaved = { workspaceId: app.workspaceId, appRoot: app.appRoot, elapsedMs: Math.min(2300, Math.max(0, Math.round(now - burst.first))) };
     if (own.length > 0) {
       const latest = own.reduce((a, b) => (b.at >= a.at ? b : a));
-      const name = latest.path.split("/").pop() ?? "";
+      // One clean line within the contract's cap: a long or odd name never drops the save (S152).
+      const name = pageText(latest.path.split("/").pop() ?? "", DESIGN_APP_SAVED_LIMITS.name) ?? "";
       if (name) saved.own = { name, count: new Set(own.map((write) => write.path)).size };
     }
     this.deps.onSaved(saved);

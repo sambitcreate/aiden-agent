@@ -141,10 +141,14 @@ function useUpdatedDotClear(frameId: string, updated: boolean, content: React.Re
   }, [frameId, updated, content]);
 }
 
-/** A fixed sentence over the frame's last picture: the app isn't live here. */
+/**
+ * A fixed sentence over the frame's last picture: the app isn't live here. Its
+ * surface is the opaque popover surface; over a still-mounted iframe the
+ * iframe is also hidden (S158).
+ */
 export function AppFrameCard({ title, snapshot, children }: { title: string; snapshot: string | undefined; children: React.ReactNode }) {
   return (
-    <div className="relative h-full w-full overflow-hidden rounded-b-button">
+    <div className="relative h-full w-full overflow-hidden rounded-b-button bg-popover">
       <AppFramePicture title={title} snapshot={snapshot} dim />
       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-popover/80 p-4 text-center">{children}</div>
     </div>
@@ -303,7 +307,9 @@ function useAppFrameEvents(
     restoreRef.current = onRestore;
     loadFailedRef.current = onLoadFailed;
   });
-  React.useEffect(() => {
+  // A layout effect, like the bridge's listener: main may tell a failed load the
+  // moment the iframe is in the page, before a passive effect would have subscribed (S159).
+  React.useLayoutEffect(() => {
     if (mountToken === null) return;
     let lastToast = Number.NEGATIVE_INFINITY;
     let pending: string | null = null;
@@ -437,9 +443,8 @@ function crashLogLines(chatId: string, app: DesignAppStatus): Promise<string[]> 
   return lines;
 }
 
-/** The error card's source: main's name for a page error's `at`, resolved once per error (S157). */
-/** 4b (S162, S181): the last error each frame told main, so a remount never repeats it or sends a null it didn't mean. */
-const reportedErrors = new Map<string, string>();
+/** 4b (S162, S181): the last error each frame told main, with its run and route, so a remount never repeats it or sends a null it didn't mean. */
+const reportedErrors = new Map<string, { run: string; route: string; key: string }>();
 /** A report waits this long after the error changes, so a burst of more is one report. */
 export const APP_FRAME_ERROR_REPORT_MS = 250;
 
@@ -448,7 +453,14 @@ export function resetReportedFrameErrorsForTests(): void {
 }
 
 /** Tells main this frame's page or load error for canvas_read, 250 ms after it changes; null only after a non-null. */
-function useReportFrameError(chatId: string, frameId: string, route: string, enabled: boolean, error: DesignAppFrameError | null): void {
+function useReportFrameError(
+  chatId: string,
+  frameId: string,
+  route: string,
+  enabled: boolean,
+  run: string | null,
+  error: DesignAppFrameError | null,
+): void {
   const report: AppFrameErrorReport["error"] =
     enabled && error && error.origin !== "server"
       ? {
@@ -460,19 +472,29 @@ function useReportFrameError(chatId: string, frameId: string, route: string, ena
       : null;
   const key = report === null ? null : JSON.stringify(report);
   React.useEffect(() => {
-    if (!enabled) return;
+    // Main keeps a run's errors only while it runs (S181): nothing is told between runs,
+    // and a new run, or another route, hears the error again.
+    if (!enabled || run === null) return;
     const timer = setTimeout(() => {
       const last = reportedErrors.get(frameId);
-      if (key === null ? last === undefined : last === key) return;
-      if (key === null) reportedErrors.delete(frameId);
-      else reportedErrors.set(frameId, key);
+      const same = last !== undefined && last.run === run && last.route === route;
+      if (key === null) {
+        if (last === undefined) return;
+        reportedErrors.delete(frameId);
+        // Main already forgot an older run's or route's error.
+        if (!same) return;
+      } else {
+        if (same && last.key === key) return;
+        reportedErrors.set(frameId, { run, route, key });
+      }
       const sent = key === null ? null : (JSON.parse(key) as AppFrameErrorReport["error"]);
       void designCanvasApi.reportAppFrameError(chatId, { frameId, route, error: sent }).catch(() => undefined);
     }, APP_FRAME_ERROR_REPORT_MS);
     return () => clearTimeout(timer);
-  }, [enabled, key, chatId, frameId, route]);
+  }, [enabled, run, key, chatId, frameId, route]);
 }
 
+/** The error card's source: main's name for a page error's `at`, resolved once per error (S157). */
 function useErrorSource(chatId: string, frameId: string, error: DesignAppFrameError | null): ErrorCardSource | undefined {
   const at = error?.origin === "page" ? error.at : undefined;
   const key = at ? `${at.path}\n${at.line ?? ""}` : null;
@@ -746,6 +768,15 @@ export function AppFrame({
   const pageLoads = React.useRef(0);
   // 4b (S176): a mount's first ready isn't a save's signal; a reload's is.
   const readies = React.useRef<{ key: string | null; count: number }>({ key: null, count: 0 });
+  // A new route on the same mount starts its count, and its load-and-ready pair, afresh:
+  // its first ready isn't a save (S176), and an old route's half never pairs with the new one's.
+  const pairedRoute = React.useRef(route);
+  React.useLayoutEffect(() => {
+    if (pairedRoute.current === route) return;
+    pairedRoute.current = route;
+    seen.current = { key: null, load: false, ready: false };
+    readies.current = { key: null, count: 0 };
+  }, [route]);
   const viewportWidthRef = React.useRef(viewport.width);
   viewportWidthRef.current = viewport.width;
   // A layout effect: the frame listens from the commit that shows its page, and a route's old listener never outlives
@@ -995,11 +1026,13 @@ export function AppFrame({
         ? { state: "lines", lines: logs.lines }
         : { state: "loading" };
   const cardSource = useErrorSource(chatId, frameId, error);
-  useReportFrameError(chatId, frameId, route, designLive, error);
+  useReportFrameError(chatId, frameId, route, designLive, app?.phase === "running" ? String(app.since) : null, error);
   const sourceLine = cardSource?.state === "found" ? cardSource.text : undefined;
 
   // 4b (S158): one polite announcement per new page or load error, never per "more"; a crash is the chip's (S183).
+  // The same words twice still change the live region, so a second error is heard.
   const [said, setSaid] = React.useState("");
+  const announce = React.useCallback((text: string) => setSaid((previous) => (previous === text ? `${text}\u00a0` : text)), []);
   const announced = React.useRef<string | null>(null);
   const errorKey = error && error.origin !== "server" ? `${error.origin}\n${error.message}` : null;
   React.useEffect(() => {
@@ -1009,9 +1042,8 @@ export function AppFrame({
     }
     if (announced.current === errorKey) return;
     announced.current = errorKey;
-    setSaid(`Error in ${frame.title}`);
-  }, [errorKey, frame.title]);
-  const announce = React.useCallback((text: string) => setSaid((previous) => (previous === text ? `${text}\u00a0` : text)), []);
+    announce(`Error in ${frame.title}`);
+  }, [announce, errorKey, frame.title]);
 
   const workspaceId = snapshotOfApps?.workspaceId;
   const fixWithAiden = (shownError: DesignAppFrameError) => {
@@ -1157,6 +1189,8 @@ export function AppFrame({
                 transform: `scale(${scale})`,
                 transformOrigin: "0 0",
                 opacity: loaded ? 1 : 0,
+                // S158: a card covers the page; it stays mounted for a fix's hmr, but none of it shows through.
+                ...(blocked ? { visibility: "hidden" as const } : {}),
                 colorScheme: dark ? "dark" : "light",
               }}
             />

@@ -9,7 +9,7 @@ import path from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { execFileSync } from "node:child_process";
 
-import type { DesignAppSaved } from "../../../../renderer/shared/design-canvas/app-saved.js";
+import { parseDesignAppSaved, type DesignAppSaved } from "../../../../renderer/shared/design-canvas/app-saved.js";
 import type { DesignAppPhase } from "../../../../renderer/shared/design-app.js";
 import { aliasPathShapeRefused } from "../app-server/mock-app-core.js";
 import { appSaveExcluded, DesignAppSaveWatcher, readMockAliases, type WatchFn } from "./app-save-watch.js";
@@ -37,7 +37,17 @@ function folders(root: string, list: string[]): void {
   for (const folder of list) mkdirSync(path.join(root, folder), { recursive: true });
 }
 
-function harness(options: { platform?: NodeJS.Platform; aliases?: string[]; enabled?: boolean; throwOn?: (folder: string) => string | null } = {}) {
+type Listing = Array<{ name: string; isDirectory: boolean; isSymbolicLink: boolean }>;
+
+function harness(
+  options: {
+    platform?: NodeJS.Platform;
+    aliases?: string[];
+    enabled?: boolean;
+    throwOn?: (folder: string) => string | null;
+    listDirectory?: (folder: string) => Promise<Listing>;
+  } = {},
+) {
   const watches: FakeWatch[] = [];
   const saved: DesignAppSaved[] = [];
   const logs: string[] = [];
@@ -73,6 +83,7 @@ function harness(options: { platform?: NodeJS.Platform; aliases?: string[]; enab
     watch,
     workspaceRoot: async (workspaceId) => (workspaceId === "ws" || workspaceId === "ws-2" ? temp : null),
     readMockAliases: async () => options.aliases ?? [],
+    ...(options.listDirectory ? { listDirectory: options.listDirectory } : {}),
     onSaved: (event) => saved.push(event),
     log: (code) => logs.push(code),
     enabled: () => enabled,
@@ -211,6 +222,16 @@ test("a mock app's aliases are watched; one refused by aliasTargetRefused, outsi
   assert.equal(plain.open().length, 1);
 });
 
+test("an alias that holds the mock app's own folder is watched once, in place of the app's folder", async () => {
+  folders(temp, ["packages/design-app/src", "packages/ui"]);
+  const h = harness({ aliases: ["packages"] });
+  await h.sync([{ appRoot: "packages/design-app", phase: "running", mock: true }]);
+  assert.deepEqual(h.open().map((entry) => path.relative(temp, entry.folder)), ["packages"]);
+  h.open()[0]!.emit("change", "design-app/src/App.tsx");
+  mock.timers.tick(300);
+  assert.equal(h.saved[0]!.appRoot, "packages/design-app");
+});
+
 test("aliases of /etc, C:\\x, a\\..\\b, '', 42, a file, the workspace root itself and a 21st entry are skipped, and the valid ones still load", async () => {
   for (const value of ["/etc", "C:\\x", "C:/x", "a\\..\\b", "", 42, null, "a/../b", "a//b", "x".repeat(513)]) assert.equal(aliasPathShapeRefused(value), true, String(value));
   for (const value of ["src", "src/renderer", "a.b/c"]) assert.equal(aliasPathShapeRefused(value), false, value);
@@ -315,6 +336,25 @@ test("an own write within 3 s names the burst: own {name, count}; an older note 
   assert.deepEqual(h.saved[0]!.own, { name: "B.tsx", count: 2 });
 });
 
+test("an own write with a 200-character or unprintable name still gives a save the canvas accepts", async () => {
+  folders(temp, ["web"]);
+  const h = harness();
+  await h.sync([{ appRoot: "web", phase: "running" }]);
+  const long = `${"n".repeat(200)}.tsx`;
+  h.watcher.noteOwnWrite("ws", `web/src/${long}`);
+  h.open()[0]!.emit("change", `src/${long}`);
+  mock.timers.tick(300);
+  h.watcher.noteOwnWrite("ws", "web/src/\u200b\u202e");
+  h.open()[0]!.emit("change", "src/\u200b\u202e");
+  mock.timers.tick(300);
+  assert.equal(h.saved.length, 2);
+  const [named, unnamed] = h.saved.map((event) => parseDesignAppSaved(JSON.parse(JSON.stringify(event))));
+  assert.ok(named, "the long name is clipped, not the whole save dropped");
+  assert.ok(named.own!.name.startsWith("nnnn") && named.own!.name.length <= 120);
+  assert.ok(unnamed, "a name that cleans to nothing leaves out own");
+  assert.equal(unnamed.own, undefined);
+});
+
 test("elapsedMs is the time since the burst's first event", async () => {
   folders(temp, ["web"]);
   const h = harness();
@@ -363,6 +403,33 @@ test("an app that stops while the Linux walk runs leaves no watcher open", async
   await Promise.all([opening, stopping]);
   for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(h.open().length, 0);
+});
+
+test("on Linux a folder listing that fails after the app stopped opens no watch on the closed app, from a new folder's walk too", async () => {
+  folders(temp, ["web/new/d", "web/new/e"]);
+  let failListing: (() => void) | null = null;
+  const real = async (folder: string): Promise<Listing> => {
+    const { readdir } = await import("node:fs/promises");
+    return (await readdir(folder, { withFileTypes: true })).map((entry) => ({ name: entry.name, isDirectory: entry.isDirectory(), isSymbolicLink: entry.isSymbolicLink() }));
+  };
+  const h = harness({
+    platform: "linux",
+    listDirectory: (folder) => {
+      // The app's own walk sees only `web`; the new folder's walk then waits on `d`.
+      if (folder === path.join(temp, "web")) return Promise.resolve([]);
+      if (folder === path.join(temp, "web/new/d")) return new Promise((_resolve, reject) => (failListing = () => reject(Object.assign(new Error("gone"), { code: "ENOENT" }))));
+      return real(folder);
+    },
+  });
+  await h.sync([{ appRoot: "web", phase: "running" }]);
+  h.open()[0]!.emit("rename", "new");
+  for (let index = 0; index < 10 && !failListing; index += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(failListing, "the new folder's walk is listing d");
+  await h.sync([{ appRoot: "web", phase: "stopped" }]);
+  assert.equal(h.open().length, 0);
+  failListing!();
+  for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(h.open().map((entry) => path.relative(temp, entry.folder)), [], "nothing opened after the stop");
 });
 
 test("flag off: sync opens nothing", async () => {
