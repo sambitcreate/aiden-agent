@@ -35,7 +35,7 @@ The root install is required: without it the build fails with `Could not resolve
 
 ### Verifying the keyed Linux x64 server bundle (`server-bundle.yml`)
 
-When deploying the manual `Build keyed server bundle` workflow artifact (`aiden-server-keyed-linux-x64`, built on `refs/heads/main` with `AIDEN_POSTHOG_PROJECT_KEY`), verify `SHA256SUMS` and both files' SLSA v1 provenance against the approved 40-character `main` commit with `gh` 2.68+ before unpacking or installing the tarball:
+When deploying the manual `Build keyed server bundle` workflow artifact (`aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>`, built on `refs/heads/main` with `AIDEN_POSTHOG_PROJECT_KEY`), verify `SHA256SUMS` and both files' SLSA v1 provenance against the approved 40-character `main` commit with `gh` 2.68+ before unpacking or installing the tarball:
 
 ```bash
 approved_commit=REPLACE_WITH_APPROVED_40_CHARACTER_COMMIT
