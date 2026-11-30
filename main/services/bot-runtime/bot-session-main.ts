@@ -29,7 +29,8 @@ import { createBotPlanLifecycle } from "../bot-plans/lifecycle.js";
 // schedules the background review, and compaction flushes memory and steers
 // its summary.
 
-import { app, BrowserWindow, ipcMain, logger, Notification, powerMonitor } from "../../platform.js";
+import { app, ipcMain, logger, Notification, powerMonitor } from "../../platform.js";
+import { isAidenAppWindowFocused } from "../../windows/bot-bubbles-overlay-registry.js";
 import { requestAppPath } from "../app-navigation.js";
 import { setBotFileToolProtectedRoots, setBotFileToolTemporaryPrivateRoots } from "../bot-file-tool-router.js";
 import { botAccessPrivateRoots, resolveBotAccessTarget } from "./bot-access-target.js";
@@ -132,8 +133,9 @@ import { createBotMemoryReview, type BotMemoryAdmission } from "../bot-memory/re
 import { BOT_MEMORY_TOOL_NAME, botMemoryToolEntry, withBotMemoryIngress } from "../bot-memory/tool.js";
 import { BOT_RECALL_TOOL_NAME, botRecallToolEntry } from "../bot-memory/recall.js";
 
-import { createBotLiveProjection, type BotLiveProjection } from "./live-projection.js";
+import { createBotLiveProjection, projectNewestBotTurnEntries, type BotLiveProjection } from "./live-projection.js";
 import { botIngressAllowsTool, botIngressRefusal, botTurnAttended } from "./bot-tool-policy.js";
+import { botSubagentReplyClocks } from "./bot-subagent-reply-clocks.js";
 
 const MODEL_CACHE_MS = 30_000;
 
@@ -495,7 +497,7 @@ const executionIssues = createBotExecutionIssues(botIssues, spending, {
     const before = await service.state(botId);
     if (before.kind !== "interrupted" || before.blocked) return "moot";
     try {
-      const after = await service.resume(botId, `auto-retry:${claim.id}:${attempt}`);
+      const after = await service.resume(botId, `auto-retry:${claim.id}:${attempt}`, { automatic: true });
       return after.kind === "running" ? "resumed" : after.kind === "interrupted" ? "failed" : "moot";
     } catch {
       return "failed";
@@ -539,7 +541,8 @@ async function reconcileBotPendingKnownCost(claim: BotExecutionClaim):Promise<vo
   const proof=await botRoutineModels.responseCostForDispatch(claim,pending);
   if(proof)await recordKnownBotExecutionCost(spending,proof.dispatch,proof.reportedCostUsd);
 }
-const execution: BotExecutionPort = {
+// Each claim's helper clock is dropped when its reply ends or is dismissed.
+const execution: BotExecutionPort = botSubagentReplyClocks.releasingWith({
   async reconcileResponseCosts(botId,taskId,scopeId) { for(const proof of await botRoutineModels.responseCosts(botId,taskId,scopeId)) await recordKnownBotExecutionCost(spending,proof.dispatch,proof.reportedCostUsd); },
   verifyResponse: async (facts) => Boolean(await botRoutineModels.responseEvidence(facts)),
   async recordKnownResponse(facts, message) { const dispatch = await botRoutineModels.responseEvidence(facts); if (dispatch) await recordKnownBotExecutionResponse(spending, facts.botId, dispatch.dispatchId, message, dispatch, facts.responseDigest); },
@@ -615,7 +618,7 @@ const execution: BotExecutionPort = {
 
     } catch (error) { admission.release(); peerLease?.release(); throw error; }
   },
-};
+});
 
 const helperRuntimeBindings = new WeakMap<ResolvedModelRuntime, { owner: NonNullable<ReturnType<typeof botExecutionScope>>; execution: BotExecutionRuntime }>();
 
@@ -948,7 +951,8 @@ const planLifecycle = createBotPlanLifecycle({
 // A card that opens while no Aiden window is focused also says so in a Mac
 // notification ("Ada needs you to: …"); clicking it opens the Bot's chat.
 const handoffNotifier = createBotHandoffNotifier({
-  isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
+  // A focused bubble mini chat isn't the app in front: the main window may be hidden.
+  isAppFocused: isAidenAppWindowFocused,
   show: ({ title, body, onClick }) => {
     if (!Notification.isSupported()) return;
     const notification = new Notification({ title, body });
@@ -965,7 +969,8 @@ const handoffNotifier = createBotHandoffNotifier({
 watchBotHandoffs(botHandoffs, handoffNotifier);
 
 const accessRequestNotifier = createBotHandoffNotifier({
-  isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
+  // A focused bubble mini chat isn't the app in front: the main window may be hidden.
+  isAppFocused: isAidenAppWindowFocused,
   show: ({ title, body, onClick }) => {
     if (!Notification.isSupported()) return;
     const notification = new Notification({ title, body });
@@ -1050,17 +1055,14 @@ function watchRun(botId: string, state: BotSessionState): void {
     })
     .catch(() => undefined);
   void botLiveProjection()
-    .subscribe(botId, {
-      send: (event) => {
-        run.at = Date.now();
-        if (event.type === "queued") run.queued = event.queued.length;
-        if (event.type === "snapshot") run.queued = event.snapshot.queued.length;
-      },
+    .observeRun(botId, ({ queued }) => {
+      run.at = Date.now();
+      run.queued = queued;
     })
-    .then((subscription) => {
-      run.queued = subscription.snapshot.queued.length;
-      if (watchedRuns.get(botId) === run) run.unsubscribe = () => subscription.unsubscribe();
-      else subscription.unsubscribe();
+    .then((observation) => {
+      run.queued = observation.queued;
+      if (watchedRuns.get(botId) === run) run.unsubscribe = () => observation.unsubscribe();
+      else observation.unsubscribe();
     })
     .catch((error: unknown) => logger.warn("bots", `Bot ${botId} run watch did not start.`, error));
 }
@@ -1102,18 +1104,15 @@ const runWatchdog = createBotRunWatchdog({
 });
 
 /**
- * The claim check on a Bot's newest turn, read from its projected transcript.
- * Connector tools are told by the Bot's real MCP tool names.
+ * The claim check on a Bot's newest turn, read from its bounded descending
+ * turn slice. Connector tools are told by the Bot's real MCP tool names.
  */
 export async function botTurnClaims(botId: string): Promise<{ stepIds: string[]; toolNames: string[] } | undefined> {
-  const subscription = await botLiveProjection().subscribe(botId, { send: () => undefined });
-  try {
-    const connectors = toolSources.mcpToolNames(botId);
-    const result = checkBotTurnClaims(subscription.snapshot.entries, { isConnectorTool: (name) => connectors.has(name) });
-    return result ? { stepIds: result.claimCheck.stepIds, toolNames: result.toolNames } : undefined;
-  } finally {
-    subscription.unsubscribe();
-  }
+  const conversation = await (await botSessionRuntime()).conversation(botId);
+  const entries = await projectNewestBotTurnEntries(conversation);
+  const connectors = toolSources.mcpToolNames(botId);
+  const result = checkBotTurnClaims(entries, { isConnectorTool: (name) => connectors.has(name) });
+  return result ? { stepIds: result.claimCheck.stepIds, toolNames: result.toolNames } : undefined;
 }
 
 /** Keep waiting on a stuck-run card: another full window before asking again. */
@@ -1190,7 +1189,7 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
     onUnpaused: afterBotUnpaused,
     hasPeerSource: async (botId,requestIds)=>(await import("../bot-peers/host-main.js")).botPeerHost.hasSource(botId,requestIds),
     onSourceStop: async (botId, requestIds) => { const peers = await import("../bot-peers/host-main.js"); const owned = await peers.botPeerHost.stopSource(botId,requestIds); peers.wakeBotPeers(); return owned; },
-    beforeDelete: async (botId) => { await (await import("../bot-peers/host-main.js")).botPeerHost.forgetBot(botId); await botRoutineModels.forgetBot(botId); await (await import("../bot-open-work/service-main.js")).botOpenWork.forgetBot(botId); },
+    beforeDelete: async (botId) => { await (await import("../bot-peers/host-main.js")).botPeerHost.forgetBot(botId); await botRoutineModels.forgetBot(botId); await (await import("../bot-open-work/service-main.js")).botOpenWork.forgetBot(botId); await (await import("../bot-routine-events/sources-main.js")).botUrlWatchAuthority.forgetBot(botId); },
     deleteEffects: [
       // Open chats of the deleted Bot stop receiving its live view.
       async (botId) => liveProjection?.close(botId),
@@ -1303,3 +1302,6 @@ export async function shutdownBotSessionRuntime(): Promise<void> {
 }
 
 export { BOT_NOTICE_ENTRY_KIND };
+
+import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
+registerLoadedSubsystem("botSessionRuntime", { shutdownBotSessionRuntime });

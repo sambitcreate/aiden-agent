@@ -48,6 +48,7 @@ export const COMMAND_IDS = [
   "navigate.forward",
   "bots.open",
   "bots.search",
+  "bots.bubble",
   "scheduled.open",
   "profile.open",
   "focus.sidebar",
@@ -536,6 +537,20 @@ export const COMMANDS = [
     showInSettings: true,
   }),
   command({
+    id: "bots.bubble",
+    title: "Bubble this Bot",
+    description: "Shrink the open Bot's chat into a floating bubble.",
+    category: "Navigate",
+    keywords: ["bots", "bubble", "head", "float", "chat head", "minimize"],
+    defaultBinding: "Command+Alt+B",
+    scope: "app",
+    global: false,
+    allowInEditable: true,
+    paletteWhenAvailable: true,
+    showInPalette: true,
+    showInSettings: true,
+  }),
+  command({
     id: "scheduled.open",
     title: "Go to Scheduled",
     description: "Open scheduled tasks.",
@@ -842,11 +857,18 @@ export function prettyAccelerator(value: string | null | undefined): string {
 
 export type KeyboardPlatform = "darwin" | "linux" | "other";
 
+type NavigatorWithUserAgentData = Navigator & {
+  readonly userAgentData?: {
+    readonly platform?: string;
+  };
+};
+
 export function detectedKeyboardPlatform(): KeyboardPlatform {
   if (typeof navigator === "undefined") return "darwin";
-  const identity = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
+  const browser = navigator as NavigatorWithUserAgentData;
+  const identity = browser.userAgentData?.platform?.trim() || browser.userAgent || "";
   if (/linux/iu.test(identity)) return "linux";
-  if (/mac|iphone|ipad/iu.test(identity)) return "darwin";
+  if (/mac|ios|iphone|ipad/iu.test(identity)) return "darwin";
   return "other";
 }
 
@@ -1300,6 +1322,7 @@ const INTRODUCED_DEFAULT_COMMANDS: readonly CommandId[] = [
   "quickChat.toggle",
   "agentSlider.previous",
   "agentSlider.next",
+  "bots.bubble",
 ];
 
 function yieldIntroducedDefaults(next: KeybindingOverridesV1): void {

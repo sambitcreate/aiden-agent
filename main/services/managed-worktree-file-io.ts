@@ -14,7 +14,6 @@ export type ManagedWorktreeFileIoCode =
   | "destination_exists"
   | "source_changed"
   | "too_many_bytes"
-  | "blob_corrupt"
   | "recovery_limit"
   | "io_failed";
 
@@ -58,7 +57,6 @@ function errorCode(stderr: string): ManagedWorktreeFileIoCode {
     case "destination_exists":
     case "source_changed":
     case "too_many_bytes":
-    case "blob_corrupt":
     case "recovery_limit":
     case "io_failed":
       return value;
@@ -68,16 +66,15 @@ function errorCode(stderr: string): ManagedWorktreeFileIoCode {
 }
 
 export async function transferManagedWorktreeFile(options: {
-  operation: "copy" | "restore";
+  operation: "copy";
   sourceRoot: string;
   sourceIdentity?: ManagedWorktreeRootIdentity;
   sourceRelativePath: string;
   destinationRoot: string;
   destinationIdentity?: ManagedWorktreeRootIdentity;
   destinationRelativePath: string;
-  /** Maximum source bytes for copy; exact bytes for restore. */
+  /** Maximum source bytes to copy. */
   byteLimit: number;
-  digest?: string;
   mode: number | "source";
 }): Promise<{ size: number; mode: number; sourceMode: number; digest: string }> {
   const source = options.sourceIdentity ?? await captureManagedWorktreeRootIdentity(options.sourceRoot);
@@ -100,7 +97,6 @@ export async function transferManagedWorktreeFile(options: {
     destination.inode,
     options.destinationRelativePath,
     String(options.byteLimit),
-    options.digest ?? "-",
     String(options.mode),
   ];
   let stdout: string;
@@ -116,10 +112,6 @@ export async function transferManagedWorktreeFile(options: {
   }
   const match = /^(\d+) (\d+) (\d+) ([0-9a-f]{64})\n$/u.exec(stdout);
   if (!match) {
-    // Restore of an identical destination is a successful no-op.
-    if (options.operation === "restore" && stdout === "") {
-      return { size: options.byteLimit, mode: Number(options.mode), sourceMode: 0, digest: options.digest! };
-    }
     throw new ManagedWorktreeFileIoError("io_failed");
   }
   return { size: Number(match[1]), mode: Number(match[2]), sourceMode: Number(match[3]), digest: match[4] };

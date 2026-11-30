@@ -57,9 +57,24 @@ exact command, but a file rule covers any later edit (or write) to that file,
 whatever it changes, so the line says so. The Computer Use card's primary is
 **Allow in this chat**, with **Always allow** (every chat) in the menu. A file
 change shows removed and added lines on the soft red and green status fills,
-with screen-reader labels instead of relying on color. Specialized approvals
+with screen-reader labels instead of relying on color. A command card opens on
+**What it will do**: the model's one-line description of the command (now
+required on `run_command`), with a quiet icon-only flip button in the well's
+corner that turns to the exact command (with Copy) and back; it always opens on
+the words, the flip is a short tilt that Reduce Motion turns off, and flipping
+never answers the card. Under the well, Aiden's own tags read from the command
+text: soft red `Badge` fills with a warning icon for risky steps (deleting
+files, the internet, a downloaded script, admin rights, files outside the
+project, stopping programs) and quiet grey ones for calm steps, listed as
+"What Aiden sees in this command". A call with no description shows the command
+as before, with the tags. iPhone and Android draw the same flip and tags.
+Specialized approvals
 (scheduled tasks, subagent grants, form fills, classifiers, hook proposals)
 keep their own review bodies inside the same card.
+
+When a card offers a first-use workspace permission, the line below the
+request explains why it asks and points to **Allow in this workspace** for
+future actions of that type.
 
 Cards show one at a time with "1 of N". Calls waiting in the same run share one
 card that answers all of them only when they are the same call: the same tool
@@ -257,6 +272,8 @@ read the pairing's saved `/server` features until the connection answers.
 ## Activity marks
 
 Show agent activity with the shared activity marks (`AidenActivityMark` on desktop), never with new spinners, canvas loops or shimmering icons. Geometry, timing and the phase mapping live in [`activity-marks.md`](activity-marks.md), and iOS and Android draw the same marks natively. Chat marks use the text colour, and Live uses the accent. Pass `active={false}` for terminal states so the mark freezes on its still pose rather than disappearing.
+
+The documented exception is a Bot's Hi-bit sprite avatar, which acts out its Bot's live state itself; see [Bot avatar states](activity-marks.md#bot-avatar-states-hi-bit-sprites). Its eyes use the tone's `deep` at every size. Faces drawn at 24 px and below add a small white glint while the eyes are open; larger faces keep the tone's `light` glint.
 
 ## Inbox rows
 
@@ -526,6 +543,27 @@ once a mention starts.
   whose prompt is sent without the chips. While the files load, Enter waits
   instead of sending the half-typed `@query`. A folder also matches as `dir/`.
 
+## Message history
+
+Pressing `↑` in an empty composer (`renderer/lib/composer-history.ts`,
+`renderer/components/composer-history-popover.tsx`) opens a borderless floating
+popover above the composer listing past user-authored prompts oldest-to-newest
+(newest at the bottom, nearest the input) with a compact **Previous reply**
+preview below an inset separator.
+
+- The textarea keeps focus and owns the listbox through `aria-controls` and
+  `aria-activedescendant`. `↑` live-fills the composer and steps older; `↓`
+  steps newer and restores the empty box past the latest entry. `↩` or clicking
+  a row keeps the prompt in the box without immediately sending. `⌥↩` (`Alt+Enter`
+  off macOS) opens **Edit in fork** on an eligible settled turn.
+- Escape closes through the layer stack (`useLayer("popover")`) and restores
+  the empty box without stopping an active reply. Typing, moving the caret,
+  pasting, or blurring detaches history while keeping the recalled text;
+  opening an approval or dialog dismisses back to the saved draft.
+- Options hold no nested focusable controls, scroll with `revealInList`,
+  prevent blur on pointer interaction, and exclude system notices
+  (`message.notice`) and lead-chat injections (`fromLeadChat`).
+
 ## Collections
 
 A list of rows people move through (the sidebar's chats, the Bot list) is one
@@ -588,6 +626,16 @@ script can check and prints `file:line rule message` for each hit:
   file and `match`, `doesNotMatch` or `includes` against it.
 - `literal-motion`: no literal `cubic-bezier(` in renderer CSS or code outside a
   `--motion-*` or `--ease-*` token definition. Comments are skipped.
+- `no-local-structural-guard`: no local `isRecord`, `ownRecord`, `plainRecord`,
+  `isPlainObject`, `exactKeys`, `hasExactKeys` or plain-record snapshot helpers
+  in `main/` or `renderer/` outside `main/shared/guards.ts`,
+  `main/shared/plain-record.ts` and `main/services/web-search-*`.
+- `shared-ipc-contracts`: shared IPC domain contract modules
+  (`renderer/shared/ipc-*-contracts.ts`) keep type-only relative `.js` imports
+  with no runtime, Electron, Node, or package imports, and
+  `renderer/lib/types.ts` re-exports unified IPC contracts without redeclaring
+  symbols from the unified `main/services/*` modules or exporting main-only
+  `StoredProvider`.
 
 Known gaps: the checker does not see focus styles on `focus-within` wrappers,
 CSS `:focus` outlines, a `className` passed in through a variable, or a

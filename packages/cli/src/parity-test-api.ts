@@ -28,7 +28,7 @@ export { resolveTailscaleBinary } from "../../../main/services/aiden-remote-tail
 export * from "./usage-ledger.ts";
 export * from "./extensions/artifacts.ts";
 export { PI_DEFAULT_MODEL_PER_PROVIDER } from "../../../main/services/pi-default-models.js";
-export { SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+export { ModelRegistry, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 export { liveMessages, resolveRuntimeFromContext } from "./pi-bridge/model-runtime.ts";
 
 export { mcpCommand, mcpLogin, validateMcpServer, createMcpExtension, mcpCredentialId, mcpCredentialSignature, cliMcpOAuthLoopback } from "./mcp.ts";
@@ -42,6 +42,7 @@ export { createCurrentPiSessionRepository } from "../../../main/services/pi-sess
 export * from "./bots.ts";
 
 export { runCliSubagent } from "./subagent-process.ts";
+export { SubagentTranscriptRecorder } from "../../../main/services/subagents/subagent-transcript-recorder.js";
 export { createCliAuthCoordinator } from "./auth.ts";
 
 export { createCliBotAvatars } from "./bot-avatars.ts";
@@ -53,6 +54,7 @@ export { createCliProviderCredentials } from "./provider-credentials.ts";
 export { createReplyMeter, runScheduledInference } from "./scheduled-inference.ts";
 
 export { createBotSubagentTool } from "./bot-subagents.ts";
+export { BOT_SUBAGENT_LIMIT_REACHED_RESULT } from "../../../main/services/subagents/subagent-supervisor-core.js";
 
 export * from "./app-controls.ts";
 export { readAidenHelp } from "../../../main/services/aiden-app-knowledge.js";
@@ -89,3 +91,11 @@ export * from "./server-visuals.ts";
 export { projectAidenRemoteChat } from "../../../main/services/aiden-remote-chats.js";
 
 export { createPromptCacheTelemetry, promptCacheWarmsSinceLastResponse } from "../../../main/services/pi-cache-telemetry.js";
+export {
+  assertCanonicalDirectoryIdentity,
+  bindCliModelRuntimeAuthority,
+  bindCliSessionAuthority,
+  captureCanonicalDirectoryIdentity,
+  createCliChatSessionInstructions,
+} from "./cli-agents-instructions.ts";
+export { compactWithoutMemoryFacts } from "./daemon-compaction-memory.ts";

@@ -122,6 +122,9 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
     private var _uploads: [AidenAttachmentUpload] = []
     private var _uploadFailures: Set<Int> = []
     private var _removedAttachmentIds: [String] = []
+    private var _lastRemoveTaskWasCancelled: Bool?
+    var ignoreUploadCancellation = false
+    var lastRemoveTaskWasCancelled: Bool? { locked { _lastRemoveTaskWasCancelled } }
     private var _streamErrors: [Error] = []
     private var _sendErrors: [Error] = []
     private var _keyErrors: [UUID: Error] = [:]
@@ -277,7 +280,9 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
             return (_uploads.count - 1, _uploadFailures.contains(_uploads.count - 1))
         }
         await uploadGate.pass()
-        try Task.checkCancellation()
+        if !ignoreUploadCancellation {
+            try Task.checkCancellation()
+        }
         if fails { throw URLError(.networkConnectionLost) }
         let (name, mimeType, kind, size): (String, String, String, Int) = switch upload {
         case let .image(name, mimeType, data): (name, mimeType, "image", data.count)
@@ -291,7 +296,11 @@ private final class FakeBotSessionTransport: AidenBotSessionTransport, @unchecke
     }
 
     func removeBotAttachment(botId: String, attachmentId: String) async throws {
-        locked { _removedAttachmentIds.append(attachmentId) }
+        let wasCancelled = Task.isCancelled
+        locked {
+            _lastRemoveTaskWasCancelled = wasCancelled
+            _removedAttachmentIds.append(attachmentId)
+        }
     }
 
     func resumeBotSession(botId: String, idempotencyKey: UUID) async throws -> AidenBotSessionStateView {
@@ -3390,6 +3399,55 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
         XCTAssertEqual(model.statusLine(nowMs: started)?.display.word, "Getting ready", "the next turn never starts at Stopping")
     }
 
+    /// The avatar sees a Stop even when the Stop and the turn's end land in one
+    /// update, so the header settles quietly instead of playing done.
+    func testAStoppedTurnsAvatarSettlesQuietlyEvenWhenTheEndLandsWithTheStop() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = await loaded(transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        var settler = AidenBotAvatarStateSettler(signal: AidenBotAvatarSignal(model: model), at: 0)
+        XCTAssertEqual(settler.shown, .reading)
+        transport.queueStop(.success(try AidenBotSessionStateView(state: .running)))
+        await model.stop()
+        _ = await model.apply(event(seq: 5, .state(try AidenBotSessionStateView(state: .idle))))
+        _ = await model.apply(event(seq: 6, .activity(nil)))
+        // The settler hears of it only now, with the turn already over.
+        settler.receive(AidenBotAvatarSignal(model: model), at: 2)
+        XCTAssertEqual(settler.shown, .idle, "a stopped turn shows no done")
+        XCTAssertNil(settler.nextWake)
+
+        // The next turn is not stopped: it ends with done.
+        _ = await model.apply(event(seq: 7, .state(try AidenBotSessionStateView(state: .running))))
+        _ = await model.apply(event(seq: 8, .activity(AidenBotSessionActivity(phase: "reading", startedAt: started + 9_000))))
+        settler.receive(AidenBotAvatarSignal(model: model), at: 3)
+        settler.advance(to: 3.25)
+        XCTAssertEqual(settler.shown, .reading)
+        _ = await model.apply(event(seq: 9, .state(try AidenBotSessionStateView(state: .idle))))
+        _ = await model.apply(event(seq: 10, .activity(nil)))
+        settler.receive(AidenBotAvatarSignal(model: model), at: 5)
+        XCTAssertEqual(settler.shown, .done)
+    }
+
+    /// A queued turn that starts straight after a stopped one, with no idle
+    /// between them, is not stopped: it still ends with done.
+    func testAQueuedTurnAfterAStoppedOneWithNoIdleGapStillEndsWithDone() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = await loaded(transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
+        var settler = AidenBotAvatarStateSettler(signal: AidenBotAvatarSignal(model: model), at: 0)
+        transport.queueStop(.success(try AidenBotSessionStateView(state: .running)))
+        await model.stop()
+        settler.receive(AidenBotAvatarSignal(model: model), at: 1)
+        // The queued follow-up replaces the run while the state stays running.
+        _ = await model.apply(event(seq: 5, .activity(AidenBotSessionActivity(phase: "editing", startedAt: started + 9_000))))
+        XCTAssertFalse(model.stopRequestedThisTurn)
+        settler.receive(AidenBotAvatarSignal(model: model), at: 2)
+        settler.advance(to: 2.25)
+        XCTAssertEqual(settler.shown, .editing)
+        _ = await model.apply(event(seq: 6, .state(try AidenBotSessionStateView(state: .idle))))
+        _ = await model.apply(event(seq: 7, .activity(nil)))
+        settler.receive(AidenBotAvatarSignal(model: model), at: 4)
+        XCTAssertEqual(settler.shown, .done, "the queued turn was never stopped")
+    }
+
     func testAStopPressedAsANewRunStartsLeavesTheNewRunAlone() async throws {
         let transport = FakeBotSessionTransport()
         let model = await loaded(transport, try session(.running, activity: AidenBotSessionActivity(phase: "reading", startedAt: started)))
@@ -4204,34 +4262,6 @@ final class AidenBotSessionOptimisticTests: XCTestCase {
     }
 }
 
-/// A working Bot's face follows the shared `glance` keyframes (docs/activity-marks.md).
-final class AidenBotFaceGlanceTests: XCTestCase {
-    /// R19: a working Bot always keeps a visible cue, and only a face that may move glances.
-    func testAWorkingBotAlwaysShowsACueAndOnlyAMovingFaceGlances() {
-        XCTAssertEqual(aidenBotWorkingCue(working: true, hasPhoto: false, motionAllowed: true), AidenBotWorkingCue(glances: true, badge: false))
-        XCTAssertEqual(
-            aidenBotWorkingCue(working: true, hasPhoto: false, motionAllowed: false),
-            AidenBotWorkingCue(glances: false, badge: true),
-            "under Reduce Motion or Low Power a face wears the still badge"
-        )
-        XCTAssertEqual(aidenBotWorkingCue(working: true, hasPhoto: true, motionAllowed: true), AidenBotWorkingCue(glances: false, badge: true))
-        XCTAssertEqual(aidenBotWorkingCue(working: true, hasPhoto: true, motionAllowed: false), AidenBotWorkingCue(glances: false, badge: true))
-        XCTAssertEqual(aidenBotWorkingCue(working: false, hasPhoto: false, motionAllowed: true), .none)
-        XCTAssertEqual(aidenBotWorkingCue(working: false, hasPhoto: true, motionAllowed: false), .none)
-    }
-
-    func testTheEyesLookLeftThenRightAndBlinkOnTheGlanceTimeline() {
-        XCTAssertEqual(aidenBotFaceGlancePose(at: 0), .still, "t = 0 is the still pose Reduce Motion shows")
-        // 1.28 s is 32% of the 4 s period: held at translateX −2.6 of 24.
-        XCTAssertEqual(aidenBotFaceGlancePose(at: 1.28).dx, -2.6 / 24, accuracy: 0.0005)
-        // 2.4 s is 60%: held at +2.6.
-        XCTAssertEqual(aidenBotFaceGlancePose(at: 2.4).dx, 2.6 / 24, accuracy: 0.0005)
-        // 3.6 s is 90%: the blink's lowest point.
-        XCTAssertEqual(aidenBotFaceGlancePose(at: 3.6).blink, 0.1, accuracy: 0.0005)
-        XCTAssertEqual(aidenBotFaceGlancePose(at: 4).dx, 0, accuracy: 0.0005, "the timeline loops")
-    }
-}
-
 /// The chat's quiet connection hint (R14): it never blocks the chat, and it
 /// stays out of the way while the status line already says "Reconnecting".
 @MainActor
@@ -5038,6 +5068,124 @@ final class AidenBotSessionAttachmentTests: XCTestCase {
         let failures = await model.attach([photo])
         XCTAssertEqual(failures, 1)
         XCTAssertTrue(transport.uploads.isEmpty)
+    }
+
+    func testStagedBotAttachmentsTrackPerItemProgressCancelAndPreviewHandoff() async throws {
+        let transport = FakeBotSessionTransport()
+        let model = try await loaded(transport)
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }
+        let pngData = try XCTUnwrap(preview.pngData())
+
+        let firstStarted = expectation(description: "first staging upload started")
+        transport.uploadGate.hold()
+        defer { transport.uploadGate.releaseAll() }
+
+        let firstID = UUID()
+        let secondID = UUID()
+        let thirdID = UUID()
+
+        let firstItem = AidenAttachmentStageItem(
+            id: firstID,
+            kind: .image,
+            displayName: "first.png",
+            initialPreview: preview
+        ) { _, _ in
+            firstStarted.fulfill()
+            return .image(name: "first.png", mimeType: "image/png", data: pngData)
+        }
+        let secondItem = AidenAttachmentStageItem(
+            id: secondID,
+            kind: .file,
+            displayName: "skipped.txt"
+        ) { _, _ in
+            XCTFail("Cancelled queued item should not prepare")
+            return .text(name: "skipped.txt", mimeType: "text/plain", text: "nope")
+        }
+        let thirdItem = AidenAttachmentStageItem(
+            id: thirdID,
+            kind: .file,
+            displayName: "cancelled-inflight.txt"
+        ) { _, _ in
+            .text(name: "cancelled-inflight.txt", mimeType: "text/plain", text: "ok")
+        }
+
+        let attaching = try XCTUnwrap(model.stageAndAttach([firstItem, secondItem, thirdItem]))
+        // Synchronous insertion before any await (no race window after dismissing picker).
+        XCTAssertTrue(model.isAttaching)
+        XCTAssertEqual(model.stagingAttachments.map(\.id), [firstID, secondID, thirdID])
+        XCTAssertEqual(model.attachmentCapacity, 7)
+        XCTAssertFalse(model.canAttach)
+
+        await fulfillment(of: [firstStarted], timeout: 5)
+
+        let deadline = Date().addingTimeInterval(5)
+        while !transport.uploadGate.isHolding {
+            guard Date() < deadline else { return XCTFail("Timed out waiting for first upload gate") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Cancel the queued middle item before it starts.
+        model.cancelStagingAttachment(id: secondID)
+        XCTAssertEqual(model.stagingAttachments.map(\.id), [firstID, thirdID])
+
+        // Let the first upload finish; the third enters upload and pauses at the gate.
+        transport.uploadGate.release()
+        let secondDeadline = Date().addingTimeInterval(5)
+        while model.pendingAttachments.count < 1 || !transport.uploadGate.isHolding {
+            guard Date() < secondDeadline else { return XCTFail("Timed out waiting for third upload gate") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let stagedFirst = try XCTUnwrap(model.pendingAttachments.first)
+        XCTAssertNotNil(model.pendingAttachmentPreviewImage(stagedFirst.id), "preview hands off synchronously with zero flash")
+
+        // Cancel the third item while its upload response is in flight, then release the gate.
+        model.cancelStagingAttachment(id: thirdID)
+        transport.uploadGate.releaseAll()
+        let failures = await attaching.value
+
+        XCTAssertEqual(failures, 0, "user cancel is not an upload error")
+        XCTAssertEqual(model.pendingAttachments.map(\.name), ["first.png"])
+        XCTAssertTrue(model.stagingAttachments.isEmpty)
+        XCTAssertEqual(transport.uploads.count, 2, "cancelled queued middle item never left the phone")
+        XCTAssertTrue(transport.removedAttachmentIds.isEmpty, "in-flight cancel aborts cleanly and keeps already-staged photo")
+        XCTAssertTrue(model.canAttach)
+    }
+
+    func testBotStagedUploadCancelRacingServerAcceptanceDeletesInUncancelledTask() async throws {
+        let transport = FakeBotSessionTransport()
+        transport.ignoreUploadCancellation = true
+        let model = try await loaded(transport)
+        transport.uploadGate.hold()
+        defer { transport.uploadGate.releaseAll() }
+
+        let task = try XCTUnwrap(model.stageAndAttach([
+            AidenAttachmentStageItem(kind: .file, displayName: "raced.txt") { _, _ in
+                .text(name: "raced.txt", mimeType: "text/plain", text: "ok")
+            },
+        ]))
+
+        let deadline = Date().addingTimeInterval(5)
+        while !transport.uploadGate.isHolding {
+            guard Date() < deadline else { return XCTFail("Timed out waiting for upload gate") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        model.cancelUploads()
+        transport.uploadGate.releaseAll()
+        _ = await task.value
+
+        let cleanupDeadline = Date().addingTimeInterval(2)
+        while transport.removedAttachmentIds.isEmpty, Date() < cleanupDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertTrue(model.pendingAttachments.isEmpty, "cancelled raced upload must not resurrect in pendingAttachments")
+        XCTAssertEqual(transport.removedAttachmentIds.count, 1, "server cleanup DELETE runs for raced acceptance")
+        XCTAssertEqual(transport.lastRemoveTaskWasCancelled, false, "server cleanup DELETE executes inside an uncancelled Task")
     }
 }
 
@@ -5944,7 +6092,7 @@ final class AidenBotAccessRequestsTests: XCTestCase {
     private func section() throws -> [String: Any] {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "contract", withExtension: "json"))
         let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        XCTAssertEqual(root["contractRevision"] as? Int, 68)
+        XCTAssertEqual(root["contractRevision"] as? Int, 70)
         return try XCTUnwrap(root["botAccessRequests"] as? [String: Any])
     }
     private func decode<T: Decodable>(_ type: T.Type, _ object: Any) throws -> T {

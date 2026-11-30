@@ -92,7 +92,7 @@ import {
   AidenRemoteChatService,
   type AidenRemoteRetainedBotChatAuthorizationRequest,
 } from "./aiden-remote-chats.js";
-import { AidenRemoteModelService } from "./aiden-remote-models.js";
+import { AidenRemoteModelService, readableAgentSlider } from "./aiden-remote-models.js";
 import {
   AidenRemoteStreamService,
   removeRevokedDeviceStreams,
@@ -637,7 +637,11 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               },
             },
             application: chatApplicationService,
-            chatStore,
+            chatStore: {
+              get: (id) => chatStore.getWithImageReferences(id),
+              readImage: (sha256, size) => chatStore.readImage(sha256, size),
+              appendMessage: (id, message, meta) => chatStore.appendMessage(id, message, meta),
+            },
             generation: {
               beginChatTurn: (chatId, turnId, ownerId) =>
                 llmClient.beginChatTurn(chatId, turnId, ownerId),
@@ -728,6 +732,15 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               );
               return device?.capabilities.includes("chat:continue-in-new-chat") === true;
             },
+            // Revision 70: only a device that negotiated it keeps its turn's selection as the chat's own.
+            deviceSupportsAgentSlider: async (deviceId) => {
+              const device = (await state.snapshot()).devices.find(
+                (candidate) => candidate.id === deviceId && candidate.revokedAt === undefined,
+              );
+              return device?.capabilities.includes("chat:agent-slider") === true;
+            },
+            // A selection is saved only while the desktop keeps a readable slider.
+            hostHasAgentSlider: async () => readableAgentSlider(await configStore.getSettings()) !== undefined,
             isFolderWorkspace: async (workspaceId) =>
               analyticsWorkspaceKind(await configStore.getWorkspace(workspaceId)) !== "none",
             deviceIsPeer: async (deviceId) => {
@@ -844,13 +857,13 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 ),
               chatMetadata: () => chatStore.listSummaryMetadata(),
               readChat: async (chatId) =>
-                (await chatStore.get(chatId)) ?? undefined,
+                (await chatStore.getWithImageReferences(chatId)) ?? undefined,
               authorizeRetainedBotChat: (input) =>
                 chats.authorizeRetainedBotChat(input),
               events: chatProgressEvents,
             }),
             readTodo: async (chatId) => {
-              const chat = await chatStore.get(chatId);
+              const chat = await chatStore.getWithImageReferences(chatId);
               if (!chat) throw new AidenRemoteServiceError("not_found", "This chat is unavailable.", 404);
               const opened = await piCompactionSessionStore.openChatIfEligible(chatId, chat);
               return (await loadDurableTodoSnapshot(chatId, opened.session)).snapshot;
@@ -859,7 +872,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             // Reuses the desktop Subagents panel stop path. The chat's
             // persisted workspace, not the run snapshot, scopes the binding.
             stopAgent: async ({ chatId, runId }) => {
-              const chat = await chatStore.get(chatId);
+              const chat = await chatStore.getWithImageReferences(chatId);
               if (!chat || chat.id !== chatId) return false;
               const result = await subagentControlMainV2.stopForChat(
                 { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
@@ -1521,3 +1534,9 @@ export async function aidenChatOrchestrationServices() {
 export async function aidenHostDisplayName(): Promise<string> {
   return (await (await getAidenRemoteRuntime()).state.snapshot()).displayName;
 }
+
+import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+registerLoadedSubsystem("aidenRemote", {
+  aidenRemoteServiceKeepsApplicationAlive,
+  stopAidenRemoteServiceAndSettle,
+});

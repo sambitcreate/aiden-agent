@@ -1,6 +1,7 @@
 import type { ServerResponse } from "node:http";
 import { CHAT_AUDIENCE_PROMPT_LIFETIME_MS, isChatAudience } from "./chat-orchestration/audience.js";
 import { approvalCardAllows, buildApprovalCard, type ApprovalCard } from "../../renderer/shared/approval-card-model.js";
+import { parseCommandReading, type CommandReading } from "../../renderer/shared/command-reading.js";
 import type { NotificationChannel } from "../../renderer/preload-channels.js";
 import type { ToolApprovalDetails } from "../../renderer/shared/assistant.js";
 import {
@@ -49,11 +50,11 @@ import {
   isCoalescibleDelta,
   MAX_COALESCED_DELTA_EVENT_BYTES,
   mergeDeltaPayload,
-  ownRecord,
   projectApprovalDetails,
   projectRunContentNotification,
   type RunProjectionState,
 } from "./run-event-projection.js";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import {
   AidenIdempotencyLedger,
   type AidenIdempotencySnapshot,
@@ -153,6 +154,8 @@ export interface AidenRemotePendingApproval {
   card?: ApprovalCard;
   /** Exact renderer-safe facts are host-only and never enter the mobile wire contract. */
   details?: ToolApprovalDetails;
+  /** Host-only: a command's plain words, which reach a phone only inside its card (revision 69). */
+  reading?: CommandReading;
 }
 
 export type AidenRemoteChatActivityProjection =
@@ -239,6 +242,8 @@ interface ApprovalRecord {
   canAllow: boolean;
   scopes?: ToolApprovalScope[];
   details?: ToolApprovalDetails;
+  /** A command's plain words and Aiden's tags, re-validated from the host's prompt. */
+  reading?: CommandReading;
   expiresAt: number;
   expiry: ReturnType<typeof setTimeout>;
 }
@@ -275,10 +280,10 @@ function approvalIsHostOnly(details: ToolApprovalDetails | undefined): boolean {
  */
 export function projectPhoneStreamApproval(
   approval: AidenRemotePendingApproval,
-  options: { scheduleCard?: boolean; card?: boolean } = {},
+  options: { scheduleCard?: boolean; card?: boolean; plainWords?: boolean } = {},
 ): AidenRemotePendingApproval {
-  const { details: _hostOnly, scopes, ...mobile } = approval;
-  const card = options.card === true ? streamApprovalCard(approval) : undefined;
+  const { details: _hostOnly, reading: _reading, scopes, ...mobile } = approval;
+  const card = options.card === true ? streamApprovalCard(approval, options.plainWords === true) : undefined;
   const canAllow = card ? approvalCardAllows(card) : approvalIsHostOnly(approval.details) ? false : approval.canAllow;
   const offered = card && scopes ? scopes.filter((scope) => approvalCardAllows(card, scope)) : scopes;
   const schedule = options.scheduleCard === true ? approvalScheduleCard(approval.details) : undefined;
@@ -292,13 +297,17 @@ export function projectPhoneStreamApproval(
 }
 
 /** The typed card for a phone's own stream approval (revision 61), from the one card model. */
-function streamApprovalCard(approval: Pick<ApprovalRecord, "toolName" | "summary" | "canAllow" | "scopes" | "details">): ApprovalCard {
+function streamApprovalCard(
+  approval: Pick<ApprovalRecord, "toolName" | "summary" | "canAllow" | "scopes" | "details" | "reading">,
+  plainWords = false,
+): ApprovalCard {
   return buildApprovalCard({
     toolName: approval.toolName,
     summary: approval.summary,
     canAllow: approval.canAllow,
     ...(approval.scopes ? { scopes: approval.scopes } : {}),
     ...(approval.details ? { details: approval.details } : {}),
+    ...(plainWords && approval.reading ? { reading: approval.reading, plainWords: true } : {}),
   });
 }
 
@@ -312,9 +321,10 @@ function terminal(state: AidenRemoteStreamState): boolean {
  * current Remote wire contract or relaxing validation for any other field.
  */
 function normalizeLegacyTimelineEvent(value: unknown): unknown {
-  const event = ownRecord(value);
-  const payload = ownRecord(event?.payload);
-  if (event?.type !== "timeline" || !payload || !("label" in payload)) return value;
+  if (!isRecord(value) || value.type !== "timeline" || !isRecord(value.payload)) return value;
+  const event = value;
+  const payload = value.payload;
+  if (!("label" in payload)) return value;
 
   const keys = Object.keys(payload);
   if (
@@ -379,7 +389,7 @@ function normalizeLegacyTimelineEvent(value: unknown): unknown {
 }
 
 function parseSnapshot(value: unknown): AidenRemoteStreamSnapshot {
-  const record = ownRecord(value);
+  const record = isRecord(value) ? value : null;
   if (
     !record ||
     record.version !== 1 ||
@@ -392,11 +402,10 @@ function parseSnapshot(value: unknown): AidenRemoteStreamSnapshot {
   const streamIds = new Set<string>();
   const streams: AidenRemoteStreamSnapshot["streams"] = [];
   for (const raw of record.streams) {
-    const stream = ownRecord(raw);
+    const stream = isRecord(raw) ? raw : null;
     if (
       !stream ||
-      Object.keys(stream).some((key) => !["streamId", "chatId", "turnId", "deviceId", "state", "updatedAt", "events"].includes(key)) ||
-      !["streamId", "chatId", "turnId", "deviceId", "state", "updatedAt", "events"].every((key) => Object.prototype.hasOwnProperty.call(stream, key)) ||
+      !hasExactKeys(stream, ["streamId", "chatId", "turnId", "deviceId", "state", "updatedAt", "events"]) ||
       typeof stream.streamId !== "string" ||
       !/^[A-Za-z0-9._:-]{1,128}$/u.test(stream.streamId) ||
       streamIds.has(stream.streamId) ||
@@ -419,8 +428,8 @@ function parseSnapshot(value: unknown): AidenRemoteStreamSnapshot {
     let previous = 0;
     const events = stream.events.map((rawEvent) => {
       const normalizedEvent = normalizeLegacyTimelineEvent(rawEvent);
-      const event = ownRecord(normalizedEvent);
-      const payload = ownRecord(event?.payload);
+      const event = isRecord(normalizedEvent) ? normalizedEvent : null;
+      const payload = isRecord(event?.payload) ? event.payload : null;
       if (
         !event ||
         !payload ||
@@ -462,10 +471,10 @@ function parseSnapshot(value: unknown): AidenRemoteStreamSnapshot {
     }
     const indexed = new Set<string>();
     for (const rawEntry of record.turnIndex) {
-      const entry = ownRecord(rawEntry);
+      const entry = isRecord(rawEntry) ? rawEntry : null;
       if (
         !entry ||
-        Object.keys(entry).some((key) => !["streamId", "chatId", "turnId"].includes(key)) ||
+        !hasExactKeys(entry, [], ["streamId", "chatId", "turnId"]) ||
         typeof entry.streamId !== "string" ||
         !identifier.test(entry.streamId) ||
         indexed.has(entry.streamId) ||
@@ -965,6 +974,7 @@ export class AidenRemoteStreamService {
       canAllow: entry.canAllow,
       ...(entry.canAllow && entry.scopes ? { scopes: [...entry.scopes] } : {}),
       ...(entry.details ? { details: structuredClone(entry.details) } : {}),
+      ...(entry.reading ? { reading: structuredClone(entry.reading) } : {}),
     };
   }
 
@@ -1291,7 +1301,7 @@ export class AidenRemoteStreamService {
     channel: NotificationChannel,
     rawPayload: unknown,
   ): void {
-    const payload = ownRecord(rawPayload) ?? {};
+    const payload = isRecord(rawPayload) ? rawPayload : {};
     if (channel === "chat:approval") {
       const approvalId = boundedText(payload.approvalId, 128);
       if (!approvalId) return;
@@ -1301,8 +1311,10 @@ export class AidenRemoteStreamService {
       const toolCallId = boundedText(payload.toolCallId, 128) || "remote-tool";
       const toolName = boundedText(payload.toolName, 120) || "Tool";
       const details = projectApprovalDetails(payload.details);
-      const claimsStructuredDetails = ownRecord(payload.details)?.kind !== undefined;
+      const claimsStructuredDetails = isRecord(payload.details) && payload.details.kind !== undefined;
       const scopes = offeredScopes(payload.scopes);
+      // Only the plain words cross from the host's prompt, never its preview.
+      const reading = parseCommandReading(payload.reading);
       const approvalLifetimeMs = promptLifetimeMs(stream.deviceId, APPROVAL_LIFETIME_MS);
       const expiresAt = this.options.now() + approvalLifetimeMs;
       const expiry = setTimeout(() => {
@@ -1324,6 +1336,7 @@ export class AidenRemoteStreamService {
         canAllow: toolName !== "classify" && toolName !== "generate_image" && (!claimsStructuredDetails || details !== undefined),
         ...(scopes ? { scopes } : {}),
         ...(details ? { details } : {}),
+        ...(reading ? { reading } : {}),
         expiresAt,
         expiry,
       });
@@ -1548,7 +1561,7 @@ export class AidenRemoteStreamService {
   pendingApproval(
     deviceId: string,
     streamId: string,
-    options: { scheduleCard?: boolean; card?: boolean } = {},
+    options: { scheduleCard?: boolean; card?: boolean; plainWords?: boolean } = {},
   ): AidenRemotePendingApproval | null {
     const stream = this.requireStream(deviceId, streamId);
     const approval = this.pendingApprovalForStream(stream.streamId);

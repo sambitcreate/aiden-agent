@@ -7,23 +7,25 @@ import {
 import { Button, toast } from "./ui";
 import { ChatContextPanel, type ChatContextDetails } from "./chat-context-panel";
 import { WorkspaceToolLauncher, WORKSPACE_TOOLS, workspaceToolLabel } from "./workspace-tool-launcher";
-import { ArtifactsPanel } from "./artifacts-panel";
 import { useWorkspaceArtifacts, type WorkspaceArtifactsState } from "../lib/use-workspace-artifacts";
 import { revealsWorkspaceArtifact, workspaceArtifactChangeRequest } from "../lib/workspace-artifacts-view";
 import { stageComposerText } from "../lib/composer-draft-store";
 import type { WorkspaceArtifactsChangedEvent, WorkspaceArtifactView } from "../shared/workspace-artifacts";
 import { sendPromptToChat } from "../lib/chat-prompt-bridge";
-import { TerminalSideTarget, useWorkspaceTerminal, TERMINAL_PANEL_EVENT } from "./terminal-drawer";
-import type { BrowserState } from "../shared/browser";
+import {
+  TerminalSideTarget,
+  useWorkspaceTerminal,
+  TERMINAL_PANEL_EVENT,
+} from "./workspace-terminal-provider";
+import { chatBrowserState, type BrowserState } from "../shared/browser";
 import { acceptBrowserState } from "../lib/browser-ui-state";
 import { cn } from "../lib/ui-utils";
 import { setRendererLifecycleGuard } from "../lib/lifecycle-guard";
 import { useActiveWorkspace } from "../lib/workspace-context";
 import { LinkOpenerProvider, useBrowserSurface } from "../lib/link-opener";
-import {
-  FilesPanel,
-  type FilesEditorState,
-  type FilesEditorStateChangeOptions,
+import type {
+  FilesEditorState,
+  FilesEditorStateChangeOptions,
 } from "./files-panel";
 import {
   ChangesRows,
@@ -52,8 +54,27 @@ import {
 } from "../lib/quick-view-layout";
 import { contextPressurePercent, type ChatContextPressureV1 } from "../shared/context-pressure";
 import type { Workspace } from "../lib/types";
-import { ReviewPanel } from "./review-panel";
-import { SubagentsPanel } from "./subagents-panel";
+import type { SubagentsPanelHelperChat, SubagentsPanelProps } from "./subagents-panel";
+import {
+  askMainChatToRetrySubagent,
+  createSubagentHelperChatStore,
+  subagentHelperChatTranscript,
+  subagentHelperTranscriptsRecovered,
+  SubagentHelperChatStoreContext,
+  useSubagentHelperChatSelector,
+  useSubagentHelperChatStore,
+} from "../lib/subagent-helper-chat-store";
+import {
+  subagentHelperApprovalFor,
+  subagentHelperHasActiveHelpers,
+  subagentHelperIsActive,
+  subagentHelperRefetchAwaitsFinal,
+  subagentHelperRefetchSkipRevision,
+  subagentTranscriptIsFinal,
+  withSubagentApprovalWaitViews,
+} from "../lib/subagent-helper-chat-state";
+import { createSubagentTranscriptReader } from "../lib/subagent-transcript-reader";
+import { mergeSubagentTranscript } from "../shared/subagent-transcript";
 import {
   resolveEnvironmentPanelLayout,
   resolveChatCardInset,
@@ -89,11 +110,16 @@ import {
 import { useAppCapabilities } from "../lib/app-capabilities";
 import {
   availableEnvironmentPanelTabs,
+  ENVIRONMENT_REVIEW_MODE_STORAGE_KEY,
+  ENVIRONMENT_TAB_STORAGE_KEY,
+  ENVIRONMENT_TABS_STORAGE_KEY,
   environmentPanelViewOrder,
   parseEnvironmentOpenTabs,
+  openEnvironmentTab,
   normalizeEnvironmentPanelTab,
   parseEnvironmentPanelTab,
   reduceEnvironmentSurfaceState,
+  restoreEnvironmentChatNavigation,
   shouldRestoreEnvironmentFocus,
   type EnvironmentSurfaceMode,
   type EnvironmentSurface,
@@ -134,17 +160,40 @@ import {
   type WorkbenchWidthState,
 } from "./workbench-panel";
 
-// The browser and simulator tabs carry their own heavy dependencies and are
-// rarely opened, so their code loads with the panel instead of at startup.
-const BrowserPanel = React.lazy(() =>
+// Heavy workspace tool tabs carry their own dependencies (diff viewers, file
+// editors, subagent transcripts, artifact previews, browser, and simulator) and
+// load when their tab activates instead of at startup.
+const ArtifactsPanel = React.lazy(() =>
+  import("./artifacts-panel").then((module) => ({ default: module.ArtifactsPanel })),
+);
+const FilesPanel = React.lazy(() =>
+  import("./files-panel").then((module) => ({ default: module.FilesPanel })),
+);
+const ReviewPanel = React.lazy(() =>
+  import("./review-panel").then((module) => ({ default: module.ReviewPanel })),
+);
+const SubagentsPanel = React.lazy(() =>
+  import("./subagents-panel").then((module) => ({ default: module.SubagentsPanel })),
+);
+const DefaultBrowserPanel = React.lazy(() =>
   import("./browser-panel").then((module) => ({ default: module.BrowserPanel })),
 );
-const DevicesPanel = React.lazy(() =>
+const DefaultDevicesPanel = React.lazy(() =>
   import("./devices-panel").then((module) => ({ default: module.DevicesPanel })),
 );
 const DeviceMiniPlayerHost = React.lazy(() =>
   import("./device-mini-player").then((module) => ({ default: module.DeviceMiniPlayerHost })),
 );
+
+export interface EnvironmentPanelLazyViews {
+  BrowserPanel: React.ComponentType<React.ComponentProps<typeof DefaultBrowserPanel>>;
+  DevicesPanel: React.ComponentType<React.ComponentProps<typeof DefaultDevicesPanel>>;
+}
+
+export const EnvironmentPanelLazyViewsContext = React.createContext<EnvironmentPanelLazyViews>({
+  BrowserPanel: DefaultBrowserPanel,
+  DevicesPanel: DefaultDevicesPanel,
+});
 
 export type { EnvironmentPanelTab } from "../lib/environment-panel-state";
 export type EnvironmentReviewMode = "changes" | "compare";
@@ -177,6 +226,8 @@ export interface EnvironmentPanelContextValue {
   setContextDetails: (details: ChatContextDetails | null) => void;
   /** Chat currently presented in the main pane; drives chat-scoped PR actions. */
   activeChat: EnvironmentActiveChat;
+  /** Navigation owner whose tabs are currently loaded into the surface state. */
+  navigationOwner: string | null;
   setActiveChat: (chatId: string | null, workspaceId: string | null) => void;
   quickViewOpen: boolean;
   frontSurface: EnvironmentSurface | null;
@@ -198,6 +249,7 @@ export interface EnvironmentPanelContextValue {
   reviewMode: EnvironmentReviewMode;
   fileRequest: EnvironmentFileRequest | null;
   closeAll: () => void;
+  openTools: () => void;
   closeTools: () => void;
   closeQuickView: () => void;
   /** Tools are open and visible: open, and not hidden behind a stacked Quick View. */
@@ -240,6 +292,15 @@ export interface EnvironmentPanelContextValue {
   openSubagent: (runId: string, returnTarget?: HTMLElement | null) => void;
   selectSubagent: (runId: string | null) => void;
   retrySubagentDetail: () => void;
+  /**
+   * Read a helper's saved conversation again, once per `reason` (see
+   * `subagentHelperTranscriptRefetchReason`).
+   */
+  refetchSubagentTranscript?: (runId: string, reason: string) => void;
+  /** Helpers whose last saved-conversation read failed, by run, with the reason it was for. */
+  subagentTranscriptRefetchFailures: Readonly<Record<string, string>>;
+  /** Try a failed saved-conversation read again. */
+  retrySubagentTranscript: (runId: string) => void;
   stopSubagent: (run: SubagentRunSnapshot) => Promise<void>;
   editorState: FilesEditorState;
   agentBusy: boolean;
@@ -367,12 +428,13 @@ function EnvironmentArtifactsProvider({
     </EnvironmentArtifactsContext.Provider>
   );
 }
-const TABS_STORAGE_KEY = "aiden-agent.environment.open-tabs-v1";
+const TABS_STORAGE_KEY = ENVIRONMENT_TABS_STORAGE_KEY;
 const OPEN_STORAGE_KEY = "aiden-agent.environment.open";
 const QUICK_VIEW_OPEN_STORAGE_KEY = "aiden-agent.quick-view.open";
 const FRONT_SURFACE_STORAGE_KEY = "aiden-agent.environment.front-surface";
 const SURFACE_STORAGE_VERSION_KEY = "aiden-agent.environment.surface-state-version";
-const TAB_STORAGE_KEY = "aiden-agent.environment.tab";
+const TAB_STORAGE_KEY = ENVIRONMENT_TAB_STORAGE_KEY;
+const REVIEW_MODE_STORAGE_KEY = ENVIRONMENT_REVIEW_MODE_STORAGE_KEY;
 const LAST_TOOLS_TAB_STORAGE_KEY = "aiden-agent.environment.last-tools-tab";
 const WIDTH_STORAGE_KEY = "aiden-agent.environment.width";
 const EMPTY_EDITOR_STATE: FilesEditorState = {
@@ -382,6 +444,11 @@ const EMPTY_EDITOR_STATE: FilesEditorState = {
   saving: false,
 };
 const EMPTY_ACTIVE_CHAT: EnvironmentActiveChat = { chatId: null, workspaceId: null };
+const NO_TRANSCRIPT_REFETCH_FAILURES: Readonly<Record<string, string>> = {};
+const EMPTY_TRANSCRIPT_REFETCH_FAILURES = {
+  chatId: null,
+  byRunId: NO_TRANSCRIPT_REFETCH_FAILURES,
+};
 
 const EMPTY_SUBAGENT_CONTEXT: EnvironmentSubagentContext = {
   chatId: null,
@@ -461,10 +528,15 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     width: 0,
     stacked: false,
   });
+  const availableToolsTabs = availableEnvironmentPanelTabs(subagentsEnabled, devicesEnabled);
+  const availableOpenTabs =
+    surfaceState.openTabs?.filter((item) => availableToolsTabs.includes(item)) ?? [];
+  const fallbackToolsTab = availableOpenTabs[availableOpenTabs.length - 1] ?? "new-tab";
   const tab = normalizeEnvironmentPanelTab(
     surfaceState.toolsTab,
     subagentsEnabled,
     devicesEnabled,
+    fallbackToolsTab,
   );
   const [reviewMode, setReviewMode] = React.useState<EnvironmentReviewMode>("changes");
   const [fileRequest, setFileRequest] = React.useState<EnvironmentFileRequest | null>(null);
@@ -474,16 +546,25 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     React.useState<EnvironmentSubagentContext>(EMPTY_SUBAGENT_CONTEXT);
   const [activeChat, setActiveChatState] =
     React.useState<EnvironmentActiveChat>(EMPTY_ACTIVE_CHAT);
-  const setActiveChat = React.useCallback(
-    (chatId: string | null, workspaceId: string | null) => {
-      setActiveChatState((current) =>
-        current.chatId === chatId && current.workspaceId === workspaceId
-          ? current
-          : { chatId, workspaceId },
-      );
-    },
-    [],
-  );
+  const navigationOwner = activeChat.chatId && JSON.stringify([activeChat.workspaceId, activeChat.chatId]);
+  const setActiveChat = React.useCallback((chatId: string | null, workspaceId: string | null) => {
+    setActiveChatState((current) => current.chatId === chatId && current.workspaceId === workspaceId
+      ? current : { chatId, workspaceId });
+  }, []);
+  React.useLayoutEffect(() => {
+    if ((surfaceState.navigationOwner ?? null) === navigationOwner) return;
+    const restored = restoreEnvironmentChatNavigation(localStorage, {
+      owner: navigationOwner,
+      terminalSideOpen: terminal.placement === "side" && terminal.requestedOpen,
+    });
+    setReviewMode(restored.reviewMode);
+    dispatchSurface({
+      type: "restore-navigation",
+      owner: navigationOwner,
+      toolsTab: restored.toolsTab,
+      openTabs: restored.openTabs,
+    });
+  }, [navigationOwner, surfaceState.navigationOwner, terminal.placement, terminal.requestedOpen]);
   const subagentsRef = React.useRef<EnvironmentSubagentContext>(EMPTY_SUBAGENT_CONTEXT);
   const commitSubagents = React.useCallback(
     (
@@ -515,6 +596,23 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     effects: SubagentEffectActivityV1[];
   } | null>(null);
   const [subagentDetailRequestVersion, setSubagentDetailRequestVersion] = React.useState(0);
+  const [helperChatStore] = React.useState(createSubagentHelperChatStore);
+  const [transcriptRefetchFailures, setTranscriptRefetchFailures] = React.useState<{
+    chatId: string | null;
+    byRunId: Readonly<Record<string, string>>;
+  }>(EMPTY_TRANSCRIPT_REFETCH_FAILURES);
+  // Whether a refresh failure may be recorded: set as soon as one is, so the
+  // store subscription below never misses one that is not yet committed, and
+  // otherwise taken from each update's result (`withFailureFlag`), never from
+  // an effect that could run after a newer failure.
+  const transcriptRefetchMayHaveFailedRef = React.useRef(false);
+  const withFailureFlag = React.useCallback(
+    (next: { chatId: string | null; byRunId: Readonly<Record<string, string>> }) => {
+      transcriptRefetchMayHaveFailedRef.current = Object.keys(next.byRunId).length > 0;
+      return next;
+    },
+    [],
+  );
   const [subagentDetailAnnouncement, setSubagentDetailAnnouncement] =
     React.useState<SubagentDetailAnnouncementRequest | null>(null);
   const [gitOperationBusy, setGitOperationBusyState] = React.useState(false);
@@ -646,6 +744,10 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     });
   }, []);
 
+  const openTools = React.useCallback(() => {
+    dispatchSurface({ type: "open-tools" });
+  }, []);
+
   const closeTools = React.useCallback(() => {
     if (gitOperationBusy) return;
     restoreSurfaceFocus("tools");
@@ -738,9 +840,20 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     [activeId, showTools],
   );
 
-  React.useEffect(() => browserApi.onEvent((event) => {
-    if (event.type === "show" && event.workspaceId === (activeId ?? "default")) showTools("browser");
-  }), [activeId, showTools]);
+  React.useLayoutEffect(() => browserApi.onEvent((event) => {
+    if (event.type !== "show") return;
+    if (event.presentationChatId && (event.presentationChatId !== activeChat.chatId || event.workspaceId !== activeChat.workspaceId)) {
+      // A background generation can open a page while a different chat is on
+      // screen. Remember its destination without opening the foreground panel.
+      const suffix = `.${JSON.stringify([event.workspaceId, event.presentationChatId])}`;
+      const previous = parseEnvironmentPanelTab(localStorage.getItem(TAB_STORAGE_KEY + suffix)) ?? "new-tab";
+      const tabs = openEnvironmentTab(parseEnvironmentOpenTabs(localStorage.getItem(TABS_STORAGE_KEY + suffix), previous), "browser");
+      localStorage.setItem(TABS_STORAGE_KEY + suffix, JSON.stringify({ version: 1, tabs }));
+      localStorage.setItem(TAB_STORAGE_KEY + suffix, "browser");
+    } else if (event.workspaceId === (activeId ?? "default")) {
+      showTools("browser");
+    }
+  }), [activeId, activeChat, showTools]);
 
   const revealChatId = activeChat.chatId;
   React.useEffect(() => {
@@ -770,9 +883,10 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   const openReview = React.useCallback(
     (mode: EnvironmentReviewMode) => {
       setReviewMode(mode);
+      if (navigationOwner) localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}.${navigationOwner}`, mode);
       showTools("review");
     },
-    [showTools],
+    [navigationOwner, showTools],
   );
 
   const syncSubagents = React.useCallback(
@@ -888,6 +1002,103 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     },
     [subagentViews, subagentsEnabled],
   );
+
+  // A helper chat reads its saved copy again once per reason: a gap in its
+  // streamed updates, a helper that started before this window opened, or a
+  // run that moved while its updates stream to another window. The reader
+  // keeps one read in flight per run and at most one a second. Only the
+  // transcript is taken from the answer; the run record keeps its own
+  // refresh. Only a rejected read is kept, so the helper chat can offer Try
+  // again; an empty answer means nothing is saved yet.
+  const settleTranscriptRead = React.useCallback(
+    (chatId: string, runId: string, failedReason: string | null) => {
+      if (failedReason !== null) transcriptRefetchMayHaveFailedRef.current = true;
+      setTranscriptRefetchFailures((current) => {
+        if (current.chatId !== chatId) {
+          return withFailureFlag(failedReason ? { chatId, byRunId: { [runId]: failedReason } } : current);
+        }
+        if (failedReason === null) {
+          if (!(runId in current.byRunId)) return withFailureFlag(current);
+          const { [runId]: _cleared, ...rest } = current.byRunId;
+          return withFailureFlag({ chatId, byRunId: rest });
+        }
+        if (current.byRunId[runId] === failedReason) return withFailureFlag(current);
+        return withFailureFlag({ chatId, byRunId: { ...current.byRunId, [runId]: failedReason } });
+      });
+    },
+    [withFailureFlag],
+  );
+  const [transcriptReader] = React.useState(() =>
+    createSubagentTranscriptReader({
+      read: async (chatId, runId) => (await subagentsApi.get(chatId, runId))?.transcript ?? null,
+      onTranscript: (chatId, transcript) => {
+        if (subagentChatIdRef.current === chatId) helperChatStore.rememberSaved(chatId, transcript);
+      },
+      onSettled: (chatId, runId, failedReason) => {
+        if (subagentChatIdRef.current === chatId) settleTranscriptRead(chatId, runId, failedReason);
+      },
+      isFinal: subagentTranscriptIsFinal,
+    }),
+  );
+  const refetchSubagentTranscript = React.useCallback(
+    (runId: string, reason: string) => {
+      const chatId = subagentChatIdRef.current;
+      if (!subagentsEnabled || !chatId) return;
+      const skipIfLoadedAt = subagentHelperRefetchSkipRevision(reason);
+      transcriptReader.request(chatId, runId, {
+        reason,
+        ...(skipIfLoadedAt === undefined ? {} : { skipIfLoadedAt }),
+        final: subagentHelperRefetchAwaitsFinal(reason),
+      });
+    },
+    [subagentsEnabled, transcriptReader],
+  );
+
+  const retrySubagentTranscript = React.useCallback(
+    (runId: string) => {
+      const chatId = subagentChatIdRef.current;
+      if (!subagentsEnabled || !chatId || transcriptRefetchFailures.chatId !== chatId) return;
+      const reason = transcriptRefetchFailures.byRunId[runId];
+      if (reason) {
+        transcriptReader.retry(chatId, runId, reason, { final: subagentHelperRefetchAwaitsFinal(reason) });
+      }
+    },
+    [subagentsEnabled, transcriptReader, transcriptRefetchFailures],
+  );
+
+  // Reads and failures belong to one chat. A read already started for the new
+  // chat in this commit is kept; unmounting drops any read still waiting.
+  React.useEffect(() => {
+    transcriptReader.switchChat(subagents.chatId);
+    setTranscriptRefetchFailures(() => withFailureFlag(EMPTY_TRANSCRIPT_REFETCH_FAILURES));
+    return () => transcriptReader.reset(null);
+  }, [subagents.chatId, transcriptReader, withFailureFlag]);
+
+  // A finished helper's reasons are forgotten once its reads settle.
+  React.useEffect(() => {
+    for (const view of subagentViews) if (view.terminal) transcriptReader.finish(view.runId);
+  }, [subagentViews, transcriptReader]);
+
+  // A failure clears once the helper's conversation arrives by another way:
+  // the live stream, or the saved run's own detail read. With no failure to
+  // clear, a store change (every streamed token) leaves this state alone.
+  React.useEffect(() => {
+    let previous = helperChatStore.getState();
+    return helperChatStore.subscribe(() => {
+      const next = helperChatStore.getState();
+      const before = previous;
+      previous = next;
+      if (!transcriptRefetchMayHaveFailedRef.current) return;
+      setTranscriptRefetchFailures((current) => {
+        if (current.chatId !== next.chatId) return withFailureFlag(current);
+        const recovered = subagentHelperTranscriptsRecovered(before, next, Object.keys(current.byRunId));
+        if (recovered.length === 0) return withFailureFlag(current);
+        const byRunId = { ...current.byRunId };
+        for (const runId of recovered) delete byRunId[runId];
+        return withFailureFlag({ chatId: current.chatId, byRunId });
+      });
+    });
+  }, [helperChatStore, withFailureFlag]);
 
   const retrySubagentDetail = React.useCallback(() => {
     if (!subagentsEnabled || !selectedSubagentRunId || !selectedSubagentReferenceMessageId) return;
@@ -1094,6 +1305,14 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
           setSubagentDetailError("Aiden could not refresh this saved subagent.");
           return;
         }
+        if (detail?.transcript) {
+          helperChatStore.rememberSaved(chatId, detail.transcript);
+          // A finished helper's copy saved before it ended does not count as
+          // read: its final save is still on its way.
+          if (subagentHelperIsActive(safeSnapshot.state) || subagentTranscriptIsFinal(detail.transcript)) {
+            transcriptReader.noteLoaded(chatId, runId, safeSnapshot.revision);
+          }
+        }
         setSubagentEffectDetail({
           ownerKey: subagentPanelOwnerKey(chatId, workspaceId),
           runId,
@@ -1131,6 +1350,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     subagentDetailRequestVersion,
     subagentsEnabled,
     commitSubagents,
+    helperChatStore,
   ]);
 
   React.useEffect(() => {
@@ -1185,18 +1405,26 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     setCancelAgent(() => handler ?? undefined);
   }, []);
 
-  React.useEffect(() => {
-    localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify({ version: 1, tabs: surfaceState.openTabs ?? [surfaceState.toolsTab] }));
+  React.useLayoutEffect(() => {
+    // A switch commits the previous surface once before the restored
+    // navigation renders. Persist tab navigation only when an explicit chat
+    // owns it so non-chat mounts and transitions (e.g. Bots, Settings, initial
+    // mount before a chat activates) neither clobber unmigrated legacy keys nor
+    // recreate the retired unsuffixed keys.
+    if ((surfaceState.navigationOwner ?? null) !== navigationOwner) return;
+    if (navigationOwner) {
+      const suffix = `.${navigationOwner}`;
+      localStorage.setItem(TABS_STORAGE_KEY + suffix, JSON.stringify({ version: 1, tabs: surfaceState.openTabs ?? [surfaceState.toolsTab] }));
+      localStorage.setItem(TAB_STORAGE_KEY + suffix, surfaceState.toolsTab);
+    }
     localStorage.setItem(OPEN_STORAGE_KEY, surfaceState.toolsOpen ? "1" : "0");
     localStorage.setItem(QUICK_VIEW_OPEN_STORAGE_KEY, surfaceState.quickViewOpen ? "1" : "0");
-    localStorage.setItem(TAB_STORAGE_KEY, surfaceState.toolsTab);
-    localStorage.setItem(LAST_TOOLS_TAB_STORAGE_KEY, surfaceState.toolsTab);
     if (surfaceState.frontSurface) {
       localStorage.setItem(FRONT_SURFACE_STORAGE_KEY, surfaceState.frontSurface);
     } else {
       localStorage.removeItem(FRONT_SURFACE_STORAGE_KEY);
     }
-  }, [surfaceState]);
+  }, [surfaceState, navigationOwner]);
 
   const activeEditorState = editorState.workspaceId === activeId ? editorState : EMPTY_EDITOR_STATE;
   const displayedSubagentSelection = subagentPanelSelectionState(
@@ -1240,6 +1468,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       contextDetails: contextDetails?.chat.id === activeChat.chatId ? contextDetails : null,
       setContextDetails,
       activeChat,
+      navigationOwner: surfaceState.navigationOwner ?? null,
       setActiveChat,
       quickViewOpen: surfaceState.quickViewOpen,
       frontSurface: surfaceState.frontSurface,
@@ -1255,6 +1484,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       reviewMode,
       fileRequest,
       closeAll,
+      openTools,
       closeTools,
       closeQuickView,
       reportSurfaceLayout,
@@ -1297,6 +1527,12 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       openSubagent,
       selectSubagent,
       retrySubagentDetail,
+      refetchSubagentTranscript,
+      subagentTranscriptRefetchFailures:
+        transcriptRefetchFailures.chatId === subagents.chatId
+          ? transcriptRefetchFailures.byRunId
+          : NO_TRANSCRIPT_REFETCH_FAILURES,
+      retrySubagentTranscript,
       stopSubagent,
       editorState: activeEditorState,
       agentBusy,
@@ -1313,6 +1549,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     }),
     [
       activeChat,
+      surfaceState.navigationOwner,
       contextDetails, closeTab, surfaceState.openTabs, surfaceState.toolsTab,
       setActiveChat,
       activeEditorState,
@@ -1321,6 +1558,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       cancelAgent,
       activateSurface,
       closeAll,
+      openTools,
       closeQuickView,
       closeTools,
       createWorktree,
@@ -1336,6 +1574,9 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       releaseSubagents,
       reviewMode,
       retrySubagentDetail,
+      refetchSubagentTranscript,
+      retrySubagentTranscript,
+      transcriptRefetchFailures,
       reportSurfaceLayout,
       reportDesignDockInset,
       stopSubagent,
@@ -1372,28 +1613,31 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   );
   return (
     <EnvironmentPanelContext.Provider value={value}>
-      <LinkOpenerProvider
-        workspaceId={activeId ?? null}
-        workspaceFolder={activeWorkspace?.folderPath ?? null}
-        onOpenWorkspaceFile={openFile}
-      >
-        {subagentsEnabled ? (
-          <SubagentLiveAnnouncer
-            ownerKey={subagentPanelOwnerKey(subagents.chatId, subagents.workspaceId)}
-            runs={subagents.liveSnapshots}
-            detailRequest={subagentDetailAnnouncement}
-          />
-        ) : null}
-        <EnvironmentArtifactsProvider
-          activeId={activeId}
-          activeChat={activeChat}
-          artifactsTabOpen={artifactsTabOpen}
-          showTools={showTools}
-          closeArtifactsTab={closeArtifactsTab}
+      <SubagentHelperChatStoreContext.Provider value={helperChatStore}>
+        <LinkOpenerProvider
+          workspaceId={activeId ?? null}
+          presentationChatId={activeChat.workspaceId === activeId ? activeChat.chatId : null}
+          workspaceFolder={activeWorkspace?.folderPath ?? null}
+          onOpenWorkspaceFile={openFile}
         >
-          {children}
-        </EnvironmentArtifactsProvider>
-      </LinkOpenerProvider>
+          {subagentsEnabled ? (
+            <SubagentLiveAnnouncer
+              ownerKey={subagentPanelOwnerKey(subagents.chatId, subagents.workspaceId)}
+              runs={subagents.liveSnapshots}
+              detailRequest={subagentDetailAnnouncement}
+            />
+          ) : null}
+          <EnvironmentArtifactsProvider
+            activeId={activeId}
+            activeChat={activeChat}
+            artifactsTabOpen={artifactsTabOpen}
+            showTools={showTools}
+            closeArtifactsTab={closeArtifactsTab}
+          >
+            {children}
+          </EnvironmentArtifactsProvider>
+        </LinkOpenerProvider>
+      </SubagentHelperChatStoreContext.Provider>
     </EnvironmentPanelContext.Provider>
   );
 }
@@ -1409,6 +1653,124 @@ export function useEnvironmentPanelCore(): EnvironmentPanelContextValue {
   if (!context)
     throw new Error("useEnvironmentPanelCore must be used inside EnvironmentPanelProvider.");
   return context;
+}
+
+/**
+ * The helpers panel with the helper chat wired in. It reads only the selected
+ * helper's slices of the helper chat state, so another helper's streamed
+ * tokens do not redraw the panel.
+ */
+function SubagentsPanelReadyBeacon({
+  onReady,
+  children,
+}: {
+  onReady?: () => void;
+  children: React.ReactNode;
+}) {
+  React.useLayoutEffect(() => {
+    onReady?.();
+  }, [onReady]);
+  return <>{children}</>;
+}
+
+function HelperAwareSubagentsPanel({
+  onClosePanel,
+  onTranscriptIncomplete,
+  transcriptRefetchFailures,
+  onRetryTranscript,
+  onMounted,
+  ...props
+}: Omit<SubagentsPanelProps, "helperChat"> & {
+  onClosePanel: () => void;
+  onTranscriptIncomplete?: (runId: string, reason: string) => void;
+  transcriptRefetchFailures: Readonly<Record<string, string>>;
+  onRetryTranscript: (runId: string) => void;
+  onMounted?: () => void;
+}) {
+  const store = useSubagentHelperChatStore();
+  const chatId = props.chatId;
+  const runId = props.selectedRunId ?? null;
+  const scoped = useSubagentHelperChatSelector((state) => Boolean(chatId) && state.chatId === chatId);
+  const saved = useSubagentHelperChatSelector((state) => (runId ? state.saved.get(runId) : undefined));
+  const live = useSubagentHelperChatSelector((state) => (runId ? state.live.get(runId) : undefined));
+  const approvals = useSubagentHelperChatSelector((state) => state.approvals);
+  const decidingApprovalId = useSubagentHelperChatSelector((state) => state.decidingApprovalId);
+  const expandedRunId = useSubagentHelperChatSelector((state) => state.expandedRunId);
+  // A running helper that waits on one of your approvals reads as waiting on you.
+  const runs = React.useMemo(
+    () => (scoped ? withSubagentApprovalWaitViews(props.runs, approvals) : props.runs),
+    [approvals, props.runs, scoped],
+  );
+  const selectedRunSnapshot =
+    runs === props.runs
+      ? props.selectedRunSnapshot
+      : (runs.find((run) => run.runId === runId)?.snapshot ?? props.selectedRunSnapshot);
+  const selectedTranscript = React.useMemo(() => mergeSubagentTranscript(saved, live), [live, saved]);
+  const helperChat = React.useMemo<SubagentsPanelHelperChat | undefined>(() => {
+    if (!store || !chatId || !scoped) return undefined;
+    return {
+      transcriptFor: (id) =>
+        id === runId ? selectedTranscript : subagentHelperChatTranscript(store.getState(), id),
+      approvalFor: (run) => {
+        const prompt = subagentHelperApprovalFor(run, approvals, runs);
+        return prompt
+          ? {
+              prompt,
+              deciding: decidingApprovalId === prompt.approvalId,
+              onDecide: (decision, options) => store.decide(prompt, decision, options),
+              ahead: Math.max(0, approvals.indexOf(prompt)),
+            }
+          : null;
+      },
+      onAskRetry: (text) => askMainChatToRetrySubagent(store, chatId, text),
+      onExpand: (id, opener) => store.expand(id, opener),
+      onClose: () => {
+        store.collapse({ restoreFocus: false });
+        onClosePanel();
+      },
+      expandedRunId,
+      onCollapse: () => store.collapse({ restoreFocus: false }),
+      streamingHere: (id) => (id === runId ? Boolean(live) : store.getState().live.has(id)),
+      ...(onTranscriptIncomplete ? { onTranscriptIncomplete } : {}),
+      transcriptRefreshFailed: (id) => id in transcriptRefetchFailures,
+      onRetryTranscript,
+      onFocusMainApproval: () => store.focusMainWaiting("approval"),
+      hasActiveHelpers: (id) => subagentHelperHasActiveHelpers(id, runs),
+    };
+  }, [
+    approvals,
+    chatId,
+    decidingApprovalId,
+    expandedRunId,
+    live,
+    onClosePanel,
+    onRetryTranscript,
+    onTranscriptIncomplete,
+    runId,
+    runs,
+    scoped,
+    selectedTranscript,
+    store,
+    transcriptRefetchFailures,
+  ]);
+  const [panelMounted, setPanelMounted] = React.useState(false);
+  const handleReady = React.useCallback(() => {
+    setPanelMounted(true);
+    onMounted?.();
+  }, [onMounted]);
+  return (
+    <React.Suspense fallback={null}>
+      <SubagentsPanelReadyBeacon onReady={handleReady}>
+        <SubagentsPanel
+          {...props}
+          detailRequestVersion={panelMounted ? props.detailRequestVersion : 0}
+          runs={runs}
+          selectedRunSnapshot={selectedRunSnapshot}
+          helperChat={helperChat}
+        />
+      </SubagentsPanelReadyBeacon>
+    </React.Suspense>
+  );
 }
 
 export function useEnvironmentPanel(): EnvironmentPanelContextValue {
@@ -1443,26 +1805,30 @@ function EnvironmentPanelSurface({
   persistWidth: (value: number) => void;
 }) {
   const panel = useEnvironmentPanel();
+  const { BrowserPanel, DevicesPanel } = React.useContext(EnvironmentPanelLazyViewsContext);
   const { active } = useActiveWorkspace();
   const fullOpen = panel.toolsOpen;
   const terminal = useWorkspaceTerminal();
+  const chatId = panel.activeChat.workspaceId === active?.id ? panel.activeChat.chatId : null;
   const [browserState, setBrowserState] = React.useState<BrowserState | null>(null);
   const browserStateRef = React.useRef<BrowserState | null>(null);
   const browser = browserState?.workspaceId === active?.id ? browserState : null;
   const workspaceRef = React.useRef(active?.id);
+  const browserChatRef = React.useRef(chatId);
   React.useLayoutEffect(() => {
     workspaceRef.current = active?.id;
+    browserChatRef.current = chatId;
     browserStateRef.current = null;
     setBrowserState(null);
-  }, [active?.id]);
+  }, [active?.id, chatId]);
   const commitBrowserState = React.useCallback((next: BrowserState | null) => {
-    if (!next) return false;
+    if (!next || browserChatRef.current !== chatId) return false;
     const accepted = acceptBrowserState(browserStateRef.current, next, workspaceRef.current ?? "");
     if (accepted !== next) return false;
     browserStateRef.current = accepted;
     setBrowserState(accepted);
     return true;
-  }, []);
+  }, [chatId]);
   const surfaceRef = React.useRef<HTMLElement | null>(null);
   const activeTabRef = React.useRef<HTMLButtonElement | null>(null);
   const [browserFocusRequest, setBrowserFocusRequest] = React.useState<string | null>(null);
@@ -1470,25 +1836,30 @@ function EnvironmentPanelSurface({
   React.useLayoutEffect(() => {
     navigationIntentRef.current++;
     setBrowserFocusRequest(null);
-  }, [active?.id, fullOpen, panel.tab, panel.frontSurface, presented]);
+  }, [active?.id, chatId, fullOpen, panel.tab, panel.frontSurface, presented]);
   const handledSubagentFocusRef = React.useRef(0);
+  const [subagentsLoaded, setSubagentsLoaded] = React.useState(false);
+  const markSubagentsLoaded = React.useCallback(() => setSubagentsLoaded(true), []);
   const activeFileRequest =
     panel.fileRequest?.workspaceId === active?.id ? panel.fileRequest : null;
+  const mountedLazyTabsRef = React.useRef<Set<EnvironmentPanelTab>>(new Set());
+  if (fullOpen) mountedLazyTabsRef.current.add(panel.tab);
+  if (activeFileRequest) mountedLazyTabsRef.current.add("files");
+  if (panel.selectedArtifactId) mountedLazyTabsRef.current.add("artifacts");
   const availableTabs = availableEnvironmentPanelTabs(panel.subagentsEnabled, panel.devicesEnabled);
   const panelTabs = [...new Set([...panel.openTabs.filter((tab) => availableTabs.includes(tab)), panel.tab])];
   const runBrowser = async (command: Parameters<typeof browserApi.command>[1]) => {
     const owner = active?.id;
     if (!owner) return;
-    const result = await browserApi.command(owner, command);
-    if (workspaceRef.current !== owner) return;
+    const result = await browserApi.command(owner, command, chatId);
+    if (workspaceRef.current !== owner || browserChatRef.current !== chatId) return;
     // Keep snapshots monotonic while preserving the command's completion signal.
     // Callers validate navigation against this latest state and their own intent.
-    commitBrowserState(result.state);
+    commitBrowserState(chatBrowserState(result.state, chatId));
     const current = browserStateRef.current;
     if (current?.workspaceId !== owner) return;
     return { ...result, state: current };
   };
-  const chatId = panel.activeChat.chatId;
   const devices = useDeviceTabs(chatId, panel.devicesEnabled && fullOpen && panelTabs.includes("devices"));
   const [renamingDevice, setRenamingDevice] = React.useState<string | null>(null);
   const openTool = (tool: EnvironmentPanelTab) => {
@@ -1569,17 +1940,20 @@ function EnvironmentPanelSurface({
       panel.tab === "subagents" &&
       panel.subagentFocusDetailVersion > handledSubagentFocusRef.current
     ) {
-      handledSubagentFocusRef.current = panel.subagentFocusDetailVersion;
+      if (subagentsLoaded) {
+        handledSubagentFocusRef.current = panel.subagentFocusDetailVersion;
+      }
       const frame = window.requestAnimationFrame(() => {
         const heading = surfaceRef.current?.querySelector<HTMLElement>(
           "[data-subagent-detail-heading]",
         );
+        if (heading) handledSubagentFocusRef.current = panel.subagentFocusDetailVersion;
         (heading ?? activeTabRef.current)?.focus();
       });
       return () => window.cancelAnimationFrame(frame);
     }
     activeTabRef.current?.focus();
-  }, [fullOpen, panel.frontSurface, panel.subagentFocusDetailVersion, panel.tab, presented]);
+  }, [fullOpen, panel.frontSurface, panel.subagentFocusDetailVersion, panel.tab, presented, subagentsLoaded]);
 
   // Only a strip interaction requests this handoff. Wait for React to commit the
   // authoritative selection; a RAF after IPC can run before the new tab's ref.
@@ -1606,85 +1980,103 @@ function EnvironmentPanelSurface({
       <WorkspaceToolLauncher hasWorkspace={Boolean(active)} hasFolderAccess={Boolean(active?.folderPath && active.permission !== "none")} canOpenTerminal={terminal.canOpen} subagents={panel.subagentsEnabled} devices={panel.devicesEnabled} artifacts={panel.artifactsOffered} busy={panel.gitOperationBusy} onOpen={openTool} onQuickView={panel.showQuickView} onUrl={openBrowserUrl} />
     ),
     context: () => <ChatContextPanel details={panel.contextDetails} />,
-    artifacts: () => (
-      <ArtifactsPanel
-        workspace={active ?? null}
-        active={presented && panel.tab === "artifacts"}
-        artifacts={panel.artifacts}
-        selectedId={panel.selectedArtifactId}
-        onSelect={panel.selectArtifact}
-        onAskAiden={(view) => {
-          const chatId = artifactChat(view);
-          if (chatId) stageComposerText(chatId, workspaceArtifactChangeRequest(view), { notice: null });
-        }}
-        onAction={(view, action) => {
-          if (action.kind !== "send" && action.kind !== "compose") return;
-          const chatId = artifactChat(view);
-          if (!chatId) return;
-          // A confirmed follow-up sends through the chat's own path; compose only fills its composer.
-          if (action.kind === "compose" || !sendPromptToChat(chatId, action.text)) stageComposerText(chatId, action.text);
-        }}
-        onDraftNewPage={(request) => {
-          // Only ever staged: the person reads the request and sends it.
-          if (newPageChatId) stageComposerText(newPageChatId, request, { notice: null });
-        }}
-        newPageUnavailable={newPageChatId ? null : "Open a chat in this workspace first, then draft the page there."}
-      />
-    ),
+    artifacts: () =>
+      mountedLazyTabsRef.current.has("artifacts") ? (
+        <React.Suspense fallback={null}>
+          <ArtifactsPanel
+            workspace={active ?? null}
+            active={presented && panel.tab === "artifacts"}
+            artifacts={panel.artifacts}
+            selectedId={panel.selectedArtifactId}
+            onSelect={panel.selectArtifact}
+            onAskAiden={(view) => {
+              const chatId = artifactChat(view);
+              if (chatId) stageComposerText(chatId, workspaceArtifactChangeRequest(view), { notice: null });
+            }}
+            onAction={(view, action) => {
+              if (action.kind !== "send" && action.kind !== "compose") return;
+              const chatId = artifactChat(view);
+              if (!chatId) return;
+              // A confirmed follow-up sends through the chat's own path; compose only fills its composer.
+              if (action.kind === "compose" || !sendPromptToChat(chatId, action.text)) stageComposerText(chatId, action.text);
+            }}
+            onDraftNewPage={(request) => {
+              // Only ever staged: the person reads the request and sends it.
+              if (newPageChatId) stageComposerText(newPageChatId, request, { notice: null });
+            }}
+            newPageUnavailable={newPageChatId ? null : "Open a chat in this workspace first, then draft the page there."}
+          />
+        </React.Suspense>
+      ) : null,
     terminal: () => <TerminalSideTarget presented={presented && panel.tab === "terminal"} />,
-    review: () => (
-      <ReviewPanel
-        workspace={active}
-        chatId={panel.activeChat.chatId ?? undefined}
-        active={presented && panel.tab === "review"}
-        mode={panel.reviewMode}
-        onModeChange={panel.openReview}
-        onOpenFile={panel.openFile}
-      />
-    ),
-    subagents: () => (
-      <SubagentsPanel
-        chatId={panel.subagents.chatId}
-        workspaceId={panel.subagents.workspaceId}
-        runs={panel.subagentViews}
-        handoffSnapshots={panel.subagents.handoffSnapshots}
-        selectedRunId={panel.selectedSubagentRunId}
-        selectedRunSnapshot={
-          panel.subagentViews.find((run) => run.runId === panel.selectedSubagentRunId)
-            ?.snapshot
-        }
-        detailLoading={panel.subagentDetailLoading}
-        detailError={panel.subagentDetailError}
-        effectActivity={panel.subagentDetailEffects}
-        onSelectedRunChange={panel.selectSubagent}
-        onRetryDetail={panel.retrySubagentDetail}
-        onStopRun={panel.stopSubagent}
-        stopPendingRunIds={panel.subagentStopPendingRunIds}
-        stopErrorsByRunId={panel.subagentStopErrorsByRunId}
-        onDetailAnnouncement={panel.announceSubagentDetail}
-        detailRequestVersion={panel.subagentFocusDetailVersion}
-        compact={width < 620}
-        active={presented && panel.tab === "subagents"}
-        ownerReplacementFallbackFocusTarget={() => activeTabRef.current}
-      />
-    ),
-    files: () => (
-      <FilesPanel
-        workspace={active}
-        active={presented && panel.tab === "files"}
-        requestedPath={activeFileRequest?.path ?? null}
-        requestedPathKey={activeFileRequest?.id ?? 0}
-        compact={width < 540}
-        interactionBlockedReason={
-          panel.gitOperationBusy ? "Wait for the current Git operation to finish." : null
-        }
-        onEditorStateChange={panel.reportEditorState}
-      />
-    ),
+    review: () =>
+      mountedLazyTabsRef.current.has("review") ? (
+        <React.Suspense fallback={null}>
+          <ReviewPanel
+            workspace={active}
+            chatId={panel.activeChat.chatId ?? undefined}
+            active={presented && panel.tab === "review"}
+            mode={panel.reviewMode}
+            onModeChange={panel.openReview}
+            onOpenFile={panel.openFile}
+          />
+        </React.Suspense>
+      ) : null,
+    subagents: () =>
+      mountedLazyTabsRef.current.has("subagents") ? (
+        <HelperAwareSubagentsPanel
+          onClosePanel={panel.closeTools}
+          onTranscriptIncomplete={panel.refetchSubagentTranscript}
+          transcriptRefetchFailures={panel.subagentTranscriptRefetchFailures}
+          onRetryTranscript={panel.retrySubagentTranscript}
+          onMounted={markSubagentsLoaded}
+          chatId={panel.subagents.chatId}
+          workspaceId={panel.subagents.workspaceId}
+          runs={panel.subagentViews}
+          handoffSnapshots={panel.subagents.handoffSnapshots}
+          selectedRunId={panel.selectedSubagentRunId}
+          selectedRunSnapshot={
+            panel.subagentViews.find((run) => run.runId === panel.selectedSubagentRunId)
+              ?.snapshot
+          }
+          detailLoading={panel.subagentDetailLoading}
+          detailError={panel.subagentDetailError}
+          effectActivity={panel.subagentDetailEffects}
+          onSelectedRunChange={panel.selectSubagent}
+          onRetryDetail={panel.retrySubagentDetail}
+          onStopRun={panel.stopSubagent}
+          stopPendingRunIds={panel.subagentStopPendingRunIds}
+          stopErrorsByRunId={panel.subagentStopErrorsByRunId}
+          onDetailAnnouncement={panel.announceSubagentDetail}
+          detailRequestVersion={panel.subagentFocusDetailVersion}
+          compact={width < 620}
+          active={presented && panel.tab === "subagents"}
+          ownerReplacementFallbackFocusTarget={() => activeTabRef.current}
+        />
+      ) : null,
+    files: () =>
+      mountedLazyTabsRef.current.has("files") ? (
+        <React.Suspense fallback={null}>
+          <FilesPanel
+            presentationChatId={chatId}
+            workspace={active}
+            active={presented && panel.tab === "files"}
+            requestedPath={activeFileRequest?.path ?? null}
+            requestedPathKey={activeFileRequest?.id ?? 0}
+            compact={width < 540}
+            interactionBlockedReason={
+              panel.gitOperationBusy ? "Wait for the current Git operation to finish." : null
+            }
+            onEditorStateChange={panel.reportEditorState}
+          />
+        </React.Suspense>
+      ) : null,
     browser: () =>
-      active && (
+      active && mountedLazyTabsRef.current.has("browser") ? (
         <React.Suspense fallback={null}>
           <BrowserPanel
+            key={JSON.stringify([active.id, chatId])}
+            presentationChatId={chatId}
             workspaceId={active.id}
             integratedTabs
             onStateChange={commitBrowserState}
@@ -1692,9 +2084,9 @@ function EnvironmentPanelSurface({
             onDock={() => panel.showTools("browser")}
           />
         </React.Suspense>
-      ),
+      ) : null,
     devices: () =>
-      active && (
+      active && mountedLazyTabsRef.current.has("devices") ? (
         <React.Suspense fallback={null}>
           <DevicesPanel
             workspaceId={active.id}
@@ -1715,7 +2107,7 @@ function EnvironmentPanelSurface({
             }}
           />
         </React.Suspense>
-      ),
+      ) : null,
   };
   const views: WorkbenchView[] = environmentPanelViewOrder(
     panel.subagentsEnabled,
@@ -2149,6 +2541,8 @@ const DESIGN_SAVED_WORKBENCH_STORAGE_KEY = "aiden-agent.design.saved-workbench";
 interface SavedWorkbench {
   version: 1;
   tab: EnvironmentPanelTab;
+  /** Chat whose `tab` was captured, or null when no local chat owned navigation. */
+  tabOwner?: string | null;
   toolsOpen: boolean;
   quickViewOpen: boolean;
   width: number;
@@ -2163,7 +2557,8 @@ function readSavedWorkbench(): SavedWorkbench | null {
     if (value?.version !== 1 || !tab || typeof value.width !== "number" || !Number.isFinite(value.width)) {
       return null;
     }
-    return { version: 1, tab, toolsOpen: value.toolsOpen === true, quickViewOpen: value.quickViewOpen === true, width: value.width };
+    const tabOwner = typeof value.tabOwner === "string" ? value.tabOwner : null;
+    return { version: 1, tab, tabOwner, toolsOpen: value.toolsOpen === true, quickViewOpen: value.quickViewOpen === true, width: value.width };
   } catch {
     return null;
   }
@@ -2181,11 +2576,13 @@ export type WorkbenchDesignState = "active" | "inactive" | "pending";
  */
 function useDesignWorkbenchSuspension(
   design: WorkbenchDesignState,
+  chatId: string | undefined,
   panel: EnvironmentPanelContextValue,
   panelWidth: WorkbenchWidthState,
 ): void {
-  const { tab, toolsOpen, quickViewOpen, showTools, closeTools, showQuickView, closeQuickView } = panel;
+  const { tab, activeChat, navigationOwner, toolsOpen, quickViewOpen, openTools, showTools, closeTools, showQuickView, closeQuickView } = panel;
   const { preferredWidth, commitPreferredWidth } = panelWidth;
+  const currentChatId = chatId ?? activeChat.chatId;
   React.useLayoutEffect(() => {
     if (design === "pending") return;
     const saved = readSavedWorkbench();
@@ -2194,7 +2591,14 @@ function useDesignWorkbenchSuspension(
       // what the person had before entry only while both surfaces are still
       // closed. An open surface means it is stale, so the current state wins.
       if (!saved || toolsOpen || quickViewOpen) {
-        const snapshot: SavedWorkbench = { version: 1, tab, toolsOpen, quickViewOpen, width: preferredWidth };
+        const snapshot: SavedWorkbench = {
+          version: 1,
+          tab,
+          tabOwner: navigationOwner,
+          toolsOpen,
+          quickViewOpen,
+          width: preferredWidth,
+        };
         try {
           localStorage.setItem(DESIGN_SAVED_WORKBENCH_STORAGE_KEY, JSON.stringify(snapshot));
         } catch {
@@ -2208,12 +2612,23 @@ function useDesignWorkbenchSuspension(
     if (!saved) return;
     localStorage.removeItem(DESIGN_SAVED_WORKBENCH_STORAGE_KEY);
     if (Math.round(saved.width) !== Math.round(preferredWidth)) commitPreferredWidth(saved.width);
-    if (saved.toolsOpen) {
-      if (!toolsOpen || tab !== saved.tab) showTools(saved.tab);
-    } else if (tab !== saved.tab) {
-      // Select the saved tab without leaving the panel open.
-      showTools(saved.tab);
-      closeTools();
+    // Only apply `saved.tab` when the saved tab belonged to this same chat (or
+    // there is no chat-scoped navigation, e.g. reload into an isolated shell).
+    // Otherwise open/close the panel without overwriting per-chat navigation.
+    const expectedOwner = currentChatId ? JSON.stringify([activeChat.workspaceId, currentChatId]) : null;
+    const sameTabOwner = !saved.tabOwner || !expectedOwner || saved.tabOwner === expectedOwner;
+    if (sameTabOwner) {
+      if (saved.toolsOpen) {
+        if (!toolsOpen || tab !== saved.tab) showTools(saved.tab);
+      } else if (tab !== saved.tab) {
+        // Select the saved tab without leaving the panel open.
+        showTools(saved.tab);
+        closeTools();
+      } else if (toolsOpen) {
+        closeTools();
+      }
+    } else if (saved.toolsOpen) {
+      if (!toolsOpen) openTools();
     } else if (toolsOpen) {
       closeTools();
     }
@@ -2227,6 +2642,7 @@ export function EnvironmentWorkbench({
   children,
   suppressed = false,
   design = "inactive",
+  chatId,
 }: React.PropsWithChildren<{
   /**
    * Hides the Environment and Quick View surfaces without changing whether
@@ -2240,6 +2656,8 @@ export function EnvironmentWorkbench({
    * the canvas instead of squeezing it. `pending` waits for the chat to load.
    */
   design?: WorkbenchDesignState;
+  /** Active local chat ID so design-mode suspension preserves per-chat tabs. */
+  chatId?: string;
 }>) {
   const panel = useEnvironmentPanel();
   useBrowserSurface(!suppressed);
@@ -2248,7 +2666,7 @@ export function EnvironmentWorkbench({
   const containerRef = React.useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = React.useState(() => window.innerWidth);
   const panelWidth = useWorkbenchWidth(WIDTH_STORAGE_KEY);
-  useDesignWorkbenchSuspension(design, panel, panelWidth);
+  useDesignWorkbenchSuspension(design, chatId, panel, panelWidth);
   const resizing = panelWidth.resizing;
   const fullOpen = toolsOpen;
   const layout = resolveEnvironmentPanelLayout(panelWidth.preferredWidth, containerWidth);

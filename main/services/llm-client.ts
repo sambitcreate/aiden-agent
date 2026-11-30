@@ -253,6 +253,8 @@ import {
 import { formFillTurnNote } from "./form-fill/tool.js";
 import { FORM_FILL_MUTATION_AVAILABLE } from "../../renderer/shared/form-fill-availability.js";
 import { toolApprovalPreview, type ToolApprovalPreview } from "../../renderer/shared/tool-approval-preview.js";
+import { commandReadingForCall } from "../../renderer/shared/command-reading.js";
+import { homedir } from "node:os";
 import { formFillArtifacts, formFillRuntime } from "./form-fill/artifacts.js";
 import {
   EDIT_AUTOMATION_TOOL_NAME,
@@ -362,7 +364,7 @@ import { endRunAfterIgnoredToolRecovery } from "./assistant/tool-loop-guard.js";
 import type { ToolApprovalDetails } from "../../renderer/shared/assistant.js";
 import { DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS } from "./subagents/subagent-child-runner.js";
 import { assistantSettingsPages } from "../../renderer/lib/settings-section.js";
-import { SubagentSupervisor } from "./subagents/subagent-supervisor.js";
+import { SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS, SubagentSupervisor } from "./subagents/subagent-supervisor.js";
 import { chatActivityRegistry } from "./chat-activity.js";
 import { interruptedWaits } from "./interrupted-waits-main.js";
 import { clipInterruptedWaitSummary } from "./interrupted-reply.js";
@@ -393,7 +395,9 @@ import {
 } from "./subagents/feature-flag.js";
 import { inheritedSubagentReadToolCeiling } from "./subagents/capability-profile.js";
 import { SubagentEventProjector } from "./subagents/subagent-event-projector.js";
-import { subagentRunStore } from "./subagents/subagent-run-store.js";
+import { subagentRunStore, subagentTranscriptStore } from "./subagents/subagent-run-store.js";
+import { createSubagentTranscriptFactory } from "./subagents/subagent-transcript-store.js";
+import type { SubagentTranscriptUpdateV1 } from "../../renderer/shared/subagent-transcript.js";
 import { createForegroundSubagentPersistenceV2 } from "./subagents/subagent-foreground-persistence-v2.js";
 import { subagentHealthMetrics } from "./subagents/subagent-health-metrics.js";
 import { subagentRuntimeRegistry } from "./subagents/child-agent-runtime.js";
@@ -418,6 +422,7 @@ import {
 } from "./skill-invocation-turn.js";
 import { SLASH_LIMITS } from "../../renderer/shared/slash-commands.js";
 import { ChatDeletionGate } from "./chat-deletion-gate.js";
+import * as llmTurnGates from "./llm-turn-gates-main.js";
 import {
   authoritativeChatGenerationMode,
   authoritativeChatWorkspaceId,
@@ -838,8 +843,9 @@ interface InitializingGeneration {
 
 const initializing = new Map<string, InitializingGeneration>();
 const computerUseGenerationGate = new ComputerUseGenerationGate();
-const chatDeletionGate = new ChatDeletionGate();
-const chatWorkspaceMutationGate = new ChatWorkspaceMutationGate();
+const chatDeletionGate = llmTurnGates.chatDeletionGate ?? new ChatDeletionGate();
+const chatWorkspaceMutationGate =
+  llmTurnGates.chatWorkspaceMutationGate ?? new ChatWorkspaceMutationGate();
 /** The person steered or queued input into a chat: if another chat started it, it is theirs now. */
 async function personSteeredStartedChat(chatId: string): Promise<void> {
   const { chatLinks } = await import("./chat-orchestration/links-main.js");
@@ -864,8 +870,8 @@ const runInputAdmission = createChatRunInputAdmission({
     });
   },
 });
-const chatCopyGate = new ChatWorkspaceMutationGate();
-const chatTurnAdmission = new ChatTurnAdmission();
+const chatCopyGate = llmTurnGates.chatCopyGate ?? new ChatWorkspaceMutationGate();
+const chatTurnAdmission = llmTurnGates.chatTurnAdmission ?? new ChatTurnAdmission();
 
 /**
  * Saved input a run ended without answering: Pi closed its queue while the
@@ -1157,6 +1163,24 @@ function settleGeneration<Entry extends GenerationOwnershipEntry>(
     broadcastSettled: () =>
       broadcastChatSettled(streamId, params.chatId, entry.workspaceId, params.workspaceId),
   });
+}
+
+/**
+ * Helper conversation updates go only to the window that owns the stream.
+ * They are not journaled: each one is already saved, and a window that joins
+ * later reads the saved copy. Paired devices get nothing until the Remote
+ * protocol carries helper conversations.
+ */
+function sendSubagentTranscript(streamId: string, update: SubagentTranscriptUpdateV1): void {
+  const owner = ownerForStream(streamId);
+  if (!owner || owner.isDestroyed() || owner.kind === "remote") return;
+  // Keep the order with the text and reasoning batches sent before it.
+  deltaCoalescer.flush(streamId);
+  try {
+    owner.send("chat:subagent-transcript", { streamId, update });
+  } catch {
+    // A closed window reads the saved copy when it opens the helper.
+  }
 }
 
 function sendGeneration(streamId: string, channel: NotificationChannel, payload: unknown): boolean {
@@ -1957,6 +1981,10 @@ async function prepareGeneration(
       ? new SubagentSupervisor({
           compactionEngine: compactionEngineFrom(settings.compactionEngine),
           compactionModelOverrides: settings.compactionModelOverrides,
+          transcripts: createSubagentTranscriptFactory(subagentTranscriptStore, {
+            publish: (update) => sendSubagentTranscript(streamId, update),
+            onError: (error) => logger.warn("subagents", "Could not save a helper conversation.", error),
+          }),
           generationId: streamId,
           chatId: params.chatId,
           workspaceId: workspace.id,
@@ -1998,6 +2026,9 @@ async function prepareGeneration(
             : undefined,
           modelOptions: subagentModelOptions,
           healthMetrics: subagentHealthMetrics,
+          // One supervisor per reply: a Bot reply's helpers get 60 minutes from
+          // the first launch; a chat's helpers have only the 24-hour safety net.
+          policy: { timeLimit: botContext ? "bot" : "chat" },
           projector: subagentProjector,
           // SubagentStop for the chats whose own turns run hooks.
           ...(subagentRunsChatHooks
@@ -2159,7 +2190,7 @@ async function prepareGeneration(
     workspace &&
     canUseBrowserTools({ permission, rendererOwner: declaresWindow, assistantMode, bot: Boolean(botContext) });
   const browserState = browserEligible
-    ? await (await import("./browser/service.js")).browserService.getState(workspace.id)
+    ? await (await import("./browser/service.js")).browserService.getState(workspace.id, params.chatId)
     : undefined;
   const browserEnabled =
     browserState &&
@@ -2188,7 +2219,7 @@ async function prepareGeneration(
           },
           port: {
             getState: async () =>
-              (await import("./browser/service.js")).browserService.getState(workspace.id),
+              (await import("./browser/service.js")).browserService.getState(workspace.id, params.chatId),
             command: async (command, browserSignal, callId) => {
               const { browserService } = await import("./browser/service.js");
               const approvedAction = callId ? browserActionApprovals.get(callId) : undefined;
@@ -2201,12 +2232,14 @@ async function prepareGeneration(
                       browserService.getApprovalTarget(
                         workspace.id,
                         approvedAction.approval.target.tabId,
+                        params.chatId,
                       ),
                     )
                 : undefined;
               beforeEffect?.();
               const liveBrowserOwner = getOwner();
               return browserService.command(workspace.id, command, {
+                presentationChatId: params.chatId,
                 source: "agent",
                 signal: browserSignal,
                 supportsImages,
@@ -2228,7 +2261,7 @@ async function prepareGeneration(
       if (!active.has(streamId) || !workspace) throw new Error("This browser generation is no longer active.");
       const current = await configStore.getWorkspace(workspace.id);
       if (!current || current.permission !== workspace.permission || current.folderPath !== workspace.folderPath) throw new Error("Browser workspace access changed. Start a new response.");
-      const state = await (await import("./browser/service.js")).browserService.getState(workspace.id);
+      const state = await (await import("./browser/service.js")).browserService.getState(workspace.id, params.chatId);
       if (!resolveBrowserAgentAccess(state.defaults.agentAccess, state.agentAccessOverride)) throw new Error("Browser agent access is disabled for this workspace.");
     },
   ) : undefined;
@@ -3358,10 +3391,12 @@ async function prepareGeneration(
   };
 }
 
-const acpScratch = createAcpScratchDirectories({
-  root: () => join(app.getPath("userData"), "acp", "scratch"),
-  onPrepareError: (error) => logger.warn("acp", "Could not prepare the agent scratch directory.", error),
-});
+const acpScratch =
+  llmTurnGates.acpScratch ??
+  createAcpScratchDirectories({
+    root: () => join(app.getPath("userData"), "acp", "scratch"),
+    onPrepareError: (error) => logger.warn("acp", "Could not prepare the agent scratch directory.", error),
+  });
 
 /** Keeps the admitted half of `start` out of reach of anything but `start`. */
 const runAdmittedStart = Symbol("runAdmittedStart");
@@ -4081,8 +4116,9 @@ export const llmClient = {
       }
       try {
         // The inspector store is authoritative. Never announce terminal chat
-        // completion before every accepted child snapshot is durable.
-        await subagentSupervisor?.flush();
+        // completion before every accepted child snapshot is durable. Helper
+        // conversations get a short wait only; their saves finish behind it.
+        await subagentSupervisor?.flush({ transcriptWaitMs: SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS });
         const chat = await chatStore.appendMessage(
           params.chatId,
           {
@@ -4201,6 +4237,7 @@ export const llmClient = {
     let full = "";
     let reasoning = "";
     let lastAssistantMessage: AssistantMessage | undefined;
+    const pendingToolCalls = new Set<string>();
     let currentAssistantTurnHadVisibleText = false;
     let currentAssistantTurnHadReasoningDelta = false;
     let currentAssistantTurnStart = { full: 0, reasoning: 0, steps: 0 };
@@ -5529,8 +5566,8 @@ export const llmClient = {
               const { browserService } = await import("./browser/service.js");
               const args = context.args as Record<string, unknown>;
               const tabId = typeof args.tabId === "string" ? args.tabId
-                : browserSelection.initialized ? browserSelection.tabId : (await browserService.getState(workspaceId)).activeTabId ?? undefined;
-              return tabId ? browserService.getApprovalTarget(workspaceId, tabId).url : undefined;
+                : browserSelection.initialized ? browserSelection.tabId : (await browserService.getState(workspaceId, params.chatId)).activeTabId ?? undefined;
+              return tabId ? browserService.getApprovalTarget(workspaceId, tabId, params.chatId).url : undefined;
             });
             const pageRuleOwner = {
               ...(workspaceId ? { workspaceId } : {}),
@@ -5824,7 +5861,7 @@ export const llmClient = {
             try {
               const { browserService } = await import("./browser/service.js");
               if (!browserSelection.initialized) {
-                const state = await browserService.getState(workspaceId);
+                const state = await browserService.getState(workspaceId, params.chatId);
                 browserSelection.tabId = state.activeTabId ?? undefined;
                 browserSelection.initialized = true;
               }
@@ -5835,7 +5872,7 @@ export const llmClient = {
               browserActionApproval = prepareBrowserToolApproval(
                 context.toolCall.name,
                 args,
-                browserService.getApprovalTarget(workspaceId, tabId),
+                browserService.getApprovalTarget(workspaceId, tabId, params.chatId),
               );
               args.tabId = browserActionApproval.target.tabId;
               summary = browserActionApproval.summary;
@@ -5878,6 +5915,16 @@ export const llmClient = {
                     ? undefined
                     : (artifactApprovalPreview ?? toolApprovalPreview(context.toolCall.name, context.args));
                   return preview ? { preview } : {};
+                })(),
+                // A command in plain words, with Aiden's own tags (plain cards only).
+                ...(() => {
+                  const reading = approvalDetails
+                    ? undefined
+                    : commandReadingForCall(context.toolCall.name, context.args, {
+                        ...(folderPath && !noWorkspace ? { workspaceRoot: folderPath } : {}),
+                        home: homedir(),
+                      });
+                  return reading ? { reading } : {};
                 })(),
                 ...(scopedRuleTarget ? { scopes: SCOPED_APPROVAL_OFFER } : {}),
                 ...(macGrantOffer ? { scopes: MAC_GRANT_OFFER } : {}),
@@ -5945,7 +5992,7 @@ export const llmClient = {
                   browserActionApproval,
                   context.toolCall.name,
                   args,
-                  browserService.getApprovalTarget(workspaceId, browserActionApproval.target.tabId),
+                  browserService.getApprovalTarget(workspaceId, browserActionApproval.target.tabId, params.chatId),
                 );
                 browserActionApprovals.set(context.toolCall.id, {
                   approval: browserActionApproval,
@@ -6006,6 +6053,7 @@ export const llmClient = {
           case "message_start":
             if (event.message.role === "assistant") {
               requestUsage.started();
+              pendingToolCalls.clear();
               currentAssistantTurnHadVisibleText = false;
               currentAssistantTurnHadReasoningDelta = false;
               currentAssistantTurnContinuesCutOff = continuingCutOffReply;
@@ -6026,30 +6074,18 @@ export const llmClient = {
               timeline.thinkingStarted();
               noteModelBecameReady();
             } else if (e.type === "thinking_end") timeline.thinkingEnded();
-            if (e.type === "toolcall_start") {
-              // Tool-call arguments can stream for a long while (a full HTML
-              // artifact for render_artifact) before execution begins. Open the
-              // pending step now so the transcript shows live activity through
-              // that window for every provider; execution events upgrade it.
-              // Some OpenAI-compatible backends stream an empty id first and
-              // backfill it later, so wait for a usable one.
-              const block = e.partial.content[e.contentIndex];
-              if (
-                block?.type === "toolCall" &&
-                typeof block.id === "string" &&
-                block.id &&
-                typeof block.name === "string"
-              ) {
-                timeline.toolStarted(block.id, block.name, {});
-              }
-            }
-            if (e.type === "toolcall_delta" || e.type === "toolcall_end") {
-              // Stream a render_artifact call's partial HTML to a draft preview.
-              const block = e.partial.content[e.contentIndex];
-              if (block?.type === "toolCall" && typeof block.id === "string" && block.id) {
+            if (e.type === "toolcall_start" || e.type === "toolcall_delta" || e.type === "toolcall_end") {
+              const block = e.type === "toolcall_end" ? e.toolCall : e.partial.content[e.contentIndex];
+              if (block?.type === "toolCall" && typeof block.id === "string" && block.id && typeof block.name === "string" && block.name) {
+                // Compatible providers may supply the call identity after the
+                // first chunk. Publish it once while arguments are still arriving.
+                if (!pendingToolCalls.has(block.id)) {
+                  pendingToolCalls.add(block.id);
+                  timeline.toolStarted(block.id, block.name, {});
+                }
                 if (e.type === "toolcall_delta") {
                   visualDrafts.delta(block.id, block.name, block.arguments);
-                } else {
+                } else if (e.type === "toolcall_end") {
                   visualDrafts.end(block.id);
                 }
               }
@@ -7532,3 +7568,6 @@ export const llmClient = {
     return activeSettled && parentStateCleared;
   },
 };
+
+import * as loadedSubsystems from "../loaded-subsystems.js";
+loadedSubsystems.registerLoadedSubsystem?.("llmClient", llmClient);
