@@ -1,4 +1,5 @@
 import type { McpToolCallNotSentError } from "./subagent-effect-v2.js";
+import type { BackgroundSubagentStoreV2 } from "./background-lifecycle-v2.js";
 import {
   adaptSubagentRunSnapshotV2ToV1,
   markTrustedSubagentRunSnapshotList,
@@ -70,6 +71,7 @@ export interface SubagentRunStoreDispatcherOptions {
     | "flush"
     | "close"
   > & {
+    background?: BackgroundSubagentStoreV2;
     getWithEffectActivity?(
       runId: string,
       chatId: string,
@@ -109,8 +111,27 @@ export function createSubagentRunStoreDispatcher(
     await options.deleteChatTranscripts?.(chatId).catch(() => undefined);
   }
 
+  const background: BackgroundSubagentStoreV2 | undefined =
+    options.selection === "v2" && options.v2.background
+      ? {
+          async get(runId) {
+            requireInitialized();
+            return options.v2.background!.get(runId);
+          },
+          async put(run, expectedRevision) {
+            requireInitialized();
+            return options.v2.background!.put(run, expectedRevision);
+          },
+          async list() {
+            requireInitialized();
+            return options.v2.background!.list();
+          },
+        }
+      : undefined;
+
   return {
     selection: options.selection,
+    background,
 
     async reserveRun(runId: string): Promise<void> {
       requireInitialized();

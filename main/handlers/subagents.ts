@@ -16,6 +16,7 @@ import {
 } from "../services/subagents/subagent-run-store.js";
 import { manageSubagentForDocumentV2 } from "../services/subagents/subagent-control-ipc-core.js";
 import { subagentControlMainV2 } from "../services/subagents/subagent-control-main.js";
+import { backgroundSubagentMain } from "../services/subagents/background-subagent-main.js";
 
 export function registerSubagentHandlers(): void {
   ipcMain.handle("subagents:get", async (event, chatIdValue: unknown, runIdValue: unknown) => {
@@ -35,14 +36,28 @@ export function registerSubagentHandlers(): void {
         getTranscript: (id, owningChatId) => subagentTranscriptStore.read(owningChatId, id),
         // A helper still running, or one that finished while its turn runs on,
         // so a reloaded or second window can catch up before the turn ends.
-        getTrackedRun: (id) => {
+        getTrackedRun: async (id) => {
           const tracked = subagentControlMainV2.trackedRun(id);
-          if (!tracked) return null;
-          if (tracked.terminal && !llmClient.isGenerationLive(tracked.generationId)) return null;
+          if (tracked) {
+            if (
+              tracked.execution === "foreground" &&
+              tracked.terminal &&
+              !llmClient.isGenerationLive(tracked.generationId)
+            ) {
+              return null;
+            }
+            return {
+              chatId: tracked.chatId,
+              workspaceId: tracked.workspaceId,
+              generationId: tracked.generationId,
+            };
+          }
+          const background = await backgroundSubagentMain.getRun(id);
+          if (!background) return null;
           return {
-            chatId: tracked.chatId,
-            workspaceId: tracked.workspaceId,
-            generationId: tracked.generationId,
+            chatId: background.snapshot.chatId,
+            workspaceId: background.snapshot.workspaceId,
+            generationId: background.snapshot.generationId,
           };
         },
       });

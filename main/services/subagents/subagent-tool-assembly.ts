@@ -71,6 +71,31 @@ export async function buildProductionSubagentChildTools(
       shellApprovalBindings,
     };
   }
+  if (authority.execution === "background") {
+    if (
+      authority.depth !== 1 ||
+      authority.parentRunId !== undefined ||
+      authority.capabilities.workspaceWrite ||
+      authority.capabilities.shell ||
+      authority.capabilities.web ||
+      authority.capabilities.delegation ||
+      authority.capabilities.mcp.length !== 0
+    ) {
+      throw new Error(
+        "Background subagent tool assembly is restricted to read-only depth-1 runs.",
+      );
+    }
+    if (!input.currentAuthority) {
+      throw new Error("Current subagent authority resolution is unavailable.");
+    }
+    return {
+      tools,
+      outboundApprovalBindings,
+      workspaceWriteApprovalBindings,
+      mcpMutationApprovalBindings,
+      shellApprovalBindings,
+    };
+  }
   if (authority.execution !== "foreground") {
     throw new Error("Background subagent tool assembly is unavailable.");
   }

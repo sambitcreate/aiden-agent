@@ -223,6 +223,7 @@ test("a tracked run reports where it belongs, and that it finished, without its 
     workspaceId: "workspace-one",
     generationId: "generation-one",
     terminal: false,
+    execution: "foreground",
   });
 
   await controls.stopForChat({ chatId: "chat-one", workspaceId: "workspace-one" }, "run-one");

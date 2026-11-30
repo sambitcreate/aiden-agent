@@ -45,6 +45,29 @@ export type SubagentRetryPreparationAdapterV2 = (
   request: SubagentRetryRequestV2,
 ) => Promise<SubagentRetryPreparationMainV2> | SubagentRetryPreparationMainV2;
 
+export interface SubagentBackgroundControlDelegateV2 {
+  hasRun(runId: string): Promise<boolean>;
+  trackedRun(
+    runId: string,
+  ):
+    | {
+        chatId: string;
+        workspaceId: string;
+        generationId: string;
+        terminal: boolean;
+        execution: "background";
+      }
+    | undefined;
+  executeForChat(
+    scope: Omit<SubagentControlDocumentScopeV2, "ownerDocumentId">,
+    request: SubagentManagementRequestV2,
+  ): Promise<SubagentManagementResultV2>;
+  stopForChat(
+    scope: Omit<SubagentControlDocumentScopeV2, "ownerDocumentId">,
+    runId: string,
+  ): Promise<Extract<SubagentManagementResultV2, { action: "stop" }> | undefined>;
+}
+
 interface ControlBinding {
   chatId: string;
   workspaceId: string;
@@ -80,6 +103,7 @@ export class SubagentControlMainV2 {
   private readonly maxRecords: number;
   private readonly pendingRetrySettlements = new Map<string, PendingRetrySettlement>();
   private retryPreparation?: SubagentRetryPreparationAdapterV2;
+  private backgroundControl?: SubagentBackgroundControlDelegateV2;
 
   constructor(options: SubagentControlMainOptionsV2 = {}) {
     this.maxRecords = options.maxRecords ?? MAX_SUBAGENT_CONTROL_RECORDS;
@@ -114,6 +138,14 @@ export class SubagentControlMainV2 {
     this.retryPreparation = adapter;
     return () => {
       if (this.retryPreparation === adapter) this.retryPreparation = undefined;
+    };
+  }
+
+  installBackgroundControl(delegate: SubagentBackgroundControlDelegateV2): () => void {
+    if (this.backgroundControl) throw new Error("Subagent background control is already installed.");
+    this.backgroundControl = delegate;
+    return () => {
+      if (this.backgroundControl === delegate) this.backgroundControl = undefined;
     };
   }
 
@@ -200,15 +232,26 @@ export class SubagentControlMainV2 {
    */
   trackedRun(
     runId: string,
-  ): { chatId: string; workspaceId: string; generationId: string; terminal: boolean } | undefined {
+  ):
+    | {
+        chatId: string;
+        workspaceId: string;
+        generationId: string;
+        terminal: boolean;
+        execution: "foreground" | "background";
+      }
+    | undefined {
     const binding = this.bindings.get(runId);
-    if (!binding) return undefined;
-    return {
-      chatId: binding.chatId,
-      workspaceId: binding.workspaceId,
-      generationId: binding.generationId,
-      terminal: binding.terminal,
-    };
+    if (binding) {
+      return {
+        chatId: binding.chatId,
+        workspaceId: binding.workspaceId,
+        generationId: binding.generationId,
+        terminal: binding.terminal,
+        execution: "foreground",
+      };
+    }
+    return this.backgroundControl?.trackedRun(runId);
   }
 
   /**
@@ -224,19 +267,18 @@ export class SubagentControlMainV2 {
     runId: string,
   ): Promise<Extract<SubagentManagementResultV2, { action: "stop" }> | undefined> {
     const binding = this.bindings.get(runId);
-    if (
-      !binding ||
-      binding.chatId !== scope.chatId ||
-      binding.workspaceId !== scope.workspaceId
-    ) {
-      return undefined;
+    if (binding) {
+      if (binding.chatId !== scope.chatId || binding.workspaceId !== scope.workspaceId) {
+        return undefined;
+      }
+      const result = await this.executeForDocument(
+        { ...scope, ownerDocumentId: binding.ownerDocumentId },
+        { version: 2, action: "stop", runId },
+      );
+      if (result.action !== "stop") throw new Error("Subagent stop returned an unexpected result.");
+      return result;
     }
-    const result = await this.executeForDocument(
-      { ...scope, ownerDocumentId: binding.ownerDocumentId },
-      { version: 2, action: "stop", runId },
-    );
-    if (result.action !== "stop") throw new Error("Subagent stop returned an unexpected result.");
-    return result;
+    return this.backgroundControl?.stopForChat(scope, runId);
   }
 
   async executeForDocument(
@@ -245,8 +287,19 @@ export class SubagentControlMainV2 {
   ): Promise<SubagentManagementResultV2> {
     const request = parseSubagentManagementRequestV2(value);
     const binding = this.bindings.get(request.runId);
+    if (!binding) {
+      if (this.backgroundControl && (await this.backgroundControl.hasRun(request.runId))) {
+        // Background runs are chat-scoped so a window reload never strands
+        // Stop/Steer/Wait/Status; `(chatId, workspaceId)` is still verified
+        // against main-owned chat and durable background records.
+        return this.backgroundControl.executeForChat(
+          { chatId: scope.chatId, workspaceId: scope.workspaceId },
+          request,
+        );
+      }
+      throw new Error("Subagent control authority does not match.");
+    }
     if (
-      !binding ||
       binding.chatId !== scope.chatId ||
       binding.workspaceId !== scope.workspaceId ||
       binding.ownerDocumentId !== scope.ownerDocumentId

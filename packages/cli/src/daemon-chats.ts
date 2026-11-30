@@ -44,6 +44,7 @@ import { parseAttachments, withReadableImages } from "../../../main/services/att
 import { createCliModelRuntime } from "./providers.ts";
 import { acquireLease, JsonStore, readJson } from "./state.ts";
 import { deleteCliBotSubagentHistory } from "./bot-subagents.ts";
+import { createCliBackgroundSubagents } from "./background-subagents.ts";
 import { DaemonGenerationRun, DaemonTurnOwner } from "./daemon-turn-lifecycle.ts";
 import { createDaemonApprovals } from "./daemon-approvals.ts";
 import { workspaceStore, accessFor, accessForWorkspace, assertCliWorkspaceFolderPresent, type CliWorkspace } from "./workspaces.ts";
@@ -182,6 +183,7 @@ export function createDaemonChats(agentDir: string) {
     deletionRecordFailure = new Error(`Could not read unfinished chat deletions: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   const turns = new DaemonTurnOwner<DaemonGenerationRun<AgentSession>>({ admission, isDeleting: (id) => deletionRecordFailure !== undefined || deletion.isDeleting(id) });
+  const backgroundSubagents = createCliBackgroundSubagents(agentDir);
   const approvals = createDaemonApprovals({
     raised: (prompt) => activity.requestAttention(prompt.approvalId, prompt.streamId, "approval"),
     resolved: (id, decision) => { recorders.recordRunAttentionResolved(runs, id, { kind: "approval", decision }); activity.resolveAttention(id); },
@@ -189,11 +191,13 @@ export function createDaemonChats(agentDir: string) {
   const sessionPath = (id: string) => join(root, "journals", `${createHash("sha256").update(id).digest("hex")}.jsonl`);
   const llmClient = {
     beginChatTurn: (chatId: string, streamId: string, ownerId: string) => turns.begin(chatId, streamId, ownerId),
-    isChatBusy: (id: string) => turns.isBusy(id),
+    isChatBusy: (id: string) => turns.isBusy(id) || backgroundSubagents.hasActiveRunsForChat(id),
     async waitForChatIdle(id: string) { await turns.waitForIdle(id); return true; },
     /** Stops the chat's turn; the first stop's origin is what its timeline records, as on the desktop. */
     async cancelChat(id: string, origin: GenerationCancellationOrigin = "chat_deletion") {
-      admission.releaseChat(id); await turns.run(id)?.requestStop(origin);
+      admission.releaseChat(id);
+      if (origin === "chat_deletion") await backgroundSubagents.cancelChat(id);
+      await turns.run(id)?.requestStop(origin);
     },
     /** A Bot the person paused: its reply ends as their Stop, and the chat is kept. */
     async stopChatWork(id: string) { await llmClient.cancelChat(id, "user_stop"); return llmClient.waitForChatIdle(id); },
@@ -695,7 +699,7 @@ export function createDaemonChats(agentDir: string) {
         for (const message of produced) await recordUsage(agentDir, options.usageSource, message).catch(() => {});
       }
   }
-  return { chatStore, llmClient, activity, runs, admission, deletion, sessionPath,
+  return { chatStore, llmClient, activity, runs, admission, deletion, sessionPath, backgroundSubagents,
     /** A deleted chat's journal is gone, and so is what its memory prompt told it, and its cache is no longer kept warm. */
     forgetMemoryFactsTold(chatId: string) { memoryFactsTold.delete(chatId); idleWarmers.get(chatId)?.dispose(); sessionPrefixes.forget(chatId); },
     /** A revoked device no longer attends the chats its turns left warming. */
@@ -713,6 +717,7 @@ export function createDaemonChats(agentDir: string) {
       if (deletionRecordFailure) throw deletionRecordFailure;
       for (const [id, reopen] of [...interrupted]) {
         await deleteCliBotSubagentHistory(agentDir, id);
+        await backgroundSubagents.deleteChat(id);
         await rm(sessionPath(id), { force: true });
         if (await chatStore.get(id)) await chatStore.remove(id);
         await tombstones.update((values) => { for (let index = values.indexOf(id); index >= 0; index = values.indexOf(id)) values.splice(index, 1); });
@@ -723,6 +728,6 @@ export function createDaemonChats(agentDir: string) {
     onActivityChange(listener: (snapshot: ChatActivitySnapshot) => void) { activityListeners.add(listener); return () => { activityListeners.delete(listener); }; },
     setBots(runtime: CliBotGenerationRuntime) { bots = runtime; },
     /** Closes intake before its first await, so no ingress stopping alongside it can begin a turn. */
-    async stop() { idleWarmersStopped.abort(); const ids = turns.closeIntake(); admission.releaseAll(); await Promise.allSettled(ids.map((id) => llmClient.cancelChat(id, "application_shutdown"))); await Promise.all(ids.map((id) => llmClient.waitForChatIdle(id))); },
+    async stop() { idleWarmersStopped.abort(); const ids = turns.closeIntake(); admission.releaseAll(); await backgroundSubagents.shutdown(3_000).catch(() => undefined); await Promise.allSettled(ids.map((id) => llmClient.cancelChat(id, "application_shutdown"))); await Promise.all(ids.map((id) => llmClient.waitForChatIdle(id))); },
   };
 }

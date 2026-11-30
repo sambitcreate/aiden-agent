@@ -1,0 +1,647 @@
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type {
+  CompactionEngine,
+  CompactionModelOverrides,
+} from "../../../renderer/shared/compaction.js";
+import {
+  isSafeSubagentIdentifier,
+  isSubagentRunStateTerminal,
+  type SubagentRunSnapshotV2,
+} from "../../../renderer/shared/subagent-runs.js";
+import type { ResolvedModelRuntime } from "../model-runtime-core.js";
+import type { WorkspacePermission } from "../types.js";
+import type { SubagentAuthorityV2 } from "./authority-v2.js";
+import {
+  BackgroundSubagentLifecycleV2,
+  type BackgroundSubagentRunV2,
+  type BackgroundSubagentStoreV2,
+} from "./background-lifecycle-v2.js";
+import {
+  BackgroundSubagentCoordinatorV2,
+  type BackgroundSubagentChildOutcomeV2,
+  type PreparedBackgroundSubagentRunV2,
+} from "./background-subagent-coordinator-v2.js";
+import type { SubagentReadToolName } from "./capability-profile.js";
+import type { SubagentRuntimeChild } from "./child-agent-runtime.js";
+import type { SubagentTaskRequest, SubagentTaskResult } from "./contracts.js";
+import { subagentBackgroundEnabled } from "./feature-flag.js";
+import {
+  cloneSubagentContextMessages,
+  createFreshSubagentContext,
+} from "./forked-context.js";
+import {
+  parseSubagentManagementRequestV2,
+  type SubagentManagementRequestV2,
+} from "./management-v2.js";
+import type {
+  RunSubagentChildInput,
+  SubagentChildRunnerPolicy,
+} from "./subagent-child-runner.js";
+import type { SubagentManagementResultV2 } from "./subagent-control-v2.js";
+import type { SubagentRuntimeTransform } from "./subagent-runtime-authority.js";
+import {
+  transcriptStatus,
+  type SubagentTranscriptFactory,
+} from "./subagent-supervisor-core.js";
+
+const DEFAULT_BACKGROUND_SHUTDOWN_GRACE_MS = 3_500;
+const MAX_MANAGEMENT_CAS_ATTEMPTS = 6;
+
+function isRevisionConflictError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return (
+    error.message === "Background subagent ownership or revision changed." ||
+    error.message === "Background subagent revision changed before persistence."
+  );
+}
+
+export interface BackgroundSubagentExecutionContextV2 {
+  readonly runtime: ResolvedModelRuntime;
+  readonly thinkingLevel: ThinkingLevel;
+  readonly workspaceRoot: string;
+  readonly permission: WorkspacePermission;
+  readonly inheritedCeiling: readonly SubagentReadToolName[];
+  readonly request: SubagentTaskRequest;
+  readonly compactionEngine?: CompactionEngine;
+  readonly compactionModelOverrides?: CompactionModelOverrides;
+  readonly transformRuntime?: SubagentRuntimeTransform;
+  readonly policy?: SubagentChildRunnerPolicy;
+}
+
+export interface BackgroundSubagentLaunchInputV2 {
+  readonly prepared: PreparedBackgroundSubagentRunV2;
+  readonly execution: BackgroundSubagentExecutionContextV2;
+}
+
+export interface BackgroundSubagentRuntimeDependenciesV2 {
+  readonly store: {
+    readonly selection: "v1" | "v2";
+    readonly background?: BackgroundSubagentStoreV2;
+  };
+  readonly runChild: (input: RunSubagentChildInput) => Promise<SubagentTaskResult>;
+  readonly createTranscript?: SubagentTranscriptFactory;
+  readonly abortChatChildren?: (chatId: string) => void;
+  readonly abortWorkspaceChildren?: (workspaceId: string) => void;
+  readonly isEnabled?: () => boolean;
+  readonly now?: () => number;
+  readonly onTerminal?: (run: BackgroundSubagentRunV2) => void | Promise<void>;
+  readonly onNeedsAttention?: (run: BackgroundSubagentRunV2) => void | Promise<void>;
+  readonly onSnapshot?: (snapshot: SubagentRunSnapshotV2) => void;
+}
+
+interface BackgroundLiveChildHandle {
+  readonly runId: string;
+  readonly prepared: Readonly<PreparedBackgroundSubagentRunV2>;
+  readonly execution: BackgroundSubagentExecutionContextV2;
+  liveChild?: SubagentRuntimeChild;
+  stopped: boolean;
+  stopReason?: Error;
+}
+
+function outcomeFromTaskResult(result: SubagentTaskResult): BackgroundSubagentChildOutcomeV2 {
+  const outcome =
+    result.status === "completed" ||
+    result.status === "failed" ||
+    result.status === "timed_out" ||
+    result.status === "interrupted"
+      ? result.status
+      : "failed";
+  const defaultActivity =
+    outcome === "completed"
+      ? "Background work completed."
+      : outcome === "timed_out"
+        ? "Background work timed out."
+        : outcome === "interrupted"
+          ? "Background work interrupted."
+          : "Background work failed.";
+  return {
+    outcome,
+    ...(result.summary ? { report: result.summary } : {}),
+    ...(result.summaryTruncated ? { reportTruncated: true } : {}),
+    activity: outcome === "completed" ? defaultActivity : (result.warning ?? defaultActivity),
+  };
+}
+
+/**
+ * Pure, Electron-free background subagent runtime core shared by Electron main
+ * and the headless `aiden serve` daemon.
+ */
+export function createBackgroundSubagentRuntimeV2(
+  dependencies: BackgroundSubagentRuntimeDependenciesV2,
+) {
+  const isEnabled = dependencies.isEnabled ?? (() => subagentBackgroundEnabled());
+  const now = dependencies.now ?? Date.now;
+  const terminalListeners = new Set<(run: BackgroundSubagentRunV2) => void | Promise<void>>();
+  const attentionListeners = new Set<(run: BackgroundSubagentRunV2) => void | Promise<void>>();
+  const snapshotListeners = new Set<(snapshot: SubagentRunSnapshotV2) => void>();
+  if (dependencies.onTerminal) terminalListeners.add(dependencies.onTerminal);
+  if (dependencies.onNeedsAttention) attentionListeners.add(dependencies.onNeedsAttention);
+  if (dependencies.onSnapshot) snapshotListeners.add(dependencies.onSnapshot);
+
+  const pendingExecution = new Map<string, BackgroundSubagentExecutionContextV2>();
+  const activeAuthorities = new Map<string, SubagentAuthorityV2>();
+  const handles = new Map<string, BackgroundLiveChildHandle>();
+
+  const backgroundStore =
+    dependencies.store.selection === "v2" ? dependencies.store.background : undefined;
+
+  const lifecycle = backgroundStore
+    ? new BackgroundSubagentLifecycleV2(backgroundStore, {}, now)
+    : undefined;
+
+  const coordinator = lifecycle
+    ? new BackgroundSubagentCoordinatorV2<BackgroundLiveChildHandle>(lifecycle, {
+        createChild(prepared) {
+          const runId = prepared.snapshot.runId;
+          const execution = pendingExecution.get(runId);
+          if (!execution) {
+            throw new Error("Background subagent execution context is unavailable.");
+          }
+          pendingExecution.delete(runId);
+          activeAuthorities.set(runId, prepared.authority);
+          const handle: BackgroundLiveChildHandle = {
+            runId,
+            prepared,
+            execution,
+            stopped: false,
+          };
+          handles.set(runId, handle);
+          return handle;
+        },
+        async startChild(handle, { task, signal, safeBoundary }) {
+          const { authority, snapshot } = handle.prepared;
+          const { execution } = handle;
+          let recorder;
+          try {
+            recorder = dependencies.createTranscript?.({
+              runId: snapshot.runId,
+              chatId: authority.chatId,
+              task,
+            });
+          } catch {
+            recorder = undefined;
+          }
+          try {
+            const result = await dependencies.runChild({
+              authority: {
+                generationId: authority.generationId,
+                chatId: authority.chatId,
+                workspaceId: authority.workspaceId,
+              },
+              execution: "background",
+              runId: snapshot.runId,
+              childId: snapshot.childId,
+              groupId: snapshot.groupId,
+              runtime: execution.runtime,
+              transformRuntime: execution.transformRuntime,
+              thinkingLevel: execution.thinkingLevel,
+              compactionEngine: execution.compactionEngine,
+              compactionModelOverrides: execution.compactionModelOverrides,
+              workspaceRoot: execution.workspaceRoot,
+              permission: execution.permission,
+              inheritedCeiling: execution.inheritedCeiling,
+              v2Authority: authority,
+              currentV2Authority: () => activeAuthorities.get(handle.runId),
+              context: (() => {
+                const fresh = createFreshSubagentContext({
+                  chatId: authority.chatId,
+                  generationId: authority.generationId,
+                });
+                return {
+                  mode: fresh.mode,
+                  revisionHash: fresh.revisionHash,
+                  messages: cloneSubagentContextMessages(fresh, execution.runtime),
+                };
+              })(),
+              request: {
+                ...execution.request,
+                task,
+              },
+              signal,
+              transcript: recorder,
+              policy: {
+                deadlineMs: authority.budgets.deadlineMs,
+                maxTurns: authority.budgets.maxTurns,
+                maxToolCalls: authority.budgets.maxToolCalls,
+                maxOutputChars: authority.budgets.maxOutputChars,
+                ...execution.policy,
+              },
+              onChildCreated: (child) => {
+                handle.liveChild = child;
+                if (handle.stopped || signal.aborted) {
+                  child.cancel(
+                    handle.stopReason ??
+                      (signal.reason instanceof Error
+                        ? signal.reason
+                        : new Error("Background subagent stopped.")),
+                  );
+                }
+              },
+              onSafeBoundary: safeBoundary,
+            });
+            if (recorder) {
+              await recorder.finish(transcriptStatus(result.status)).catch(() => undefined);
+            }
+            return outcomeFromTaskResult(result);
+          } catch (error) {
+            if (recorder) {
+              await recorder
+                .finish(signal.aborted ? "cancelled" : "failed")
+                .catch(() => undefined);
+            }
+            throw error;
+          } finally {
+            activeAuthorities.delete(handle.runId);
+            handles.delete(handle.runId);
+          }
+        },
+        deliverSteer(handle, instruction) {
+          if (handle.stopped || !handle.liveChild?.steer) return;
+          handle.liveChild.steer(instruction);
+        },
+        stopChild(handle, reason) {
+          activeAuthorities.delete(handle.runId);
+          handle.stopped = true;
+          handle.stopReason = reason;
+          handle.liveChild?.cancel(reason);
+        },
+        onTerminal(run) {
+          for (const listener of [...terminalListeners]) {
+            try {
+              void Promise.resolve(listener(structuredClone(run))).catch(() => undefined);
+            } catch {
+              // Observers cannot affect lifecycle settlement.
+            }
+          }
+        },
+        onNeedsAttention(run) {
+          for (const listener of [...attentionListeners]) {
+            try {
+              void Promise.resolve(listener(structuredClone(run))).catch(() => undefined);
+            } catch {
+              // Observers cannot affect lifecycle settlement.
+            }
+          }
+        },
+        onSnapshot(snapshot) {
+          for (const listener of [...snapshotListeners]) {
+            try {
+              listener(structuredClone(snapshot));
+            } catch {
+              // Observers cannot affect lifecycle settlement.
+            }
+          }
+        },
+      })
+    : undefined;
+
+  function requireAvailable(): {
+    store: BackgroundSubagentStoreV2;
+    lifecycle: BackgroundSubagentLifecycleV2;
+    coordinator: BackgroundSubagentCoordinatorV2<BackgroundLiveChildHandle>;
+  } {
+    if (!backgroundStore || !lifecycle || !coordinator || !isEnabled()) {
+      throw new Error("Background subagent runtime is unavailable.");
+    }
+    return { store: backgroundStore, lifecycle, coordinator };
+  }
+
+  return {
+    get activeCount(): number {
+      return coordinator?.activeCount ?? 0;
+    },
+
+    isAvailable(): boolean {
+      return Boolean(backgroundStore && lifecycle && coordinator && isEnabled());
+    },
+
+    onTerminal(listener: (run: BackgroundSubagentRunV2) => void | Promise<void>): () => void {
+      terminalListeners.add(listener);
+      return () => {
+        terminalListeners.delete(listener);
+      };
+    },
+
+    onNeedsAttention(listener: (run: BackgroundSubagentRunV2) => void | Promise<void>): () => void {
+      attentionListeners.add(listener);
+      return () => {
+        attentionListeners.delete(listener);
+      };
+    },
+
+    onSnapshot(listener: (snapshot: SubagentRunSnapshotV2) => void): () => void {
+      snapshotListeners.add(listener);
+      return () => {
+        snapshotListeners.delete(listener);
+      };
+    },
+
+    async launch(input: BackgroundSubagentLaunchInputV2): Promise<{
+      accepted: true;
+      runId: string;
+      revision: number;
+      state: "queued";
+    }> {
+      const runtime = requireAvailable();
+      const runId = input.prepared.snapshot.runId;
+      if (pendingExecution.has(runId)) {
+        throw new Error("Background subagent is already active.");
+      }
+      pendingExecution.set(runId, input.execution);
+      try {
+        return await runtime.coordinator.launch(input.prepared);
+      } finally {
+        pendingExecution.delete(runId);
+      }
+    },
+
+    async hasRun(runId: string): Promise<boolean> {
+      if (!backgroundStore || !isSafeSubagentIdentifier(runId)) return false;
+      if (coordinator?.activeRun(runId)) return true;
+      return (await backgroundStore.get(runId)) !== null;
+    },
+
+    async getRun(runId: string): Promise<BackgroundSubagentRunV2 | null> {
+      if (!backgroundStore || !isSafeSubagentIdentifier(runId)) return null;
+      return backgroundStore.get(runId);
+    },
+
+    async listRunsForChat(chatId: string): Promise<BackgroundSubagentRunV2[]> {
+      if (!backgroundStore || !isSafeSubagentIdentifier(chatId)) return [];
+      return (await backgroundStore.list()).filter((run) => run.snapshot.chatId === chatId);
+    },
+
+    trackedRun(
+      runId: string,
+    ):
+      | {
+          chatId: string;
+          workspaceId: string;
+          generationId: string;
+          terminal: boolean;
+          execution: "background";
+        }
+      | undefined {
+      const active = coordinator?.activeRun(runId);
+      if (!active) return undefined;
+      return {
+        chatId: active.snapshot.chatId,
+        workspaceId: active.snapshot.workspaceId,
+        generationId: active.snapshot.generationId,
+        terminal: isSubagentRunStateTerminal(active.snapshot.state),
+        execution: "background",
+      };
+    },
+
+    hasActiveRunsForChat(chatId: string): boolean {
+      if (!isSafeSubagentIdentifier(chatId)) return false;
+      for (const authority of activeAuthorities.values()) {
+        if (authority.chatId === chatId) return true;
+      }
+      if (!coordinator) return false;
+      return coordinator
+        .listActiveRuns()
+        .some(
+          (run) =>
+            run.snapshot.chatId === chatId &&
+            !isSubagentRunStateTerminal(run.snapshot.state),
+        );
+    },
+
+    /**
+     * Reload-resilient chat-scoped management for background runs.
+     * Ownership is verified strictly against main-resolved `(chatId, workspaceId)`
+     * and the private durable `authorityRevision` (never renderer-supplied).
+     * Bounded CAS retries absorb benign concurrent state/revision bumps
+     * (e.g., `queued -> starting -> running`) while re-verifying ownership
+     * against the authoritative durable record on every attempt.
+     */
+    async manageForChat(
+      scope: { chatId: string; workspaceId: string },
+      value: SubagentManagementRequestV2 | unknown,
+    ): Promise<SubagentManagementResultV2> {
+      const runtime = requireAvailable();
+      const request = parseSubagentManagementRequestV2(value);
+      if (request.action === "retry") {
+        throw new Error("Background subagent retry is unavailable.");
+      }
+      if (
+        !isSafeSubagentIdentifier(scope.chatId) ||
+        !isSafeSubagentIdentifier(scope.workspaceId)
+      ) {
+        throw new Error("Invalid background subagent scope.");
+      }
+      for (let attempt = 0; attempt < MAX_MANAGEMENT_CAS_ATTEMPTS; attempt += 1) {
+        const existing = await runtime.store.get(request.runId);
+        if (
+          !existing ||
+          existing.manifest.authority.chatId !== scope.chatId ||
+          existing.manifest.authority.workspaceId !== scope.workspaceId
+        ) {
+          throw new Error("Subagent control authority does not match.");
+        }
+        const wasActive = !isSubagentRunStateTerminal(existing.snapshot.state);
+        const proof = {
+          version: 2 as const,
+          action: request.action,
+          runId: existing.snapshot.runId,
+          chatId: existing.manifest.authority.chatId,
+          workspaceId: existing.manifest.authority.workspaceId,
+          authorityRevision: existing.manifest.authority.authorityRevision,
+          expectedRevision: existing.snapshot.revision,
+          ...(request.action === "wait" ? { timeoutMs: request.timeoutMs } : {}),
+          ...(request.action === "steer" ? { instruction: request.instruction } : {}),
+        };
+        try {
+          const updated = await runtime.coordinator.manage(proof);
+          switch (request.action) {
+            case "status":
+              return { version: 2, action: "status", snapshot: updated.snapshot };
+            case "wait":
+              return {
+                version: 2,
+                action: "wait",
+                snapshot: updated.snapshot,
+                timedOut: !isSubagentRunStateTerminal(updated.snapshot.state),
+              };
+            case "stop":
+              return {
+                version: 2,
+                action: "stop",
+                snapshot: updated.snapshot,
+                changed: wasActive && updated.snapshot.state === "stopped",
+              };
+            case "steer":
+              return { version: 2, action: "steer", snapshot: updated.snapshot };
+          }
+        } catch (error) {
+          if (
+            isRevisionConflictError(error) &&
+            attempt + 1 < MAX_MANAGEMENT_CAS_ATTEMPTS
+          ) {
+            continue;
+          }
+          throw error;
+        }
+      }
+      throw new Error("Background subagent revision changed before persistence.");
+    },
+
+    async stopForChat(
+      scope: { chatId: string; workspaceId: string },
+      runId: string,
+    ): Promise<Extract<SubagentManagementResultV2, { action: "stop" }> | undefined> {
+      if (
+        !backgroundStore ||
+        !coordinator ||
+        !isEnabled() ||
+        !isSafeSubagentIdentifier(runId) ||
+        !isSafeSubagentIdentifier(scope.chatId) ||
+        !isSafeSubagentIdentifier(scope.workspaceId)
+      ) {
+        return undefined;
+      }
+      const existing = await backgroundStore.get(runId);
+      if (
+        !existing ||
+        existing.manifest.authority.chatId !== scope.chatId ||
+        existing.manifest.authority.workspaceId !== scope.workspaceId
+      ) {
+        return undefined;
+      }
+      const result = await this.manageForChat(scope, {
+        version: 2,
+        action: "stop",
+        runId,
+      });
+      if (result.action !== "stop") {
+        throw new Error("Subagent stop returned an unexpected result.");
+      }
+      return result;
+    },
+
+    async markNeedsAttention(
+      runId: string,
+      activity: string,
+    ): Promise<BackgroundSubagentRunV2> {
+      const runtime = requireAvailable();
+      return runtime.coordinator.markNeedsAttention(runId, activity);
+    },
+
+    async resumeFromNeedsAttention(
+      runId: string,
+      activity = "Running in the background.",
+    ): Promise<BackgroundSubagentRunV2> {
+      const runtime = requireAvailable();
+      return runtime.coordinator.resumeFromNeedsAttention(runId, activity);
+    },
+
+    async markNoticeDelivered(
+      runId: string,
+      scope: { chatId: string; workspaceId: string },
+    ): Promise<{ run: BackgroundSubagentRunV2; changed: boolean }> {
+      const runtime = requireAvailable();
+      for (let attempt = 0; attempt < MAX_MANAGEMENT_CAS_ATTEMPTS; attempt += 1) {
+        const existing = await runtime.store.get(runId);
+        if (
+          !existing ||
+          existing.manifest.authority.chatId !== scope.chatId ||
+          existing.manifest.authority.workspaceId !== scope.workspaceId
+        ) {
+          throw new Error("Subagent control authority does not match.");
+        }
+        try {
+          return await runtime.lifecycle.markNoticeDelivered({
+            version: 2,
+            action: "status",
+            runId: existing.snapshot.runId,
+            chatId: existing.manifest.authority.chatId,
+            workspaceId: existing.manifest.authority.workspaceId,
+            authorityRevision: existing.manifest.authority.authorityRevision,
+            expectedRevision: existing.snapshot.revision,
+          });
+        } catch (error) {
+          if (
+            isRevisionConflictError(error) &&
+            attempt + 1 < MAX_MANAGEMENT_CAS_ATTEMPTS
+          ) {
+            continue;
+          }
+          throw error;
+        }
+      }
+      throw new Error("Background subagent revision changed before persistence.");
+    },
+
+    async reconcileStartup(): Promise<number> {
+      if (!coordinator) return 0;
+      return coordinator.reconcileStartup();
+    },
+
+    async chatDeleted(chatId: string): Promise<number> {
+      if (!isSafeSubagentIdentifier(chatId)) return 0;
+      for (const [runId, authority] of activeAuthorities) {
+        if (authority.chatId === chatId) activeAuthorities.delete(runId);
+      }
+      const count = coordinator ? await coordinator.chatDeleted(chatId) : 0;
+      dependencies.abortChatChildren?.(chatId);
+      return count;
+    },
+
+    async workspaceRevoked(workspaceId: string): Promise<number> {
+      if (!isSafeSubagentIdentifier(workspaceId)) return 0;
+      for (const [runId, authority] of activeAuthorities) {
+        if (authority.workspaceId === workspaceId) activeAuthorities.delete(runId);
+      }
+      const count = coordinator ? await coordinator.workspaceRevoked(workspaceId) : 0;
+      dependencies.abortWorkspaceChildren?.(workspaceId);
+      return count;
+    },
+
+    abortAll(): void {
+      activeAuthorities.clear();
+      const reason = new Error("Background subagent runtime is shutting down.");
+      for (const handle of handles.values()) {
+        handle.stopped = true;
+        handle.stopReason = reason;
+        try {
+          handle.liveChild?.cancel(reason);
+        } catch {
+          // Best-effort synchronous abort during teardown.
+        }
+      }
+    },
+
+    async shutdown(graceMs = DEFAULT_BACKGROUND_SHUTDOWN_GRACE_MS): Promise<boolean> {
+      this.abortAll();
+      if (!coordinator) return true;
+      const boundedGraceMs =
+        Number.isFinite(graceMs) && graceMs >= 0
+          ? Math.floor(graceMs)
+          : DEFAULT_BACKGROUND_SHUTDOWN_GRACE_MS;
+      const startedAt = Date.now();
+      const drain = (async (): Promise<boolean> => {
+        await coordinator.shutdown();
+        const remainingMs = Math.max(0, boundedGraceMs - (Date.now() - startedAt));
+        return coordinator.waitForIdle(remainingMs);
+      })();
+      if (boundedGraceMs === 0) {
+        void drain.catch(() => undefined);
+        return false;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          drain,
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), boundedGraceMs);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+  };
+}
+
+export type BackgroundSubagentRuntimeV2 = ReturnType<typeof createBackgroundSubagentRuntimeV2>;

@@ -28,6 +28,7 @@ import {
   type SubagentTimeLimit,
 } from "./subagent-child-policy.js";
 import type { RunSubagentChildInput } from "./subagent-child-runner.js";
+import type { SubagentRuntimeChild } from "./child-agent-runtime.js";
 import type {
   SubagentTranscriptFinishStatus,
   SubagentTranscriptRecorder,
@@ -295,6 +296,7 @@ export interface SubagentSupervisorInput {
     deadlineMs: number;
     signal: AbortSignal;
     stop(reason?: Error): void;
+    steer?(instruction: string): Promise<void> | void;
     parentAuthority?: SubagentAuthorityV2;
     /** Host-resolved child runtime and effort; absent when the child inherits the parent. */
     childModel?: SubagentChildModelBinding;
@@ -592,6 +594,8 @@ export class SubagentSupervisor {
   private readonly stoppedRuns = new Set<string>();
   /** Depth-1 child models, so a depth-2 child inherits from its own parent. */
   private readonly childModels = new Map<string, SubagentChildModel<ResolvedModelRuntime>>();
+  /** Live child handles for foreground control-plane steering. */
+  private readonly liveChildren = new Map<string, SubagentRuntimeChild>();
   private readonly liveBatchStops = new Set<(reason: Error) => number>();
   private pendingUserGuidance?: () => boolean;
 
@@ -719,6 +723,7 @@ export class SubagentSupervisor {
   }
 
   private finishRun(runId: string, result: SubagentTaskResult): void {
+    this.liveChildren.delete(runId);
     this.input.projector?.finish(runId, result);
     if (!this.stoppedRuns.has(runId)) {
       this.stoppedRuns.add(runId);
@@ -858,6 +863,13 @@ export class SubagentSupervisor {
                 controllers[index]!.abort(reason);
               input.lease.cancelRun(identities[index]!.runId, reason);
             },
+            steer: (instruction: string) => {
+              const live = this.liveChildren.get(identities[index]!.runId);
+              if (!live?.steer) {
+                throw new Error("Subagent child is not active for steering.");
+              }
+              live.steer(instruction);
+            },
           }),
         ),
       );
@@ -958,6 +970,9 @@ export class SubagentSupervisor {
                   runId: identity.runId,
                   childId: identity.childId,
                   groupId,
+                  onChildCreated: (live) => {
+                    this.liveChildren.set(identity.runId, live);
+                  },
                   runtime: childModels[index]?.runtime ?? this.input.runtime,
                   transformRuntime: this.input.transformRuntime,
                   thinkingLevel: authority.thinkingLevel,
@@ -1164,6 +1179,7 @@ export class SubagentSupervisor {
                   ? safeInterruptedResult(task)
                   : safeFailedResult(task);
               }
+              this.liveChildren.delete(identity.runId);
               const disposition = await preparedRun.complete(result);
               if (disposition !== "stopped")
                 this.finishRun(identity.runId, result);
@@ -1479,6 +1495,13 @@ export class SubagentSupervisor {
                 if (!controller.signal.aborted) controller.abort(reason);
                 treeScheduler?.cancelRun(identities[index]!.runId, reason);
               },
+              steer: (instruction: string) => {
+                const live = this.liveChildren.get(identities[index]!.runId);
+                if (!live?.steer) {
+                  throw new Error("Subagent child is not active for steering.");
+                }
+                live.steer(instruction);
+              },
             }),
           ),
         );
@@ -1676,6 +1699,9 @@ export class SubagentSupervisor {
                 ),
               },
               onCleanupFailure: () => recordCleanupFailure(identity.runId),
+              onChildCreated: (live) => {
+                this.liveChildren.set(identity.runId, live);
+              },
               telemetry: {
                 starting: () => this.input.projector?.starting(identity.runId),
                 running: () => this.input.projector?.running(identity.runId),
@@ -1872,6 +1898,7 @@ export class SubagentSupervisor {
                   : childResult!;
         // A sealed child's runner may never return, so its conversation is
         // closed from this outcome; a recording already closed ignores it.
+        this.liveChildren.delete(identity.runId);
         this.recordings?.settle(identity.runId, transcriptStatus(result.status));
         const disposition = await preparedRun?.complete(result);
         if (disposition !== "stopped") this.finishRun(identity.runId, result);

@@ -1,0 +1,472 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import * as api from "../dist/parity-test-api.js";
+
+function temporary(t) {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-cli-bg-subagents-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function createMemoryStorageFactory() {
+  const stores = new Map();
+  return (directory) => {
+    let existing = stores.get(directory);
+    if (!existing) {
+      existing = createMemoryStorage();
+      stores.set(directory, existing);
+    }
+    return existing;
+  };
+}
+
+function createMemoryStorage() {
+  let raw = undefined;
+  let version = 0;
+  const gen = () =>
+    version === 0
+      ? "missing"
+      : `${version.toString(16)}-1-1-1-1-1-1`;
+  return {
+    async cleanup() {
+      return false;
+    },
+    async stat() {
+      if (raw === undefined) return { status: "missing", generation: "missing" };
+      return { status: "data", generation: gen() };
+    },
+    async read() {
+      if (raw === undefined) {
+        return { status: "missing", contents: undefined, generation: "missing" };
+      }
+      return {
+        status: "data",
+        contents: Buffer.from(raw, "utf8"),
+        generation: gen(),
+      };
+    },
+    async write(expected, contents) {
+      if (expected !== gen()) {
+        throw new Error(`CAS mismatch: expected ${expected}, actual ${gen()}`);
+      }
+      raw = contents;
+      version += 1;
+      return gen();
+    },
+    async syncDirectory() {},
+    async close() {},
+  };
+}
+
+function makeAuthority(overrides = {}) {
+  const chatId = overrides.chatId ?? "chat-1";
+  const workspaceId = overrides.workspaceId ?? "ws-1";
+  const runId = overrides.runId ?? "run-1";
+  return api.createSubagentAuthorityV2({
+    grantId: overrides.grantId ?? `grant-${runId}`,
+    treeRootId: overrides.treeRootId ?? runId,
+    runId,
+    depth: overrides.depth ?? 1,
+    authorityRevision: overrides.authorityRevision ?? 1,
+    generationId: overrides.generationId ?? "gen-1",
+    chatId,
+    workspaceId,
+    workspaceRevision: overrides.workspaceRevision ?? "a".repeat(64),
+    ownerDocumentId: overrides.ownerDocumentId ?? "doc-1",
+    providerFingerprint: "b".repeat(64),
+    modelFingerprint: "c".repeat(64),
+    contextRevision: "d".repeat(64),
+    execution: "background",
+    context: "fresh",
+    thinkingLevel: "off",
+    capabilities: overrides.capabilities ?? {
+      workspaceRead: true,
+      workspaceWrite: false,
+      shell: false,
+      web: false,
+      mcp: [],
+      delegation: false,
+    },
+    expiresAt: 60_000,
+    budgets: {
+      deadlineMs: 30_000,
+      maxTurns: 8,
+      maxToolCalls: 16,
+      maxOutputChars: 16_000,
+      maxTokens: 64_000,
+      maxLaunches: 1,
+      maxDepth: 1,
+      maxActive: 1,
+      maxQueued: 1,
+      maxNetworkOperations: 1,
+    },
+  });
+}
+
+function makeSnapshot(authority, label = "Scout helper", taskPreview = "Investigate") {
+  return {
+    version: 2,
+    runId: authority.runId,
+    groupId: `group-${authority.runId}`,
+    generationId: authority.generationId,
+    childId: `child-${authority.runId}`,
+    chatId: authority.chatId,
+    workspaceId: authority.workspaceId,
+    revision: 1,
+    role: "scout",
+    label,
+    taskPreview: taskPreview.slice(0, 200),
+    state: "queued",
+    activity: "Queued",
+    startedAt: 1_000,
+    updatedAt: 1_000,
+    modelId: "gpt-4o-mini",
+    turns: 0,
+    tools: 0,
+    tokens: 0,
+    warnings: [],
+    depth: authority.depth,
+    execution: authority.execution,
+    context: authority.context,
+    authorityRevision: authority.authorityRevision,
+  };
+}
+
+function makeExecution(task, overrides = {}) {
+  return {
+    runtime: {
+      provider: {
+        id: "openai",
+        label: "OpenAI",
+        kind: "openai",
+        deployment: "hosted",
+        baseUrl: "https://api.openai.com/v1",
+        authMode: "api_key",
+        enabled: true,
+        models: [],
+        needsKey: false,
+      },
+      model: {
+        id: "gpt-4o-mini",
+        name: "GPT-4o mini",
+        api: "openai-responses",
+        provider: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128_000,
+        maxTokens: 4_096,
+      },
+      models: {},
+      apiKey: "test-key",
+      headers: undefined,
+      streams: {
+        streamSimple: () => {
+          throw new Error("unexpected live stream");
+        },
+      },
+    },
+    thinkingLevel: "off",
+    workspaceRoot: overrides.workspaceRoot ?? "/tmp/workspace",
+    permission: overrides.permission ?? "ask",
+    inheritedCeiling: ["read", "find", "grep", "ls"],
+    request: {
+      role: "scout",
+      label: overrides.label ?? "Scout helper",
+      task,
+    },
+  };
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test("aiden serve background subagents launch with 8k task, persist 240 preview, deliver notice once, and enforce chat scope", async (t) => {
+  const dir = temporary(t);
+  const storageFactory = createMemoryStorageFactory();
+  const longTask = `Investigate architecture ${"x".repeat(600)} tail-marker`;
+  const started = deferred();
+  const release = deferred();
+  let observedTask = "";
+  const terminalRuns = [];
+
+  const service = api.createCliBackgroundSubagents(dir, {
+    storageFactory,
+    now: () => 2_000,
+    onTerminal: (run) => {
+      terminalRuns.push(run);
+    },
+    runChild: async (input) => {
+      observedTask = input.request.task;
+      started.resolve();
+      await release.promise;
+      return {
+        status: "completed",
+        role: "scout",
+        label: "Scout helper",
+        summary: "Detailed architectural report",
+        truncated: false,
+        turns: 2,
+        toolCalls: 1,
+        contextMode: "fresh",
+      };
+    },
+  });
+
+  await service.initialize();
+  assert.equal(service.isAvailable(), true);
+
+  const authority = makeAuthority({ runId: "run-bg-cli-1" });
+  const accepted = await service.launch({
+    prepared: {
+      authority,
+      snapshot: makeSnapshot(authority, "Scout helper", longTask),
+      task: longTask,
+      groupId: "group-cli-1",
+    },
+    execution: makeExecution(longTask),
+  });
+  assert.equal(accepted.accepted, true);
+  assert.equal(accepted.runId, "run-bg-cli-1");
+
+  await started.promise;
+  assert.equal(observedTask, longTask);
+
+  // Cross-chat and cross-workspace requests fail closed.
+  await assert.rejects(
+    service.manageForChat(
+      { chatId: "other-chat", workspaceId: "ws-1" },
+      { version: 2, runId: "run-bg-cli-1", action: "stop" },
+    ),
+    /authority does not match/u,
+  );
+
+  await assert.rejects(
+    service.manageForChat(
+      { chatId: "chat-1", workspaceId: "other-ws" },
+      { version: 2, runId: "run-bg-cli-1", action: "stop" },
+    ),
+    /authority does not match/u,
+  );
+
+  // Chat-scoped steer succeeds without ownerDocumentId.
+  const steered = await service.manageForChat(
+    { chatId: "chat-1", workspaceId: "ws-1" },
+    { version: 2, runId: "run-bg-cli-1", action: "steer", instruction: "Focus on entrypoints" },
+  );
+  assert.equal(steered.action, "steer");
+
+  release.resolve();
+  for (let i = 0; i < 100 && terminalRuns.length === 0; i += 1) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal(terminalRuns.length, 1);
+
+  const stored = await service.getRun("run-bg-cli-1");
+  assert.ok(stored);
+  assert.equal(stored.snapshot.state, "completed");
+  assert.ok(stored.snapshot.taskPreview.length <= 240);
+  assert.equal(stored.terminalReport, "Detailed architectural report");
+  assert.equal(stored.groupId, "group-cli-1");
+
+  const delivered = await service.markNoticeDelivered("run-bg-cli-1", {
+    chatId: "chat-1",
+    workspaceId: "ws-1",
+  });
+  assert.equal(delivered.changed, true);
+  assert.equal(delivered.run.noticeDelivered, true);
+  const deliveredAgain = await service.markNoticeDelivered("run-bg-cli-1", {
+    chatId: "chat-1",
+    workspaceId: "ws-1",
+  });
+  assert.equal(deliveredAgain.changed, false);
+  assert.equal(deliveredAgain.run.noticeDelivered, true);
+
+  await service.shutdown();
+});
+
+test("aiden serve background subagents reconcile interrupted runs on startup, cancel on workspaceRevoked and deleteChat, and fail closed on V1 rollback", async (t) => {
+  const dir = temporary(t);
+  const storageFactory = createMemoryStorageFactory();
+  const started = deferred();
+  const never = deferred();
+
+  const first = api.createCliBackgroundSubagents(dir, {
+    storageFactory,
+    now: () => 5_000,
+    runChild: async () => {
+      started.resolve();
+      await never.promise;
+      return { status: "completed", role: "scout", label: "Crash test", summary: "never", truncated: false, turns: 1, toolCalls: 0, contextMode: "fresh" };
+    },
+  });
+  await first.initialize();
+  const crashAuth = makeAuthority({ runId: "run-crash-1" });
+  await first.launch({
+    prepared: {
+      authority: crashAuth,
+      snapshot: makeSnapshot(crashAuth, "Crash test", "Run before crash"),
+      task: "Run before crash",
+    },
+    execution: makeExecution("Run before crash"),
+  });
+  await started.promise;
+
+  // Simulate restart against the same persisted storage without graceful stop.
+  const second = api.createCliBackgroundSubagents(dir, {
+    storageFactory,
+    now: () => 9_000,
+  });
+  await second.initialize();
+  const recovered = await second.getRun("run-crash-1");
+  assert.ok(recovered);
+  assert.equal(recovered.snapshot.state, "interrupted");
+
+  // Delete chat removes persisted runs for that chat.
+  await second.deleteChat("chat-1");
+  assert.equal(await second.getRun("run-crash-1"), null);
+
+  // Clean up first instance's aborted child.
+  await first.shutdown(50);
+
+  // Workspace revocation stops active runs in that workspace.
+  const wsStarted = deferred();
+  let wsAborted = false;
+  const third = api.createCliBackgroundSubagents(dir, {
+    storageFactory,
+    now: () => 12_000,
+    runChild: async (input) => {
+      wsStarted.resolve();
+      await new Promise((resolve) => {
+        input.signal?.addEventListener(
+          "abort",
+          () => {
+            wsAborted = true;
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      return { status: "stopped", role: "scout", label: "Revoke test", summary: "revoked", truncated: false, turns: 1, toolCalls: 0, contextMode: "fresh" };
+    },
+  });
+  await third.initialize();
+  const wsAuth = makeAuthority({ runId: "run-ws-1", chatId: "chat-2", workspaceId: "ws-revoke" });
+  await third.launch({
+    prepared: {
+      authority: wsAuth,
+      snapshot: makeSnapshot(wsAuth, "Revoke test", "Wait for revoke"),
+      task: "Wait for revoke",
+    },
+    execution: makeExecution("Wait for revoke"),
+  });
+  await wsStarted.promise;
+  assert.equal(await third.workspaceRevoked("ws-revoke"), 1);
+  assert.equal(wsAborted, true);
+  await third.shutdown(500);
+  await second.shutdown(500);
+
+  // V1 rollback disables background subagents cleanly.
+  const v1 = api.createCliBackgroundSubagents(dir, {
+    environment: { AIDEN_SUBAGENTS_V2_ENABLED: "0" },
+    storageFactory: createMemoryStorageFactory(),
+  });
+  await v1.initialize();
+  assert.equal(v1.selection, "v1");
+  assert.equal(v1.isAvailable(), false);
+  const v1Auth = makeAuthority({ runId: "run-v1-blocked" });
+  await assert.rejects(
+    v1.launch({
+      prepared: {
+        authority: v1Auth,
+        snapshot: makeSnapshot(v1Auth, "Blocked", "Should not run"),
+        task: "Should not run",
+      },
+      execution: makeExecution("Should not run"),
+    }),
+    /unavailable|disabled|v2/iu,
+  );
+  await v1.shutdown();
+});
+
+
+test("aiden serve background subagents refuse expired/mismatched authority before tools and report hasActiveRunsForChat", async (t) => {
+  const dir = temporary(t);
+  const storageFactory = createMemoryStorageFactory();
+  const started = deferred();
+  const release = deferred();
+
+  const auth = makeAuthority({ runId: "run-expiry-1", chatId: "chat-busy-1", workspaceId: "ws-1" });
+  // Valid authority passes before expiry.
+  api.assertCliBackgroundToolAuthority(auth, auth, () => 30_000);
+  // Expired authority fails closed.
+  assert.throws(
+    () => api.assertCliBackgroundToolAuthority(auth, auth, () => 60_000),
+    /expired or was revoked/u,
+  );
+  // Mismatched grantId or authorityRevision fails closed.
+  const otherGrant = makeAuthority({ runId: "run-expiry-1", grantId: "grant-other", chatId: "chat-busy-1" });
+  assert.throws(
+    () => api.assertCliBackgroundToolAuthority(auth, otherGrant, () => 30_000),
+    /expired or was revoked/u,
+  );
+  // Aborted signal fails closed.
+  const aborted = new AbortController();
+  aborted.abort();
+  assert.throws(
+    () => api.assertCliBackgroundToolAuthority(auth, auth, () => 30_000, aborted.signal),
+    /cancelled/u,
+  );
+
+  // hasActiveRunsForChat accurately tracks running vs settled background runs for isChatBusy.
+  const service = api.createCliBackgroundSubagents(dir, {
+    storageFactory,
+    now: () => 2_000,
+    runChild: async () => {
+      started.resolve();
+      await release.promise;
+      return {
+        status: "completed",
+        role: "scout",
+        label: "Busy test",
+        summary: "ok",
+        truncated: false,
+        turns: 1,
+        toolCalls: 0,
+        contextMode: "fresh",
+      };
+    },
+  });
+  await service.initialize();
+  assert.equal(service.hasActiveRunsForChat("chat-busy-1"), false);
+
+  await service.launch({
+    prepared: {
+      authority: auth,
+      snapshot: makeSnapshot(auth, "Busy test", "Check busy flag"),
+      task: "Check busy flag",
+    },
+    execution: makeExecution("Check busy flag"),
+  });
+  await started.promise;
+  assert.equal(service.hasActiveRunsForChat("chat-busy-1"), true);
+  assert.equal(service.hasActiveRunsForChat("other-chat"), false);
+
+  release.resolve();
+  for (let i = 0; i < 100 && service.hasActiveRunsForChat("chat-busy-1"); i += 1) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal(service.hasActiveRunsForChat("chat-busy-1"), false);
+  await service.shutdown();
+});

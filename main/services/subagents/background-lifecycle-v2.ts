@@ -6,6 +6,10 @@ import {
   type SubagentRunStateV2,
 } from "../../../renderer/shared/subagent-runs.js";
 import {
+  collapseSubagentTextToSingleLine,
+  sanitizeSubagentSnapshotText,
+} from "../../../renderer/shared/subagent-safe-text.js";
+import {
   SUBAGENT_AUTHORITY_VERSION,
   createSubagentAuthorityV2,
   type CreateSubagentAuthorityV2Input,
@@ -18,6 +22,27 @@ export const MAX_BACKGROUND_STEERS_V2 = 16;
 export const MAX_BACKGROUND_WAITS_V2 = 64;
 export const MAX_BACKGROUND_WAIT_MS_V2 = 30_000;
 export const MAX_BACKGROUND_STEER_CHARS_V2 = 8_000;
+export const MAX_BACKGROUND_TASK_CHARS_V2 = 8_000;
+export const MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2 = 240;
+export const MAX_BACKGROUND_TERMINAL_REPORT_CHARS_V2 = 8_000;
+export const MAX_BACKGROUND_ACTIVITY_CHARS_V2 = 160;
+
+export type BackgroundSubagentTerminalStateV2 =
+  | "completed"
+  | "failed"
+  | "timed_out"
+  | "stopped"
+  | "interrupted"
+  | "unknown";
+
+const TERMINAL_STATES = new Set<BackgroundSubagentTerminalStateV2>([
+  "completed",
+  "failed",
+  "timed_out",
+  "stopped",
+  "interrupted",
+  "unknown",
+]);
 
 const ACTIVE = new Set<SubagentRunStateV2>([
   "queued",
@@ -91,6 +116,19 @@ export interface BackgroundSubagentRunV2 {
   steering: BackgroundSubagentSteerV2[];
   waitCount: number;
   waitedMs: number;
+  /** Sanitized, redacted terminal report (<= 8,000 chars); present only on terminal runs. */
+  terminalReport?: string;
+  reportTruncated?: boolean;
+  noticeDelivered?: boolean;
+  groupId?: string;
+  resumedFromRunId?: string;
+}
+
+export interface BackgroundSubagentCompleteOptionsV2 {
+  activity?: string;
+  report?: string;
+  reportTruncated?: boolean;
+  noticeDelivered?: boolean;
 }
 
 export interface BackgroundSubagentStoreV2 {
@@ -136,14 +174,18 @@ function parseBackgroundAuthority(value: unknown): SubagentAuthorityV2 | undefin
 export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagentRunV2 | undefined {
   if (
     !record(value) ||
-    !exact(value, ["version", "manifest", "snapshot", "events", "steering", "waitCount", "waitedMs"]) ||
+    !exact(
+      value,
+      ["version", "manifest", "snapshot", "events", "steering", "waitCount", "waitedMs"],
+      ["terminalReport", "reportTruncated", "noticeDelivered", "groupId", "resumedFromRunId"],
+    ) ||
     value.version !== 2 ||
     !record(value.manifest) ||
     !exact(value.manifest, ["version", "execution", "context", "reusableAuthority", "acceptedAt", "task", "authority"]) ||
     value.manifest.version !== 2 || value.manifest.execution !== "background" ||
     value.manifest.context !== "fresh" || value.manifest.reusableAuthority !== false ||
     typeof value.manifest.acceptedAt !== "number" || !Number.isFinite(value.manifest.acceptedAt) || value.manifest.acceptedAt < 0 ||
-    !bounded(value.manifest.task, 240) || sanitizeSubagentText(value.manifest.task) !== value.manifest.task ||
+    !bounded(value.manifest.task, MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2) || sanitizeSubagentText(value.manifest.task) !== value.manifest.task ||
     !Array.isArray(value.events) || value.events.length < 1 || value.events.length > MAX_BACKGROUND_EVENTS_V2 ||
     !Array.isArray(value.steering) || value.steering.length > MAX_BACKGROUND_STEERS_V2 ||
     !Number.isSafeInteger(value.waitCount) || (value.waitCount as number) < 0 || (value.waitCount as number) > MAX_BACKGROUND_WAITS_V2 ||
@@ -157,6 +199,24 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
     snapshot.chatId !== authority.chatId || snapshot.workspaceId !== authority.workspaceId ||
     snapshot.authorityRevision !== authority.authorityRevision || snapshot.taskPreview !== value.manifest.task
   ) return undefined;
+  const isTerminal = !ACTIVE.has(snapshot.state);
+  if (
+    (value.terminalReport !== undefined &&
+      (!isTerminal ||
+        !bounded(value.terminalReport, MAX_BACKGROUND_TERMINAL_REPORT_CHARS_V2) ||
+        sanitizeSubagentText(value.terminalReport) !== value.terminalReport)) ||
+    (value.reportTruncated !== undefined &&
+      (typeof value.reportTruncated !== "boolean" ||
+        (value.reportTruncated && (!isTerminal || value.terminalReport === undefined)))) ||
+    (value.noticeDelivered !== undefined &&
+      (typeof value.noticeDelivered !== "boolean" || (value.noticeDelivered && !isTerminal))) ||
+    (value.groupId !== undefined && !isSafeSubagentIdentifier(value.groupId)) ||
+    (value.resumedFromRunId !== undefined &&
+      (!isSafeSubagentIdentifier(value.resumedFromRunId) ||
+        value.resumedFromRunId === snapshot.runId))
+  ) {
+    return undefined;
+  }
   const events: BackgroundSubagentEventV2[] = [];
   let previousEventSequence = 0;
   for (let index = 0; index < value.events.length; index += 1) {
@@ -187,6 +247,11 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
     steering,
     waitCount: value.waitCount as number,
     waitedMs: value.waitedMs as number,
+    ...(value.terminalReport === undefined ? {} : { terminalReport: value.terminalReport }),
+    ...(value.reportTruncated === undefined ? {} : { reportTruncated: value.reportTruncated }),
+    ...(value.noticeDelivered === undefined ? {} : { noticeDelivered: value.noticeDelivered }),
+    ...(value.groupId === undefined ? {} : { groupId: value.groupId }),
+    ...(value.resumedFromRunId === undefined ? {} : { resumedFromRunId: value.resumedFromRunId }),
   };
 }
 
@@ -204,7 +269,8 @@ export interface BackgroundSubagentManagementRequestV2 {
   runId: string;
   chatId: string;
   workspaceId: string;
-  ownerDocumentId: string;
+  /** Optional document pin; omitted for reload-resilient chat-scoped proofs. */
+  ownerDocumentId?: string;
   authorityRevision: number;
   expectedRevision: number;
   timeoutMs?: number;
@@ -229,32 +295,28 @@ export function parseBackgroundSubagentManagementRequestV2(
 ): BackgroundSubagentManagementRequestV2 {
   if (!record(value))
     throw new Error("Invalid background subagent management request.");
-  const base = [
+  const required = [
     "version",
     "action",
     "runId",
     "chatId",
     "workspaceId",
-    "ownerDocumentId",
     "authorityRevision",
     "expectedRevision",
-  ];
-  const optional =
-    value.action === "wait"
+    ...(value.action === "wait"
       ? ["timeoutMs"]
       : value.action === "steer"
         ? ["instruction"]
-        : [];
-  const keys = Object.keys(value);
+        : []),
+  ];
   if (
     value.version !== SUBAGENT_AUTHORITY_VERSION ||
     !["status", "wait", "stop", "steer"].includes(String(value.action)) ||
-    keys.length !== base.length + optional.length ||
-    !keys.every((key) => base.includes(key) || optional.includes(key)) ||
+    !exact(value, required, ["ownerDocumentId"]) ||
     ![value.runId, value.chatId, value.workspaceId].every(
       isSafeSubagentIdentifier,
     ) ||
-    !bounded(value.ownerDocumentId) ||
+    (value.ownerDocumentId !== undefined && !bounded(value.ownerDocumentId)) ||
     !Number.isSafeInteger(value.authorityRevision) ||
     (value.authorityRevision as number) < 1 ||
     !Number.isSafeInteger(value.expectedRevision) ||
@@ -306,6 +368,131 @@ function safeVisible(value: unknown, maximum: number, field: string): string {
   return safe;
 }
 
+function stripSingleLineControls(value: string): string {
+  let out = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 31 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029) {
+      out += " ";
+    } else {
+      out += value[index];
+    }
+  }
+  return out;
+}
+
+/**
+ * Project any activity text into a single-line, snapshot-safe string (`<= 160`
+ * chars, no control chars, idempotent under `sanitizeSubagentSnapshotText`)
+ * guaranteed to pass `parseSubagentRunSnapshotV2`.
+ */
+export function projectBackgroundActivityV2(
+  value: unknown,
+  fallback = "Background work updated.",
+): string {
+  const safeFallback =
+    typeof fallback === "string" &&
+    fallback.trim().length > 0 &&
+    fallback.length <= MAX_BACKGROUND_ACTIVITY_CHARS_V2 &&
+    sanitizeSubagentSnapshotText(fallback) === fallback
+      ? fallback
+      : "Background work updated.";
+  if (typeof value !== "string" || value.trim().length === 0) return safeFallback;
+  const marker = "...";
+  let safe = sanitizeSubagentSnapshotText(
+    collapseSubagentTextToSingleLine(stripSingleLineControls(value)),
+  ).trim();
+  for (
+    let attempt = 0;
+    attempt < 8 && safe.length > MAX_BACKGROUND_ACTIVITY_CHARS_V2;
+    attempt += 1
+  ) {
+    let end = Math.max(0, MAX_BACKGROUND_ACTIVITY_CHARS_V2 - marker.length);
+    if (end > 0 && /[\uD800-\uDBFF]/u.test(safe[end - 1]!)) end -= 1;
+    safe = sanitizeSubagentSnapshotText(`${safe.slice(0, end)}${marker}`).trim();
+  }
+  if (
+    !safe ||
+    safe.length > MAX_BACKGROUND_ACTIVITY_CHARS_V2 ||
+    sanitizeSubagentSnapshotText(safe) !== safe
+  ) {
+    return safeFallback;
+  }
+  return safe;
+}
+
+/** Validate and sanitize an in-memory background task (up to 8,000 chars). */
+export function sanitizeBackgroundTaskV2(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > MAX_BACKGROUND_TASK_CHARS_V2 ||
+    value.includes("\0")
+  ) {
+    throw new Error("Invalid background task.");
+  }
+  const safe = sanitizeSubagentText(value);
+  if (!safe.trim()) throw new Error("Invalid background task.");
+  return safe;
+}
+
+/** Project a sanitized background task into a <=240-char snapshot/manifest preview. */
+export function projectBackgroundTaskPreviewV2(fullTask: string): string {
+  const marker = "...";
+  let safe = sanitizeSubagentSnapshotText(
+    collapseSubagentTextToSingleLine(fullTask),
+  ).trim();
+  for (
+    let attempt = 0;
+    attempt < 8 && safe.length > MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2;
+    attempt += 1
+  ) {
+    let end = Math.max(0, MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2 - marker.length);
+    if (end > 0 && /[\uD800-\uDBFF]/u.test(safe[end - 1]!)) end -= 1;
+    safe = sanitizeSubagentSnapshotText(`${safe.slice(0, end)}${marker}`).trim();
+  }
+  if (
+    !safe ||
+    safe.length > MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2 ||
+    sanitizeSubagentText(safe) !== safe
+  ) {
+    return "Background task";
+  }
+  return safe;
+}
+
+/** Sanitize, redact, and bound a terminal background report to <=8,000 chars. */
+export function projectBackgroundTerminalReportV2(report: string): {
+  terminalReport?: string;
+  reportTruncated: boolean;
+} {
+  if (typeof report !== "string") return { reportTruncated: false };
+  const withoutNul = report.replace(/\0/gu, "");
+  let safe = sanitizeSubagentText(withoutNul);
+  if (!safe.trim()) return { reportTruncated: false };
+  if (safe.length <= MAX_BACKGROUND_TERMINAL_REPORT_CHARS_V2) {
+    return { terminalReport: safe, reportTruncated: false };
+  }
+  const marker = "\n\n... [truncated] ...";
+  for (
+    let attempt = 0;
+    attempt < 8 && safe.length > MAX_BACKGROUND_TERMINAL_REPORT_CHARS_V2;
+    attempt += 1
+  ) {
+    let end = Math.max(0, MAX_BACKGROUND_TERMINAL_REPORT_CHARS_V2 - marker.length);
+    if (end > 0 && /[\uD800-\uDBFF]/u.test(safe[end - 1]!)) end -= 1;
+    safe = sanitizeSubagentText(`${safe.slice(0, end)}${marker}`);
+  }
+  if (
+    !safe.trim() ||
+    safe.length > MAX_BACKGROUND_TERMINAL_REPORT_CHARS_V2 ||
+    sanitizeSubagentText(safe) !== safe
+  ) {
+    return { terminalReport: "[REDACTED TEXT]", reportTruncated: true };
+  }
+  return { terminalReport: safe, reportTruncated: true };
+}
+
 function copy(run: BackgroundSubagentRunV2): BackgroundSubagentRunV2 {
   return structuredClone(run);
 }
@@ -330,16 +517,26 @@ function event(
 }
 
 export class BackgroundSubagentLifecycleV2 {
+  /** Full sanitized task (<= 8,000 chars) kept in memory only; never persisted to disk. */
+  private readonly fullTasks = new Map<string, string>();
+
   constructor(
     private readonly store: BackgroundSubagentStoreV2,
     private readonly hooks: BackgroundSubagentHooksV2 = {},
     private readonly now: () => number = Date.now,
   ) {}
 
+  /** In-memory full task for an active accepted run, or undefined if not held. */
+  fullTask(runId: string): string | undefined {
+    return this.fullTasks.get(runId);
+  }
+
   async accept(input: {
     authority: SubagentAuthorityV2;
     snapshot: SubagentRunSnapshotV2;
     task: string;
+    groupId?: string;
+    resumedFromRunId?: string;
   }): Promise<{
     accepted: true;
     runId: string;
@@ -349,11 +546,20 @@ export class BackgroundSubagentLifecycleV2 {
     assertBackgroundAuthority(input.authority);
     const { snapshot, authority } = input;
     const acceptedAt = this.now();
-    const task = safeVisible(input.task, 240, "task");
+    const fullTask = sanitizeBackgroundTaskV2(input.task);
+    const taskPreview = projectBackgroundTaskPreviewV2(fullTask);
+    if (
+      (input.groupId !== undefined && !isSafeSubagentIdentifier(input.groupId)) ||
+      (input.resumedFromRunId !== undefined &&
+        (!isSafeSubagentIdentifier(input.resumedFromRunId) ||
+          input.resumedFromRunId === authority.runId))
+    ) {
+      throw new Error("Invalid background launch metadata.");
+    }
     const parsedSnapshot = parseSubagentRunSnapshotV2({
       ...snapshot,
       label: safeVisible(snapshot.label, 80, "label"),
-      taskPreview: task,
+      taskPreview,
       ...(snapshot.activity === undefined
         ? {}
         : { activity: safeVisible(snapshot.activity, 512, "activity") }),
@@ -382,7 +588,7 @@ export class BackgroundSubagentLifecycleV2 {
         context: "fresh",
         reusableAuthority: false,
         acceptedAt,
-        task,
+        task: taskPreview,
         authority,
       },
       snapshot: parsedSnapshot,
@@ -390,10 +596,15 @@ export class BackgroundSubagentLifecycleV2 {
       steering: [],
       waitCount: 0,
       waitedMs: 0,
+      ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
+      ...(input.resumedFromRunId === undefined
+        ? {}
+        : { resumedFromRunId: input.resumedFromRunId }),
     };
     run.events = event(run, "accepted", acceptedAt);
     if (!(await this.store.put(copy(run), null)))
       throw new Error("Duplicate background launch acceptance.");
+    this.fullTasks.set(parsedSnapshot.runId, fullTask);
     return {
       accepted: true,
       runId: snapshot.runId,
@@ -412,7 +623,8 @@ export class BackgroundSubagentLifecycleV2 {
       !authority ||
       authority.chatId !== request.chatId ||
       authority.workspaceId !== request.workspaceId ||
-      authority.ownerDocumentId !== request.ownerDocumentId ||
+      (request.ownerDocumentId !== undefined &&
+        authority.ownerDocumentId !== request.ownerDocumentId) ||
       authority.authorityRevision !== request.authorityRevision ||
       run.snapshot.revision !== request.expectedRevision
     ) {
@@ -425,6 +637,9 @@ export class BackgroundSubagentLifecycleV2 {
     const request = parseBackgroundSubagentManagementRequestV2(value);
     const run = await this.owned(request);
     if (request.action === "status") return run;
+    if (request.action === "stop" && !ACTIVE.has(run.snapshot.state)) {
+      return run;
+    }
     const at = this.now();
     if (request.action === "wait") {
       if (run.waitCount >= MAX_BACKGROUND_WAITS_V2)
@@ -464,15 +679,16 @@ export class BackgroundSubagentLifecycleV2 {
       };
       run.events = event(run, "steer", at);
     } else {
-      if (ACTIVE.has(run.snapshot.state)) {
-        run.events = event(run, "stop_requested", at, true);
-        this.setState(run, "stopped", "Stopped by owner.", at);
-      }
+      run.events = event(run, "stop_requested", at, true);
+      this.setState(run, "stopped", "Stopped by owner.", at);
     }
     if (!(await this.store.put(copy(run), request.expectedRevision))) {
       throw new Error(
         "Background subagent revision changed before persistence.",
       );
+    }
+    if (!ACTIVE.has(run.snapshot.state)) {
+      this.fullTasks.delete(run.snapshot.runId);
     }
     try {
       if (request.action === "steer") this.hooks.steer?.(run.snapshot.runId);
@@ -520,7 +736,101 @@ export class BackgroundSubagentLifecycleV2 {
         "Background subagent revision changed before persistence.",
       );
     }
+    if (!ACTIVE.has(run.snapshot.state)) {
+      this.fullTasks.delete(run.snapshot.runId);
+    }
     return run;
+  }
+
+  /**
+   * Atomically transition an active background run to a terminal outcome and
+   * persist its sanitized terminal report in a single store CAS.
+   */
+  async complete(
+    value: unknown,
+    outcome: BackgroundSubagentTerminalStateV2,
+    options: BackgroundSubagentCompleteOptionsV2 = {},
+  ): Promise<BackgroundSubagentRunV2> {
+    if (!TERMINAL_STATES.has(outcome)) {
+      throw new Error("Invalid background subagent terminal outcome.");
+    }
+    const request = parseBackgroundSubagentManagementRequestV2(value);
+    if (request.action !== "status") {
+      throw new Error("A status ownership proof is required for completion.");
+    }
+    const run = await this.owned(request);
+    if (!TRANSITIONS[run.snapshot.state]?.has(outcome)) {
+      throw new Error("Invalid background subagent state transition.");
+    }
+    const at = this.now();
+    const defaultActivity =
+      outcome === "completed"
+        ? "Background work completed."
+        : outcome === "timed_out"
+          ? "Background work timed out."
+          : outcome === "stopped"
+            ? "Stopped by owner."
+            : outcome === "interrupted"
+              ? "Background work interrupted."
+              : outcome === "unknown"
+                ? "Background work outcome could not be proven."
+                : "Background work failed.";
+    const projected =
+      options.report !== undefined
+        ? projectBackgroundTerminalReportV2(options.report)
+        : { reportTruncated: false };
+    if (projected.terminalReport !== undefined) {
+      run.terminalReport = projected.terminalReport;
+      run.reportTruncated = projected.reportTruncated || options.reportTruncated === true;
+    } else {
+      delete run.terminalReport;
+      delete run.reportTruncated;
+    }
+    run.noticeDelivered = options.noticeDelivered === true;
+    this.setState(
+      run,
+      outcome,
+      projectBackgroundActivityV2(options.activity ?? defaultActivity, defaultActivity),
+      at,
+    );
+    if (!(await this.store.put(copy(run), request.expectedRevision))) {
+      throw new Error(
+        "Background subagent revision changed before persistence.",
+      );
+    }
+    this.fullTasks.delete(run.snapshot.runId);
+    return run;
+  }
+
+  /**
+   * Monotonically mark a terminal background run's completion notice as
+   * delivered (`false/undefined -> true`) via a single CAS.
+   */
+  async markNoticeDelivered(
+    value: unknown,
+  ): Promise<{ run: BackgroundSubagentRunV2; changed: boolean }> {
+    const request = parseBackgroundSubagentManagementRequestV2(value);
+    if (request.action !== "status") {
+      throw new Error("A status ownership proof is required for notice delivery.");
+    }
+    const run = await this.owned(request);
+    if (ACTIVE.has(run.snapshot.state)) {
+      throw new Error("Active background run cannot mark notice delivered.");
+    }
+    if (run.noticeDelivered === true) {
+      return { run, changed: false };
+    }
+    run.noticeDelivered = true;
+    run.snapshot = {
+      ...run.snapshot,
+      revision: run.snapshot.revision + 1,
+    };
+    if (!(await this.store.put(copy(run), request.expectedRevision))) {
+      throw new Error(
+        "Background subagent revision changed before persistence.",
+      );
+    }
+    return { run, changed: true };
   }
 
   private setState(
@@ -531,11 +841,27 @@ export class BackgroundSubagentLifecycleV2 {
   ): void {
     if (!Number.isFinite(at) || at < run.snapshot.updatedAt)
       throw new Error("Background lifecycle clock moved backwards.");
+    const fallbackActivity =
+      state === "completed"
+        ? "Background work completed."
+        : state === "timed_out"
+          ? "Background work timed out."
+          : state === "stopped"
+            ? "Stopped by owner."
+            : state === "interrupted"
+              ? "Background work interrupted."
+              : state === "unknown"
+                ? "Background work outcome could not be proven."
+                : state === "failed"
+                  ? "Background work failed."
+                  : state === "needs_attention"
+                    ? "Needs attention."
+                    : "Running in the background.";
     run.snapshot = {
       ...run.snapshot,
       revision: run.snapshot.revision + 1,
       state,
-      activity: safeVisible(activity, 512, "activity"),
+      activity: projectBackgroundActivityV2(activity, fallbackActivity),
       updatedAt: at,
       ...(ACTIVE.has(state) ? { finishedAt: undefined } : { finishedAt: at }),
     };
@@ -548,6 +874,7 @@ export class BackgroundSubagentLifecycleV2 {
   }
 
   private async recordHookFailure(run: BackgroundSubagentRunV2): Promise<void> {
+    this.fullTasks.delete(run.snapshot.runId);
     const expectedRevision = run.snapshot.revision;
     this.setState(
       run,
@@ -623,6 +950,7 @@ export class BackgroundSubagentLifecycleV2 {
           stored = await this.store.get(candidate.snapshot.runId);
           continue;
         }
+        this.fullTasks.delete(run.snapshot.runId);
         try {
           this.hooks.stop?.(run.snapshot.runId, reason);
         } catch {

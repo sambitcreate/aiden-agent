@@ -910,6 +910,25 @@ export function createSubagentRunStoreV2(
     });
   }
 
+  function isValidBackgroundTerminalNoticeDelivery(
+    current: BackgroundSubagentRunV2,
+    next: BackgroundSubagentRunV2,
+  ): boolean {
+    if (SUBAGENT_V2_ACTIVE_STATES.has(current.snapshot.state)) return false;
+    if (current.noticeDelivered === true || next.noticeDelivered !== true) return false;
+    if (next.snapshot.revision !== current.snapshot.revision + 1) return false;
+    return (
+      isDeepStrictEqual(
+        { ...current.snapshot, revision: next.snapshot.revision },
+        next.snapshot,
+      ) &&
+      isDeepStrictEqual(
+        { ...current, snapshot: next.snapshot, noticeDelivered: true },
+        next,
+      )
+    );
+  }
+
   function nativeManifestForBackground(run: BackgroundSubagentRunV2): NativeSubagentPrivateRunManifestV2 {
     return {
       version: STORE_VERSION,
@@ -976,12 +995,17 @@ export function createSubagentRunStoreV2(
           if (current) {
             const existingSnapshot = indexes.snapshotsByRunId.get(run.snapshot.runId);
             const existingManifest = indexes.manifestsByRunId.get(run.snapshot.runId);
+            const progresses =
+              existingSnapshot !== undefined &&
+              ((run.snapshot.revision > existingSnapshot.revision &&
+                subagentRunSnapshotProgresses(existingSnapshot, run.snapshot)) ||
+                isValidBackgroundTerminalNoticeDelivery(current, run));
             if (
               !existingSnapshot ||
               !existingManifest ||
               !sameSubagentRunSnapshotIdentity(existingSnapshot, run.snapshot) ||
               !isDeepStrictEqual(existingManifest, manifest) ||
-              !subagentRunSnapshotProgresses(existingSnapshot, run.snapshot)
+              !progresses
             ) {
               throw new Error("Background lifecycle identity or progression changed.");
             }

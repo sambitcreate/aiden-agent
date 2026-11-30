@@ -182,6 +182,7 @@ export function createForegroundSubagentPersistenceV2(
     string,
     {
       stop(reason?: Error): void;
+      steer?(instruction: string): Promise<void> | void;
       controlRegistered: boolean;
     }
   >();
@@ -434,6 +435,7 @@ export function createForegroundSubagentPersistenceV2(
       parentAuthority?: SubagentAuthorityV2;
       childModel?: SubagentChildModelBinding;
       stop(reason?: Error): void;
+      steer?(instruction: string): Promise<void> | void;
     }) {
       void value.task;
       const requestedCapabilities = value.requestedCapabilities ?? {
@@ -562,6 +564,7 @@ export function createForegroundSubagentPersistenceV2(
       }
       preparedRuns.set(value.identity.runId, {
         stop: value.stop,
+        ...(value.steer ? { steer: value.steer } : {}),
         controlRegistered: false,
       });
       return {
@@ -818,6 +821,9 @@ export function createForegroundSubagentPersistenceV2(
           approvals.cancelRun(snapshot.runId);
         },
         stop: (reason) => prepared.stop(reason),
+        ...(prepared.steer
+          ? { steer: (instruction: string) => prepared.steer!(instruction) }
+          : {}),
         settle: async () => {
           if (!input.settleControlSnapshots) {
             throw new Error("Subagent control durability is unavailable.");

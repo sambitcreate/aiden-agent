@@ -25,7 +25,12 @@ import {
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import type { SubagentRuntimeTransform } from "./subagent-runtime-authority.js";
 import { isLocalProviderDeployment } from "../../../renderer/shared/provider-deployment.js";
-import { SubagentConcurrencyGate, type SubagentDeployment } from "./concurrency-gate.js";
+import {
+  SubagentConcurrencyGate,
+  type SubagentConcurrencyLane,
+  type SubagentDeployment,
+} from "./concurrency-gate.js";
+import { sanitizeSubagentText } from "./safe-text.js";
 import type { SubagentHealthMetricsSink } from "./subagent-health-metrics-core.js";
 import { createPiCompactionModels } from "../pi-compaction-core.js";
 import { createSideCallPrefixLedger, withSideCallPrefixLedger, type SideCallPrefixLedger } from "../side-call-prefix.js";
@@ -43,6 +48,7 @@ import { createInMemoryPiSession } from "../pi-session-repository-port.js";
 
 const DEFAULT_SHUTDOWN_GRACE_MS = 5_000;
 export const MAX_REGISTERED_SUBAGENT_CHILDREN = 32;
+const MAX_SUBAGENT_CHILD_STEER_CHARS = 8_000;
 
 export interface SubagentRuntimeAuthority {
   readonly generationId: string;
@@ -54,6 +60,7 @@ export interface SubagentChildSpec {
   compactionEngine?: CompactionEngine;
   compactionModelOverrides?: CompactionModelOverrides;
   authority: SubagentRuntimeAuthority;
+  execution?: SubagentConcurrencyLane;
   runId?: string;
   groupId: string;
   childId?: string;
@@ -80,6 +87,10 @@ export interface SubagentRuntimeChild {
   sessionId: string;
   agent: Pick<PiAgentRuntimeHarness, "state" | "signal" | "subscribe">;
   prompt(input: string): Promise<PiRuntimeTerminalOutcome>;
+  /** Deliver sanitized steering guidance to a live child between tool calls/turns. */
+  steer?(instruction: string): void;
+  /** Queue a sanitized follow-up prompt on a live child after its current turn. */
+  followUp?(instruction: string): void;
   /** Temporarily yield the real provider inference slot while a nested batch runs. */
   withoutInferenceLease?<T>(operation: () => Promise<T>): Promise<T>;
   /** Quarantine this deployment after cancellation grace expires. */
@@ -94,6 +105,7 @@ interface RegisteredSubagentChild {
   closed: boolean;
   providerResponseReceived: boolean;
   authority: SubagentRuntimeAuthority;
+  execution: SubagentConcurrencyLane;
   deployment: SubagentDeployment;
   releaseInference?: () => void;
   yieldingInference: boolean;
@@ -272,6 +284,10 @@ export class SubagentRuntimeRegistry {
     if (!spec.authority.generationId || !spec.authority.chatId || !spec.authority.workspaceId) {
       throw new Error("Subagent runtime authority is incomplete.");
     }
+    const execution: SubagentConcurrencyLane = spec.execution ?? "foreground";
+    if (execution !== "foreground" && execution !== "background") {
+      throw new Error("Invalid subagent execution lane.");
+    }
     const deployment: SubagentDeployment = isLocalProviderDeployment(spec.runtime.provider)
       ? "local"
       : "hosted";
@@ -380,6 +396,7 @@ export class SubagentRuntimeRegistry {
       closed: false,
       providerResponseReceived: false,
       authority: { ...spec.authority },
+      execution,
       deployment,
       yieldingInference: false,
       cleanupPending: false,
@@ -390,6 +407,36 @@ export class SubagentRuntimeRegistry {
       if (!entry.cancellation.signal.aborted) entry.cancellation.abort(reason);
       agent.abort();
       if (!entry.completion) this.children.delete(childId);
+    };
+    const deliverLiveInstruction = (kind: "steer" | "followUp", instruction: string): void => {
+      if (
+        this.shuttingDown ||
+        entry.closed ||
+        entry.cancellation.signal.aborted ||
+        !entry.completion ||
+        !this.children.has(childId)
+      ) {
+        throw new Error("Subagent child is not active for guidance.");
+      }
+      if (
+        typeof instruction !== "string" ||
+        instruction.length === 0 ||
+        instruction.length > MAX_SUBAGENT_CHILD_STEER_CHARS ||
+        instruction.includes("\0")
+      ) {
+        throw new Error("Invalid subagent guidance instruction.");
+      }
+      const safe = sanitizeSubagentText(instruction);
+      if (!safe.trim()) throw new Error("Invalid subagent guidance instruction.");
+      const message: AgentMessage = {
+        role: "user",
+        content: [{ type: "text", text: safe }],
+        timestamp: Date.now(),
+      };
+      const receipt = kind === "steer" ? agent.queueSteer(message) : agent.queueFollowUp(message);
+      if (!receipt.accepted) {
+        throw new Error(`Subagent child could not accept ${kind} guidance (${receipt.reason}).`);
+      }
     };
     const publicAgent: SubagentRuntimeChild["agent"] = {
       get state() {
@@ -422,6 +469,7 @@ export class SubagentRuntimeRegistry {
             entry.releaseInference = await this.concurrency.acquire(
               deployment,
               entry.cancellation.signal,
+              entry.execution,
             );
             if (this.shuttingDown || entry.closed || entry.cancellation.signal.aborted) {
               throw entry.cancellation.signal.reason instanceof Error
@@ -458,6 +506,8 @@ export class SubagentRuntimeRegistry {
           }
         }
       },
+      steer: (instruction) => deliverLiveInstruction("steer", instruction),
+      followUp: (instruction) => deliverLiveInstruction("followUp", instruction),
       withoutInferenceLease: async <T>(operation: () => Promise<T>): Promise<T> => {
         if (
           !entry.completion ||
@@ -479,6 +529,7 @@ export class SubagentRuntimeRegistry {
               entry.releaseInference = await this.concurrency.acquire(
                 entry.deployment,
                 entry.cancellation.signal,
+                entry.execution,
               );
             }
           } finally {
@@ -506,19 +557,21 @@ export class SubagentRuntimeRegistry {
   }
 
   private abortMatching(
-    matches: (authority: SubagentRuntimeAuthority) => boolean,
+    matches: (authority: SubagentRuntimeAuthority, execution: SubagentConcurrencyLane) => boolean,
     reason: Error,
   ): void {
     for (const [childId, entry] of this.children) {
-      if (!matches(entry.authority)) continue;
+      if (!matches(entry.authority, entry.execution)) continue;
       if (!entry.cancellation.signal.aborted) entry.cancellation.abort(reason);
       entry.agent.abort();
       if (!entry.completion) this.children.delete(childId);
     }
   }
 
-  private hasMatching(matches: (authority: SubagentRuntimeAuthority) => boolean): boolean {
-    return [...this.children.values()].some((entry) => matches(entry.authority));
+  private hasMatching(
+    matches: (authority: SubagentRuntimeAuthority, execution: SubagentConcurrencyLane) => boolean,
+  ): boolean {
+    return [...this.children.values()].some((entry) => matches(entry.authority, entry.execution));
   }
 
   abortWorkspace(workspaceId: string): void {
@@ -544,14 +597,16 @@ export class SubagentRuntimeRegistry {
   }
 
   /**
-   * Children that can still act for this chat. A cancelled child that has not
-   * drained yet is excluded: its parent already settled it as interrupted, its
-   * deployment stays quarantined until it exits, and it must not hold the chat
-   * busy (and so trap queued sends) for as long as a stuck provider stream lasts.
+   * Foreground children that can still act for this chat. A cancelled child that
+   * has not drained yet is excluded, and detached background children are
+   * excluded so they never hold the parent chat's turn or block new user sends.
    */
   hasLiveChatChildren(chatId: string): boolean {
     return [...this.children.values()].some(
-      (entry) => entry.authority.chatId === chatId && !entry.cancellation.signal.aborted,
+      (entry) =>
+        entry.execution !== "background" &&
+        entry.authority.chatId === chatId &&
+        !entry.cancellation.signal.aborted,
     );
   }
 
@@ -568,7 +623,8 @@ export class SubagentRuntimeRegistry {
 
   abortGeneration(generationId: string): void {
     this.abortMatching(
-      (authority) => authority.generationId === generationId,
+      (authority, execution) =>
+        execution !== "background" && authority.generationId === generationId,
       new Error("The parent generation was cancelled."),
     );
   }

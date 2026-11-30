@@ -54,6 +54,8 @@ export { createCliProviderCredentials } from "./provider-credentials.ts";
 export { createReplyMeter, runScheduledInference } from "./scheduled-inference.ts";
 
 export { createBotSubagentTool } from "./bot-subagents.ts";
+export { assertCliBackgroundToolAuthority, createCliBackgroundSubagents } from "./background-subagents.ts";
+export { createSubagentAuthorityV2 } from "../../../main/services/subagents/authority-v2.js";
 export { BOT_SUBAGENT_LIMIT_REACHED_RESULT } from "../../../main/services/subagents/subagent-supervisor-core.js";
 
 export * from "./app-controls.ts";

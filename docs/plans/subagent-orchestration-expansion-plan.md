@@ -1,13 +1,16 @@
 # Subagent Orchestration Expansion
 
-Status: In progress. Phases 0–6, the production-inert Phase 7A durable
-background lifecycle core, and the Phase 7B1 storage seam are complete. The
-2026-08-18 worker-startup diagnostic hardening and the 2026-08-25 Pi semantic,
-foreground presentation/recovery, and parent-only mobile projection repairs are
-complete. The 2026-09-01 foreground failure remediation is also complete. The
-2026-09-01 V1-to-V2 checkpoint repair makes persisted migration verification
-content-addressed across macOS volume remounts while retaining native generation
-checks for same-process writes. Phase 7B coordinator activation is next.
+Status: In progress. Phases 0–6, the Phase 7A durable background lifecycle core,
+the Phase 7B1 storage seam, and Slice A1 (background runtime core, V2 store/control
+wiring, dual-lane concurrency with shared `local: 1`, live child steer/retry
+preparation, and the Electron-free `aiden serve` background seam) are complete;
+foreground remains the default execution mode until worktree isolation and Hybrid
+approvals land in Slice A2a/A2b. The 2026-08-18 worker-startup diagnostic hardening
+and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
+mobile projection repairs are complete. The 2026-09-01 foreground failure
+remediation is also complete. The 2026-09-01 V1-to-V2 checkpoint repair makes
+persisted migration verification content-addressed across macOS volume remounts
+while retaining native generation checks for same-process writes.
 Implementer run grants merged in PR #247 (0.50.0). Desktop pending-question
 display for `needs_attention` children (#266) and the live child context window
 (#271) shipped in 0.51.0; Remote stop of a single child agent (#275, contract

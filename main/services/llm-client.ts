@@ -402,6 +402,7 @@ import { createForegroundSubagentPersistenceV2 } from "./subagents/subagent-fore
 import { subagentHealthMetrics } from "./subagents/subagent-health-metrics.js";
 import { subagentRuntimeRegistry } from "./subagents/child-agent-runtime.js";
 import { subagentControlMainV2 } from "./subagents/subagent-control-main.js";
+import { backgroundSubagentMain } from "./subagents/background-subagent-main.js";
 import { resolveProductionSubagentMcpInventory } from "./subagents/subagent-mcp-inventory-production.js";
 import {
   projectRequestableSubagentMcpInventoryV2,
@@ -7385,10 +7386,11 @@ export const llmClient = {
     return waitForChatSettlement(chatId, () => chatTurnIsHeld(chatId), Math.max(0, timeoutMs));
   },
 
-  /** Stop and drain foreground work before cross-store chat deletion begins. */
+  /** Stop and drain foreground and background work before cross-store chat deletion begins. */
   async cancelChat(chatId: string): Promise<void> {
     await btwService.forget(chatId);
     cancelChatGenerations(chatId, "chat_deletion");
+    await backgroundSubagentMain.chatDeleted(chatId);
     if (!(await waitForChatSettlement(chatId, () => this.isChatBusy(chatId)))) {
       throw new Error("Aiden could not stop this chat before deletion.");
     }
@@ -7507,6 +7509,7 @@ export const llmClient = {
 
   /** Stop and drain generations before a workspace authority boundary changes. */
   async cancelWorkspaceAndSettle(workspaceId: string): Promise<void> {
+    await backgroundSubagentMain.workspaceRevoked(workspaceId);
     await cancelWorkspaceGenerationsAndSettle({
       workspaceId,
       initializations: () => initializing,

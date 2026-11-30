@@ -87,6 +87,7 @@ export interface SubagentChildRunnerPolicy {
 export interface SubagentChildRunnerDependencies {
   createChild?: (input: {
     authority: SubagentRuntimeAuthority;
+    execution?: "foreground" | "background";
     runId?: string;
     groupId: string;
     childId?: string;
@@ -131,6 +132,7 @@ export interface RunSubagentChildInput {
   compactionEngine?: CompactionEngine;
   compactionModelOverrides?: CompactionModelOverrides;
   authority: SubagentRuntimeAuthority;
+  execution?: "foreground" | "background";
   runId?: string;
   childId?: string;
   groupId: string;
@@ -183,6 +185,10 @@ export interface RunSubagentChildInput {
   transcript?: SubagentTranscriptRecorder;
   /** Reports a bounded cancellation/teardown deadline miss without runtime context. */
   onCleanupFailure?: () => void;
+  /** Live child handle hook used by control-plane steering. */
+  onChildCreated?: (child: SubagentRuntimeChild) => void;
+  /** Called between model turns / tool executions so queued background steering can be delivered. */
+  onSafeBoundary?: () => Promise<void> | void;
   now?: () => number;
   policy?: SubagentChildRunnerPolicy;
   dependencies?: SubagentChildRunnerDependencies;
@@ -663,6 +669,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     }
     child = createChild({
       authority: input.authority,
+      ...(input.execution ? { execution: input.execution } : {}),
       runId: input.runId ?? input.childId ?? input.groupId,
       groupId: input.groupId,
       childId: input.childId,
@@ -690,7 +697,9 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         permission: input.permission,
       }),
       tools: childTools,
-      prepareNextTurnWithContext: ({ context }) => {
+      prepareNextTurnWithContext: async ({ context }) => {
+        throwIfParentAborted(input.signal);
+        await input.onSafeBoundary?.();
         throwIfParentAborted(input.signal);
         if (deadlineElapsed()) {
           input.transcript?.cancelling();
@@ -750,6 +759,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       initialMessages: input.context.messages,
       onStarting: () => input.telemetry?.starting(),
     });
+    input.onChildCreated?.(child);
     if (deadlineElapsed()) {
       input.transcript?.cancelling();
       child.cancel(new Error("Subagent child deadline exceeded."));
@@ -886,6 +896,10 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         }
         toolCalls += 1;
         input.telemetry?.toolStarted(event.toolName);
+      } else if (event.type === "tool_execution_end" || event.type === "turn_end") {
+        if (input.onSafeBoundary && !input.signal?.aborted) {
+          await Promise.resolve(input.onSafeBoundary()).catch(() => undefined);
+        }
       } else if (event.type === "message_end" && event.message.role === "assistant") {
         const message = assistantMessage(event);
         if (message) {

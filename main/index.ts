@@ -153,6 +153,10 @@ import { registerStudioAssetProtocol } from "./services/studio-assets/protocol.j
 import { installStudioAssetProtocol, startStudioAssets } from "./services/studio-assets/startup-core.js";
 import { studioAssetGrants, studioAssetStore } from "./services/studio-assets/main.js";
 import { subagentRunStore } from "./services/subagents/subagent-run-store.js";
+import {
+  backgroundSubagentMain,
+  installBackgroundSubagentMainControls,
+} from "./services/subagents/background-subagent-main.js";
 import { flushSubagentRuntimeDiagnostics } from "./services/subagents/subagent-runtime-diagnostics.js";
 import { flushPendingSubagentTranscripts } from "./services/subagents/subagent-supervisor-core.js";
 import { chatStore } from "./services/chat-store.js";
@@ -432,6 +436,7 @@ function cleanupApplication(): void {
   llmClient.abortAll();
   void geminiLiveService.shutdown();
   telegramService.stop();
+  backgroundSubagentMain.abortAll();
   subagentRuntimeRegistry.abortAll();
   botSkillContentWatcher.dispose();
   disposeWorkspaceGitWatchers();
@@ -452,6 +457,8 @@ const SHUTDOWN_BUDGET_MS = {
   // grace; the extra second covers aborting and settling around them.
   parentGenerations: 7_000,
   backgroundJobs: 6_000,
+  // backgroundSubagentMain.shutdown(2_000) bounds its own drain + coordinator shutdown at 2 s.
+  backgroundSubagents: 3_000,
   subagentRuntime: 7_000,
   // Each helper conversation's last save; slow saves are left to finish or not.
   subagentConversations: 1_000,
@@ -509,7 +516,7 @@ const SHUTDOWN_HARD_CEILING_MS = (() => {
   const b = SHUTDOWN_BUDGET_MS;
   const serial =
     b.storageCleanup + b.geminiLive + b.parentGenerations + b.backgroundJobs +
-    b.subagentRuntime + b.subagentConversations + b.spending + b.analytics + b.soakReceipt + b.remoteAccess;
+    b.backgroundSubagents + b.subagentRuntime + b.subagentConversations + b.spending + b.analytics + b.soakReceipt + b.remoteAccess;
   const parallel = Math.max(
     b.providerSignIn,
     b.computerUseStatus,
@@ -617,11 +624,23 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
   // Background jobs and goal checks stop with the app; follows and
   // goals are saved for the next launch. Bounded so a stuck job never holds quit.
   await settleShutdownStep("follow-through", "Background jobs", SHUTDOWN_BUDGET_MS.backgroundJobs, () => shutdownFollowThrough());
-  const subagentShutdown = await settleShutdownStep("main", "Subagent runtime", SHUTDOWN_BUDGET_MS.subagentRuntime, () =>
-    subagentRuntimeRegistry.shutdown(),
+  const backgroundSubagentShutdown = await settleShutdownStep(
+    "subagents",
+    "Background subagents",
+    SHUTDOWN_BUDGET_MS.backgroundSubagents,
+    () => backgroundSubagentMain.shutdown(2_000),
   );
+  const subagentShutdown = await settleShutdownStep(
+    "main",
+    "Subagent runtime",
+    SHUTDOWN_BUDGET_MS.subagentRuntime,
+    () =>
+      subagentRuntimeRegistry.shutdown(),
+  );
+  const backgroundSubagentsSettled =
+    backgroundSubagentShutdown.status === "fulfilled" && backgroundSubagentShutdown.value;
   const subagentsSettled = subagentShutdown.status === "fulfilled" && subagentShutdown.value;
-  if (!subagentsSettled) {
+  if (!backgroundSubagentsSettled || !subagentsSettled) {
     logger.warn(
       "main",
       "Subagent work did not settle before the shutdown deadline; forcing application shutdown.",
@@ -2573,6 +2592,8 @@ if (!ownsSingleInstanceLock) {
         );
       }
       await subagentRunStore.initialize();
+      installBackgroundSubagentMainControls();
+      await backgroundSubagentMain.reconcileStartup();
       // Expiry cleanup is not part of reconciliation; let it run alongside
       // the rest of startup instead of delaying the first window.
       void toolOutputStore.pruneExpired().catch(() => {
