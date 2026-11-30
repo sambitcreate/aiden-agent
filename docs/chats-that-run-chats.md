@@ -237,8 +237,10 @@ unattended `routine:chatdone:` turn of its own (see
 Links live in `chat-orchestration.json` in Aiden's user data folder (mode
 0600): each started chat's lead (and, for a Bot's, the Bot), title, ceiling, the person-took-over marker,
 whether a tainted lead wrote in it, an owed notice and which finished turns the lead has already been told about. Deleting a
-started chat drops its link; deleting a lead drops its started chats' links,
-and those chats keep running under the lost-link ceiling.
+started chat drops its link; deleting a lead chat drops its started chats'
+links, and those chats keep running under the lost-link ceiling. Chats a Bot
+started are the exception: deleting the Bot's conversation (as deleting the
+Bot does) keeps their links, so they keep the ceiling they started with.
 
 After a quit, endings that were still waiting to be told (inside the
 10-second group, before an idle lead woke, or after a notice failed because
