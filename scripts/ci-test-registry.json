@@ -1972,6 +1972,10 @@
       "reason": "Timing budget; run on demand with npm run test:create-images:perf."
     },
     {
+      "file": "main/services/memory-store.perf.test.ts",
+      "reason": "Timing budget; run on demand with npm run test:memory:perf."
+    },
+    {
       "file": "scripts/stt-smoke.test.ts",
       "reason": "Needs downloaded local speech models; npm run test:stt-smoke sets AIDEN_STT_SMOKE=1."
     },
