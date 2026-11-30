@@ -13,6 +13,7 @@ import {
   designCanvasSnapshots,
   designModeConsent,
 } from "../services/design-canvas/main.js";
+import { designCanvasLoader } from "../services/design-canvas/lazy-main.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
 import { renderDesignFrame } from "../services/design-canvas/frame-render.js";
 import { exportStoredHtmlArtifact, wrapStoredHtmlArtifact } from "../services/gui-artifact-recovery.js";
@@ -46,7 +47,13 @@ export function registerDesignCanvasIpc(): void {
   });
   registerDesignCanvasHandlers<Electron.IpcMainInvokeEvent>({
     enabled: () => designModeEnabled(),
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: (channel, handler) =>
+      ipcMain.handle(
+        channel,
+        channel === "designCanvas:view" || channel === "designCanvas:placeArtifact"
+          ? (event, ...args) => designCanvasLoader.track(() => Promise.resolve(handler(event, ...args)))
+          : handler,
+      ),
     store: designCanvasStore,
     broadcast: broadcastDesignCanvasUpdate,
     // Index metadata only: these checks never need the transcript.

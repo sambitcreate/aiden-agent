@@ -73,6 +73,10 @@ export class DesignCanvasViews {
   private readonly workspaces = new Map<string, Workspace>();
   /** Workspaces removed in this run: their views are never written again. */
   private readonly removed = new Set<string>();
+  /** In-flight view mutations so `flush()` never finishes ahead of one awaiting disk load. */
+  private readonly pendingMutations = new Set<Promise<unknown>>();
+  /** Incremented whenever a mutation dirties or removes a workspace's views. */
+  private mutationEpoch = 0;
 
   /** Without `root` the views live in memory only (tests). */
   constructor(
@@ -95,7 +99,11 @@ export class DesignCanvasViews {
    * change that canvas has seen; a report behind main's is not taken as the
    * view, though it still says the canvas is open.
    */
-  async report(chatId: string, workspaceId: string, view: DesignChatView, focusId: number): Promise<void> {
+  report(chatId: string, workspaceId: string, view: DesignChatView, focusId: number): Promise<void> {
+    return this.trackMutation(this.reportWork(chatId, workspaceId, view, focusId));
+  }
+
+  private async reportWork(chatId: string, workspaceId: string, view: DesignChatView, focusId: number): Promise<void> {
     const workspace = await this.workspace(workspaceId);
     const entry = workspace.entries.get(chatId);
     if (entry && focusId < entry.focusId) {
@@ -126,7 +134,11 @@ export class DesignCanvasViews {
    * whether or not a canvas is open, looked at from where the chat last looked
    * at it. Returns the change's `focusId`.
    */
-  async showPage(chatId: string, workspaceId: string, pageId: string): Promise<number> {
+  showPage(chatId: string, workspaceId: string, pageId: string): Promise<number> {
+    return this.trackMutation(this.showPageWork(chatId, workspaceId, pageId));
+  }
+
+  private async showPageWork(chatId: string, workspaceId: string, pageId: string): Promise<number> {
     const workspace = await this.workspace(workspaceId);
     const entry: Entry = workspace.entries.get(chatId) ?? { pageId, viewports: new Map(), focusId: 0, mounted: false };
     entry.pageId = pageId;
@@ -178,16 +190,25 @@ export class DesignCanvasViews {
   }
 
   /** The chat was deleted: its view leaves the workspace's file. */
-  async forget(chatId: string, workspaceId: string): Promise<void> {
+  forget(chatId: string, workspaceId: string): Promise<void> {
+    return this.trackMutation(this.forgetWork(chatId, workspaceId));
+  }
+
+  private async forgetWork(chatId: string, workspaceId: string): Promise<void> {
     const workspace = await this.workspace(workspaceId);
     if (workspace.entries.delete(chatId)) this.changed(workspaceId, workspace);
     for (const other of this.workspaces.values()) other.entries.delete(chatId);
   }
 
   /** The workspace was removed: its views file goes, and is never written again. */
-  async removeWorkspace(workspaceId: string): Promise<void> {
+  removeWorkspace(workspaceId: string): Promise<void> {
+    return this.trackMutation(this.removeWorkspaceWork(workspaceId));
+  }
+
+  private async removeWorkspaceWork(workspaceId: string): Promise<void> {
     assertDesignCanvasWorkspaceId(workspaceId);
     this.removed.add(workspaceId);
+    this.mutationEpoch += 1;
     const workspace = this.workspaces.get(workspaceId);
     if (workspace) {
       if (workspace.timer) clearTimeout(workspace.timer);
@@ -200,13 +221,29 @@ export class DesignCanvasViews {
 
   /** Writes every pending change now (tests, quit). */
   async flush(): Promise<void> {
-    await Promise.all(
-      [...this.workspaces].map(([workspaceId, workspace]) => {
-        if (workspace.timer) clearTimeout(workspace.timer);
-        workspace.timer = undefined;
-        return this.write(workspaceId, workspace);
-      }),
-    );
+    for (;;) {
+      while (this.pendingMutations.size > 0) {
+        await Promise.allSettled([...this.pendingMutations]);
+      }
+      const epochBeforeWrite = this.mutationEpoch;
+      await Promise.all(
+        [...this.workspaces].map(([workspaceId, workspace]) => {
+          if (workspace.timer) clearTimeout(workspace.timer);
+          workspace.timer = undefined;
+          return this.write(workspaceId, workspace);
+        }),
+      );
+      if (this.pendingMutations.size === 0 && this.mutationEpoch === epochBeforeWrite) return;
+    }
+  }
+
+  private trackMutation<T>(task: Promise<T>): Promise<T> {
+    this.pendingMutations.add(task);
+    const done = () => {
+      this.pendingMutations.delete(task);
+    };
+    task.then(done, done);
+    return task;
   }
 
   private async workspace(workspaceId: string): Promise<Workspace> {
@@ -240,6 +277,7 @@ export class DesignCanvasViews {
 
   private changed(workspaceId: string, workspace: Workspace): void {
     if (!this.root || this.removed.has(workspaceId)) return;
+    this.mutationEpoch += 1;
     workspace.dirty = true;
     if (workspace.timer) return;
     workspace.timer = setTimeout(() => {

@@ -8,6 +8,12 @@ import path from "node:path";
 import test from "node:test";
 import { DESIGN_CANVAS_LIMITS, emptyDesignCanvas, type DesignCanvas } from "../../../renderer/shared/design-canvas/schema.js";
 import type { DesignChatView } from "../../../renderer/shared/design-canvas/view.js";
+import { closeLazyIpcGroups, createIpcCaptureScope, createLazyIpcGroup, type IpcInvokeHandler } from "../../handlers/lazy-ipc-core.js";
+import { createLoadedSubsystemRegistry } from "../../loaded-subsystems.js";
+import { createDesignCanvasCarry } from "./carry.js";
+import { createDesignChatCleanup, createDesignWorkspaceCleanup } from "./cleanup.js";
+import { createDesignCanvasLoader } from "./lazy-main.js";
+import { DesignCanvasStore } from "./store.js";
 import { DesignCanvasViews, designTurnPages } from "./views.js";
 
 const view = (pageId: string, x = 0): DesignChatView => ({ pageId, viewport: { x, y: 0, zoom: 1 } });
@@ -255,4 +261,194 @@ test("a turn without the registry still follows its own shown page", async () =>
   assert.equal((await turn.view(doc, "ws-1")).pageId, "p1");
   assert.equal(await turn.show("ws-1", "p2"), undefined);
   assert.equal((await turn.view(doc, "ws-1")).pageId, "p2");
+});
+
+test("shutdown waits for a held carry load across admission closure and flushes its view change to disk", async (t) => {
+  const root = await tempRoot(t);
+  const canvasesRoot = path.join(root, "canvases");
+  const viewsRoot = path.join(root, "views");
+
+  const seedStore = new DesignCanvasStore({ root: () => canvasesRoot });
+  await seedStore.update("from-ws", (doc) => ({
+    ...doc,
+    frames: [
+      {
+        id: "f1",
+        kind: "note",
+        title: "Note",
+        text: "Draft",
+        pageId: doc.pages[0]!.id,
+        x: 0,
+        y: 0,
+        w: 240,
+        h: 160,
+        createdBy: "person",
+      },
+    ],
+  }));
+
+  let releaseLoad!: () => void;
+  const loadGate = new Promise<void>((resolve) => {
+    releaseLoad = resolve;
+  });
+  let loadCalls = 0;
+
+  type TestDesignSubsystems = { designCanvas: { designCanvasViews: DesignCanvasViews } };
+  const registry = createLoadedSubsystemRegistry<TestDesignSubsystems>();
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      loadCalls += 1;
+      await loadGate;
+      const store = new DesignCanvasStore({ root: () => canvasesRoot });
+      // Long write delay: only shutdown's explicit flush can persist the view before exit.
+      const views = new DesignCanvasViews({ root: () => viewsRoot, writeDelayMs: 60_000 });
+      const carry = createDesignCanvasCarry({
+        store,
+        views,
+        newId: (() => {
+          let id = 0;
+          return () => `carried-${++id}`;
+        })(),
+      });
+      registry.register("designCanvas", { designCanvasViews: views });
+      return { designCanvasViews: views, designCanvasCarry: carry };
+    },
+    peekRegistered: () => registry.peek("designCanvas"),
+  });
+
+  const registered = new Map<string, IpcInvokeHandler>();
+  const scope = createIpcCaptureScope<IpcInvokeHandler>();
+  const ipcGroup = createLazyIpcGroup(
+    {
+      handle: (channel, listener) =>
+        scope.handle(channel, listener, (targetChannel, targetListener) => {
+          registered.set(targetChannel, targetListener);
+        }),
+      capture: (run) => scope.capture(run),
+    },
+    "design-canvas",
+    ["designCanvas:view"],
+    async () => () => undefined,
+  );
+
+  // An attach starts carrying the chat's canvas while the design subsystem load is still held open.
+  const carryPromise = loader.run(({ designCanvasCarry }) =>
+    designCanvasCarry.carry({
+      chatId: "chat-1",
+      label: "Scratch",
+      fromWorkspaceId: "from-ws",
+      toWorkspaceId: "to-ws",
+      copied: [],
+    }),
+  );
+
+  // Shutdown closes IPC admission and starts the design views shutdown flush while loadGate is held.
+  closeLazyIpcGroups([ipcGroup]);
+  assert.equal(loader.beginShutdown(), true);
+  let shutdownDone = false;
+  const shutdownPromise = loader.flushForShutdown().then((flushed) => {
+    shutdownDone = true;
+    return flushed;
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(shutdownDone, false, "shutdown must wait while the operation's design-canvas load is still held");
+
+  // Releasing the load lets carry finish its store update and showPage before shutdown's final flush completes.
+  releaseLoad();
+  assert.equal(await carryPromise, "carried");
+  assert.equal(await shutdownPromise, true);
+  assert.equal(loadCalls, 1);
+
+  // A fresh DesignCanvasViews reading from disk sees the carried page and focusId.
+  const persisted = new DesignCanvasViews({ root: () => viewsRoot });
+  const kept = await persisted.kept("chat-1", "to-ws");
+  assert.ok(kept, "carried view must be persisted on disk");
+  assert.equal(kept.pageId, "carried-1");
+  assert.equal(kept.focusId, 1);
+});
+
+test("shutdown waits for held forgetChat and removeWorkspace loads before flushing views", async (t) => {
+  const root = await tempRoot(t);
+  const canvasesRoot = path.join(root, "canvases");
+  const viewsRoot = path.join(root, "views");
+
+  const seedViews = new DesignCanvasViews({ root: () => viewsRoot });
+  await seedViews.report("chat-a", "ws-1", view("p1", 10), 0);
+  await seedViews.report("chat-b", "ws-1", view("p2", 20), 0);
+  await seedViews.report("chat-c", "ws-2", view("p1", 30), 0);
+  await seedViews.flush();
+
+  let releaseLoad!: () => void;
+  const loadGate = new Promise<void>((resolve) => {
+    releaseLoad = resolve;
+  });
+
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      await loadGate;
+      const store = new DesignCanvasStore({ root: () => canvasesRoot });
+      const views = new DesignCanvasViews({ root: () => viewsRoot, writeDelayMs: 60_000 });
+      return {
+        designCanvasViews: views,
+        designCanvasChatCleanup: createDesignChatCleanup({ store, views }),
+        designCanvasWorkspaceCleanup: createDesignWorkspaceCleanup({ store, views }),
+      };
+    },
+  });
+
+  const forgetPromise = loader.run(({ designCanvasChatCleanup }) =>
+    designCanvasChatCleanup.forgetChat("chat-a", "ws-1"),
+  );
+  const removePromise = loader.run(({ designCanvasWorkspaceCleanup }) =>
+    designCanvasWorkspaceCleanup.removeWorkspace("ws-2"),
+  );
+
+  assert.equal(loader.beginShutdown(), true);
+  let shutdownDone = false;
+  const shutdownPromise = loader.flushForShutdown().then((flushed) => {
+    shutdownDone = true;
+    return flushed;
+  });
+  await Promise.resolve();
+  assert.equal(shutdownDone, false);
+
+  releaseLoad();
+  await Promise.all([forgetPromise, removePromise]);
+  assert.equal(await shutdownPromise, true);
+
+  const ws1Stored = JSON.parse(await readFile(path.join(viewsRoot, "ws-1.json"), "utf8")) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(ws1Stored), ["chat-b"]);
+  await assert.rejects(stat(path.join(viewsRoot, "ws-2.json")), { code: "ENOENT" });
+});
+
+test("shutdown skips untouched design-canvas loader without importing it", async () => {
+  let loadCalls = 0;
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      loadCalls += 1;
+      return { designCanvasViews: new DesignCanvasViews() };
+    },
+  });
+
+  assert.equal(loader.hasPendingOrLoaded(), false);
+  assert.equal(loader.beginShutdown(), false);
+  assert.equal(await loader.flushForShutdown(), false);
+  assert.equal(loadCalls, 0);
+});
+
+test("DesignCanvasViews.flush waits for an in-flight showPage awaiting initial workspace load", async (t) => {
+  const root = await tempRoot(t);
+  const views = new DesignCanvasViews({ root: () => root, writeDelayMs: 60_000 });
+
+  // Start showPage and flush concurrently without awaiting showPage first.
+  const shown = views.showPage("chat-1", "ws-1", "p-target");
+  const flushed = views.flush();
+  await Promise.all([shown, flushed]);
+
+  const reloaded = new DesignCanvasViews({ root: () => root });
+  const kept = await reloaded.kept("chat-1", "ws-1");
+  assert.ok(kept);
+  assert.equal(kept.pageId, "p-target");
+  assert.equal(kept.focusId, 1);
 });

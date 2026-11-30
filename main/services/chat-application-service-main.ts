@@ -19,6 +19,7 @@ import { toolOutputStore } from "./tool-output-store.js";
 import { scheduleStore } from "./schedule-store.js";
 import { chatPullRequestStore } from "./chat-pull-request-service-main.js";
 import { designGrants } from "./design-canvas/grants-main.js";
+import { designCanvasLoader } from "./design-canvas/lazy-main.js";
 import { DESIGN_CANVAS_UPDATED_CHANNEL } from "../handlers/design-canvas.js";
 import { cancelVisualSnapshots } from "./visual-snapshot-service.js";
 import { beginFollowThroughMove, deleteChatFollowThrough, restoreChatFollowThrough } from "./follow-through/follow-through-main.js";
@@ -42,18 +43,14 @@ export const chatApplicationService = createChatApplicationService({
   piCompactionSessionStore,
   chatPullRequestStore,
   designCanvasCleanup: {
-    forgetChat: async (chatId, workspaceId) => {
-      const { designCanvasChatCleanup } =
-        peekLoadedSubsystem("designCanvas") ?? (await import("./design-canvas/main.js"));
-      await designCanvasChatCleanup.forgetChat(chatId, workspaceId);
-    },
+    forgetChat: (chatId, workspaceId) =>
+      designCanvasLoader.run(({ designCanvasChatCleanup }) =>
+        designCanvasChatCleanup.forgetChat(chatId, workspaceId),
+      ),
   },
   designCanvasCarry: {
-    carry: async (input) => {
-      const { designCanvasCarry } =
-        peekLoadedSubsystem("designCanvas") ?? (await import("./design-canvas/main.js"));
-      return designCanvasCarry.carry(input);
-    },
+    carry: (input) =>
+      designCanvasLoader.run(({ designCanvasCarry }) => designCanvasCarry.carry(input)),
   },
   designGrants,
   designModeConsent: {
@@ -61,39 +58,43 @@ export const chatApplicationService = createChatApplicationService({
       peekLoadedSubsystem("designCanvas")?.designModeConsent.forgetDecline(chatId);
     },
   },
-  designPagesOnEntry: async (chat, workspaceRoot) => {
-    const [
-      { designCanvasStore, designCanvasViews, recentWrittenPages },
-      { designTurnPages },
-      { EARLIER_PAGES_LIMIT, pagesWrittenInChat, placeWrittenPagesOnCanvas },
-    ] = await Promise.all([
-      import("./design-canvas/main.js"),
-      import("./design-canvas/views.js"),
-      import("./design-canvas/written-pages.js"),
-    ]);
-    const entered = await placeWrittenPagesOnCanvas({
-      chatId: chat.id,
-      workspaceRoot,
-      // A reply still running has not saved its activity yet; its pages come from this run's record.
-      paths: recentWrittenPages.merged(chat.id, pagesWrittenInChat(chat.messages)),
-      limit: EARLIER_PAGES_LIMIT,
-      shouldSave: async () => (await chatStore.getMeta(chat.id))?.designMode === true,
-      store: designCanvasStore,
-      pages: designTurnPages({ views: designCanvasViews, chatId: chat.id }),
-      broadcast: (update) => ipcMain.broadcast(DESIGN_CANVAS_UPDATED_CHANNEL, update),
-      newId: randomUUID,
-      // The chat's earlier pages land on its own page of the shared canvas.
-      entry: {
-        pageName: chat.title,
-        hasView: async (workspaceId) => (await designCanvasViews.get(chat.id, workspaceId)) !== undefined,
-      },
-    });
-    // The canvas shows that page and fits them once it loads, so the person sees them whole.
-    const { frameIds, pageId, focusId } = entered;
-    if (pageId && (frameIds.length > 0 || focusId !== undefined)) {
-      ipcMain.broadcast("designCanvas:focus", { chatId: chat.id, pageId, frameIds, ...(focusId !== undefined ? { focusId } : {}) });
-    }
-  },
+  designPagesOnEntry: (chat, workspaceRoot) =>
+    designCanvasLoader.run(async ({ designCanvasStore, designCanvasViews, recentWrittenPages }) => {
+      const [
+        { designTurnPages },
+        { EARLIER_PAGES_LIMIT, pagesWrittenInChat, placeWrittenPagesOnCanvas },
+      ] = await Promise.all([
+        import("./design-canvas/views.js"),
+        import("./design-canvas/written-pages.js"),
+      ]);
+      const entered = await placeWrittenPagesOnCanvas({
+        chatId: chat.id,
+        workspaceRoot,
+        // A reply still running has not saved its activity yet; its pages come from this run's record.
+        paths: recentWrittenPages.merged(chat.id, pagesWrittenInChat(chat.messages)),
+        limit: EARLIER_PAGES_LIMIT,
+        shouldSave: async () => (await chatStore.getMeta(chat.id))?.designMode === true,
+        store: designCanvasStore,
+        pages: designTurnPages({ views: designCanvasViews, chatId: chat.id }),
+        broadcast: (update) => ipcMain.broadcast(DESIGN_CANVAS_UPDATED_CHANNEL, update),
+        newId: randomUUID,
+        // The chat's earlier pages land on its own page of the shared canvas.
+        entry: {
+          pageName: chat.title,
+          hasView: async (workspaceId) => (await designCanvasViews.get(chat.id, workspaceId)) !== undefined,
+        },
+      });
+      // The canvas shows that page and fits them once it loads, so the person sees them whole.
+      const { frameIds, pageId, focusId } = entered;
+      if (pageId && (frameIds.length > 0 || focusId !== undefined)) {
+        ipcMain.broadcast("designCanvas:focus", {
+          chatId: chat.id,
+          pageId,
+          frameIds,
+          ...(focusId !== undefined ? { focusId } : {}),
+        });
+      }
+    }),
   visualSnapshots: { cancelChat: cancelVisualSnapshots },
   followThrough: { beginMove: beginFollowThroughMove, deleteChat: deleteChatFollowThrough, restoreChat: restoreChatFollowThrough },
   memoryStore,

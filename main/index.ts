@@ -136,6 +136,7 @@ import {
   type CloseGuardSources,
 } from "./services/close-guard-prompt.js";
 import { startDesignProtocol } from "./services/design-canvas/protocol-main.js";
+import { designCanvasLoader } from "./services/design-canvas/lazy-main.js";
 import { ImageQuitCoverage, imageRunsAllowQuit } from "./services/create-images/quit-confirm-core.js";
 import { registerStudioAssetProtocol } from "./services/studio-assets/protocol.js";
 import { installStudioAssetProtocol, startStudioAssets } from "./services/studio-assets/startup-core.js";
@@ -204,7 +205,6 @@ const scheduleModule = createLazyModule(() => import("./services/schedule-servic
 const scheduledTaskTriggersModule = createLazyModule(() => import("./services/scheduled-task-triggers-main.js"));
 const devicesHandlerModule = createLazyModule(() => import("./handlers/devices.js"));
 const createImagesModule = createLazyModule(() => import("./services/create-images/main.js"));
-const designCanvasModule = createLazyModule(() => import("./services/design-canvas/main.js"));
 const mcpModule = createLazyModule(() => import("./services/mcp.js"));
 const mcpServerSaveModule = createLazyModule(() => import("./services/mcp-server-save.js"));
 const mcpCredentialCleanupModule = createLazyModule(() => import("./services/mcp-credential-cleanup.js"));
@@ -727,12 +727,10 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
       loadedFollowThrough.shutdownFollowThrough(),
     );
   }
-  const loadedDesignCanvas =
-    peekLoadedSubsystem("designCanvas") ?? (await designCanvasModule.peekOrAwaitInFlight());
-  if (loadedDesignCanvas) {
+  if (designCanvasLoader.beginShutdown()) {
     // Each chat's canvas page and viewports, written at most once a second while running.
     await settleShutdownStep("design", "Design canvas views", SHUTDOWN_BUDGET_MS.designViews, () =>
-      loadedDesignCanvas.designCanvasViews.flush(),
+      designCanvasLoader.flushForShutdown(),
     );
   }
   const subagentRuntimeRegistry =
@@ -2889,13 +2887,16 @@ if (!ownsSingleInstanceLock) {
         }
         await piRuntimeEffectStore.deleteChat(chatId);
         await piCompactionSessionStore.deleteChat(chatId);
-        const [{ designCanvasChatCleanup }, { forgetChatInboxState }] = await Promise.all([
-          designCanvasModule.load(),
-          chatInboxForgetModule.load(),
-        ]);
         // The chat's comments and view leave its workspace's canvas, which stays.
         const meta = await chatStore.getMeta(chatId);
-        if (meta) await designCanvasChatCleanup.forgetChat(chatId, persistedChatWorkspaceId(meta.workspaceId));
+        const [, { forgetChatInboxState }] = await Promise.all([
+          meta
+            ? designCanvasLoader.run(({ designCanvasChatCleanup }) =>
+                designCanvasChatCleanup.forgetChat(chatId, persistedChatWorkspaceId(meta.workspaceId)),
+              )
+            : Promise.resolve(),
+          chatInboxForgetModule.load(),
+        ]);
         await chatStore.remove(chatId);
         // The same Inbox cleanup the live delete runs: no snooze or pin is left
         // behind for a chat whose delete a crash cut short.
@@ -3061,8 +3062,9 @@ if (!ownsSingleInstanceLock) {
           // Artifacts first, so a design-canvas load failure never leaves them behind.
           const { removeWorkspaceArtifacts } = await workspaceArtifactsModule.load();
           await removeWorkspaceArtifacts(workspaceId);
-          const { removeDesignCanvasWorkspace } = await designCanvasModule.load();
-          await removeDesignCanvasWorkspace(workspaceId);
+          await designCanvasLoader.run(({ removeDesignCanvasWorkspace }) =>
+            removeDesignCanvasWorkspace(workspaceId),
+          );
         },
         finalizeDeletion: async (workspace) => {
           const managed = workspace.managedWorktree!;
