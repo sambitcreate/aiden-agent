@@ -19,6 +19,395 @@ import { bringsOutsideContent, FETCH_TOOL_NAMES } from "./tool-classes.js";
 const URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`)\]]+/gi;
 const BARE_HOST_PATTERN = /\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})\b/gi;
 
+// RFC 5322 §3.2.3 ASCII `atext` characters (RFC 6532 §3.2 extends `atext` with all valid `UTF8-non-ascii` scalar values).
+const ATEXT_ASCII = new Set(
+  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-/=?^_`{|}~",
+);
+
+interface TextSpan {
+  start: number;
+  end: number;
+}
+
+interface EmailSpan extends TextSpan {
+  atPos: number;
+}
+
+interface CommentIndex {
+  openToEnd: Map<number, number>;
+  closeToStart: Map<number, number>;
+}
+
+const EMPTY_COMMENT_INDEX: CommentIndex = {
+  openToEnd: new Map(),
+  closeToStart: new Map(),
+};
+
+function isWsp(ch: string): boolean {
+  return ch === " " || ch === "\t";
+}
+
+function isHighSurrogate(codeUnit: number): boolean {
+  return codeUnit >= 0xd800 && codeUnit <= 0xdbff;
+}
+
+function isLowSurrogate(codeUnit: number): boolean {
+  return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
+}
+
+/**
+ * If a valid RFC 5322 / RFC 6532 `atext` Unicode scalar value starts at `pos`,
+ * returns the UTF-16 index immediately after it; otherwise returns `-1`.
+ * RFC 6532 §3.2 extends `atext` with every valid `UTF8-non-ascii` sequence
+ * (U+0080..U+D7FF, U+E000..U+10FFFF), excluding lone UTF-16 surrogates.
+ */
+function stepAtextForward(text: string, pos: number): number {
+  if (pos >= text.length) return -1;
+  const cu = text.charCodeAt(pos);
+  if (cu < 0x80) return ATEXT_ASCII.has(text[pos]!) ? pos + 1 : -1;
+  if (isHighSurrogate(cu)) {
+    return pos + 1 < text.length && isLowSurrogate(text.charCodeAt(pos + 1)) ? pos + 2 : -1;
+  }
+  if (isLowSurrogate(cu)) return -1;
+  return pos + 1;
+}
+
+/**
+ * If a valid RFC 5322 / RFC 6532 `atext` Unicode scalar value ends at `endPos`,
+ * returns its UTF-16 start index; otherwise returns `-1`.
+ */
+function stepAtextBackward(text: string, endPos: number): number {
+  if (endPos <= 0) return -1;
+  const cu = text.charCodeAt(endPos - 1);
+  if (cu < 0x80) return ATEXT_ASCII.has(text[endPos - 1]!) ? endPos - 1 : -1;
+  if (isLowSurrogate(cu)) {
+    return endPos >= 2 && isHighSurrogate(text.charCodeAt(endPos - 2)) ? endPos - 2 : -1;
+  }
+  if (isHighSurrogate(cu)) return -1;
+  return endPos - 1;
+}
+
+function isEscaped(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === "\\"; i -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+/**
+ * Matches RFC 5322 §3.2.2 comments (including nested comments, `quoted-pair`
+ * escapes, and folded FWS) in a single linear pass.
+ */
+function indexComments(text: string): CommentIndex {
+  if (!text.includes("(") || !text.includes(")")) return EMPTY_COMMENT_INDEX;
+  const openToEnd = new Map<number, number>();
+  const closeToStart = new Map<number, number>();
+  const stack: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (ch === "\\" && stack.length > 0) {
+      if (i + 1 < text.length && text[i + 1] !== "\r" && text[i + 1] !== "\n") {
+        i += isHighSurrogate(text.charCodeAt(i + 1)) && i + 2 < text.length && isLowSurrogate(text.charCodeAt(i + 2)) ? 2 : 1;
+      }
+      continue;
+    }
+    if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] !== "\n") {
+        stack.length = 0;
+        continue;
+      }
+      const afterBreak = ch === "\r" ? i + 2 : i + 1;
+      if (afterBreak < text.length && isWsp(text[afterBreak]!)) {
+        i = afterBreak;
+      } else {
+        stack.length = 0;
+      }
+      continue;
+    }
+    if (ch === "(") {
+      stack.push(i);
+    } else if (ch === ")" && stack.length > 0) {
+      const open = stack.pop()!;
+      openToEnd.set(open, i + 1);
+      closeToStart.set(i, open);
+    }
+  }
+  return { openToEnd, closeToStart };
+}
+
+function skipFwsForward(text: string, pos: number): number {
+  let i = pos;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (isWsp(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "\n" || (ch === "\r" && text[i + 1] === "\n")) {
+      const afterBreak = ch === "\r" ? i + 2 : i + 1;
+      if (afterBreak < text.length && isWsp(text[afterBreak]!)) {
+        i = afterBreak + 1;
+        continue;
+      }
+    }
+    break;
+  }
+  return i;
+}
+
+function skipFwsBackward(text: string, pos: number): number {
+  let i = pos;
+  while (i > 0) {
+    if (!isWsp(text[i - 1]!)) break;
+    while (i > 0 && isWsp(text[i - 1]!)) i -= 1;
+    if (i > 0 && text[i - 1] === "\n") {
+      i -= 1;
+      if (i > 0 && text[i - 1] === "\r") i -= 1;
+    } else if (i > 0 && text[i - 1] === "\r") {
+      break;
+    }
+  }
+  return i;
+}
+
+function skipCfwsForward(text: string, pos: number, comments: CommentIndex): number {
+  let i = pos;
+  while (i < text.length) {
+    i = skipFwsForward(text, i);
+    if (i < text.length && text[i] === "(") {
+      const commentEnd = comments.openToEnd.get(i);
+      if (commentEnd !== undefined) {
+        i = commentEnd;
+        continue;
+      }
+    }
+    break;
+  }
+  return i;
+}
+
+function skipCfwsBackward(text: string, pos: number, comments: CommentIndex): number {
+  let i = pos;
+  while (i > 0) {
+    i = skipFwsBackward(text, i);
+    if (i > 0 && text[i - 1] === ")") {
+      const commentStart = comments.closeToStart.get(i - 1);
+      if (commentStart !== undefined) {
+        i = commentStart;
+        continue;
+      }
+    }
+    break;
+  }
+  return i;
+}
+
+function skipLeadingCommentsBackward(text: string, pos: number, comments: CommentIndex): number {
+  let start = pos;
+  while (start > 0) {
+    const beforeFws = skipFwsBackward(text, start);
+    if (beforeFws <= 0 || text[beforeFws - 1] !== ")") break;
+    const commentStart = comments.closeToStart.get(beforeFws - 1);
+    if (commentStart === undefined) break;
+    start = commentStart;
+  }
+  return start;
+}
+
+function skipTrailingCommentsForward(text: string, pos: number, comments: CommentIndex): number {
+  let end = pos;
+  while (end < text.length) {
+    const afterFws = skipFwsForward(text, end);
+    if (afterFws >= text.length || text[afterFws] !== "(") break;
+    const commentEnd = comments.openToEnd.get(afterFws);
+    if (commentEnd === undefined) break;
+    end = commentEnd;
+  }
+  return end;
+}
+
+function scanQuotedStringBackward(text: string, endPos: number): number {
+  if (endPos < 2 || text[endPos - 1] !== '"' || isEscaped(text, endPos - 1)) return -1;
+  let i = endPos - 2;
+  while (i >= 0) {
+    const ch = text[i]!;
+    if (ch === '"' && !isEscaped(text, i)) return i;
+    if (ch === "\n") {
+      if (i + 1 >= endPos || !isWsp(text[i + 1]!)) return -1;
+      if (i > 0 && text[i - 1] === "\r") i -= 1;
+    } else if (ch === "\r") {
+      return -1;
+    }
+    i -= 1;
+  }
+  return -1;
+}
+
+function scanWordBackward(text: string, endPos: number): number {
+  if (endPos <= 0) return -1;
+  if (text[endPos - 1] === '"') return scanQuotedStringBackward(text, endPos);
+  let i = stepAtextBackward(text, endPos);
+  if (i === -1) return -1;
+  while (i > 0) {
+    const prev = stepAtextBackward(text, i);
+    if (prev === -1) break;
+    i = prev;
+  }
+  return i;
+}
+
+/** Parses RFC 5322 `local-part` (`dot-atom` / `quoted-string` / `obs-local-part`) ending at `atPos`. */
+function scanLocalPartBackward(text: string, atPos: number, comments: CommentIndex): number {
+  const wordEnd = skipCfwsBackward(text, atPos, comments);
+  let start = scanWordBackward(text, wordEnd);
+  if (start === -1) return -1;
+
+  while (true) {
+    const beforeCfws = skipCfwsBackward(text, start, comments);
+    if (beforeCfws <= 0 || text[beforeCfws - 1] !== ".") break;
+    const beforeDotCfws = skipCfwsBackward(text, beforeCfws - 1, comments);
+    const prevWord = scanWordBackward(text, beforeDotCfws);
+    if (prevWord === -1) break;
+    start = prevWord;
+  }
+
+  return skipLeadingCommentsBackward(text, start, comments);
+}
+
+function scanDomainLiteralForward(text: string, openPos: number): number {
+  if (openPos >= text.length || text[openPos] !== "[") return -1;
+  let i = openPos + 1;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === "]") return i + 1;
+    if (ch === "[") return -1;
+    if (ch === "\\") {
+      if (i + 1 >= text.length || text[i + 1] === "\r" || text[i + 1] === "\n") return -1;
+      i += isHighSurrogate(text.charCodeAt(i + 1)) && i + 2 < text.length && isLowSurrogate(text.charCodeAt(i + 2)) ? 3 : 2;
+      continue;
+    }
+    if (ch === "\n" || (ch === "\r" && text[i + 1] === "\n")) {
+      const afterBreak = ch === "\r" ? i + 2 : i + 1;
+      if (afterBreak < text.length && isWsp(text[afterBreak]!)) {
+        i = afterBreak + 1;
+        continue;
+      }
+      return -1;
+    }
+    if (ch === "\r") return -1;
+    i += 1;
+  }
+  return -1;
+}
+
+function scanAtomForward(text: string, startPos: number): number {
+  let i = stepAtextForward(text, startPos);
+  if (i === -1) return -1;
+  while (i < text.length) {
+    const next = stepAtextForward(text, i);
+    if (next === -1) break;
+    i = next;
+  }
+  return i;
+}
+
+/** Parses RFC 5322 `domain` (`dot-atom` / `domain-literal` / `obs-domain`) starting at `afterAtPos`. */
+function scanDomainForward(text: string, afterAtPos: number, comments: CommentIndex): number {
+  const start = skipCfwsForward(text, afterAtPos, comments);
+  if (start >= text.length) return -1;
+
+  if (text[start] === "[") {
+    const literalEnd = scanDomainLiteralForward(text, start);
+    if (literalEnd === -1) return -1;
+    return skipTrailingCommentsForward(text, literalEnd, comments);
+  }
+
+  let end = scanAtomForward(text, start);
+  if (end === -1) return -1;
+
+  while (true) {
+    const afterCfws = skipCfwsForward(text, end, comments);
+    if (afterCfws >= text.length || text[afterCfws] !== ".") break;
+    const afterDotCfws = skipCfwsForward(text, afterCfws + 1, comments);
+    const nextAtom = scanAtomForward(text, afterDotCfws);
+    if (nextAtom === -1) break;
+    end = nextAtom;
+  }
+
+  return skipTrailingCommentsForward(text, end, comments);
+}
+
+/**
+ * Finds all RFC 5322 `addr-spec` (and `angle-addr`) spans in `text`, including
+ * quoted local-parts, domain literals, `obs-local-part`/`obs-domain`, and
+ * CFWS/comments around the local-part, `@`, and domain.
+ */
+function findEmailSpans(text: string): EmailSpan[] {
+  if (!text.includes("@")) return [];
+  const comments = indexComments(text);
+  const spans: EmailSpan[] = [];
+  for (let atPos = text.indexOf("@"); atPos !== -1; atPos = text.indexOf("@", atPos + 1)) {
+    let start = scanLocalPartBackward(text, atPos, comments);
+    if (start === -1) continue;
+    let end = scanDomainForward(text, atPos + 1, comments);
+    if (end === -1) continue;
+
+    // Include surrounding RFC 5322 §3.4 `angle-addr` CFWS comments (`[CFWS] "<" addr-spec ">" [CFWS]`).
+    const beforeAngle = skipCfwsBackward(text, start, comments);
+    const afterAngle = skipCfwsForward(text, end, comments);
+    if (beforeAngle > 0 && text[beforeAngle - 1] === "<" && afterAngle < text.length && text[afterAngle] === ">") {
+      start = skipLeadingCommentsBackward(text, beforeAngle - 1, comments);
+      end = skipTrailingCommentsForward(text, afterAngle + 1, comments);
+    }
+
+    spans.push({ start, end, atPos });
+  }
+  return spans;
+}
+
+function maskSpans(text: string, spans: readonly TextSpan[]): string {
+  if (spans.length === 0) return text;
+  const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const span of sorted) {
+    if (span.end <= cursor) continue;
+    const start = Math.max(span.start, cursor);
+    if (start > cursor) parts.push(text.slice(cursor, start));
+    parts.push(" ".repeat(span.end - start));
+    cursor = span.end;
+  }
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts.join("");
+}
+
+/**
+ * Common file extensions (including ones that collide with real TLDs such as
+ * `.md`, `.sh`, `.py`, `.rs`, `.pl`, `.zip`, `.mov`, `.so`, `.tf`) that should
+ * not turn bare filenames in a chat message into trusted fetch destinations.
+ * Explicit URLs (e.g. `https://readme.md`) still match `URL_PATTERN`.
+ */
+const FILE_EXTENSION_SUFFIXES: ReadonlySet<string> = new Set([
+  // Collide with real ICANN TLDs
+  "am", "as", "cc", "cr", "es", "gs", "md", "ml", "mov", "ms", "pl", "pm",
+  "ps", "py", "rs", "sh", "so", "st", "tf", "zip",
+  // Common source, config, doc, data, media, archive and binary extensions
+  "astro", "avi", "bak", "bash", "bat", "bib", "bz2", "cer", "cfg", "cjs",
+  "class", "cmake", "cmd", "conf", "cpp", "crt", "cs", "css", "csv", "cts",
+  "cxx", "db", "deb", "diff", "dll", "dmg", "docx", "dylib", "env", "erl",
+  "ex", "exe", "exs", "fish", "gif", "go", "gql", "gradle", "graphql", "gz",
+  "hcl", "hpp", "hs", "htm", "html", "hxx", "ico", "ini", "jar", "java",
+  "jks", "jpeg", "jpg", "js", "json", "jsonl", "jsx", "key", "kt", "kts",
+  "less", "lock", "log", "lua", "map", "mdx", "mjs", "mk", "mkv", "mp3",
+  "mp4", "mts", "nix", "otf", "p12", "patch", "pdf", "pem", "pfx", "php",
+  "pkg", "plist", "png", "pptx", "properties", "proto", "ps1", "rb", "rpm",
+  "rst", "scss", "sql", "sqlite", "svelte", "svg", "swift", "tar", "tex",
+  "tgz", "tmp", "toml", "ts", "tsv", "tsx", "ttf", "txt", "vue", "wasm",
+  "wav", "webp", "woff", "woff2", "xlsx", "xml", "xz", "yaml", "yml", "zig",
+  "zsh",
+]);
+
 function hostOf(value: string): string | undefined {
   try {
     const url = new URL(value);
@@ -32,12 +421,42 @@ function hostOf(value: string): string | undefined {
 /** The sites a person's text names: full URLs and bare host names. */
 export function namedHosts(text: string): Set<string> {
   const hosts = new Set<string>();
+  const urlMatches: Array<{ start: number; end: number; raw: string }> = [];
   for (const match of text.matchAll(URL_PATTERN)) {
-    const host = hostOf(match[0]);
-    if (host) hosts.add(host);
+    const raw = match[0]!;
+    const start = match.index ?? 0;
+    urlMatches.push({ start, end: start + raw.length, raw });
   }
-  for (const match of text.matchAll(BARE_HOST_PATTERN)) {
-    hosts.add(match[1]!.toLowerCase().replace(/^www\./, ""));
+  // Ignore `@` matches that belong to a URL (e.g. `https://user@host/path` or query params).
+  const emailSpans = findEmailSpans(text).filter(
+    (span) => !urlMatches.some((url) => url.start < span.start && span.atPos < url.end),
+  );
+  const maskedSpans: TextSpan[] = [];
+  for (const url of urlMatches) {
+    // Do not trust URLs embedded inside an RFC 5322 email's quoted local-part, comment or domain-literal.
+    const insideEmail = emailSpans.some((email) => email.start < url.start && email.end >= url.end);
+    if (!insideEmail) {
+      const host = hostOf(url.raw);
+      if (host) hosts.add(host);
+    }
+    maskedSpans.push({ start: url.start, end: url.end });
+  }
+  for (const email of emailSpans) {
+    maskedSpans.push({ start: email.start, end: email.end });
+  }
+  const withoutUrlsOrEmails = maskSpans(text, maskedSpans);
+  for (const match of withoutUrlsOrEmails.matchAll(BARE_HOST_PATTERN)) {
+    const raw = match[1]!;
+    const start = match.index ?? 0;
+    const end = start + raw.length;
+    const prev = start > 0 ? withoutUrlsOrEmails[start - 1] : undefined;
+    const next = end < withoutUrlsOrEmails.length ? withoutUrlsOrEmails[end] : undefined;
+    // Skip filesystem paths, dotfiles, stray `@` mentions and method calls.
+    if (prev === "/" || prev === "\\" || prev === "." || prev === "@" || next === "(" || next === "@") continue;
+    const normalized = raw.toLowerCase().replace(/^www\./, "");
+    const suffix = normalized.slice(normalized.lastIndexOf(".") + 1);
+    if (FILE_EXTENSION_SUFFIXES.has(suffix)) continue;
+    hosts.add(normalized);
   }
   return hosts;
 }
