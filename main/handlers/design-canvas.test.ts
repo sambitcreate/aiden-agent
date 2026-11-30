@@ -17,6 +17,7 @@ import { DesignGrantRegistry } from "../services/design-canvas/grants.js";
 import { DesignMdReader } from "../services/design-canvas/design-md/reader.js";
 import { DesignCanvasStore, DesignChatCanvases } from "../services/design-canvas/store.js";
 import { DesignCanvasViews } from "../services/design-canvas/views.js";
+import { PageFileLedger, pageDigest, type PageAdoptRecord } from "../services/design-canvas/app-page-ledger.js";
 import { createSenderResets } from "./design-canvas-sender-resets.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import type { DesignAppStatus, DesignAppsSnapshot } from "../../renderer/shared/design-app.js";
@@ -2545,6 +2546,80 @@ test("3c: with the live flag off or no Trash, both page-file actions answer unav
     assert.deepEqual(await invoke("designCanvas:appPageVariant", "chat-1", { frameId: "app-1" }), { error: "unavailable" });
     assert.deepEqual(await invoke("designCanvas:appPageTrash", "chat-1", { frameId: "app-1" }), { error: "unavailable" });
   }
+});
+
+// ---- 5c: the redo signal on save (S330) ----
+
+test("5c: a malformed redoneRoutes (a non-key string, too many keys, a number) is refused", async (t) => {
+  const { invoke, root, broadcasts } = await fixture(t);
+  const tooMany = Array.from({ length: DESIGN_CANVAS_LIMITS.frames + 1 }, (_, index) => appRouteKey(".", `/p${index}`));
+  for (const redoneRoutes of [appRouteKey(".", "/a"), ["design/a.html"], [appRouteKey("../x", "/")], tooMany, 42, [42]]) {
+    await assert.rejects(invoke("designCanvas:save", "chat-1", note, 0, { redoneRoutes }), /save options/u, JSON.stringify(redoneRoutes).slice(0, 60));
+  }
+  assert.deepEqual(await fs.readdir(root), []);
+  assert.deepEqual(broadcasts, []);
+  // A well-formed list (empty or not) saves.
+  assert.equal(((await invoke("designCanvas:save", "chat-1", note, 0, { redoneRoutes: [] })) as { ok: boolean }).ok, true);
+  assert.equal(((await invoke("designCanvas:save", "chat-1", note, 1, { redoneRoutes: [appRouteKey(".", "/pricing-v2")] })) as { ok: boolean }).ok, true);
+});
+
+test("5c: a save's redoneRoutes reaches the ledger with the committed document, so an undone Adopt is adopted again", async (t) => {
+  const before = Buffer.from(PLAIN_PAGE);
+  const after = Buffer.from("export default function Pricing() {\n  return <h1>Bolder pricing</h1>;\n}\n");
+  const direction = Buffer.from("export default function PricingV2() {\n  return <h1>Bolder pricing</h1>;\n}\n");
+  // The handler's ledger is internal: catch it on its first reconcile, then keep a real adopt record in it.
+  const ledgers = new Set<PageFileLedger>();
+  const reconcile = PageFileLedger.prototype.reconcile;
+  t.mock.method(PageFileLedger.prototype, "reconcile", function (this: PageFileLedger, ...args: Parameters<PageFileLedger["reconcile"]>) {
+    ledgers.add(this);
+    return reconcile.apply(this, args);
+  });
+  const run = async (redone: boolean) => {
+    const { invoke, store, workspace, trashed, outcomes } = await pageFixture(t, {
+      files: { "src/routes/pricing.tsx": before, "src/routes/pricing-v2.tsx": direction },
+    });
+    ledgers.clear();
+    await seedFrames(store, pageApp(), pageApp({ id: "v2", route: "/pricing-v2", title: "/pricing-v2", variantOf: "app-1", label: "v2", x: 800 }));
+    const shown = (await invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+    assert.equal(((await invoke("designCanvas:save", "chat-1", shown, shown.revision)) as { ok: boolean }).ok, true);
+    await eventually(async () => ledgers.size === 1, "the save reached the ledger");
+    const [ledger] = [...ledgers];
+    const record: PageAdoptRecord = {
+      kind: "adopt",
+      chatId: "chat-1",
+      workspaceId: "workspace-1",
+      workspaceRoot: workspace,
+      appRoot: ".",
+      revision: shown.revision + 1,
+      n: 2,
+      state: "undone",
+      original: { file: "src/routes/pricing.tsx", route: "/pricing", before, after, mode: 0o644, beforeDigest: pageDigest(before), afterDigest: pageDigest(after) },
+      trashed: [{ file: "src/routes/pricing-v2.tsx", route: "/pricing-v2", bytes: direction, mode: 0o644, digest: pageDigest(direction) }],
+      frameIds: ["v2"],
+      routeKeys: [appRouteKey(".", "/pricing-v2")],
+    };
+    ledger!.record(record);
+    // The person's redo takes the direction frame off again.
+    const latest = (await invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+    const redo = { ...latest, frames: latest.frames.filter((frame) => frame.id !== "v2") };
+    const reply = (await invoke("designCanvas:save", "chat-1", redo, latest.revision, redone ? { redoneRoutes: record.routeKeys } : {})) as { ok: boolean };
+    assert.equal(reply.ok, true);
+    return { workspace, trashed, outcomes, ledger: ledger! };
+  };
+
+  const adopted = await run(true);
+  await eventually(async () => adopted.outcomes.length > 0, "the redo reported");
+  assert.deepEqual(adopted.outcomes, [{ chatId: "chat-1", file: "src/routes/pricing.tsx", n: 2, done: "adopt-redo" }]);
+  assert.ok((await fs.readFile(path.join(adopted.workspace, "src/routes/pricing.tsx"))).equals(after));
+  assert.deepEqual(adopted.trashed, [path.join(adopted.workspace, "src/routes/pricing-v2.tsx")]);
+  assert.equal((adopted.ledger.list("workspace-1")[0] as PageAdoptRecord).state, "adopted");
+
+  // Without the signal the same save is a hand removal: no file changes, and the record goes.
+  const removed = await run(false);
+  await eventually(async () => removed.ledger.list("workspace-1").length === 0, "the record dropped");
+  assert.ok((await fs.readFile(path.join(removed.workspace, "src/routes/pricing.tsx"))).equals(before));
+  assert.ok(await exists(path.join(removed.workspace, "src/routes/pricing-v2.tsx")));
+  assert.deepEqual([removed.trashed, removed.outcomes], [[], []]);
 });
 
 // ---- designCanvas:elementSource (design mode v2 Phase 4a, S120, S143) ----

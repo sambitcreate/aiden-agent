@@ -1,8 +1,10 @@
 // The disk side of "which file owns a page" (design mode v2 Phase 3c, S95):
 // the owner walk over 3b's confined, no-follow route walker and caps (S78),
 // a raw-bytes read that never follows a link, and the confined target a copy
-// or a restore may be written to. Nothing here runs code or overwrites a
-// file; the rules live in `app-page-files-core.ts` and `app-routes-core.ts`.
+// or a restore may be written to. Nothing here runs code. The only in-place
+// overwrite is 5c's `rewriteConfinedFile` (S333), through one held handle;
+// nothing is ever unlinked or renamed. The rules live in
+// `app-page-files-core.ts` and `app-routes-core.ts`.
 
 import { constants as fsConstants, type Stats } from "node:fs";
 import { lstat, mkdir, open, realpath, rmdir, type FileHandle } from "node:fs/promises";
@@ -82,17 +84,18 @@ export async function routeFiles(
   return result(false, files, layouts);
 }
 
+/** `readRegularFileBytes`' answer. */
+export type ReadResult = { ok: true; bytes: Buffer; mode: number } | { ok: false; reason: "too-large" | "not-regular" | "missing" | "io" };
+
 /**
  * A regular file's exact bytes and permission bits, through one
  * `O_NOFOLLOW | O_NONBLOCK` handle. Like 3b's parsed-file read, the inode it
  * read must be the one at `file` afterwards, and `file` must be its own real
  * path, so a link anywhere on it gives `not-regular`. Pass a real, absolute
- * path (as `confinedTarget` gives).
+ * path (as `confinedTarget` gives). With `singleLink` (5c's Adopt, S341), a
+ * file with another hard link (`nlink !== 1`) is `not-regular` too.
  */
-export async function readRegularFileBytes(
-  file: string,
-  cap: number,
-): Promise<{ ok: true; bytes: Buffer; mode: number } | { ok: false; reason: "too-large" | "not-regular" | "missing" | "io" }> {
+export async function readRegularFileBytes(file: string, cap: number, options: { singleLink?: boolean } = {}): Promise<ReadResult> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
     handle = await open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
@@ -105,6 +108,7 @@ export async function readRegularFileBytes(
   try {
     const info = await handle.stat();
     if (!info.isFile()) return { ok: false, reason: "not-regular" };
+    if (options.singleLink && info.nlink !== 1) return { ok: false, reason: "not-regular" };
     if (info.size > cap) return { ok: false, reason: "too-large" };
     const buffer = Buffer.alloc(cap + 1);
     let length = 0;
@@ -174,10 +178,14 @@ export async function stillAt(handle: FileHandle, dir: string): Promise<boolean>
   }
 }
 
-/** Whether `name` in the held folder is the inode `info` (looked up through the handle on Linux). */
-async function holds(folder: FileHandle, file: string, info: Stats): Promise<boolean> {
+/**
+ * Whether `name` in the held folder is the inode `info`: looked up through the
+ * handle when `byHandle` (Linux), by path otherwise. Callers pass the platform
+ * they act for, so a test can drive either branch (S333).
+ */
+async function holds(folder: FileHandle, file: string, info: Stats, byHandle: boolean): Promise<boolean> {
   try {
-    const entry = await lstat(BY_HANDLE ? `/proc/self/fd/${folder.fd}/${path.basename(file)}` : file);
+    const entry = await lstat(byHandle ? `/proc/self/fd/${folder.fd}/${path.basename(file)}` : file);
     return entry.dev === info.dev && entry.ino === info.ino;
   } catch {
     return false;
@@ -259,7 +267,7 @@ export async function createPageFile(file: string, bytes: Buffer, mode: number, 
     await race?.afterCreate?.();
     if (folder) {
       const info = await handle.stat();
-      if (!(await holds(folder, file, info)) || !(await stillAt(folder, path.dirname(file)))) throw leftEmpty(moved());
+      if (!(await holds(folder, file, info, BY_HANDLE)) || !(await stillAt(folder, path.dirname(file)))) throw leftEmpty(moved());
     }
     try {
       await handle.writeFile(bytes);
@@ -385,5 +393,243 @@ export async function writeConfinedFile(
     const code = errorCode(error);
     const reason = code === "EEXIST" ? "exists" : code === MOVED ? "link" : "io";
     return (error as { aidenLeftEmpty?: boolean })?.aidenLeftEmpty ? { ok: false, reason, empty: workspaceRelPath } : { ok: false, reason };
+  }
+}
+
+/** A positional write, as `FileHandle.write(buffer, offset, length, position)` makes it. */
+export type PositionalWrite = (buffer: Buffer, offset: number, length: number, position: number) => Promise<{ bytesWritten: number }>;
+
+/** What one `RewriteHandle.write` did. `touched` says whether any byte may have reached the file. */
+export type RewriteWrite = { ok: true } | { ok: false; reason: "link" | "not-regular" | "io"; touched: boolean };
+
+/** An open, checked page file whose bytes may be replaced in place (S333). */
+export type RewriteHandle = {
+  /** The file's bytes, read from the descriptor itself. */
+  before: Buffer;
+  mode: number;
+  /** At most twice: the change, then at most one restore of `before` after a touched failure. Throws after `close` or a third time. */
+  write(bytes: Buffer): Promise<RewriteWrite>;
+  /** Closes the file and any held folder; safe to call again. */
+  close(): Promise<void>;
+};
+
+export type RewriteRefusal = { ok: false; reason: "outside" | "link" | "not-regular" | "too-large" | "missing" | "io" | "unavailable" };
+
+/** What a test does just after the open and just before a write, as a racing process would. */
+export type RewriteRace = { afterOpen?(): Promise<void>; beforeWrite?(): Promise<void> };
+
+const REWRITE_MAX_WRITES = 2;
+
+function openRefusal(error: unknown): RewriteRefusal {
+  const code = errorCode(error);
+  if (code === "ELOOP" || code === "EMLINK" || code === MOVED) return { ok: false, reason: "link" };
+  // O_RDWR refuses a folder at the open (EISDIR), where O_RDONLY would have opened it.
+  if (code === "EISDIR" || code === "ENXIO" || code === "EOPNOTSUPP") return { ok: false, reason: "not-regular" };
+  if (code === "ENOENT" || code === "ENOTDIR") return { ok: false, reason: "missing" };
+  return { ok: false, reason: "io" };
+}
+
+/**
+ * Opens a workspace file to replace its bytes in place, through one handle
+ * that stays bound to its inode (S333; S268 rules out a rename, which would
+ * give the original a new inode):
+ * - macOS: after `confinedTarget`, one `open` with `O_RDWR | O_NONBLOCK |
+ *   O_NOFOLLOW_ANY`, so a link anywhere on the path fails with ELOOP;
+ * - Linux: the folder is held with `openHeldFolder`, and the file opened
+ *   through `/proc/self/fd/N/name` with `O_NOFOLLOW`, so the name is looked
+ *   up in the held inode;
+ * - anywhere else: `unavailable`, with no by-path fallback.
+ *
+ * Before any byte is written, the descriptor must be a regular file with one
+ * link (`nlink === 1`: a hard link would let the write change another path)
+ * within `cap`, and on Linux the folder must still hold it at its own path.
+ * `write` checks those again, then writes with a positional loop from 0 and
+ * truncates, so the file is never empty and keeps its mode and owner. It
+ * never unlinks, renames or creates. The caller holds the file's lock, and
+ * compares `before` with what it expects before writing.
+ */
+export async function rewriteConfinedFile(
+  workspaceReal: string,
+  workspaceRelPath: string,
+  cap: number,
+  options: {
+    fs?: Partial<PageFileFs>;
+    platform?: NodeJS.Platform;
+    race?: RewriteRace;
+    /** Tests only: wraps the handle's positional write, to make a short write or a throw after the first call (S349). */
+    handleWrite?(real: PositionalWrite): PositionalWrite;
+  } = {},
+): Promise<({ ok: true } & RewriteHandle) | RewriteRefusal> {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "darwin" && platform !== "linux") return { ok: false, reason: "unavailable" };
+  const byHandle = platform === "linux";
+  const target = await confinedTarget(workspaceReal, workspaceRelPath, { create: false, ...(options.fs ? { fs: options.fs } : {}) });
+  if (!target.ok) return target.reason === "exists" ? { ok: false, reason: "io" } : { ok: false, reason: target.reason };
+  const absolute = target.absolute;
+  const dir = path.dirname(absolute);
+  let folder: FileHandle | undefined;
+  let file: FileHandle | undefined;
+  const closeAll = async () => {
+    await file?.close().catch(() => undefined);
+    await folder?.close().catch(() => undefined);
+  };
+  const flags = fsConstants.O_RDWR | fsConstants.O_NONBLOCK;
+  try {
+    if (byHandle) {
+      folder = await openHeldFolder(dir);
+      file = await open(`/proc/self/fd/${folder.fd}/${path.basename(absolute)}`, flags | fsConstants.O_NOFOLLOW);
+    } else {
+      // Never with O_NOFOLLOW: the two together are EINVAL.
+      file = await open(absolute, flags | O_NOFOLLOW_ANY);
+    }
+  } catch (error) {
+    await closeAll();
+    return openRefusal(error);
+  }
+  const handle = file;
+  const held = folder;
+  /** Whether the descriptor is still a lone regular file, in the held folder at its own path (Linux). */
+  const intact = async (): Promise<"ok" | "not-regular" | "link" | "io"> => {
+    let info: Stats;
+    try {
+      info = await handle.stat();
+    } catch {
+      return "io";
+    }
+    if (!info.isFile() || info.nlink !== 1) return "not-regular";
+    if (held && (!(await holds(held, absolute, info, byHandle)) || !(await stillAt(held, dir)))) return "link";
+    return "ok";
+  };
+  let before: Buffer;
+  let mode: number;
+  try {
+    await options.race?.afterOpen?.();
+    const info = await handle.stat();
+    if (!info.isFile() || info.nlink !== 1) {
+      await closeAll();
+      return { ok: false, reason: "not-regular" };
+    }
+    if (info.size > cap) {
+      await closeAll();
+      return { ok: false, reason: "too-large" };
+    }
+    const check = await intact();
+    if (check !== "ok") {
+      await closeAll();
+      return { ok: false, reason: check };
+    }
+    const buffer = Buffer.alloc(cap + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length > cap) {
+      await closeAll();
+      return { ok: false, reason: "too-large" };
+    }
+    before = Buffer.from(buffer.subarray(0, length));
+    mode = info.mode & 0o777;
+  } catch {
+    await closeAll();
+    return { ok: false, reason: "io" };
+  }
+  const real: PositionalWrite = (buffer, offset, length, position) => handle.write(buffer, offset, length, position);
+  const positional = options.handleWrite ? options.handleWrite(real) : real;
+  let writes = 0;
+  let closed = false;
+  return {
+    ok: true,
+    before,
+    mode,
+    write: async (bytes) => {
+      if (closed) throw new Error("The page file was already closed.");
+      if (writes >= REWRITE_MAX_WRITES) throw new Error("The page file was already written twice.");
+      writes += 1;
+      await options.race?.beforeWrite?.();
+      const check = await intact();
+      if (check !== "ok") return { ok: false, reason: check, touched: false };
+      try {
+        let written = 0;
+        while (written < bytes.length) {
+          const { bytesWritten } = await positional(bytes, written, bytes.length - written, written);
+          if (!(bytesWritten > 0)) throw Object.assign(new Error("The write made no progress."), { code: "EIO" });
+          written += bytesWritten;
+        }
+        await handle.truncate(bytes.length);
+        return { ok: true };
+      } catch {
+        return { ok: false, reason: "io", touched: true };
+      }
+    },
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      await closeAll();
+    },
+  };
+}
+
+/**
+ * Whether nothing is at a workspace file's path, so an undo may write it back
+ * with `wx` (S342, S349). It walks the folders as `confinedTarget` does and
+ * makes nothing:
+ * - every folder that exists must be a real folder, not a link;
+ * - a missing file, or a missing last folder (under a parent that is still its
+ *   own real path inside the workspace), is `absent`; a missing folder higher
+ *   up is `io`;
+ * - anything at the path, a non-folder where the last folder should be, or (on
+ *   a case-insensitive volume) the last folder or the file under another
+ *   case, is `exists`;
+ * - a link anywhere, or any other error, is `io`.
+ */
+export async function checkAbsent(
+  workspaceReal: string,
+  workspaceRelPath: string,
+  options: { fs?: Partial<PageFileFs> } = {},
+): Promise<"absent" | "exists" | "io"> {
+  const fs: PageFileFs = { ...DEFAULT_PAGE_FS, ...options.fs };
+  if (!isWorkspaceRelPath(workspaceRelPath) || !path.isAbsolute(workspaceReal)) return "io";
+  try {
+    if ((await fs.realpath(workspaceReal)) !== workspaceReal) return "io";
+  } catch {
+    return "io";
+  }
+  /** `dir` is its own real path inside the workspace; a case-only rename of its last name is a taken name. */
+  const confined = async (dir: string, lastFolder: boolean): Promise<"ok" | "exists" | "io"> => {
+    try {
+      const real = await fs.realpath(dir);
+      if (lastFolder && caseOnlyRename(dir, real)) return "exists";
+      return real === dir && isPathInside(workspaceReal, real) ? "ok" : "io";
+    } catch {
+      return "io";
+    }
+  };
+  const folders = workspaceRelPath.split("/").slice(0, -1);
+  let current = workspaceReal;
+  for (let index = 0; index < folders.length; index += 1) {
+    const parent = current;
+    current = path.join(current, folders[index]);
+    const last = index === folders.length - 1;
+    let info: Stats;
+    try {
+      info = await fs.lstat(current);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT" || !last) return "io";
+      // Undo may make this one folder again (S338), under a parent still where it was.
+      const at = await confined(parent, false);
+      return at === "ok" ? "absent" : "io";
+    }
+    if (info.isSymbolicLink()) return "io";
+    if (!info.isDirectory()) return last ? "exists" : "io";
+  }
+  const at = await confined(current, folders.length > 0);
+  if (at !== "ok") return at;
+  try {
+    const info = await fs.lstat(path.resolve(workspaceReal, workspaceRelPath));
+    return info.isSymbolicLink() ? "io" : "exists";
+  } catch (error) {
+    return errorCode(error) === "ENOENT" ? "absent" : "io";
   }
 }

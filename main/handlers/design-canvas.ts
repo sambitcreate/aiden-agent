@@ -102,8 +102,10 @@ import {
   type OwnerFile,
 } from "../services/design-canvas/app-server/app-page-files-core.js";
 import {
+  checkAbsent,
   confinedTarget,
   readRegularFileBytes,
+  rewriteConfinedFile,
   routeFiles,
   writeConfinedFile,
   type PageFileFs,
@@ -111,7 +113,7 @@ import {
 } from "../services/design-canvas/app-server/app-page-files.js";
 import { routeFromFile } from "../services/design-canvas/app-server/app-routes-core.js";
 import { routeFs } from "../services/design-canvas/app-server/app-routes.js";
-import { PageFileLedger, pageDigest, type PageFileOutcome } from "../services/design-canvas/app-page-ledger.js";
+import { PageFileLedger, lockAllWith, pageDigest, type PageFileOutcome } from "../services/design-canvas/app-page-ledger.js";
 import type { FrameworkId } from "../../renderer/shared/design-app.js";
 
 export { DESIGN_CANVAS_UPDATED_CHANNEL, type DesignCanvasUpdated };
@@ -370,21 +372,26 @@ function isKeyList(value: unknown, isKey: (entry: string) => boolean): value is 
 
 /**
  * A save's options: the pages and app routes it says the person's undo took
- * off, and the workspace whose canvas the renderer is saving. Anything
- * malformed is refused.
+ * off, the app routes their redo took off (5c, S330), and the workspace whose
+ * canvas the renderer is saving. Anything malformed is refused.
  */
-function saveOptions(options: unknown): { undone: string[]; undoneRoutes: string[]; workspaceId: string } {
+function saveOptions(options: unknown): { undone: string[]; undoneRoutes: string[]; redoneRoutes: string[]; workspaceId: string } {
   // The workspace is required: without it a stale canvas from a workspace the
   // chat has left could replace the new one whenever their revisions match.
   if (typeof options !== "object" || options === null || Array.isArray(options)) throw new Error("Invalid canvas save options.");
-  const { undone, undoneRoutes, workspaceId } = options as { undone?: unknown; undoneRoutes?: unknown; workspaceId?: unknown };
-  if (!isKeyList(undone, isDesignRelativePath) || !isKeyList(undoneRoutes, isAppRouteKey)) {
+  const { undone, undoneRoutes, redoneRoutes, workspaceId } = options as {
+    undone?: unknown;
+    undoneRoutes?: unknown;
+    redoneRoutes?: unknown;
+    workspaceId?: unknown;
+  };
+  if (!isKeyList(undone, isDesignRelativePath) || !isKeyList(undoneRoutes, isAppRouteKey) || !isKeyList(redoneRoutes, isAppRouteKey)) {
     throw new Error("Invalid canvas save options.");
   }
   if (!isWorkspaceArtifactWorkspaceId(workspaceId)) {
     throw new Error("Invalid canvas save options.");
   }
-  return { undone: undone ?? [], undoneRoutes: undoneRoutes ?? [], workspaceId };
+  return { undone: undone ?? [], undoneRoutes: undoneRoutes ?? [], redoneRoutes: redoneRoutes ?? [], workspaceId };
 }
 
 /** The workspace whose canvas a chat works on. */
@@ -577,6 +584,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   const pageLedger = pageTrash
     ? new PageFileLedger({
         lock: (absolute, task) => withFileLock(absolute, task),
+        // 5c (S334): every file of an adopt at once, sorted and de-duplicated; nothing inside takes them again.
+        lockAll: (absolutes, task) => lockAllWith(withFileLock, absolutes, task),
         canAct: async (chatId, workspaceId, workspaceRoot) => {
           if (!deps.appFrames?.enabled()) return false;
           const chat = await deps.getChat(chatId);
@@ -586,6 +595,10 @@ export function registerDesignCanvasHandlers<Event>(deps: {
         },
         target: (workspaceRoot, file) => confinedTarget(workspaceRoot, file, { create: false, ...(deps.pageFs ? { fs: deps.pageFs } : {}) }),
         read: (absolute) => readRegularFileBytes(absolute, DESIGN_SOURCE_MAX_BYTES),
+        readSingle: (absolute) => readRegularFileBytes(absolute, DESIGN_SOURCE_MAX_BYTES, { singleLink: true }),
+        rewrite: (workspaceRoot, file) =>
+          rewriteConfinedFile(workspaceRoot, file, DESIGN_SOURCE_MAX_BYTES, deps.pageFs ? { fs: deps.pageFs } : {}),
+        checkAbsent: (workspaceRoot, file) => checkAbsent(workspaceRoot, file, deps.pageFs ? { fs: deps.pageFs } : {}),
         trash: (absolute) => pageTrash(absolute),
         write: (workspaceRoot, file, bytes, mode, create) =>
           writeConfinedFile(workspaceRoot, file, bytes, mode, { create, ...(deps.pageFs ? { fs: deps.pageFs } : {}) }),
@@ -658,7 +671,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     ) {
       throw new Error("Invalid canvas revision.");
     }
-    const { undone, undoneRoutes, workspaceId: expected } = saveOptions(options);
+    const { undone, undoneRoutes, redoneRoutes, workspaceId: expected } = saveOptions(options);
     const chat = await requireChat(chatId);
     // One workspace for the whole save: the one this chat is in now.
     const workspaceId = designCanvasWorkspaceOf(chat);
@@ -673,7 +686,10 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       undoneRoutes,
       workspaceId,
       // 3c (S97): the page-file ledger reads each committed save on its own queue; the reply never waits for it.
-      ...(pageLedger ? { onCommitted: (committed: DesignCanvas) => void pageLedger.reconcile(workspaceId, chat.id, committed, undoneRoutes) } : {}),
+      // 5c (S330): with the app routes the person's redo took off, so an Adopt record can tell its redo from a hand removal.
+      ...(pageLedger
+        ? { onCommitted: (committed: DesignCanvas) => void pageLedger.reconcile(workspaceId, chat.id, committed, undoneRoutes, redoneRoutes) }
+        : {}),
     });
     if (result.ok) deps.broadcast({ workspaceId, chatId: chat.id, revision: result.revision });
     return result;

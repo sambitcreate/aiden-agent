@@ -4,12 +4,12 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { ownerOf } from "./app-page-files-core.js";
-import { confinedTarget, createPageFile, readRegularFileBytes, routeFiles, writeConfinedFile } from "./app-page-files.js";
+import { checkAbsent, confinedTarget, createPageFile, readRegularFileBytes, rewriteConfinedFile, routeFiles, writeConfinedFile, type PositionalWrite } from "./app-page-files.js";
 import { readRouteFile, routeFs, type RouteFs } from "./app-routes.js";
 
 async function workspace(t: TestContext, files: Record<string, string | Buffer>): Promise<string> {
@@ -392,4 +392,277 @@ test("3d: a mock app's pages walk by TanStack's flat rule, and Trash finds the s
     "/settings-v2": [{ appRelPath: "src/routes/settings-v2.tsx", convention: "tanstack" }],
   });
   assert.deepEqual(ownerOf("/settings", walk), { owner: { appRelPath: "src/routes/settings.tsx", convention: "tanstack" } });
+});
+
+// ── 5c: the in-place rewrite (S333), single-link reads (S341) and checkAbsent (S342) ──
+
+const CAP = 512 * 1024;
+const LINUX_ONLY = process.platform !== "linux" && "the held-folder /proc/self/fd branch runs only on Linux (the Space runs it)";
+const DESKTOP_ONLY = process.platform !== "darwin" && process.platform !== "linux" && "rewriteConfinedFile opens only on macOS and Linux";
+
+/** Opens `rel` for a rewrite, failing the test when it doesn't open. */
+async function opened(root: string, rel: string, options: Parameters<typeof rewriteConfinedFile>[3] = {}) {
+  const handle = await rewriteConfinedFile(root, rel, CAP, options);
+  assert.ok(handle.ok, `expected ${rel} to open, got ${JSON.stringify(handle)}`);
+  return handle;
+}
+
+test("before is the file's bytes from the descriptor, and write puts new bytes in place: same inode, same mode, the new length", { skip: DESKTOP_ONLY }, async (t) => {
+  const root = await workspace(t, { "src/routes/pricing.tsx": "export default function Pricing() { return 1 }\n" });
+  const file = path.join(root, "src/routes/pricing.tsx");
+  await chmod(file, 0o640);
+  const inode = (await lstat(file)).ino;
+  const handle = await opened(root, "src/routes/pricing.tsx");
+  try {
+    assert.equal(handle.before.toString("utf8"), "export default function Pricing() { return 1 }\n");
+    assert.equal(handle.mode, 0o640);
+    assert.deepEqual(await handle.write(Buffer.from("v2's code\n")), { ok: true });
+  } finally {
+    await handle.close();
+  }
+  const after = await lstat(file);
+  assert.equal(after.ino, inode, "the same inode: never a rename");
+  assert.equal(after.mode & 0o777, 0o640);
+  assert.equal(after.size, "v2's code\n".length);
+});
+
+test("a shorter write leaves no old tail, and a longer one no truncation", { skip: DESKTOP_ONLY }, async (t) => {
+  const long = "a".repeat(5000);
+  const root = await workspace(t, { "a.tsx": long, "b.tsx": "short" });
+  const shorter = await opened(root, "a.tsx");
+  assert.deepEqual(await shorter.write(Buffer.from("bb")), { ok: true });
+  await shorter.close();
+  // check-aiden-rules: allow no-source-grep-test reads a page file in a temp workspace, not Aiden source
+  assert.equal(await readFile(path.join(root, "a.tsx"), "utf8"), "bb");
+  const longer = await opened(root, "b.tsx");
+  assert.deepEqual(await longer.write(Buffer.from(long)), { ok: true });
+  await longer.close();
+  // check-aiden-rules: allow no-source-grep-test reads a page file in a temp workspace, not Aiden source
+  assert.equal(await readFile(path.join(root, "b.tsx"), "utf8"), long);
+});
+
+test("a link at the file, or at a folder above it, is link and nothing is written", { skip: DESKTOP_ONLY }, async (t) => {
+  const outside = await workspace(t, { "secret.tsx": "outside", "routes/pricing.tsx": "outside page" });
+  const root = await workspace(t, { "src/routes/home.tsx": "home" });
+  await symlink(path.join(outside, "secret.tsx"), path.join(root, "src/routes/pricing.tsx"));
+  await symlink(path.join(outside, "routes"), path.join(root, "src/linked"));
+  assert.deepEqual(await rewriteConfinedFile(root, "src/routes/pricing.tsx", CAP), { ok: false, reason: "link" });
+  assert.deepEqual(await rewriteConfinedFile(root, "src/linked/pricing.tsx", CAP), { ok: false, reason: "link" });
+  // check-aiden-rules: allow no-source-grep-test reads files in a temp workspace, not Aiden source
+  assert.deepEqual([await readFile(path.join(outside, "secret.tsx"), "utf8"), await readFile(path.join(outside, "routes/pricing.tsx"), "utf8")], ["outside", "outside page"]);
+});
+
+test("a folder above swapped for a link after the confinement check is link at the open, and the outside file keeps its bytes", { skip: DESKTOP_ONLY }, async (t) => {
+  const outside = await workspace(t, { "routes/pricing.tsx": "outside page" });
+  const root = await workspace(t, { "app/routes/pricing.tsx": "inside page" });
+  let swapped = false;
+  // confinedTarget's last look is the parent's real path: the racer swaps `app` for a link just after it.
+  const racing = {
+    realpath: async (target: string) => {
+      const real = await realpath(target);
+      if (!swapped && target === path.join(root, "app/routes")) {
+        swapped = true;
+        await rename(path.join(root, "app"), path.join(root, "app-aside"));
+        await symlink(outside, path.join(root, "app"));
+      }
+      return real;
+    },
+  };
+  const result = await rewriteConfinedFile(root, "app/routes/pricing.tsx", CAP, { fs: racing });
+  assert.ok(swapped);
+  assert.deepEqual(result, { ok: false, reason: "link" });
+  // check-aiden-rules: allow no-source-grep-test reads files in a temp workspace, not Aiden source
+  assert.equal(await readFile(path.join(outside, "routes/pricing.tsx"), "utf8"), "outside page");
+  // check-aiden-rules: allow no-source-grep-test reads files in a temp workspace, not Aiden source
+  assert.equal(await readFile(path.join(root, "app-aside/routes/pricing.tsx"), "utf8"), "inside page");
+});
+
+test("a hard-linked file (nlink 2) is not-regular and neither path changes", { skip: DESKTOP_ONLY }, async (t) => {
+  const outside = await workspace(t, {});
+  const root = await workspace(t, { "src/routes/pricing.tsx": "shared" });
+  await link(path.join(root, "src/routes/pricing.tsx"), path.join(outside, "elsewhere.tsx"));
+  assert.deepEqual(await rewriteConfinedFile(root, "src/routes/pricing.tsx", CAP), { ok: false, reason: "not-regular" });
+  // check-aiden-rules: allow no-source-grep-test reads files in a temp workspace, not Aiden source
+  assert.deepEqual([await readFile(path.join(root, "src/routes/pricing.tsx"), "utf8"), await readFile(path.join(outside, "elsewhere.tsx"), "utf8")], ["shared", "shared"]);
+});
+
+test("a folder, a FIFO and a missing file are not-regular, not-regular and missing", { skip: DESKTOP_ONLY }, async (t) => {
+  const root = await workspace(t, { "src/routes/page/inner.tsx": "" });
+  // A folder at the path: O_RDWR refuses it at the open (EISDIR), which is not-regular, not io.
+  assert.deepEqual(await rewriteConfinedFile(root, "src/routes/page", CAP), { ok: false, reason: "not-regular" });
+  execFileSync("mkfifo", [path.join(root, "src/routes/pipe.tsx")]);
+  assert.deepEqual(await rewriteConfinedFile(root, "src/routes/pipe.tsx", CAP), { ok: false, reason: "not-regular" });
+  assert.deepEqual(await rewriteConfinedFile(root, "src/routes/absent.tsx", CAP), { ok: false, reason: "missing" });
+});
+
+test("a file over the cap is too-large", { skip: DESKTOP_ONLY }, async (t) => {
+  const root = await workspace(t, { "big.tsx": Buffer.alloc(64, 0x61) });
+  assert.deepEqual(await rewriteConfinedFile(root, "big.tsx", 63), { ok: false, reason: "too-large" });
+  const fits = await rewriteConfinedFile(root, "big.tsx", 64);
+  assert.ok(fits.ok);
+  await fits.close();
+});
+
+test("on Linux, the held folder renamed away and replaced by another folder between open and write fails, and the new folder's file is untouched", { skip: LINUX_ONLY }, async (t) => {
+  const root = await workspace(t, { "src/routes/pricing.tsx": "held" });
+  const handle = await opened(root, "src/routes/pricing.tsx", {
+    race: {
+      beforeWrite: async () => {
+        await rename(path.join(root, "src/routes"), path.join(root, "src/routes-aside"));
+        await mkdir(path.join(root, "src/routes"));
+        await writeFile(path.join(root, "src/routes/pricing.tsx"), "theirs");
+      },
+    },
+  });
+  try {
+    const written = await handle.write(Buffer.from("adopted"));
+    assert.equal(written.ok, false);
+    assert.ok(!written.ok && written.touched === false);
+  } finally {
+    await handle.close();
+  }
+  // check-aiden-rules: allow no-source-grep-test reads files in a temp workspace, not Aiden source
+  assert.deepEqual([await readFile(path.join(root, "src/routes/pricing.tsx"), "utf8"), await readFile(path.join(root, "src/routes-aside/pricing.tsx"), "utf8")], ["theirs", "held"]);
+});
+
+test("a platform other than darwin and linux is unavailable", async (t) => {
+  const root = await workspace(t, { "a.tsx": "a" });
+  for (const platform of ["win32", "freebsd"] as const) {
+    assert.deepEqual(await rewriteConfinedFile(root, "a.tsx", CAP, { platform }), { ok: false, reason: "unavailable" });
+  }
+  // check-aiden-rules: allow no-source-grep-test reads a page file in a temp workspace, not Aiden source
+  assert.equal(await readFile(path.join(root, "a.tsx"), "utf8"), "a");
+});
+
+test("close after write leaves the bytes; close without write leaves the file as it was", { skip: DESKTOP_ONLY }, async (t) => {
+  const root = await workspace(t, { "a.tsx": "first", "b.tsx": "untouched" });
+  const a = await opened(root, "a.tsx");
+  await a.write(Buffer.from("second"));
+  await a.close();
+  const b = await opened(root, "b.tsx");
+  await b.close();
+  // check-aiden-rules: allow no-source-grep-test reads files in a temp workspace, not Aiden source
+  assert.deepEqual([await readFile(path.join(root, "a.tsx"), "utf8"), await readFile(path.join(root, "b.tsx"), "utf8")], ["second", "untouched"]);
+});
+
+test("a hard link made between open and write answers touched: false and the file is unchanged", { skip: DESKTOP_ONLY }, async (t) => {
+  const outside = await workspace(t, {});
+  const root = await workspace(t, { "a.tsx": "original" });
+  const handle = await opened(root, "a.tsx", { race: { beforeWrite: () => link(path.join(root, "a.tsx"), path.join(outside, "a-link.tsx")) } });
+  try {
+    assert.deepEqual(await handle.write(Buffer.from("adopted")), { ok: false, reason: "not-regular", touched: false });
+  } finally {
+    await handle.close();
+  }
+  // check-aiden-rules: allow no-source-grep-test reads files in a temp workspace, not Aiden source
+  assert.deepEqual([await readFile(path.join(root, "a.tsx"), "utf8"), await readFile(path.join(outside, "a-link.tsx"), "utf8")], ["original", "original"]);
+});
+
+test("a short write is completed by the positional loop: handleWrite making every call write half still ends with the full new bytes", { skip: DESKTOP_ONLY }, async (t) => {
+  const root = await workspace(t, { "a.tsx": "x".repeat(300) });
+  const calls: { offset: number; length: number; position: number }[] = [];
+  const half = (real: PositionalWrite): PositionalWrite => (buffer, offset, length, position) => {
+    calls.push({ offset, length, position });
+    return real(buffer, offset, Math.max(1, Math.floor(length / 2)), position);
+  };
+  const next = Buffer.from("0123456789".repeat(10));
+  const handle = await opened(root, "a.tsx", { handleWrite: half });
+  assert.deepEqual(await handle.write(next), { ok: true });
+  await handle.close();
+  assert.ok(calls.length > 1, "more than one call was needed");
+  assert.ok(calls.every((call) => call.offset === call.position), "each call writes at its own offset, never the file's current one");
+  assert.ok((await readFile(path.join(root, "a.tsx"))).equals(next));
+});
+
+test("a write that throws after its first call answers touched: true; a second write of before through the same handle restores the old bytes", { skip: DESKTOP_ONLY }, async (t) => {
+  const old = "old bytes, longer than the new ones";
+  const root = await workspace(t, { "a.tsx": old });
+  let calls = 0;
+  const failing = (real: PositionalWrite): PositionalWrite => async (buffer, offset, length, position) => {
+    calls += 1;
+    if (calls === 2) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    return real(buffer, offset, calls === 1 ? Math.min(3, length) : length, position);
+  };
+  const handle = await opened(root, "a.tsx", { handleWrite: failing });
+  try {
+    assert.deepEqual(await handle.write(Buffer.from("new code")), { ok: false, reason: "io", touched: true });
+    // check-aiden-rules: allow no-source-grep-test reads a page file in a temp workspace, not Aiden source
+    assert.notEqual(await readFile(path.join(root, "a.tsx"), "utf8"), old, "half written");
+    assert.deepEqual(await handle.write(handle.before), { ok: true });
+  } finally {
+    await handle.close();
+  }
+  // check-aiden-rules: allow no-source-grep-test reads a page file in a temp workspace, not Aiden source
+  assert.equal(await readFile(path.join(root, "a.tsx"), "utf8"), old);
+});
+
+test("a third write, or a write after close, throws; close twice is fine", { skip: DESKTOP_ONLY }, async (t) => {
+  const root = await workspace(t, { "a.tsx": "a", "b.tsx": "b" });
+  const a = await opened(root, "a.tsx");
+  await a.write(Buffer.from("1"));
+  await a.write(Buffer.from("2"));
+  await assert.rejects(a.write(Buffer.from("3")));
+  await a.close();
+  await a.close();
+  // check-aiden-rules: allow no-source-grep-test reads a page file in a temp workspace, not Aiden source
+  assert.equal(await readFile(path.join(root, "a.tsx"), "utf8"), "2");
+  const b = await opened(root, "b.tsx");
+  await b.close();
+  await assert.rejects(b.write(Buffer.from("late")));
+  // check-aiden-rules: allow no-source-grep-test reads a page file in a temp workspace, not Aiden source
+  assert.equal(await readFile(path.join(root, "b.tsx"), "utf8"), "b");
+});
+
+test("readRegularFileBytes: with singleLink, a hard-linked file is not-regular; without it, it reads as today", async (t) => {
+  const root = await workspace(t, { "a.tsx": "shared", "b.tsx": "alone" });
+  await link(path.join(root, "a.tsx"), path.join(root, "a-too.tsx"));
+  assert.deepEqual(await readRegularFileBytes(path.join(root, "a.tsx"), CAP, { singleLink: true }), { ok: false, reason: "not-regular" });
+  const plainRead = await readRegularFileBytes(path.join(root, "a.tsx"), CAP);
+  assert.ok(plainRead.ok && plainRead.bytes.toString("utf8") === "shared");
+  const single = await readRegularFileBytes(path.join(root, "b.tsx"), CAP, { singleLink: true });
+  assert.ok(single.ok && single.bytes.toString("utf8") === "alone");
+});
+
+test("checkAbsent: a missing file is absent; a missing last folder is absent and isn't made", async (t) => {
+  const root = await workspace(t, { "src/routes/home.tsx": "", "app/page.tsx": "" });
+  assert.equal(await checkAbsent(root, "src/routes/pricing-v2.tsx"), "absent");
+  assert.equal(await checkAbsent(root, "app/pricing-v2/page.tsx"), "absent");
+  assert.equal(await exists(path.join(root, "app/pricing-v2")), false, "nothing made");
+});
+
+test("checkAbsent: a missing folder above it is io", async (t) => {
+  const root = await workspace(t, { "app/page.tsx": "" });
+  assert.equal(await checkAbsent(root, "app/missing/pricing-v2/page.tsx"), "io");
+  assert.equal(await exists(path.join(root, "app/missing")), false);
+});
+
+test("checkAbsent: a file at the path is exists, and so is a non-folder where the last folder should be", async (t) => {
+  const root = await workspace(t, { "src/routes/pricing-v2.tsx": "back", "app/pricing-v2": "a file" });
+  assert.equal(await checkAbsent(root, "src/routes/pricing-v2.tsx"), "exists");
+  assert.equal(await checkAbsent(root, "app/pricing-v2/page.tsx"), "exists");
+  await mkdir(path.join(root, "src/routes/folder-v2.tsx"));
+  assert.equal(await checkAbsent(root, "src/routes/folder-v2.tsx"), "exists", "a folder at the file's path is taken too");
+});
+
+test("checkAbsent: a link at the last folder, at the file, or above is io", async (t) => {
+  const outside = await workspace(t, { "page.tsx": "outside" });
+  const root = await workspace(t, { "app/page.tsx": "", "src/routes/home.tsx": "" });
+  await symlink(outside, path.join(root, "app/pricing-v2"));
+  assert.equal(await checkAbsent(root, "app/pricing-v2/page.tsx"), "io");
+  assert.equal(await checkAbsent(root, "app/pricing-v2/other.tsx"), "io", "even for a name the link's target lacks");
+  await symlink(path.join(outside, "page.tsx"), path.join(root, "src/routes/pricing-v2.tsx"));
+  assert.equal(await checkAbsent(root, "src/routes/pricing-v2.tsx"), "io");
+  await symlink(path.join(root, "src"), path.join(root, "alias"));
+  assert.equal(await checkAbsent(root, "alias/routes/pricing-v3.tsx"), "io");
+  for (const bad of ["../x.tsx", "/etc/x.tsx", "app//x.tsx", ""]) assert.equal(await checkAbsent(root, bad), "io", JSON.stringify(bad));
+});
+
+test("checkAbsent: on a case-insensitive volume, Pricing-v2/ for pricing-v2/page.tsx is exists, and so is Pricing-v3.tsx for pricing-v3.tsx", async (t) => {
+  const root = await workspace(t, { "app/Pricing-v2/other.tsx": "theirs", "src/routes/Pricing-v3.tsx": "theirs" });
+  if (!(await caseInsensitive(root))) {
+    t.skip("this volume is case-sensitive, so the names don't clash");
+    return;
+  }
+  assert.equal(await checkAbsent(root, "app/pricing-v2/page.tsx"), "exists");
+  assert.equal(await checkAbsent(root, "src/routes/pricing-v3.tsx"), "exists");
 });
