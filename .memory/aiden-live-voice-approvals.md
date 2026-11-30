@@ -7,5 +7,5 @@ Merged in #789 (2026-11-10). Plan section: `docs/plans/completed/aiden-live-voic
 - Voice only for run_command/background_job/edit_file/write_file/share_image whose exact one-line target (≤120 chars) comes from the preview or Aiden's own summary prefix. ACP ("X wants to …:" summaries), `source: "remote"`, details, other tools and sensitive words (lookaround boundaries, `_` is a separator) are tap-only.
 - Hooks: `renderer/components/assistant/use-live-chat-voice-approvals.ts`. The publisher binds decide to its chatId (refuses after a switch) and drops carried-over approvals on the first render after a switch.
 - `LiveActivity` approval `allow` is optional (shared type in `renderer/lib/live-activity.ts`).
-- Live's own Computer Use voice matcher uses the phrase list, but `useAssistantLiveApprovals` is not mounted (dock passes a stub), so it is inactive.
+- Live's own per-action Computer Use voice approval path (`assistant-live-voice-approval.ts`, `useAssistantLiveApprovals`, and the corresponding main/renderer plumbing) was removed in PR #984 (2026-11-28); Live Computer Use runs with session-authorized direct actions, while the open-chat voice approval path above remains active.
 - No "answered by voice" marker: no field in the approval record; adding one is a Remote contract change.

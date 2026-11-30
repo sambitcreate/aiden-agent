@@ -7,8 +7,8 @@
   - Vite emits `sourcemap: "hidden"`.
   - Production esbuild (`build:electron:production`, which `npm run build` uses) writes
     external maps with no `sourceMappingURL`.
-  - The release workflow uploads the maps as the `symbols-macos-<run_id>` artifact,
-    kept for 90 days. That name must not match the publish job's `release-*` pattern.
+  - After the signed packaged acceptance checks pass, the release workflow uploads the maps as
+    the `symbols-macos-<run_id>-<run_attempt>` artifact, kept for 90 days.
   - To symbolicate a stack, use `node:module` `SourceMap.findEntry` against those maps.
 - **Production main and preload output:** `minifyWhitespace` + `minifySyntax` only.
   Never enable identifier minification there; serialized functions and stack names rely on
@@ -47,9 +47,10 @@
   - A compiler upgrade under the same `xcrun` path and environment does not invalidate the
     stamp. Delete `build/native/*.stamp` to force a rebuild.
 - **Bundle budget:** `npm run check:bundle-budget`, run in CI after `npm run build`,
-  limits the main window's entry module plus its modulepreloads.
-  - The limit is 3,520,000 B raw and 1,075,000 B gzip.
-  - At introduction the measured size was 3,407,897 B raw and 1,043,384 B gzip.
+  limits the main window's initial JavaScript closure (entry scripts, modulepreloads,
+  transitive static ESM imports, and unconditional Vite `__vite__mapDeps` preloads).
+  - The limit is 2,735,000 B raw and 880,000 B gzip (tightened from 3,520,000 B raw / 1,075,000 B gzip after deferring secondary renderer surfaces and switching to closure traversal).
+  - At introduction (HTML-tag-only check) the measured size was 3,407,897 B raw and 1,043,384 B gzip.
 
 ## Packaged models.dev snapshot (2026-10-18)
 

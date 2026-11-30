@@ -2,10 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   activityPresentationDelay,
+  livePresentationActivityVisibility,
   resolveAgentActivity,
   resolveVisibleAgentActivity,
   type ToolActivity,
 } from "./agent-activity";
+import { liveAssistantPresentationRows } from "./assistant-message-presentation";
+import {
+  hasActiveToolStep,
+  latestActiveAgentStep,
+  type AgentToolStep,
+  type GenerationTimeline,
+} from "../shared/generation-timeline";
+import { RENDER_ARTIFACT_TOOL_NAME, RENDER_UI_TOOL_NAME } from "../shared/generative-ui";
 
 const idle = {
   isStarting: false,
@@ -254,4 +263,102 @@ test("a retry wait counts down to the next try and yields to Stop and approvals"
     resolveAgentActivity({ ...idle, pendingApproval: true, modelCallRetry, now: 2_500 })?.phase,
     "waiting",
   );
+});
+
+test("mixed-status parallel activity rows suppress duplicate live footers when a later sibling settles first", () => {
+  const step = (
+    order: number,
+    fields: Pick<AgentToolStep, "id" | "toolName" | "label" | "status" | "startedAt"> &
+      Partial<Pick<AgentToolStep, "finishedAt" | "contentOffset">>,
+  ): AgentToolStep => ({
+    kind: "tool",
+    order,
+    toolCallId: `tool-${fields.id}`,
+    updatedAt: fields.finishedAt ?? fields.startedAt,
+    contentOffset: 0,
+    ...fields,
+  });
+  const timeline = (steps: AgentToolStep[]): GenerationTimeline => ({
+    version: 1,
+    generationId: "gen-1",
+    status: "running",
+    startedAt: 1,
+    steps,
+  });
+  const resolveForTimeline = (steps: AgentToolStep[], text = "", reasoning = "") => {
+    const current = timeline(steps);
+    const activeStep = latestActiveAgentStep(current);
+    const agentActivity = resolveAgentActivity({
+      ...idle,
+      streamingText: text,
+      toolActivity: activeStep
+        ? { state: "running", label: activeStep.label, toolName: activeStep.toolName }
+        : null,
+    });
+    const visualizingLive =
+      hasActiveToolStep(current, RENDER_ARTIFACT_TOOL_NAME) ||
+      hasActiveToolStep(current, RENDER_UI_TOOL_NAME);
+    const timelineActivity =
+      visualizingLive && agentActivity?.phase !== "waiting" && agentActivity?.phase !== "stopping"
+        ? { phase: "visualizing" as const, label: "Visualizing", mark: "scan-grid" as const }
+        : agentActivity;
+    const rows = liveAssistantPresentationRows(text, current, reasoning);
+    return {
+      rows,
+      timelineActivity,
+      visible: resolveVisibleAgentActivity(timelineActivity, livePresentationActivityVisibility(rows)),
+    };
+  };
+
+  // Earlier parallel call is still running after a later sibling at the same offset completes.
+  const runningResult = resolveForTimeline([
+    step(1, { id: "call-1", toolName: "read_file", label: "Read file", status: "running", startedAt: 1 }),
+    step(2, { id: "call-2", toolName: "grep", label: "Search", status: "completed", startedAt: 2, finishedAt: 3 }),
+  ]);
+  assert.equal(runningResult.rows?.length, 1);
+  assert.equal(runningResult.rows?.[0]?.kind, "activity");
+  assert.equal(runningResult.timelineActivity?.phase, "searching");
+  assert.equal(runningResult.visible, null);
+
+  // Earlier parallel call is still pending after a later sibling completes.
+  const pendingResult = resolveForTimeline([
+    step(1, { id: "call-1", toolName: "edit_file", label: "Edit file", status: "pending", startedAt: 1 }),
+    step(2, { id: "call-2", toolName: "read_file", label: "Read file", status: "completed", startedAt: 2, finishedAt: 3 }),
+  ]);
+  assert.equal(pendingResult.timelineActivity?.phase, "working");
+  assert.equal(pendingResult.visible, null);
+
+  // An anchor tool (render_artifact) ends its activity group; when it settles before an
+  // earlier sibling in that same row, the earlier live tool still suppresses the footer.
+  const anchorSettledResult = resolveForTimeline([
+    step(1, { id: "call-1", toolName: "read_file", label: "Read file", status: "running", startedAt: 1 }),
+    step(2, { id: "call-2", toolName: RENDER_ARTIFACT_TOOL_NAME, label: "Render artifact", status: "completed", startedAt: 2, finishedAt: 3 }),
+  ]);
+  assert.equal(anchorSettledResult.rows?.length, 1);
+  assert.equal(anchorSettledResult.timelineActivity?.phase, "searching");
+  assert.equal(anchorSettledResult.visible, null);
+
+  // When a live render_artifact is in the final activity row, Visualizing is suppressed;
+  // when a later call pushed it into an earlier row, Visualizing stays visible in the footer.
+  assert.equal(
+    resolveForTimeline([
+      step(1, { id: "call-1", toolName: "read_file", label: "Read file", status: "completed", startedAt: 1, finishedAt: 2 }),
+      step(2, { id: "call-2", toolName: RENDER_ARTIFACT_TOOL_NAME, label: "Render artifact", status: "running", startedAt: 2 }),
+    ]).visible,
+    null,
+  );
+
+  const splitVisualResult = resolveForTimeline([
+    step(1, { id: "call-1", toolName: RENDER_ARTIFACT_TOOL_NAME, label: "Render artifact", status: "running", startedAt: 1 }),
+    step(2, { id: "call-2", toolName: "read_file", label: "Read file", status: "completed", startedAt: 2, finishedAt: 3 }),
+  ]);
+  assert.equal(splitVisualResult.rows?.length, 2);
+  assert.equal(splitVisualResult.visible?.phase, "visualizing");
+
+  // Once every call in the activity row settles, the Thinking footer returns.
+  const settledResult = resolveForTimeline([
+    step(1, { id: "call-1", toolName: "read_file", label: "Read file", status: "completed", startedAt: 1, finishedAt: 4 }),
+    step(2, { id: "call-2", toolName: "grep", label: "Search", status: "completed", startedAt: 2, finishedAt: 3 }),
+  ]);
+  assert.equal(settledResult.visible?.phase, "thinking");
 });
