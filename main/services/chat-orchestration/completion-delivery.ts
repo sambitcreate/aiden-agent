@@ -172,8 +172,7 @@ export class ChildChatCompletions {
    * with it. A conversation gets at most MAX_WAKES_PER_CHAT_PER_HOUR such
    * turns an hour, like a chat lead's wakes, so a Bot that answers each
    * ending by sending more work can't loop unattended; past that the endings
-   * stay owed and go with the first ending after the hour, or at the next
-   * start.
+   * stay owed and a timer tells them once the hour has room again.
    */
   private async tellBot(leadChatId: string, owed: readonly OwedLink[]): Promise<AgentNoticeOutcome> {
     if (this.quiet.has(leadChatId)) {
@@ -185,6 +184,11 @@ export class ChildChatCompletions {
     const recent = (this.botTurns.get(leadChatId) ?? []).filter((at) => at > since);
     if (recent.length >= MAX_WAKES_PER_CHAT_PER_HOUR) {
       this.botTurns.set(leadChatId, recent);
+      // Tell them once the oldest counted turn leaves the window.
+      if (!this.groups.has(leadChatId)) {
+        const timer = this.deps.setTimer(() => void this.flush(leadChatId), recent[0]! + BOT_TURN_WINDOW_MS - this.deps.now());
+        this.groups.set(leadChatId, { timer, chats: new Set(owed.map((link) => link.childChatId)) });
+      }
       return { kind: "dropped", reason: "wake-budget" };
     }
     const replies = await Promise.all(owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)));

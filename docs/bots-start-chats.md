@@ -112,7 +112,7 @@ derived from the endings it reports, so telling the same endings twice starts
 one turn. While the Bot is busy the turn waits for the running one. A Bot's
 conversation gets at most six of these turns an hour, so a Bot that answers
 each ending by sending more work can't loop on its own; endings past that
-wait, owed, for the hour to pass. A Bot that
+stay owed and are told together once the hour has room again. A Bot that
 is paused, interrupted, out of budget or without a model keeps the ending
 owed; it goes with the Bot's next ending, or at Aiden's next start.
 

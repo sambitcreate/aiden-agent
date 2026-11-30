@@ -152,8 +152,7 @@ That ingress is unattended and may `read`, `send`, `wait`, `list` and `stop`,
 but not `start`, so endings cannot chain into new chats. It respects the Bot's
 pause (quiet hours don't apply, since the turn notifies nobody by itself), and
 a conversation gets at most six ending turns an hour; a held ending stays owed
-and is delivered later. An ending
-`wait` already returned is not delivered again.
+and is told when the hour has room. An ending `wait` already returned is not delivered again.
 
 ### Lineage and UI
 
