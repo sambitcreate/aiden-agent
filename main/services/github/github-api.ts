@@ -9,6 +9,7 @@ export const GITHUB_API_VERSION = "2022-11-28";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const DEFAULT_CONCURRENCY = 8;
+const DEFAULT_INTERACTIVE_RESERVE = 2;
 const MAX_MESSAGE_CHARS = 600;
 
 export type GitHubFetch = (
@@ -56,7 +57,7 @@ export interface GitHubRequestContext {
   host: string;
   /** Stable label for usage accounting, e.g. `pr.summary.batch`. */
   operation: string;
-  /** A user-initiated read; may spend the GraphQL reserve kept back from background reads. */
+  /** A user-initiated read; gets reserved transport slots, priority over queued background reads, and the GraphQL reserve. */
   interactive?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -215,39 +216,62 @@ function parseJson(text: string): unknown {
 }
 
 class Semaphore {
-  private active = 0;
-  private readonly waiters: Array<() => void> = [];
+  private activeTotal = 0;
+  private activeBackground = 0;
+  private readonly interactiveWaiters: Array<() => void> = [];
+  private readonly backgroundWaiters: Array<() => void> = [];
   private readonly limit: number;
+  private readonly backgroundLimit: number;
 
-  constructor(limit: number) {
-    this.limit = limit;
+  constructor(limit: number, backgroundLimit: number = limit) {
+    this.limit = Math.max(1, limit);
+    this.backgroundLimit = Math.max(1, Math.min(this.limit, backgroundLimit));
   }
 
-  async acquire(signal?: AbortSignal): Promise<() => void> {
-    if (this.active >= this.limit) {
+  async acquire(signal?: AbortSignal, interactive = false): Promise<() => void> {
+    if (signal?.aborted) throw abortError();
+    const canAcquire = interactive
+      ? this.activeTotal < this.limit
+      : this.activeTotal < this.limit && this.activeBackground < this.backgroundLimit;
+    if (canAcquire) {
+      this.activeTotal += 1;
+      if (!interactive) this.activeBackground += 1;
+    } else {
+      const queue = interactive ? this.interactiveWaiters : this.backgroundWaiters;
       await new Promise<void>((resolve, reject) => {
         const wake = () => {
           signal?.removeEventListener("abort", onAbort);
           resolve();
         };
         const onAbort = () => {
-          const index = this.waiters.indexOf(wake);
-          if (index >= 0) this.waiters.splice(index, 1);
+          const index = queue.indexOf(wake);
+          if (index >= 0) queue.splice(index, 1);
           reject(abortError());
         };
         signal?.addEventListener("abort", onAbort, { once: true });
-        this.waiters.push(wake);
+        queue.push(wake);
       });
-    } else {
-      this.active += 1;
     }
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      const next = this.waiters.shift();
-      if (next) next();
-      else this.active -= 1;
+      this.activeTotal -= 1;
+      if (!interactive) this.activeBackground -= 1;
+      if (this.interactiveWaiters.length > 0 && this.activeTotal < this.limit) {
+        const next = this.interactiveWaiters.shift()!;
+        this.activeTotal += 1;
+        next();
+      } else if (
+        this.backgroundWaiters.length > 0 &&
+        this.activeTotal < this.limit &&
+        this.activeBackground < this.backgroundLimit
+      ) {
+        const next = this.backgroundWaiters.shift()!;
+        this.activeTotal += 1;
+        this.activeBackground += 1;
+        next();
+      }
     };
   }
 }
@@ -294,6 +318,8 @@ export interface GitHubApiOptions {
   fetch?: GitHubFetch;
   now?: () => number;
   concurrency?: number;
+  /** Maximum concurrent non-interactive requests; defaults to leaving slots free for interactive reads. */
+  backgroundConcurrency?: number;
   timeoutMs?: number;
   maxResponseBytes?: number;
   userAgent?: string;
@@ -319,7 +345,14 @@ export class GitHubApi {
     this.credentials = options.credentials;
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
     this.now = options.now ?? Date.now;
-    this.concurrency = new Semaphore(options.concurrency ?? DEFAULT_CONCURRENCY);
+    const rawConcurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+    const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : DEFAULT_CONCURRENCY;
+    const defaultReserve = Math.min(DEFAULT_INTERACTIVE_RESERVE, Math.floor(concurrency / 2));
+    const rawBackground = options.backgroundConcurrency ?? concurrency - defaultReserve;
+    const backgroundConcurrency = Number.isFinite(rawBackground)
+      ? Math.max(1, Math.min(concurrency, Math.floor(rawBackground)))
+      : Math.max(1, concurrency - defaultReserve);
+    this.concurrency = new Semaphore(concurrency, backgroundConcurrency);
     this.gate = options.gate;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
@@ -441,7 +474,8 @@ export class GitHubApi {
     const timer = setTimeout(() => timeout.abort(), timeoutMs);
     const signal = request.signal ? AbortSignal.any([request.signal, timeout.signal]) : timeout.signal;
     try {
-      release = await this.concurrency.acquire(signal);
+      release = await this.concurrency.acquire(signal, interactive);
+      if (signal.aborted) throw abortError();
       const response = await this.fetchImpl(url, {
         method,
         headers: {
