@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 import { auditAccessibility } from "./axe-gate";
-import { frameGroup, inside, LIVE_ON, openLiveChat, over, savedCanvas, seedFixture, shoot } from "./design-live-helpers";
+import { frameGroup, inside, LIVE_OFF, openLiveChat, over, savedCanvas, seedFixture, shoot } from "./design-live-helpers";
 import { designCanvas, setDisplayWidth, setWindowWidth } from "./design-mode-helpers";
 import { expect, test, waitForToastsToClear, type AidenE2e } from "./fixtures";
 
@@ -24,7 +24,7 @@ const live = test.extend({
   },
 });
 
-live.use({ workspaceSeed: true, appEnvironment: LIVE_ON });
+live.use({ workspaceSeed: true });
 
 /** The DESIGN.md the drift cases seed: colors.primary is #1A1C1E where the page says #1b1c1e. */
 const designMd = (dark?: string) => `---
@@ -288,7 +288,7 @@ live("without DESIGN.md the CSS variables name tokens; a dark frame compares the
   await expect(checks(page).getByRole("region", { name: "Code drift" })).toHaveCount(0, { timeout: 20_000 });
 
   // I. Flag off: no menu items, no Checks tab, no token names.
-  const offPage = await aiden.relaunch(undefined, {});
+  const offPage = await aiden.relaunch(undefined, LIVE_OFF);
   await setDisplayWidth(aiden.app, 1440);
   await setWindowWidth(aiden.app, offPage, 1440);
   await expect(designCanvas(offPage)).toBeVisible({ timeout: 20_000 });

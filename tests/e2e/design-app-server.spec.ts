@@ -104,7 +104,7 @@ async function answers(origin: string): Promise<boolean> {
 test.describe("with a 2 s presence grace", () => {
   test.use({
     workspaceSeed: true,
-    appEnvironment: { AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1", AIDEN_E2E_DESIGN_APP_GRACE_MS: "2000" },
+    appEnvironment: { AIDEN_E2E_DESIGN_APP_GRACE_MS: "2000" },
   });
 
   test("turning design mode on shows the run-app card with the script text; Not now starts nothing", async ({ aiden }, testInfo) => {
@@ -167,7 +167,7 @@ test.describe("with a 2 s presence grace", () => {
 test.describe("with a 15 s presence grace", () => {
   test.use({
     workspaceSeed: true,
-    appEnvironment: { AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1", AIDEN_E2E_DESIGN_APP_GRACE_MS: "15000" },
+    appEnvironment: { AIDEN_E2E_DESIGN_APP_GRACE_MS: "15000" },
   });
 
   test("a second chat in the same workspace turning design mode on doesn't start a second server or ask again", async ({ aiden }) => {

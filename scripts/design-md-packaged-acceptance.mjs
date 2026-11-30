@@ -84,7 +84,6 @@ for (const name of ["LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "T
 Object.assign(environment, {
   AIDEN_CONFIG_DIR: config,
   AIDEN_RUNTIME_PROFILE: "production",
-  AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1",
   // Acceptance launches of a release build must not count as usage.
   AIDEN_ANALYTICS: "0",
   HOME: root,

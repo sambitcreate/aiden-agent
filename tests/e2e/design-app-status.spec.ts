@@ -170,7 +170,7 @@ async function declineFirstCard(page: Page, chatId: string): Promise<void> {
 test.describe("with a 15 s presence grace", () => {
   test.use({
     workspaceSeed: true,
-    appEnvironment: { AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1", AIDEN_E2E_DESIGN_APP_GRACE_MS: "15000" },
+    appEnvironment: { AIDEN_E2E_DESIGN_APP_GRACE_MS: "15000" },
   });
 
   test("the chip starts the app after the card, shows its port, its logs show the server's URL line, and Stop returns to Start", async ({ aiden }, testInfo) => {
@@ -400,7 +400,7 @@ test.describe("with a 15 s presence grace", () => {
 test.describe("with a 2 s presence grace", () => {
   test.use({
     workspaceSeed: true,
-    appEnvironment: { AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1", AIDEN_E2E_DESIGN_APP_GRACE_MS: "2000" },
+    appEnvironment: { AIDEN_E2E_DESIGN_APP_GRACE_MS: "2000" },
   });
 
   test("a canvas.json url root asks with the attach card; Allow connects, and design mode off and on connects again without a card", async ({ aiden }, testInfo) => {

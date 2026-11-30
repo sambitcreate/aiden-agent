@@ -205,7 +205,8 @@ test("feature gallery reveals complete descriptions through keyboard focus at na
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Tab");
     await expect(scripts).toBeFocused();
-    for (const name of [/^Tool Scripts\./u, /^Attachments & Vision\./u, /^Model Freedom\./u]) {
+    await expect(onboarding.locator('[data-onboarding-feature="designMode"] img')).toHaveCount(0);
+    for (const name of [/^Tool Scripts\./u, /^Attachments & Vision\./u, /^Model Freedom\./u, /^Design Mode\./u]) {
       const tile = onboarding.getByRole("article", { name });
       await tile.focus();
       await tile.scrollIntoViewIfNeeded();

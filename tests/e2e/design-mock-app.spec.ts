@@ -17,7 +17,7 @@ import { cp, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises"
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page, TestInfo } from "@playwright/test";
-import { chatIdFor, frameGroup, LIVE_ON, savedCanvas, shoot, type SavedFrame } from "./design-live-helpers";
+import { chatIdFor, frameGroup, LIVE_OFF, savedCanvas, shoot, type SavedFrame } from "./design-live-helpers";
 import {
   chooseWorkspace,
   designCanvas,
@@ -35,7 +35,7 @@ const ELECTRON_FIXTURE = fileURLToPath(new URL("../fixtures/design-mock-electron
 const EMPTY_FIXTURE = fileURLToPath(new URL("../fixtures/design-mock-empty/", import.meta.url));
 const DESIGN_CHAT = "Design the desk notes app";
 const MOD = process.platform === "darwin" ? "Meta" : "Control";
-const LINKED = { ...LIVE_ON, AIDEN_E2E_DESIGN_APP_NODE_MODULES: path.join(REPOSITORY_ROOT, "node_modules") };
+const LINKED = { AIDEN_E2E_DESIGN_APP_NODE_MODULES: path.join(REPOSITORY_ROOT, "node_modules") };
 const ELECTRON_QUESTION = "This is an Electron app, so it can't run on the canvas. Make React mocks of its screens in design-app/ to iterate on?";
 const STARTER_QUESTION = "This folder has no web app. Add a small React app in design-app/ to design in?";
 const SETTINGS = [
@@ -340,7 +340,7 @@ mock.describe("with live apps on and no Node.js", () => {
 
 mock.describe("with live apps on and an install that fails", () => {
   // No node_modules link: npm ci runs, against a registry on a closed loopback port.
-  mock.use({ workspaceSeed: true, appEnvironment: LIVE_ON });
+  mock.use({ workspaceSeed: true });
 
   mock("a failed install keeps the files, and the chip names the network hint with Retry", async ({ aiden }, testInfo) => {
     const { page, workspaceDir, rootDir } = aiden;
@@ -377,10 +377,10 @@ mock.describe("with live apps on and an install that fails", () => {
 });
 
 mock.describe("with live apps off", () => {
-  mock.use({ workspaceSeed: true });
+  mock.use({ workspaceSeed: true, appEnvironment: LIVE_OFF });
 
-  mock("F: no chip and no design_app; Aiden's design/ page still lands by itself", async ({ aiden }) => {
-    const { page, workspaceDir } = aiden;
+  mock("F: with AIDEN_DESIGN_LIVE=0, no chip, no design_app, and a design/ page Aiden writes does not auto-place", async ({ aiden }) => {
+    const { page, workspaceDir, userDataDir } = aiden;
     await seed(workspaceDir, ELECTRON_FIXTURE);
     await openDesignChat(aiden);
     await expect(chip(page)).toHaveCount(0);
@@ -390,7 +390,10 @@ mock.describe("with live apps off", () => {
     await turn(aiden, "Mock test: write an HTML page.", [
       { name: "write_file", arguments: { path: "design/home.html", content: "<!doctype html><title>Home</title><h1>Desk notes</h1>" } },
     ]);
-    await expect(frameGroup(page, "home.html")).toBeVisible({ timeout: 30_000 });
+    expect(await exists(path.join(workspaceDir, "design", "home.html"))).toBe(true);
+    const doc = await savedCanvas(userDataDir);
+    expect((doc?.frames ?? []).map((frame) => frame.title)).not.toContain("home.html");
+    await expect(frameGroup(page, "home.html")).toHaveCount(0);
     expect(await exists(path.join(workspaceDir, "design-app"))).toBe(false);
   });
 });

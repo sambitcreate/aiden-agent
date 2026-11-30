@@ -16,7 +16,7 @@ import {
   chatIdFor,
   frameGroup,
   inside,
-  LIVE_ON,
+  LIVE_OFF,
   openLiveChat,
   savedCanvas,
   seedFixture,
@@ -71,7 +71,7 @@ async function turn(aiden: AidenE2e, prompt: string, calls: Array<{ name: string
 const ABOUT = 'export default function About() {\n  return (\n    <main>\n      <h1>About</h1>\n    </main>\n  );\n}\n';
 
 live.describe("with live apps on", () => {
-  live.use({ workspaceSeed: true, appEnvironment: LIVE_ON });
+  live.use({ workspaceSeed: true });
 
   live("entering design mode shows the app's home, and Add ▸ Page from app places a route once, undoably", async ({ aiden }, testInfo) => {
     const { page, workspaceDir, userDataDir } = aiden;
@@ -272,7 +272,7 @@ live.describe("with live apps on", () => {
 
 // G (M9.2). With live apps off, design mode is today's: three Add items, and a route write places nothing.
 live.describe("with live apps off", () => {
-  live.use({ workspaceSeed: true, appEnvironment: { AIDEN_EXPERIMENTAL_DESIGN_LIVE: "0" } });
+  live.use({ workspaceSeed: true, appEnvironment: LIVE_OFF });
 
   live("G: the Add menu has no Page from app, and a route file Aiden writes places nothing", async ({ aiden }) => {
     const { app, page, workspaceDir, userDataDir } = aiden;

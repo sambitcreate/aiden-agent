@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 import { auditAccessibility } from "./axe-gate";
-import { frameGroup, inside, LIVE_ON, openLiveChat, over, savedCanvas, seedFixture, shoot } from "./design-live-helpers";
+import { frameGroup, inside, LIVE_OFF, openLiveChat, over, savedCanvas, seedFixture, shoot } from "./design-live-helpers";
 import { designCanvas, setDisplayWidth, setWindowWidth } from "./design-mode-helpers";
 import { expect, test, waitForToastsToClear, type AidenE2e } from "./fixtures";
 
@@ -45,7 +45,7 @@ const live = test.extend({
   },
 });
 
-live.use({ workspaceSeed: true, appEnvironment: LIVE_ON });
+live.use({ workspaceSeed: true });
 
 type SavedComment = { id: string; note: string; frameId?: string; anchorState: string; anchor?: { selector?: string; tag?: string; sourcePath?: string } };
 
@@ -224,7 +224,7 @@ live("Inspect reads the page's values, measures with ⌥, hands elements to Aide
   expect(invalid).toContain("The selector isn't valid CSS.");
 
   // J. With live apps off: no Inspect, X does nothing, and C on the frame keeps the frame-level pin.
-  const offPage = await aiden.relaunch(undefined, {});
+  const offPage = await aiden.relaunch(undefined, LIVE_OFF);
   await setDisplayWidth(aiden.app, 1440);
   await setWindowWidth(aiden.app, offPage, 1440);
   await expect(designCanvas(offPage)).toBeVisible({ timeout: 20_000 });

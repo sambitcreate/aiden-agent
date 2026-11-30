@@ -17,7 +17,7 @@ import {
   appIframe,
   frameGroup,
   inside,
-  LIVE_ON,
+  LIVE_OFF,
   openLiveChat,
   placeFrames,
   press,
@@ -55,7 +55,7 @@ const live = test.extend<{ external: HttpObserver }>({
   },
 });
 
-live.use({ workspaceSeed: true, appEnvironment: LIVE_ON });
+live.use({ workspaceSeed: true });
 
 const chip = (page: Page) => page.getByRole("button", { name: /^Live app:/u });
 
@@ -163,7 +163,7 @@ live("two routes run live, take keys only when entered, and keep the app's own r
   await expect(inside(page, "Pricing").getByRole("heading", { name: "Pricing" })).toBeVisible({ timeout: 90_000 });
 
   // With live apps off, the same frames are cards over their last picture, and nothing is framed.
-  const offPage = await aiden.relaunch(undefined, {});
+  const offPage = await aiden.relaunch(undefined, LIVE_OFF);
   await setDisplayWidth(aiden.app, 1440);
   await setWindowWidth(aiden.app, offPage, 1440);
   // Aiden reopens the design chat it was in.

@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { auditAccessibility } from "./axe-gate";
-import { frameGroup, inside, LIVE_ON, openLiveChat, over, savedCanvas, seedFixture, shoot } from "./design-live-helpers";
+import { frameGroup, inside, LIVE_OFF, openLiveChat, over, savedCanvas, seedFixture, shoot } from "./design-live-helpers";
 import { designCanvas, setDisplayWidth, setWindowWidth } from "./design-mode-helpers";
 import { expect, finishLmStudioOnboarding, test, waitForToastsToClear, type AidenE2e } from "./fixtures";
 
@@ -26,7 +26,7 @@ const live = test.extend({
   },
 });
 
-live.use({ workspaceSeed: true, appEnvironment: LIVE_ON });
+live.use({ workspaceSeed: true });
 
 type Ipc = { aidenAPI: { ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> } } };
 type Doc = { revision: number; pages: Array<{ id: string; name: string }>; frames: Array<Record<string, unknown> & { id: string; title: string; pageId: string; x: number; y: number }> };
@@ -397,7 +397,7 @@ live("kept measurements are drawn, listed by canvas_read, go stale after an edit
 
   // H. With live apps off: ⌘F is Find in chat, ⇧T and the copy keys do nothing, the measurement isn't drawn,
   // and Settings → Keyboard shortcuts has no Find a frame.
-  const offPage = await aiden.relaunch(undefined, {});
+  const offPage = await aiden.relaunch(undefined, LIVE_OFF);
   await setDisplayWidth(aiden.app, 1440);
   await setWindowWidth(aiden.app, offPage, 1440);
   await expect(designCanvas(offPage)).toBeVisible({ timeout: 20_000 });

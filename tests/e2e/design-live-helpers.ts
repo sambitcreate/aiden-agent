@@ -23,7 +23,7 @@ const REPOSITORY_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export const DESIGN_CHAT = "Design the pricing app";
 
 type Ipc = { aidenAPI: { ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> } } };
-export const LIVE_ON = { AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1" };
+export const LIVE_OFF = { AIDEN_DESIGN_LIVE: "0" } as const;
 
 /**
  * Copies a fixture app into the workspace and links the repo's node_modules,

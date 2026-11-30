@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { auditAccessibility } from "./axe-gate";
-import { frameGroup, inside, LIVE_ON, openLiveChat, over, placeFrames, press, rootApp, seedFixture, shoot } from "./design-live-helpers";
+import { frameGroup, inside, LIVE_OFF, openLiveChat, over, placeFrames, press, rootApp, seedFixture, shoot } from "./design-live-helpers";
 import { designCanvas, previewAppearance, setDisplayWidth, setWindowWidth } from "./design-mode-helpers";
 import { expect, test, waitForToastsToClear, type AidenE2e } from "./fixtures";
 
@@ -24,7 +24,7 @@ const live = test.extend({
   },
 });
 
-live.use({ workspaceSeed: true, appEnvironment: LIVE_ON });
+live.use({ workspaceSeed: true });
 
 const toastWith = (page: Page, text: string | RegExp) => page.locator("[data-sonner-toast]").filter({ hasText: text });
 const errorCard = (page: Page, title: string, heading: string) => frameGroup(page, title).getByRole("group", { name: heading });
@@ -150,7 +150,7 @@ live("saves say which frames updated: Aiden's edit names its file, the person's 
   await waitForToastsToClear(page);
 
   // J. With live apps off: a save shows no toast, and there's no Inspect (so no Edit text).
-  const offPage = await aiden.relaunch(undefined, {});
+  const offPage = await aiden.relaunch(undefined, LIVE_OFF);
   await setDisplayWidth(aiden.app, 1440);
   await setWindowWidth(aiden.app, offPage, 1440);
   await expect(frameGroup(offPage, "Home").getByText("Live apps are off")).toBeVisible({ timeout: 20_000 });

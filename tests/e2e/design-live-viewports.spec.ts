@@ -11,7 +11,7 @@ import { readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
-import { frameGroup, inside, LIVE_ON, openLiveChat, savedCanvas, seedFixture, shoot, type SavedFrame } from "./design-live-helpers";
+import { frameGroup, inside, LIVE_OFF, openLiveChat, savedCanvas, seedFixture, shoot, type SavedFrame } from "./design-live-helpers";
 import { chooseWorkspace, designCanvas, sendFirstMessage, setDisplayWidth, setWindowWidth, typeSlashCommand, WORKSPACE_NAME } from "./design-mode-helpers";
 import { expect, finishLmStudioOnboarding, test, waitForToastsToClear } from "./fixtures";
 
@@ -79,7 +79,7 @@ async function undo(page: Page): Promise<void> {
 }
 
 live.describe("with live apps on", () => {
-  live.use({ workspaceSeed: true, appEnvironment: LIVE_ON });
+  live.use({ workspaceSeed: true });
 
   live("edges change the viewport, corners scale, and the device menu and Add view at width size the page", async ({ aiden }, testInfo) => {
     const { page, workspaceDir, userDataDir } = aiden;
@@ -289,7 +289,7 @@ live.describe("with live apps on", () => {
 
 // H. With live apps off, ⌘D is today's duplicate and no page actions show.
 live.describe("with live apps off", () => {
-  live.use({ workspaceSeed: true, appEnvironment: { AIDEN_EXPERIMENTAL_DESIGN_LIVE: "0" } });
+  live.use({ workspaceSeed: true, appEnvironment: LIVE_OFF });
 
   live("H: ⌘D duplicates the selection, and neither the page actions nor their shortcut row show", async ({ aiden }) => {
     const { app, page, workspaceDir, userDataDir } = aiden;

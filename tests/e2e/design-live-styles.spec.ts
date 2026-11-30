@@ -22,7 +22,7 @@ import {
   chatIdFor,
   editDesignMd,
   inside,
-  LIVE_ON,
+  LIVE_OFF,
   openLiveChat,
   placeFrames,
   removeDesignMd,
@@ -65,7 +65,7 @@ const live = test.extend({
   },
 });
 
-live.use({ workspaceSeed: true, appEnvironment: LIVE_ON });
+live.use({ workspaceSeed: true });
 
 type Ipc = { aidenAPI: { ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> } } };
 type Frame = SavedFrame & { w?: number; h?: number };
@@ -780,7 +780,7 @@ live(
     await expect.poll(layerNames).toContain(title);
 
     // H. Live apps off: no Add item, the frame isn't drawn or in Layers, and canvas_read leaves it out.
-    page = await aiden.relaunch(undefined, { AIDEN_EXPERIMENTAL_DESIGN_LIVE: "0" });
+    page = await aiden.relaunch(undefined, LIVE_OFF);
     await setDisplayWidth(aiden.app, 1440);
     await setWindowWidth(aiden.app, page, 1440);
     await expect(designCanvas(page)).toBeVisible({ timeout: 20_000 });
@@ -816,8 +816,9 @@ live(
       expect(read, `canvas_read still lists ${frame.title}`).toContain(frame.id);
     }
 
-    // On again: the frame is back.
-    page = await aiden.relaunch(undefined, LIVE_ON);
+    // On again: the frame is back. Passing `{}` is truthy in fixtures.ts:1260,
+    // so it replaces LIVE_OFF and restores default-on live apps.
+    page = await aiden.relaunch(undefined, {});
     await setDisplayWidth(aiden.app, 1440);
     await setWindowWidth(aiden.app, page, 1440);
     await expect(designCanvas(page)).toBeVisible({ timeout: 20_000 });

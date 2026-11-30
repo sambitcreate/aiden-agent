@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
 import { auditAccessibility } from "./axe-gate";
-import { frameGroup, inside, LIVE_ON, openLiveChat, savedCanvas, seedFixture, type SavedCanvas, type SavedFrame } from "./design-live-helpers";
+import { frameGroup, inside, openLiveChat, savedCanvas, seedFixture, type SavedCanvas, type SavedFrame } from "./design-live-helpers";
 import { designCanvas, previewAppearance } from "./design-mode-helpers";
 import { expect, test, waitForToastsToClear, type AidenE2e } from "./fixtures";
 
@@ -42,7 +42,7 @@ const live = test.extend({
   },
 });
 
-live.use({ workspaceSeed: true, appEnvironment: LIVE_ON });
+live.use({ workspaceSeed: true });
 
 type Frame = SavedFrame & { x: number; y: number; w: number; h: number };
 
