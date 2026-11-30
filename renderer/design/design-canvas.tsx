@@ -658,7 +658,7 @@ function LoadedDesignCanvas({
       );
     },
   });
-  const pageActions = useAppPageActions({ chatId, doc, latestDoc, flush, undo, queueOnFrame: comments.queueOnFrame, focusCanvas });
+  const pageActions = useAppPageActions({ chatId, workspaceId, doc, latestDoc, flush, undo, queueOnFrame: comments.queueOnFrame, focusCanvas });
   // 5c (S246, S336): Adopt a direction. The toast's Undo goes through this session's own history entry (S353).
   const selectFrames = React.useCallback((ids: string[]) => setSelection(new Set(ids)), []);
   const adopt = useAppAdopt({

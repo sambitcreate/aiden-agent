@@ -616,7 +616,7 @@ test("undo after the person removed the emptied route folder makes it again and 
   assert.deepEqual(h.outcomes, [{ chatId: "chat-1", file: "app/pricing/page.tsx", n: 2, done: "adopt-undo" }]);
 });
 
-test("an undo whose write-back fails part-way stops, keeps what it put back in left, and leaves the original as Adopt left it", async (t) => {
+test("an undo whose write-back fails part-way stops, keeps what it put back in left, names what's still in the Trash, and leaves the original as Adopt left it", async (t) => {
   const h = await adoptHarness(t, (base) => ({
     write: async (workspaceRoot, file, data, mode, create) =>
       file === V3 ? { ok: false, reason: "io" } : base.write(workspaceRoot, file, data, mode, create),
@@ -625,7 +625,8 @@ test("an undo whose write-back fails part-way stops, keeps what it put back in l
   await h.ledger.reconcile("ws-1", "chat-1", docAt(10, "v2-frame"), []);
   assert.deepEqual(await h.onDisk(V2), V2_BYTES, "v2 stays: nothing is removed");
   assert.deepEqual(await h.onDisk(ORIGINAL), AFTER);
-  assert.deepEqual(h.outcomes, [{ chatId: "chat-1", file: V3, n: 2, failed: "adopt-undo", reason: "io", left: [V2] }]);
+  // Round 2 (S377): v3, where it stopped, is still in the Trash.
+  assert.deepEqual(h.outcomes, [{ chatId: "chat-1", file: V3, n: 2, failed: "adopt-undo", reason: "io", left: [V2], inTrash: [V3] }]);
   assert.deepEqual(h.ledger.list("ws-1"), []);
   await assertNothingLost(h, record);
 });

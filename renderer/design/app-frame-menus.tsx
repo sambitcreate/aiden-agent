@@ -27,7 +27,6 @@ import {
   Popover,
   PopoverAnchor,
   PopoverContent,
-  toast,
 } from "../components/ui";
 import { returnFocus } from "../lib/focus-return";
 import { focusRegionEntry } from "../lib/focus-regions";
@@ -35,7 +34,7 @@ import { ariaKeyShortcut, prettyAccelerator } from "../shared/keybindings";
 import { APP_DEVICE_NAMES, APP_DEVICES, isAppDevice, type AppDevice } from "../shared/design-canvas/app-devices";
 import { APP_DEFAULT_VIEWPORT, APP_FRAME_LIMITS, isAppViewportSide } from "../shared/design-canvas/app-frame";
 import type { DesignFrame } from "../shared/design-canvas/schema";
-import { adoptAsksAiden, adoptMessage, type AdoptOpener, type AdoptState, type AppAdopt } from "./app-adopt";
+import { adoptAsksAiden, adoptMessage, toastAdoptLocked, type AdoptOpener, type AdoptState, type AppAdopt } from "./app-adopt";
 
 export type AppViewportSize = { width: number; height: number };
 
@@ -279,7 +278,8 @@ function AdoptDialogBody({
   const viewsOf = plan?.original.route || originalRoute;
   return (
     <div className="flex flex-col gap-3">
-      <h2 id={titleId} className="break-words text-strong font-medium text-primary">
+      {/* Round 2 (n3): the shared dialog title's tokens (ui.tsx's AlertDialog and Dialog titles), so it reads as a title, not body text. */}
+      <h2 id={titleId} className="break-words text-heading2 font-semibold text-primary">
         {title}
       </h2>
       <div id={textId} aria-live="polite" className="flex flex-col gap-2 text-regular text-primary">
@@ -518,7 +518,7 @@ export function AppMoreMenu({
                 if (direction.locked) {
                   // The menu stays open; the toast's live region is left out of the modal menu's hiding.
                   event.preventDefault();
-                  toast(adoptMessage("locked"));
+                  toastAdoptLocked(frame.id);
                   return;
                 }
                 // The ticket is taken now, in openAdopt; the popover mounts once the menu has closed.

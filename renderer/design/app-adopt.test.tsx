@@ -322,7 +322,7 @@ test("confirmAdopt sends main's plan files as expect, dims the direction frames,
   assert.equal(hook.dimming.size, 0);
 });
 
-test("round 1 (M1): from the click, the app's saves are Adopt's own until its save window after the reply; an error reply ends that at once", async () => {
+test("round 1 (M1), round 2 (mi1): from the click, the app's saves are Adopt's own until its save window after any reply; a confirm that sent nothing forgets it at once", async () => {
   await mount();
   await openReady();
   const reply = deferred<unknown>();
@@ -336,12 +336,23 @@ test("round 1 (M1): from the click, the app's saves are Adopt's own until its sa
   assert.equal(at(), true, "still Adopt's after the reply, for the saves it caused");
   assert.equal(pageActionWrote("workspace-1", ".", performance.now() + 60_000), false, "the reply set the end: its own time plus 4b's window");
 
+  // Round 2 (mi1): main wrote, failed and rolled back; the rollback's saves land after the reply and mustn't toast over the error.
   resetFrameFeedbackForTests();
   await openReady("q2", PLANS_PLAN);
-  adoptReplies.push(() => ({ error: "io" }));
+  adoptReplies.push(() => ({ error: "io", unrestored: ["src/routes/pricing-v2.tsx"] }));
   act(() => hook.confirmAdopt());
   await settle();
-  assert.equal(at(), false, "an error reply wrote nothing Adopt says it did");
+  assert.equal(at(), true, "an error reply keeps the window for the rollback's saves");
+  assert.equal(pageActionWrote("workspace-1", ".", performance.now() + 60_000), false, "and ends it a save window after the reply");
+
+  // A flush that fails sends nothing, so the app's next saves are the person's own again.
+  resetFrameFeedbackForTests();
+  await openReady();
+  flushAnswer = async () => false;
+  act(() => hook.confirmAdopt());
+  await settle();
+  assert.equal(at(), false, "nothing was sent: forgotten at once");
+  assert.equal(adoptCalls().length, 2);
 });
 
 test("confirm moves to adopting; a changed reply returns to ready with the new plan, not a toast; success closes", async () => {

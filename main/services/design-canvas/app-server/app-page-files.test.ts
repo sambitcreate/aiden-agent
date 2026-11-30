@@ -546,6 +546,28 @@ test("a file renamed away between open and write answers touched: false, and nei
   assert.deepEqual([await readFile(path.join(root, "src/routes/pricing.tsx"), "utf8"), await readFile(path.join(root, "src/routes/pricing.old.tsx"), "utf8")], ["theirs", "held"]);
 });
 
+test("a folder renamed away and linked back between open and write answers touched: false, and the file isn't changed", { skip: DESKTOP_ONLY }, async (t) => {
+  const root = await workspace(t, { "src/routes/pricing.tsx": "held" });
+  const handle = await opened(root, "src/routes/pricing.tsx", {
+    race: {
+      beforeWrite: async () => {
+        // Round 2 (S378): the same inode is still reached at the old path, but only through a link.
+        await rename(path.join(root, "src/routes"), path.join(root, "src/routes-aside"));
+        await symlink("routes-aside", path.join(root, "src/routes"));
+      },
+    },
+  });
+  try {
+    const written = await handle.write(Buffer.from("adopted"));
+    assert.equal(written.ok, false);
+    assert.ok(!written.ok && written.touched === false);
+  } finally {
+    await handle.close();
+  }
+  // check-aiden-rules: allow no-source-grep-test reads a page file in a temp workspace, not Aiden source
+  assert.equal(await readFile(path.join(root, "src/routes-aside/pricing.tsx"), "utf8"), "held");
+});
+
 test("a platform other than darwin and linux is unavailable", async (t) => {
   const root = await workspace(t, { "a.tsx": "a" });
   for (const platform of ["win32", "freebsd"] as const) {

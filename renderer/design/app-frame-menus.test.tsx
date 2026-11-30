@@ -666,6 +666,12 @@ test("round 1 (m4): a locked direction's Adopt item stays reachable by the arrow
   });
   assert.ok(await screen.findByText(adoptMessage("locked")), "choosing it says why");
   assert.ok(screen.getByRole("menu"), "the menu stays open");
+  // Round 2 (n1): choosing it again replaces that toast rather than stacking another the same.
+  act(() => {
+    fireEvent.keyDown(item, { key: "Enter", code: "Enter" });
+  });
+  await settle();
+  assert.equal(screen.getAllByText(adoptMessage("locked")).length, 1, "one toast however many presses");
   await settle();
   assert.equal(screen.queryByRole("alertdialog") === null, true, "nothing opens");
   assert.equal(ipc.filter((call) => call.channel === "designCanvas:appAdoptPlan").length, 0);

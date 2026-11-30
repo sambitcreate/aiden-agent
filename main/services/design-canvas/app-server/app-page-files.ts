@@ -498,13 +498,15 @@ export async function rewriteConfinedFile(
     }
     if (!info.isFile() || info.nlink !== 1) return "not-regular";
     if (held && (!(await holds(held, absolute, info, byHandle)) || !(await stillAt(held, dir)))) return "link";
-    // macOS has no held folder: the file must still be at its own path (5c round 1, main n2), so a rename away is refused.
+    // macOS has no held folder: the file must still be at its own path (5c round 1, main n2), so a rename away is refused,
+    // and its folder at its own real path (round 2, S378), so a folder renamed away and linked back is refused too.
     if (!held) {
       try {
-        const entry = await lstat(absolute);
-        if (entry.dev !== info.dev || entry.ino !== info.ino) return "link";
-      } catch {
-        return "link";
+        const [entry, real] = await Promise.all([lstat(absolute), realpath(dir)]);
+        if (real !== dir || entry.dev !== info.dev || entry.ino !== info.ino) return "link";
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        return code === "ENOENT" || code === "ENOTDIR" ? "link" : "io";
       }
     }
     return "ok";
