@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: aiden-agent-desktop-release
@@ -23,6 +23,10 @@ concurrency:
 jobs:
   release:
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     runs-on: macos-26
     timeout-minutes: 120
     environment: release
@@ -151,10 +155,18 @@ jobs:
         if: ${{ steps.version.outputs.publish == 'true' }}
         run: npm run test:native
 
+      - name: Run CUA-S1 form-fill Swift tests
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        run: npm run test:form-fill:native
+
       - name: Run deterministic Electron E2E gate
         id: e2e
         if: ${{ steps.version.outputs.publish == 'true' }}
         run: npm run test:e2e
+
+      - name: Verify subagent inference worker in pinned Electron
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        run: npm run test:subagent-worker-smoke:run
 
       - name: Verify production-profile diagnostics support workflow
         id: e2e_diagnostics
@@ -226,6 +238,17 @@ jobs:
             build/renderer/**/*.map
           if-no-files-found: error
           retention-days: 90
+
+      - name: Attest verified macOS packages and update feed
+        if: ${{ github.ref == 'refs/heads/main' && steps.version.outputs.publish == 'true' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release/distribution/*.dmg
+            release/distribution/*.zip
+            release/distribution/latest-mac.yml
+          create-storage-record: false
+          push-to-registry: false
 
       - name: Record verified macOS release artifact
         id: artifact
@@ -334,7 +357,13 @@ jobs:
 
       - name: Verify Linux contracts, diagnostics, and native helpers
         if: ${{ steps.version.outputs.publish == 'true' }}
-        run: npm run type-check && npm run format:check && npm run lint && npm run test:diagnostics && npm run test:linux-contracts && npm run test:linux-native
+        run: |
+          npm run type-check
+          npm run format:check
+          npm run lint
+          npm run test:diagnostics
+          npm run test:linux-contracts
+          npm run test:linux-native
 
       - name: Build and verify Linux distributions
         if: ${{ steps.version.outputs.publish == 'true' }}
@@ -432,6 +461,10 @@ jobs:
 
   publish:
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     name: Publish verified desktop release
     needs:
       - release
@@ -536,6 +569,25 @@ jobs:
             done
           done
 
+      - name: Prepare verified release manifests
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: bash scripts/publish-github-release.sh release/distribution --prepare
+
+      - name: Attest release installer and checksums
+        if: ${{ github.ref == 'refs/heads/main' && steps.version.outputs.publish == 'true' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release/distribution/install.sh
+            release/distribution/SHA256SUMS
+          create-storage-record: false
+          push-to-registry: false
+
       - name: Publish verified release assets
         if: ${{ steps.version.outputs.publish == 'true' }}
         shell: bash
@@ -543,4 +595,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
-        run: bash scripts/publish-github-release.sh release/distribution
+        run: bash scripts/publish-github-release.sh release/distribution --publish

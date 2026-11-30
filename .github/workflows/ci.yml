@@ -134,6 +134,10 @@ jobs:
         run: npm ci
       - name: Build production bundles once
         run: npm run build
+      - name: Build required macOS native helpers
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+        run: npm run build:native
       - name: Check main-window initial JS budget
         run: npm run check:bundle-budget
       - name: Package production bundles and native helpers
@@ -364,6 +368,8 @@ jobs:
         run: rm -rf build/native && npm run build:native:c
       - name: Verify foreground file tools in pinned Electron
         run: npm run test:foreground-file-tools:electron
+      - name: Verify subagent inference worker in pinned Electron
+        run: npm run test:subagent-worker-smoke:run
       - name: Verify production-profile diagnostics support workflow
         run: npm run test:e2e:diagnostics:production:run
 
@@ -495,6 +501,10 @@ jobs:
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
         run: npm run test:native
+      - name: Run CUA-S1 form-fill Swift tests
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+        run: npm run test:form-fill:native
 
   # One macOS job compiles for device hardware, then builds the simulator tests
   # once and runs them without rebuilding. Hosted simulator XCTest is
@@ -596,7 +606,7 @@ jobs:
           -parallel-testing-enabled NO
           CODE_SIGNING_ALLOWED=NO
 
-      # Cover the demo launch matrix and pairing through the unpaired shell.
+      # Cover the demo launch matrix, pairing, Agent Slider, and offline HTML previews.
       - name: Run Aiden On The Go shell UI smoke tests on the simulator
         run: >-
           xcodebuild test-without-building -quiet
@@ -609,6 +619,9 @@ jobs:
           -resultBundlePath '${{ runner.temp }}/AidenOnTheGoShellUI.xcresult'
           -only-testing:AidenOnTheGoUITests/AidenShellUITests/testShellLaunchesForEveryScenario
           -only-testing:AidenOnTheGoUITests/AidenShellUITests/testUnpairedSearchOffersPairingAndExplainsInvalidManualInput
+          -only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests
+          -only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests
+          -only-testing:AidenOnTheGoUITests/AidenAgentSliderUITests
           CODE_SIGNING_ALLOWED=NO
 
       - name: Print failed iOS simulator test messages
@@ -724,7 +737,7 @@ jobs:
           -parallel-testing-enabled NO
           CODE_SIGNING_ALLOWED=NO
 
-      # Cover the demo launch matrix and pairing through the unpaired shell.
+      # Cover the demo launch matrix, pairing, Agent Slider, and offline HTML previews.
       - name: Run Aiden On The Go shell UI smoke tests on the simulator
         run: >-
           xcodebuild test-without-building -quiet
@@ -737,6 +750,9 @@ jobs:
           -resultBundlePath '${{ runner.temp }}/AidenOnTheGoShellUI.xcresult'
           -only-testing:AidenOnTheGoUITests/AidenShellUITests/testShellLaunchesForEveryScenario
           -only-testing:AidenOnTheGoUITests/AidenShellUITests/testUnpairedSearchOffersPairingAndExplainsInvalidManualInput
+          -only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests
+          -only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests
+          -only-testing:AidenOnTheGoUITests/AidenAgentSliderUITests
           CODE_SIGNING_ALLOWED=NO
 
       - name: Print failed iOS simulator test messages
@@ -772,6 +788,10 @@ jobs:
     name: Android build and APK
     needs: changes
     if: ${{ needs.changes.outputs.android == 'true' }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -850,7 +870,17 @@ jobs:
 
       - name: Record APK checksum
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        run: sha256sum app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.sha256
+        run: (cd app/build/outputs/apk/debug && sha256sum -- app-debug.apk > app-debug.apk.sha256)
+
+      - name: Attest installable debug APK and checksum
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/app-debug.apk.sha256
+          create-storage-record: false
+          push-to-registry: false
 
       - name: Upload installable debug APK
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -1061,7 +1091,10 @@ jobs:
 
       - name: Run Pi extension, Linux contract, and native helper tests
         if: ${{ needs.changes.outputs.linux == 'true' }}
-        run: npm run test:pi-extensions && npm run test:linux-contracts && npm run test:linux-native
+        run: |
+          npm run test:pi-extensions
+          npm run test:linux-contracts
+          npm run test:linux-native
 
       - name: Verify Bot authority with an isolated persistent keyring
         if: ${{ needs.changes.outputs.linux == 'true' }}
@@ -1384,7 +1417,11 @@ jobs:
         run: npm ci
 
       - name: Verify Fedora Pi extensions, contracts, and native helpers
-        run: npm run type-check && npm run test:pi-extensions && npm run test:linux-contracts && npm run test:linux-native
+        run: |
+          npm run type-check
+          npm run test:pi-extensions
+          npm run test:linux-contracts
+          npm run test:linux-native
 
       - name: Download baseline-verified RPM
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e

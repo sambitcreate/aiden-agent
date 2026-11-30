@@ -46,14 +46,40 @@ Native builds discover the newest compatible full Xcode without changing the mac
 ## Companion clients and headless server
 
 - **iOS and iPadOS (`ios/`)** — Aiden On The Go is distributed through TestFlight only (GitHub Releases do not publish an IPA). Open `ios/AidenOnTheGo.xcodeproj` or follow [`ios/README.md`](../ios/README.md).
-- **Android (`android/`)** — Validation runs separately from the desktop release; relevant merges to `main` upload `aiden-on-the-go-debug-apk-<sha>-<run_id>-<run_attempt>` (`app-debug.apk` and its SHA-256 checksum) as a 14-day GitHub Actions workflow artifact. See [`android/README.md`](../android/README.md).
-- **Headless server (`packages/cli/`)** — `aiden serve` is a serve-only daemon for paired phones and Macs with no interactive terminal UI. Build it from a clone following [`packages/cli/README.md`](../packages/cli/README.md).
+- **Android (`android/`)** — Validation runs separately from the desktop release; relevant merges to `main` attest and upload `aiden-on-the-go-debug-apk-<sha>-<run_id>-<run_attempt>` (`app-debug.apk` and `app-debug.apk.sha256`) as a 14-day GitHub Actions workflow artifact. Before sideloading an extracted main-branch artifact, check its SHA-256 digest and verify SLSA v1 provenance against the reviewed 40-character `main` commit with `gh` 2.68+:
+
+  ```bash
+  approved_commit=REPLACE_WITH_APPROVED_40_CHARACTER_COMMIT
+  (cd /absolute/path/to/extracted-apk && sha256sum --check app-debug.apk.sha256)
+  for subject in /absolute/path/to/extracted-apk/app-debug.apk.sha256 /absolute/path/to/extracted-apk/app-debug.apk; do
+    gh attestation verify "$subject" \
+      --hostname github.com \
+      --repo sambitcreate/aiden-agent \
+      --cert-identity https://github.com/sambitcreate/aiden-agent/.github/workflows/ci.yml@refs/heads/main \
+      --cert-oidc-issuer https://token.actions.githubusercontent.com \
+      --source-ref refs/heads/main \
+      --source-digest "$approved_commit" \
+      --signer-digest "$approved_commit" \
+      --deny-self-hosted-runners \
+      --predicate-type https://slsa.dev/provenance/v1 \
+      --format json
+  done
+  ```
+
+  See [`android/README.md`](../android/README.md).
+
+- **Headless server (`packages/cli/`)** — `aiden serve` is a serve-only daemon for paired phones and Macs with no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
 
 ## Verify changes
 
 ```bash
-npm test                  # full CI suite (includes lanes needing Ruby, Cargo, Playwright Chromium)
-npm run test:native       # macOS + Xcode 26+ only (Apple Foundation Models Swift tests)
+npm test                           # full CI suite (includes lanes needing Ruby, Cargo, Playwright Chromium)
+npm run test:ci-policy             # multi-ecosystem CI manifest inventory, routing, and workflow policy checks
+npm run build:native               # macOS + Xcode only (Apple Foundation Models and CUA-S1 Swift helpers)
+npm run test:native                # macOS + Xcode 26+ only (Apple Foundation Models Swift tests)
+npm run test:form-fill:native      # macOS + Xcode only (CUA-S1 form-fill Swift tests)
+npm run test:subagent-worker-smoke # Electron build + pinned subagent inference worker smoke
+npm run test:cli                   # headless server (packages/cli) keyless build and test suite
 npm run type-check
 npm run format:check      # check formatting with oxfmt (run `npm run format` to write fixes)
 npm run lint
@@ -69,7 +95,7 @@ For Playwright Electron E2E runs:
 - On macOS, run window-opening E2E suites off-screen in a Cua Space with `npm run test:e2e:space -- [playwright args]`.
 - On Linux, run under `xvfb-run --auto-servernum npm run test:e2e` (with the CI prerequisites).
 
-See [Continuous integration](ci.md) for change selection, test lanes, Electron shards, and the `CI required` gate.
+New targets across JS/TS (`package.json` + `scripts/ci-test-registry.json`), Swift (`native/*/Package.swift`), iOS UI (`ios/AidenOnTheGoUITests/*.swift`), and the CLI (`packages/cli/package.json`) are audited on Ubuntu by `npm run test:ci-policy` and must be wired into CI or allowlisted with a reason (`manual`, `manualScripts`, `manualSwiftTargets`, `manualIosUiTests`). See [Continuous integration](ci.md) for change selection, test lanes, Electron shards, manifest inventory rules, and the `CI required` gate.
 
 ## Package the app
 
