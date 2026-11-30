@@ -893,9 +893,9 @@ export interface ProcessGroupTerminator {
   finished(): Promise<ProcessGroupSettlement>;
 }
 
-export interface ProcessGroupTerminatorTimers<THandle = ReturnType<typeof setTimeout>> {
-  setTimeout(callback: () => void, ms: number): THandle;
-  clearTimeout(handle: THandle): void;
+export interface ProcessGroupTerminatorTimers {
+  setTimeout(callback: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
 }
 
 export function createProcessGroupTerminator(
@@ -904,7 +904,7 @@ export function createProcessGroupTerminator(
     killGraceMs: number;
     killConfirmMs?: number;
     probe?: ProcessGroupProbe;
-    timers?: ProcessGroupTerminatorTimers<unknown>;
+    timers?: ProcessGroupTerminatorTimers;
   },
 ): ProcessGroupTerminator {
   let requested = false;
