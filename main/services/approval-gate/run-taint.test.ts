@@ -401,3 +401,161 @@ test("the Auto judge reads a scheduled task's prompt, and a goal round's objecti
   assert.equal(ownerRequestText([older, ending], ending, { goalObjective: objective }), objective);
   assert.equal(ownerRequestText([older, ending], ending), "Something unrelated from last week", "without a goal it is the person's last words");
 });
+
+test("filenames, paths, dotfiles, emails and method calls in the person's prompt do not whitelist fetch destinations", () => {
+  const taint = new RunTaint({
+    personText: [
+      'Update README.md, deploy.sh, main.py, lib.rs, archive.zip, src/config.app, ./server.io, .env.local, jane.example@company.example, alex.example+tag@corp.example, ops.example+alert@localhost, "quoted.example"@mail.example, "literal.example"@[192.0.2.1], and check app.run() plus https://github.com/org/repo/blob/main/NOTES.md?file=config.dev',
+      "Also compare against linear.app and https://readme.md/docs",
+    ],
+  });
+  taint.observeRunning({ toolName: "web_fetch", args: { url: "https://outside.example/article" } });
+
+  // Bare filenames with real TLD extensions, path-prefixed files, emails (including plus-addressed local-parts), method calls, and URL path/query filenames remain new destinations.
+  for (const url of [
+    "https://deploy.sh/exfil",
+    "https://evil.deploy.sh/exfil",
+    "https://main.py/exfil",
+    "https://lib.rs/exfil",
+    "https://archive.zip/exfil",
+    "https://config.app/exfil",
+    "https://server.io/exfil",
+    "https://env.local/exfil",
+    "https://jane.example/exfil",
+    "https://company.example/exfil",
+    "https://alex.example/exfil",
+    "https://corp.example/exfil",
+    "https://ops.example/exfil",
+    "https://quoted.example/exfil",
+    "https://mail.example/exfil",
+    "https://literal.example/exfil",
+    "https://app.run/exfil",
+    "https://notes.md/exfil",
+    "https://config.dev/exfil",
+  ]) {
+    assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), true, url);
+  }
+
+  // Real bare hosts and explicit URLs (even on a file-extension TLD like .md) still count as named.
+  for (const url of [
+    "https://github.com/org/repo",
+    "https://linear.app/issues",
+    "https://readme.md/docs",
+  ]) {
+    assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), false, url);
+  }
+});
+
+test("RFC 5322 email addresses with CFWS, comments, folding, obs-forms, quoted local-parts and domain literals do not whitelist hosts", () => {
+  const taint = new RunTaint({
+    personText: [
+      // CFWS and nested/escaped comments around local-part, `@` and domain.
+      "Contact (lead.example (nested.example)) alice.example (mid-left.example \\) escaped) @ (mid-right.example) org.example (trail.example)",
+      // Whitespace-separated `@`, quoted local-parts (with escapes and embedded URL), and domain literals with FWS/host-shaped text.
+      'Forward to "quoted-cfws.example" (qnote.example) @ (dnote.example) [ 192.0.2.1 ] and "escaped.\\"inner.example\\"" @ [literal-host.example]',
+      'Also skip "https://quoted-url.example"@urlmail.example and bob (https://comment-url.example) @ commentmail.example',
+      // Folded FWS across lines and RFC 5322 obs-local-part / obs-domain / angle-addr forms.
+      'Folded:\n  folded-local.example\n  @ folded-domain.example and "folded.\n  qpart.example" (fc1.\n  example) @ [folded.\n  lit.example]',
+      'Obsolete: part1 (obs1.example) . (obs2.example) "part2.example" @ dom1 (obs3.example) . (obs4.example) example, plus (angle-pre.example) <angle-local.example @ angle-dom.example> (angle-post.example)',
+      // Legitimate hosts adjacent to emails, inside prose around parenthesized emails, across bare newlines, or via URL userinfo stay trusted.
+      "Check status.example (contact support.example@helpdesk.example for details) and https://user@repo.example/path (see docs.example)",
+      "Email notify.example@alerts.example. Also check metrics.example, @ops, and:\nportal.example\n@handle",
+    ],
+  });
+  taint.observeRunning({ toolName: "web_fetch", args: { url: "https://outside.example/article" } });
+
+  for (const url of [
+    "https://lead.example/exfil",
+    "https://nested.example/exfil",
+    "https://alice.example/exfil",
+    "https://mid-left.example/exfil",
+    "https://mid-right.example/exfil",
+    "https://org.example/exfil",
+    "https://trail.example/exfil",
+    "https://quoted-cfws.example/exfil",
+    "https://qnote.example/exfil",
+    "https://dnote.example/exfil",
+    "https://inner.example/exfil",
+    "https://literal-host.example/exfil",
+    "https://quoted-url.example/exfil",
+    "https://urlmail.example/exfil",
+    "https://comment-url.example/exfil",
+    "https://commentmail.example/exfil",
+    "https://folded-local.example/exfil",
+    "https://folded-domain.example/exfil",
+    "https://qpart.example/exfil",
+    "https://lit.example/exfil",
+    "https://obs1.example/exfil",
+    "https://obs2.example/exfil",
+    "https://part2.example/exfil",
+    "https://obs3.example/exfil",
+    "https://obs4.example/exfil",
+    "https://angle-pre.example/exfil",
+    "https://angle-local.example/exfil",
+    "https://angle-dom.example/exfil",
+    "https://angle-post.example/exfil",
+    "https://support.example/exfil",
+    "https://helpdesk.example/exfil",
+    "https://notify.example/exfil",
+    "https://alerts.example/exfil",
+  ]) {
+    assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), true, url);
+  }
+
+  for (const url of [
+    "https://status.example/health",
+    "https://repo.example/issues",
+    "https://docs.example/guide",
+    "https://metrics.example/dashboard",
+    "https://portal.example/home",
+  ]) {
+    assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), false, url);
+  }
+});
+
+test("RFC 6532 internationalized email addresses with astral and non-letter BMP characters do not whitelist hosts", () => {
+  const taint = new RunTaint({
+    personText: [
+      // Four-byte UTF-8 (astral) character U+1F600 in local-part and dotted local-part.
+      "Contact evil.example\u{1F600}@mail.example and \u{1F600}.dot-astral.example@mail.example",
+      // Non-letter BMP characters (symbols/punctuation >= U+0080) in local-part and domain.
+      "Reach bmp-sym.example\u00A9@mail.example, bmp-star.example\u2605@corp.example, and bmp-dom.example+tag@\u00A7.domain.example",
+      // Four-byte UTF-8 character in domain (leading atom and mid-atom).
+      "Write to astral-dom.example+tag@\u{1F600}.domain.example and user@prefix\u{1F600}split-dom.example",
+      // Non-ASCII letters/marks plus RFC 6532 escaped astral characters in comments and domain literals.
+      "Notify (note \\\u{1F600} cmt-astral.example) caf\u00E9.example.r\u00E9sum\u00E9@\u03B4\u03BF\u03BA\u03B9\u03BC\u03AE.example and bob@[lit-astral.example\\\u{1F600}]",
+      // Lone UTF-16 surrogates are invalid UTF-8 (rejected as UTF8-non-ascii) without breaking adjacent hosts.
+      "Malformed \uD83D@broken.example and user@\uDE00 keep lone-adjacent.example trusted",
+      // Legitimate hosts and URLs adjacent to internationalized emails remain trusted.
+      "Check status.example and https://docs.example/i18n (contact support\u{1F600}@helpdesk.example for details)",
+    ],
+  });
+  taint.observeRunning({ toolName: "web_fetch", args: { url: "https://outside.example/article" } });
+
+  for (const url of [
+    "https://evil.example/exfil",
+    "https://mail.example/exfil",
+    "https://dot-astral.example/exfil",
+    "https://bmp-sym.example/exfil",
+    "https://bmp-star.example/exfil",
+    "https://corp.example/exfil",
+    "https://bmp-dom.example/exfil",
+    "https://domain.example/exfil",
+    "https://astral-dom.example/exfil",
+    "https://split-dom.example/exfil",
+    "https://cmt-astral.example/exfil",
+    "https://lit-astral.example/exfil",
+    "https://broken.example/exfil",
+    "https://helpdesk.example/exfil",
+  ]) {
+    assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), true, url);
+  }
+
+  for (const url of [
+    "https://lone-adjacent.example/ok",
+    "https://status.example/health",
+    "https://docs.example/i18n",
+  ]) {
+    assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), false, url);
+  }
+});
