@@ -563,6 +563,13 @@ Two causes were fixed:
   each `AidenChatTests` test starts by resetting the fixture's holds,
   overrides and open stream.
 
+On 2026-11-30 the recurring `electronApplication.evaluate: Resulting promise was garbage collected.` Electron E2E flake (for example `tests/e2e/chat-top-bar.spec.ts:470` in Linux E2E (2/3), run 46495218569 / job 142119443579, and `setWindowWidth` in design-mode specs after relaunch) was traced to Playwright's CDP `Runtime.callFunctionOn` (`awaitPromise: true`) interacting with Node's V8 inspector interrupt dispatch:
+
+- When a main-process `evaluate` or `evaluateHandle` arrives while Electron's main process is executing a synchronous JavaScript turn (heavy right after `firstAidenWindow` resolves, as `main/index.ts` releases startup IPC admission and dynamically loads deferred background services), Node's inspector IO thread delivers it via `v8::Isolate::RequestInterrupt`. That interrupt returns to the interrupted turn before V8 drains microtasks.
+- For synchronous return values (such as `undefined` from `BrowserWindow.setSize` / `setBounds`), V8 Inspector's `ProtocolPromiseHandler` wraps the value in a new unreferenced `v8::Promise` tracked with a weak handle and queues its `.then` response microtask. An ordinary V8 GC during the remainder of the interrupted turn collects that unreferenced promise before microtasks drain and rejects the CDP call with `Promise was collected`, which Playwright rewrites to `Resulting promise was garbage collected.`
+- A Linux Cua Space probe against unmodified Aiden on Electron 43.8.4 / Playwright 1.62.1 reproduced `14/240` hits across 8 launches with raw `app.evaluate`, and `0/240` hits when execution is deferred through `setImmediate`.
+- `tests/e2e/electron-evaluate.ts` (`patchElectronEvaluate`) now wraps `app.evaluate`, `app.evaluateHandle`, and handles returned by `app.evaluateHandle` on every launch in `tests/e2e/fixtures.ts`, deferring execution into a `setImmediate`-backed Promise so libuv's immediate queue strongly roots the Promise across any interrupted turn and settles it on a clean event-loop turn. `withStartupMilestones` retains the unpatched `rawEvaluate` for startup-hang diagnostics. `tests/e2e/electron-evaluate.test.ts` covers the V8 inspector reproduction and evaluate semantics.
+
 Release workflows, signing/notarization, publication and repository protection
 settings remain unchanged. The previous draft's release-admission rewrite has
 been removed to keep release hardening separate from this CI rollout.
