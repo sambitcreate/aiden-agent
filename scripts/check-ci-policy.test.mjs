@@ -11,6 +11,8 @@ import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { AREA_NAMES } from "./ci-changes.mjs";
+import { discoverSpecs } from "./ci-e2e-shards.mjs";
+import { isDarwinDivergentE2ESpec, readE2ESpecMap } from "./ci-related-tests.mjs";
 import { PLAN_DECISIONS, REQUIRED_JOB_RULES } from "./ci-required.mjs";
 import { readPackageManifest, readRegistry, validateRegistry } from "./ci-test-registry.mjs";
 
@@ -505,7 +507,7 @@ test("Linux GUI smokes force teardown without masking startup failures", async (
 
 test("desktop E2E and unit work are sharded with independent Apple and iOS checks", async () => {
   const { jobs } = parse(await readFile(workflowUrl, "utf8"));
-  // The changes job plans the macOS shards: all five off pull requests, one or none on them.
+  // The changes job plans the macOS shards: all five off pull requests, scaled by planned Darwin runtime or none on them.
   assert.equal(jobs.e2e.strategy.matrix.shard, "${{ fromJSON(needs.changes.outputs.mac-e2e-shards) }}");
   assert.equal(jobs.e2e.name, "Electron E2E (${{ matrix.shard }}/${{ strategy.job-total }})");
   for (const step of jobs.e2e.steps.filter((entry) => String(entry.run ?? "").includes("scripts/ci-e2e-shards.mjs"))) {
@@ -536,6 +538,25 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   assert.equal(runner.run, "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --summary");
   assert.equal(runner.env.AIDEN_CI_TEST_SELECTION, "${{ runner.temp }}/ci-test-selection/ci-test-selection.json");
   assert.ok(jobs.changes.steps.some((step) => String(step.run ?? "").includes("node scripts/ci-select-tests.mjs")));
+  const changesTimingsRestoreIndex = jobs.changes.steps.findIndex(
+    (step) => step.uses?.startsWith("actions/cache/restore@") && step.with?.path === "test-results/e2e-spec-timings.json",
+  );
+  const selectionStepIndex = jobs.changes.steps.findIndex((step) => step.id === "selection");
+  assert.ok(
+    changesTimingsRestoreIndex >= 0 && changesTimingsRestoreIndex < selectionStepIndex,
+    "changes must restore recorded E2E timings before selecting tests and sizing macOS shards",
+  );
+  const e2eTimingsRestore = jobs.e2e.steps.find(
+    (step) => step.uses?.startsWith("actions/cache/restore@") && step.with?.path === "test-results/e2e-spec-timings.json",
+  );
+  assert.ok(e2eTimingsRestore, "e2e job must restore recorded E2E timings");
+  const changesTimingsRestore = jobs.changes.steps[changesTimingsRestoreIndex];
+  assert.equal(changesTimingsRestore["continue-on-error"], true);
+  assert.equal(changesTimingsRestore.uses, e2eTimingsRestore.uses);
+  assert.deepEqual(changesTimingsRestore.with, e2eTimingsRestore.with);
+  const selectionStep = jobs.changes.steps[selectionStepIndex];
+  assert.equal(selectionStep.env.AIDEN_E2E_TIMINGS, "test-results/e2e-spec-timings.json");
+  assert.equal(selectionStep.env.AIDEN_E2E_TIMINGS_PLATFORM, "darwin");
   const selectionUpload = jobs.changes.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@") && String(step.with?.path ?? "").includes("ci-test-selection.json"));
   assert.equal(selectionUpload.with.name, "${{ steps.selection.outputs.artifact }}");
   for (const name of ["unit", "e2e", "linux-e2e"]) {
@@ -544,7 +565,7 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   }
   const timingCacheKey = "e2e-spec-timings-v1-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}";
   const timingRestoreKeys = ["e2e-spec-timings-v1-${{ github.sha }}-", "e2e-spec-timings-v1-"];
-  for (const name of ["e2e", "linux-e2e", "e2e-spec-timings"]) {
+  for (const name of ["changes", "e2e", "linux-e2e", "e2e-spec-timings"]) {
     const restore = jobs[name].steps.find((step) => step.uses?.startsWith("actions/cache/restore@"));
     assert.ok(restore, `${name}: missing timing cache restore step`);
     assert.equal(restore.uses, "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", name);
@@ -651,6 +672,53 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   assert.match(manifest.scripts["test:e2e:diagnostics:production:run"], /--fail-on-flaky-tests/u);
   assert.ok(!manifest.scripts["test:e2e:diagnostics:production:run"].includes("npm run build"));
   assert.ok(!jobs.verify.steps.some((step) => step.run === "npm test"));
+  // Host-only Computer Use rounds need macOS Accessibility and Screen Recording
+  // permissions, so hosted CI must never enable AIDEN_E2E_COMPUTER_USE_HOST.
+  for (const jobName of ["e2e", "linux-e2e"]) {
+    assert.equal(jobs[jobName].env?.AIDEN_E2E_COMPUTER_USE_HOST, undefined, jobName);
+    for (const step of jobs[jobName].steps) {
+      assert.equal(step.env?.AIDEN_E2E_COMPUTER_USE_HOST, undefined, `${jobName}: ${step.name}`);
+    }
+  }
+});
+
+test("every darwin-divergent E2E spec appears in map.macos or map.hostOnly", () => {
+  const specs = discoverSpecs();
+  const map = readE2ESpecMap();
+  const covered = new Set([...(map.macos ?? []), ...(map.hostOnly ?? [])]);
+  const missing = specs.filter((spec) => isDarwinDivergentE2ESpec(spec) && !covered.has(spec));
+  assert.deepEqual(
+    missing,
+    [],
+    `Specs that skip tests or subsystem checks off darwin must appear in map.macos or map.hostOnly: ${missing.join(", ")}`,
+  );
+
+  // Synthetic fixtures verify the invariant catches skipped tests, native-helper
+  // darwin branches, and omitted Linux spread assertions while keeping shared
+  // modifier/noun branches Linux-only on pull requests.
+  const syntheticFiles = {
+    "tests/e2e/skip-darwin.spec.ts":
+      'import { test } from "./fixtures";\ntest.skip(process.platform !== "darwin", "macOS only");\ntest("x", async () => {});\n',
+    "tests/e2e/native-branch.spec.ts":
+      'import { test } from "./fixtures";\nconst entry = "./native-branch-native.ts";\ntest("x", async () => { void entry; });\n',
+    "tests/e2e/native-branch-native.ts":
+      'const mode = process.platform === "linux" ? "hidden" : "minimized";\nif (mode === "minimized") { console.log("pip"); }\n',
+    "tests/e2e/spread-darwin.spec.ts":
+      'const items = ["General", ...(process.platform === "darwin" ? ["Computer Use"] : [])];\nexport { items };\n',
+    "tests/e2e/shared-modifier.spec.ts":
+      'const mod = process.platform === "darwin" ? "Meta" : "Control";\nconst noun = process.platform === "darwin" ? "Mac" : "computer";\nexport { mod, noun };\n',
+    "tests/e2e/both-desktop.spec.ts":
+      'import { test } from "./fixtures";\ntest.skip(process.platform !== "darwin" && process.platform !== "linux", "desktop");\ntest("x", async () => {});\n',
+  };
+  const readSynthetic = (file) => {
+    if (file in syntheticFiles) return syntheticFiles[file];
+    throw new Error(`missing ${file}`);
+  };
+  assert.equal(isDarwinDivergentE2ESpec("skip-darwin.spec.ts", { readFile: readSynthetic }), true);
+  assert.equal(isDarwinDivergentE2ESpec("native-branch.spec.ts", { readFile: readSynthetic }), true);
+  assert.equal(isDarwinDivergentE2ESpec("spread-darwin.spec.ts", { readFile: readSynthetic }), true);
+  assert.equal(isDarwinDivergentE2ESpec("shared-modifier.spec.ts", { readFile: readSynthetic }), false);
+  assert.equal(isDarwinDivergentE2ESpec("both-desktop.spec.ts", { readFile: readSynthetic }), false);
 });
 
 test("Pullfrog uses immutable action source and frozen local runtime with OIDC", async () => {

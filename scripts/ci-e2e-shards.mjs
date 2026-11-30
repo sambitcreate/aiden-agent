@@ -172,6 +172,22 @@ export function specsForRunner(discovered, selection, runner) {
   return discovered.filter((file) => plan.specs.includes(file));
 }
 
+function isValidPlannedWeights(specs, plan) {
+  if (!plan || plan.scope !== "macos" || !Array.isArray(plan.specs) || plan.specs.length === 0) return false;
+  if (!plan.weights || typeof plan.weights !== "object" || Array.isArray(plan.weights)) return false;
+  if (specs.length !== plan.specs.length) return false;
+  const planned = new Set(plan.specs);
+  return specs.every((file) => planned.has(file) && Number.isFinite(plan.weights[file]) && plan.weights[file] > 0);
+}
+
+// Keep pull-request macOS shard assignment on the exact effective Darwin
+// weights that sized the macOS matrix in the changes job, even if the timing
+// cache changes or fails to restore between jobs.
+export function recordedWeightsForRunner(specs, selection, runner, fallbackRecorded = {}) {
+  if (runner !== "macos" || !isValidPlannedWeights(specs, selection?.macE2E)) return fallbackRecorded;
+  return Object.fromEntries(specs.map((file) => [file, selection.macE2E.weights[file]]));
+}
+
 export function readTestSelection(filePath = process.env.AIDEN_CI_TEST_SELECTION) {
   if (!filePath) return null;
   try {
@@ -192,10 +208,11 @@ function writeShardTimings(reportPath, outputPath) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const selection = readTestSelection();
-  const specs = specsForRunner(discoverSpecs(), selection, process.env.AIDEN_E2E_RUNNER);
+  const runner = process.env.AIDEN_E2E_RUNNER;
+  const specs = specsForRunner(discoverSpecs(), selection, runner);
   const { shard, args, empty } = shardArguments(specs, process.argv[2], {
-    recorded: loadRecordedWeights(),
-    allowEmpty: selection?.e2e?.mode === "related",
+    recorded: recordedWeightsForRunner(specs, selection, runner, loadRecordedWeights()),
+    allowEmpty: selection?.e2e?.mode === "related" || (runner === "macos" && selection?.macE2E?.scope === "macos"),
   });
   if (process.argv[3] === "--list") {
     process.stdout.write(`${JSON.stringify(shard, null, 2)}\n`);
