@@ -88,7 +88,13 @@ export async function createCliRemoteChats(agentDir: string, daemon: ReturnType<
   // chat is history only, as on the desktop, so a device keeps its own audience
   // (which has no notice record) and every write there is refused.
   const botAudience = (deviceId: string) => bots.legacyChatsAllowed() ? CLI_BOT_OWNER_AUDIENCE_ID : deviceId;
-  const chats = new AidenRemoteChatService({ application, chatStore: daemon.chatStore, generation: daemon.llmClient,
+  const chats = new AidenRemoteChatService({ application,
+    chatStore: {
+      get: (id) => daemon.chatStore.getWithImageReferences(id),
+      readImage: (sha256, size) => daemon.chatStore.readImage(sha256, size),
+      appendMessage: (id, message, meta) => daemon.chatStore.appendMessage(id, message, meta),
+    },
+    generation: daemon.llmClient,
     streams, models: modelService, bots: bots.botStore, botMutations: bots.legacyChatMutations,
     isFolderWorkspace: async (workspaceId) => analyticsWorkspaceKind(await workspace.configStore.getWorkspace(workspaceId)) !== "none",
     // Refused before the message is kept, so the same key runs once the folder is back (desktop parity).
@@ -130,7 +136,7 @@ export async function createCliRemoteChats(agentDir: string, daemon: ReturnType<
     idempotency, persistIdempotency, activeChatIds: () => daemon.activity.snapshot().activeChatIds,
     // Row state, unread, triage and live-run times: the summaries' `inbox-signals-v1` fields, as on the desktop.
     activitySnapshot: () => daemon.activity.snapshot(),
-    readMarkers: { snapshot: () => readMarkers.snapshot(), markRead: async (chatId, throughMessageId) => markChatReadThrough(readMarkers, await daemon.chatStore.get(chatId), throughMessageId) },
+    readMarkers: { snapshot: () => readMarkers.snapshot(), markRead: async (chatId, throughMessageId) => markChatReadThrough(readMarkers, await daemon.chatStore.getWithImageReferences(chatId), throughMessageId) },
     triage,
     runTimes: (chatId) => liveRunAttention(chatId, daemon.runs),
     // Plain forks only: the daemon has no summarizer, so it never advertises chat-fork-summary-v1.
