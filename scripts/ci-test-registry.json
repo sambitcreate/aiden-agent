@@ -328,7 +328,6 @@
         "main/services/transcription-core.test.ts",
         "main/services/usage-store-core.test.ts",
         "main/services/web-search-auth-reuse.test.ts",
-        "main/services/web-search-bounded-text.test.ts",
         "main/services/web-search-core.test.ts",
         "main/services/web-search-credential-core.test.ts",
         "main/services/web-search-exa-core.test.ts",
@@ -1969,6 +1968,10 @@
     {
       "file": "main/services/create-images/run-ledger.perf.test.ts",
       "reason": "Timing budget; run on demand with npm run test:create-images:perf."
+    },
+    {
+      "file": "main/services/memory-store.perf.test.ts",
+      "reason": "Timing budget; run on demand with npm run test:memory:perf."
     },
     {
       "file": "scripts/stt-smoke.test.ts",
