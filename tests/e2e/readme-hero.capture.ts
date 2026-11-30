@@ -27,85 +27,116 @@ const HEIGHT = 945;
 const GEMINI_MODEL = "Gemini 4 Neon";
 const GEMINI_MODEL_ID = "gemini-4-neon";
 
-const INFOGRAPHIC = `<style>
-  :root{color-scheme:light;--ink:#1d1d1f;--sub:#6e6e73;--line:#e8e8ed;--card:#fbfbfd;--blue:#0071e3;--teal:#30b0c7;--sand:#d9c7a7}
+const CUP_STUDIO = `<style>
+  :root{color-scheme:light;--ink:#1d1d1f;--sub:#6e6e73;--line:#e8e8ed;--card:#fbfbfd;--sleeve:#2f5d50;--glow:rgba(47,93,80,.14)}
   *{box-sizing:border-box}
   body{margin:0;font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;color:var(--ink);background:transparent}
-  .wrap{padding:18px 20px 16px;border-radius:18px;background:var(--card)}
-  .top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+  .wrap{display:grid;grid-template-columns:230px 1fr;gap:22px;padding:18px 22px 16px;border-radius:18px;background:var(--card)}
+  .stage{position:relative;display:grid;place-items:center;height:250px;border-radius:16px;background:radial-gradient(circle at 50% 62%,var(--glow),transparent 68%);transition:background .5s}
+  .stage svg{width:170px;height:226px;overflow:visible}
+  .sleeve-base{fill:var(--sleeve);transition:fill .45s cubic-bezier(.2,.8,.2,1)}
+  .steam path{fill:none;stroke:#c7c7cc;stroke-width:3;stroke-linecap:round;opacity:.0;animation:rise 3.2s ease-in-out infinite}
+  .steam path:nth-child(2){animation-delay:1s}.steam path:nth-child(3){animation-delay:2s}
+  @keyframes rise{0%{transform:translateY(10px);opacity:0}35%{opacity:.85}100%{transform:translateY(-14px);opacity:0}}
+  @media (prefers-reduced-motion:reduce){.steam path{animation:none;opacity:.7}}
   .eyebrow{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--sub)}
-  h2{margin:2px 0 0;font-size:21px;letter-spacing:-.02em;font-weight:650}
+  h2{margin:2px 0 2px;font-size:22px;letter-spacing:-.02em;font-weight:650}
+  .tag{margin:0;color:var(--sub)}
+  .label{margin:16px 0 7px;font-size:11px;font-weight:600;color:var(--sub);letter-spacing:.02em}
+  .swatches{display:flex;gap:10px}
+  .swatches button{width:30px;height:30px;border-radius:50%;border:0;cursor:pointer;box-shadow:inset 0 0 0 1px rgba(0,0,0,.08);transition:transform .2s}
+  .swatches button:hover{transform:scale(1.08)}
+  .swatches button[aria-pressed=true]{box-shadow:0 0 0 2px #fff,0 0 0 4px var(--sleeve)}
   .seg{display:inline-flex;padding:2px;border-radius:9px;background:#ececf0}
-  .seg button{border:0;background:transparent;font:inherit;font-size:12px;padding:4px 11px;border-radius:7px;color:var(--sub);cursor:pointer}
+  .seg button{border:0;background:transparent;font:inherit;font-size:12px;padding:4px 12px;border-radius:7px;color:var(--sub);cursor:pointer}
   .seg button[aria-pressed=true]{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
-  .grid{display:grid;grid-template-columns:1.25fr 1fr;gap:18px;margin-top:16px;align-items:center}
-  .big{font-size:40px;font-weight:650;letter-spacing:-.03em;line-height:1}
-  .delta{display:inline-block;margin-left:6px;font-size:12px;color:#248a3d;font-weight:600}
-  .bars{margin-top:14px;display:grid;gap:9px}
-  .row{display:grid;grid-template-columns:72px 1fr 54px;align-items:center;gap:10px;cursor:default}
-  .row span:first-child{color:var(--sub)}
-  .track{height:10px;border-radius:99px;background:#efeff3;overflow:hidden}
-  .fill{height:100%;border-radius:99px;background:var(--blue);width:0;transition:width .6s cubic-bezier(.2,.8,.2,1),opacity .2s}
-  .row:hover .fill{opacity:.75}
-  .val{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
-  .ringbox{display:flex;align-items:center;gap:14px;justify-content:center}
-  .legend{display:grid;gap:6px;font-size:12px}
-  .legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
-  .foot{display:flex;align-items:center;justify-content:space-between;margin-top:16px;padding-top:12px;border-top:1px solid var(--line);color:var(--sub);font-size:12px}
+  .foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:18px;padding-top:12px;border-top:1px solid var(--line);color:var(--sub);font-size:12px}
+  .votes{display:flex;align-items:center;gap:8px}
+  .faces{display:flex}
+  .faces span{width:22px;height:22px;margin-left:-6px;border-radius:50%;border:2px solid var(--card);display:grid;place-items:center;font-size:9px;font-weight:700;color:#fff}
+  .faces span:first-child{margin-left:0}
   .cta{border:0;border-radius:99px;background:var(--ink);color:#fff;font:inherit;font-size:12px;font-weight:600;padding:6px 13px;cursor:pointer}
 </style>
 <div class="wrap">
-  <div class="top">
-    <div><div class="eyebrow">Northwind Coffee · Q3</div><h2>Cold brew carried the quarter</h2></div>
-    <div class="seg" role="group" aria-label="Metric"><button aria-pressed="true" data-m="rev">Revenue</button><button aria-pressed="false" data-m="ord">Orders</button></div>
+  <div class="stage">
+    <svg viewBox="0 0 200 260" role="img" aria-label="Holiday cup preview">
+      <defs>
+        <clipPath id="cup"><path d="M38 70 H162 L148 246 Q147 252 140 252 H60 Q53 252 52 246 Z"/></clipPath>
+        <pattern id="p-snow" width="26" height="26" patternUnits="userSpaceOnUse"><g stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".55"><path d="M13 6v14M7 9.5l12 7M7 16.5l12-7"/></g></pattern>
+        <pattern id="p-stars" width="22" height="22" patternUnits="userSpaceOnUse"><path d="M11 5l1.6 3.6 3.9.4-2.9 2.6.8 3.9L11 13.6 7.6 15.5l.8-3.9-2.9-2.6 3.9-.4z" fill="#fff" opacity=".5"/></pattern>
+        <pattern id="p-stripes" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><rect width="6" height="14" fill="#fff" opacity=".28"/></pattern>
+      </defs>
+      <g class="steam"><path d="M82 40c-8-10 8-16 0-28"/><path d="M100 42c-8-10 8-16 0-28"/><path d="M118 40c-8-10 8-16 0-28"/></g>
+      <path d="M38 70 H162 L148 246 Q147 252 140 252 H60 Q53 252 52 246 Z" fill="#f6f2eb"/>
+      <g clip-path="url(#cup)">
+        <rect class="sleeve-base" x="20" y="118" width="160" height="82"/>
+        <rect id="pattern" x="20" y="118" width="160" height="82" fill="url(#p-snow)"/>
+      </g>
+      <circle cx="100" cy="159" r="17" fill="#f6f2eb"/>
+      <text x="100" y="165" text-anchor="middle" font-size="17" font-weight="700" fill="var(--sleeve)" style="transition:fill .45s">N</text>
+      <rect x="30" y="56" width="140" height="18" rx="9" fill="#e9e3d8"/>
+      <rect x="58" y="47" width="84" height="13" rx="6.5" fill="#e1dacd"/>
+    </svg>
   </div>
-  <div class="grid">
-    <div>
-      <div><span class="big" id="big">$1.28M</span><span class="delta" id="delta">▲ 14% vs Q2</span></div>
-      <div class="bars" id="bars"></div>
+  <div>
+    <div class="eyebrow">Northwind Coffee · Holiday cup</div>
+    <h2 id="name">Evergreen</h2>
+    <p class="tag" id="tag">Pine green with falling snow. Calm on the shelf, loud in photos.</p>
+    <div class="label">Colorway</div>
+    <div class="swatches" role="group" aria-label="Colorway">
+      <button aria-label="Evergreen" aria-pressed="true" data-c="evergreen" style="background:#2f5d50"></button>
+      <button aria-label="Cranberry" aria-pressed="false" data-c="cranberry" style="background:#a3324a"></button>
+      <button aria-label="Maple" aria-pressed="false" data-c="maple" style="background:#c0763a"></button>
+      <button aria-label="Midnight" aria-pressed="false" data-c="midnight" style="background:#24304f"></button>
     </div>
-    <div class="ringbox">
-      <svg width="132" height="132" viewBox="0 0 42 42" aria-label="Drink mix">
-        <circle cx="21" cy="21" r="15.9" fill="none" stroke="#efeff3" stroke-width="5"/>
-        <circle cx="21" cy="21" r="15.9" fill="none" stroke="var(--blue)" stroke-width="5" stroke-dasharray="41 59" stroke-dashoffset="25" stroke-linecap="round"/>
-        <circle cx="21" cy="21" r="15.9" fill="none" stroke="var(--teal)" stroke-width="5" stroke-dasharray="26 74" stroke-dashoffset="-17" stroke-linecap="round"/>
-        <circle cx="21" cy="21" r="15.9" fill="none" stroke="var(--sand)" stroke-width="5" stroke-dasharray="29 71" stroke-dashoffset="-44" stroke-linecap="round"/>
-        <text x="21" y="20.5" text-anchor="middle" font-size="6" font-weight="650" fill="#1d1d1f">26%</text>
-        <text x="21" y="26" text-anchor="middle" font-size="2.6" fill="#6e6e73">cold brew</text>
-      </svg>
-      <div class="legend"><div><i style="background:var(--blue)"></i>Espresso 41%</div><div><i style="background:var(--teal)"></i>Cold brew 26%</div><div><i style="background:var(--sand)"></i>Tea &amp; other 33%</div></div>
+    <div class="label">Sleeve pattern</div>
+    <div class="seg" role="group" aria-label="Sleeve pattern"><button aria-pressed="true" data-p="snow">Snow</button><button aria-pressed="false" data-p="stars">Stars</button><button aria-pressed="false" data-p="stripes">Stripes</button></div>
+    <div class="foot">
+      <div class="votes"><div class="faces"><span style="background:#2f5d50">JR</span><span style="background:#c0763a">AM</span><span style="background:#5e5ce6">KT</span><span style="background:#a3324a">LO</span></div><span id="votes">7 of 9 baristas picked Evergreen</span></div>
+      <button class="cta" id="cta">Send to team vote</button>
     </div>
   </div>
-  <div class="foot"><span id="note">Pacific led all three months.</span><button class="cta" id="cta">Drill into Pacific</button></div>
 </div>
 <script>
-  const data = {
-    rev: { big: "$1.28M", delta: "▲ 14% vs Q2", fmt: (v) => "$" + v + "K", rows: [["Pacific", 592], ["Mountain", 363], ["Northeast", 329]] },
-    ord: { big: "214K", delta: "▲ 9% vs Q2", fmt: (v) => v + "K", rows: [["Pacific", 96], ["Mountain", 61], ["Northeast", 57]] },
+  const ways = {
+    evergreen: ["Evergreen", "#2f5d50", "Pine green with falling snow. Calm on the shelf, loud in photos.", "7 of 9 baristas picked Evergreen"],
+    cranberry: ["Cranberry", "#a3324a", "Deep berry red that pairs with the gingerbread cold brew.", "2 of 9 baristas picked Cranberry"],
+    maple: ["Maple", "#c0763a", "Warm amber for the maple oat cortado.", "No votes yet. Be the first."],
+    midnight: ["Midnight", "#24304f", "Navy and starlight for late-night lines.", "No votes yet. Be the first."],
   };
-  const bars = document.getElementById("bars");
-  function draw(key) {
-    const d = data[key];
-    document.getElementById("big").textContent = d.big;
-    document.getElementById("delta").textContent = d.delta;
-    const max = Math.max(...d.rows.map((r) => r[1]));
-    bars.innerHTML = d.rows.map(([name, v]) => '<div class="row" title="' + name + ': ' + d.fmt(v) + '"><span>' + name + '</span><div class="track"><div class="fill" data-w="' + (v / max) * 100 + '"></div></div><span class="val">' + d.fmt(v) + "</span></div>").join("");
-    requestAnimationFrame(() => bars.querySelectorAll(".fill").forEach((el) => { el.style.width = el.dataset.w + "%"; }));
-    document.querySelectorAll(".seg button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.m === key)));
-  }
-  document.querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => draw(b.dataset.m)));
-  document.getElementById("cta").addEventListener("click", () => window.aiden && window.aiden.sendPrompt("Break down Pacific revenue by store"));
-  draw("rev");
+  const root = document.documentElement.style;
+  function pick(group, attr, value) { document.querySelectorAll("[" + attr + "]").forEach((b) => b.setAttribute("aria-pressed", String(b.getAttribute(attr) === value))); }
+  document.querySelectorAll("[data-c]").forEach((b) => b.addEventListener("click", () => {
+    const [name, color, tag, votes] = ways[b.dataset.c];
+    root.setProperty("--sleeve", color);
+    root.setProperty("--glow", color + "26");
+    document.getElementById("name").textContent = name;
+    document.getElementById("tag").textContent = tag;
+    document.getElementById("votes").textContent = votes;
+    pick("c", "data-c", b.dataset.c);
+  }));
+  document.querySelectorAll("[data-p]").forEach((b) => b.addEventListener("click", () => {
+    document.getElementById("pattern").setAttribute("fill", "url(#p-" + b.dataset.p + ")");
+    pick("p", "data-p", b.dataset.p);
+  }));
+  document.getElementById("cta").addEventListener("click", () => window.aiden && window.aiden.sendPrompt("Post the " + document.getElementById("name").textContent + " cup to the team vote"));
 </script>`;
 
-const PORTLAND_PLAN = `<Visual title="Portland opening plan">
-  <Row gap={3}>
-    <Stat label="Opening day" value="Dec 12" format="text" />
-    <Stat label="Ready" value={0.68} format="percent" />
-    <Stat label="Baristas hired" value={7} caption="of 9" />
+const OPENING_DAY = `<Visual title="Portland opening day" state={{playlist: "jazz"}}>
+  <Row gap={2} wrap>
+    <Badge color="blue" icon="calendar">Sat, Dec 12</Badge>
+    <Badge color="green" icon="map-pin">Alberta St</Badge>
+    <Badge color="warning" icon="sparkles">First 100 cortados free</Badge>
   </Row>
-  <Progress value={68} max={100} label="Launch readiness" />
-  <Checklist items={[{label:"Sign the Alberta St lease", done:true},{label:"Install the espresso line", done:true},{label:"Health inspection", done:false},{label:"Soft open for neighbors", done:false}]} />
+  <Grid columns={3} gap={2} minWidth={120}>
+    <Card tone="accent"><Icon name="coffee" /><Text weight="strong">Free cortados</Text><Text size="small" tone="secondary">7 to 9 am</Text></Card>
+    <Card tone="warning"><Icon name="sparkles" /><Text weight="strong">Latte art throwdown</Text><Text size="small" tone="secondary">Winner names a drink</Text></Card>
+    <Card tone="green"><Icon name="music" /><Text weight="strong">Trio on the patio</Text><Text size="small" tone="secondary">4 pm till close</Text></Card>
+  </Grid>
+  <Timeline items={[{time:"6:30 am", title:"Crew huddle", description:"Dial in the new grinder"},{time:"7:00 am", title:"Doors open", description:"Neighbors first, cardamom buns warm"},{time:"11:00 am", title:"Latte art throwdown"},{time:"4:00 pm", title:"Live trio"}]} />
+  <Checklist items={[{label:"Grinder dialed in", done:true},{label:"Window decals up", done:true},{label:"Pastry pre-order confirmed", done:true},{label:"Patio heaters on", done:false}]} />
+  <Callout color="blue" title="Rain plan">The trio moves inside by the window bar.</Callout>
+  <Segmented bind="playlist" label="Shop playlist" options={[{value:"jazz",label:"🎷 Jazz"},{value:"indie",label:"🎸 Indie"},{value:"lofi",label:"🌧️ Lo-fi"}]} />
 </Visual>`;
 
 type Scripted = { prompt: string; title: string; reply: string; calls?: { name: string; arguments: Record<string, unknown> }[] };
@@ -121,22 +152,22 @@ const EMAIL_CHAT: Scripted = {
   reply: "Here's a short draft: \"The holiday menu is here: a maple oat cortado, gingerbread cold brew, and the return of the cardamom bun. Members get first sips this Friday.\"",
 };
 const PORTLAND_CHAT: Scripted = {
-  prompt: "Where are we on the Portland store opening?",
+  prompt: "Plan a fun opening day for the Portland store.",
   title: "Portland store opening",
-  reply: "We're about two thirds ready for December 12. The inspection is the next blocker.",
-  calls: [{ name: "render_ui", arguments: { title: "Portland opening plan", markup: PORTLAND_PLAN } }],
+  reply: "Here's the run of show for December 12: free cortados at the door, a latte art throwdown before lunch, and a trio on the patio to close.",
+  calls: [{ name: "render_ui", arguments: { title: "Portland opening day", markup: OPENING_DAY } }],
 };
 const SUPPLIER_PROMPT = "Compare espresso supplier quotes";
 const SUPPLIER_TITLE = "Compare espresso supplier quotes";
 const HERO_CHAT: Scripted = {
-  prompt: "Pull Q3 from sales.csv and make me an infographic I can share with the team.",
-  title: "Q3 sales review",
-  reply: "Q3 revenue rose 14% to $1.28M. Pacific led every month, and cold brew is now a quarter of what we sell. Toggle Orders to see volume.",
-  calls: [{ name: "render_artifact", arguments: { title: "Q3 at a glance", layout: "wide", html: INFOGRAPHIC } }],
+  prompt: "Mock up the holiday cup so the team can play with colorways before we vote.",
+  title: "Holiday cup design",
+  reply: "Here's a cup you can play with. Evergreen with snow is the early favorite, and it photographs well in the Alberta St windows. Try a colorway, then send your pick to the team vote.",
+  calls: [{ name: "render_artifact", arguments: { title: "Holiday cup studio", layout: "wide", html: CUP_STUDIO } }],
 };
 
 test.use({ workspaceSeed: [WORKSPACE, "Personal"], lmStudioCatalog: ["Qwen3 Coder 30B"] });
-test.setTimeout(PAIR ? 900_000 : 240_000);
+test.setTimeout(PAIR ? 1_500_000 : 240_000);
 
 async function newChat(page: Page, workspace: "northwind" | "notes"): Promise<void> {
   await page.getByRole("button", { name: "New Agent", exact: true }).click();
@@ -154,7 +185,6 @@ test("README hero: desktop window", async ({ aiden }) => {
 
   const { page, app, lmStudio, workspaceDir } = aiden;
   await mkdir(path.join(workspaceDir, "quotes"), { recursive: true });
-  await writeFile(path.join(workspaceDir, "sales.csv"), "month,region,revenue\nJul,Pacific,182000\n");
   await writeFile(path.join(workspaceDir, "README.md"), "# Northwind Coffee\n");
   await setDisplayWidth(app, WIDTH);
   await app.evaluate(({ BrowserWindow }, size) => {
@@ -195,9 +225,9 @@ test("README hero: desktop window", async ({ aiden }) => {
 
   // Keep the Portland plan in Artifacts, which opens the Artifacts tab beside the chat.
   await waitForToastsToClear(page);
-  await page.getByRole("button", { name: "Actions for Portland opening plan" }).click();
+  await page.getByRole("button", { name: "Actions for Portland opening day" }).click();
   await page.getByRole("menuitem", { name: "Keep in Artifacts" }).click();
-  await expect(page.getByRole("tabpanel", { name: "Artifacts" }).getByRole("figure", { name: "Portland opening plan" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Artifacts" }).getByRole("figure", { name: "Portland opening day" })).toBeVisible();
   await waitForToastsToClear(page);
 
   // A chat that is still working: its reply streams in and never finishes.
@@ -208,7 +238,7 @@ test("README hero: desktop window", async ({ aiden }) => {
   supplier.push("Reading the three quotes. So far Ridgeline is cheapest per kilo, but ");
   await expect(page.getByRole("button", { name: "Stop generating" })).toBeVisible();
 
-  // The hero chat: an interactive HTML infographic.
+  // The hero chat: a playable HTML cup designer.
   await newChat(page, "northwind");
   lmStudio.answerToolFreeCompletions!(HERO_CHAT.prompt, HERO_CHAT.title);
   const hero = lmStudio.enqueueToolScenario!({ prompt: HERO_CHAT.prompt, calls: HERO_CHAT.calls!, finalText: HERO_CHAT.reply });
@@ -216,10 +246,15 @@ test("README hero: desktop window", async ({ aiden }) => {
   await expect(page.getByText(HERO_CHAT.reply, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
   expect(hero.error).toBeUndefined();
   await expect(page.getByRole("button", { name: "Stop generating" })).toBeHidden();
-  await expect(page.locator('iframe[title="Q3 at a glance"]')).toBeVisible();
+  await expect(page.locator('iframe[title="Holiday cup studio"]')).toBeVisible();
   await waitForToastsToClear(page);
 
   if (PAIR) await pairPhone(page);
+
+  // Show the kept opening-day visual in the side panel's Artifacts tab.
+  const keptVisual = page.getByRole("tabpanel", { name: "Artifacts" }).getByRole("figure", { name: "Portland opening day" });
+  if (!(await keptVisual.isVisible())) await page.getByRole("button", { name: "Artifacts", exact: true }).last().click();
+  await expect(keptVisual).toBeVisible();
 
   // Choose Gemini 4 Neon for the next message, then show the model list.
   const modelButton = page.getByRole("button", { name: /^Selected model: .+\. Choose a model\.$/u });
@@ -228,7 +263,7 @@ test("README hero: desktop window", async ({ aiden }) => {
   await page.getByPlaceholder("Filter models…").fill(GEMINI_MODEL);
   await page.getByRole("option", { name: new RegExp(GEMINI_MODEL, "u") }).first().click();
   await expect(modelButton).toHaveAccessibleName(new RegExp(GEMINI_MODEL, "u"));
-  await page.locator('iframe[title="Q3 at a glance"]').evaluate((node) => node.scrollIntoView({ block: "start" }));
+  await page.locator('iframe[title="Holiday cup studio"]').evaluate((node) => node.scrollIntoView({ block: "start" }));
   await page.mouse.move(900, 300);
   await page.mouse.wheel(0, -90);
   await modelButton.click();
@@ -245,6 +280,11 @@ test("README hero: desktop window", async ({ aiden }) => {
     }
   }, GEMINI_MODEL_ID);
   await page.screenshot({ path: path.join(OUTPUT_DIR, "desktop-content.png") });
+  // Keep the supplier chat running until the phone screenshot is taken, so both halves show it in progress.
+  if (PAIR) {
+    const shot = path.join(OUTPUT_DIR, "phone-done");
+    for (let tick = 0; tick < 300 && !(await access(shot).then(() => true, () => false)); tick += 1) await page.waitForTimeout(2_000);
+  }
   // Let the working chat finish so the app can shut down.
   supplier.push("Ridgeline is the pick.");
   supplier.finish();
@@ -261,7 +301,7 @@ async function pairPhone(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Enable and show code" }).click();
   await page.waitForTimeout(3_000);
   // Name the demo computer neutrally. Pairing codes expire after five minutes, so hand
-  // out a fresh setup code (and full payload) every minute until the phone is paired.
+  // out a fresh setup code (and full payload) every four minutes until the phone is paired.
   await page.evaluate(() => (window as unknown as AidenIpcWindow).aidenAPI.ipc.invoke("remote:setDisplayName", "Studio Mac"));
   await writeFile(path.join(OUTPUT_DIR, "pairing.txt"), await page.locator("body").innerText());
   await page.screenshot({ path: path.join(OUTPUT_DIR, "pairing.png") });
@@ -270,13 +310,13 @@ async function pairPhone(page: Page): Promise<void> {
     const snapshot = await (window as unknown as AidenIpcWindow).aidenAPI.ipc.invoke("remote:get") as { devices?: unknown[] };
     return (snapshot.devices?.length ?? 0) > 0;
   });
-  for (let minute = 0; minute < 20 && !(await isPaired()); minute += 1) {
+  for (let round = 0; round < 5 && !(await isPaired()); round += 1) {
     const pairing = await page.evaluate(() => (window as unknown as AidenIpcWindow).aidenAPI.ipc.invoke("remote:beginPairing", "lan")) as {
       qrPayload?: string; manualCode?: string; endpoint?: string;
     };
     await writeFile(path.join(OUTPUT_DIR, "pairing-code.txt"), `${pairing.manualCode ?? ""}\n${pairing.endpoint ?? ""}\n`);
     await writeFile(path.join(OUTPUT_DIR, "pairing-payload.txt"), pairing.qrPayload ?? "");
-    for (let tick = 0; tick < 30 && !(await isPaired()); tick += 1) await page.waitForTimeout(2_000);
+    for (let tick = 0; tick < 120 && !(await isPaired()); tick += 1) await page.waitForTimeout(2_000);
   }
   expect(await isPaired()).toBe(true);
   await page.keyboard.press("Escape");
