@@ -1510,4 +1510,159 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-Not built yet. The builder records the merged 5b head, the probes' results, every deviation by task, the E2E runs and flakes, and the final counts here, as 5b's As built does.
+Built 2026-11-29 on `t3/design-mode-v2-p5c`, in TDD order, by parallel builders on separate files. Each wave was committed by the lead:
+- `85eeed2c6`: Tasks 1, 8 and 11.
+- `f008be255`: Tasks 2–4 and Task 5's main side.
+- `6e9a254ef`: Task 9 and Task 5's renderer side.
+- `a0b12fea6`: Tasks 6, 7 and 10.
+- `467605245`: Task 14's docs.
+- `b71d2c9b2`: Task 12.
+
+`origin/t3/design-mode-v2-p5b` was merged at `15121a41b`, which holds 5a's S286, in `6dfc36c50`. Its two conflicts were resolved by union:
+- `docs/plans/README.md`: 5b's PR #1019 row and bullet, plus 5c's.
+- `renderer/design/design-element-chips.test.tsx`: 5c's directions and adopt chip tests, plus 5a's S286 adversarial test.
+
+After the merge, the two duplicate-name chip tests that needed S286 pass.
+
+### Probes
+
+- **Probe 1 (macOS, host).** `open(O_RDWR | O_NONBLOCK | O_NOFOLLOW_ANY)` gave:
+  - a real file opens, and `fstat` gives `nlink 2` while it has a hard link;
+  - through a linked parent: `ELOOP`;
+  - on a link: `ELOOP`;
+  - on a folder: `EISDIR`.
+- **Probe 2 (Linux, Space).** On gVisor (Linux 4.19), with the routes folder held, `open("/proc/self/fd/17/real.tsx", O_RDWR | O_NONBLOCK | O_NOFOLLOW)` opens the real file (ino 119342, nlink 1), and on a link gives `ELOOP`. After the held folder is renamed away and a new folder is put at its path, the same open still reaches the held inode (119342, old bytes); the new folder's file is ino 119345.
+- **Probe 3 (Vite HMR, Space).** Against Vite on the `design-live-routes` fixture, four steps each logged one `hmr update /src/routes/pricing.tsx` and reached the page within one 250 ms sample, with no error overlay at any point:
+  - a write at 0 then `ftruncate` (936 → 76 bytes, same inode);
+  - the same write through the held folder's `/proc/self/fd` path;
+  - two plain `writeFile`s.
+
+### Deviations, by task
+
+- **Task 1.**
+  - `app-directions.ts` also exports `stripVariant` and `isOriginalPath`.
+  - The code was written before its tests (the tests then covered every branch).
+- **Task 2.**
+  - `adoptOwners` accepts a null walk (answering `no-file`).
+  - It refuses `not-direction` and `too-many` before the walk.
+  - It lists the adopted direction first.
+- **Task 3.**
+  - `rewriteConfinedFile` has a `PositionalWrite` type for its tests-only `handleWrite` hook.
+  - Errors map as follows:
+    - `EMLINK` → link;
+    - `ENXIO` and `EOPNOTSUPP` → not-regular;
+    - `ENOTDIR` → missing;
+    - a missing folder → io;
+    - a write that makes no progress → io with `touched`.
+  - `checkAbsent` answers io for a link at the file and `exists` for a folder there.
+- **Task 4.**
+  - **S365:** a gate refusal, or a `lockAll` throw, on an adopt record's undo or redo drops the record and broadcasts an `io` failure.
+  - **S366:** an undo whose restore of the original failed after it touched the file writes `after` back through the same handle, and otherwise names the file in `unrestored`.
+  - `ReadResult` is exported.
+  - Task 5's ledger test spies on `PageFileLedger.prototype.reconcile`.
+  - The two-adopts test uses two workspace ids.
+- **Task 5.**
+  - **S357:** an edit with no undo step of its own moves the remembered history entry to its new object, so `undoIfTop` still knows Adopt's step.
+  - `redonePages` holds route keys only.
+  - The test uses a person-step removal, then ⌘Z and ⇧⌘Z.
+  - Round 5's m2 is built: a person step fetched before its announcement gets its entry through `historyAfter`, with a test.
+- **Task 6.**
+  - **S360:** a tests-only `pageRewrite {race, handleWrite}` dependency passes `rewriteConfinedFile`'s hooks to Adopt and the ledger, so the real function always runs.
+  - **S361:** a direction that `beforeWrite` can't re-read re-plans, as a changed digest does.
+  - **S362:** each `expect` string is capped at 4096 characters.
+  - `moved` is checked right after `liveChat`, before the writable-workspace check (S355's "before any read").
+  - `beforeWrite` also re-checks both flags.
+  - Anything thrown under the locks is rolled back under those locks and answers `io`.
+  - A Bot chat rejects, as the other page-file handlers do.
+  - The plan handler maps `moved`, which it can't produce, to `unavailable`.
+  - A non-adopted direction's `trashed[].route` is its set member's route.
+  - Route keys follow `shownAppRoutes`.
+  - The handler's refusal table covers:
+    - `locked` (4 ways), `config-router`, `no-file`, `several-files`, `convention`, `special-files`;
+    - `not-regular` (2 ways), both `too-large` cases, `relative-imports` and `route-literal`.
+    
+    `dynamic`, `layout`, `truncated` and `io` are covered by the core tests.
+  - An existing temp-file read in `design-canvas.test.ts` got its missing rule annotation.
+- **Task 7.** As planned. The IPC and preload contracts needed no change, because the `designCanvas:` prefix covers both invokes.
+- **Task 8.**
+  - `joinAppVariant` refuses `locked` for a locked joining frame, and answers `not-found` for a frame that isn't an app frame on the page.
+  - It joins to `variantRootOf`.
+  - `views` counts only same-page frames of the original's path.
+  - A written route joins only when the set root it finds is unlocked and shows the same path.
+  - An artboard only grows downward.
+- **Task 9.**
+  - The long-title check is on the tooltip and the entry, not the label.
+  - The announcements read:
+    - "Added <label> to your message";
+    - "<label> is already in your message";
+    - "Replaced the earlier Adopt chip with <label>".
+  - An `n` outside 2–9 is written as 0.
+  - `addAdoptChip`'s `reason` is typed `DesignAdoptRefusal`.
+- **Task 10.**
+  - **S367:** Explore's composer focus moves in More's `onCloseAutoFocus`, because the open modal menu hides the composer. `onExplore` returns whether a chip was added.
+  - **S368:** a success's toast has three forms:
+    - with Undo;
+    - with "Press ⌘Z to undo." when the wait timed out, the step isn't on top, or the reply is only scope-current;
+    - "… The other directions are in the Trash." once the scope has ended.
+    
+    Undo is decided in the pending watch against a committed `historyTop`. Esc during the confirm's flush sends nothing.
+  - **S369:** `AdoptState` has an optional `focus` counter, and the node context's Adopt fields are optional.
+  - More uses one virtual `PopoverAnchor` for every layer.
+  - A confirm click moves focus to Cancel, because the confirm button is disabled while adopting.
+  - The header Adopt button is first in the header.
+  - Refusals with Adopt-specific sentences: `special-files`, `relative-imports`, `route-literal`, `too-large`, `locked` and `io`. A redo's `unrestored` reads "Adopt couldn't finish. X couldn't be put back as it was.", because the outcome doesn't say which file is the original.
+  - Round 5's m1 is built: `adoptOpener` syncs from `adoptState`, and `onCloseAutoFocus` resets `confirmed` and `adoptOpener` first.
+  - `design-canvas.test.tsx`'s mount wraps the tree in `TooltipProvider`, as the app root does.
+  - The Undo cases run the real `useDesignCanvas` session inside `app-adopt.test.tsx`.
+- **Task 11.** As planned.
+- **Task 12.**
+  - **S363:** focus came back to nothing after a confirmed Adopt. A closing popover keeps its content mounted, so `focusCanvas({unlessMoved: true})` on the next frame saw Cancel still focused and took it for focus the person had moved; the dialog then skipped its own return because Adopt was confirmed. `canvasFocusLost(active, host)` in `canvas-focus-requests.ts` now counts focus inside closing popover content (`[data-slot="popover-content"][data-state="closed"]`) as lost. A DOM-fixture test covers it.
+  - **F:** the plan's symbolic link can't give the expected refusal, because the route walk skips symlinked files (`app-routes.ts`) and answers `no-file`. The spec seeds a second hard link instead, which Adopt's single-link read refuses with "This page's file is a link or not a regular file, so it was left alone.".
+  - The spec takes the app's home frame off first. Four fitted frames otherwise land at 22 %, below the 25 % live floor.
+  - C, D and E are `live.slow()`.
+  - E's new bytes keep the component's name: the fixture's `App.tsx` holds components from an eager glob, so Fast Refresh doesn't show a renamed component.
+  - Spec-map: the new entry, plus `element-chips`, `app-adopt`, `direction-chips`, `app-adopt-core`, `written-pages` and `canvas-tools` on the viewports entry. One `no-source-grep-test` allowlist entry covers the spec, which edits the seeded workspace copy.
+  - **Space runs (`aiden-p5c-e2e`):**
+
+    | Run | Result | Cause |
+    |---|---|---|
+    | 1 | A passed, B and C failed | The live zoom floor (the spec) |
+    | 2 | A–C timed out | Host load 600–900 from other sessions' VMs |
+    | 3 | 6/7 | E's component rename |
+    | 4 | 6/7 | C, the S363 race |
+    | 5 | **7/7 (2.7 min)** | — |
+
+  - **Guards (run 5):**
+    - viewports, routes, styles, consistency and design-canvas with the flag off: 28/29. The failure is `design-live-routes.spec.ts:88` expecting 4 Add items where 5b's Styles frame makes 5. It's a known 5b failure, being fixed on 5b.
+    - design-canvas with `AIDEN_E2E_DESIGN_LIVE_ALL=1`: 10 passed, 1 skipped (S114).
+    - `app-page-files` and `app-page-ledger` tests on Linux: 72 pass, 1 skipped. The case-insensitive `checkAbsent` case skips because the volume is case-sensitive.
+  - **macOS host:** `-g "C:"` passed once (15.2 s).
+  - **Screenshots:** 1440 wide, light and dark: More, the set with the header button, the dialog, the refusal, the toast and the Explore chip.
+  - **Follow-up, not fixed:** 4b's save feedback treats Adopt's own write, like ⌘D's and the Trash's, as a save. About 600 ms later it stacks "Updated 1 frame / Show" on the Adopt toast, which hides Undo until the stack is hovered; ⌘Z still works. Changing it means changing 4b's save-watcher contract for every page action.
+  - **Also seen, from before 5c:** the fixture's pages draw dark text on the dark frame. The Adopt and Trash dialogs are named by `aria-label` with no visible title.
+- **Task 13.** As planned:
+  - `git diff origin/t3/design-mode-v2-p5b` over `packages/cli/src`, `ios`, `android`, `protocol`, `main/services/aiden-remote*` and `visible-chat-projection.ts` is empty;
+  - the `rg` finds nothing;
+  - `npm run cli:build` builds;
+  - `packages/cli` tests: 376 pass, 3 skipped.
+  
+  The chips ride in "Design elements.txt", an ordinary text attachment phones already show by name, so no mobile suite changes.
+- **Task 14.** Besides the planned docs, `PRODUCT.md` gained a 5c sentence. Round 5's m3 wording fixes (S331, S336, Interfaces) are applied. The spec's Phase 5c amendments record S244–S252, S330–S369 (S358, S359 and S364 unused).
+
+### Final counts
+
+On the macOS host, after merging `origin/t3/design-mode-v2-p5b` at `74d33f012` (5b's PR fixes, including the routes spec's Add-menu check, in `693f4d4ba`):
+- `npm run test:design-mode`: 3260 tests, 3256 pass, 0 fail, 4 skipped.
+  - Before the last merge, `prose.test.ts`'s 64 KiB timing case failed once with the host's load average near 300, and passed when rerun alone.
+  - 5b's `e31be4cc8` has since replaced its wall-time bound.
+- `test:ci-policy`: 132/132.
+- `ipc-contract`, `analytics-feature-reports`, `analytics-core`, `on-demand-tools` and `prompt-prefix-stability`: 144 pass, 3 todo.
+- The three preload-channel suites: 9/9.
+- `tsc --noEmit -p .` and `-p tests/e2e/tsconfig.json`, `npm run lint` and `check:aiden-rules` are clean.
+- `tsc -p main/tsconfig.json` reports only the rootDir and extension errors 5b already has, none in a file 5c added.
+- Unit counts for new and extended files:
+  - `app-directions` 15, `app-variants` 12, `app-adopt-core` 14;
+  - `app-page-files` 32 + 1 skip, `app-page-ledger` 40, `design-canvas` (handler) 168;
+  - `use-design-canvas` 69, `direction-chips` 6;
+  - `app-adopt` 30, `app-frame-menus` 23, `app-page-actions` 9, `design-canvas` (renderer) 103.
+- The E2E runs are above.

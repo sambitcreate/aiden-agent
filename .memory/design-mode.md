@@ -657,3 +657,41 @@ Branch `t3/design-mode-v2-p5b`, stacked on 5a (`origin/t3/design-mode-v2-p5`, me
 - E2E outcomes (Space `aiden-p5b-1`): the first run found two real bugs. The first was axe's `label-content-name-mismatch`: item spans need whitespace between them, and the type sample sits outside the item button, `aria-hidden`. The second was a stopped app's frame staying in the canvas `live` set, so `StylesNode` now gates `liveFrame` on `useDesignAppsSnapshot` showing the root running. A chat opened by `openLiveChat` already has a `/` app frame; case C places `/tokens` with `nextTo` left of it, because a far-off `x`/`y` drops the fitted zoom under the live floor. The `--run` mode of `test:e2e:space` copies no results back, so the spec run tars `test-results` to `~/test-results-<run id>.tgz` itself (the run id comes from `~/aiden-run-*.sh`). `design-canvas.spec.ts:242` (with all live features on) flaked once at a 90 s double-click timeout.
 - Code review round 1 (S315, S319): the DESIGN.md watcher keys a kept folder on `(dev, ino)` and re-pins a replaced one; on Linux libuv names the held folder itself (the path's last segment) when it's deleted or moved, which also forces a re-pin (an inode can be reused). `stylesWatch` answers `unavailable` when a sender reset landed during its awaits. An entered Styles frame stops non-⌘ keys. The alpha checker is `--surface-popover` + `--surface-control-active` (`--surface-well` is about 3% alpha, invisible). `canvas-tools` `edit({unchanged: true})` writes nothing.
 - Code review round 2: every `apply` of one app root runs alone, the open's too (`running`/`again`); a flush during it reruns once after. Properties' W/H minimum is `designMinBox(frame.kind)`. Round 3: `flush()` clears an armed debounce timer before it runs (a direct flush through `again` covers it). S316: a lazily loaded route's stylesheet can land after `ready` with no event, so `useLiveVars` re-reads an empty or failed result at 1 s and 3 s. PR #1019 Pullfrog: every `clearChat` in `stylesWatch` is gated on `sameWindow()` (a pre-reload request must not clear the reloaded page's watch); the watcher locates from `workspaceReal`, the root it confines to. Timing tests compare growth (8× input under 24× time, fastest of 3 runs), never an absolute ms bound.
+
+## v2 Phase 5c: directions and Adopt (2026-11-29, built, PR pending)
+
+Branch `t3/design-mode-v2-p5c`, stacked on 5b (`origin/t3/design-mode-v2-p5b`, merged at `74d33f012`), behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`. Plan: `docs/superpowers/plans/2026-11-29-design-mode-v2-p5c-directions-adopt.md` (five review rounds, then built). Decisions: S244–S252 and S330–S369, in the spec's Phase 5c amendments; S358, S359 and S364 are unused. The deviations are in the plan's As built.
+
+Where things live:
+- **What a direction is:** `renderer/shared/design-canvas/app-directions.ts` (`directionOf`, `setDirections`, `adoptCanvasChange`, `adoptLockedFrames`).
+- **Joining a set:** `app-variants.ts` (`joinAppVariant`), used by `canvas-tools.ts`'s reuse branch and `written-pages.ts`.
+- **Main:**
+  - `app-server/app-adopt-core.ts` (`adoptOwners`, `adoptedBytes`, `ADOPT_LIMITS` 4 MiB kept);
+  - `app-page-files.ts` (`rewriteConfinedFile`, `readRegularFileBytes {singleLink}`, `checkAbsent`);
+  - `app-page-ledger.ts` (the `adopt` record, `lockAllWith`, `rollbackWhileLocked`);
+  - handlers `designCanvas:appAdoptPlan` and `designCanvas:appAdopt` in `main/handlers/design-canvas.ts` (`planAdopt`, `parseAdoptRequest`).
+  
+  The `designCanvas:` prefix already covers the preload and IPC contracts.
+- **Redo signal:** `redoneRoutes` on `designCanvas:save`. `use-design-canvas.ts` has `redonePages`, `stepEntry`, `undoIfTop` and `historyTop`, so Undo goes by history-entry identity (S353, S357).
+- **Renderer:**
+  - `renderer/design/app-adopt.ts` (`useAppAdopt`, tickets with a scope epoch, the three toast forms of S368);
+  - `direction-chips.ts`;
+  - `app-frame-menus.tsx` (Explore, Adopt v<n>…, the alertdialog layer);
+  - `nodes/frame-actions.tsx` (the header Adopt button);
+  - `ui.tsx` `focusMovedAway`;
+  - `canvas-focus-requests.ts` `canvasFocusLost` (S363).
+- **Analytics:** `design_direction_adopted {}`, sent from main via `appFrames.onDirectionAdopted`.
+- **E2E:** `tests/e2e/design-live-directions.spec.ts` (A–G).
+
+Probes:
+1. **macOS:** `O_NOFOLLOW_ANY` gives `ELOOP` through a linked parent or on a link. A folder gives `EISDIR`.
+2. **Linux (gVisor):** `/proc/self/fd/N/name` with `O_NOFOLLOW` opens the held folder's file, gives `ELOOP` on a link, and still reaches the held inode after the folder is swapped.
+3. **Vite:** write-then-truncate in place gives one clean HMR update, with no overlay.
+
+Gotchas:
+- A popover's content stays mounted through its close animation, so `focusCanvas({unlessMoved})` must treat focus inside closing popover content as lost (S363). Otherwise focus drops to the body after a confirmed Adopt.
+- The open modal More menu hides the composer from the accessibility tree, so Explore focuses the composer in `onCloseAutoFocus`, not in `onSelect` (S367).
+- The route walk skips symlinked route files (`no-file`). E2E F therefore uses a hard link to get the `not-regular` refusal.
+- The fixture's `App.tsx` takes route components from an eager glob, so an HMR edit that renames a page's component doesn't show. Keep the name in E2E edits.
+- More than three fitted frames land below the 25% live floor, so the spec takes the home frame off first.
+- **Open follow-up:** 4b's save feedback stacks "Updated 1 frame / Show" on top of Adopt's toast (as it does for ⌘D and the Trash), which hides Undo until hovered.
