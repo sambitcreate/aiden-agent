@@ -1,6 +1,6 @@
 // Request and response shapes for the imageWorkflows IPC channels. Electron-free:
 // shared by the main-process handlers and the renderer client.
-import type { ImageModelOption } from "./port.js";
+import type { ImageModelOption, LlmModelOption } from "./port.js";
 import type { ImageRunConsentPlan, ImageMediaType, OutputRef, RunScope, RunSnapshot, RunState, RunSummary } from "./run-types.js";
 import type { ImageWorkflowTemplate } from "./templates.js";
 import type { WorkflowDocV1, WorkflowSummary } from "./schema.js";
@@ -57,17 +57,39 @@ export type MutateWorkflowRequest =
 export interface MutateWorkflowResponse {
   ok: boolean;
   workflowId?: string;
-  /** Why a delete was refused: a run is in progress, or the workflow is already gone. */
+  /** Why a mutation was refused: a run is in progress, or the workflow is already gone. */
   reason?: "busy" | "not-found";
+  /** Machine-readable detail when rename or duplicate fails on an invalid or conflicting workflow. */
+  error?: "invalid" | "conflict";
 }
 
 export interface ListModelsResponse {
   models: ImageModelOption[];
 }
 
+export interface ListLlmModelsResponse {
+  models: LlmModelOption[];
+}
+
+export type ExportWorkflowFormat = "archive" | "json";
+
+export interface ExportArchiveRequest {
+  workflowId: string;
+  includeOutputs?: boolean;
+  format?: ExportWorkflowFormat;
+}
+
+export type ExportArchiveResponse =
+  | { ok: true; assetCount: number; savedId: string }
+  | { ok: false; reason: "cancelled" | "not-found" | "failed"; message?: string };
+
+export type ImportWorkflowResponse =
+  | { ok: true; workflow: WorkflowDocV1; warnings: string[]; source: "archive" | "workflow-json" | "aiden-json" }
+  | { ok: false; reason: "cancelled" | "invalid" | "failed"; message?: string };
+
 export type ImportImageRequest =
-  | { source: "dialog" }
-  | { source: "bytes"; name: string; mimeType: string; data: Uint8Array };
+  | { source: "dialog"; workflowId?: string }
+  | { source: "bytes"; name: string; mimeType: string; data: Uint8Array; workflowId?: string };
 
 export type ImportImageResponse =
   | { assetId: string; mimeType: ImageMediaType; width: number; height: number; bytes: number; url: string }
@@ -77,11 +99,32 @@ export interface PrepareRunRequest {
   workflowId: string;
   revision: number;
   scope: RunScope;
+  skipUnchanged?: boolean;
 }
 
 export type PrepareRunResponse = { plan: ImageRunConsentPlan } | { issues: GraphIssue[] };
 
-export type StartRunResponse = { runId: string } | { error: "expired" | "stale" | "model-unavailable" | "too-many-runs" };
+export interface DirectRunRequest {
+  workflowId: string;
+  revision?: number;
+  scope: RunScope;
+  skipUnchanged?: boolean;
+}
+
+export type DirectRunResponse = { runId: string } | { issues: GraphIssue[] };
+
+export type StartRunResponse =
+  | { runId: string }
+  | { error: "expired" | "stale" | "model-unavailable" | "too-many-runs" };
+
+export type CleanupRequest =
+  | { op: "prune-runs"; keep?: number }
+  | { op: "clear-recovered" };
+
+export interface CleanupResponse {
+  ok: boolean;
+  count: number;
+}
 
 export type GetRunRequest = { runId: string } | { workflowId: string };
 
@@ -141,6 +184,7 @@ export interface GalleryResponse {
  * Actions on generated or imported images. Every op names images by asset id only; file
  * paths and dialogs stay in the main process.
  * - view: a document-bound URL for the full-size original.
+ * - read-bytes: raw image bytes + mimeType for authorized in-editor canvas operations (e.g. Annotation), without weakening `aiden-asset:` CORS isolation.
  * - save-as: a Save dialog for one image (opens in Downloads).
  * - save-all: a folder picker (opens in Downloads), then copies of up to SAVE_ALL_MAX_IMAGES images.
  * - reveal-saved: shows what a save-as or save-all just wrote, named by the `savedId` it returned.
@@ -150,12 +194,12 @@ export interface GalleryResponse {
  * - drag: starts a native drag of the image file out of the window.
  */
 export type ImageActionRequest =
-  | { op: "view" | "save-as" | "copy" | "reveal" | "drag"; assetId: string }
+  | { op: "view" | "read-bytes" | "save-as" | "copy" | "reveal" | "drag" | "delete"; assetId: string }
   | { op: "save-all"; assetIds: string[] }
   | { op: "reveal-saved"; savedId: string }
   | { op: "reveal-folder" };
 
 /** A failed save-all that still wrote some files carries `savedId`, so the folder can be shown. */
 export type ImageActionResponse =
-  | { ok: true; url?: string; count?: number; savedId?: string }
+  | { ok: true; url?: string; bytes?: Uint8Array; mimeType?: string; count?: number; savedId?: string }
   | { ok: false; reason: "cancelled" | "not-found" | "unsupported" | "failed"; message?: string; savedId?: string };

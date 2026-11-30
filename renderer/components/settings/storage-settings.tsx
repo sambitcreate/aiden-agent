@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ChevronRight, Loader2, RefreshCw } from "lucide-react";
 
 import { useAppCapabilities } from "../../lib/app-capabilities";
+import { createImagesIpc } from "../../lib/create-images-ipc";
 import { storageApi } from "../../lib/ipc";
 import { settingsLocation } from "../../lib/settings-section";
 import { availableSettingsDestinations, type SettingsSection } from "../../shared/settings-section";
@@ -177,8 +178,11 @@ export function StorageSettings({
   const { platform } = useAppCapabilities();
   const [report, setReport] = React.useState<StorageReport | null>(null);
   const [loadFailed, setLoadFailed] = React.useState(false);
-  const [busy, setBusy] = React.useState<StorageCleanupAction | "refresh" | "preview" | null>(null);
+  const [busy, setBusy] = React.useState<
+    StorageCleanupAction | "refresh" | "preview" | "clear-recovered-images" | null
+  >(null);
   const [preview, setPreview] = React.useState<OpenPreview | null>(null);
+  const [confirmImagesCleanup, setConfirmImagesCleanup] = React.useState(false);
   // What the last cleanup did, kept on the page after its toast has gone.
   const [outcome, setOutcome] = React.useState<string | null>(null);
   const refreshRef = React.useRef<HTMLButtonElement | null>(null);
@@ -296,6 +300,33 @@ export function StorageSettings({
     }
   };
 
+  const runImagesCleanup = async () => {
+    if (busy) return;
+    setBusy("clear-recovered-images");
+    setOutcome(null);
+    try {
+      const result = await createImagesIpc.cleanup({ op: "clear-recovered" });
+      if (!result.ok) {
+        announce("error", "Aiden could not finish cleaning up Create Images storage.");
+      } else if (result.count > 0) {
+        announce(
+          "success",
+          `Cleaned up ${result.count} recovered ${result.count === 1 ? "image file" : "image files"}.`,
+        );
+      } else {
+        announce("success", "No recovered Create Images files needed cleanup.");
+      }
+    } catch {
+      announce("error", "Aiden could not finish cleaning up Create Images storage.");
+    }
+    setConfirmImagesCleanup(false);
+    try {
+      await load("refresh");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const refresh = async () => {
     if (busy) return;
     setBusy("refresh");
@@ -307,8 +338,21 @@ export function StorageSettings({
   };
 
   const categoryAction = (category: StorageCategoryUsage): React.ReactNode => {
+    if (!report) return null;
+    if (category.id === "artifacts") {
+      return (
+        <Button
+          size="small"
+          variant="filled"
+          disabled={actionsDisabled}
+          onClick={() => setConfirmImagesCleanup(true)}
+        >
+          Clean up
+        </Button>
+      );
+    }
     const action = storageCategory(category.id).action;
-    if (!action || !report) return null;
+    if (!action) return null;
     switch (action.kind) {
       case "review-worktrees":
         return (
@@ -354,7 +398,7 @@ export function StorageSettings({
         return (
           <Button size="small" variant="transparent" onClick={() => onOpenSection(action.section)}>
             Manage
-            <ChevronRight />
+            <ChevronRight aria-hidden="true" />
           </Button>
         );
     }
@@ -375,7 +419,11 @@ export function StorageSettings({
             disabled={busy !== null || scanning}
             onClick={() => void refresh()}
           >
-            {busy === "refresh" || scanning ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+            {busy === "refresh" || scanning ? (
+              <Loader2 aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
+            ) : (
+              <RefreshCw aria-hidden="true" />
+            )}
             {scanning ? "Measuring…" : "Measure again"}
           </Button>
         }
@@ -530,6 +578,19 @@ export function StorageSettings({
       >
         {preview ? <PreviewBody preview={preview} onWindowChange={changeWindow} /> : null}
       </AlertDialog>
+      <AlertDialog
+        open={confirmImagesCleanup}
+        onOpenChange={(open) => {
+          if (!open && busy !== "clear-recovered-images") setConfirmImagesCleanup(false);
+        }}
+        title="Clean up recovered image files?"
+        description="Removes recovered and orphaned Create Images files that are no longer needed. Your saved workflows and gallery images stay untouched."
+        confirmLabel={busy === "clear-recovered-images" ? "Cleaning up…" : "Clean up"}
+        busy={busy === "clear-recovered-images"}
+        keepOpenOnConfirm
+        returnFocus={() => refreshRef.current}
+        onConfirm={runImagesCleanup}
+      />
     </>
   );
 }

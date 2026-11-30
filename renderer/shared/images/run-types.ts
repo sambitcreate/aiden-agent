@@ -12,11 +12,12 @@ export interface OutputRef {
   mediaType: ImageMediaType;
 }
 
-/** Which part of a workflow a run covers: all of it, a node and what follows it, or a node alone. */
+/** Which part of a workflow a run covers: all of it, a node and what follows it, a node alone, or a group. */
 export type RunScope =
   | { kind: "all" }
   | { kind: "from-node"; nodeId: string }
-  | { kind: "node-only"; nodeId: string };
+  | { kind: "node-only"; nodeId: string }
+  | { kind: "group"; groupId: string };
 
 /** Lifecycle of a whole run. */
 export type RunState = "running" | "succeeded" | "partial" | "failed" | "cancelled" | "interrupted";
@@ -60,6 +61,8 @@ export interface AttemptSnapshot {
   mayHaveBeenBilled: boolean;
   /** The prompt text sent with the request, recorded when the run started. */
   prompt?: string;
+  /** Text output produced by an LLM Prompt node attempt. */
+  textOutput?: string;
 }
 
 /** A run with its attempts and a monotonic version for change detection. */
@@ -87,6 +90,11 @@ export interface ImageRunConsentRequest {
   pendingReferenceSteps?: number;
 }
 
+/** Pre-run cost summary: estimated USD (exact or partial) when known, else unknown. */
+export type ImageRunCostEstimate =
+  | { kind: "unknown" }
+  | { kind: "estimated"; usd: number; partial: boolean };
+
 /** The exact set of requests a consent sheet shows before a run may start. */
 export interface ImageRunConsentPlan {
   consentId: string;
@@ -95,7 +103,7 @@ export interface ImageRunConsentPlan {
   scope: RunScope;
   requests: ImageRunConsentRequest[];
   totalRequests: number;
-  estimate: { kind: "unknown" };
+  estimate: ImageRunCostEstimate;
   createdAt: number;
   expiresAt: number;
 }

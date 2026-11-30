@@ -593,8 +593,14 @@ test("a requested aspect ratio reaches each provider only in a field that model 
   const routed = await generate("openrouter", "google/gemini-3.1-flash-image", "4:3");
   assert.deepEqual(routed.image_config, { aspect_ratio: "4:3" });
   assert.equal((await generate("openrouter", "google/gemini-3.1-flash-image")).image_config, undefined);
+  // New ratios (21:9, 4:5, 5:4) work across Replicate, fal custom sizes, and OpenRouter.
+  assert.equal((await generate("replicate", "black-forest-labs/flux-schnell", "21:9")).input?.aspect_ratio, "21:9");
+  assert.deepEqual((await generate("fal", "fal-ai/flux/schnell", "21:9")).image_size, { width: 1344, height: 576 });
+  assert.deepEqual((await generate("fal", "fal-ai/flux/schnell", "4:5")).image_size, { width: 1024, height: 1280 });
+  assert.deepEqual((await generate("fal", "fal-ai/flux/schnell", "5:4")).image_size, { width: 1280, height: 1024 });
+  assert.deepEqual((await generate("openrouter", "google/gemini-3.1-flash-image", "4:5")).image_config, { aspect_ratio: "4:5" });
   // Anything other than a known ratio is never forwarded.
-  assert.equal((await generate("replicate", "black-forest-labs/flux-schnell", "21:9")).input?.aspect_ratio, undefined);
+  assert.equal((await generate("replicate", "black-forest-labs/flux-schnell", "32:9")).input?.aspect_ratio, undefined);
 });
 
 test("a fetched Replicate model keeps the ratios its schema lists and sends them after a reload", async (t) => {
@@ -713,4 +719,129 @@ test("an OpenRouter rejection of the requested aspect ratio reads as a clear err
   assert.equal(explainAspectRatioRejection("openrouter", withRatio, failed("401 bad key")).errorMessage, "401 bad key");
   assert.equal(explainAspectRatioRejection("fal", withRatio, failed(raw)).errorMessage, raw);
   assert.equal(explainAspectRatioRejection("openrouter", undefined, failed(raw)).errorMessage, raw);
+});
+
+test("Google Gemini and OpenAI keys stay strictly isolated from chat env vars and run end-to-end", async (t) => {
+  const pngB64 = Buffer.from(png(4)).toString("base64");
+  const { fetch, requests } = fakeFetch((request) => {
+    if (request.url.startsWith("https://generativelanguage.googleapis.com/")) {
+      return json({
+        candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: pngB64 } }] } }],
+      });
+    }
+    if (request.url.startsWith("https://api.openai.com/")) {
+      return json({ data: [{ b64_json: pngB64 }] });
+    }
+    return json({}, 500);
+  });
+
+  // Chat env vars must never authorize image providers.
+  const chatOnly = await setup(t, {
+    env: { GEMINI_API_KEY: "AIzaSy-chat-only", OPENAI_API_KEY: "sk-chat-only" },
+    fetch,
+  });
+  assert.deepEqual(await availableIds(chatOnly.runtime), []);
+
+  // Dedicated image env vars authorize Google Gemini and OpenAI.
+  const { runtime } = await setup(t, {
+    env: {
+      AIDEN_IMAGE_GEMINI_API_KEY: "AIzaSy-image-env-key",
+      AIDEN_IMAGE_OPENAI_API_KEY: "sk-image-env-key",
+    },
+    fetch,
+  });
+  await runtime.ready();
+  const state = await runtime.getState();
+  assert.equal(state.providers.find((p) => p.id === "google")?.fetchRequiresKey, true);
+  assert.equal(state.providers.find((p) => p.id === "openai")?.fetchRequiresKey, true);
+
+  const geminiModel = runtime.models.getModelOfType("image", "google", "gemini-2.5-flash-image");
+  const openaiModel = runtime.models.getModelOfType("image", "openai", "gpt-image-1");
+  assert.ok(geminiModel);
+  assert.ok(openaiModel);
+
+  const geminiResult = await runtime.models.generateImages(
+    geminiModel,
+    { input: [{ type: "text", text: "a ceramic mug" }] },
+    { metadata: { aspectRatio: "4:3" } },
+  );
+  assert.equal(geminiResult.stopReason, "stop", geminiResult.errorMessage);
+  assert.equal(geminiResult.output.length, 1);
+
+  const openaiResult = await runtime.models.generateImages(
+    openaiModel,
+    { input: [{ type: "text", text: "a ceramic mug" }] },
+    { metadata: { aspectRatio: "16:9", quality: "high", outputFormat: "png" } },
+  );
+  assert.equal(openaiResult.stopReason, "stop", openaiResult.errorMessage);
+  assert.equal(openaiResult.output.length, 1);
+
+  assert.equal(requests[0]!.headers["x-goog-api-key"], "AIzaSy-image-env-key");
+  assert.equal(requests[1]!.headers.authorization, "Bearer sk-image-env-key");
+
+  // Custom models for Google and OpenAI validate and register cleanly.
+  const withCustom = await runtime.addCustomModel({
+    provider: "google",
+    id: "gemini-custom-image",
+    name: "Gemini Custom",
+    acceptsReferenceImages: true,
+  });
+  assert.ok(withCustom.models.some((m) => m.provider === "google" && m.id === "gemini-custom-image" && m.acceptsReferenceImages));
+  const withOpenAICustom = await runtime.addCustomModel({
+    provider: "openai",
+    id: "gpt-image-2-custom",
+    acceptsReferenceImages: true,
+  });
+  assert.ok(withOpenAICustom.models.some((m) => m.provider === "openai" && m.id === "gpt-image-2-custom" && m.acceptsReferenceImages));
+});
+
+test("OpenRouter supports multi-image count, resolution image_size, and seed with single transformHeaders claim", async (t) => {
+  let call = 0;
+  const { fetch, requests } = fakeFetch(() => {
+    call += 1;
+    const pngUri = `data:image/png;base64,${Buffer.from(png(call)).toString("base64")}`;
+    return json({
+      id: `gen-${call}`,
+      object: "chat.completion",
+      created: 1,
+      model: "google/gemini-3.1-flash-image",
+      choices: [
+        {
+          index: 0,
+          finish_reason: "stop",
+          message: { role: "assistant", content: "", images: [{ type: "image_url", image_url: { url: pngUri } }] },
+        },
+      ],
+    });
+  });
+  const { runtime } = await setup(t, {
+    env: { AIDEN_IMAGE_OPENROUTER_API_KEY: "sk-or-image-key" },
+    fetch,
+  });
+  await runtime.ready();
+  const model = runtime.models.getModelOfType("image", "openrouter", "google/gemini-3.1-flash-image");
+  assert.ok(model);
+
+  let transformHeaderCalls = 0;
+  const result = await runtime.models.generateImages(
+    model,
+    { input: [{ type: "text", text: "sunlit studio" }] },
+    {
+      fetch,
+      metadata: { aspectRatio: "16:9", resolution: "2K", seed: 50, count: 2 },
+      transformHeaders: (headers) => {
+        transformHeaderCalls += 1;
+        return headers;
+      },
+    },
+  );
+
+  assert.equal(result.stopReason, "stop", result.errorMessage);
+  assert.equal(result.output.filter((item) => item.type === "image").length, 2);
+  assert.equal(transformHeaderCalls, 1, "caller claim hook runs once for the multi-image batch");
+  assert.equal(requests.length, 2);
+  const bodies = requests.map((r) => r.body as Record<string, unknown>);
+  assert.deepEqual(bodies[0]!.image_config, { aspect_ratio: "16:9", image_size: "2K" });
+  assert.equal(bodies[0]!.seed, 50);
+  assert.equal(bodies[1]!.seed, 51);
 });

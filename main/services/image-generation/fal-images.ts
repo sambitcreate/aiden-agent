@@ -5,30 +5,36 @@ import type { ProviderImages } from "@earendil-works/pi-ai";
 import { falAspectRatioInput } from "../../../renderer/shared/image-generation/aspect-ratio.js";
 import type { ImageModelAdapter } from "../../../renderer/shared/image-generation/types.js";
 import {
+  assertOriginUrl,
   base64ByteLength,
-  collectImages,
+  bestEffortCancel,
+  clampReferenceLimit,
+  collectDataOrHostedImages,
   dataUri,
-  downloadImage,
   emptyResult,
+  estimateImageRequestUsd,
+  extractReportedCostUsd,
   failureResult,
   hostIs,
   httpFailure,
-  imageFromDataUri,
+  imageBatchResponseBytes,
   ImageAdapterError,
   NO_REFERENCES,
+  parseExplicitDimensions,
+  parseResolutionTier,
   promptFromContext,
   readJson,
   record,
   referenceLimitError,
   referencesFromContext,
+  requestedImageParams,
   requestScope,
   sleep,
   validatedOutput,
   withPollRetries,
+  withUsageCost,
   type AdapterDeps,
-  type Fetch,
   type RequestScope,
-  requestedAspectRatio,
 } from "./adapter-core.js";
 
 export const FAL_IMAGES_API = "fal-images";
@@ -51,31 +57,7 @@ export function isFalEndpointId(value: string): boolean {
 }
 
 function queueUrl(value: unknown): string {
-  if (typeof value !== "string") throw new ImageAdapterError("fal returned an unexpected queue address.");
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new ImageAdapterError("fal returned an unexpected queue address.");
-  }
-  if (url.origin !== FAL_QUEUE_ORIGIN || url.username || url.password) {
-    throw new ImageAdapterError("fal returned an unexpected queue address.");
-  }
-  return url.href;
-}
-
-async function cancelRequest(fetchImpl: Fetch, key: string, url: string): Promise<void> {
-  try {
-    const response = await fetchImpl(url, {
-      method: "PUT",
-      headers: { authorization: `Key ${key}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(10_000),
-    });
-    await response.body?.cancel().catch(() => undefined);
-  } catch {
-    // Cancellation is best effort.
-  }
+  return assertOriginUrl(value, FAL_QUEUE_ORIGIN, "fal returned an unexpected queue address.");
 }
 
 function outputSources(value: unknown): string[] {
@@ -86,6 +68,25 @@ function outputSources(value: unknown): string[] {
     if (typeof url !== "string") throw new ImageAdapterError("fal returned output Aiden can't read.");
     return url;
   });
+}
+
+const FAL_IMAGE_SIZE_PRESET_NAMES = new Set([
+  "square_hd",
+  "square",
+  "portrait_4_3",
+  "portrait_16_9",
+  "landscape_4_3",
+  "landscape_16_9",
+]);
+
+function parseFalExplicitSize(
+  value: string | undefined,
+  support: FalAdapter["aspectRatio"],
+): string | { width: number; height: number } | undefined {
+  if (!value || support?.field !== "image_size") return undefined;
+  const trimmed = value.trim();
+  if (FAL_IMAGE_SIZE_PRESET_NAMES.has(trimmed)) return trimmed;
+  return support.customSizes ? parseExplicitDimensions(trimmed) : undefined;
 }
 
 export function falImagesApi(deps: FalImagesDeps): ProviderImages {
@@ -106,14 +107,31 @@ export function falImagesApi(deps: FalImagesDeps): ProviderImages {
         if (!prompt) throw new ImageAdapterError("Describe the image to generate.");
 
         const references = referencesFromContext(context);
-        const body: Record<string, unknown> = { prompt, num_images: 1, sync_mode: true };
-        const shape = falAspectRatioInput(meta.aspectRatio, requestedAspectRatio(options));
-        if (shape) body[shape.field] = shape.value;
+        const params = requestedImageParams(options);
+        const count = params.count ?? 1;
+        const body: Record<string, unknown> = { prompt, num_images: count, sync_mode: true };
+        const shape = falAspectRatioInput(meta.aspectRatio, params.aspectRatio);
+        if (shape) {
+          body[shape.field] = shape.value;
+        } else {
+          const explicitSize = parseFalExplicitSize(params.size ?? params.resolution, meta.aspectRatio);
+          if (explicitSize) body.image_size = explicitSize;
+        }
+        const resolutionTier = parseResolutionTier(params.resolution);
+        if (resolutionTier && meta.aspectRatio?.field === "aspect_ratio") {
+          body.resolution = resolutionTier;
+        }
+        if (params.seed !== undefined) body.seed = params.seed;
+        if (params.negativePrompt) body.negative_prompt = params.negativePrompt;
+        if (params.guidanceScale !== undefined) body.guidance_scale = params.guidanceScale;
+        if (params.steps !== undefined) body.num_inference_steps = params.steps;
+        if (params.outputFormat) body.output_format = params.outputFormat;
+
         let endpoint = meta.textEndpoint;
         if (references.length > 0) {
           if (!meta.editEndpoint) throw new ImageAdapterError(NO_REFERENCES);
           const field = meta.referenceField ?? "image_urls";
-          const max = field === "image_url" ? 1 : Math.max(1, meta.maxReferences ?? 4);
+          const max = field === "image_url" ? 1 : clampReferenceLimit(meta.maxReferences, 4);
           if (references.length > max) throw referenceLimitError(max);
           const total = references.reduce((sum, image) => sum + base64ByteLength(image.data), 0);
           if (total > FAL_INLINE_REFERENCE_BYTES) throw new ImageAdapterError(FAL_REFERENCES_TOO_LARGE);
@@ -168,24 +186,37 @@ export function falImagesApi(deps: FalImagesDeps): ProviderImages {
           if (!response.ok) throw await httpFailure(response, PROVIDER, activeScope.signal);
           return response;
         });
-        // sync_mode returns images inline, so allow the 8 MiB output budget plus base64 overhead.
-        const payload = await readJson(finished, PROVIDER, scope.signal, 12 * 1024 * 1024);
+        // sync_mode returns images inline, so allow the 8 MiB per-image budget plus base64 overhead.
+        const payload = await readJson(finished, PROVIDER, scope.signal, imageBatchResponseBytes(count));
 
-        const images = await collectImages(outputSources(payload), (source) =>
-          source.startsWith("data:")
-            ? Promise.resolve(imageFromDataUri(source, PROVIDER))
-            : downloadImage(source, {
-                provider: PROVIDER,
-                allowHost: isFalMedia,
-                fetch: activeScope.fetch,
-                signal: activeScope.signal,
-              }),
-        );
+        const images = await collectDataOrHostedImages(outputSources(payload), {
+          provider: PROVIDER,
+          allowHost: isFalMedia,
+          scope: activeScope,
+        });
         result.output = validatedOutput(images, PROVIDER);
+        const usage = withUsageCost(
+          undefined,
+          extractReportedCostUsd(payload),
+          estimateImageRequestUsd({
+            provider: "fal",
+            model: model.id,
+            count: result.output.length,
+            resolution: resolutionTier ?? params.resolution,
+            size: params.size,
+            quality: params.quality,
+          }),
+        );
+        if (usage) result.usage = usage;
         return result;
       } catch (error) {
         // A submitted, unfinished request keeps billing until cancelled.
-        if (cancelUrl && key && scope) await cancelRequest(scope.fetch, key, cancelUrl);
+        if (cancelUrl && key && scope) {
+          await bestEffortCancel(scope.fetch, cancelUrl, {
+            method: "PUT",
+            headers: { authorization: `Key ${key}` },
+          });
+        }
         return failureResult(result, error, PROVIDER, scope, key);
       }
     },

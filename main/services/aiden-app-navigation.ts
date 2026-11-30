@@ -8,8 +8,23 @@ export const AIDEN_APP_DESTINATIONS = [
   "skills",
   "providers",
   "web-search",
+  "images",
+  "image-generation",
+  "images-settings",
 ] as const;
 type Destination = (typeof AIDEN_APP_DESTINATIONS)[number];
+
+const DESTINATION_PATHS: Readonly<Record<Destination, string>> = {
+  appearance: "/settings?section=appearance",
+  memory: "/settings?section=memory",
+  limits: "/settings?section=limits",
+  skills: "/settings?section=skills",
+  providers: "/settings?section=providers",
+  "web-search": "/settings?section=websearch",
+  images: "/images",
+  "image-generation": "/settings?section=imageGeneration",
+  "images-settings": "/settings?section=images",
+};
 type Result = { status: "opened" | "blocked" | "unavailable"; destination: Destination };
 /** Navigation is verified by the same renderer document that received it. */
 export class AidenAppNavigation {
@@ -25,11 +40,7 @@ export class AidenAppNavigation {
     if (!AIDEN_APP_DESTINATIONS.includes(destination as Destination))
       throw new Error("Unknown Aiden destination.");
     const target = destination as Destination;
-    const status = await this.openPath(
-      `/settings?section=${target === "web-search" ? "websearch" : target}`,
-      owner,
-      signal,
-    );
+    const status = await this.openPath(DESTINATION_PATHS[target], owner, signal);
     return { status, destination: target };
   }
   async openPath(

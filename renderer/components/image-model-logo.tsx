@@ -70,7 +70,7 @@ export function ImageModelLogo({
   return <ThemedMark iconUrl={iconUrl} data-image-logo={slug} className={className} />;
 }
 
-/** The mark of an image-generation provider (OpenRouter, Replicate, fal). */
+/** The mark of an image-generation provider (OpenRouter, Replicate, fal, Google Gemini, OpenAI). */
 export function ImageProviderLogo({
   providerId,
   className,

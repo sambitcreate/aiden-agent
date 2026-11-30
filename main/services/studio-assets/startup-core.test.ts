@@ -38,26 +38,21 @@ async function setup(t: TestContext) {
     handlers,
     errors,
     rootResolved: () => rootResolved,
-    install: (enabled: boolean) =>
+    install: () =>
       installStudioAssetProtocol({
-        enabled,
         store,
         grants,
         registerProtocol: (handler) => handlers.push(handler),
       }),
-    start: (enabled: boolean) =>
-      startStudioAssets({ enabled, store, onError: (error) => errors.push(error) }),
+    start: () =>
+      startStudioAssets({ store, onError: (error) => errors.push(error) }),
   };
 }
 
-test("with the studio flags off nothing is registered and no files are created", async (t) => {
+test("closing a never-opened store is a no-op and creates no files", async (t) => {
   const f = await setup(t);
-  assert.equal(f.install(false), false);
-  assert.equal(await f.start(false), false);
-  assert.equal(f.handlers.length, 0);
   assert.equal(f.rootResolved(), false);
   assert.deepEqual(await fs.readdir(f.parent), []);
-  // Shutdown of a never-opened store is a no-op.
   await f.store.close();
 });
 
@@ -65,13 +60,13 @@ test("the handler installs before the store opens and serves granted assets once
   const f = await setup(t);
   // Installed synchronously at window creation, ahead of the reconcile chain:
   // no store file yet, and a request without a grant fails closed.
-  assert.equal(f.install(true), true);
+  assert.equal(f.install(), true);
   assert.equal(f.handlers.length, 1);
   assert.equal(f.rootResolved(), false);
   const early = await f.handlers[0]!(new Request(`aiden-asset://grant/${"A".repeat(43)}`));
   assert.equal(early.status, 404);
 
-  assert.equal(await f.start(true), true);
+  assert.equal(await f.start(), true);
   const db = await fs.stat(path.join(f.root, "assets-v1.sqlite"));
   assert.ok(db.isFile());
   // The same early handler now reads the opened store.
@@ -86,10 +81,10 @@ test("the handler installs before the store opens and serves granted assets once
 
 test("when the store cannot open the installed handler answers 503", async (t) => {
   const f = await setup(t);
-  f.install(true);
+  f.install();
   // A file where the store root belongs makes the directory creation fail.
   await fs.writeFile(f.root, "not a directory");
-  assert.equal(await f.start(true), false);
+  assert.equal(await f.start(), false);
   assert.equal(f.errors.length, 1);
   assert.equal(f.store.status(), "failed");
   const url = f.grants.issue(f.owner, "a".repeat(64), "original");

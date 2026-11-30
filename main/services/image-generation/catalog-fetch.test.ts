@@ -3,9 +3,12 @@ import test from "node:test";
 import {
   CatalogFetchError,
   fetchFalImageModels,
+  fetchGoogleImageModels,
+  fetchOpenAIImageModels,
   fetchOpenRouterImageModels,
   fetchReplicateImageModels,
   pairFalModels,
+  parseFalModelsPage,
   parseOpenRouterImageModels,
   parseReplicateCollection,
   replicateAspectRatios,
@@ -188,7 +191,10 @@ test("Replicate's aspect ratios are the schema enum's values Aiden can request",
   const schema = (aspect: unknown, extra: Record<string, unknown> = {}) => ({
     components: { schemas: { Input: { properties: { prompt: {}, aspect_ratio: aspect } }, ...extra } },
   });
-  assert.deepEqual(replicateAspectRatios(schema({ type: "string", enum: ["21:9", "16:9", "1:1", "custom"] })), ["1:1", "16:9"]);
+  assert.deepEqual(
+    replicateAspectRatios(schema({ type: "string", enum: ["21:9", "4:5", "5:4", "16:9", "1:1", "32:9", "custom"] })),
+    ["1:1", "16:9", "21:9", "4:5", "5:4"],
+  );
   assert.deepEqual(
     replicateAspectRatios(
       schema({ allOf: [{ $ref: "#/components/schemas/aspect_ratio" }] }, { aspect_ratio: { enum: ["9:16", "match_input_image"] } }),
@@ -196,7 +202,7 @@ test("Replicate's aspect ratios are the schema enum's values Aiden can request",
     ["9:16"],
   );
   assert.equal(replicateAspectRatios(schema({ type: "string" })), undefined, "free text is not a known set");
-  assert.equal(replicateAspectRatios(schema({ enum: ["21:9", "custom"] })), undefined);
+  assert.equal(replicateAspectRatios(schema({ enum: ["32:9", "custom"] })), undefined);
   assert.equal(replicateAspectRatios(schema({ $ref: "#/components/schemas/missing" })), undefined);
   assert.equal(replicateAspectRatios(undefined), undefined);
 });
@@ -286,4 +292,267 @@ test("a catalog fetch that runs past its deadline fails with a timed-out message
   } finally {
     clearTimeout(keepAlive);
   }
+});
+
+test("fal OpenAPI inspection detects singular image_url, preserves aspectRatio, and keeps standalone image-to-image models", () => {
+  const textPage = parseFalModelsPage({
+    models: [
+      {
+        endpoint_id: "acme/kontext/text-to-image",
+        metadata: { display_name: "Kontext", status: "active" },
+        openapi: {
+          components: {
+            schemas: {
+              Input: {
+                properties: {
+                  prompt: { type: "string" },
+                  aspect_ratio: { type: "string", enum: ["1:1", "16:9", "9:16", "21:9"] },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        endpoint_id: "acme/painter/text-to-image",
+        metadata: { display_name: "Painter", status: "active" },
+        openapi: {
+          components: {
+            schemas: {
+              Input: {
+                properties: {
+                  prompt: { type: "string" },
+                  image_size: {
+                    anyOf: [
+                      { type: "string", enum: ["square_hd", "landscape_16_9"] },
+                      { type: "object", properties: { width: { type: "integer" }, height: { type: "integer" } } },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    ],
+  });
+
+  const editPage = parseFalModelsPage({
+    models: [
+      {
+        endpoint_id: "acme/kontext/edit",
+        metadata: { display_name: "Kontext Edit", status: "active" },
+        openapi: {
+          components: {
+            schemas: {
+              Input: {
+                properties: {
+                  prompt: { type: "string" },
+                  image_url: { anyOf: [{ type: "null" }, { type: "string", format: "uri" }] },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        endpoint_id: "acme/standalone-editor",
+        metadata: { display_name: "Standalone Editor", status: "active" },
+        openapi: {
+          components: {
+            schemas: {
+              Input: {
+                properties: {
+                  prompt: { type: "string" },
+                  image_urls: { type: "array", maxItems: 6 },
+                  aspect_ratio: { type: "string", enum: ["1:1", "4:3"] },
+                },
+              },
+            },
+          },
+        },
+      },
+    ],
+  });
+
+  const paired = pairFalModels(textPage.models, editPage.models);
+  assert.deepEqual(paired, [
+    {
+      provider: "fal",
+      id: "acme/kontext/text-to-image",
+      name: "Kontext",
+      maker: "black-forest-labs",
+      acceptsReferenceImages: true,
+      adapter: {
+        kind: "fal",
+        textEndpoint: "acme/kontext/text-to-image",
+        editEndpoint: "acme/kontext/edit",
+        referenceField: "image_url",
+        maxReferences: 1,
+        aspectRatio: { field: "aspect_ratio", values: ["1:1", "16:9", "9:16", "21:9"] },
+      },
+    },
+    {
+      provider: "fal",
+      id: "acme/painter/text-to-image",
+      name: "Painter",
+      acceptsReferenceImages: false,
+      adapter: {
+        kind: "fal",
+        textEndpoint: "acme/painter/text-to-image",
+        aspectRatio: { field: "image_size", customSizes: true },
+      },
+    },
+    {
+      provider: "fal",
+      id: "acme/standalone-editor",
+      name: "Standalone Editor",
+      acceptsReferenceImages: true,
+      adapter: {
+        kind: "fal",
+        textEndpoint: "acme/standalone-editor",
+        editEndpoint: "acme/standalone-editor",
+        referenceField: "image_urls",
+        maxReferences: 6,
+        aspectRatio: { field: "aspect_ratio", values: ["1:1", "4:3"] },
+      },
+    },
+  ]);
+
+  assert.doesNotThrow(() =>
+    normalizeImageGenerationSettings({ version: 1, fetched: { fal: { fetchedAt: 1, models: paired } } }),
+  );
+});
+
+test("Replicate nullable anyOf/oneOf reference schemas skip null branches and mark acceptsReferenceImages true", () => {
+  const schema = (properties: Record<string, unknown>) => ({ components: { schemas: { Input: { properties } } } });
+  assert.deepEqual(
+    replicateReferenceField(
+      schema({
+        prompt: { type: "string" },
+        input_image: { anyOf: [{ type: "null" }, { type: "string", format: "uri" }] },
+      }),
+    ),
+    { field: "input_image", mode: "single", max: 1 },
+  );
+  assert.deepEqual(
+    replicateReferenceField(
+      schema({
+        prompt: { type: "string" },
+        image_input: { oneOf: [{ type: "null" }, { type: "array", maxItems: 8 }] },
+      }),
+    ),
+    { field: "image_input", mode: "array", max: 8 },
+  );
+  assert.deepEqual(
+    replicateReferenceField(schema({ prompt: { type: "string" }, image: { type: ["null", "string"] } })),
+    { field: "image", mode: "single", max: 1 },
+  );
+
+  const parsed = parseReplicateCollection({
+    models: [
+      {
+        owner: "acme",
+        name: "nullable-edit",
+        latest_version: {
+          id: "c".repeat(64),
+          openapi_schema: schema({
+            prompt: { type: "string" },
+            image: { anyOf: [{ type: "null" }, { type: "string", format: "uri" }] },
+          }),
+        },
+      },
+    ],
+  });
+  assert.equal(parsed[0]?.acceptsReferenceImages, true);
+  assert.equal(parsed[0]?.adapter.kind === "replicate" ? parsed[0].adapter.referenceField : undefined, "image");
+});
+
+test("Google Gemini and OpenAI fetches require keys, use fixed hosts/headers, and keep only image models", async () => {
+  const unauth = fakeFetch(() => json({}));
+  await assert.rejects(fetchGoogleImageModels(unauth.fetch, undefined), (error: unknown) =>
+    error instanceof CatalogFetchError && error.code === "key_required",
+  );
+  await assert.rejects(fetchOpenAIImageModels(unauth.fetch, undefined), (error: unknown) =>
+    error instanceof CatalogFetchError && error.code === "key_required",
+  );
+  assert.equal(unauth.requests.length, 0);
+
+  const googleInits: RequestInit[] = [];
+  const google = fakeFetch((request, init) => {
+    googleInits.push(init);
+    const token = new URL(request.url).searchParams.get("pageToken");
+    if (!token) {
+      return json({
+        models: [
+          {
+            name: "models/gemini-2.5-flash-image",
+            displayName: "Nano Banana",
+            supportedGenerationMethods: ["generateContent"],
+          },
+          {
+            name: "models/gemini-2.5-flash",
+            displayName: "Text Only Gemini",
+            supportedGenerationMethods: ["generateContent"],
+          },
+        ],
+        nextPageToken: "page2",
+      });
+    }
+    return json({
+      models: [
+        {
+          name: "models/imagen-4.0-generate-001",
+          displayName: "Imagen 4",
+          supportedGenerationMethods: ["predict"],
+        },
+      ],
+    });
+  });
+
+  const googleModels = await fetchGoogleImageModels(google.fetch, "AIzaSyKey12345");
+  assert.equal(google.requests.length, 2);
+  assert.ok(google.requests.every((r) => r.url.startsWith("https://generativelanguage.googleapis.com/v1beta/models?")));
+  assert.ok(google.requests.every((r) => r.headers["x-goog-api-key"] === "AIzaSyKey12345"));
+  assert.ok(google.requests.every((r) => !r.url.includes("AIzaSyKey12345")));
+  assert.ok(googleInits.every((init) => init.redirect === "error"));
+  assert.deepEqual(
+    googleModels.map((m) => [m.id, m.acceptsReferenceImages, m.adapter.kind === "google" ? m.adapter.mode : null]),
+    [
+      ["gemini-2.5-flash-image", true, "gemini"],
+      ["imagen-4.0-generate-001", false, "imagen"],
+    ],
+  );
+  assert.doesNotThrow(() =>
+    normalizeImageGenerationSettings({ version: 1, fetched: { google: { fetchedAt: 1, models: googleModels } } }),
+  );
+
+  const openaiInits: RequestInit[] = [];
+  const openai = fakeFetch((_request, init) => {
+    openaiInits.push(init);
+    return json({
+      data: [
+        { id: "gpt-image-1" },
+        { id: "gpt-image-1-mini" },
+        { id: "dall-e-3" },
+        { id: "gpt-4.1" },
+        { id: "whisper-1" },
+      ],
+    });
+  });
+  const openaiModels = await fetchOpenAIImageModels(openai.fetch, "sk-openai-key-123");
+  assert.equal(openai.requests[0]!.url, "https://api.openai.com/v1/models");
+  assert.equal(openai.requests[0]!.headers.authorization, "Bearer sk-openai-key-123");
+  assert.equal(openaiInits[0]!.redirect, "error");
+  assert.deepEqual(
+    openaiModels.map((m) => [m.id, m.acceptsReferenceImages, m.adapter.kind === "openai" ? m.adapter.family : null]),
+    [
+      ["gpt-image-1", true, "gpt-image"],
+      ["gpt-image-1-mini", true, "gpt-image"],
+      ["dall-e-3", false, "dall-e-3"],
+    ],
+  );
+  assert.doesNotThrow(() =>
+    normalizeImageGenerationSettings({ version: 1, fetched: { openai: { fetchedAt: 1, models: openaiModels } } }),
+  );
 });

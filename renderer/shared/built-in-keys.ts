@@ -11,7 +11,7 @@ import type { CommandCapability } from "./keybindings";
  */
 export const OTHER_MODELS_SHORTCUT = "Command+L";
 
-export type BuiltInKeySection = "Moving around" | "In a chat" | "Design canvas";
+export type BuiltInKeySection = "Moving around" | "In a chat" | "Design canvas" | "Create Images";
 
 export interface BuiltInKey {
   id: string;
@@ -266,5 +266,85 @@ export const BUILT_IN_KEYS: readonly BuiltInKey[] = [
     keys: ["Return", "Escape"],
     section: "Design canvas",
     requiresCapability: "designMode",
+  },
+  {
+    id: "images-canvas-tools",
+    title: "Select / Hand tool",
+    description: "On the Create Images workflow canvas.",
+    keys: ["V", "H"],
+    section: "Create Images",
+    requiresCapability: "createImages",
+  },
+  {
+    id: "images-canvas-minimap",
+    title: "Show / hide minimap",
+    description: "Toggle the workflow overview minimap.",
+    keys: ["M"],
+    section: "Create Images",
+    requiresCapability: "createImages",
+  },
+  {
+    id: "images-canvas-zoom",
+    title: "Zoom in / out",
+    description: "Step the workflow canvas zoom in or out.",
+    keys: ["=", "-"],
+    section: "Create Images",
+    requiresCapability: "createImages",
+  },
+  {
+    id: "images-canvas-fit",
+    title: "Reset zoom / fit workflow",
+    description: "Reset zoom to 100%, or fit every node in view.",
+    keys: ["Shift+0", "Shift+1"],
+    section: "Create Images",
+    requiresCapability: "createImages",
+  },
+  {
+    id: "images-canvas-undo",
+    title: "Undo / redo workflow edits",
+    description: "Step backward or forward through node and edge changes.",
+    keys: ["Command+Z", "Command+Shift+Z"],
+    section: "Create Images",
+    requiresCapability: "createImages",
+  },
+  {
+    id: "images-canvas-clipboard",
+    title: "Copy / paste / duplicate nodes",
+    description: "Copy, paste, or duplicate the selected workflow nodes.",
+    keys: ["Command+C", "Command+V", "Command+D"],
+    section: "Create Images",
+    requiresCapability: "createImages",
+  },
+  {
+    id: "images-canvas-run",
+    title: "Run workflow",
+    description: "Run the open Create Images workflow from anywhere in the editor, including inside prompt text fields.",
+    keys: ["Command+Return"],
+    section: "Create Images",
+    requiresCapability: "createImages",
+  },
+  {
+    id: "images-canvas-quick-add",
+    title: "Quick-add workflow nodes",
+    description: "Spawn Prompt (P), Image (I), Generate (G), Output (O), LLM Prompt (L), Annotate (A), Prompt List (B), Compare (K), or Group (F) while the canvas is focused. Double-click empty canvas for searchable Quick Add.",
+    keys: ["Shift+P", "Shift+I", "Shift+G", "Shift+O", "Shift+L", "Shift+A", "Shift+B", "Shift+K", "Shift+F"],
+    section: "Create Images",
+    requiresCapability: "createImages",
+  },
+  {
+    id: "images-canvas-delete",
+    title: "Delete selected nodes or edges",
+    description: "Remove the current selection from the workflow canvas.",
+    keys: ["Backspace", "Delete"],
+    section: "Create Images",
+    requiresCapability: "createImages",
+  },
+  {
+    id: "images-viewer-step",
+    title: "Previous / next image in viewer",
+    description: "Step through gallery or node outputs while the image viewer is open. Esc closes it.",
+    keys: ["Left", "Right"],
+    section: "Create Images",
+    requiresCapability: "createImages",
   },
 ];

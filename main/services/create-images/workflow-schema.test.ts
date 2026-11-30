@@ -35,9 +35,19 @@ test("the parser rejects legacy fields, unknown keys and out-of-range values", (
   const mutations: Array<[string, (doc: any) => void]> = [
     ["schema version 5", (doc) => (doc.schemaVersion = 5)],
     ["unknown top-level key", (doc) => (doc.assetRefs = [])],
-    ["legacy aspect ratio", (doc) => (doc.nodes[1].data.aspectRatio = "1:1")],
     ["legacy provider id", (doc) => (doc.nodes[1].data.providerId = "gemini")],
-    ["count above the CI-1 cap", (doc) => (doc.nodes[1].data.count = 2)],
+    ["count below 1", (doc) => (doc.nodes[1].data.count = 0)],
+    ["count above 4", (doc) => (doc.nodes[1].data.count = 5)],
+    ["non-integer count", (doc) => (doc.nodes[1].data.count = 1.5)],
+    ["blank aspectRatio", (doc) => (doc.nodes[1].data.aspectRatio = "   ")],
+    ["oversized aspectRatio", (doc) => (doc.nodes[1].data.aspectRatio = "1".repeat(33))],
+    ["negative seed", (doc) => (doc.nodes[1].data.seed = -1)],
+    ["seed above uint32", (doc) => (doc.nodes[1].data.seed = 4_294_967_296)],
+    ["guidanceScale above max", (doc) => (doc.nodes[1].data.guidanceScale = 51)],
+    ["steps below min", (doc) => (doc.nodes[1].data.steps = 0)],
+    ["steps above max", (doc) => (doc.nodes[1].data.steps = 151)],
+    ["unsupported outputFormat", (doc) => (doc.nodes[1].data.outputFormat = "gif")],
+    ["negativePrompt over 16 KiB", (doc) => (doc.nodes[1].data.negativePrompt = "x".repeat(16 * 1024 + 1))],
     ["concurrency 5", (doc) => (doc.settings.concurrency = 5)],
     ["concurrency 0", (doc) => (doc.settings.concurrency = 0)],
     ["non-finite position", (doc) => (doc.nodes[0].position.x = Number.POSITIVE_INFINITY)],
@@ -147,6 +157,37 @@ test("the parser caps connections at 2,000", () => {
   assert.match(result.ok ? "" : result.issues.join(" "), /2,000 connections/u);
 });
 
+test("generate-image nodes accept count 1..4, full generation params, and Google/OpenAI providers", () => {
+  const full = structuredClone(starter());
+  full.nodes[1] = {
+    id: full.nodes[1]!.id,
+    type: "generate-image",
+    position: { x: 100, y: 100 },
+    data: {
+      model: { provider: "google", id: "gemini-2.5-flash-image" },
+      count: 4,
+      aspectRatio: "16:9",
+      resolution: "2K",
+      seed: 42,
+      negativePrompt: "blurry, watermark",
+      guidanceScale: 7.5,
+      steps: 30,
+      outputFormat: "webp",
+      quality: "high",
+    },
+  };
+  assert.deepEqual(parseWorkflowDocV1(full), { ok: true, value: full });
+
+  // Omitting count defaults to 1 for backward/forward flexibility, and openai provider is accepted.
+  const minimal = structuredClone(starter()) as any;
+  minimal.nodes[1].data = { model: { provider: "openai", id: "gpt-image-1" } };
+  const parsed = parseWorkflowDocV1(minimal);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.deepEqual(parsed.value.nodes[1]?.data, { model: { provider: "openai", id: "gpt-image-1" }, count: 1 });
+  }
+});
+
 test("the parser rejects input that is not a document object", () => {
   for (const [label, input] of [
     ["null", null],
@@ -158,4 +199,60 @@ test("the parser rejects input that is not a document object", () => {
   ] as const) {
     assert.equal(parseWorkflowDocV1(input).ok, false, label);
   }
+});
+
+test("schema v1 strictly validates all 5 Phase 2 node types, parentId, and imageA/imageB ports", () => {
+  const asset = "a".repeat(64);
+  const full = {
+    schemaVersion: 1 as const,
+    id: "phase2-wf",
+    title: "Phase 2 Nodes",
+    revision: 1,
+    createdAt: 100,
+    updatedAt: 100,
+    settings: { concurrency: 2 },
+    nodes: [
+      { id: "grp-1", type: "group" as const, position: { x: 0, y: 0 }, dimensions: { width: 2_400, height: 1_200 }, data: { label: "Stage", color: "purple" as const, collapsed: false, locked: true } },
+      { id: "p-1", type: "prompt" as const, parentId: "grp-1", position: { x: 20, y: 20 }, data: { text: "subject=${topic}" } },
+      { id: "pl-1", type: "prompt-list" as const, parentId: "grp-1", position: { x: 20, y: 180 }, data: { items: ["Dawn ${topic}", "Dusk ${topic}"], label: "Batch" } },
+      { id: "llm-1", type: "llm-prompt" as const, position: { x: 280, y: 20 }, data: { preset: "expand" as const, systemPrompt: "Add lighting", model: { provider: "openai", id: "gpt-4.1-mini" }, lastOutput: "Warm dusk" } },
+      { id: "ann-1", type: "annotation" as const, position: { x: 280, y: 200 }, data: { label: "Mask", annotatedAssetId: asset, strokesJson: "[]", mode: "mask" as const } },
+      { id: "g-1", type: "generate-image" as const, position: { x: 560, y: 80 }, data: { model: { provider: "openrouter", id: "google/gemini-3.1-flash-image" }, count: 1 as const } },
+      { id: "cmp-1", type: "image-compare" as const, position: { x: 860, y: 80 }, data: { label: "A/B", mode: "slider" as const } },
+    ],
+    edges: [
+      { id: "e-1", source: "p-1", sourcePort: "text", target: "pl-1", targetPort: "variables" },
+      { id: "e-2", source: "pl-1", sourcePort: "text", target: "g-1", targetPort: "prompt" },
+      { id: "e-3", source: "ann-1", sourcePort: "image", target: "g-1", targetPort: "references" },
+      { id: "e-4", source: "ann-1", sourcePort: "image", target: "cmp-1", targetPort: "imageA" },
+      { id: "e-5", source: "g-1", sourcePort: "images", target: "cmp-1", targetPort: "imageB" },
+    ],
+  };
+  assert.deepEqual(parseWorkflowDocV1(full), { ok: true, value: full });
+
+  // Prompt list bounds: empty array, > 16 items, or > 4 KiB item must fail.
+  const emptyList = structuredClone(full);
+  (emptyList.nodes[2] as { data: { items: string[] } }).data.items = [];
+  assert.equal(parseWorkflowDocV1(emptyList).ok, false);
+
+  const tooManyItems = structuredClone(full);
+  (tooManyItems.nodes[2] as { data: { items: string[] } }).data.items = Array.from({ length: 17 }, (_, i) => `p${i}`);
+  assert.equal(parseWorkflowDocV1(tooManyItems).ok, false);
+
+  const hugeItem = structuredClone(full);
+  (hugeItem.nodes[2] as { data: { items: string[] } }).data.items = ["x".repeat(4 * 1024 + 1)];
+  assert.equal(parseWorkflowDocV1(hugeItem).ok, false);
+
+  // Unknown group color or compare mode must fail.
+  const badColor = structuredClone(full);
+  (badColor.nodes[0] as { data: { color: string } }).data.color = "crimson";
+  assert.equal(parseWorkflowDocV1(badColor).ok, false);
+
+  const badMode = structuredClone(full);
+  (badMode.nodes[6] as { data: { mode: string } }).data.mode = "overlay";
+  assert.equal(parseWorkflowDocV1(badMode).ok, false);
+
+  const badLocked = structuredClone(full);
+  (badLocked.nodes[0] as { data: { locked: unknown } }).data.locked = "yes";
+  assert.equal(parseWorkflowDocV1(badLocked).ok, false);
 });

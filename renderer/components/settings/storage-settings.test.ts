@@ -554,3 +554,47 @@ test("a review someone cancelled does not come back when a slower preview lands"
   await flush();
   assert.ok(!screen.queryByRole("alertdialog"));
 });
+
+test("Artifacts and images row offers Clean up confirmation that clears recovered Create Images files and refreshes storage", async () => {
+  const success = mock.method(toast, "success", () => "");
+  const reportWithArtifacts = assembleStorageReport({
+    categories: [
+      { id: "artifacts", bytes: 250_000_000, itemCount: 18 },
+      { id: "logs", bytes: 500_000, itemCount: 2 },
+    ],
+    worktrees: [],
+    threads: [],
+    browserCacheBytes: 0,
+    scan: { status: "ready", scannedAt: NOW, error: null, truncated: false },
+  });
+  const calls = installBotTestIpc({
+    "storage:report": () => reportWithArtifacts,
+    "storage:refresh": () => reportWithArtifacts,
+    "imageWorkflows:cleanup": () => ({ ok: true, count: 4 }),
+  });
+
+  render(createElement(StorageSettings, {}));
+  const row = await screen.findByRole("group", { name: "Artifacts and images" });
+  const button = within(row).getByRole("button", { name: "Clean up" });
+  fireEvent.click(button);
+
+  const dialog = await screen.findByRole("alertdialog");
+  assert.match(dialog.textContent ?? "", /Clean up recovered image files\?/u);
+  assert.equal(
+    calls.filter((entry) => entry.channel === "imageWorkflows:cleanup").length,
+    0,
+    "cleanup waits for confirmation",
+  );
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
+  await waitFor(() =>
+    assert.ok(calls.some((entry) => entry.channel === "imageWorkflows:cleanup")),
+  );
+  assert.deepEqual(
+    calls.find((entry) => entry.channel === "imageWorkflows:cleanup")?.args[0],
+    { op: "clear-recovered" },
+  );
+  await waitFor(() => assert.ok(calls.some((entry) => entry.channel === "storage:refresh")));
+  assert.equal(success.mock.callCount(), 1);
+  assert.match(String(success.mock.calls[0]!.arguments[0]), /4 recovered image files/u);
+});

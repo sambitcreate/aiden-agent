@@ -27,7 +27,14 @@ export interface ShortcutSheetSection {
   rows: ShortcutSheetRow[];
 }
 
-const SECTION_ORDER = ["General", "Moving around", "In a chat", "Workspace", "Design canvas"] as const;
+const SECTION_ORDER = [
+  "General",
+  "Moving around",
+  "In a chat",
+  "Workspace",
+  "Design canvas",
+  "Create Images",
+] as const;
 type SheetSectionTitle = (typeof SECTION_ORDER)[number];
 
 const CATEGORY_SECTION: Record<CommandCategory, SheetSectionTitle> = {
@@ -59,6 +66,7 @@ const BUILT_IN_SECTION: Record<BuiltInKeySection, SheetSectionTitle> = {
   "Moving around": "Moving around",
   "In a chat": "In a chat",
   "Design canvas": "Design canvas",
+  "Create Images": "Create Images",
 };
 
 const JUMP_IDS = Array.from({ length: 9 }, (_, index) => `chat.jump.${index + 1}` as CommandId);

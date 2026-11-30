@@ -788,3 +788,66 @@ test("an open store collects periodically, and closing stops the timer", async (
   await f.store.close();
   assert.equal(f.clock.live.size, 0);
 });
+
+test("clearRecoveredAssets releases recovered blobs to GC, deleteAsset removes unheld assets immediately, and symlinked sqlite DBs are refused", async (t) => {
+  const f = await fixture(t);
+  const kept = await f.store.put({ bytes: pngBytes(10, 10, 1) });
+  const orphan = await f.store.put({ bytes: pngBytes(10, 10, 2) });
+  await f.store.close();
+  await removeDatabase(f.root);
+
+  const reopened = await f.open();
+  reopened.retain({ kind: "images-workflow", id: "wf-1" }, [kept.assetId]);
+  // Before clearing recovered, orphan is protected forever.
+  f.advance(3 * HOUR);
+  assert.deepEqual(await reopened.collectGarbage(), { deletedAssets: 0, freedBytes: 0 });
+  // Once recovered markers are cleared after hold reconciliation, orphan becomes collectable while kept stays held.
+  assert.equal(reopened.clearRecoveredAssets(), 2);
+  f.advance(2 * HOUR);
+  assert.deepEqual(await reopened.collectGarbage(), { deletedAssets: 1, freedBytes: orphan.bytes });
+  assert.ok(reopened.get(kept.assetId));
+
+  // deleteAsset refuses held assets unless forced, and deletes unheld assets immediately.
+  assert.equal(await reopened.deleteAsset(kept.assetId), false);
+  reopened.release({ kind: "images-workflow", id: "wf-1" }, [kept.assetId]);
+  assert.equal(await reopened.deleteAsset(kept.assetId), true);
+  assert.equal(reopened.get(kept.assetId), undefined);
+  assert.deepEqual(await f.blobFiles(), []);
+  await reopened.close();
+
+  // Symlinked assets-v1.sqlite is refused (O_NOFOLLOW) and never quarantined.
+  const target = path.join(f.root, "elsewhere.sqlite");
+  await fs.writeFile(target, "");
+  await removeDatabase(f.root);
+  await fs.symlink(target, path.join(f.root, DATABASE));
+  const unsafeStore = new StudioAssetStore({ root: () => f.root, thumbnailer: f.thumbs.thumbnailer });
+  await assert.rejects(unsafeStore.initialize(), (error: unknown) => error instanceof StudioAssetError && error.code === "unavailable");
+  assert.equal(unsafeStore.status(), "failed");
+});
+
+test("createStudioThumbnailer decodes WebP images through its PNG fallback decoder", async () => {
+  const { createStudioThumbnailer } = await import("./thumbnailer-core.js");
+  const { webpBytes } = await import("./test-fixture.js");
+  const decodedPng = pngBytes(512, 256, 4);
+  let fallbackCalls = 0;
+  const thumbnailer = createStudioThumbnailer({
+    createFromBuffer: (buf) => {
+      const isPng = buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50;
+      const make = () => ({
+        isEmpty: () => !isPng,
+        getSize: () => ({ width: 512, height: 256 }),
+        resize: () => make(),
+        toPNG: () => Buffer.from(decodedPng),
+      });
+      return make();
+    },
+    decodeWebpToPng: async (_bytes, maxEdge) => {
+      fallbackCalls += 1;
+      assert.equal(maxEdge, 512);
+      return decodedPng;
+    },
+  });
+  const result = await thumbnailer.render({ bytes: webpBytes(1024, 512, "VP8L"), mediaType: "image/webp", edge: 512 });
+  assert.equal(fallbackCalls, 1);
+  assert.deepEqual(result, { bytes: decodedPng, width: 512, height: 256 });
+});

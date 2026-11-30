@@ -41,8 +41,8 @@ test("a run-all plan lists one request per Generate node with its references", (
   assert.deepEqual(result.plan.steps.map((step) => step.nodeId), ["p1", "i", "g1", "o1", "p2", "g2", "o2"]);
   assert.deepEqual(
     result.plan.requests.map((request) => [request.nodeId, request.provider, request.model, request.referenceCount, request.pendingReferenceCount]),
-    // g2's reference comes from g1 in this same run, which can return up to four images.
-    [["g1", "openrouter", MODEL.id, 1, 0], ["g2", "openrouter", MODEL.id, 4, 4]],
+    // g2's reference comes from g1 (count: 1) in this same run.
+    [["g1", "openrouter", MODEL.id, 1, 0], ["g2", "openrouter", MODEL.id, 1, 1]],
   );
   assert.deepEqual(result.plan.requests[0]?.knownReferences, [ref("a")]);
 });
@@ -123,35 +123,320 @@ test("references a model cannot take are plan issues on that node, before any co
   );
 });
 
-test("an upstream Generate in the same run counts as its worst case of four references", () => {
-  // first can return four images; with the Image Input, second could receive five.
-  const nodes = [prompt("p"), { ...generate("first"), title: "Sketch" }, input("i", "a"), generate("second")];
-  const edges = [
+test("upstream Generate nodes in the same run count by their configured count (fixing chaining)", () => {
+  const singleRefModel = context({ model: () => ({ acceptsReferences: true, maxReferences: 1 }) });
+  // Generate A (count 1) -> Generate B (maxReferences: 1) now succeeds in a single run.
+  const chained = doc(
+    [prompt("p"), generate("first"), generate("second")],
+    [edge("p", "text", "first", "prompt"), edge("p", "text", "second", "prompt"), edge("first", "images", "second", "references")],
+  );
+  const chainedPlan = planRun(chained, { kind: "all" }, singleRefModel);
+  assert.ok(chainedPlan.ok);
+  assert.deepEqual(chainedPlan.plan.requests.map((r) => [r.nodeId, r.referenceCount, r.pendingReferenceCount]), [["first", 0, 0], ["second", 1, 1]]);
+
+  // Image Input + Generate A (count 1) -> Generate B succeeds with referenceCount = 2.
+  const mixedNodes = [prompt("p"), { ...generate("first"), title: "Sketch" }, input("i", "a"), generate("second")];
+  const mixedEdges = [
     edge("p", "text", "first", "prompt"),
     edge("p", "text", "second", "prompt"),
     edge("first", "images", "second", "references"),
     edge("i", "image", "second", "references"),
   ];
-  const result = planRun(doc(nodes, edges), { kind: "all" }, context());
-  assert.deepEqual(
-    result.ok ? [] : result.issues.map((issue) => [issue.code, issue.nodeId, issue.message]),
-    [["too_many_references", "second", "This step could receive up to 5 reference images. “Sketch” can return up to 4 images. Aiden sends at most 4 reference images per request."]],
+  const mixedPlan = planRun(doc(mixedNodes, mixedEdges), { kind: "all" }, context());
+  assert.ok(mixedPlan.ok);
+  assert.equal(mixedPlan.plan.requests[1]?.referenceCount, 2);
+
+  // Two upstream Generate (count 1) -> Generate B succeeds with referenceCount = 2.
+  const twoUp = doc(
+    [prompt("p"), generate("g1"), generate("g2"), generate("g3")],
+    [
+      edge("p", "text", "g1", "prompt"),
+      edge("p", "text", "g2", "prompt"),
+      edge("p", "text", "g3", "prompt"),
+      edge("g1", "images", "g3", "references"),
+      edge("g2", "images", "g3", "references"),
+    ],
   );
+  const twoUpPlan = planRun(twoUp, { kind: "all" }, context());
+  assert.ok(twoUpPlan.ok);
+  assert.equal(twoUpPlan.plan.requests[2]?.referenceCount, 2);
+
+  // When upstream Generate asks for count: 4 alongside 11 Image Inputs, total is 15 > 14 -> refused!
+  const elevenInputs = Array.from({ length: 11 }, (_, idx) => input(`i${idx + 1}`, "a"));
+  const batchNodes: WorkflowNode[] = [
+    prompt("p"),
+    { id: "first", type: "generate-image", position: at, title: "Sketch", data: { model: MODEL, count: 4 } },
+    ...elevenInputs,
+    generate("second"),
+  ];
+  const batchEdges = [
+    edge("p", "text", "first", "prompt"),
+    edge("p", "text", "second", "prompt"),
+    edge("first", "images", "second", "references"),
+    ...elevenInputs.map((node) => edge(node.id, "image", "second", "references")),
+  ];
+  const tooMany = planRun(doc(batchNodes, batchEdges), { kind: "all" }, context());
+  assert.deepEqual(
+    tooMany.ok ? [] : tooMany.issues.map((issue) => [issue.code, issue.nodeId]),
+    [["too_many_references", "second"]],
+  );
+  assert.match(tooMany.ok ? "" : tooMany.issues[0]!.message, /15 reference images.*Sketch.*4 images/u);
+
+  // 14 total references (10 Image Inputs + Generate count: 4) succeeds!
+  const tenInputs = elevenInputs.slice(0, 10);
+  const fourteenPlan = planRun(
+    doc(
+      [prompt("p"), batchNodes[1]!, ...tenInputs, generate("second")],
+      [
+        edge("p", "text", "first", "prompt"),
+        edge("p", "text", "second", "prompt"),
+        edge("first", "images", "second", "references"),
+        ...tenInputs.map((node) => edge(node.id, "image", "second", "references")),
+      ],
+    ),
+    { kind: "all" },
+    context(),
+  );
+  assert.ok(fourteenPlan.ok);
+  assert.equal(fourteenPlan.plan.requests[1]?.referenceCount, 14);
+
   // Once first has run, its real output is known and seeded instead.
-  const seeded = planRun(doc(nodes, edges), { kind: "node-only", nodeId: "second" }, context({ priorOutputs: { first: [ref("b")] } }));
-  assert.deepEqual(seeded.ok ? seeded.plan.requests.map((request) => request.referenceCount) : [], [2]);
+  const seeded = planRun(doc(batchNodes, batchEdges), { kind: "node-only", nodeId: "second" }, context({ priorOutputs: { first: [ref("b")] } }));
+  assert.deepEqual(seeded.ok ? seeded.plan.requests.map((request) => request.referenceCount) : [], [12]);
 });
 
-test("known references past 8 MiB or 40 megapixels in all are plan issues", () => {
+test("disconnected scratchpad nodes do not block run-all, missing seeded assets fail at plan time, and from-node on Output explains why", () => {
+  const withScratchpad = doc(
+    [
+      prompt("p1"),
+      generate("g1"),
+      output("o1"),
+      // Unconnected empty scratchpad nodes sitting on the canvas:
+      { id: "scratch-p", type: "prompt", position: { x: 0, y: 0 }, data: { text: "" } },
+      { id: "scratch-i", type: "image-input", position: { x: 0, y: 0 }, data: {} },
+      output("scratch-o"),
+    ],
+    [edge("p1", "text", "g1", "prompt"), edge("g1", "images", "o1", "images")],
+  );
+  const planned = planRun(withScratchpad, { kind: "all" }, context());
+  assert.ok(planned.ok);
+  assert.deepEqual(planned.plan.steps.map((step) => step.nodeId), ["p1", "g1", "o1"]);
+
+  // from-node on Output node returns an actionable message instead of "Add a Generate Image node".
+  const onOutput = planRun(withScratchpad, { kind: "from-node", nodeId: "o1" }, context({ priorOutputs: { g1: [ref("a")] } }));
+  assert.equal(onOutput.ok, false);
+  assert.equal(onOutput.ok ? "" : onOutput.issues[0]?.code, "no_requests");
+  assert.match(onOutput.ok ? "" : onOutput.issues[0]!.message, /Output nodes only display results/u);
+
+  // Missing upstream seeded asset is caught during planRun before consent.
+  const missingRef = ref("f");
+  const missingSeed = planRun(
+    graph,
+    { kind: "from-node", nodeId: "g2" },
+    context({ priorOutputs: { g1: [missingRef] }, asset: (id) => (id === missingRef.assetId ? undefined : ref("a")) }),
+  );
+  assert.deepEqual(missingSeed.ok ? [] : missingSeed.issues.map((issue) => [issue.code, issue.nodeId]), [["missing_asset", "g1"]]);
+});
+
+test("staleNodeIds detects edited prompts, swapped Image Inputs, and changed models or generation params via inputSignatures", async () => {
+  const { computeGenerationInputSignature, extractGenerationParams } = await import("./scheduler-core.js");
+  const all = { p1: 1, i: 2, g1: 3, o1: 4, p2: 5, g2: 6, o2: 7 };
+  const g1Out = ref("c");
+  const g2Out = ref("d");
+  const sigG1 = computeGenerationInputSignature({
+    prompt: "prompt p1",
+    referenceAssetIds: [ref("a").assetId],
+    model: MODEL,
+    params: extractGenerationParams({ model: MODEL, count: 1 }),
+  });
+  const sigG2 = computeGenerationInputSignature({
+    prompt: "prompt p2",
+    referenceAssetIds: [g1Out.assetId],
+    model: MODEL,
+    params: extractGenerationParams({ model: MODEL, count: 1 }),
+  });
+  const opts = { inputSignatures: { g1: sigG1, g2: sigG2 }, latestOutputs: { g1: [g1Out], g2: [g2Out] } };
+  assert.deepEqual(staleNodeIds(graph, all, opts), []);
+
+  // Editing Prompt 1 marks g1 and all its descendants (o1, g2, o2) stale.
+  const editedPrompt = structuredClone(graph);
+  (editedPrompt.nodes[0] as any).data.text = "updated prompt";
+  assert.deepEqual(staleNodeIds(editedPrompt, all, opts).sort(), ["g1", "g2", "o1", "o2"]);
+
+  // Swapping Image Input marks g1 and descendants stale.
+  const swappedInput = structuredClone(graph);
+  (swappedInput.nodes[1] as any).data.assetId = "b".repeat(64);
+  assert.deepEqual(staleNodeIds(swappedInput, all, opts).sort(), ["g1", "g2", "o1", "o2"]);
+
+  // Changing g2's aspectRatio marks only g2 and o2 stale.
+  const changedParam = structuredClone(graph);
+  (changedParam.nodes[5] as any).data.aspectRatio = "16:9";
+  assert.deepEqual(staleNodeIds(changedParam, all, opts).sort(), ["g2", "o2"]);
+});
+
+test("known references past 24 MiB or 100 megapixels in all are plan issues", () => {
   const two = doc(
     [prompt("p"), input("i", "a"), input("j", "b"), generate("g")],
     [edge("p", "text", "g", "prompt"), edge("i", "image", "g", "references"), edge("j", "image", "g", "references")],
   );
-  const heavy = planRun(two, { kind: "all" }, context({ assetBytes: () => 5 * 1024 * 1024 }));
+  const heavy = planRun(two, { kind: "all" }, context({ assetBytes: () => 13 * 1024 * 1024 }));
   assert.deepEqual(heavy.ok ? [] : heavy.issues.map((issue) => [issue.code, issue.nodeId]), [["reference_bytes", "g"]]);
-  const huge = planRun(two, { kind: "all" }, context({ asset: (assetId) => ({ assetId, width: 5_000, height: 5_000, mediaType: "image/png" }) }));
+  assert.match(heavy.ok ? "" : heavy.issues[0]!.message, /at most 24 MiB/u);
+  const huge = planRun(two, { kind: "all" }, context({ asset: (assetId) => ({ assetId, width: 8_000, height: 8_000, mediaType: "image/png" }) }));
   assert.deepEqual(huge.ok ? [] : huge.issues.map((issue) => [issue.code, issue.nodeId]), [["reference_pixels", "g"]]);
-  assert.ok(planRun(two, { kind: "all" }, context({ assetBytes: () => 4 * 1024 * 1024 })).ok, "exactly 8 MiB is allowed");
+  assert.match(huge.ok ? "" : huge.issues[0]!.message, /at most 100 megapixels/u);
+  assert.ok(planRun(two, { kind: "all" }, context({ assetBytes: () => 12 * 1024 * 1024 })).ok, "exactly 24 MiB is allowed");
+});
+
+test("staleNodeIds hashes ALL Prompt List items so editing item 0 or 1 marks downstream nodes stale", async () => {
+  const { computeGenerationInputSignature, extractGenerationParams } = await import("./scheduler-core.js");
+  const listDoc = doc(
+    [
+      { id: "pl", type: "prompt-list", position: at, data: { items: ["Dawn light", "Noon sun", "Dusk glow"] } },
+      generate("g1"),
+      output("o1"),
+    ],
+    [edge("pl", "text", "g1", "prompt"), edge("g1", "images", "o1", "images")],
+  );
+  const sig = computeGenerationInputSignature({
+    prompt: "",
+    promptList: ["Dawn light", "Noon sun", "Dusk glow"],
+    referenceAssetIds: [],
+    model: MODEL,
+    params: extractGenerationParams({ model: MODEL, count: 1 }),
+  });
+  const seq = { pl: 1, g1: 2, o1: 3 };
+  const opts = { inputSignatures: { g1: sig }, latestOutputs: { g1: [ref("a")] } };
+  assert.deepEqual(staleNodeIds(listDoc, seq, opts), []);
+
+  // Editing item 0 (previously ignored!) must mark g1 and o1 stale.
+  const editItem0 = structuredClone(listDoc);
+  (editItem0.nodes[0] as Extract<WorkflowNode, { type: "prompt-list" }>).data.items[0] = "Morning mist";
+  assert.deepEqual(staleNodeIds(editItem0, seq, opts).sort(), ["g1", "o1"]);
+
+  // Editing item 1 (previously ignored!) must also mark g1 and o1 stale.
+  const editItem1 = structuredClone(listDoc);
+  (editItem1.nodes[0] as Extract<WorkflowNode, { type: "prompt-list" }>).data.items[1] = "High noon";
+  assert.deepEqual(staleNodeIds(editItem1, seq, opts).sort(), ["g1", "o1"]);
+});
+
+test("locked groups skip executing their nodes during all/from-node runs and seed existing outputs downstream", () => {
+  const lockedDoc = doc(
+    [
+      { id: "grp", type: "group", position: at, data: { label: "Frozen", locked: true } },
+      { ...prompt("p1"), parentId: "grp" },
+      { ...generate("g1"), parentId: "grp" },
+      { ...output("o1"), parentId: "grp" },
+      prompt("p2"),
+      generate("g2"),
+      output("o2"),
+    ],
+    [
+      edge("p1", "text", "g1", "prompt"),
+      edge("g1", "images", "o1", "images"),
+      edge("p2", "text", "g2", "prompt"),
+      edge("g1", "images", "g2", "references"),
+      edge("g2", "images", "o2", "images"),
+    ],
+  );
+  const g1Out = ref("c");
+  const allPlan = planRun(lockedDoc, { kind: "all" }, context({ priorOutputs: { g1: [g1Out] } }));
+  assert.ok(allPlan.ok);
+  assert.deepEqual(allPlan.plan.steps.map((s) => s.nodeId), ["p2", "g2", "o2"]);
+  assert.deepEqual(allPlan.plan.requests.map((r) => r.nodeId), ["g2"]);
+  assert.deepEqual(allPlan.plan.seeded.g1, { kind: "images", images: [g1Out] });
+
+  // from-node starting at locked g1 also skips g1/o1 and runs unlocked g2/o2 with seeded g1 output.
+  const fromLocked = planRun(lockedDoc, { kind: "from-node", nodeId: "g1" }, context({ priorOutputs: { g1: [g1Out] } }));
+  assert.ok(fromLocked.ok);
+  assert.deepEqual(fromLocked.plan.steps.map((s) => s.nodeId), ["p2", "g2", "o2"]);
+  assert.deepEqual(fromLocked.plan.seeded.g1, { kind: "images", images: [g1Out] });
+
+  // Missing prior output on a locked upstream Generate node fails cleanly without spending.
+  const noPrior = planRun(lockedDoc, { kind: "all" }, context());
+  assert.deepEqual(noPrior.ok ? [] : noPrior.issues.map((i) => [i.code, i.nodeId]), [["upstream_not_run", "g1"]]);
+
+  // Explicit node-only or group scope still lets the user run the locked node/group on demand.
+  const explicitGroup = planRun(lockedDoc, { kind: "group", groupId: "grp" }, context());
+  assert.ok(explicitGroup.ok);
+  assert.deepEqual(explicitGroup.plan.requests.map((r) => r.nodeId), ["g1"]);
+
+  // If every runnable node is inside a locked group, run-all refuses with no_requests.
+  const allLocked = doc(
+    [
+      { id: "grp", type: "group", position: at, data: { label: "Frozen", locked: true } },
+      { ...prompt("p1"), parentId: "grp" },
+      { ...generate("g1"), parentId: "grp" },
+    ],
+    [edge("p1", "text", "g1", "prompt")],
+  );
+  const blocked = planRun(allLocked, { kind: "all" }, context());
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.ok ? "" : blocked.issues[0]?.code, "no_requests");
+});
+
+test("skipUnchanged skips Generate Image nodes whose signature matches and reuses their cached outputs downstream", async () => {
+  const { computeGenerationInputSignature, extractGenerationParams } = await import("./scheduler-core.js");
+  const g1Out = ref("c");
+  const g2Out = ref("d");
+  const sigG1 = computeGenerationInputSignature({
+    prompt: "prompt p1",
+    referenceAssetIds: [ref("a").assetId],
+    model: MODEL,
+    params: extractGenerationParams({ model: MODEL, count: 1 }),
+  });
+  const sigG2 = computeGenerationInputSignature({
+    prompt: "prompt p2",
+    referenceAssetIds: [g1Out.assetId],
+    model: MODEL,
+    params: extractGenerationParams({ model: MODEL, count: 1 }),
+  });
+
+  // Both g1 and g2 unchanged -> nothing left to run.
+  const allCached = planRun(
+    graph,
+    { kind: "all" },
+    context({
+      skipUnchanged: true,
+      priorOutputs: { g1: [g1Out], g2: [g2Out] },
+      priorInputSignatures: { g1: sigG1, g2: sigG2 },
+    }),
+  );
+  assert.equal(allCached.ok, false);
+  assert.equal(allCached.ok ? "" : allCached.issues[0]?.code, "no_requests");
+  assert.match(allCached.ok ? "" : allCached.issues[0]!.message, /up to date/u);
+
+  // Edit prompt p2 only: g1 is skipped and seeded, only g2 + o2 run!
+  const editedP2 = structuredClone(graph);
+  (editedP2.nodes[4] as Extract<WorkflowNode, { type: "prompt" }>).data.text = "new prompt p2";
+  const partialCache = planRun(
+    editedP2,
+    { kind: "all" },
+    context({
+      skipUnchanged: true,
+      priorOutputs: { g1: [g1Out], g2: [g2Out] },
+      priorInputSignatures: { g1: sigG1, g2: sigG2 },
+    }),
+  );
+  assert.ok(partialCache.ok);
+  assert.deepEqual(partialCache.plan.steps.map((s) => s.nodeId), ["p2", "g2", "o2"]);
+  assert.deepEqual(partialCache.plan.requests.map((r) => r.nodeId), ["g2"]);
+  assert.deepEqual(partialCache.plan.seeded.g1, { kind: "images", images: [g1Out] });
+
+  // Edit prompt p1: g1 MUST run, and because g1 is changing, g2 MUST also run even though g2's static signature matched!
+  const editedP1 = structuredClone(graph);
+  (editedP1.nodes[0] as Extract<WorkflowNode, { type: "prompt" }>).data.text = "new prompt p1";
+  const upstreamChanged = planRun(
+    editedP1,
+    { kind: "all" },
+    context({
+      skipUnchanged: true,
+      priorOutputs: { g1: [g1Out], g2: [g2Out] },
+      priorInputSignatures: { g1: sigG1, g2: sigG2 },
+    }),
+  );
+  assert.ok(upstreamChanged.ok);
+  assert.deepEqual(upstreamChanged.plan.requests.map((r) => r.nodeId), ["g1", "g2"]);
 });
 
 test("staleNodeIds marks outputs older than a newer upstream Generate result and ignores local nodes", () => {
@@ -361,4 +646,130 @@ test("the plan digest changes with the model, a reference asset or the scope, an
     digest(graph, { kind: "node-only", nodeId: "g2" }),
   ];
   assert.equal(new Set([base, ...variants]).size, variants.length + 1);
+});
+
+test("prompt-list fans out variants with ${var} interpolation and aggregates all outputs into Output", async () => {
+  const workflow = doc(
+    [
+      { id: "vars", type: "prompt", title: "Art Style", position: at, data: { text: "subject=alpine peak\nwatercolor" } },
+      { id: "pl", type: "prompt-list", position: at, data: { items: ["Dawn ${subject} in ${art_style}", "Dusk ${subject} in ${art_style}", ""] } },
+      generate("g"),
+      output("o"),
+    ],
+    [
+      edge("vars", "text", "pl", "variables"),
+      edge("pl", "text", "g", "prompt"),
+      edge("g", "images", "o", "images"),
+    ],
+  );
+  const planned = planRun(workflow, { kind: "all" }, context({ maxRequests: 32 }));
+  assert.ok(planned.ok);
+  assert.equal(planned.plan.requests.length, 2);
+  assert.deepEqual(planned.plan.requests.map((r) => [r.nodeId, r.variant]), [["g", 0], ["g", 1]]);
+
+  const receivedPrompts: string[] = [];
+  const transitions: StepTransition[] = [];
+  const states = await runPlan(planned.plan, {
+    concurrency: 2,
+    signal: new AbortController().signal,
+    onSettled: (batch) => transitions.push(...batch),
+    executeProvider: async (step, inputs) => {
+      receivedPrompts.push(inputs.prompt);
+      return { ok: true, value: { kind: "images", images: [ref(step.variant === 0 ? "1" : "2")] } };
+    },
+  });
+  assert.equal(summarizeRunState(planned.plan, states, false), "succeeded");
+  assert.deepEqual(receivedPrompts.sort(), [
+    "Dawn alpine peak in subject=alpine peak\nwatercolor",
+    "Dusk alpine peak in subject=alpine peak\nwatercolor",
+  ]);
+  const outputStep = transitions.find((item) => item.nodeId === "o");
+  assert.equal(outputStep?.value?.kind, "images");
+  if (outputStep?.value?.kind === "images") {
+    assert.deepEqual(outputStep.value.images.map((item) => item.assetId), [ref("1").assetId, ref("2").assetId]);
+  }
+});
+
+test("annotation uses annotatedAssetId when set and passes through source image when unset", async () => {
+  const withBaked = doc(
+    [
+      prompt("p"),
+      input("i", "a"),
+      { id: "ann", type: "annotation", position: at, data: { annotatedAssetId: ref("b").assetId, mode: "annotate" } },
+      generate("g"),
+    ],
+    [
+      edge("p", "text", "g", "prompt"),
+      edge("i", "image", "ann", "source"),
+      edge("ann", "image", "g", "references"),
+    ],
+  );
+  const plannedBaked = planRun(withBaked, { kind: "all" }, context());
+  assert.ok(plannedBaked.ok);
+  let capturedRefs: string[] = [];
+  await runPlan(plannedBaked.plan, {
+    concurrency: 1,
+    signal: new AbortController().signal,
+    onSettled: () => undefined,
+    executeProvider: async (_step, inputs) => {
+      capturedRefs = inputs.references.map((item) => item.assetId);
+      return { ok: true, value: { kind: "images", images: [ref("c")] } };
+    },
+  });
+  assert.deepEqual(capturedRefs, [ref("b").assetId]);
+
+  const passthrough = doc(
+    [
+      prompt("p"),
+      input("i", "a"),
+      { id: "ann", type: "annotation", position: at, data: { mode: "annotate" } },
+      generate("g"),
+    ],
+    [
+      edge("p", "text", "g", "prompt"),
+      edge("i", "image", "ann", "source"),
+      edge("ann", "image", "g", "references"),
+    ],
+  );
+  const plannedPass = planRun(passthrough, { kind: "all" }, context());
+  assert.ok(plannedPass.ok);
+  capturedRefs = [];
+  await runPlan(plannedPass.plan, {
+    concurrency: 1,
+    signal: new AbortController().signal,
+    onSettled: () => undefined,
+    executeProvider: async (_step, inputs) => {
+      capturedRefs = inputs.references.map((item) => item.assetId);
+      return { ok: true, value: { kind: "images", images: [ref("c")] } };
+    },
+  });
+  assert.deepEqual(capturedRefs, [ref("a").assetId]);
+});
+
+test("group scope executes only nodes inside the targeted group and seeds upstream outputs", () => {
+  const workflow = doc(
+    [
+      { id: "grp-a", type: "group", position: at, data: { label: "Group A", color: "blue" } },
+      { id: "grp-b", type: "group", position: at, data: { label: "Group B", color: "green" } },
+      { ...prompt("p1", "one"), parentId: "grp-a" },
+      { ...generate("g1"), parentId: "grp-a" },
+      { ...output("o1"), parentId: "grp-a" },
+      { ...prompt("p2", "two"), parentId: "grp-b" },
+      { ...generate("g2"), parentId: "grp-b" },
+      { ...output("o2"), parentId: "grp-b" },
+    ],
+    [
+      edge("p1", "text", "g1", "prompt"),
+      edge("g1", "images", "o1", "images"),
+      edge("p2", "text", "g2", "prompt"),
+      edge("g2", "images", "o2", "images"),
+    ],
+  );
+  const planned = planRun(workflow, { kind: "group", groupId: "grp-a" }, context());
+  assert.ok(planned.ok);
+  assert.deepEqual(planned.plan.steps.map((step) => step.nodeId), ["p1", "g1", "o1"]);
+  assert.deepEqual(planned.plan.requests.map((request) => request.nodeId), ["g1"]);
+
+  const missingGroup = planRun(workflow, { kind: "group", groupId: "missing" }, context());
+  assert.equal(missingGroup.ok, false);
 });

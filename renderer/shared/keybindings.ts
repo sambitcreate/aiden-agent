@@ -343,7 +343,7 @@ export const COMMANDS = [
     global: false,
     requiresCapability: "createImages",
     showInPalette: true,
-    showInSettings: false,
+    showInSettings: true,
   }),
   command({
     id: "workspace.openPreferredEditor",

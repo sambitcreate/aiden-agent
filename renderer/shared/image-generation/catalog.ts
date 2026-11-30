@@ -1,6 +1,6 @@
-// Curated, bundled image-model catalogs for Replicate and fal, plus maker
-// inference for logos. Renderer-safe: no Node or Electron imports. OpenRouter's
-// curated list comes from Pi's bundled catalog in main.
+// Curated, bundled image-model catalogs for Replicate, fal, Google Gemini and
+// OpenAI, plus maker inference for logos. Renderer-safe: no Node or Electron
+// imports. OpenRouter's curated list comes from Pi's bundled catalog in main.
 //
 // Reference-image fields are listed only where they were verified; a model
 // whose field is unknown is offered as text-to-image only. Aspect-ratio
@@ -15,8 +15,10 @@ import {
 } from "./aspect-ratio.js";
 import type {
   FalReferenceField,
+  GoogleImageAdapterMode,
   ImageCatalogEntry,
   ImageGenerationProviderId,
+  OpenAIImageAdapterFamily,
   ReplicateReferenceField,
   ReplicateReferenceMode,
 } from "./types.js";
@@ -78,7 +80,7 @@ function fal(
 
 const BFL = "black-forest-labs";
 
-/** Every ratio Aiden can request (FLUX, Nano Banana, Seedream, Ideogram, Recraft accept all seven). */
+/** Every ratio Aiden can request (FLUX, Nano Banana, Seedream, Ideogram, Recraft accept all ten). */
 const ALL = IMAGE_ASPECT_RATIOS;
 /** Imagen 4 takes no 3:2 or 2:3. */
 const IMAGEN: readonly ImageAspectRatio[] = ["1:1", "16:9", "9:16", "4:3", "3:4"];
@@ -158,9 +160,73 @@ export const CURATED_FAL_IMAGE_MODELS: readonly ImageCatalogEntry[] = [
   fal("fal-ai/minimax/image-01", "MiniMax Image 01", "minimax"),
 ];
 
+function google(
+  id: string,
+  name: string,
+  mode: GoogleImageAdapterMode,
+  options: { maxReferences?: number; aspectRatios?: readonly ImageAspectRatio[]; supportsResolution?: boolean } = {},
+): ImageCatalogEntry {
+  const acceptsReferenceImages = mode === "gemini";
+  return {
+    provider: "google",
+    id,
+    name,
+    maker: "google",
+    acceptsReferenceImages,
+    adapter: {
+      kind: "google",
+      mode,
+      ...(acceptsReferenceImages && options.maxReferences ? { maxReferences: options.maxReferences } : {}),
+      ...(options.aspectRatios ? { aspectRatios: options.aspectRatios } : {}),
+      ...(options.supportsResolution ? { supportsResolution: true } : {}),
+    },
+  };
+}
+
+function openai(
+  id: string,
+  name: string,
+  family: OpenAIImageAdapterFamily,
+  options: { maxReferences?: number } = {},
+): ImageCatalogEntry {
+  const acceptsReferenceImages = family === "gpt-image";
+  return {
+    provider: "openai",
+    id,
+    name,
+    maker: "openai",
+    acceptsReferenceImages,
+    adapter: {
+      kind: "openai",
+      family,
+      ...(acceptsReferenceImages && options.maxReferences ? { maxReferences: options.maxReferences } : {}),
+    },
+  };
+}
+
+export const CURATED_GOOGLE_IMAGE_MODELS: readonly ImageCatalogEntry[] = [
+  google("gemini-2.5-flash-image", "Nano Banana", "gemini", { maxReferences: 14, aspectRatios: ALL }),
+  google("gemini-3-pro-image-preview", "Nano Banana Pro", "gemini", {
+    maxReferences: 14,
+    aspectRatios: ALL,
+    supportsResolution: true,
+  }),
+  google("imagen-3.0-generate-002", "Imagen 3", "imagen", { aspectRatios: IMAGEN }),
+  google("imagen-4.0-generate-001", "Imagen 4", "imagen", { aspectRatios: IMAGEN }),
+  google("imagen-4.0-ultra-generate-001", "Imagen 4 Ultra", "imagen", { aspectRatios: IMAGEN }),
+];
+
+export const CURATED_OPENAI_IMAGE_MODELS: readonly ImageCatalogEntry[] = [
+  openai("gpt-image-1", "GPT Image 1", "gpt-image", { maxReferences: 14 }),
+  openai("gpt-image-1-mini", "GPT Image 1 Mini", "gpt-image", { maxReferences: 14 }),
+  openai("dall-e-3", "DALL·E 3", "dall-e-3"),
+];
+
 export function curatedImageModels(provider: ImageGenerationProviderId): readonly ImageCatalogEntry[] {
   if (provider === "replicate") return CURATED_REPLICATE_IMAGE_MODELS;
   if (provider === "fal") return CURATED_FAL_IMAGE_MODELS;
+  if (provider === "google") return CURATED_GOOGLE_IMAGE_MODELS;
+  if (provider === "openai") return CURATED_OPENAI_IMAGE_MODELS;
   return [];
 }
 
@@ -241,6 +307,9 @@ export function inferImageModelMaker(providerId: string, modelId: string): strin
   if (Object.prototype.hasOwnProperty.call(MAKER_OWNERS, owner)) return MAKER_OWNERS[owner];
   // OpenRouter's own routers carry the OpenRouter mark.
   if (providerId === "openrouter" && owner === "openrouter") return "openrouter";
+  // Direct first-party providers carry their own maker mark when no other family matched.
+  if (providerId === "google") return "google";
+  if (providerId === "openai") return "openai";
   return undefined;
 }
 

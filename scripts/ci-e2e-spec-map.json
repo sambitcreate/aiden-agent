@@ -241,7 +241,18 @@
     ],
     "create-images.spec.ts": [
       "renderer/components/image",
+      "renderer/components/settings/images-settings",
+      "renderer/images/",
+      "renderer/canvas/studio",
+      "renderer/lib/create-images-ipc.ts",
+      "renderer/lib/send-image-to-chat",
+      "renderer/shared/images/",
+      "renderer/shared/images-preferences.ts",
+      "main/handlers/create-images/",
+      "main/handlers/create-images-preferences",
       "main/services/create-images/",
+      "main/services/create-images-preferences",
+      "main/services/studio-assets/",
       "main/services/image-generation/",
       "renderer/shared/image-generation/"
     ],
@@ -479,8 +490,10 @@
     ],
     "transcript-image-consent.spec.ts": [
       "renderer/components/message-attachments",
+      "renderer/components/transcript-image",
       "main/services/chat-image",
-      "main/services/create-images/consent"
+      "main/services/transcript-image-fetch",
+      "main/handlers/transcript-images"
     ],
     "usage-data.spec.ts": [
       "renderer/components/settings/about-settings",

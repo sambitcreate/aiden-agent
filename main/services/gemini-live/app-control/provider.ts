@@ -122,6 +122,9 @@ const PLACE_LABELS: Record<AidenAppPlace, string> = {
   skills: "Skills settings",
   providers: "Providers settings",
   "web-search": "Web Search settings",
+  images: "Create Images",
+  "image-generation": "Image Generation settings",
+  "images-settings": "Create Images settings",
 };
 
 export const AIDEN_APP_CONTROL_ERRORS = {

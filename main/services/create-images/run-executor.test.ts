@@ -756,3 +756,63 @@ test("a run concurrency of zero still runs, one request at a time", async (t) =>
   assert.equal(run.calls.length, 4);
   assert.equal(peak, 1);
 });
+
+test("llm-prompt enhances prompt before generate-image and records textOutput in the run snapshot", async (t) => {
+  const env = await fixture(t);
+  const doc = workflow(
+    [
+      { id: "p", type: "prompt", position: { x: 0, y: 0 }, data: { text: "ceramic teapot" } },
+      { id: "llm", type: "llm-prompt", position: { x: 200, y: 0 }, data: { preset: "photorealistic" } },
+      gen("g"),
+      out("o"),
+    ],
+    [
+      link("p", "text", "llm", "prompt"),
+      link("llm", "text", "g", "prompt"),
+      link("g", "images", "o", "images"),
+    ],
+  );
+  const run = await start(env, doc, () => generated(21), {
+    deps: {
+      llmPort: {
+        enhance: async (request) => ({
+          text: `Enhanced photorealistic: ${request.prompt}`,
+          model: { provider: "openai", id: "gpt-4.1-mini" },
+        }),
+      },
+    },
+  });
+  assert.equal(await run.done, "succeeded");
+  assert.equal(run.calls.length, 1);
+  assert.equal(run.calls[0]?.prompt, "Enhanced photorealistic: ceramic teapot");
+  const byNode = attempts(env);
+  assert.equal(byNode.get("llm")?.state, "succeeded");
+  assert.equal(byNode.get("llm")?.textOutput, "Enhanced photorealistic: ceramic teapot");
+  assert.equal(byNode.get("o")?.output.length, 1);
+});
+
+test("prompt-list fans out generate-image variants and aggregates every generated image into Output and latestOutputs", async (t) => {
+  const env = await fixture(t);
+  const doc = workflow(
+    [
+      { id: "pl", type: "prompt-list", position: { x: 0, y: 0 }, data: { items: ["First", "Second", "Third"] } },
+      gen("g"),
+      out("o"),
+    ],
+    [
+      link("pl", "text", "g", "prompt"),
+      link("g", "images", "o", "images"),
+    ],
+  );
+  const run = await start(env, doc, (_request, index) => generated(40 + index), {
+    requestLimit: 3,
+    concurrency: 2,
+  });
+  assert.equal(await run.done, "succeeded");
+  assert.equal(run.calls.length, 3);
+  assert.deepEqual(run.calls.map((c) => c.prompt).sort(), ["First", "Second", "Third"]);
+  const latest = env.ledger.latestOutputs("wf");
+  assert.equal(latest.g?.length, 3);
+  assert.equal(latest.o?.length, 3);
+  assert.equal(env.ledger.generatedAttempts("wf", 10).length, 3);
+});

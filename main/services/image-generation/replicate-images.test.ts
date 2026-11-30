@@ -49,7 +49,7 @@ function isCreate(request: RecordedRequest) {
   return request.method === "POST" && request.url.endsWith("/predictions") && request.url.includes("/models/");
 }
 
-test("a prediction finished within Prefer: wait is downloaded once, without the key", async () => {
+test("a prediction is created asynchronously without Prefer: wait=60 so cancellation can fire immediately", async () => {
   const { fetch, requests } = fakeFetch((request) => {
     if (isCreate(request)) return json({ id: "p1", status: "succeeded", output: DELIVERY }, 201);
     if (request.url === DELIVERY) return bytes(png(3));
@@ -64,10 +64,11 @@ test("a prediction finished within Prefer: wait is downloaded once, without the 
 
   assert.equal(result.stopReason, "stop", result.errorMessage);
   assert.deepEqual(result.output, [{ type: "image", mimeType: "image/png", data: pngBase64(3) }]);
+  assert.equal(result.usage?.cost.total, 0.039);
   const [create, download] = requests;
   assert.equal(create!.url, "https://api.replicate.com/v1/models/google/nano-banana-2.1/predictions");
   assert.equal(create!.headers.authorization, `Bearer ${KEY}`);
-  assert.equal(create!.headers.prefer, "wait=60");
+  assert.equal(create!.headers.prefer, undefined);
   assert.deepEqual(create!.body, {
     input: { prompt: "a red fox", image_input: [`data:image/png;base64,${smallRef.data}`] },
   });
@@ -96,6 +97,7 @@ test("an unfinished prediction is polled until it succeeds", async () => {
   assert.equal(result.stopReason, "stop", result.errorMessage);
   assert.equal(polls, 2);
   assert.equal(result.output.length, 2);
+  assert.equal(result.usage?.cost.total, 0.006);
   assert.ok(requests.filter((request) => request.method === "GET" && request.url.includes("/predictions/")).every(
     (request) => request.headers.authorization === `Bearer ${KEY}`,
   ));
@@ -395,4 +397,84 @@ test("the time-limit message names the limit that applied", async () => {
   clearTimeout(keepAlive);
   assert.equal(result.stopReason, "error");
   assert.equal(result.errorMessage, "Replicate took longer than 1 second.");
+});
+
+test("extended generation parameters are forwarded to Replicate input and invalid values are ignored", async () => {
+  const { fetch, requests } = fakeFetch((request) => {
+    if (isCreate(request)) return json({ id: "pparams1", status: "succeeded", output: [DELIVERY, DELIVERY] }, 201);
+    if (request.url === DELIVERY) return bytes(png(4));
+    return json({}, 500);
+  });
+  const withRatios = replicateImagesApi({
+    fetch,
+    pollIntervalMs: 1,
+    metadata: () => ({ kind: "replicate", aspectRatios: ["1:1", "16:9"] }),
+  });
+
+  const result = await withRatios.generateImages(model("black-forest-labs/flux-schnell"), context("mountain lake"), {
+    apiKey: KEY,
+    metadata: {
+      aspectRatio: "16:9",
+      count: 2,
+      seed: 12345,
+      negativePrompt: "low quality",
+      guidanceScale: 4.5,
+      steps: 28,
+      outputFormat: "jpeg",
+      resolution: "2k",
+      // Out-of-range or unknown params are ignored cleanly.
+      quality: "high",
+    },
+  });
+
+  assert.equal(result.stopReason, "stop", result.errorMessage);
+  assert.deepEqual(requests[0]!.body, {
+    input: {
+      prompt: "mountain lake",
+      aspect_ratio: "16:9",
+      num_outputs: 2,
+      seed: 12345,
+      negative_prompt: "low quality",
+      guidance: 4.5,
+      num_inference_steps: 28,
+      output_format: "jpg",
+      resolution: "2K",
+    },
+  });
+});
+
+test("a reference upload URL carrying embedded credentials is rejected", async () => {
+  const { fetch } = fakeFetch((request) => {
+    if (request.url.endsWith("/v1/files")) {
+      return json({ urls: { get: "https://user:pass@api.replicate.com/v1/files/abc" } }, 201);
+    }
+    return json({}, 500);
+  });
+  const result = await api(fetch).generateImages(model("google/nano-banana-2.1"), context("edit this", [largeRef()]), {
+    apiKey: KEY,
+  });
+  assert.equal(result.stopReason, "error");
+  assert.match(result.errorMessage ?? "", /unexpected file address/u);
+});
+
+test("Replicate forwards 21:9, 4:5, and 5:4 when supported and prefers provider-reported USD cost", async () => {
+  for (const aspectRatio of ["21:9", "4:5", "5:4"] as const) {
+    const { fetch, requests } = fakeFetch((request) => {
+      if (isCreate(request)) return json({ id: "p9", status: "succeeded", output: DELIVERY, cost_usd: 0.055 }, 201);
+      if (request.url === DELIVERY) return bytes(png(4));
+      return json({}, 500);
+    });
+    const customApi = replicateImagesApi({
+      fetch,
+      pollIntervalMs: 1,
+      metadata: () => ({ kind: "replicate", aspectRatios: ["1:1", "21:9", "4:5", "5:4"] }),
+    });
+    const result = await customApi.generateImages(model("black-forest-labs/flux-schnell"), context("wide"), {
+      apiKey: KEY,
+      metadata: { aspectRatio },
+    });
+    assert.equal(result.stopReason, "stop", result.errorMessage);
+    assert.equal((requests[0]!.body as { input: { aspect_ratio?: string } }).input.aspect_ratio, aspectRatio);
+    assert.equal(result.usage?.cost.total, 0.055);
+  }
 });

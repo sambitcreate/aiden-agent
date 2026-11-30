@@ -1,7 +1,12 @@
 // The provider-agnostic image generation contract (ADR-CI §2.1). Electron-free:
 // the scheduler and executor depend on this, never on a provider.
 import type { Usage } from "@earendil-works/pi-ai";
-import { DEFAULT_IMAGE_MODEL, type ImageModelRef } from "./schema.js";
+import {
+  DEFAULT_IMAGE_MODEL,
+  type ImageGenerationCount,
+  type ImageModelRef,
+  type ImageOutputFormat,
+} from "./schema.js";
 
 export interface ImageModelOption {
   provider: string;
@@ -11,7 +16,7 @@ export interface ImageModelOption {
   acceptsReferences: boolean;
   /**
    * Most reference images one request to this model may carry: the model's own
-   * per-request limit (e.g. 1 for single-image editors), never above Aiden's 4.
+   * per-request limit (e.g. 1 for single-image editors), never above Aiden's 14.
    * Present only when `acceptsReferences` is true.
    */
   maxReferences?: number;
@@ -22,7 +27,29 @@ export interface ImageModelOption {
   maker?: string;
 }
 
-export interface ImageGenerationRequest {
+/** A configured chat LLM model available to LLM Prompt nodes. */
+export interface LlmModelOption {
+  provider: string;
+  providerLabel: string;
+  model: string;
+  label: string;
+  supportsVision: boolean;
+  isDefault?: boolean;
+}
+
+export interface ImageGenerationParams {
+  aspectRatio?: string;
+  count?: ImageGenerationCount;
+  resolution?: string;
+  seed?: number;
+  negativePrompt?: string;
+  guidanceScale?: number;
+  steps?: number;
+  outputFormat?: ImageOutputFormat;
+  quality?: string;
+}
+
+export interface ImageGenerationRequest extends ImageGenerationParams {
   provider: string;
   model: string;
   prompt: string;
@@ -69,6 +96,11 @@ export type ImageGenerationPreflight =
     }
   | { kind: "failed"; code: ImageGenerationFailureCode; message: string };
 
+export interface ImageCostEstimate {
+  usd: number;
+  kind: "estimated";
+}
+
 export interface ImageGenerationPort {
   /** A registry that cannot load lists no models; only the caller's abort rejects. */
   listModels(signal?: AbortSignal): Promise<readonly ImageModelOption[]>;
@@ -76,6 +108,8 @@ export interface ImageGenerationPort {
   preflight(request: ImageGenerationRequest): Promise<ImageGenerationPreflight>;
   /** preflight then send. Resolves provider outcomes as results; it never throws them. */
   generate(request: ImageGenerationRequest): Promise<ImageGenerationResult>;
+  /** Optional offline per-request USD cost estimate for pre-run summaries. */
+  estimateCost?(request: ImageGenerationRequest): ImageCostEstimate | undefined;
 }
 
 /**

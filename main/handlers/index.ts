@@ -91,6 +91,7 @@ import { registerChildChatsHandlers } from "./child-chats.js";
 import { registerTtsHandlers } from "./tts.js";
 import { registerDeviceHandlers } from "./devices.js";
 import { registerCreateImagesIpc } from "./create-images/index.js";
+import { registerCreateImagesPreferencesHandlers } from "./create-images-preferences.js";
 import { registerDesignCanvasIpc } from "./design-canvas-main.js";
 import { initializeAdvisorRuntime } from "../services/advisor-runtime-main.js";
 import { initializeForkSummaries } from "../services/fork-summary-service-main.js";
@@ -165,7 +166,7 @@ export function registerHandlers(
   registerProfileHandlers();
   registerComputerUseHandlers();
   registerFormFillHandlers();
-  registerImageGenerationHandlers();
+  registerImageGenerationHandlers({ isMainWindow });
   registerUsageLimitHandlers({
     handle: (channel, handler) => ipcMain.handle(channel, handler),
     limits: usageLimits,
@@ -294,7 +295,8 @@ export function registerHandlers(
   registerTtsHandlers();
   registerStorageHandlers();
   registerDeviceHandlers();
-  registerCreateImagesIpc();
+  registerCreateImagesIpc({ isMainWindow });
+  registerCreateImagesPreferencesHandlers({ isMainWindow });
   registerDesignCanvasIpc();
 
   logger.info("handlers", "✓ IPC handlers registered");

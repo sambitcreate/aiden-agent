@@ -300,3 +300,24 @@ test("the Floating Quick Chat tile is code-drawn, platform-aware, and uses only 
     cleanup();
   }
 });
+
+test("the Create Images tile draws a node canvas vignette without raster assets or non-standard animations", () => {
+  const { container, unmount } = render(
+    <OnboardingFeatureGallery features={onboardingFeatures} platform="darwin" />,
+  );
+  const tile = container.querySelector<HTMLElement>('[data-onboarding-feature="createImages"]');
+  assert.ok(tile, "Create Images tile renders in the onboarding tour");
+  assert.match(tile.getAttribute("aria-label") ?? "", /^Create Images\. Wire prompts, reference images/u);
+  assert.ok(within(tile).getByText("Prompt"));
+  assert.ok(within(tile).getByText("Generate"));
+  assert.ok(within(tile).getByText("Run"));
+  assert.equal(tile.querySelectorAll("img").length, 0, "Create Images art stays code-drawn");
+  assert.equal(within(tile).queryAllByRole("button").length, 0, "art has no fake buttons");
+  for (const element of tile.querySelectorAll<HTMLElement>("[class*='anim']")) {
+    for (const name of element.className.split(/\s+/u).filter((part) => part.includes("anim"))) {
+      assert.match(name, /^oa-anim-[a-z]+$/u);
+    }
+  }
+  unmount();
+  cleanup();
+});

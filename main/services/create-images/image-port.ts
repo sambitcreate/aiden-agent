@@ -1,4 +1,5 @@
 import type { AssistantImages, ImageApi, ImageContent, ImageModel, Models, Usage } from "@earendil-works/pi-ai";
+import { MAX_IMAGE_REFERENCES } from "../../../renderer/shared/image-generation/types.js";
 import type {
   GeneratedImage,
   ImageGenerationFailureCode,
@@ -7,12 +8,32 @@ import type {
   ImageGenerationRequest,
   ImageGenerationResult,
 } from "../../../renderer/shared/images/port.js";
-import { IMAGE_WORKFLOW_LIMITS } from "../../../renderer/shared/images/schema.js";
+import { estimateImageRequestUsd } from "../image-generation/pricing.js";
 import { parseGeneratedImages, type ParsedGeneratedImages } from "../pi-model-image-output.js";
-import { resolvePiModelImageInputs, type PiModelToolsHost } from "../pi-model-tools.js";
+import type { PiModelToolsHost } from "../pi-model-tools.js";
 import { isStudioAssetMediaType } from "../studio-assets/contract.js";
 
 export type ImageOperationUsage = Parameters<NonNullable<PiModelToolsHost["onUsage"]>>[0];
+
+export const OPENROUTER_IMAGE_TIMEOUT_MS = 5 * 60 * 1_000;
+/** Combined decoded reference budget across up to MAX_IMAGE_REFERENCES (14) inputs. */
+export const MAX_REFERENCE_TOTAL_BYTES = 24 * 1024 * 1024;
+/** Combined decoded pixel budget across up to MAX_IMAGE_REFERENCES (14) inputs. */
+export const MAX_REFERENCE_TOTAL_PIXELS = 100_000_000;
+
+export interface ImageCostEstimate {
+  usd: number;
+  kind: "estimated";
+}
+
+export type ImageCostEstimateRequest = Pick<
+  ImageGenerationRequest,
+  "provider" | "model" | "count" | "resolution" | "quality"
+>;
+
+export type PiImageGenerationPort = ImageGenerationPort & {
+  estimateCost(request: ImageCostEstimateRequest): ImageCostEstimate | undefined;
+};
 
 export interface PiImagePortOptions {
   models: Pick<Models, "getAvailableOfType" | "getModelOfType" | "generateImages">;
@@ -27,6 +48,8 @@ export interface PiImagePortOptions {
   /** Maker slug for a model's logo. */
   maker?(providerId: string, modelId: string): string | undefined;
   onUsage?(record: ImageOperationUsage): Promise<void>;
+  /** Explicit per-request timeout for OpenRouter calls (matching fal/Replicate's 5 min cap). */
+  openRouterTimeoutMs?: number;
 }
 
 /** Consent must name the real model, so OpenRouter's routers are never offered. */
@@ -43,8 +66,8 @@ export function modelReferenceLimit(model: Pick<ImageModelEntry, "input" | "inpu
   if (!model.input.includes("image")) return 0;
   const own = model.inputLimits?.images?.maxPerRequest;
   return typeof own === "number" && Number.isInteger(own) && own > 0
-    ? Math.min(own, IMAGE_WORKFLOW_LIMITS.maxReferences)
-    : IMAGE_WORKFLOW_LIMITS.maxReferences;
+    ? Math.min(own, MAX_IMAGE_REFERENCES)
+    : MAX_IMAGE_REFERENCES;
 }
 
 const MAX_REFUSAL_TEXT = 280;
@@ -59,7 +82,21 @@ function oneLine(output: AssistantImages["output"]): string {
   return text.length > MAX_REFUSAL_TEXT ? `${text.slice(0, MAX_REFUSAL_TEXT - 1).trimEnd()}…` : text;
 }
 
-export function createPiImageGenerationPort(options: PiImagePortOptions): ImageGenerationPort {
+function generationMetadata(request: ImageGenerationRequest): Record<string, unknown> | undefined {
+  const metadata: Record<string, unknown> = {};
+  if (request.aspectRatio !== undefined) metadata.aspectRatio = request.aspectRatio;
+  if (request.count !== undefined) metadata.count = request.count;
+  if (request.resolution !== undefined) metadata.resolution = request.resolution;
+  if (request.seed !== undefined) metadata.seed = request.seed;
+  if (request.negativePrompt !== undefined) metadata.negativePrompt = request.negativePrompt;
+  if (request.guidanceScale !== undefined) metadata.guidanceScale = request.guidanceScale;
+  if (request.steps !== undefined) metadata.steps = request.steps;
+  if (request.outputFormat !== undefined) metadata.outputFormat = request.outputFormat;
+  if (request.quality !== undefined) metadata.quality = request.quality;
+  return Object.keys(metadata).length > 0 ? metadata : undefined;
+}
+
+export function createPiImageGenerationPort(options: PiImagePortOptions): PiImageGenerationPort {
   const account = async (record: ImageOperationUsage) => {
     try {
       await options.onUsage?.(record);
@@ -84,10 +121,10 @@ export function createPiImageGenerationPort(options: PiImagePortOptions): ImageG
     if (request.references.length > 0 && !model.input.includes("image")) {
       return failed("references-unsupported", "This image model does not accept reference images.");
     }
-    if (request.references.length > IMAGE_WORKFLOW_LIMITS.maxReferences) {
+    if (request.references.length > MAX_IMAGE_REFERENCES) {
       return failed(
         "references-unsupported",
-        `This image request has ${request.references.length} reference images. Aiden sends at most ${IMAGE_WORKFLOW_LIMITS.maxReferences}.`,
+        `This image request has ${request.references.length} reference images. Aiden sends at most ${MAX_IMAGE_REFERENCES}.`,
       );
     }
     const limit = modelReferenceLimit(model);
@@ -97,22 +134,29 @@ export function createPiImageGenerationPort(options: PiImagePortOptions): ImageG
         `This image request has ${request.references.length} reference images. This model accepts at most ${limit}.`,
       );
     }
-    let references: ImageContent[];
-    try {
-      const contents: ImageContent[] = request.references.map((reference) => ({
-        type: "image",
-        mimeType: reference.mimeType,
-        data: Buffer.from(reference.bytes).toString("base64"),
-      }));
-      // The chat tool's exact bounds: at most 4 references, 8 MiB and 40 megapixels.
-      ({ images: references } = await resolvePiModelImageInputs(
-        { resolveImages: async (ids) => ids.map((id) => ({ name: `Reference ${id}`, image: contents[Number(id) - 1]! })) },
-        contents.map((_, index) => String(index + 1)),
-        request.signal,
-      ));
-    } catch (error) {
-      if (request.signal.aborted) return failed("aborted", "Stopped before sending.");
-      return failed("references-unsupported", error instanceof Error ? error.message : "These reference images cannot be sent.");
+    let references: ImageContent[] = [];
+    if (request.references.length > 0) {
+      try {
+        request.signal.throwIfAborted();
+        const contents: ImageContent[] = request.references.map((reference) => ({
+          type: "image",
+          mimeType: reference.mimeType,
+          data: Buffer.from(reference.bytes).toString("base64"),
+        }));
+        const parsed = parseGeneratedImages(contents, {
+          name: "Reference image",
+          maxImages: MAX_IMAGE_REFERENCES,
+          maxTotalBytes: MAX_REFERENCE_TOTAL_BYTES,
+        });
+        const pixels = parsed.sizes.reduce((sum, size) => sum + size.pixels, 0);
+        if (pixels > MAX_REFERENCE_TOTAL_PIXELS) {
+          throw new Error("Reference images exceed the 100-million decoded-pixel limit.");
+        }
+        references = parsed.images;
+      } catch (error) {
+        if (request.signal.aborted) return failed("aborted", "Stopped before sending.");
+        return failed("references-unsupported", error instanceof Error ? error.message : "These reference images cannot be sent.");
+      }
     }
     if (request.signal.aborted) return failed("aborted", "Stopped before sending.");
     return { kind: "ready", send: (claim) => send(model, request, references, claim) };
@@ -132,20 +176,40 @@ export function createPiImageGenerationPort(options: PiImagePortOptions): ImageG
     };
     let dispatched = false;
     let denied = false;
+    let timedOut = false;
     let result: AssistantImages;
+    const timeoutMs = model.provider === "openrouter" ? (options.openRouterTimeoutMs ?? OPENROUTER_IMAGE_TIMEOUT_MS) : undefined;
+    const controller = timeoutMs !== undefined ? new AbortController() : undefined;
+    const onCallerAbort = controller ? () => controller.abort(request.signal.reason) : undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (controller && onCallerAbort) {
+      if (request.signal.aborted) {
+        controller.abort(request.signal.reason);
+      } else {
+        request.signal.addEventListener("abort", onCallerAbort, { once: true });
+        timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort("timeout");
+        }, timeoutMs);
+      }
+    }
+    const signal = controller ? controller.signal : request.signal;
+    const metadata = generationMetadata(request);
     try {
       result = await options.models.generateImages(
         model,
         { input: [{ type: "text", text: request.prompt }, ...references] },
         {
-          signal: request.signal,
+          signal,
           maxRetries: 0,
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          ...(metadata ? { metadata } : {}),
           // Pi calls this hook after resolving image auth, immediately before provider dispatch.
           transformHeaders: (headers) => {
             if (!options.models.getModelOfType("image", model.provider, model.id)) {
               throw new Error("Image model disabled before dispatch.");
             }
-            if (request.signal.aborted || (claim && !claim())) {
+            if (signal.aborted || (claim && !claim())) {
               denied = true;
               throw new Error("Image request declined before dispatch.");
             }
@@ -157,20 +221,30 @@ export function createPiImageGenerationPort(options: PiImagePortOptions): ImageG
     } catch (error) {
       // Models.generateImages never rejects; this guards a regression without hiding the outcome.
       if (dispatched) await account({ ...identity, status: request.signal.aborted ? "cancelled" : "failed" });
+      if (timedOut && !request.signal.aborted) {
+        return failed("provider-error", "The image request timed out.");
+      }
       return failed(request.signal.aborted ? "aborted" : "provider-error", error instanceof Error ? error.message : "The image request failed.");
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (onCallerAbort) request.signal.removeEventListener("abort", onCallerAbort);
     }
     if (!dispatched) {
       if (request.signal.aborted) return failed("aborted", "Stopped before sending.");
+      if (timedOut) return failed("provider-error", "The image request timed out.");
       if (denied) return failed("request-limit", "This run already used every request it was approved for.");
       return failed("unknown-model", "This image model is unavailable. Check Settings → Image Generation.");
     }
-    const stopped = result.stopReason === "aborted" || (result.stopReason !== "stop" && request.signal.aborted);
+    const stopped = !timedOut && (result.stopReason === "aborted" || (result.stopReason !== "stop" && request.signal.aborted));
     await account({
       ...identity,
       ...(result.usage ? { usage: result.usage } : {}),
       status: result.stopReason === "stop" ? "completed" : stopped ? "cancelled" : "failed",
     });
     if (result.stopReason !== "stop") {
+      if (timedOut && !request.signal.aborted) {
+        return failed("provider-error", "The image request timed out.", result.usage);
+      }
       return stopped
         ? failed("aborted", "The image request was stopped.", result.usage)
         : failed("provider-error", result.errorMessage ?? "The provider returned an error.", result.usage);
@@ -242,6 +316,17 @@ export function createPiImageGenerationPort(options: PiImagePortOptions): ImageG
     async generate(request) {
       const checked = await preflight(request);
       return checked.kind === "ready" ? checked.send() : checked;
+    },
+
+    estimateCost(request) {
+      const usd = estimateImageRequestUsd({
+        provider: request.provider,
+        model: request.model,
+        count: request.count,
+        resolution: request.resolution,
+        quality: request.quality,
+      });
+      return usd !== undefined ? { usd, kind: "estimated" } : undefined;
     },
   };
 }

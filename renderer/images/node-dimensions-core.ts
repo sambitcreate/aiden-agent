@@ -1,8 +1,39 @@
 import type { OutputRef } from "../shared/images/run-types";
-import { IMAGE_WORKFLOW_LIMITS, type ImageInputNode, type WorkflowNodeDimensions } from "../shared/images/schema";
+import {
+  IMAGE_WORKFLOW_LIMITS,
+  type ImageInputNode,
+  type ImageNodeType,
+  type WorkflowNodeDimensions,
+} from "../shared/images/schema";
 
 /** Every image node renders at this width unless its document stores a size. The only source of the width. */
 export const IMAGE_NODE_WIDTH = 280;
+
+/** Per-node minimum resizable dimensions (all 9 node types). */
+export const MIN_NODE_DIMENSIONS: Readonly<Record<ImageNodeType, Readonly<WorkflowNodeDimensions>>> = Object.freeze({
+  prompt: Object.freeze({ width: 220, height: 140 }),
+  "image-input": Object.freeze({ width: 200, height: 180 }),
+  "generate-image": Object.freeze({ width: 280, height: 240 }),
+  output: Object.freeze({ width: 240, height: 200 }),
+  "prompt-list": Object.freeze({ width: 250, height: 180 }),
+  "llm-prompt": Object.freeze({ width: 260, height: 200 }),
+  annotation: Object.freeze({ width: 240, height: 200 }),
+  "image-compare": Object.freeze({ width: 260, height: 220 }),
+  group: Object.freeze({ width: 280, height: 220 }),
+});
+
+/** Default estimated dimensions used by layout/bounds helpers when a node has no stored or measured size. */
+export const DEFAULT_NODE_DIMENSIONS: Readonly<Record<ImageNodeType, Readonly<WorkflowNodeDimensions>>> = Object.freeze({
+  prompt: Object.freeze({ width: IMAGE_NODE_WIDTH, height: 180 }),
+  "image-input": Object.freeze({ width: IMAGE_NODE_WIDTH, height: 200 }),
+  "generate-image": Object.freeze({ width: IMAGE_NODE_WIDTH, height: 280 }),
+  output: Object.freeze({ width: IMAGE_NODE_WIDTH, height: 220 }),
+  "prompt-list": Object.freeze({ width: 300, height: 220 }),
+  "llm-prompt": Object.freeze({ width: IMAGE_NODE_WIDTH, height: 280 }),
+  annotation: Object.freeze({ width: IMAGE_NODE_WIDTH, height: 240 }),
+  "image-compare": Object.freeze({ width: 320, height: 280 }),
+  group: Object.freeze({ width: 560, height: 360 }),
+});
 
 /**
  * The node frame around a media node's image, from `CanvasNodeChrome` and the Image Input body:

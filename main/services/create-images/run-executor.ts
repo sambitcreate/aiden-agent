@@ -11,14 +11,35 @@ import type { OutputRef, RunState } from "../../../renderer/shared/images/run-ty
 import { IMAGE_WORKFLOW_LIMITS } from "../../../renderer/shared/images/schema.js";
 import { STUDIO_ASSET_LIMITS, StudioAssetError, type StudioAssetLimits } from "../studio-assets/contract.js";
 import type { StudioAssetStore } from "../studio-assets/store.js";
+import { LlmPromptError, type LlmPromptPort } from "./llm-prompt-port.js";
 import { ImageRunLedgerError, type AttemptFinish, type ImageRunLedger } from "./run-ledger.js";
-import { runPlan, summarizeRunState, type PlannedStep, type RunPlan, type StepInputs, type StepOutcome } from "./scheduler-core.js";
+import {
+  computeGenerationInputSignature,
+  runPlan,
+  summarizeRunState,
+  type PlannedStep,
+  type RunPlan,
+  type StepInputs,
+  type StepOutcome,
+} from "./scheduler-core.js";
+
+/** Spending gate checked immediately before each provider dispatch, and updated with reported cost. */
+export interface CreateImagesSpendingGate {
+  /** Returns a refusal message when a spending limit blocks dispatch, or undefined when allowed. */
+  refusal(): Promise<string | undefined>;
+  /** Records reported USD cost after a provider call finishes (best-effort). */
+  record(usd: number): Promise<void>;
+}
 
 export interface RunExecutorDependencies {
   ledger: Pick<ImageRunLedger, "claimProviderRequest" | "finishAttempts" | "finishRun" | "terminateRun" | "snapshot">;
   port: Pick<ImageGenerationPort, "preflight">;
+  /** Optional chat LLM port used by `llm-prompt` nodes. */
+  llmPort?: Pick<LlmPromptPort, "enhance">;
   /** Without `usage` the storage headroom check is skipped; without `release` a fault after retain leaves the hold for pruning. */
   assets: Pick<StudioAssetStore, "read" | "put" | "retain"> & Partial<Pick<StudioAssetStore, "usage" | "release" | "collectGarbage">>;
+  /** Optional spending limit check before provider dispatch and cost recording after completion. */
+  spending?: CreateImagesSpendingGate;
   /** The asset store's capacity, for the headroom check. Defaults to STUDIO_ASSET_LIMITS. */
   storageLimits?: Pick<StudioAssetLimits, "maxAssets" | "maxTotalBytes">;
   onChange(): void;
@@ -81,10 +102,10 @@ const FAULT_MESSAGE = "Aiden hit an internal error while running this step.";
 const WORST_CASE_OUTPUT = { assets: 4, bytes: 8 * 1024 * 1024 } as const;
 
 export const STORAGE_FULL_UNSENT =
-  "Aiden's image storage is full, so this request was not sent. Delete unused workflows or Design Studio projects to free space.";
+  "Aiden's image storage is full, so this request was not sent. Delete unused workflows or generated images to free space.";
 export const STORAGE_FAILED_UNSENT = "Aiden's image storage is unavailable, so this request was not sent.";
 export const STORAGE_FULL_AFTER_SEND =
-  "The image was generated and may have been billed, but Aiden's image storage is full, so it could not be kept. Delete unused workflows or Design Studio projects to free space.";
+  "The image was generated and may have been billed, but Aiden's image storage is full, so it could not be kept. Delete unused workflows or generated images to free space.";
 export const STORAGE_FAILED_AFTER_SEND =
   "The image was generated and may have been billed, but Aiden could not save it to image storage.";
 
@@ -139,6 +160,125 @@ export async function executeRun(deps: RunExecutorDependencies, run: RunExecutio
     const forget = () => outstanding.delete(task);
     task.then(forget, forget);
     return task;
+  }
+
+  function enhance(step: PlannedStep, inputs: StepInputs, signal: AbortSignal): Promise<StepOutcome> {
+    const task = enhanceStep(step, inputs, signal);
+    outstanding.add(task);
+    const forget = () => outstanding.delete(task);
+    task.then(forget, forget);
+    return task;
+  }
+
+  async function enhanceStep(step: PlannedStep, inputs: StepInputs, signal: AbortSignal): Promise<StepOutcome> {
+    if (signal.aborted) {
+      const update = stopped();
+      finish(step, update);
+      return { ok: false, state: update.state };
+    }
+    if (!deps.llmPort) {
+      finish(step, {
+        state: "failed",
+        errorCode: "no-model",
+        errorMessage: "No chat model is configured. Add a provider in Settings → Providers to run LLM Prompt nodes.",
+      });
+      return { ok: false, state: "failed" };
+    }
+    if (inputs.references.length > IMAGE_WORKFLOW_LIMITS.maxReferences) {
+      finish(step, {
+        state: "failed",
+        errorCode: "too-many-references",
+        errorMessage: `This node would send ${inputs.references.length} reference images. The limit is ${IMAGE_WORKFLOW_LIMITS.maxReferences}.`,
+      });
+      return { ok: false, state: "failed" };
+    }
+    let references: { mimeType: string; bytes: Uint8Array }[] = [];
+    if (inputs.references.length > 0) {
+      try {
+        references = await Promise.all(
+          inputs.references.map(async (reference) => {
+            const { record, bytes } = await deps.assets.read(reference.assetId);
+            return { mimeType: record.mediaType, bytes };
+          }),
+        );
+      } catch {
+        finish(step, {
+          state: "failed",
+          errorCode: "reference-unavailable",
+          errorMessage: "A reference image is no longer available.",
+        });
+        return { ok: false, state: "failed" };
+      }
+    }
+    if (signal.aborted) {
+      const update = stopped();
+      finish(step, update);
+      return { ok: false, state: update.state };
+    }
+    if (deps.spending) {
+      let refusal: string | undefined;
+      try {
+        refusal = await deps.spending.refusal();
+      } catch (error) {
+        report(error);
+        refusal = error instanceof Error && error.message ? error.message : "Spending limits could not be checked safely.";
+      }
+      if (refusal) {
+        finish(step, { state: "failed", errorCode: "spending-limit", errorMessage: refusal });
+        return { ok: false, state: "failed" };
+      }
+    }
+    requestStarted();
+    try {
+      const llm = step.llm ?? {};
+      const result = await deps.llmPort.enhance({
+        prompt: inputs.prompt,
+        ...(llm.systemPrompt !== undefined ? { systemPrompt: llm.systemPrompt } : {}),
+        ...(llm.preset !== undefined ? { preset: llm.preset } : {}),
+        ...(llm.model ? { model: llm.model } : {}),
+        references,
+        signal,
+      });
+      const reportedCost = cost(result.usage).costUsd;
+      if (reportedCost && reportedCost > 0 && deps.spending) {
+        try {
+          await deps.spending.record(reportedCost);
+        } catch (error) {
+          report(error);
+        }
+      }
+      finish(step, {
+        state: "succeeded",
+        textOutput: result.text,
+        ...cost(result.usage),
+      });
+      changed();
+      return { ok: true, value: { kind: "text", text: result.text } };
+    } catch (error) {
+      if (error instanceof LlmPromptError) {
+        if (error.code === "aborted" || signal.aborted) {
+          const update = stopped();
+          finish(step, update);
+          changed();
+          return { ok: false, state: update.state };
+        }
+        finish(step, { state: "failed", errorCode: error.code, errorMessage: error.message });
+        changed();
+        return { ok: false, state: "failed" };
+      }
+      if (signal.aborted) {
+        const update = stopped();
+        finish(step, update);
+        changed();
+        return { ok: false, state: update.state };
+      }
+      finish(step, { state: "failed", errorCode: "executor-fault", errorMessage: FAULT_MESSAGE });
+      report(error);
+      changed();
+      return { ok: false, state: "failed" };
+    } finally {
+      requestEnded();
+    }
   }
 
   const report = (error: unknown) => {
@@ -234,8 +374,9 @@ export async function executeRun(deps: RunExecutorDependencies, run: RunExecutio
       finish(step, update);
       return { ok: false, state: update.state };
     }
+    const referenceAssetIds = inputs.references.map((ref) => ref.assetId);
     try {
-      return await generateWithRoom(step, inputs.prompt, references, signal, room);
+      return await generateWithRoom(step, inputs.prompt, inputs.promptList, referenceAssetIds, references, signal, room);
     } finally {
       release(room);
     }
@@ -244,6 +385,8 @@ export async function executeRun(deps: RunExecutorDependencies, run: RunExecutio
   async function generateWithRoom(
     step: PlannedStep,
     prompt: string,
+    promptList: readonly string[] | undefined,
+    referenceAssetIds: readonly string[],
     references: { mimeType: string; bytes: Uint8Array }[],
     signal: AbortSignal,
     room: OutputCapacity,
@@ -253,19 +396,41 @@ export async function executeRun(deps: RunExecutorDependencies, run: RunExecutio
       finish(step, update);
       return { ok: false, state: update.state };
     }
+    const provider = step.provider!;
+    const inputSignature = computeGenerationInputSignature({
+      prompt: promptList !== undefined ? "" : prompt,
+      ...(promptList !== undefined ? { promptList } : {}),
+      referenceAssetIds,
+      model: { provider: provider.provider, id: provider.model },
+      params: provider.params,
+    });
     // Every check the port can make without the network, before anything is claimed.
     const checked = await deps.port.preflight({
-      provider: step.provider!.provider,
-      model: step.provider!.model,
+      provider: provider.provider,
+      model: provider.model,
       prompt,
       references,
       signal,
+      ...provider.params,
     });
     references = [];
     if (checked.kind === "failed") {
       const update = checked.code === "aborted" || signal.aborted ? stopped() : undefined;
       finish(step, update ?? { state: "failed", errorCode: checked.code, errorMessage: checked.message });
       return { ok: false, state: update?.state ?? "failed" };
+    }
+    if (deps.spending) {
+      let refusal: string | undefined;
+      try {
+        refusal = await deps.spending.refusal();
+      } catch (error) {
+        report(error);
+        refusal = error instanceof Error && error.message ? error.message : "Spending limits could not be checked safely.";
+      }
+      if (refusal) {
+        finish(step, { state: "failed", errorCode: "spending-limit", errorMessage: refusal });
+        return { ok: false, state: "failed" };
+      }
     }
     let claimed = false;
     let claimFault = false;
@@ -296,14 +461,28 @@ export async function executeRun(deps: RunExecutorDependencies, run: RunExecutio
         finish(step, update);
         return { ok: false, state: update.state };
       }
-      return await storeResult(step, result, room);
-    } catch {
+      const reportedCost = cost(result.usage).costUsd;
+      if (reportedCost && reportedCost > 0 && deps.spending) {
+        try {
+          await deps.spending.record(reportedCost);
+        } catch (error) {
+          report(error);
+        }
+      }
+      return await storeResult(step, result, room, inputSignature);
+    } catch (error) {
       finish(step, { state: "failed", errorCode: "executor-fault", errorMessage: FAULT_MESSAGE, ...cost(result?.usage) });
+      report(error);
       return { ok: false, state: "failed" };
     }
   }
 
-  async function storeResult(step: PlannedStep, result: ImageGenerationResult, room: OutputCapacity): Promise<StepOutcome> {
+  async function storeResult(
+    step: PlannedStep,
+    result: ImageGenerationResult,
+    room: OutputCapacity,
+    inputSignature: string,
+  ): Promise<StepOutcome> {
     if (result.kind === "failed") {
       if (result.code === "aborted") {
         const update = stopped();
@@ -362,6 +541,7 @@ export async function executeRun(deps: RunExecutorDependencies, run: RunExecutio
         state: "succeeded",
         output,
         truncated: result.truncated || output.length < result.images.length,
+        inputSignature,
         ...cost(result.usage),
       });
     } catch (error) {
@@ -388,6 +568,7 @@ export async function executeRun(deps: RunExecutorDependencies, run: RunExecutio
       concurrency: run.concurrency,
       signal: internal.signal,
       executeProvider: generate,
+      executeLlm: enhance,
       onSettled: (transitions) => {
         const unrecorded = transitions
           .filter((transition) => !transition.executed)

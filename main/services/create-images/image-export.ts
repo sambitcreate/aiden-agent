@@ -29,6 +29,8 @@ const STAGED_FILE = /^\.aiden-[0-9a-f-]{36}\.tmp$/u;
 const DAY_FOLDER = /^\d{4}-\d{2}-\d{2}$/u;
 /** How many of the newest day folders the start-of-session sweep looks in. */
 const SWEPT_DAY_FOLDERS = 14;
+/** Upper bound on concurrent `fs.stat` calls during gallery saved-state checks. */
+const SAVED_STAT_CONCURRENCY = 32;
 /**
  * Staging files this process is writing now. The leftover sweep skips them: a Save As or Save All
  * into a day folder stages there without waiting for the sweep.
@@ -175,9 +177,20 @@ export function fileErrorSummary(error: unknown): string {
   return errorCode(error) ?? (error instanceof Error ? error.name : "unknown");
 }
 
+export interface CreateImagesExportPreferences {
+  /** Whether generated outputs are auto-saved in the background after runs. */
+  autoSave: boolean;
+  /** Custom auto-save folder path, or null to use the default `<Pictures>/Aiden/Create Images`. */
+  saveFolder: string | null;
+  /** Optional display label for the effective save folder (e.g. `~ › Desktop › Renders`). */
+  saveFolderLabel?: string;
+}
+
 export interface CreateImagesExportsOptions {
   /** `<Pictures>/Aiden/Create Images`, or null when this session saves nothing (tests that don't opt in). */
   root: (() => string) | null;
+  /** Live Create Images preferences controlling auto-save and custom save folder. */
+  readPreferences?: () => Promise<CreateImagesExportPreferences>;
   ledger: Pick<ImageRunLedger, "exportPath" | "exportPaths" | "recordExport">;
   assets: Pick<StudioAssetStore, "read">;
   fs?: ExportFileSystem;
@@ -201,8 +214,8 @@ export class CreateImagesExports {
   private readonly pending = new Set<Promise<unknown>>();
   /** One export at a time per asset, so an auto-save and a Reveal never write two copies. */
   private readonly inFlight = new Map<string, Promise<string>>();
-  /** The once-per-session removal of staged files a forced quit or crash left behind. */
-  private sweep: Promise<void> | null = null;
+  /** One leftover-staging sweep per save root directory per session. */
+  private readonly sweptRoots = new Map<string, Promise<void>>();
 
   constructor(private readonly options: CreateImagesExportsOptions) {
     this.fs = options.fs ?? (nodeFs as unknown as ExportFileSystem);
@@ -213,10 +226,36 @@ export class CreateImagesExports {
     return this.options.root !== null;
   }
 
-  /** The auto-save root folder. Throws when this session saves nothing. */
+  /** The default auto-save root folder. Throws when this session saves nothing. */
   folder(): string {
     if (!this.options.root) throw new CreateImagesExportUnavailableError();
     return this.options.root();
+  }
+
+  /** The active auto-save folder (configured custom folder, or default `<Pictures>/Aiden/Create Images`). */
+  async resolveFolder(): Promise<string> {
+    const fallback = this.folder();
+    if (!this.options.readPreferences) return fallback;
+    try {
+      const prefs = await this.options.readPreferences();
+      if (prefs.saveFolder && path.isAbsolute(prefs.saveFolder)) return prefs.saveFolder;
+    } catch {
+      // Fall back to default save folder when preferences cannot be read.
+    }
+    return fallback;
+  }
+
+  /** Display label for the active save folder; falls back to `Pictures › Aiden › Create Images`. */
+  async resolveFolderLabel(): Promise<string> {
+    if (!this.options.readPreferences) return this.folderLabel;
+    try {
+      const prefs = await this.options.readPreferences();
+      if (prefs.saveFolderLabel) return prefs.saveFolderLabel;
+      if (prefs.saveFolder) return path.basename(prefs.saveFolder) || prefs.saveFolder;
+    } catch {
+      // Fall back to default label when preferences cannot be read.
+    }
+    return this.folderLabel;
   }
 
   fileSystem(): ExportFileSystem {
@@ -225,31 +264,60 @@ export class CreateImagesExports {
 
   /** The name and day folder an export made now would use. */
   target(ref: Pick<OutputRef, "assetId" | "mediaType">, workflowTitle?: string): { directory: string; fileName: string } {
+    return this.targetIn(this.folder(), ref, workflowTitle);
+  }
+
+  private targetIn(
+    root: string,
+    ref: Pick<OutputRef, "assetId" | "mediaType">,
+    workflowTitle?: string,
+  ): { directory: string; fileName: string } {
     const at = this.now();
     return {
-      directory: path.join(this.folder(), exportDayFolder(at)),
+      directory: path.join(root, exportDayFolder(at)),
       fileName: exportFileName({ at, assetId: ref.assetId, mediaType: ref.mediaType, ...(workflowTitle !== undefined ? { workflowTitle } : {}) }),
     };
   }
 
   /**
    * Saves each image in the background. Never throws and never delays the caller: a failure is
-   * reported and the run's outcome is unaffected. Does nothing when this session saves nothing.
+   * reported and the run's outcome is unaffected. Does nothing when this session saves nothing
+   * or when Create Images preferences turn auto-save off.
    */
   autoSave(outputs: readonly Pick<OutputRef, "assetId" | "mediaType">[], workflowTitle?: string): void {
-    if (!this.available()) return;
-    for (const ref of outputs) {
-      const task = this.ensureExported(ref, workflowTitle).catch((error: unknown) => {
-        if (isClosedLedger(error)) return;
-        try {
-          this.options.reportIssue?.("Could not auto-save a generated image to the Pictures folder.", fileErrorSummary(error));
-        } catch {
-          // Reporting is best effort.
-        }
-      });
-      this.pending.add(task);
-      void task.finally(() => this.pending.delete(task));
+    if (!this.available() || outputs.length === 0) return;
+    const queueOutputs = (resolvedRoot?: string) => {
+      for (const ref of outputs) {
+        const task = this.ensureExported(ref, workflowTitle, resolvedRoot).catch((error: unknown) => {
+          if (isClosedLedger(error)) return;
+          try {
+            this.options.reportIssue?.("Could not auto-save a generated image to the Pictures folder.", fileErrorSummary(error));
+          } catch {
+            // Reporting is best effort.
+          }
+        });
+        this.pending.add(task);
+        void task.finally(() => this.pending.delete(task));
+      }
+    };
+    if (!this.options.readPreferences) {
+      queueOutputs();
+      return;
     }
+    const readPrefs = this.options.readPreferences;
+    const task = (async () => {
+      let prefs: CreateImagesExportPreferences | null = null;
+      try {
+        prefs = await readPrefs();
+      } catch {
+        prefs = null;
+      }
+      if (prefs && prefs.autoSave === false) return;
+      const customRoot = prefs?.saveFolder && path.isAbsolute(prefs.saveFolder) ? prefs.saveFolder : undefined;
+      queueOutputs(customRoot);
+    })();
+    this.pending.add(task);
+    void task.finally(() => this.pending.delete(task));
   }
 
   /** Resolves once every background auto-save has settled, or after `timeoutMs` when given. */
@@ -278,32 +346,57 @@ export class CreateImagesExports {
   /** Which of these assets have an auto-saved copy on disk now. */
   async savedAssetIds(assetIds: Iterable<string>): Promise<Set<string>> {
     const recorded = this.options.ledger.exportPaths();
-    const checks = [...new Set(assetIds)].map(async (assetId) => {
+    const candidates: { assetId: string; file: string }[] = [];
+    for (const assetId of new Set(assetIds)) {
       const file = recorded.get(assetId);
-      return file !== undefined && (await this.isFile(file)) ? assetId : undefined;
+      if (file !== undefined) candidates.push({ assetId, file });
+    }
+    const found = new Set<string>();
+    if (candidates.length === 0) return found;
+    let nextIndex = 0;
+    const workerCount = Math.min(SAVED_STAT_CONCURRENCY, candidates.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (nextIndex < candidates.length) {
+        const entry = candidates[nextIndex++]!;
+        if (await this.isFile(entry.file)) found.add(entry.assetId);
+      }
     });
-    return new Set((await Promise.all(checks)).filter((assetId): assetId is string => assetId !== undefined));
+    await Promise.all(workers);
+    return found;
   }
 
   /**
    * The auto-saved copy of an asset, writing it first when none is recorded or the recorded file
    * was moved or deleted. Throws on failure.
    */
-  ensureExported(ref: Pick<OutputRef, "assetId" | "mediaType">, workflowTitle?: string): Promise<string> {
+  ensureExported(
+    ref: Pick<OutputRef, "assetId" | "mediaType">,
+    workflowTitle?: string,
+    resolvedRoot?: string,
+  ): Promise<string> {
     const running = this.inFlight.get(ref.assetId);
     if (running) return running;
-    const task = this.export(ref, workflowTitle).finally(() => this.inFlight.delete(ref.assetId));
+    const task = this.export(ref, workflowTitle, resolvedRoot).finally(() => this.inFlight.delete(ref.assetId));
     this.inFlight.set(ref.assetId, task);
     return task;
   }
 
-  private async export(ref: Pick<OutputRef, "assetId" | "mediaType">, workflowTitle?: string): Promise<string> {
+  private async export(
+    ref: Pick<OutputRef, "assetId" | "mediaType">,
+    workflowTitle?: string,
+    resolvedRoot?: string,
+  ): Promise<string> {
     const existing = await this.savedPath(ref.assetId);
     if (existing) return existing;
-    // Before this session stages anything, so the sweep can only meet files no write still owns.
-    this.sweep ??= this.removeLeftoverStagedFiles();
-    await this.sweep;
-    const { directory, fileName } = this.target(ref, workflowTitle);
+    const root = resolvedRoot ?? (await this.resolveFolder());
+    // Before this session stages anything in `root`, so the sweep can only meet files no write still owns.
+    let sweep = this.sweptRoots.get(root);
+    if (!sweep) {
+      sweep = this.removeLeftoverStagedFiles(root);
+      this.sweptRoots.set(root, sweep);
+    }
+    await sweep;
+    const { directory, fileName } = this.targetIn(root, ref, workflowTitle);
     const { bytes } = await this.options.assets.read(ref.assetId);
     const written = await writeUniqueFile(this.fs, directory, fileName, bytes);
     this.options.ledger.recordExport(ref.assetId, written);
@@ -315,9 +408,8 @@ export class CreateImagesExports {
    * staging file in a day folder. Best effort, and only in the newest day folders, so a large
    * archive is never walked.
    */
-  private async removeLeftoverStagedFiles(): Promise<void> {
+  private async removeLeftoverStagedFiles(root: string): Promise<void> {
     try {
-      const root = this.folder();
       const days = (await this.fs.readdir(root)).filter((name) => DAY_FOLDER.test(name)).sort().reverse().slice(0, SWEPT_DAY_FOLDERS);
       for (const day of days) {
         const directory = path.join(root, day);

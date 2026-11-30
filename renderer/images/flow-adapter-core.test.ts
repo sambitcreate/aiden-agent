@@ -84,3 +84,58 @@ test("rendered sizes reported by React Flow are handed back so nodes stay visibl
   assert.deepEqual(nodes.find((node) => node.id === "p")?.measured, { width: 280, height: 92 });
   assert.equal(nodes.find((node) => node.id === "i")?.measured, undefined);
 });
+
+test("group nodes precede their children with zIndex -1, forward parentId, and hide children when collapsed", () => {
+  const grouped: WorkflowDocV1 = {
+    ...doc,
+    nodes: [
+      { id: "child", type: "prompt", position: { x: 24, y: 60 }, parentId: "grp", data: { text: "hello" } },
+      { id: "grp", type: "group", position: { x: 100, y: 100 }, dimensions: { width: 560, height: 360 }, data: { label: "Batch", color: "green" } },
+    ],
+    edges: [],
+  };
+  const openNodes = toFlowNodes(grouped, new Map(), new Set());
+  assert.deepEqual(openNodes.map((n) => n.id), ["grp", "child"]);
+  assert.equal(openNodes[0]?.zIndex, -1);
+  assert.equal(openNodes[0]?.width, 560);
+  assert.equal(openNodes[0]?.height, 360);
+  assert.equal(openNodes[1]?.parentId, "grp");
+  assert.equal(openNodes[1]?.hidden, undefined);
+
+  const collapsedDoc: WorkflowDocV1 = {
+    ...grouped,
+    nodes: grouped.nodes.map((node) => (node.type === "group" ? { ...node, data: { ...node.data, collapsed: true } } : node)),
+  };
+  const collapsedNodes = toFlowNodes(collapsedDoc, new Map(), new Set());
+  assert.equal(collapsedNodes[0]?.width, 560);
+  assert.equal(collapsedNodes[0]?.height, undefined);
+  assert.equal(collapsedNodes[1]?.hidden, true);
+});
+
+test("live node resizing updates transient size and position overlays without committing ops until end", () => {
+  const during = interpretNodeChanges(
+    [
+      { id: "p", type: "position", position: { x: 8, y: 12 } },
+      { id: "p", type: "dimensions", resizing: true, dimensions: { width: 340, height: 260 } },
+    ],
+    { dragging: new Map(), selected: new Set(["p"]) },
+  );
+  assert.deepEqual(during.ops, []);
+  assert.deepEqual(during.resizing.get("p"), { width: 340, height: 260 });
+  assert.deepEqual(during.dragging.get("p"), { x: 8, y: 12 });
+
+  const flowDuring = toFlowNodes(doc, during.dragging, during.selected, during.measured, during.resizing);
+  const promptNode = flowDuring.find((node) => node.id === "p");
+  assert.equal(promptNode?.width, 340);
+  assert.equal(promptNode?.height, 260);
+  assert.deepEqual(promptNode?.position, { x: 8, y: 12 });
+  assert.deepEqual(promptNode?.data.node.dimensions, { width: 340, height: 260 });
+
+  const ended = interpretNodeChanges(
+    [{ id: "p", type: "dimensions", resizing: false }],
+    during,
+  );
+  assert.deepEqual(ended.ops, []);
+  assert.equal(ended.resizing.has("p"), false);
+  assert.equal(ended.dragging.has("p"), false);
+});

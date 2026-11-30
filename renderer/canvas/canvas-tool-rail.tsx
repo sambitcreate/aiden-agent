@@ -34,7 +34,7 @@ export function CanvasToolRail({
             title={`${label} (${shortcut})`}
             onClick={() => onToolChange(item)}
           >
-            <Icon />
+            <Icon aria-hidden="true" />
           </Button>
         );
       })}

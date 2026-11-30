@@ -55,8 +55,11 @@ async function render(path: string, capabilities: AppCapabilities) {
   return { markup, pathname: router.state.location.pathname };
 }
 
-test("Images renders only while its capability is on", async () => {
-  assert.equal((await render("/images", DISABLED_APP_CAPABILITIES)).markup.includes("images body"), false);
+test("Images route is always enabled regardless of initial capabilities", async () => {
+  assert.match(
+    (await render("/images", DISABLED_APP_CAPABILITIES)).markup,
+    /images body/u,
+  );
   assert.match(
     (await render("/images", { ...DISABLED_APP_CAPABILITIES, createImages: true })).markup,
     /images body/u,

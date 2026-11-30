@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  falAspectRatioInput,
+  IMAGE_ASPECT_RATIO_DIMENSIONS,
+  IMAGE_ASPECT_RATIO_LABELS,
+  IMAGE_ASPECT_RATIOS,
+  imageAspectRatioValue,
+} from "./aspect-ratio.js";
+import {
   CURATED_FAL_IMAGE_MODELS,
+  CURATED_GOOGLE_IMAGE_MODELS,
+  CURATED_OPENAI_IMAGE_MODELS,
   CURATED_REPLICATE_IMAGE_MODELS,
   inferImageModelMaker,
 } from "./catalog.js";
@@ -37,6 +46,12 @@ test("maker inference reads model families before owners", () => {
     ["openrouter", "sourceful/riverflow-v2-pro", undefined],
     ["fal", "fal-ai/some-unknown-model", undefined],
     ["fal", "", undefined],
+    ["google", "gemini-2.5-flash-image", "google"],
+    ["google", "imagen-4.0-generate-001", "google"],
+    ["google", "custom-google-model", "google"],
+    ["openai", "gpt-image-1", "openai"],
+    ["openai", "dall-e-3", "openai"],
+    ["openai", "custom-openai-model", "openai"],
   ];
   for (const [provider, id, maker] of cases) {
     assert.equal(inferImageModelMaker(provider, id), maker, `${provider} ${id}`);
@@ -44,7 +59,12 @@ test("maker inference reads model families before owners", () => {
 });
 
 test("curated entries are unique and their reference metadata is self-consistent", () => {
-  for (const list of [CURATED_REPLICATE_IMAGE_MODELS, CURATED_FAL_IMAGE_MODELS]) {
+  for (const list of [
+    CURATED_REPLICATE_IMAGE_MODELS,
+    CURATED_FAL_IMAGE_MODELS,
+    CURATED_GOOGLE_IMAGE_MODELS,
+    CURATED_OPENAI_IMAGE_MODELS,
+  ]) {
     const ids = list.map((entry) => entry.id);
     assert.equal(new Set(ids).size, ids.length);
     for (const entry of list) {
@@ -56,9 +76,33 @@ test("curated entries are unique and their reference metadata is self-consistent
       } else if (entry.adapter.kind === "fal") {
         assert.equal(entry.adapter.textEndpoint, entry.id);
         assert.equal(entry.acceptsReferenceImages, entry.adapter.editEndpoint !== undefined, entry.id);
+      } else if (entry.adapter.kind === "google") {
+        assert.equal(entry.provider, "google");
+        assert.equal(entry.acceptsReferenceImages, entry.adapter.mode === "gemini", entry.id);
+      } else if (entry.adapter.kind === "openai") {
+        assert.equal(entry.provider, "openai");
+        assert.equal(entry.acceptsReferenceImages, entry.adapter.family === "gpt-image", entry.id);
       } else {
         assert.fail(`${entry.id} has a foreign adapter`);
       }
     }
+  }
+});
+
+test("all 10 image aspect ratios have labels, 64px-aligned dimensions, and valid fal mappings", () => {
+  assert.equal(IMAGE_ASPECT_RATIOS.length, 10);
+  for (const ratio of ["21:9", "4:5", "5:4"] as const) {
+    assert.ok(IMAGE_ASPECT_RATIOS.includes(ratio), ratio);
+  }
+  for (const ratio of IMAGE_ASPECT_RATIOS) {
+    assert.ok(IMAGE_ASPECT_RATIO_LABELS[ratio].includes(ratio), ratio);
+    const dim = IMAGE_ASPECT_RATIO_DIMENSIONS[ratio];
+    assert.equal(dim.width % 64, 0, `${ratio} width`);
+    assert.equal(dim.height % 64, 0, `${ratio} height`);
+    assert.ok(Math.abs(dim.width / dim.height - imageAspectRatioValue(ratio)) < 0.08, `${ratio} proportions`);
+    const fluxInput = falAspectRatioInput({ field: "image_size", customSizes: true }, ratio);
+    assert.ok(fluxInput !== undefined, `${ratio} fal customSizes`);
+    const aspectInput = falAspectRatioInput({ field: "aspect_ratio", values: IMAGE_ASPECT_RATIOS }, ratio);
+    assert.deepEqual(aspectInput, { field: "aspect_ratio", value: ratio });
   }
 });

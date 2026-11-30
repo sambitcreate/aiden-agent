@@ -4,15 +4,22 @@ import { afterEach, test } from "node:test";
 import * as React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
-import type { GalleryItem } from "../shared/images/ipc-types";
-import type { RunSnapshot } from "../shared/images/run-types";
+import type { CleanupRequest, GalleryItem } from "../shared/images/ipc-types";
+import type { ImageRunConsentPlan, RunSnapshot } from "../shared/images/run-types";
+import type { GenerateImageNodeData } from "../shared/images/schema";
+import { ConsentSheet } from "./consent-sheet";
+import { applyGenerateImageParamsPatch } from "./editor-core";
 import { HistoryPanel } from "./history-panel";
+import { ModelPicker } from "./model-picker";
+import { GenerateImageNodeBody } from "./nodes/generate-image-node";
 import { OutputNodeBody, type OutputImageActions } from "./nodes/output-node";
 import { RunPanel } from "./run-panel";
+import { RUN_CONFIRMATION_STORAGE_KEY } from "./run-view-core";
 import { EditorSidePanel } from "./side-panel";
 import { useGallery } from "./use-gallery";
+import { useImageRun } from "./use-image-run";
 import { ImageViewer } from "./viewer/image-viewer";
-import type { ImageActions } from "./viewer/use-image-actions";
+import { SEND_IMAGE_TO_CHAT_EVENT, type ImageActions } from "./viewer/use-image-actions";
 
 afterEach(() => cleanup());
 
@@ -259,4 +266,410 @@ test("the gallery hook re-reads when a run of its workflow ends, and not while i
   act(() => emitBotTestNotification("imageWorkflows:run-changed", snapshot("succeeded")));
   await waitFor(() => assert.equal(latest!.items.length, 1));
   assert.equal(latest!.saveFolderLabel, "Pictures › Aiden");
+});
+
+test("ConsentSheet stamps data-live-guard='you' on its portaled dialog", async () => {
+  render(
+    <ConsentSheet
+      plan={{
+        consentId: "c".repeat(32),
+        workflowId: "wf",
+        workflowRevision: 1,
+        scope: { kind: "all" },
+        totalRequests: 1,
+        estimate: { kind: "unknown" },
+        createdAt: 0,
+        expiresAt: 300_000,
+        requests: [{
+          nodeId: "g",
+          variant: 0,
+          provider: "openrouter",
+          providerLabel: "OpenRouter",
+          model: "m",
+          modelLabel: "M",
+          referenceCount: 0,
+          referenceBytes: 0,
+          pendingReferenceCount: 0,
+        }],
+      }}
+      busy={false}
+      onCancel={() => undefined}
+      onConfirm={() => undefined}
+    />,
+  );
+  const dialog = await screen.findByRole("dialog");
+  assert.equal(dialog.getAttribute("data-live-guard"), "you");
+});
+
+test("ModelPicker opens a searchable list and selects a filtered model", async () => {
+  const chosen: Array<{ provider: string; id: string }> = [];
+  const models = [
+    {
+      provider: "openrouter",
+      providerLabel: "OpenRouter",
+      model: "google/gemini-3.1-flash-image",
+      label: "Nano Banana 2",
+      acceptsReferences: true,
+      maxReferences: 4,
+      textOutput: false,
+    },
+    {
+      provider: "fal",
+      providerLabel: "fal",
+      model: "fal-ai/flux-pro/kontext/max",
+      label: "FLUX Kontext Max",
+      acceptsReferences: true,
+      maxReferences: 1,
+      textOutput: false,
+    },
+  ];
+  render(
+    <ModelPicker
+      value={{ provider: "openrouter", id: "google/gemini-3.1-flash-image" }}
+      models={models}
+      onChange={(next) => chosen.push(next)}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Image model: Nano Banana 2" }));
+  const search = await screen.findByRole("searchbox", { name: "Search image models" });
+  fireEvent.change(search, { target: { value: "kontext" } });
+  const options = screen.getAllByRole("option");
+  assert.equal(options.length, 1);
+  assert.match(options[0]?.textContent ?? "", /FLUX Kontext Max/u);
+  assert.match(options[0]?.textContent ?? "", /1 ref/u);
+  fireEvent.click(options[0]!);
+  assert.deepEqual(chosen, [{ provider: "fal", id: "fal-ai/flux-pro/kontext/max" }]);
+});
+
+test("viewer supports Copy Prompt, zoom percentage indicator, and stepping across duplicate assetIds", async () => {
+  const copied: string[] = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => {
+        copied.push(text);
+      },
+    },
+  });
+  const duplicateItems = [
+    item("a", "r2", { prompt: "First run prompt" }),
+    item("a", "r1", { prompt: "Second run prompt" }),
+  ];
+  render(<Host items={duplicateItems} start={0} actions={fakeActions([])} />);
+  const dialog = await screen.findByRole("dialog");
+  assert.ok(within(dialog).getByText("1 of 2"));
+  assert.ok(within(dialog).getByText("100%"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Copy Prompt" }));
+  await waitFor(() => assert.deepEqual(copied, ["First run prompt"]));
+
+  fireEvent.keyDown(document.body, { key: "ArrowRight" });
+  await waitFor(() => assert.ok(within(dialog).getByText("2 of 2")));
+  assert.ok(within(dialog).getByText("Second run prompt"));
+});
+
+test("HistoryPanel renders placeholders when thumbnails have empty URLs", () => {
+  const { container } = render(
+    <HistoryPanel
+      status="ready"
+      items={[item("a", "r1", { thumbUrl: "" })]}
+      saveFolderLabel="Pictures › Aiden"
+      onOpen={() => undefined}
+      onSaveAll={() => undefined}
+      onRevealFolder={() => undefined}
+      onRetry={() => undefined}
+    />,
+  );
+  assert.equal(container.querySelectorAll(".image-gallery-placeholder").length, 1);
+});
+
+test("GenerateImageNodeBody edits inline params and Advanced drawer controls and updates badge count", async () => {
+  function Harness() {
+    const [params, setParams] = React.useState<GenerateImageNodeData>({ count: 1 });
+    return (
+      <GenerateImageNodeBody
+        model={undefined}
+        models={[]}
+        params={params}
+        attempt={undefined}
+        running={false}
+        onModel={() => undefined}
+        onParams={(patch) => setParams((current) => applyGenerateImageParamsPatch(current, patch))}
+        onRunFromHere={() => undefined}
+      />
+    );
+  }
+  render(<Harness />);
+  const toggle = screen.getByRole("button", { name: "Advanced" });
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  fireEvent.click(toggle);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+
+  fireEvent.click(screen.getByRole("button", { name: "Randomize seed" }));
+  const seedInput = screen.getByLabelText("Seed") as HTMLInputElement;
+  assert.ok(seedInput.value.length > 0);
+  assert.equal(toggle.textContent, "Advanced · 1");
+
+  fireEvent.change(screen.getByLabelText("Negative prompt"), { target: { value: "blurry, text" } });
+  fireEvent.change(screen.getByLabelText("Guidance scale"), { target: { value: "8.5" } });
+  fireEvent.change(screen.getByLabelText("Steps"), { target: { value: "25" } });
+  assert.equal(toggle.textContent, "Advanced · 4");
+
+  fireEvent.click(screen.getByRole("button", { name: "Clear seed" }));
+  assert.equal((screen.getByLabelText("Seed") as HTMLInputElement).value, "");
+  assert.equal(toggle.textContent, "Advanced · 3");
+});
+
+test("useImageRun defaults to instant direct run, respects large-batch threshold, and supports always-confirm mode", async () => {
+  const calls: string[] = [];
+  let plannedTotal = 1;
+  const makePlan = (totalRequests: number): ImageRunConsentPlan => ({
+    consentId: "c".repeat(32),
+    workflowId: "wf",
+    workflowRevision: 3,
+    scope: { kind: "all" },
+    totalRequests,
+    estimate: { kind: "unknown" },
+    createdAt: 0,
+    expiresAt: 300_000,
+    requests: [],
+  });
+
+  installBotTestIpc({
+    "imageWorkflows:get-run": () => ({ snapshot: null, assetUrls: {} }),
+    "imageWorkflows:list-runs": () => ({ runs: [] }),
+    "imageWorkflows:run-direct": (req) => {
+      calls.push(`direct:${(req as { scope: { kind: string } }).scope.kind}`);
+      return { runId: "run-direct-1" };
+    },
+    "imageWorkflows:prepare-run": () => {
+      calls.push(`prepare:${plannedTotal}`);
+      return { plan: makePlan(plannedTotal) };
+    },
+    "imageWorkflows:start-run": () => {
+      calls.push("start");
+      return { runId: "run-started-1" };
+    },
+  });
+
+  let latest: ReturnType<typeof useImageRun> | null = null;
+  const current = () => latest!;
+  const controller = {
+    flush: async () => 3,
+    addAssetUrls: () => undefined,
+    assetUrls: {},
+    refreshOutputs: async () => undefined,
+  };
+  function Probe() {
+    latest = useImageRun("wf", controller);
+    return null;
+  }
+
+  localStorage.removeItem(RUN_CONFIRMATION_STORAGE_KEY);
+  render(<Probe />);
+  await waitFor(() => assert.ok(latest));
+
+  // Default "instant" calls runDirect directly without opening a consent plan.
+  let started = false;
+  await act(async () => {
+    started = await current().prepareAsync({ kind: "all" });
+  });
+  assert.equal(started, true);
+  assert.equal(current().plan, null);
+  assert.deepEqual(calls, ["direct:all"]);
+
+  // "large-batch" with <= 8 requests starts immediately without opening ConsentSheet.
+  localStorage.setItem(RUN_CONFIRMATION_STORAGE_KEY, "large-batch");
+  plannedTotal = 8;
+  await act(async () => {
+    started = await current().prepareAsync({ kind: "from-node", nodeId: "g" });
+  });
+  assert.equal(started, true);
+  assert.equal(current().plan, null);
+  assert.deepEqual(calls, ["direct:all", "prepare:8", "start"]);
+
+  // "large-batch" with > 8 requests opens ConsentSheet (plan != null) instead of auto-starting.
+  plannedTotal = 9;
+  await act(async () => {
+    started = await current().prepareAsync({ kind: "all" });
+  });
+  assert.equal(started, false);
+  assert.equal(current().plan?.totalRequests, 9);
+  act(() => current().dismiss());
+
+  // "always" opens ConsentSheet even for 1 request.
+  localStorage.setItem(RUN_CONFIRMATION_STORAGE_KEY, "always");
+  plannedTotal = 1;
+  await act(async () => {
+    started = await current().prepareAsync({ kind: "all" });
+  });
+  assert.equal(started, false);
+  assert.equal(current().plan?.totalRequests, 1);
+  localStorage.removeItem(RUN_CONFIRMATION_STORAGE_KEY);
+});
+
+test("ImageViewer supports Compare mode (slider & side-by-side + filmstrip target), Send to Chat, and Delete advancing to adjacent image", async () => {
+  const deleted: string[] = [];
+  const sentToChat: string[] = [];
+  const onSendEvent = (event: Event) => {
+    sentToChat.push((event as CustomEvent<{ assetId: string }>).detail.assetId);
+  };
+  window.addEventListener(SEND_IMAGE_TO_CHAT_EVENT, onSendEvent);
+
+  function DeleteHost() {
+    const [list, setList] = React.useState(ITEMS);
+    const [index, setIndex] = React.useState<number | null>(1);
+    const actions: ImageActions = React.useMemo(
+      () => ({
+        ...fakeActions([]),
+        deleteImage: async (assetId) => {
+          deleted.push(assetId);
+          setList((current) => current.filter((entry) => entry.assetId !== assetId));
+          return true;
+        },
+      }),
+      [],
+    );
+    return (
+      <ImageViewer
+        items={list}
+        index={index}
+        onIndexChange={setIndex}
+        onClose={() => setIndex(null)}
+        actions={actions}
+        saveFolderLabel="Pictures › Aiden"
+      />
+    );
+  }
+
+  try {
+    render(<DeleteHost />);
+    const dialog = await screen.findByRole("dialog");
+    assert.ok(within(dialog).getByText("2 of 3"));
+
+    // Send to Chat dispatches aiden:send-image-to-chat with the active assetId.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Send to Chat" }));
+    assert.deepEqual(sentToChat, [ITEMS[1]!.assetId]);
+
+    // Compare mode defaults to comparing active (#2) against previous (#1).
+    fireEvent.click(within(dialog).getByRole("button", { name: "Compare" }));
+    const slider = within(dialog).getByRole("slider", { name: "Compare split position" });
+    assert.equal(slider.getAttribute("aria-valuenow"), "50");
+    assert.equal(dialog.querySelector('[data-compare-image="before"]')?.getAttribute("src"), "thumb-a");
+    assert.equal(dialog.querySelector('[data-compare-image="after"]')?.getAttribute("src"), "thumb-b");
+
+    // Keyboard arrow on the split slider moves the slider without stepping the active image.
+    slider.focus();
+    fireEvent.keyDown(slider, { key: "ArrowRight", shiftKey: true });
+    assert.equal(slider.getAttribute("aria-valuenow"), "60");
+    assert.ok(within(dialog).getByText("2 of 3"));
+
+    // Clicking another filmstrip thumbnail swaps the compare target to #3.
+    const strip = within(dialog).getByRole("list", { name: "Images" });
+    fireEvent.click(within(strip).getByRole("button", { name: "Image 3 of 3" }));
+    assert.equal(dialog.querySelector('[data-compare-image="before"]')?.getAttribute("src"), "thumb-c");
+
+    // Switching to Side-by-Side shows both panes side-by-side.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Side-by-Side" }));
+    assert.ok(dialog.querySelector('[data-compare-mode="side-by-side"]'));
+
+    // Exit compare mode and delete the active image (#2 -> advances to remaining adjacent image).
+    fireEvent.click(within(dialog).getByRole("button", { name: "Compare" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete image" }));
+    const confirmDialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => assert.deepEqual(deleted, [ITEMS[1]!.assetId]));
+    await waitFor(() => assert.equal(screen.queryByRole("alertdialog"), null));
+    // Viewer stays open on the adjacent image (now 2 of 2).
+    await waitFor(() => assert.ok(within(screen.getByRole("dialog")).getByText("2 of 2")));
+  } finally {
+    window.removeEventListener(SEND_IMAGE_TO_CHAT_EVENT, onSendEvent);
+  }
+});
+
+test("OutputNode context menu dispatches Send to Chat", async () => {
+  const sent: string[] = [];
+  const onSendEvent = (event: Event) => {
+    sent.push((event as CustomEvent<{ assetId: string }>).detail.assetId);
+  };
+  window.addEventListener(SEND_IMAGE_TO_CHAT_EVENT, onSendEvent);
+  try {
+    const actions: OutputImageActions = {
+      open: () => undefined,
+      saveAs: () => undefined,
+      copy: () => undefined,
+      reveal: () => undefined,
+      revealLabel: "Show in Finder",
+    };
+    const refs = ["a"].map((seed) => ({ assetId: seed.repeat(64), width: 8, height: 8, mediaType: "image/png" as const }));
+    render(<OutputNodeBody images={refs} urls={{}} actions={actions} />);
+    const button = within(screen.getByRole("list", { name: "Generated images" })).getByRole("button");
+    button.focus();
+    fireEvent.keyDown(button, { key: "F10", shiftKey: true });
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Send to Chat" }));
+    assert.deepEqual(sent, ["a".repeat(64)]);
+  } finally {
+    window.removeEventListener(SEND_IMAGE_TO_CHAT_EVENT, onSendEvent);
+  }
+});
+
+test("HistoryPanel offers context-menu Delete Image and manual Prune old runs / Clear unused cache", async () => {
+  const deleted: string[] = [];
+  const cleanups: CleanupRequest[] = [];
+  let retries = 0;
+  render(
+    <HistoryPanel
+      status="ready"
+      items={ITEMS}
+      saveFolderLabel="Pictures › Aiden"
+      onOpen={() => undefined}
+      onSaveAll={() => undefined}
+      onRevealFolder={() => undefined}
+      onRetry={() => {
+        retries += 1;
+      }}
+      onDeleteImage={async (assetId) => {
+        deleted.push(assetId);
+        return true;
+      }}
+      onCleanup={async (request) => {
+        cleanups.push(request);
+        return { ok: true, count: 2 };
+      }}
+    />,
+  );
+  // No role="status" inside HistoryPanel.
+  assert.equal(document.querySelectorAll('[role="status"]').length, 0);
+
+  // Context menu Delete Image confirms before deleting.
+  const firstThumb = screen.getByRole("button", { name: "Open image 1 of 3" });
+  fireEvent.contextMenu(firstThumb);
+  const ctxMenu = await screen.findByRole("menu");
+  fireEvent.click(within(ctxMenu).getByRole("menuitem", { name: "Delete Image" }));
+  const delDialog = await screen.findByRole("alertdialog");
+  fireEvent.click(within(delDialog).getByRole("button", { name: "Delete" }));
+  await waitFor(() => assert.deepEqual(deleted, [ITEMS[0]!.assetId]));
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog"), null));
+
+  // History actions menu: Prune old runs…
+  fireEvent.keyDown(screen.getByRole("button", { name: "History actions" }), { key: "Enter" });
+  const actionsMenu = await screen.findByRole("menu");
+  fireEvent.click(within(actionsMenu).getByRole("menuitem", { name: "Prune old runs…" }));
+  const pruneDialog = await screen.findByRole("alertdialog");
+  fireEvent.click(within(pruneDialog).getByRole("button", { name: "Prune Runs" }));
+  await waitFor(() => assert.deepEqual(cleanups, [{ op: "prune-runs", keep: 20 }]));
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog"), null));
+
+  // History actions menu: Clear unused cache
+  fireEvent.keyDown(screen.getByRole("button", { name: "History actions" }), { key: "Enter" });
+  const actionsMenu2 = await screen.findByRole("menu");
+  fireEvent.click(within(actionsMenu2).getByRole("menuitem", { name: "Clear unused cache" }));
+  const cacheDialog = await screen.findByRole("alertdialog");
+  fireEvent.click(within(cacheDialog).getByRole("button", { name: "Clear Cache" }));
+  await waitFor(() =>
+    assert.deepEqual(cleanups, [
+      { op: "prune-runs", keep: 20 },
+      { op: "clear-recovered" },
+    ]),
+  );
+  assert.equal(retries, 2);
 });

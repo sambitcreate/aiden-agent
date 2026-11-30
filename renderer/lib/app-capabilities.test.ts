@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DISABLED_APP_CAPABILITIES, parseAppCapabilities } from "./app-capabilities.js";
 
-test("studio capabilities fail closed until main enables them with a literal true", () => {
+test("Create Images capability parses literal true from main and fails closed on non-booleans", () => {
   assert.equal(DISABLED_APP_CAPABILITIES.createImages, false);
   assert.equal(parseAppCapabilities({}).createImages, false);
   for (const value of ["true", 1, "1", {}, null]) {
     assert.equal(parseAppCapabilities({ createImages: value }).createImages, false, JSON.stringify(value));
   }
+  assert.deepEqual(parseAppCapabilities({ createImages: true }), { ...DISABLED_APP_CAPABILITIES, createImages: true });
 });
 
 test("design mode fails closed until main enables it with a literal true", () => {

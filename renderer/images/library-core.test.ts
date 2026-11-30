@@ -8,10 +8,14 @@ import {
   filterLibrary,
   gridMove,
   libraryFacets,
+  pruneEntrySelection,
   saveAllSelection,
   sectionByDay,
+  selectEntryRange,
+  selectedAssetIds,
   summarizeWorkflowImages,
   tileLabel,
+  toggleEntrySelection,
   workflowAvailable,
   type LibraryFilters,
   type TileRect,
@@ -155,4 +159,27 @@ test("Open Workflow is available only for a workflow that still exists", () => {
   assert.equal(workflowAvailable(LIBRARY[0]!, new Set(["wf-a"])), true);
   assert.equal(workflowAvailable(LIBRARY[0]!, new Set(["wf-b"])), false);
   assert.equal(workflowAvailable(LIBRARY[2]!, null), false);
+});
+
+test("multi-select helpers toggle, range-select, prune hidden entries, and deduplicate assetIds in order", () => {
+  const keys = ["k0", "k1", "k2", "k3"];
+  let selected = toggleEntrySelection(new Set(), "k1");
+  assert.deepEqual([...selected], ["k1"]);
+  selected = selectEntryRange(keys, selected, 1, 3);
+  assert.deepEqual([...selected], ["k1", "k2", "k3"]);
+  selected = toggleEntrySelection(selected, "k2");
+  assert.deepEqual([...selected], ["k1", "k3"]);
+  const pruned = pruneEntrySelection(selected, ["k0", "k3"]);
+  assert.deepEqual([...pruned], ["k3"]);
+
+  const items = [
+    item("a", { assetId: "a".repeat(64) }),
+    item("b", { assetId: "b".repeat(64) }),
+    item("b2", { assetId: "b".repeat(64) }),
+    item("c", { assetId: "c".repeat(64) }),
+  ];
+  assert.deepEqual(
+    selectedAssetIds(items, keys, new Set(["k1", "k2", "k3"])),
+    ["b".repeat(64), "c".repeat(64)],
+  );
 });

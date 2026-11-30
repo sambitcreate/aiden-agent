@@ -1,5 +1,5 @@
-import { Search } from "lucide-react";
-import { Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui";
+import { CheckSquare, Search, X } from "lucide-react";
+import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui";
 import type { FacetOption, LibraryFilters, LibrarySort } from "./library-core";
 import { isEscapeKey } from "../lib/dismiss-key";
 
@@ -23,7 +23,7 @@ function FacetSelect({
 }) {
   return (
     <Select value={value ?? ALL} onValueChange={(next) => onChange(next === ALL ? null : next)}>
-      <SelectTrigger aria-label={label} className="w-44">
+      <SelectTrigger aria-label={label} className="w-48 shrink-0 whitespace-nowrap">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -43,14 +43,18 @@ export function LibraryToolbar({
   filters,
   onFiltersChange,
   facets,
+  selectMode = false,
+  onToggleSelectMode,
 }: {
   filters: LibraryFilters;
   onFiltersChange(filters: LibraryFilters): void;
   facets: { workflows: FacetOption[]; models: FacetOption[]; workflowTotal: number; modelTotal: number };
+  selectMode?: boolean;
+  onToggleSelectMode?: () => void;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <label className="relative block min-w-48 flex-1">
+      <div className="relative min-w-48 flex-1">
         <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-tertiary" />
         <Input
           type="search"
@@ -63,9 +67,19 @@ export function LibraryToolbar({
           }}
           placeholder="Search prompts, models and workflows"
           aria-label="Search images"
-          className="pl-8"
+          className="image-search-input pl-8 pr-8"
         />
-      </label>
+        {filters.query ? (
+          <button
+            type="button"
+            aria-label="Clear search"
+            className="image-menu-item absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 items-center justify-center text-tertiary transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary motion-reduce:transition-none"
+            onClick={() => onFiltersChange({ ...filters, query: "" })}
+          >
+            <X aria-hidden="true" className="size-3.5" />
+          </button>
+        ) : null}
+      </div>
       <FacetSelect
         label="Workflow"
         allLabel="All Workflows"
@@ -91,6 +105,17 @@ export function LibraryToolbar({
           <SelectItem value="oldest">Oldest First</SelectItem>
         </SelectContent>
       </Select>
+      {onToggleSelectMode ? (
+        <Button
+          size="small"
+          variant={selectMode ? "muted" : "transparent"}
+          aria-pressed={selectMode}
+          onClick={onToggleSelectMode}
+        >
+          <CheckSquare aria-hidden="true" />
+          {selectMode ? "Done" : "Select"}
+        </Button>
+      ) : null}
     </div>
   );
 }

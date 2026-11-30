@@ -3,8 +3,36 @@
 // list is shared with the in-chat placeholder (see placeholder-spec.ts) and
 // mirrored by the iOS and Android clients.
 
-export const IMAGE_ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"] as const;
+export const IMAGE_ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "4:5", "5:4"] as const;
 export type ImageAspectRatio = (typeof IMAGE_ASPECT_RATIOS)[number];
+
+/** Human-readable label for each supported aspect ratio. */
+export const IMAGE_ASPECT_RATIO_LABELS: Readonly<Record<ImageAspectRatio, string>> = {
+  "1:1": "Square (1:1)",
+  "16:9": "Widescreen (16:9)",
+  "9:16": "Vertical (9:16)",
+  "4:3": "Standard (4:3)",
+  "3:4": "Portrait (3:4)",
+  "3:2": "Classic (3:2)",
+  "2:3": "Tall (2:3)",
+  "21:9": "Ultrawide (21:9)",
+  "4:5": "Social Portrait (4:5)",
+  "5:4": "Landscape Photo (5:4)",
+};
+
+/** Baseline 64 px-aligned output dimensions for each supported aspect ratio. */
+export const IMAGE_ASPECT_RATIO_DIMENSIONS: Readonly<Record<ImageAspectRatio, { width: number; height: number }>> = {
+  "1:1": { width: 1024, height: 1024 },
+  "16:9": { width: 1344, height: 768 },
+  "9:16": { width: 768, height: 1344 },
+  "4:3": { width: 1152, height: 896 },
+  "3:4": { width: 896, height: 1152 },
+  "3:2": { width: 1536, height: 1024 },
+  "2:3": { width: 1024, height: 1536 },
+  "21:9": { width: 1344, height: 576 },
+  "4:5": { width: 1024, height: 1280 },
+  "5:4": { width: 1280, height: 1024 },
+};
 
 /** The ratio the placeholder uses when a call names none (or an unknown one). */
 export const DEFAULT_IMAGE_ASPECT_RATIO: ImageAspectRatio = "1:1";
@@ -20,9 +48,9 @@ export function imageAspectRatioValue(ratio: ImageAspectRatio): number {
 }
 
 /**
- * fal's `image_size` presets. 3:2 and 2:3 have no preset; a model that takes
- * custom sizes gets FAL_CUSTOM_IMAGE_SIZES for those, any other keeps its
- * default shape.
+ * fal's `image_size` presets. 3:2, 2:3, 21:9, 4:5 and 5:4 have no preset; a
+ * model that takes custom sizes gets FAL_CUSTOM_IMAGE_SIZES for those, any
+ * other keeps its default shape.
  */
 export const FAL_IMAGE_SIZE_PRESETS: Readonly<Partial<Record<ImageAspectRatio, string>>> = {
   "1:1": "square_hd",
@@ -34,8 +62,11 @@ export const FAL_IMAGE_SIZE_PRESETS: Readonly<Partial<Record<ImageAspectRatio, s
 
 /** `image_size: { width, height }` for ratios fal has no preset for. */
 export const FAL_CUSTOM_IMAGE_SIZES: Readonly<Partial<Record<ImageAspectRatio, { width: number; height: number }>>> = {
-  "3:2": { width: 1536, height: 1024 },
-  "2:3": { width: 1024, height: 1536 },
+  "3:2": IMAGE_ASPECT_RATIO_DIMENSIONS["3:2"],
+  "2:3": IMAGE_ASPECT_RATIO_DIMENSIONS["2:3"],
+  "21:9": IMAGE_ASPECT_RATIO_DIMENSIONS["21:9"],
+  "4:5": IMAGE_ASPECT_RATIO_DIMENSIONS["4:5"],
+  "5:4": IMAGE_ASPECT_RATIO_DIMENSIONS["5:4"],
 };
 
 /**

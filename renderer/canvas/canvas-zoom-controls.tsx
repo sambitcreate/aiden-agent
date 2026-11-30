@@ -1,4 +1,4 @@
-import { Map as MapIcon, Maximize, ZoomIn, ZoomOut } from "lucide-react";
+import { Grid2x2, LayoutGrid, Map as MapIcon, Maximize, ZoomIn, ZoomOut } from "lucide-react";
 import { Button } from "../components/ui";
 import { CANVAS_COMMAND_SHORTCUTS } from "./canvas-keymap-core";
 import { CANVAS_MAX_ZOOM, CANVAS_MIN_ZOOM, formatZoomPercent } from "./canvas-viewport-core";
@@ -6,11 +6,14 @@ import { CANVAS_MAX_ZOOM, CANVAS_MIN_ZOOM, formatZoomPercent } from "./canvas-vi
 export interface CanvasZoomControlsProps {
   zoom: number;
   minimapVisible: boolean;
+  snapToGrid?: boolean;
   onZoomIn(): void;
   onZoomOut(): void;
   onResetZoom(): void;
   onFitView(): void;
   onToggleMinimap(): void;
+  onToggleSnapToGrid?(): void;
+  onAutoArrange?(): void;
 }
 
 const EPSILON = 1e-6;
@@ -18,11 +21,14 @@ const EPSILON = 1e-6;
 export function CanvasZoomControls({
   zoom,
   minimapVisible,
+  snapToGrid = false,
   onZoomIn,
   onZoomOut,
   onResetZoom,
   onFitView,
   onToggleMinimap,
+  onToggleSnapToGrid,
+  onAutoArrange,
 }: CanvasZoomControlsProps) {
   const percent = formatZoomPercent(zoom);
   // aria-disabled, not disabled: a disabled button drops keyboard focus at the zoom limits.
@@ -45,7 +51,7 @@ export function CanvasZoomControls({
         className={limitClass}
         onClick={atMin ? undefined : onZoomOut}
       >
-        <ZoomOut />
+        <ZoomOut aria-hidden="true" />
       </Button>
       <Button
         variant="bar"
@@ -67,7 +73,7 @@ export function CanvasZoomControls({
         className={limitClass}
         onClick={atMax ? undefined : onZoomIn}
       >
-        <ZoomIn />
+        <ZoomIn aria-hidden="true" />
       </Button>
       <Button
         variant="bar"
@@ -77,7 +83,7 @@ export function CanvasZoomControls({
         aria-keyshortcuts={CANVAS_COMMAND_SHORTCUTS.fitView}
         onClick={onFitView}
       >
-        <Maximize />
+        <Maximize aria-hidden="true" />
       </Button>
       <Button
         variant="bar"
@@ -88,8 +94,33 @@ export function CanvasZoomControls({
         aria-keyshortcuts={CANVAS_COMMAND_SHORTCUTS.toggleMinimap}
         onClick={onToggleMinimap}
       >
-        <MapIcon />
+        <MapIcon aria-hidden="true" />
       </Button>
+      {onToggleSnapToGrid ? (
+        <Button
+          variant="bar"
+          size="small"
+          iconOnly
+          aria-label="Snap to grid"
+          aria-pressed={snapToGrid}
+          title={snapToGrid ? "Snap to grid: On" : "Snap to grid: Off"}
+          onClick={onToggleSnapToGrid}
+        >
+          <Grid2x2 aria-hidden="true" />
+        </Button>
+      ) : null}
+      {onAutoArrange ? (
+        <Button
+          variant="bar"
+          size="small"
+          iconOnly
+          aria-label="Tidy layout"
+          title="Auto-arrange layout"
+          onClick={onAutoArrange}
+        >
+          <LayoutGrid aria-hidden="true" />
+        </Button>
+      ) : null}
     </div>
   );
 }

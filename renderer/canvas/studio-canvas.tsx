@@ -15,6 +15,7 @@ import { CanvasToolRail } from "./canvas-tool-rail";
 import { CanvasZoomControls } from "./canvas-zoom-controls";
 import { resolveCanvasKey, type CanvasKeyEvent, type CanvasTool } from "./canvas-keymap-core";
 import { CANVAS_MAX_ZOOM, CANVAS_MIN_ZOOM } from "./canvas-viewport-core";
+import { readAppliedAppearanceScheme, subscribeAppliedAppearanceScheme } from "../lib/appearance-runtime";
 import { useTrailingWindowControlsClearance } from "../lib/window-chrome";
 
 export type StudioCanvasProps<N extends Node = Node, E extends Edge = Edge> = Omit<
@@ -26,6 +27,10 @@ export type StudioCanvasProps<N extends Node = Node, E extends Edge = Edge> = Om
   onToolChange(tool: CanvasTool): void;
   minimap: boolean;
   onMinimapChange(visible: boolean): void;
+  /** Optional toggle for snap-to-grid (shown in bottom-right canvas controls when provided). */
+  onToggleSnapToGrid?(): void;
+  /** Optional auto-arrange / tidy layout trigger (shown in bottom-right canvas controls when provided). */
+  onAutoArrange?(): void;
   emptyState?: React.ReactNode;
   /**
    * Runs before the shared keymap. Return true when the key was handled; the
@@ -71,6 +76,8 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
   onToolChange,
   minimap,
   onMinimapChange,
+  onToggleSnapToGrid,
+  onAutoArrange,
   emptyState,
   resolveKey,
   toolbar,
@@ -85,6 +92,11 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
 }: StudioCanvasProps<N, E>) {
   const flow = useReactFlow<N, E>();
   const { zoom } = useViewport();
+  const colorMode = React.useSyncExternalStore(
+    subscribeAppliedAppearanceScheme,
+    readAppliedAppearanceScheme,
+    () => "light" as const,
+  );
   const hand = tool === "hand";
   // When the canvas reaches the window's top right corner, its top row stops
   // short of Aiden's own window buttons (Linux without a desktop title bar).
@@ -137,12 +149,14 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
     >
       <ReactFlow<N, E>
         {...flowProps}
+        colorMode={flowProps.colorMode ?? colorMode}
         nodes={nodes}
-        panOnDrag={presenting ? false : hand ? true : [1, 2]}
+        panOnDrag={presenting ? false : hand ? true : [1]}
         selectionOnDrag={!hand && !presenting}
         panOnScroll={!presenting}
         zoomOnScroll={!presenting}
         zoomOnPinch={!presenting}
+        snapGrid={flowProps.snapGrid ?? [16, 16]}
         nodesDraggable={!hand && !presenting && nodesDraggable !== false}
         elementsSelectable={!hand && !presenting && elementsSelectable !== false}
         minZoom={CANVAS_MIN_ZOOM}
@@ -150,7 +164,9 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={24} size={1} />
-        {minimap && !presenting ? <MiniMap pannable zoomable ariaLabel="Canvas overview" /> : null}
+        {minimap && !presenting ? (
+          <MiniMap position="bottom-left" pannable zoomable ariaLabel="Canvas overview" />
+        ) : null}
         {children}
       </ReactFlow>
       {(nodes?.length ?? 0) === 0 && emptyState ? (
@@ -159,9 +175,19 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         </div>
       ) : null}
       {presenting ? null : toolbar === undefined ? (
-        <div className="absolute left-3 top-1/2 -translate-y-1/2">
-          <CanvasToolRail tool={tool} onToolChange={onToolChange} />
-        </div>
+        <>
+          <div className="absolute left-3 top-1/2 -translate-y-1/2">
+            <CanvasToolRail tool={tool} onToolChange={onToolChange} />
+          </div>
+          {actions ? (
+            <div
+              className="pointer-events-none absolute inset-x-3 top-2 flex items-start justify-end gap-2"
+              style={trailingClearance ? { right: trailingClearance } : undefined}
+            >
+              <div className="pointer-events-auto flex shrink-0 items-center gap-1">{actions}</div>
+            </div>
+          ) : null}
+        </>
       ) : (
         <div
           className="@container pointer-events-none absolute inset-x-3 top-2 flex items-start gap-2"
@@ -176,11 +202,14 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
           <CanvasZoomControls
             zoom={zoom}
             minimapVisible={minimap}
+            snapToGrid={flowProps.snapToGrid}
             onZoomIn={zoomIn}
             onZoomOut={zoomOut}
             onResetZoom={resetZoom}
             onFitView={fitView}
             onToggleMinimap={toggleMinimap}
+            onToggleSnapToGrid={onToggleSnapToGrid}
+            onAutoArrange={onAutoArrange}
           />
         </div>
       )}

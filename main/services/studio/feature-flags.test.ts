@@ -1,46 +1,40 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  CREATE_IMAGES_FEATURE_FLAG,
   DESIGN_MODE_KILL_SWITCH,
+  createImagesEnabled,
   designModeEnabled,
   studioAssetsEnabled,
   studioCapabilities,
 } from "./feature-flags.js";
 
-// The retired Design Studio flag, still set in some developers' shells.
+// Retired pre-launch flags that may still be set in developers' shells; none change anything.
 const RETIRED_DESIGN_STUDIO_FLAG = "AIDEN_EXPERIMENTAL_DESIGN_STUDIO";
-// Design mode's flag before launch; it no longer changes anything.
+const OLD_CREATE_IMAGES_FLAG = "AIDEN_EXPERIMENTAL_CREATE_IMAGES";
 const OLD_DESIGN_MODE_FLAG = "AIDEN_EXPERIMENTAL_DESIGN_MODE";
 const DESIGN_OFF = { [DESIGN_MODE_KILL_SWITCH]: "0" };
 
-test("Create Images stays off unless its own experimental flag is set", () => {
-  assert.deepEqual(studioCapabilities(DESIGN_OFF), { createImages: false, designMode: false });
-  assert.deepEqual(studioCapabilities({ ...DESIGN_OFF, [CREATE_IMAGES_FEATURE_FLAG]: " TRUE " }), {
-    createImages: true,
-    designMode: false,
-  });
-  for (const value of ["0", "", "yes", "on", "false"]) {
+test("Create Images and the shared asset store are always on regardless of retired flags", () => {
+  assert.equal(createImagesEnabled({}), true);
+  assert.equal(studioAssetsEnabled({}), true);
+  assert.deepEqual(studioCapabilities({}), { createImages: true, designMode: true });
+  for (const value of ["0", "", "false", "1", "true"]) {
+    assert.equal(createImagesEnabled({ [OLD_CREATE_IMAGES_FLAG]: value }), true, value);
+    assert.equal(studioAssetsEnabled({ [OLD_CREATE_IMAGES_FLAG]: value }), true, value);
     assert.deepEqual(
-      studioCapabilities({ ...DESIGN_OFF, [CREATE_IMAGES_FEATURE_FLAG]: value }),
-      { createImages: false, designMode: false },
+      studioCapabilities({ ...DESIGN_OFF, [OLD_CREATE_IMAGES_FLAG]: value }),
+      { createImages: true, designMode: false },
       value,
     );
   }
 });
 
-test("the retired Design Studio flag turns nothing on", () => {
+test("the retired Design Studio flag turns nothing else on or off", () => {
   assert.deepEqual(studioCapabilities({ ...DESIGN_OFF, [RETIRED_DESIGN_STUDIO_FLAG]: "1" }), {
-    createImages: false,
+    createImages: true,
     designMode: false,
   });
-  assert.equal(studioAssetsEnabled({ [RETIRED_DESIGN_STUDIO_FLAG]: "1" }), false);
-});
-
-test("the shared asset store opens only while Create Images is on", () => {
-  assert.equal(studioAssetsEnabled({}), false);
-  assert.equal(studioAssetsEnabled({ [CREATE_IMAGES_FEATURE_FLAG]: "1" }), true);
-  assert.equal(studioAssetsEnabled({ [CREATE_IMAGES_FEATURE_FLAG]: "true" }), true);
+  assert.equal(studioAssetsEnabled({ [RETIRED_DESIGN_STUDIO_FLAG]: "0" }), true);
 });
 
 test("design mode is on unless AIDEN_DESIGN_MODE turns it off", () => {
@@ -58,15 +52,7 @@ test("design mode is on unless AIDEN_DESIGN_MODE turns it off", () => {
   assert.equal(designModeEnabled({ [RETIRED_DESIGN_STUDIO_FLAG]: "0" }), true);
 });
 
-test("design mode and Create Images are independent capabilities", () => {
-  assert.deepEqual(studioCapabilities({}), { createImages: false, designMode: true });
-  assert.deepEqual(studioCapabilities({ [CREATE_IMAGES_FEATURE_FLAG]: "1" }), { createImages: true, designMode: true });
-  assert.deepEqual(studioCapabilities({ ...DESIGN_OFF, [CREATE_IMAGES_FEATURE_FLAG]: "1" }), {
-    createImages: true,
-    designMode: false,
-  });
-});
-
-test("design mode does not open the shared asset store", () => {
-  assert.equal(studioAssetsEnabled({}), false);
+test("turning design mode off leaves Create Images on", () => {
+  assert.deepEqual(studioCapabilities(DESIGN_OFF), { createImages: true, designMode: false });
+  assert.equal(studioAssetsEnabled(DESIGN_OFF), true);
 });

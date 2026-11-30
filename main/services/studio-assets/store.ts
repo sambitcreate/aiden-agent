@@ -1,6 +1,6 @@
 import { initializeSqliteReclamation, reclaimSqlitePages } from "../sqlite-reclamation.js";
 import { createHash } from "node:crypto";
-import { closeSync, openSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -431,7 +431,7 @@ export class StudioAssetStore {
   }
 
   private quotaMessage(): string {
-    const message = `Studio asset storage is full. Space from deleted projects and workflows is freed up to ${describeDuration(this.limits.gcGraceMs)} after you delete them, so try again later or delete more unused items.`;
+    const message = `Studio asset storage is full. Space from deleted workflows and images is freed up to ${describeDuration(this.limits.gcGraceMs)} after you delete them, so try again later or delete more unused items.`;
     const recovered = this.requireDb()
       .prepare(
         "SELECT COUNT(*) AS assets, COALESCE(SUM(bytes), 0) AS bytes FROM assets JOIN recovered ON recovered.asset_id = assets.id",
@@ -442,7 +442,7 @@ export class StudioAssetStore {
     // Recovered images are never collected (their owners are unknown), so the
     // grace-period promise does not cover them; say how much they hold instead.
     const images = count === 1 ? "1 image" : `${count} images`;
-    return `${message} Aiden also keeps ${images} (${describeBytes(Number(recovered.bytes))}) recovered when its image index was rebuilt, because it cannot tell which projects still use them; deleting items does not free that space.`;
+    return `${message} Aiden also keeps ${images} (${describeBytes(Number(recovered.bytes))}) recovered when its image index was rebuilt, because it cannot tell which workflows still use them; deleting items does not free that space.`;
   }
 
   private exceedsQuota(incomingBytes: number): boolean {
@@ -595,6 +595,60 @@ export class StudioAssetStore {
         .prepare("SELECT DISTINCT holder FROM holds WHERE substr(holder, 1, ?) = ? ORDER BY holder")
         .all(prefix.length, prefix) as { holder: string }[]
     ).map(({ holder }) => holder.slice(prefix.length));
+  }
+
+  /**
+   * Clears recovered markers once all owning features have reconciled their holds (or for
+   * specific asset ids), so unheld rebuilt blobs become eligible for garbage collection
+   * instead of pinning quota permanently. Returns how many recovered rows were cleared.
+   */
+  clearRecoveredAssets(assetIds?: readonly string[]): number {
+    return this.transaction((db) => {
+      const now = this.now();
+      if (assetIds === undefined) {
+        db.prepare(
+          "UPDATE assets SET touched_at = ? WHERE id IN (SELECT asset_id FROM recovered)",
+        ).run(now);
+        return Number(db.prepare("DELETE FROM recovered").run().changes);
+      }
+      const remove = db.prepare("DELETE FROM recovered WHERE asset_id = ?");
+      const touch = db.prepare("UPDATE assets SET touched_at = ? WHERE id = ?");
+      let cleared = 0;
+      for (const assetId of new Set(assetIds)) {
+        if (!isStudioAssetId(assetId)) continue;
+        const changes = Number(remove.run(assetId).changes);
+        if (changes > 0) {
+          touch.run(now, assetId);
+          cleared += changes;
+        }
+      }
+      return cleared;
+    });
+  }
+
+  /**
+   * Deletes an asset immediately (bypassing the GC grace period) when nothing holds it,
+   * or unconditionally when `force` is true. Returns true when an asset was removed.
+   */
+  deleteAsset(assetId: string, options: { force?: boolean } = {}): Promise<boolean> {
+    if (!isStudioAssetId(assetId)) return Promise.resolve(false);
+    return this.exclusive(async () => {
+      const deleted = this.transaction((db) => {
+        if (!this.row(assetId)) return false;
+        if (!options.force) {
+          const held = db.prepare("SELECT 1 FROM holds WHERE asset_id = ? LIMIT 1").get(assetId);
+          if (held !== undefined) return false;
+        } else {
+          db.prepare("DELETE FROM holds WHERE asset_id = ?").run(assetId);
+        }
+        db.prepare("DELETE FROM recovered WHERE asset_id = ?").run(assetId);
+        return Number(db.prepare("DELETE FROM assets WHERE id = ?").run(assetId).changes) > 0;
+      });
+      if (!deleted) return false;
+      await this.removeFiles(assetId);
+      await syncDirectories([path.dirname(this.blobPath(assetId)), path.join(this.root, "thumbs")]);
+      return true;
+    });
   }
 
   collectGarbage(): Promise<{ deletedAssets: number; freedBytes: number }> {
@@ -804,15 +858,41 @@ export class StudioAssetStore {
   }
 }
 
+function assertPrivateDatabaseFile(target: string): void {
+  const stat = lstatSync(target);
+  const owned = !process.getuid || stat.uid === process.getuid();
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1 || !owned) {
+    throw new StudioAssetError("unavailable", "The studio asset database is not a private file.");
+  }
+  chmodSync(target, 0o600);
+}
+
 /**
  * Open (creating as 0600 if missing) and check the schema; closes the handle on failure.
  * `recovering` is true when a rebuild is pending: this call created the schema, or an
  * earlier open did and its re-index never finished.
  */
 function openDatabase(file: string): { db: DatabaseSync; recovering: boolean } {
-  // Create the file private before SQLite does, so it never exists with the
-  // default 0644 mode. SQLite gives -wal and -shm the main file's mode.
-  closeSync(openSync(file, "a", 0o600));
+  // Create the file private before SQLite does, refusing symlinks, extra hard links, and
+  // files owned by another user (matching ImageRunLedger's safety boundary).
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") {
+      throw new StudioAssetError("unavailable", "The studio asset database is a symbolic link.");
+    }
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && stat.uid !== process.getuid())) {
+      throw new StudioAssetError("unavailable", "The studio asset database is not a private file.");
+    }
+  } finally {
+    closeSync(fd);
+  }
+  assertPrivateDatabaseFile(file);
   const db = new DatabaseSync(file);
   try {
     db.exec("PRAGMA busy_timeout=100;");
@@ -837,11 +917,17 @@ function openDatabase(file: string): { db: DatabaseSync; recovering: boolean } {
   }
 }
 
-/** Pin 0600 on the database and its sidecars, whatever mode an older build created them with. */
+/** Pin 0600 on the database and its sidecars, refusing symlinks or foreign ownership. */
 async function restrictDatabaseFiles(file: string): Promise<void> {
   for (const suffix of DATABASE_SIDECARS) {
+    const target = `${file}${suffix}`;
     try {
-      await fs.chmod(`${file}${suffix}`, 0o600);
+      const stat = await fs.lstat(target);
+      const owned = !process.getuid || stat.uid === process.getuid();
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1 || !owned) {
+        throw new StudioAssetError("unavailable", "The studio asset database is not a private file.");
+      }
+      await fs.chmod(target, 0o600);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }

@@ -4,27 +4,31 @@ import type { ImageGenerationPort } from "../../../renderer/shared/images/port.j
 import type { RunSnapshot } from "../../../renderer/shared/images/run-types.js";
 import type { StudioAssetHolder, StudioAssetHolderKind } from "../studio-assets/contract.js";
 import type { StudioAssetStore } from "../studio-assets/store.js";
-import { CreateImagesExports, type ExportFileSystem } from "./image-export.js";
-import { ImageRunCoordinator } from "./run-coordinator.js";
+import { CreateImagesExports, type CreateImagesExportPreferences, type ExportFileSystem } from "./image-export.js";
+import type { LlmPromptPort } from "./llm-prompt-port.js";
+import { ImageRunCoordinator, type CreateImagesSpendingProvider } from "./run-coordinator.js";
 import { ImageRunLedger, ImageRunLedgerError } from "./run-ledger.js";
 import { ImageWorkflowStore } from "./workflow-store.js";
 
 export type CreateImagesAssets = Pick<
   StudioAssetStore,
   "status" | "get" | "read" | "put" | "retain" | "release" | "releaseAllForHolder" | "replaceHolder" | "holders" | "usage"
-> & {
-  /**
-   * Every holder id of one kind. When the store offers it, startup reconciliation finds orphaned
-   * holders whatever asset they keep; without it, only holders of assets Create Images still
-   * references can be found.
-   */
-  holderIds?(kind: StudioAssetHolderKind): string[];
-};
+> &
+  Partial<Pick<StudioAssetStore, "initialize" | "collectGarbage" | "clearRecoveredAssets" | "deleteAsset">> & {
+    /**
+     * Every holder id of one kind. When the store offers it, startup reconciliation finds orphaned
+     * holders whatever asset they keep; without it, only holders of assets Create Images still
+     * references can be found.
+     */
+    holderIds?(kind: StudioAssetHolderKind): string[];
+  };
 
 export interface CreateImagesServices {
   workflows: ImageWorkflowStore;
   coordinator: ImageRunCoordinator;
   port: ImageGenerationPort;
+  /** Optional chat LLM port powering `llm-prompt` nodes and model listing. */
+  llmPort?: LlmPromptPort;
   assets: CreateImagesAssets;
   /** Auto-saved copies in the Pictures folder, and on-demand exports. */
   exports: CreateImagesExports;
@@ -34,12 +38,18 @@ export interface CreateImagesRuntimeOptions {
   root: () => string;
   assets: CreateImagesAssets;
   port: () => ImageGenerationPort;
+  /** Optional chat LLM port factory for `llm-prompt` nodes. */
+  llmPort?: () => LlmPromptPort;
   notify(snapshot: RunSnapshot): void;
+  /** Optional spending limit provider (wired to `spendingService` in production). */
+  spending?: CreateImagesSpendingProvider;
   /**
-   * The auto-save folder, `<Pictures>/Aiden/Create Images` in the app. Without it nothing is
+   * The default auto-save folder, `<Pictures>/Aiden/Create Images` in the app. Without it nothing is
    * written outside userData: tests opt in with a temporary folder.
    */
   saveRoot?: () => string;
+  /** Live Create Images preferences controlling auto-save and custom save folder. */
+  preferences?: () => Promise<CreateImagesExportPreferences>;
   /** File system for exports (tests inject failures). */
   exportFs?: ExportFileSystem;
   /** Non-fatal failures from the workflow store and the run coordinator. */
@@ -78,16 +88,15 @@ function unavailable(error: unknown): CreateImagesUnavailableError {
 export class CreateImagesRuntime {
   private current: CreateImagesServices | null = null;
   private opening: Promise<boolean> | null = null;
-  private enabled = false;
+  private initialized = false;
   private onError: (error: unknown) => void = () => undefined;
   private failure: { error: CreateImagesUnavailableError; at: number } | null = null;
 
   constructor(private readonly options: CreateImagesRuntimeOptions) {}
 
-  /** Disabled means no directory, ledger or port. A failure is reported and the app still starts. */
-  async initialize(input: { enabled: boolean; onError(error: unknown): void }): Promise<boolean> {
-    if (!input.enabled) return false;
-    this.enabled = true;
+  /** Open storage once at startup. A failure is reported and the app still starts. */
+  async initialize(input: { onError(error: unknown): void }): Promise<boolean> {
+    this.initialized = true;
     this.onError = input.onError;
     return this.openOnce();
   }
@@ -98,7 +107,7 @@ export class CreateImagesRuntime {
    */
   async ready(): Promise<CreateImagesServices> {
     if (this.current) return this.current;
-    if (!this.enabled) throw new CreateImagesUnavailableError(UNAVAILABLE);
+    if (!this.initialized) throw new CreateImagesUnavailableError(UNAVAILABLE);
     const cooldown = this.options.retryCooldownMs ?? RETRY_COOLDOWN_MS;
     if (this.failure && Date.now() - this.failure.at < cooldown) throw this.failure.error;
     await this.openOnce();
@@ -117,7 +126,7 @@ export class CreateImagesRuntime {
   async shutdown(reason = "app-quit"): Promise<void> {
     const current = this.current;
     this.current = null;
-    this.enabled = false;
+    this.initialized = false;
     await current?.coordinator.shutdown(reason);
   }
 
@@ -133,6 +142,9 @@ export class CreateImagesRuntime {
   private async open(): Promise<boolean> {
     let ledger: ImageRunLedger | undefined;
     try {
+      if (this.options.assets.status() === "failed" && typeof this.options.assets.initialize === "function") {
+        await this.options.assets.initialize();
+      }
       if (this.options.assets.status() !== "open") {
         throw new CreateImagesUnavailableError(`${UNAVAILABLE} The studio image store isn't open.`);
       }
@@ -149,8 +161,10 @@ export class CreateImagesRuntime {
           this.options.reportIssue?.(`The image run history could not be read and was moved to ${moved}. Aiden started an empty run history.`, error),
       });
       const port = this.options.port();
+      const llmPort = this.options.llmPort?.();
       const exports = new CreateImagesExports({
         root: this.options.saveRoot ?? null,
+        ...(this.options.preferences ? { readPreferences: this.options.preferences } : {}),
         ledger,
         assets: this.options.assets,
         ...(this.options.exportFs ? { fs: this.options.exportFs } : {}),
@@ -160,10 +174,12 @@ export class CreateImagesRuntime {
       const coordinator = new ImageRunCoordinator({
         ledger,
         port,
+        ...(llmPort ? { llmPort } : {}),
         assets: this.options.assets,
         workflows,
         exports,
         notify: this.options.notify,
+        ...(this.options.spending ? { spending: this.options.spending } : {}),
         ...now,
         ...reportIssue,
         ...(this.options.retainRuns !== undefined ? { retainRuns: this.options.retainRuns } : {}),
@@ -178,11 +194,21 @@ export class CreateImagesRuntime {
           keepWorkflows: workflows.unreadableIds(),
           reportIssue: this.options.reportIssue ?? (() => undefined),
         });
+        if (workflows.unreadableIds().size === 0) {
+          this.options.assets.clearRecoveredAssets?.();
+        }
       } catch (error) {
         // Holds are repaired on the next start; they never block opening.
         this.options.reportIssue?.("Could not reconcile Create Images asset holds.", error);
       }
-      this.current = { workflows, coordinator, port, assets: this.options.assets, exports };
+      this.current = {
+        workflows,
+        coordinator,
+        port,
+        ...(llmPort ? { llmPort } : {}),
+        assets: this.options.assets,
+        exports,
+      };
       this.failure = null;
       return true;
     } catch (error) {

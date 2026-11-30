@@ -48,13 +48,19 @@ export class ImageWorkflowLoadError extends Error {
 }
 
 const JSON_FILE = { mode: 0o600, mkdirMode: 0o700 } as const;
+/** Upper bound on concurrent workflow JSON reads during startup index rebuild. */
+const STARTUP_SCAN_CONCURRENCY = 32;
 
 function summary(doc: WorkflowDocV1): WorkflowSummary {
   return { id: doc.id, title: doc.title, revision: doc.revision, updatedAt: doc.updatedAt };
 }
 
-function imageInputAssets(doc: WorkflowDocV1): string[] {
-  return doc.nodes.flatMap((node) => (node.type === "image-input" && node.data.assetId ? [node.data.assetId] : []));
+function workflowAssetIds(doc: WorkflowDocV1): string[] {
+  return doc.nodes.flatMap((node) => {
+    if (node.type === "image-input" && node.data.assetId) return [node.data.assetId];
+    if (node.type === "annotation" && node.data.annotatedAssetId) return [node.data.annotatedAssetId];
+    return [];
+  });
 }
 
 /** What the store remembers of each indexed document, so hot reads never re-parse files. */
@@ -70,7 +76,7 @@ function factsOf(doc: WorkflowDocV1): DocumentFacts {
   for (const node of doc.nodes) {
     if (node.type === "generate-image") generateTitles.set(node.id, node.title?.trim() || IMAGE_NODE_DEFINITIONS["generate-image"].title);
   }
-  return { nodeIds: new Set(doc.nodes.map((node) => node.id)), imageInputs: [...new Set(imageInputAssets(doc))].sort(), generateTitles };
+  return { nodeIds: new Set(doc.nodes.map((node) => node.id)), imageInputs: [...new Set(workflowAssetIds(doc))].sort(), generateTitles };
 }
 
 /** At most `max` UTF-16 units, never splitting a surrogate pair. */
@@ -147,10 +153,23 @@ export class ImageWorkflowStore {
     this.index = new Map();
     this.facts = new Map();
     this.unreadable = new Set();
-    for (const id of ids) {
-      const loaded = await this.loadDocument(id);
-      if (loaded.kind === "ok") this.remember(loaded.doc);
-      else if (loaded.kind === "unreadable") this.unreadable.add(id);
+    if (ids.length > 0) {
+      const results: { id: string; loaded: LoadedDocument }[] = new Array(ids.length);
+      let nextIndex = 0;
+      const workerCount = Math.min(STARTUP_SCAN_CONCURRENCY, ids.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (nextIndex < ids.length) {
+            const index = nextIndex++;
+            const id = ids[index]!;
+            results[index] = { id, loaded: await this.loadDocument(id) };
+          }
+        }),
+      );
+      for (const { id, loaded } of results) {
+        if (loaded.kind === "ok") this.remember(loaded.doc);
+        else if (loaded.kind === "unreadable") this.unreadable.add(id);
+      }
     }
     if (this.unreadable.size > 0) {
       // Ids only: a parse error message can quote the file's contents, which include prompts.
@@ -222,6 +241,35 @@ export class ImageWorkflowStore {
     if (!parsed.ok || graphProblems(parsed.value).length > 0) throw new Error("The workflow template is invalid.");
     await this.serialize(doc.id, () => this.publish(parsed.value));
     return parsed.value;
+  }
+
+  /** Creates a brand-new stored workflow from an already-constructed document (e.g. archive or workflow JSON import). */
+  async importDocument(
+    document: Omit<WorkflowDocV1, "id" | "revision" | "createdAt" | "updatedAt">,
+  ): Promise<WorkflowDocV1> {
+    const now = this.now();
+    const candidate: WorkflowDocV1 = {
+      ...structuredClone(document),
+      id: this.newId(),
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const parsed = parseWorkflowDocV1(candidate);
+    if (!parsed.ok) throw new Error(parsed.issues[0] ?? "The imported workflow is invalid.");
+    const problems = graphProblems(parsed.value);
+    if (problems.length > 0) throw new ImageWorkflowLoadError(parsed.value.id, problems);
+    return this.serialize(parsed.value.id, async () => {
+      const held = this.retainAssets(parsed.value);
+      if (held) throw new Error(held.issues?.[0] ?? "An image in the imported workflow is not available.");
+      try {
+        await this.publish(parsed.value);
+      } catch (error) {
+        this.options.assets.releaseAllForHolder({ kind: "images-workflow", id: parsed.value.id });
+        throw error;
+      }
+      return parsed.value;
+    });
   }
 
   /**
@@ -312,6 +360,11 @@ export class ImageWorkflowStore {
     });
   }
 
+  /** True when the workflow is currently indexed (and therefore deletable). */
+  has(workflowId: string): boolean {
+    return this.index.has(workflowId);
+  }
+
   delete(workflowId: string): Promise<boolean> {
     return this.serialize(workflowId, async () => {
       // Only indexed ids: callers' busy checks are keyed by the exact id, and on a
@@ -329,7 +382,7 @@ export class ImageWorkflowStore {
   /** Additive holds; a missing asset rejects before anything is written. */
   private retainAssets(doc: WorkflowDocV1): Extract<WorkflowSaveResult, { ok: false }> | null {
     try {
-      this.options.assets.retain({ kind: "images-workflow", id: doc.id }, imageInputAssets(doc));
+      this.options.assets.retain({ kind: "images-workflow", id: doc.id }, workflowAssetIds(doc));
       return null;
     } catch (error) {
       if (error instanceof StudioAssetError && error.code === "not_found") {
@@ -342,7 +395,7 @@ export class ImageWorkflowStore {
   /** After the document is committed: drop holds the document no longer references. */
   private settleHolds(doc: WorkflowDocV1): void {
     try {
-      this.options.assets.replaceHolder({ kind: "images-workflow", id: doc.id }, imageInputAssets(doc));
+      this.options.assets.replaceHolder({ kind: "images-workflow", id: doc.id }, workflowAssetIds(doc));
     } catch (error) {
       // Holds are a superset until the next save; the committed document is not undone.
       this.reportIssue(`Could not trim image holds for workflow ${doc.id}.`, error);

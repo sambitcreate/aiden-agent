@@ -14,6 +14,7 @@ import {
   FolderGit2,
   GitBranch,
   Globe2,
+  Layers,
   LayoutDashboard,
   ListTodo,
   MessageSquare,
@@ -130,6 +131,15 @@ export const onboardingFeatures: OnboardingFeature[] = [
     description:
       "Turn a chat into a design canvas with the Design button or /design. Aiden places live pages beside your notes and sketches. Comment on any element, edit words in place, and send your comments back as precise edits.",
     icon: Palette,
+    size: "standard",
+  },
+  {
+    id: "createImages",
+    group: "create",
+    title: "Create Images",
+    description:
+      "Wire prompts, reference images, and configured image models together on a reusable node canvas. Run single steps or multi-variant batches, browse your gallery, and send finished images straight to chat.",
+    icon: Layers,
     size: "standard",
   },
   {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { GalleryItem } from "../shared/images/ipc-types";
 import type { AttemptSnapshot, RunSnapshot, RunState } from "../shared/images/run-types";
-import { galleryRefreshKey, groupGalleryByRun, relativeTime, viewerItemsForOutputs, viewerPosition } from "./gallery-core";
+import { galleryEntryKeys, galleryRefreshKey, groupGalleryByRun, relativeTime, viewerItemsForOutputs, viewerPosition, viewerTargetAt } from "./gallery-core";
 
 const item = (seed: string, runId: string, createdAt: number): GalleryItem => ({
   assetId: seed.repeat(64), width: 8, height: 8, mediaType: "image/png", runId, runState: "succeeded", workflowId: "wf", nodeId: "g", variant: 0,
@@ -80,4 +80,23 @@ test("the viewer's position follows its image by id, and is null once the image 
   assert.equal(viewerPosition([{ assetId: "x" }, { assetId: "y" }], "c"), null);
   assert.equal(viewerPosition(items, null), null);
   assert.equal(viewerPosition([], "a"), null);
+});
+
+test("duplicate assetIds across runs or slots receive distinct identities so viewer navigation is never trapped", () => {
+  const sameAsset = "f".repeat(64);
+  const first = { ...item("f", "r2", 300), assetId: sameAsset };
+  const second = { ...item("f", "r1", 200), assetId: sameAsset };
+  const list = [first, second];
+  const keys = galleryEntryKeys(list);
+  assert.equal(new Set(keys).size, 2);
+
+  const targetSecond = viewerTargetAt(list, 1)!;
+  assert.equal(viewerPosition(list, targetSecond), 1);
+
+  // Prepending a newer run shifts the selected duplicate to index 2 without snapping to index 1.
+  const prepended = [item("a", "r3", 400), first, second];
+  assert.equal(viewerPosition(prepended, targetSecond), 2);
+
+  // Removing the viewed run's duplicate closes the viewer instead of jumping to the other copy.
+  assert.equal(viewerPosition([first], targetSecond), null);
 });

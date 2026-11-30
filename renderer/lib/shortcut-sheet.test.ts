@@ -117,3 +117,24 @@ test("searching matches titles, conditions and the keys as shown on this compute
   assert.ok(titles("⌘G").includes("Next / previous match"), "the other way to do it");
   assert.deepEqual(shortcutSheet(defaults(), { platform: "darwin", query: "zzz" }), []);
 });
+
+test("Create Images built-in canvas and viewer shortcuts appear only when createImages is enabled", () => {
+  const off = shortcutSheet(defaults(), { platform: "darwin" });
+  assert.equal(off.some((section) => section.title === "Create Images"), false);
+  assert.equal(row(off, "Previous / next image in viewer"), null);
+
+  const on = shortcutSheet(defaults(), { platform: "darwin", capabilities: { createImages: true } });
+  const section = on.find((entry) => entry.title === "Create Images");
+  assert.ok(section, "Create Images section appears in the shortcut sheet");
+  assert.deepEqual(row(on, "Show / hide minimap")?.keys, ["M"]);
+  assert.deepEqual(row(on, "Zoom in / out")?.keys, ["=", "-"]);
+  assert.deepEqual(row(on, "Reset zoom / fit workflow")?.keys, ["Shift+0", "Shift+1"]);
+  assert.deepEqual(row(on, "Undo / redo workflow edits")?.keys, ["Command+Z", "Command+Shift+Z"]);
+  assert.deepEqual(row(on, "Copy / paste / duplicate nodes")?.keys, [
+    "Command+C",
+    "Command+V",
+    "Command+D",
+  ]);
+  assert.deepEqual(row(on, "Delete selected nodes or edges")?.keys, ["Backspace", "Delete"]);
+  assert.deepEqual(row(on, "Previous / next image in viewer")?.keys, ["Left", "Right"]);
+});

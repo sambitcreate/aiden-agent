@@ -235,3 +235,60 @@ export function workflowAvailable(item: GalleryItem, liveWorkflowIds: ReadonlySe
   if (item.workflowTitle === undefined) return false;
   return liveWorkflowIds === null || liveWorkflowIds.has(item.workflowId);
 }
+
+/** Toggles one entry key in a multi-select set without mutating the input set. */
+export function toggleEntrySelection(selected: ReadonlySet<string>, key: string): Set<string> {
+  const next = new Set(selected);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
+}
+
+/** Adds the inclusive range between `anchorIndex` and `targetIndex` to the selection set. */
+export function selectEntryRange(
+  keys: readonly string[],
+  selected: ReadonlySet<string>,
+  anchorIndex: number,
+  targetIndex: number,
+): Set<string> {
+  const next = new Set(selected);
+  if (keys.length === 0) return next;
+  const clampedAnchor = Math.max(0, Math.min(keys.length - 1, anchorIndex));
+  const clampedTarget = Math.max(0, Math.min(keys.length - 1, targetIndex));
+  const start = Math.min(clampedAnchor, clampedTarget);
+  const end = Math.max(clampedAnchor, clampedTarget);
+  for (let index = start; index <= end; index += 1) {
+    const key = keys[index];
+    if (key !== undefined) next.add(key);
+  }
+  return next;
+}
+
+/** Drops selected keys that are no longer present in the currently shown items. */
+export function pruneEntrySelection(selected: ReadonlySet<string>, visibleKeys: readonly string[]): Set<string> {
+  if (selected.size === 0) return new Set();
+  const visible = new Set(visibleKeys);
+  const next = new Set<string>();
+  for (const key of selected) {
+    if (visible.has(key)) next.add(key);
+  }
+  return next;
+}
+
+/** Unique asset IDs for the currently selected entries, in their display order. */
+export function selectedAssetIds(
+  items: readonly GalleryItem[],
+  entryKeys: readonly string[],
+  selected: ReadonlySet<string>,
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  items.forEach((item, index) => {
+    const key = entryKeys[index];
+    if (!key || !selected.has(key)) return;
+    if (seen.has(item.assetId)) return;
+    seen.add(item.assetId);
+    result.push(item.assetId);
+  });
+  return result;
+}

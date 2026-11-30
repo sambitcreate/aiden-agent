@@ -8,7 +8,7 @@ export type SidebarPrimaryDestination = "/scheduled" | "/bots" | "/images";
 
 export interface SidebarPrimaryNavProps {
   pathname: string;
-  capabilities: Pick<AppCapabilities, "bots" | "createImages">;
+  capabilities: Pick<AppCapabilities, "bots"> & Partial<Pick<AppCapabilities, "createImages">>;
   newAgentDisabled: boolean;
   onNewAgent: () => void;
   /** Opens the New chat in… palette; shown as a chevron beside New Agent on hover or focus. */
@@ -20,7 +20,7 @@ export interface SidebarPrimaryNavProps {
   openBotShownBelow?: boolean;
 }
 
-/** Top-level destinations above the workspace outline. Studio rows exist only behind their flags. */
+/** Top-level destinations above the workspace outline. */
 export function SidebarPrimaryNav({
   pathname,
   capabilities,
@@ -79,14 +79,12 @@ export function SidebarPrimaryNav({
           onClick={() => onNavigate("/bots")}
         />
       ) : null}
-      {capabilities.createImages ? (
-        <SidebarListItem
-          icon={<Images />}
-          title="Images"
-          selected={studio === "createImages"}
-          onClick={() => onNavigate("/images")}
-        />
-      ) : null}
+      <SidebarListItem
+        icon={<Images />}
+        title="Images"
+        selected={studio === "createImages"}
+        onClick={() => onNavigate("/images")}
+      />
     </nav>
   );
 }

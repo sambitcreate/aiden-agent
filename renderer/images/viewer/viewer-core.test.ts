@@ -3,17 +3,27 @@ import test from "node:test";
 import type { GalleryItem } from "../../shared/images/ipc-types";
 import type { ImageModelOption } from "../../shared/images/port";
 import {
+  MAX_VIEWER_ZOOM,
   actionOutcome,
+  adjacentIndexAfterAssetDelete,
   canZoom,
   clampPan,
+  clampPanForScale,
+  clampSplitPercent,
+  clampZoomScale,
+  defaultCompareIndex,
   detailRows,
   filmstripWindow,
   fitScale,
   positionLabel,
+  resolveCompareIndex,
   revealLabel,
   stepIndex,
+  stepZoomScale,
   thrownOutcome,
+  wheelZoomScale,
   zoomAnchorPan,
+  zoomAnchorPanForScale,
 } from "./viewer-core";
 
 const item = (patch: Partial<GalleryItem> = {}): GalleryItem => ({
@@ -124,4 +134,55 @@ test("action outcomes: cancelled says nothing, failures read as plain sentences,
 test("the file-manager action follows the platform's name for it", () => {
   assert.equal(revealLabel(true), "Show in Finder");
   assert.equal(revealLabel(false), "Show in folder");
+});
+
+test("continuous viewer zoom clamps between fit and 400%, anchors around the pointer, and steps cleanly", () => {
+  const natural = { width: 2000, height: 1000 };
+  const box = { width: 1000, height: 500 };
+  const fit = fitScale(natural, box);
+  assert.equal(fit, 0.5);
+  assert.equal(clampZoomScale(0.1, fit), fit);
+  assert.equal(clampZoomScale(10, fit), MAX_VIEWER_ZOOM);
+
+  const zoomedIn = wheelZoomScale(fit, -100, fit);
+  assert.ok(zoomedIn > fit && zoomedIn <= MAX_VIEWER_ZOOM);
+  const zoomedBack = wheelZoomScale(fit, 100, fit);
+  assert.equal(zoomedBack, fit);
+
+  const stepped = stepZoomScale(1, 1, fit);
+  assert.equal(stepped, 1.25);
+  assert.equal(stepZoomScale(1.25, -1, fit), 1);
+
+  const pointer = { x: 100, y: -40 };
+  const pan = zoomAnchorPanForScale(pointer, { x: 0, y: 0 }, fit, 1, natural, box);
+  assert.deepEqual(pan, zoomAnchorPan(pointer, natural, box));
+  assert.deepEqual(clampPanForScale({ x: 9999, y: 9999 }, natural, 2, box), { x: 1500, y: 750 });
+});
+
+test("compare mode picks previous image by default, keeps distinct target, and clamps split percent", () => {
+  assert.equal(defaultCompareIndex(0, 1), null);
+  assert.equal(defaultCompareIndex(0, 3), 1);
+  assert.equal(defaultCompareIndex(2, 3), 1);
+  assert.equal(resolveCompareIndex(2, 0, 3), 0);
+  assert.equal(resolveCompareIndex(2, 2, 3), 1);
+  assert.equal(resolveCompareIndex(0, 99, 3), 1);
+
+  assert.equal(clampSplitPercent(-10), 0);
+  assert.equal(clampSplitPercent(150), 100);
+  assert.equal(clampSplitPercent(Number.NaN), 50);
+  assert.equal(clampSplitPercent(37.5), 37.5);
+});
+
+test("deleting an image announces outcome and picks the next surviving adjacent index or null if last", () => {
+  assert.deepEqual(actionOutcome("delete", { ok: true }), { kind: "success", text: "Image deleted" });
+  assert.equal(actionOutcome("delete", { ok: false, reason: "not-found" })?.kind, "error");
+  assert.equal(thrownOutcome("delete")?.kind, "error");
+
+  const list = [{ assetId: "a" }, { assetId: "b" }, { assetId: "b" }, { assetId: "c" }];
+  // Deleting "b" at index 1 skips the duplicate "b" at index 2 and lands on "c" (index 3).
+  assert.equal(adjacentIndexAfterAssetDelete(list, 1, "b"), 3);
+  // Deleting the last item ("c" at index 3) steps back to index 2.
+  assert.equal(adjacentIndexAfterAssetDelete(list, 3, "c"), 2);
+  // Deleting the only asset closes the viewer (null).
+  assert.equal(adjacentIndexAfterAssetDelete([{ assetId: "a" }, { assetId: "a" }], 0, "a"), null);
 });

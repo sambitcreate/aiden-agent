@@ -264,7 +264,7 @@ test("a requested aspect ratio is validated and forwarded as request metadata", 
   await get("generate_image").execute("default", imageRequest);
   assert.equal(controls.imageMetadata, undefined, "no ratio means no metadata, so the model keeps its default");
   const calls = controls.imageCalls;
-  for (const aspectRatio of ["21:9", "16x9", 1.5])
+  for (const aspectRatio of ["7:3", "16x9", 1.5])
     await assert.rejects(get("generate_image").execute("bad", { ...imageRequest, aspectRatio }), /Aspect ratio must be one of/);
   assert.equal(controls.imageCalls, calls, "an unknown ratio never reaches a provider");
 });

@@ -10,19 +10,59 @@ export interface GalleryRunGroup {
   /** When the run's newest image finished. */
   createdAt: number;
   /** The run's images, each with its position in the whole gallery (the viewer's index). */
-  entries: { item: GalleryItem; index: number }[];
+  entries: { item: GalleryItem; index: number; key: string }[];
+}
+
+export type GalleryIdentitySource = Pick<GalleryItem, "assetId"> &
+  Partial<Pick<GalleryItem, "runId" | "workflowId" | "nodeId" | "variant">>;
+
+export interface ViewerTarget {
+  entryKey: string;
+  assetId: string;
+  runId?: string;
+}
+
+function baseEntryKey(item: GalleryIdentitySource): string {
+  return `${item.runId ?? ""}\u0000${item.workflowId ?? ""}\u0000${item.nodeId ?? ""}\u0000${item.variant ?? 0}\u0000${item.assetId}`;
+}
+
+/**
+ * Stable unique identity for each entry in a gallery/output list, even when multiple entries
+ * share the same content-addressed `assetId` (duplicate image bytes across runs, nodes or slots).
+ */
+export function galleryEntryKeys(items: readonly GalleryIdentitySource[]): string[] {
+  const counts = new Map<string, number>();
+  return items.map((item) => {
+    const base = baseEntryKey(item);
+    const occurrence = counts.get(base) ?? 0;
+    counts.set(base, occurrence + 1);
+    return `${base}\u0000${occurrence}`;
+  });
+}
+
+export function viewerTargetAt(items: readonly GalleryIdentitySource[], index: number): ViewerTarget | null {
+  const item = items[index];
+  if (!item) return null;
+  const keys = galleryEntryKeys(items);
+  return {
+    entryKey: keys[index]!,
+    assetId: item.assetId,
+    ...(item.runId !== undefined ? { runId: item.runId } : {}),
+  };
 }
 
 /** Groups a newest-first gallery by run, keeping that order for runs and for images. */
 export function groupGalleryByRun(items: readonly GalleryItem[]): GalleryRunGroup[] {
+  const keys = galleryEntryKeys(items);
   const groups = new Map<string, GalleryRunGroup>();
   items.forEach((item, index) => {
+    const entry = { item, index, key: keys[index]! };
     const group = groups.get(item.runId);
     if (group) {
-      group.entries.push({ item, index });
+      group.entries.push(entry);
       group.createdAt = Math.max(group.createdAt, item.createdAt);
     } else {
-      groups.set(item.runId, { runId: item.runId, runState: item.runState, createdAt: item.createdAt, entries: [{ item, index }] });
+      groups.set(item.runId, { runId: item.runId, runState: item.runState, createdAt: item.createdAt, entries: [entry] });
     }
   });
   return [...groups.values()];
@@ -42,10 +82,24 @@ const RUN_STATE_LABELS: Record<RunState, string> = {
  * replaced a node's outputs, or a refresh dropped it): the viewer then closes rather than
  * showing some other image.
  */
-export function viewerPosition(items: readonly Pick<GalleryItem, "assetId">[], assetId: string | null | undefined): number | null {
-  if (!assetId) return null;
-  const index = items.findIndex((item) => item.assetId === assetId);
-  return index >= 0 ? index : null;
+export function viewerPosition(
+  items: readonly GalleryIdentitySource[],
+  target: string | ViewerTarget | null | undefined,
+): number | null {
+  if (!target) return null;
+  if (typeof target === "string") {
+    const index = items.findIndex((item) => item.assetId === target);
+    return index >= 0 ? index : null;
+  }
+  const keys = galleryEntryKeys(items);
+  const exact = keys.indexOf(target.entryKey);
+  if (exact >= 0) return exact;
+  // When an in-flight output placeholder (no runId yet) hydrates into a gallery record, follow its asset.
+  if (!target.runId) {
+    const byAsset = items.findIndex((item) => item.assetId === target.assetId);
+    if (byAsset >= 0) return byAsset;
+  }
+  return null;
 }
 
 export function runStateLabel(state: RunState): string {
@@ -109,7 +163,7 @@ export function viewerItemsForOutputs(
       runId: context.runId ?? "",
       runState: context.runState ?? "running",
       workflowId: context.workflowId,
-      nodeId: context.nodeId,
+      nodeId: attempt?.nodeId ?? context.nodeId,
       variant: attempt?.variant ?? 0,
       index,
       provider: attempt?.provider ?? "",

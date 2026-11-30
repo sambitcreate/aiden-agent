@@ -14,11 +14,13 @@ import type {
   RunState,
   RunSummary,
 } from "../../../renderer/shared/images/run-types.js";
+import { IMAGE_WORKFLOW_LIMITS } from "../../../renderer/shared/images/schema.js";
 
 export const RUN_RETENTION = 100;
 const FILE = "runs-v1.sqlite";
-const MAX_OUTPUTS = 4;
+const MAX_OUTPUTS = IMAGE_WORKFLOW_LIMITS.maxRequestsPerRun * 4;
 const MAX_ERROR_MESSAGE = 1_024;
+const MAX_TEXT_OUTPUT = IMAGE_WORKFLOW_LIMITS.maxLlmLastOutputBytes;
 
 export class ImageRunLedgerError extends Error {
   constructor(
@@ -55,17 +57,23 @@ export interface AttemptFinish {
   costUsd?: number;
   costStatus?: AttemptCostStatus;
   output?: readonly OutputRef[];
+  textOutput?: string;
+  inputSignature?: string;
 }
 
-const SCHEMA = `
+const RUNS_TABLE_DDL = `
   CREATE TABLE runs (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, workflow_revision INTEGER NOT NULL,
-    scope TEXT NOT NULL CHECK(scope IN ('all','from-node','node-only')), scope_node_id TEXT
+    scope TEXT NOT NULL CHECK(scope IN ('all','from-node','node-only','group')), scope_node_id TEXT
     CHECK((scope = 'all' AND scope_node_id IS NULL) OR (scope <> 'all' AND coalesce(length(scope_node_id), 0) > 0)),
     state TEXT NOT NULL CHECK(state IN
     ('running','succeeded','partial','failed','cancelled','interrupted')),
     request_limit INTEGER NOT NULL, requests_sent INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL, finished_at INTEGER, end_reason TEXT);
   CREATE INDEX runs_by_workflow ON runs(workflow_id, created_at DESC);
+`;
+
+const SCHEMA = `
+  ${RUNS_TABLE_DDL}
   CREATE TABLE attempts (id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
     node_id TEXT NOT NULL, variant INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL CHECK(state IN
     ('queued','running','succeeded','failed','skipped','cancelled','interrupted')),
@@ -99,7 +107,44 @@ const LATEST_PER_NODE = `
 function ensureAdditions(db: DatabaseSync): void {
   const columns = (db.prepare("PRAGMA table_info(attempts)").all() as unknown as { name: string }[]).map((row) => row.name);
   if (!columns.includes("prompt")) db.exec("ALTER TABLE attempts ADD COLUMN prompt TEXT");
+  if (!columns.includes("input_signature")) db.exec("ALTER TABLE attempts ADD COLUMN input_signature TEXT");
+  if (!columns.includes("text_output")) db.exec("ALTER TABLE attempts ADD COLUMN text_output TEXT");
   db.exec("CREATE TABLE IF NOT EXISTS exports (asset_id TEXT PRIMARY KEY, path TEXT NOT NULL, exported_at INTEGER NOT NULL)");
+}
+
+/** Upgrades pre-group `runs` CHECK constraints in place without bumping `user_version`. */
+function ensureGroupScopeConstraint(db: DatabaseSync): void {
+  const runsRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runs'").get() as { sql?: string } | undefined;
+  if (!runsRow?.sql || runsRow.sql.includes("'group'")) return;
+  db.exec("PRAGMA foreign_keys=OFF;");
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(`
+        CREATE TABLE runs_v1_upgrade (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, workflow_revision INTEGER NOT NULL,
+          scope TEXT NOT NULL CHECK(scope IN ('all','from-node','node-only','group')), scope_node_id TEXT
+          CHECK((scope = 'all' AND scope_node_id IS NULL) OR (scope <> 'all' AND coalesce(length(scope_node_id), 0) > 0)),
+          state TEXT NOT NULL CHECK(state IN
+          ('running','succeeded','partial','failed','cancelled','interrupted')),
+          request_limit INTEGER NOT NULL, requests_sent INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL, finished_at INTEGER, end_reason TEXT);
+        INSERT INTO runs_v1_upgrade SELECT * FROM runs;
+        DROP TABLE runs;
+        ALTER TABLE runs_v1_upgrade RENAME TO runs;
+        CREATE INDEX runs_by_workflow ON runs(workflow_id, created_at DESC);
+      `);
+      db.exec("COMMIT");
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // SQLite may already have rolled back.
+      }
+      throw error;
+    }
+  } finally {
+    db.exec("PRAGMA foreign_keys=ON;");
+  }
 }
 
 const OLDER_THAN_RECENT = `
@@ -137,6 +182,7 @@ interface AttemptRow {
   cost_status: AttemptCostStatus | null;
   output: string | null;
   prompt: string | null;
+  text_output: string | null;
 }
 
 /** One succeeded Generate attempt with its images, for the gallery. */
@@ -223,9 +269,11 @@ function summaryFrom(row: RunRow): RunSummary {
     workflowId: row.workflow_id,
     workflowRevision: Number(row.workflow_revision),
     scope:
-      (row.scope === "from-node" || row.scope === "node-only") && row.scope_node_id
-        ? { kind: row.scope, nodeId: row.scope_node_id }
-        : { kind: "all" },
+      row.scope === "group" && row.scope_node_id
+        ? { kind: "group", groupId: row.scope_node_id }
+        : (row.scope === "from-node" || row.scope === "node-only") && row.scope_node_id
+          ? { kind: row.scope, nodeId: row.scope_node_id }
+          : { kind: "all" },
     state: row.state,
     requestLimit: Number(row.request_limit),
     requestsSent: Number(row.requests_sent),
@@ -253,6 +301,7 @@ function attemptFrom(row: AttemptRow): AttemptSnapshot {
     output: parseOutput(row.output),
     mayHaveBeenBilled: row.submitted_at !== null && MAY_BE_BILLED.has(row.state),
     ...(row.prompt !== null ? { prompt: row.prompt } : {}),
+    ...(row.text_output !== null ? { textOutput: row.text_output } : {}),
   };
 }
 
@@ -271,7 +320,7 @@ function statements(db: DatabaseSync) {
       "UPDATE attempts SET state = 'running', submitted_at = ?, prompt = ? WHERE run_id = ? AND node_id = ? AND variant = ? AND state = 'queued' AND cancel_requested = 0",
     ),
     finish: db.prepare(
-      "UPDATE attempts SET state = ?, finished_at = ?, error_code = ?, error_message = ?, truncated = ?, cost_usd = ?, cost_status = ?, output = ? WHERE run_id = ? AND node_id = ? AND variant = ? AND state IN ('queued', 'running')",
+      "UPDATE attempts SET state = ?, finished_at = ?, error_code = ?, error_message = ?, truncated = ?, cost_usd = ?, cost_status = ?, output = ?, text_output = COALESCE(?, text_output), input_signature = COALESCE(?, input_signature) WHERE run_id = ? AND node_id = ? AND variant = ? AND state IN ('queued', 'running')",
     ),
     requestCancel: db.prepare(
       "UPDATE attempts SET cancel_requested = 1 WHERE run_id = ? AND state IN ('queued', 'running')",
@@ -284,15 +333,25 @@ function statements(db: DatabaseSync) {
     ),
     run: db.prepare("SELECT * FROM runs WHERE id = ?"),
     attempts: db.prepare(
-      "SELECT node_id, variant, state, provider, model, submitted_at, finished_at, error_code, error_message, cancel_requested, truncated, cost_usd, cost_status, output, prompt FROM attempts WHERE run_id = ? ORDER BY id",
+      "SELECT node_id, variant, state, provider, model, submitted_at, finished_at, error_code, error_message, cancel_requested, truncated, cost_usd, cost_status, output, prompt, text_output FROM attempts WHERE run_id = ? ORDER BY id",
     ),
     latestRun: db.prepare("SELECT id FROM runs WHERE workflow_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1"),
     listRuns: db.prepare("SELECT * FROM runs WHERE workflow_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?"),
     latestOutputs: db.prepare(
-      "SELECT a.node_id AS node_id, a.output AS output FROM attempts a JOIN runs r ON r.id = a.run_id WHERE r.workflow_id = ? AND a.state = 'succeeded' AND a.output IS NOT NULL ORDER BY a.id DESC",
+      "SELECT a.run_id AS run_id, a.node_id AS node_id, a.variant AS variant, a.output AS output FROM attempts a JOIN runs r ON r.id = a.run_id WHERE r.workflow_id = ? AND a.state = 'succeeded' AND a.output IS NOT NULL ORDER BY a.id DESC",
     ),
     outputSequence: db.prepare(
       "SELECT a.node_id AS node_id, a.id AS sequence FROM attempts a JOIN runs r ON r.id = a.run_id WHERE r.workflow_id = ? AND a.state = 'succeeded' AND a.output IS NOT NULL ORDER BY a.id DESC",
+    ),
+    outputSignatures: db.prepare(
+      "SELECT a.node_id AS node_id, a.input_signature AS input_signature FROM attempts a JOIN runs r ON r.id = a.run_id WHERE r.workflow_id = ? AND a.state = 'succeeded' AND a.output IS NOT NULL ORDER BY a.id DESC",
+    ),
+    attemptsNamingAsset: db.prepare(
+      "SELECT id, run_id, provider, output FROM attempts WHERE output IS NOT NULL AND instr(output, ?) > 0",
+    ),
+    updateAttemptOutput: db.prepare("UPDATE attempts SET output = ? WHERE id = ?"),
+    runProviderOutputs: db.prepare(
+      "SELECT output FROM attempts WHERE run_id = ? AND state = 'succeeded' AND output IS NOT NULL AND provider IS NOT NULL",
     ),
     // Only provider (Generate) attempts: their outputs are what an `images-run` holder retains.
     // Image Input and Output attempts only forward images other holders already keep.
@@ -440,6 +499,7 @@ export class ImageRunLedger {
       }
       const tables = db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('runs', 'attempts')").get() as { count: number };
       if (Number(tables.count) !== 2) throw new ImageRunLedgerError("corrupt", "The image run ledger is missing its tables.");
+      ensureGroupScopeConstraint(db);
       db.exec("BEGIN IMMEDIATE");
       try {
         ensureAdditions(db);
@@ -465,12 +525,18 @@ export class ImageRunLedger {
 
   createRun(input: CreateRunInput): void {
     this.transaction(() => {
+      const scopeTarget =
+        input.scope.kind === "all"
+          ? null
+          : input.scope.kind === "group"
+            ? input.scope.groupId
+            : input.scope.nodeId;
       this.sql.insertRun.run(
         input.runId,
         input.workflowId,
         input.workflowRevision,
         input.scope.kind,
-        input.scope.kind === "all" ? null : input.scope.nodeId,
+        scopeTarget,
         input.requestLimit,
         this.now(),
       );
@@ -512,6 +578,8 @@ export class ImageRunLedger {
           update.costUsd ?? null,
           update.costStatus ?? null,
           update.output && update.output.length > 0 ? JSON.stringify(update.output.slice(0, MAX_OUTPUTS)) : null,
+          update.textOutput !== undefined ? update.textOutput.slice(0, MAX_TEXT_OUTPUT) : null,
+          update.inputSignature ?? null,
           update.runId,
           update.nodeId,
           update.variant,
@@ -561,9 +629,26 @@ export class ImageRunLedger {
 
   latestOutputs(workflowId: string): Record<string, OutputRef[]> {
     this.requireOpen();
+    const newestRunByNode = new Map<string, string>();
+    const variantsByNode = new Map<string, { variant: number; refs: OutputRef[] }[]>();
+    for (const row of this.sql.latestOutputs.all(workflowId) as unknown as {
+      run_id: string;
+      node_id: string;
+      variant: number;
+      output: string;
+    }[]) {
+      const existingRun = newestRunByNode.get(row.node_id);
+      if (existingRun === undefined) {
+        newestRunByNode.set(row.node_id, row.run_id);
+        variantsByNode.set(row.node_id, [{ variant: Number(row.variant), refs: parseOutput(row.output) }]);
+      } else if (existingRun === row.run_id) {
+        variantsByNode.get(row.node_id)!.push({ variant: Number(row.variant), refs: parseOutput(row.output) });
+      }
+    }
     const latest: Record<string, OutputRef[]> = {};
-    for (const row of this.sql.latestOutputs.all(workflowId) as unknown as { node_id: string; output: string }[]) {
-      if (!Object.prototype.hasOwnProperty.call(latest, row.node_id)) latest[row.node_id] = parseOutput(row.output);
+    for (const [nodeId, entries] of variantsByNode) {
+      entries.sort((left, right) => left.variant - right.variant);
+      latest[nodeId] = entries.flatMap((entry) => entry.refs).slice(0, MAX_OUTPUTS);
     }
     return latest;
   }
@@ -576,6 +661,57 @@ export class ImageRunLedger {
       if (!Object.prototype.hasOwnProperty.call(latest, row.node_id)) latest[row.node_id] = Number(row.sequence);
     }
     return latest;
+  }
+
+  /**
+   * Input signature recorded on each node's latest succeeded output attempt (same ordering as
+   * `latestOutputs`). Nodes whose newest attempt predates signature tracking are omitted.
+   */
+  latestInputSignatures(workflowId: string): Record<string, string> {
+    this.requireOpen();
+    const seen = new Set<string>();
+    const signatures: Record<string, string> = {};
+    for (const row of this.sql.outputSignatures.all(workflowId) as unknown as { node_id: string; input_signature: string | null }[]) {
+      if (seen.has(row.node_id)) continue;
+      seen.add(row.node_id);
+      if (row.input_signature !== null) signatures[row.node_id] = row.input_signature;
+    }
+    return signatures;
+  }
+
+  /**
+   * Removes one generated image asset from run history and export records. Returns the run IDs
+   * whose `images-run` hold on `assetId` can now be released (no remaining provider attempt in
+   * that run references `assetId`).
+   */
+  removeAssetFromHistory(assetId: string): string[] {
+    if (assetId.length === 0) return [];
+    return this.transaction(() => {
+      const rows = this.sql.attemptsNamingAsset.all(assetId) as unknown as {
+        id: number;
+        run_id: string;
+        provider: string | null;
+        output: string;
+      }[];
+      const affectedProviderRuns = new Set<string>();
+      for (const row of rows) {
+        const parsed = parseOutput(row.output);
+        const filtered = parsed.filter((ref) => ref.assetId !== assetId);
+        if (filtered.length === parsed.length) continue;
+        this.sql.updateAttemptOutput.run(filtered.length > 0 ? JSON.stringify(filtered) : null, row.id);
+        if (row.provider !== null) affectedProviderRuns.add(row.run_id);
+      }
+      this.sql.deleteExport.run(assetId);
+      const releasable: string[] = [];
+      for (const runId of affectedProviderRuns) {
+        const remaining = this.sql.runProviderOutputs.all(runId) as unknown as { output: string }[];
+        const stillReferenced = remaining.some((entry) =>
+          parseOutput(entry.output).some((ref) => ref.assetId === assetId),
+        );
+        if (!stillReferenced) releasable.push(runId);
+      }
+      return releasable;
+    });
   }
 
   /**

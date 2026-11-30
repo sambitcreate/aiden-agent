@@ -139,7 +139,7 @@ import { registerChatAttachmentProtocol } from "./services/chat-attachment-proto
 import { createMainVisualSnapshotQueue } from "./services/visual-snapshot-main.js";
 import { disposeVisualSnapshots, installVisualSnapshotQueue } from "./services/visual-snapshot-service.js";
 import { registerCustomSchemes } from "./services/custom-schemes.js";
-import { createImagesEnabled, designModeEnabled, studioAssetsEnabled, studioCapabilities } from "./services/studio/feature-flags.js";
+import { designModeEnabled, studioCapabilities } from "./services/studio/feature-flags.js";
 import { createDesignFrameNavigationGuard } from "./services/design-canvas/frame-navigation.js";
 import {
   closeGuardDiscardPrompt,
@@ -256,7 +256,7 @@ if (process.platform === "linux") {
 // sites in the in-app browser, an accepted small cost in page-load speed.
 app.commandLine.appendSwitch("blink-settings", "dnsPrefetchingEnabled=false");
 
-registerCustomSchemes({ studioAssets: studioAssetsEnabled(), designMode: designModeEnabled() });
+registerCustomSchemes({ designMode: designModeEnabled() });
 
 // Commands behind a flag that is off claim no shortcut, so they never block a
 // person's own binding or leave a saved `disabled` override behind.
@@ -1235,6 +1235,7 @@ async function requestOnboardingReset(window: BrowserWindow): Promise<boolean> {
   }
   let settingsPrepared = false;
   try {
+    if (!confirmImageRequestsBeforeQuit(window)) return false;
     if (!(await authorizeProtectedAction(window, "close", RENDERER_UNLOAD_HOLD_MS.onboardingReset))) return false;
     try {
       await prepareComputerUseForQuit();
@@ -2469,7 +2470,6 @@ if (!ownsSingleInstanceLock) {
       // Before the window loads: a document only gets the custom-scheme image
       // loaders that exist when it commits. The store itself opens below.
       installStudioAssetProtocol({
-        enabled: studioAssetsEnabled(),
         store: studioAssetStore,
         grants: studioAssetGrants,
         registerProtocol: registerStudioAssetProtocol,
@@ -2529,7 +2529,6 @@ if (!ownsSingleInstanceLock) {
         }),
       );
       await startStudioAssets({
-        enabled: studioAssetsEnabled(),
         store: studioAssetStore,
         onError: (error) =>
           logger.warn(
@@ -2539,9 +2538,8 @@ if (!ownsSingleInstanceLock) {
           ),
       });
       // Directly after the studio assets and before startup IPC admission: the ledger's restart sweep
-      // runs here exactly once, before any run can start. With the flag off nothing is created.
+      // runs here exactly once, before any run can start.
       await createImagesRuntime.initialize({
-        enabled: createImagesEnabled(),
         onError: (error) =>
           logger.warn(
             "create-images",

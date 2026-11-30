@@ -283,3 +283,80 @@ test("without a save folder nothing is written and folder access is refused", as
   assert.throws(() => env.exports.folder(), /isn't available/u);
   assert.equal(env.exports.folderLabel, "Pictures › Aiden › Create Images");
 });
+
+test("autoSave skips background writes when preferences disable auto-save, while explicit export still works", async (t) => {
+  const root = await directory(t);
+  const env = exporter(root, {
+    readPreferences: async () => ({ autoSave: false, saveFolder: null }),
+  });
+  env.exports.autoSave([ref()], "Bikes");
+  await env.exports.whenIdle();
+  assert.deepEqual(env.reads, []);
+  assert.equal(env.recorded.size, 0);
+  assert.deepEqual(await filesUnder(root), []);
+
+  // Manual export / reveal still writes on demand.
+  const written = await env.exports.ensureExported(ref(), "Bikes");
+  assert.ok(written.startsWith(root));
+  assert.equal(await fs.readFile(written, "utf8"), "bytes of ab12cd34");
+  assert.equal(await env.exports.resolveFolderLabel(), "Pictures › Aiden › Create Images");
+});
+
+test("custom saveFolder routes auto-save and folder label, falling back when unset", async (t) => {
+  const defaultRoot = await directory(t);
+  const customRoot = await directory(t);
+  let custom: string | null = customRoot;
+  let customLabel: string | undefined = "~ › Desktop › Renders";
+  const env = exporter(defaultRoot, {
+    readPreferences: async () => ({
+      autoSave: true,
+      saveFolder: custom,
+      ...(customLabel ? { saveFolderLabel: customLabel } : {}),
+    }),
+  });
+  assert.equal(await env.exports.resolveFolder(), customRoot);
+  assert.equal(await env.exports.resolveFolderLabel(), "~ › Desktop › Renders");
+
+  env.exports.autoSave([ref()], "Bikes");
+  await env.exports.whenIdle();
+  assert.deepEqual(await filesUnder(defaultRoot), []);
+  assert.deepEqual(await filesUnder(customRoot), ["2026-10-31/070509 Bikes ab12cd34.png"]);
+
+  // Resetting to default falls back to <Pictures>/Aiden/Create Images.
+  custom = null;
+  customLabel = undefined;
+  assert.equal(await env.exports.resolveFolder(), defaultRoot);
+  assert.equal(await env.exports.resolveFolderLabel(), "Pictures › Aiden › Create Images");
+  env.exports.autoSave([ref(OTHER, "image/jpeg")], "Bikes");
+  await env.exports.whenIdle();
+  assert.deepEqual(await filesUnder(defaultRoot), ["2026-10-31/070509 Bikes ef56ab78.jpg"]);
+});
+
+test("savedAssetIds bounds concurrent fs.stat calls instead of issuing unbounded parallel stats", async (t) => {
+  const root = await directory(t);
+  let active = 0;
+  let peak = 0;
+  let statCalls = 0;
+  const instrumentedFs: ExportFileSystem = {
+    ...(fs as unknown as ExportFileSystem),
+    stat: async () => {
+      active += 1;
+      statCalls += 1;
+      if (active > peak) peak = active;
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      active -= 1;
+      return { isFile: () => true };
+    },
+  };
+  const env = exporter(root, { fs: instrumentedFs });
+  const ids = Array.from({ length: 100 }, (_, i) => i.toString(16).padStart(64, "0"));
+  for (const id of ids) env.recorded.set(id, path.join(root, `${id}.png`));
+  // Include an unrecorded asset id to ensure we skip statting assets with no recorded export path.
+  const unrecorded = "f".repeat(64);
+  const saved = await env.exports.savedAssetIds([...ids, unrecorded]);
+  assert.equal(saved.size, 100);
+  assert.equal(saved.has(unrecorded), false);
+  assert.equal(statCalls, 100);
+  assert.ok(peak <= 32, `expected stat concurrency <= 32, saw ${peak}`);
+  assert.ok(peak > 1, `expected parallel stat concurrency > 1, saw ${peak}`);
+});

@@ -17,14 +17,20 @@ function provider(
   id: ImageGenerationProviderView["id"],
   patch: Partial<ImageGenerationProviderView> = {},
 ): ImageGenerationProviderView {
-  const names = { openrouter: "OpenRouter", replicate: "Replicate", fal: "fal" } as const;
+  const names = {
+    openrouter: "OpenRouter",
+    replicate: "Replicate",
+    fal: "fal",
+    google: "Google Gemini",
+    openai: "OpenAI",
+  } as const;
   return {
     id,
     name: names[id],
     key: { connected: false, source: null },
     fetchedAt: null,
     fetchedCount: 0,
-    fetchRequiresKey: id === "replicate",
+    fetchRequiresKey: id === "replicate" || id === "google" || id === "openai",
     ...patch,
   };
 }
@@ -455,4 +461,59 @@ test("switching two different models in quick succession sends both changes", as
     ]),
   );
   for (const resolve of resolvers) resolve();
+});
+
+test("Google Gemini and OpenAI cards support key setup, key-gated fetch, and custom model addition", async () => {
+  const state: ImageGenerationState = {
+    ...baseState(),
+    providers: [
+      ...baseState().providers,
+      provider("google"),
+      provider("openai", { key: { connected: true, source: "stored" } }),
+    ],
+    models: [
+      ...baseState().models,
+      model({ provider: "google", id: "gemini-2.5-flash-image", name: "Nano Banana", maker: "google", acceptsReferenceImages: true }),
+      model({ provider: "openai", id: "gpt-image-1", name: "GPT Image 1", maker: "openai", acceptsReferenceImages: true }),
+    ],
+  };
+  const calls = mount(
+    {
+      "imageGeneration:addCustomModel": () => ok(state),
+      "imageGeneration:fetchModels": () => ok(state),
+    },
+    state,
+  );
+
+  // Google Gemini without a key disables Fetch latest models with a clear hint.
+  const googleDialog = await openSetup("Set up Google Gemini");
+  const googleFetch = within(googleDialog).getByRole("button", {
+    name: "Fetch latest Google Gemini models",
+  }) as HTMLButtonElement;
+  assert.equal(googleFetch.disabled, true);
+  assert.match(
+    document.getElementById(googleFetch.getAttribute("aria-describedby") ?? "")?.textContent ?? "",
+    /Add a Google Gemini key/u,
+  );
+  fireEvent.keyDown(googleDialog, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true));
+
+  // Connected OpenAI allows Fetch latest models.
+  const openaiDialog = await openSetup("Manage OpenAI");
+  fireEvent.click(within(openaiDialog).getByRole("button", { name: "Fetch latest OpenAI models" }));
+  await waitFor(() => assert.deepEqual(callsTo(calls, "imageGeneration:fetchModels"), [[{ provider: "openai" }]]));
+  fireEvent.keyDown(openaiDialog, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true));
+
+  // Add custom model dialog offers reference-image toggle for Google Gemini.
+  await openAddModel();
+  await chooseProvider("Google Gemini");
+  fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "gemini-custom-image" } });
+  fireEvent.click(screen.getByRole("switch", { name: "Takes reference images" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+  await waitFor(() =>
+    assert.deepEqual(callsTo(calls, "imageGeneration:addCustomModel"), [
+      [{ provider: "google", id: "gemini-custom-image", acceptsReferenceImages: true }],
+    ]),
+  );
 });

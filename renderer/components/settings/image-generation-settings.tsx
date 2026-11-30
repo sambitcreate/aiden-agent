@@ -921,6 +921,8 @@ const ID_PLACEHOLDERS: Record<ImageGenerationProviderId, string> = {
   openrouter: "vendor/model",
   replicate: "owner/model",
   fal: "fal-ai/endpoint",
+  google: "gemini-2.5-flash-image",
+  openai: "gpt-image-1",
 };
 
 function AddModelDialog({
@@ -961,7 +963,12 @@ function AddModelDialog({
     setError(null);
     const request: ImageGenerationAddCustomModelRequest = { provider, id: id.trim() };
     if (name.trim()) request.name = name.trim();
-    if (provider === "openrouter" && references) request.acceptsReferenceImages = true;
+    if (
+      (provider === "openrouter" || provider === "google" || provider === "openai") &&
+      references
+    ) {
+      request.acceptsReferenceImages = true;
+    }
     if (provider === "fal" && editEndpoint.trim()) request.editEndpoint = editEndpoint.trim();
     const fieldApplies = provider === "replicate" || (provider === "fal" && editEndpoint.trim());
     if (fieldApplies && referenceField !== NO_REFERENCE_FIELD) request.referenceField = referenceField;
@@ -1090,7 +1097,7 @@ function AddModelDialog({
             </Select>
           </label>
         ) : null}
-        {provider === "openrouter" ? (
+        {provider === "openrouter" || provider === "google" || provider === "openai" ? (
           <div className="flex min-w-0 items-center justify-between gap-3">
             <Text variant="small" color="secondary">
               Takes reference images

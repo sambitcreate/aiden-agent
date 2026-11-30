@@ -29,10 +29,10 @@ export function CanvasNodeChrome({
       aria-label={title}
       data-canvas-chrome
       data-selected={selected ? "true" : "false"}
+      data-tinted={tint ? "true" : undefined}
       className={cn(
         "flex min-w-40 flex-col overflow-visible rounded-button bg-popover shadow-control",
         flush && "h-full w-full min-w-0 overflow-hidden",
-        selected && !tint && "bg-list-selection",
       )}
       style={tint ? { background: tint } : undefined}
     >

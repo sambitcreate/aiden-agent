@@ -6,7 +6,7 @@ import {
   type WorkflowNode,
 } from "./schema.js";
 
-export type ImagePortKind = "text" | "image" | "images";
+export type ImagePortKind = "text" | "text-list" | "image" | "images";
 
 export interface ImagePortDefinition {
   id: string;
@@ -14,12 +14,14 @@ export interface ImagePortDefinition {
   label: string;
   required?: boolean;
   maxConnections?: number;
+  /** Optional explicit list of accepted source port kinds; defaults to `isImagePortCompatible`. */
+  accepts?: readonly ImagePortKind[];
 }
 
 export interface ImageNodeDefinition {
   type: ImageNodeType;
   title: string;
-  /** Local nodes resolve inline; provider nodes send one paid request. */
+  /** Local nodes resolve inline; provider nodes send an external request. */
   lane: "local" | "provider";
   inputs: readonly ImagePortDefinition[];
   outputs: readonly ImagePortDefinition[];
@@ -30,7 +32,15 @@ export const IMAGE_NODE_DEFINITIONS: Readonly<Record<ImageNodeType, ImageNodeDef
     type: "prompt",
     title: "Prompt",
     lane: "local",
-    inputs: [],
+    inputs: [
+      {
+        id: "variables",
+        kind: "text",
+        label: "Variables",
+        maxConnections: IMAGE_WORKFLOW_LIMITS.maxVariableConnections,
+        accepts: ["text"],
+      },
+    ],
     outputs: [{ id: "text", kind: "text", label: "Prompt" }],
   },
   "image-input": {
@@ -62,6 +72,60 @@ export const IMAGE_NODE_DEFINITIONS: Readonly<Record<ImageNodeType, ImageNodeDef
     inputs: [{ id: "images", kind: "images", label: "Images", required: true, maxConnections: 1 }],
     outputs: [],
   },
+  "image-compare": {
+    type: "image-compare",
+    title: "Image Compare",
+    lane: "local",
+    inputs: [
+      { id: "imageA", kind: "image", label: "Image A", maxConnections: 1, accepts: ["image", "images"] },
+      { id: "imageB", kind: "image", label: "Image B", maxConnections: 1, accepts: ["image", "images"] },
+    ],
+    outputs: [],
+  },
+  annotation: {
+    type: "annotation",
+    title: "Annotation",
+    lane: "local",
+    inputs: [{ id: "source", kind: "image", label: "Source", maxConnections: 1, accepts: ["image", "images"] }],
+    outputs: [{ id: "image", kind: "image", label: "Image" }],
+  },
+  "llm-prompt": {
+    type: "llm-prompt",
+    title: "LLM Prompt",
+    lane: "provider",
+    inputs: [
+      { id: "prompt", kind: "text", label: "Prompt", maxConnections: 1, accepts: ["text"] },
+      {
+        id: "references",
+        kind: "images",
+        label: "References",
+        maxConnections: IMAGE_WORKFLOW_LIMITS.maxReferences,
+      },
+    ],
+    outputs: [{ id: "text", kind: "text", label: "Prompt" }],
+  },
+  "prompt-list": {
+    type: "prompt-list",
+    title: "Prompt List",
+    lane: "local",
+    inputs: [
+      {
+        id: "variables",
+        kind: "text",
+        label: "Variables",
+        maxConnections: IMAGE_WORKFLOW_LIMITS.maxVariableConnections,
+        accepts: ["text"],
+      },
+    ],
+    outputs: [{ id: "text", kind: "text-list", label: "Prompts" }],
+  },
+  group: {
+    type: "group",
+    title: "Group",
+    lane: "local",
+    inputs: [],
+    outputs: [],
+  },
 });
 
 export function imageNodePorts(
@@ -72,7 +136,19 @@ export function imageNodePorts(
 }
 
 export function isImagePortCompatible(source: ImagePortKind, target: ImagePortKind): boolean {
-  return source === target || (source === "image" && target === "images");
+  return (
+    source === target ||
+    (source === "image" && target === "images") ||
+    (source === "text-list" && target === "text")
+  );
+}
+
+export function canConnectImagePorts(
+  source: Pick<ImagePortDefinition, "kind">,
+  target: Pick<ImagePortDefinition, "kind" | "accepts">,
+): boolean {
+  if (target.accepts) return target.accepts.includes(source.kind);
+  return isImagePortCompatible(source.kind, target.kind);
 }
 
 export type WorkflowGraphIssueCode =
@@ -84,6 +160,7 @@ export type WorkflowGraphIssueCode =
   | "connection_limit"
   | "self_loop"
   | "cycle"
+  | "invalid_parent"
   | "missing_required_input"
   | "missing_asset"
   | "missing_prompt"
@@ -141,7 +218,7 @@ function structurallyValidEdges(document: WorkflowDocV1, issues: WorkflowGraphIs
       });
       continue;
     }
-    if (!isImagePortCompatible(sourcePort.kind, targetPort.kind)) {
+    if (!canConnectImagePorts(sourcePort, targetPort)) {
       issues.push({
         code: "incompatible_port",
         edgeId: edge.id,
@@ -220,6 +297,31 @@ export function topologicalWorkflowOrder(document: WorkflowDocV1): {
   return { order: kahn(document, edges).order, issues };
 }
 
+function parentIssues(document: WorkflowDocV1): WorkflowGraphIssue[] {
+  const nodes = new Map(document.nodes.map((node) => [node.id, node]));
+  const issues: WorkflowGraphIssue[] = [];
+  for (const node of document.nodes) {
+    if (node.parentId === undefined) continue;
+    if (node.type === "group") {
+      issues.push({
+        code: "invalid_parent",
+        nodeId: node.id,
+        message: "Groups cannot be nested inside another group.",
+      });
+      continue;
+    }
+    const parent = nodes.get(node.parentId);
+    if (!parent || parent.type !== "group" || parent.id === node.id) {
+      issues.push({
+        code: "invalid_parent",
+        nodeId: node.id,
+        message: "This node's group no longer exists.",
+      });
+    }
+  }
+  return issues;
+}
+
 export function validateWorkflowGraph(
   document: WorkflowDocV1,
   options: { forRun?: boolean; nodeIds?: ReadonlySet<string> } = {},
@@ -227,6 +329,7 @@ export function validateWorkflowGraph(
   const issues: WorkflowGraphIssue[] = [];
   const validEdges = structurallyValidEdges(document, issues);
   issues.push(...cycleIssues(document, validEdges));
+  issues.push(...parentIssues(document));
   if (!options.forRun) return issues;
 
   const incoming = new Set(validEdges.map((edge) => `${edge.target}\u0000${edge.targetPort}`));
@@ -245,10 +348,25 @@ export function validateWorkflowGraph(
     }
     if (node.type === "prompt" && node.data.text.trim().length === 0) {
       issues.push({ code: "missing_prompt", nodeId: node.id, message: "Write a prompt before running." });
+    } else if (node.type === "prompt-list" && node.data.items.every((item) => item.trim().length === 0)) {
+      issues.push({ code: "missing_prompt", nodeId: node.id, message: "Add at least one prompt before running." });
     } else if (node.type === "image-input" && !node.data.assetId) {
       issues.push({ code: "missing_asset", nodeId: node.id, message: "Choose an image before running." });
+    } else if (node.type === "annotation" && !node.data.annotatedAssetId && !incoming.has(`${node.id}\u0000source`)) {
+      issues.push({ code: "missing_asset", nodeId: node.id, message: "Connect an image or save an annotation before running." });
     } else if (node.type === "generate-image" && !node.data.model) {
       issues.push({ code: "missing_model", nodeId: node.id, message: "Choose an image model." });
+    } else if (
+      node.type === "llm-prompt" &&
+      !incoming.has(`${node.id}\u0000prompt`) &&
+      !incoming.has(`${node.id}\u0000references`) &&
+      !(node.data.systemPrompt && node.data.systemPrompt.trim().length > 0)
+    ) {
+      issues.push({
+        code: "missing_prompt",
+        nodeId: node.id,
+        message: "Connect a prompt or reference image, or add instructions before running.",
+      });
     }
   }
   return issues;

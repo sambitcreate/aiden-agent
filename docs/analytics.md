@@ -51,6 +51,11 @@ Feature events fire once, at the moment the action succeeded, from the service t
 | `design_mode_exited` | A chat left design mode from the Design button, ⇧⌘L or `/design off` | none |
 | `design_mode_declined` | Not now on Aiden's "Open design mode?" card. A card that times out or stops with the reply is not counted. | none |
 | `design_comments_sent` | A desktop message carried design-canvas comments for Aiden | `count_bucket`: how many comments. Their notes, pages, files and elements stay on your device. |
+| `create_images_opened` | Create Images was opened on the desktop | none |
+| `create_images_workflow_created` | A Create Images workflow was created | `template`: `blank`, `starter`, `img2img-edit`, `prompt-enhancer`, `ab-model-compare`, `prompt-batch-sweep`, `annotate-and-edit` or `custom`. Titles, prompts and models stay on your device. |
+| `create_images_run_started` | A Create Images workflow run started | `scope`: `all`, `from-node`, `node-only` or `group`; `node_count_bucket`: bucketed count of nodes in the run. Prompts, files and model names stay on your device. |
+| `create_images_run_completed` | A Create Images workflow run settled | `outcome`: `succeeded`, `partial`, `failed`, `cancelled` or `interrupted` |
+| `create_images_imported` | A workflow or image was imported into Create Images | `source`: `archive`, `workflow-json` or `chat`. File names, paths and contents stay on your device. |
 | `browser_element_grabbed` | A person grabbed an element from the embedded workspace browser into the chat composer | `kind`: `react` or `dom`; `source`: `toolbar` or `shortcut`. The URL, component name, source path, HTML and screenshot stay on your device. |
 | `browser_grab_sent` | A desktop message carried grabbed browser elements for Aiden | `count_bucket`: how many elements; `with_screenshot`: whether a cropped thumbnail accompanied them. Element metadata and images stay on your device. |
 | `goal_started` | A keep-going goal was set in a chat | `source`: `slash`, `menu`, `proposal`, `phone` or `until`. The objective stays on your device. |

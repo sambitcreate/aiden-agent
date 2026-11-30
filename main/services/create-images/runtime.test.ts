@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import { StudioAssetStore } from "../studio-assets/store.js";
 import { fakeThumbnailer, pngBytes } from "../studio-assets/test-fixture.js";
 import type { RunSnapshot } from "../../../renderer/shared/images/run-types.js";
-import type { ExportFileSystem } from "./image-export.js";
+import type { CreateImagesExportPreferences, ExportFileSystem } from "./image-export.js";
 import { createPiImageGenerationPort } from "./image-port.js";
 import { ImageRunLedger } from "./run-ledger.js";
 import { CreateImagesRuntime, type CreateImagesAssets } from "./runtime.js";
@@ -28,6 +28,7 @@ async function environment(t: TestContext, options: Parameters<typeof fakeImageM
       retryCooldownMs?: number;
       assets?: CreateImagesAssets;
       saveRoot?: () => string;
+      preferences?: () => Promise<CreateImagesExportPreferences>;
       exportFs?: ExportFileSystem;
       notify?: (snapshot: RunSnapshot) => void;
     } = {},
@@ -48,12 +49,12 @@ async function environment(t: TestContext, options: Parameters<typeof fakeImageM
 const OWNER = "1:document-a";
 const failOnError = (error: unknown) => assert.fail(error instanceof Error ? error : String(error));
 
-test("a disabled runtime creates no files and exposes no services", async (t) => {
+test("an uninitialized runtime creates no files and exposes no services", async (t) => {
   const env = await environment(t);
   const runtime = env.runtime();
-  assert.equal(await runtime.initialize({ enabled: false, onError: failOnError }), false);
   await assert.rejects(access(path.join(env.root, "create-images")));
   assert.throws(() => runtime.services(), /Create Images storage is unavailable/u);
+  await assert.rejects(() => runtime.ready(), /Create Images storage is unavailable/u);
   assert.equal(runtime.inFlightRequests(), 0);
 });
 
@@ -61,7 +62,7 @@ test("a crash mid-request leaves the attempt interrupted and may-be-billed, and 
   const env = await environment(t, { reply: (_call, index) => (index === 0 ? { kind: "hold" } : { kind: "images" }) });
   // Session A starts a paid request, then the process "dies": it is never shut down.
   const sessionA = env.runtime();
-  assert.equal(await sessionA.initialize({ enabled: true, onError: failOnError }), true);
+  assert.equal(await sessionA.initialize({ onError: failOnError }), true);
   const doc = await saveWorkflow(sessionA.services().workflows, generateChains(1));
   const plan = await sessionA.services().coordinator.prepare(OWNER, { workflowId: doc.id, revision: doc.revision, scope: { kind: "all" } });
   assert.ok("plan" in plan);
@@ -71,7 +72,7 @@ test("a crash mid-request leaves the attempt interrupted and may-be-billed, and 
 
   // Session B opens the same userData, which is the restart boundary.
   const sessionB = env.runtime();
-  assert.equal(await sessionB.initialize({ enabled: true, onError: failOnError }), true);
+  assert.equal(await sessionB.initialize({ onError: failOnError }), true);
   const interrupted = sessionB.services().coordinator.getRun({ workflowId: doc.id })!;
   assert.equal(interrupted.run.state, "interrupted");
   const attempt = interrupted.attempts.find((entry) => entry.nodeId === "g1")!;
@@ -98,7 +99,7 @@ test("a crash mid-request leaves the attempt interrupted and may-be-billed, and 
 test("shutdown aborts in-flight requests and records app-quit", async (t) => {
   const env = await environment(t, { reply: () => ({ kind: "hold" }) });
   const runtime = env.runtime();
-  await runtime.initialize({ enabled: true, onError: failOnError });
+  await runtime.initialize({ onError: failOnError });
   const doc = await saveWorkflow(runtime.services().workflows, generateChains(1));
   const plan = await runtime.services().coordinator.prepare(OWNER, { workflowId: doc.id, revision: doc.revision, scope: { kind: "all" } });
   assert.ok("plan" in plan);
@@ -156,7 +157,7 @@ test("quit waits for an auto-save still writing, so the file is complete and rec
       if (snapshot.run.state === "succeeded") ended();
     },
   });
-  await runtime.initialize({ enabled: true, onError: failOnError });
+  await runtime.initialize({ onError: failOnError });
   const doc = await saveWorkflow(runtime.services().workflows, generateChains(1));
   const plan = await runtime.services().coordinator.prepare(OWNER, { workflowId: doc.id, revision: doc.revision, scope: { kind: "all" } });
   assert.ok("plan" in plan);
@@ -197,7 +198,7 @@ test("startup prunes runs beyond retention and releases their asset holds", asyn
   ledger.close();
 
   const runtime = env.runtime({ retainRuns: 1 });
-  await runtime.initialize({ enabled: true, onError: failOnError });
+  await runtime.initialize({ onError: failOnError });
   assert.equal(runtime.services().coordinator.getRun({ runId: "r1" }), null);
   assert.deepEqual(env.assets.holders(older.assetId), []);
   assert.deepEqual(env.assets.holders(newer.assetId), [{ kind: "images-run", id: "r2" }]);
@@ -208,8 +209,8 @@ test("opening twice sweeps once: work started after the first open is never mark
   const runtime = env.runtime();
   assert.deepEqual(
     await Promise.all([
-      runtime.initialize({ enabled: true, onError: failOnError }),
-      runtime.initialize({ enabled: true, onError: failOnError }),
+      runtime.initialize({ onError: failOnError }),
+      runtime.initialize({ onError: failOnError }),
     ]),
     [true, true],
   );
@@ -220,7 +221,7 @@ test("opening twice sweeps once: work started after the first open is never mark
   const started = await coordinator.start(OWNER, plan.plan.consentId);
   assert.ok("runId" in started);
   await until(() => env.fake.calls.length === 1, "the request to be sent");
-  assert.equal(await runtime.initialize({ enabled: true, onError: failOnError }), true);
+  assert.equal(await runtime.initialize({ onError: failOnError }), true);
   assert.equal(coordinator.getRun({ runId: started.runId })!.run.state, "running");
   assert.equal(runtime.services().coordinator, coordinator);
 });
@@ -230,7 +231,7 @@ test("a failed open reports the error and leaves no services", async (t) => {
   await env.assets.close();
   const runtime = env.runtime();
   const errors: unknown[] = [];
-  assert.equal(await runtime.initialize({ enabled: true, onError: (error) => errors.push(error) }), false);
+  assert.equal(await runtime.initialize({ onError: (error) => errors.push(error) }), false);
   assert.equal(errors.length, 1);
   assert.throws(() => runtime.services(), /Create Images storage is unavailable/u);
   assert.throws(() => runtime.services(), (error: unknown) => error instanceof Error && !/Restart Aiden/u.test(error.message));
@@ -241,7 +242,7 @@ test("a failed open is retried by a later call once the cause is gone", async (t
   await env.assets.close();
   const runtime = env.runtime({ retryCooldownMs: 60_000 });
   const errors: unknown[] = [];
-  assert.equal(await runtime.initialize({ enabled: true, onError: (error) => errors.push(error) }), false);
+  assert.equal(await runtime.initialize({ onError: (error) => errors.push(error) }), false);
   await env.assets.initialize();
   // Within the cooldown the last failure is repeated without another attempt.
   await assert.rejects(runtime.ready(), /studio image store isn't open/u);
@@ -249,11 +250,45 @@ test("a failed open is retried by a later call once the cause is gone", async (t
 
   const retrying = env.runtime({ retryCooldownMs: 0 });
   await env.assets.close();
-  assert.equal(await retrying.initialize({ enabled: true, onError: () => undefined }), false);
+  assert.equal(await retrying.initialize({ onError: () => undefined }), false);
   await env.assets.initialize();
   const services = await retrying.ready();
   assert.ok(services.workflows.list());
   assert.equal(retrying.services(), services);
+});
+
+test("runtime retries a failed studioAssetStore.initialize() on recovery and clears recovered markers after reconciling holds", async (t) => {
+  const env = await environment(t);
+  let assetStatus: "failed" | "open" = "failed";
+  let initCalls = 0;
+  let clearedRecovered = 0;
+  const assets = Object.assign(Object.create(env.assets), {
+    status: () => assetStatus,
+    initialize: async () => {
+      initCalls += 1;
+      if (initCalls === 1) throw new Error("transient disk lock");
+      assetStatus = "open";
+    },
+    clearRecoveredAssets: () => {
+      clearedRecovered += 1;
+      return env.assets.clearRecoveredAssets();
+    },
+  });
+  const runtime = new CreateImagesRuntime({
+    root: () => path.join(env.root, "create-images"),
+    assets,
+    port: () => createPiImageGenerationPort({ models: env.fake.models, providerLabel: () => "OpenRouter" }),
+    notify: () => undefined,
+    retryCooldownMs: 0,
+  });
+  assert.equal(await runtime.initialize({ onError: () => undefined }), false);
+  assert.equal(initCalls, 1);
+  // Next ready() retries assets.initialize(), succeeds, reconciles holds, and clears recovered markers.
+  const services = await runtime.ready();
+  assert.ok(services.workflows.list());
+  assert.equal(initCalls, 2);
+  assert.equal(clearedRecovered, 1);
+  await runtime.shutdown("test-end");
 });
 
 test("a ledger that fails the file-safety checks is refused with an accurate message and never moved", async (t) => {
@@ -263,7 +298,7 @@ test("a ledger that fails the file-safety checks is refused with an accurate mes
   await writeFile(path.join(env.root, "elsewhere.sqlite"), "");
   await symlink(path.join(env.root, "elsewhere.sqlite"), path.join(directory, "runs-v1.sqlite"));
   const runtime = env.runtime();
-  assert.equal(await runtime.initialize({ enabled: true, onError: () => undefined }), false);
+  assert.equal(await runtime.initialize({ onError: () => undefined }), false);
   assert.throws(() => runtime.services(), /run history file \(create-images\/runs-v1\.sqlite\) is a link, has extra hard links, or belongs to another user/u);
   assert.equal((await readdir(directory)).filter((name) => name.includes("corrupt")).length, 0);
 });
@@ -271,7 +306,7 @@ test("a ledger that fails the file-safety checks is refused with an accurate mes
 test("a corrupt run ledger is quarantined and the workflows still list and open", async (t) => {
   const env = await environment(t);
   const first = env.runtime();
-  assert.equal(await first.initialize({ enabled: true, onError: failOnError }), true);
+  assert.equal(await first.initialize({ onError: failOnError }), true);
   const doc = await saveWorkflow(first.services().workflows, generateChains(1));
   await first.shutdown("test");
 
@@ -280,7 +315,7 @@ test("a corrupt run ledger is quarantined and the workflows still list and open"
   await writeFile(path.join(directory, "runs-v1.sqlite"), "not a database ".repeat(400));
   const issues: string[] = [];
   const second = env.runtime({ reportIssue: (message) => void issues.push(message) });
-  assert.equal(await second.initialize({ enabled: true, onError: failOnError }), true);
+  assert.equal(await second.initialize({ onError: failOnError }), true);
   assert.deepEqual(second.services().workflows.list().map((entry) => entry.id), [doc.id]);
   assert.equal((await second.services().workflows.get(doc.id))?.id, doc.id);
   assert.deepEqual(second.services().coordinator.listRuns(doc.id, 10), []);
@@ -305,7 +340,7 @@ test("reopening reconciles image holds with the ledger and the documents, leavin
   const strayWorkflow = await env.assets.put({ bytes: pngBytes(8, 8, 24) });
   const known = () => [output, input, strayRun, strayWorkflow].map((record) => record.assetId);
   const first = env.runtime();
-  assert.equal(await first.initialize({ enabled: true, onError: failOnError }), true);
+  assert.equal(await first.initialize({ onError: failOnError }), true);
   const doc = await saveWorkflow(first.services().workflows, (draft) => ({
     ...draft,
     nodes: [{ id: "in", type: "image-input", position: { x: 0, y: 0 }, data: { assetId: input.assetId } }],
@@ -326,7 +361,7 @@ test("reopening reconciles image holds with the ledger and the documents, leavin
   env.assets.retain({ kind: "design", id: "project-1" }, [strayRun.assetId]);
 
   const second = env.runtime({ assets: withHolderListing(env.assets, known) });
-  assert.equal(await second.initialize({ enabled: true, onError: failOnError }), true);
+  assert.equal(await second.initialize({ onError: failOnError }), true);
   assert.deepEqual(env.assets.holders(output.assetId), [{ kind: "images-run", id: "kept" }]);
   assert.deepEqual(env.assets.holders(input.assetId), [{ kind: "images-workflow", id: doc.id }]);
   assert.deepEqual(env.assets.holders(strayRun.assetId), [{ kind: "design", id: "project-1" }]);
@@ -344,14 +379,14 @@ test("without a holder listing, stray image holders on assets still in use are r
   env.assets.retain({ kind: "images-run", id: "pruned-run" }, [shared.assetId]);
 
   const runtime = env.runtime();
-  assert.equal(await runtime.initialize({ enabled: true, onError: failOnError }), true);
+  assert.equal(await runtime.initialize({ onError: failOnError }), true);
   assert.deepEqual(env.assets.holders(shared.assetId), [{ kind: "images-run", id: "kept" }]);
 });
 
 test("startup retention keeps latest outputs only for nodes the document still has", async (t) => {
   const env = await environment(t);
   const first = env.runtime();
-  assert.equal(await first.initialize({ enabled: true, onError: failOnError }), true);
+  assert.equal(await first.initialize({ onError: failOnError }), true);
   const doc = await saveWorkflow(first.services().workflows, generateChains(1));
   await first.shutdown("test");
   const asset = await env.assets.put({ bytes: pngBytes(8, 8, 41) });
@@ -364,7 +399,7 @@ test("startup retention keeps latest outputs only for nodes the document still h
   ledger.close();
 
   const runtime = env.runtime({ retainRuns: 1 });
-  assert.equal(await runtime.initialize({ enabled: true, onError: failOnError }), true);
+  assert.equal(await runtime.initialize({ onError: failOnError }), true);
   const remaining = runtime.services().coordinator.listRuns(doc.id, 10).map((summary) => summary.runId).sort();
   assert.deepEqual(remaining, ["live-node", "newest"]);
 });
@@ -375,6 +410,44 @@ test("workflow store problems reach the issue reporter instead of vanishing", as
   await mkdir(path.join(env.root, "create-images", "index.json"), { recursive: true });
   const issues: string[] = [];
   const runtime = env.runtime({ reportIssue: (message) => void issues.push(message) });
-  assert.equal(await runtime.initialize({ enabled: true, onError: failOnError }), true);
+  assert.equal(await runtime.initialize({ onError: failOnError }), true);
   assert.deepEqual(issues, ["Could not write the image workflow index."]);
+});
+
+test("runtime preferences control background auto-save and custom save folders", async (t) => {
+  const env = await environment(t);
+  const defaultSave = path.join(env.root, "Pictures");
+  const customSave = path.join(env.root, "CustomRenders");
+  let prefs: CreateImagesExportPreferences = {
+    autoSave: false,
+    saveFolder: null,
+    saveFolderLabel: "Pictures › Aiden › Create Images",
+  };
+  const runtime = env.runtime({
+    saveRoot: () => defaultSave,
+    preferences: async () => prefs,
+  });
+  assert.equal(await runtime.initialize({ onError: failOnError }), true);
+  const { workflows, coordinator, exports } = runtime.services();
+  const doc = await saveWorkflow(workflows, generateChains(1));
+
+  // With autoSave disabled, a completed run writes nothing to disk.
+  const firstPlan = await coordinator.prepare(OWNER, { workflowId: doc.id, revision: doc.revision, scope: { kind: "all" } });
+  assert.ok("plan" in firstPlan);
+  await coordinator.start(OWNER, firstPlan.plan.consentId);
+  await coordinator.whenIdle();
+  await exports.whenIdle();
+  await assert.rejects(access(defaultSave));
+
+  // Turning autoSave on with a custom folder writes there and exposes its label.
+  prefs = { autoSave: true, saveFolder: customSave, saveFolderLabel: "~ › CustomRenders" };
+  assert.equal(await exports.resolveFolderLabel(), "~ › CustomRenders");
+  const secondPlan = await coordinator.prepare(OWNER, { workflowId: doc.id, revision: doc.revision, scope: { kind: "all" } });
+  assert.ok("plan" in secondPlan);
+  await coordinator.start(OWNER, secondPlan.plan.consentId);
+  await coordinator.whenIdle();
+  await exports.whenIdle();
+  const customFiles = (await readdir(customSave, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile());
+  assert.equal(customFiles.length, 1);
+  await assert.rejects(access(defaultSave));
 });

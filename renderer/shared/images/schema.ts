@@ -20,15 +20,64 @@ export const IMAGE_WORKFLOW_LIMITS = Object.freeze({
   minConcurrency: 1,
   maxConcurrency: 4,
   defaultConcurrency: 2,
-  /** Pi's reference-image bound for one image request. */
-  maxReferences: 4,
-  /** Owner cap for CI-1 (ADR-CI §3). Raise only with CI-3 batching. */
-  maxRequestsPerRun: 4,
+  /** Maximum reference images per request (matches multi-reference image models). */
+  maxReferences: 14,
+  /** Max provider requests per run, widened for multi-node and batch runs. */
+  maxRequestsPerRun: 32,
+  minCount: 1,
+  maxCount: 4,
+  maxParamLabelLength: 32,
+  maxSeed: 4_294_967_295,
+  maxGuidanceScale: 50,
+  minSteps: 1,
+  maxSteps: 150,
   maxProviderIdLength: 128,
   maxModelIdLength: 256,
+  maxGroupSize: 8_000,
+  maxPromptListItems: 16,
+  maxPromptListItemBytes: 4 * 1024,
+  maxStrokesJsonBytes: 256 * 1024,
+  maxLlmSystemPromptBytes: 8 * 1024,
+  maxLlmLastOutputBytes: 16 * 1024,
+  maxVariableConnections: 4,
 } as const);
 
-export const IMAGE_NODE_TYPES = ["prompt", "image-input", "generate-image", "output"] as const;
+/** Maximum provider requests allowed in a single Create Images run. */
+export const IMAGE_RUN_MAX_REQUESTS = IMAGE_WORKFLOW_LIMITS.maxRequestsPerRun;
+
+export const IMAGE_GENERATION_COUNTS = [1, 2, 3, 4] as const;
+export type ImageGenerationCount = (typeof IMAGE_GENERATION_COUNTS)[number];
+
+export const IMAGE_OUTPUT_FORMATS = ["png", "jpeg", "webp"] as const;
+export type ImageOutputFormat = (typeof IMAGE_OUTPUT_FORMATS)[number];
+
+export const IMAGE_COMPARE_MODES = ["slider", "side-by-side"] as const;
+export type ImageCompareMode = (typeof IMAGE_COMPARE_MODES)[number];
+
+export const ANNOTATION_MODES = ["annotate", "mask"] as const;
+export type AnnotationMode = (typeof ANNOTATION_MODES)[number];
+
+export const LLM_PROMPT_PRESETS = ["expand", "style-transfer", "describe", "photorealistic", "custom"] as const;
+export type LlmPromptPreset = (typeof LLM_PROMPT_PRESETS)[number];
+
+export const WORKFLOW_GROUP_COLORS = ["neutral", "blue", "green", "amber", "purple"] as const;
+export type WorkflowGroupColor = (typeof WORKFLOW_GROUP_COLORS)[number];
+
+/** Built-in image providers supported by Create Images. */
+export const IMAGE_PROVIDERS = ["openrouter", "replicate", "fal", "google", "openai"] as const;
+export type ImageProviderId = (typeof IMAGE_PROVIDERS)[number];
+
+export const IMAGE_NODE_TYPES = [
+  "prompt",
+  "image-input",
+  "generate-image",
+  "output",
+  "image-compare",
+  "annotation",
+  "llm-prompt",
+  "prompt-list",
+  "group",
+] as const;
 export type ImageNodeType = (typeof IMAGE_NODE_TYPES)[number];
 
 /**
@@ -70,15 +119,73 @@ interface WorkflowNodeBase<TType extends ImageNodeType, TData> {
   position: WorkflowPosition;
   title?: string;
   dimensions?: WorkflowNodeDimensions;
+  parentId?: string;
   data: TData;
+}
+
+export interface GenerateImageNodeData {
+  model?: ImageModelRef;
+  count?: ImageGenerationCount;
+  aspectRatio?: string;
+  resolution?: string;
+  seed?: number;
+  negativePrompt?: string;
+  guidanceScale?: number;
+  steps?: number;
+  outputFormat?: ImageOutputFormat;
+  quality?: string;
+}
+
+export interface ImageCompareNodeData {
+  label?: string;
+  mode?: ImageCompareMode;
+}
+
+export interface AnnotationNodeData {
+  label?: string;
+  annotatedAssetId?: string;
+  strokesJson?: string;
+  mode?: AnnotationMode;
+}
+
+export interface LlmPromptNodeData {
+  systemPrompt?: string;
+  preset?: LlmPromptPreset;
+  model?: ImageModelRef;
+  lastOutput?: string;
+}
+
+export interface PromptListNodeData {
+  items: string[];
+  label?: string;
+}
+
+export interface GroupNodeData {
+  label?: string;
+  color?: WorkflowGroupColor;
+  collapsed?: boolean;
+  locked?: boolean;
 }
 
 export type PromptNode = WorkflowNodeBase<"prompt", { text: string }>;
 export type ImageInputNode = WorkflowNodeBase<"image-input", { assetId?: string; label?: string }>;
-/** CI-1 owner cap: one provider request per Generate node. Widen `count` when batching lands. */
-export type GenerateImageNode = WorkflowNodeBase<"generate-image", { model?: ImageModelRef; count: 1 }>;
+export type GenerateImageNode = WorkflowNodeBase<"generate-image", GenerateImageNodeData>;
 export type OutputNode = WorkflowNodeBase<"output", { label?: string }>;
-export type WorkflowNode = PromptNode | ImageInputNode | GenerateImageNode | OutputNode;
+export type ImageCompareNode = WorkflowNodeBase<"image-compare", ImageCompareNodeData>;
+export type AnnotationNode = WorkflowNodeBase<"annotation", AnnotationNodeData>;
+export type LlmPromptNode = WorkflowNodeBase<"llm-prompt", LlmPromptNodeData>;
+export type PromptListNode = WorkflowNodeBase<"prompt-list", PromptListNodeData>;
+export type GroupNode = WorkflowNodeBase<"group", GroupNodeData>;
+export type WorkflowNode =
+  | PromptNode
+  | ImageInputNode
+  | GenerateImageNode
+  | OutputNode
+  | ImageCompareNode
+  | AnnotationNode
+  | LlmPromptNode
+  | PromptListNode
+  | GroupNode;
 
 export interface WorkflowEdge {
   id: string;

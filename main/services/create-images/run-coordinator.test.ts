@@ -3,8 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
+import type { ImageGenerationPort } from "../../../renderer/shared/images/port.js";
 import type { RunScope, RunSnapshot } from "../../../renderer/shared/images/run-types.js";
-import type { WorkflowDocV1 } from "../../../renderer/shared/images/schema.js";
+import type { WorkflowDocV1, WorkflowNode } from "../../../renderer/shared/images/schema.js";
 import { StudioAssetStore } from "../studio-assets/store.js";
 import { fakeThumbnailer, pngBytes } from "../studio-assets/test-fixture.js";
 import { createPiImageGenerationPort } from "./image-port.js";
@@ -29,6 +30,7 @@ interface FixtureOptions {
   /** Wraps the real ledger, e.g. to make one write fail. */
   wrapLedger?: (ledger: ImageRunLedger) => ImageRunLedger;
   models?: NonNullable<Parameters<typeof fakeImageModels>[0]>["models"];
+  estimateCost?: ImageGenerationPort["estimateCost"];
   shutdownSettleMs?: number;
 }
 
@@ -48,9 +50,13 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
   const realLedger = ImageRunLedger.open({ directory: path.join(root, "create-images") });
   const ledger = options.wrapLedger ? options.wrapLedger(realLedger) : realLedger;
   const alter = options.alterDocument ?? (options.beforeDelete ? (doc: WorkflowDocV1) => doc : undefined);
+  const basePort = createPiImageGenerationPort({ models: fake.models, providerLabel: (id) => (id === "openrouter" ? "OpenRouter" : id) });
+  const port: ImageGenerationPort = options.estimateCost
+    ? { ...basePort, estimateCost: options.estimateCost }
+    : basePort;
   const coordinator = new ImageRunCoordinator({
     ledger,
-    port: createPiImageGenerationPort({ models: fake.models, providerLabel: (id) => (id === "openrouter" ? "OpenRouter" : id) }),
+    port,
     assets,
     workflows: alter
       ? {
@@ -94,7 +100,7 @@ test("prepare sends nothing; start sends exactly the consented requests", async 
   const plan = await prepared(env, doc);
   assert.equal(env.fake.calls.length, 0);
   assert.equal(plan.totalRequests, 2);
-  assert.deepEqual(plan.estimate, { kind: "unknown" });
+  assert.deepEqual(plan.estimate, { kind: "estimated", usd: 0.134, partial: false });
   assert.equal(plan.expiresAt - plan.createdAt, 300_000);
   assert.deepEqual(
     plan.requests.map((request) => [request.providerLabel, request.modelLabel, request.referenceCount]),
@@ -142,9 +148,9 @@ test("an edit after consent, or a model that disappears, stops start without sen
   assert.equal(env.fake.calls.length, 0);
 });
 
-test("the owner cap holds: a fifth Generate node is refused before any consent exists", async (t) => {
+test("the owner cap holds: a 33rd Generate node is refused before any consent exists", async (t) => {
   const env = await fixture(t);
-  const doc = await saveWorkflow(env.workflows, generateChains(5));
+  const doc = await saveWorkflow(env.workflows, generateChains(33));
   const result = await env.coordinator.prepare(OWNER, { workflowId: doc.id, revision: doc.revision, scope: { kind: "all" } });
   assert.deepEqual("issues" in result ? result.issues.map((issue) => issue.code) : [], ["request_cap"]);
   assert.equal(env.fake.calls.length, 0);
@@ -334,7 +340,7 @@ test("retry after a failure offers from-here and node-only, each with its own co
 
 test("the request cap holds for every scope", async (t) => {
   const env = await fixture(t);
-  const ids = ["g1", "g2", "g3", "g4", "g5"];
+  const ids = Array.from({ length: 33 }, (_, i) => `g${i + 1}`);
   const doc = await saveWorkflow(env.workflows, (draft) => {
     const at = { x: 0, y: 0 };
     draft.nodes = [
@@ -414,11 +420,70 @@ function withLedgerOverrides(overrides: Partial<Record<keyof ImageRunLedger, (..
 }
 
 test("the owner request cap cannot be raised by configuration", async (t) => {
-  const env = await fixture(t, { maxRequestsPerRun: 9 });
-  const doc = await saveWorkflow(env.workflows, generateChains(5));
+  const env = await fixture(t, { maxRequestsPerRun: 64 });
+  const doc = await saveWorkflow(env.workflows, generateChains(33));
   const result = await env.coordinator.prepare(OWNER, { workflowId: doc.id, revision: doc.revision, scope: { kind: "all" } });
   assert.deepEqual("issues" in result ? result.issues.map((issue) => issue.code) : [], ["request_cap"]);
   assert.equal(env.fake.calls.length, 0);
+});
+
+test("startDirect runs immediately, enforces spending limits, records spend, and supports smart staleness and manual cleanup", async (t) => {
+  const recorded: Array<{ workflowId: string; usd: number }> = [];
+  let blockedMessage: string | undefined;
+  const env = await fixture(t);
+  const coordinator = new ImageRunCoordinator({
+    ledger: env.ledger,
+    port: createPiImageGenerationPort({ models: env.fake.models, providerLabel: () => "OpenRouter" }),
+    assets: env.assets,
+    workflows: env.workflows,
+    notify: () => undefined,
+    spending: {
+      forWorkflow: (workflowId) => ({
+        refusal: async () => blockedMessage,
+        record: async (usd) => {
+          recorded.push({ workflowId, usd });
+        },
+      }),
+    },
+  });
+  const doc = await saveWorkflow(env.workflows, generateChains(1));
+
+  // Spending limit blocks direct run before dispatch.
+  blockedMessage = "This workflow reached its $1.00 spending limit.";
+  const refused = await coordinator.startDirect({ workflowId: doc.id, scope: { kind: "all" } });
+  assert.deepEqual("issues" in refused ? refused.issues : [], [{ code: "spending_limit", message: blockedMessage }]);
+  assert.equal(env.fake.calls.length, 0);
+
+  // Lifting the limit allows direct run immediately without a consent step.
+  blockedMessage = undefined;
+  const started = await coordinator.startDirect({ workflowId: doc.id, revision: doc.revision, scope: { kind: "all" } });
+  assert.ok("runId" in started);
+  await coordinator.whenIdle();
+  assert.equal(env.fake.calls.length, 1);
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0]?.workflowId, doc.id);
+  assert.ok((recorded[0]?.usd ?? 0) > 0);
+  assert.deepEqual(coordinator.staleNodeIds(doc), []);
+
+  // Editing the prompt marks downstream Generate & Output nodes stale via input_signature.
+  const edited = structuredClone(doc);
+  (edited.nodes.find((n) => n.type === "prompt") as any).data.text = "A blue kayak at sunset";
+  assert.deepEqual(coordinator.staleNodeIds(edited).sort(), ["g1", "o1"]);
+
+  // Deleting an individual generated image removes it from history and frees the unheld asset immediately.
+  const generated = coordinator.latestOutputs(doc.id).g1?.[0];
+  assert.ok(generated);
+  assert.equal(await coordinator.deleteAsset(generated.assetId), true);
+  assert.equal(env.assets.get(generated.assetId), undefined);
+  assert.equal(coordinator.latestOutputs(doc.id).g1, undefined);
+
+  // Deleting a non-existent workflow ID returns "not-found" without wiping unrelated ledger rows.
+  assert.equal(await coordinator.deleteWorkflow("missing-workflow"), "not-found");
+  assert.equal(coordinator.listRuns(doc.id, 10).length, 1);
+
+  // Manual pruneRuns removes finished runs beyond keep.
+  assert.equal(coordinator.pruneRuns(0), 1);
+  assert.equal(coordinator.listRuns(doc.id, 10).length, 0);
 });
 
 test("run concurrency is clamped to between one and four and defaults to two", async (t) => {
@@ -769,4 +834,125 @@ test("preparing while the workflow is being deleted says so", async (t) => {
   assert.equal(await env.coordinator.deleteWorkflow(doc.id), "busy");
   open();
   assert.equal(await deleting, "deleted");
+});
+
+test("prepare sums port.estimateCost into exact, partial, or unknown pre-run cost estimates", async (t) => {
+  const models = [
+    { id: NANO_BANANA.id, name: "Nano Banana 2" },
+    { id: "black-forest-labs/flux.2-pro", name: "FLUX.2 Pro" },
+  ];
+  const env = await fixture(t, {
+    models,
+    estimateCost: (req) =>
+      req.model === NANO_BANANA.id ? { usd: 0.04 * (req.count ?? 1), kind: "estimated" } : undefined,
+  });
+
+  // Two Nano Banana requests -> exact estimated total ($0.08, partial: false).
+  const exactDoc = await saveWorkflow(env.workflows, generateChains(2));
+  const exactPlan = await prepared(env, exactDoc);
+  assert.deepEqual(exactPlan.estimate, { kind: "estimated", usd: 0.08, partial: false });
+
+  // One estimated model + one unknown model -> partial estimate ($0.04, partial: true).
+  const mixedDoc = structuredClone(exactDoc);
+  const secondGen = mixedDoc.nodes.find((n) => n.id === "g2");
+  if (secondGen?.type === "generate-image") {
+    secondGen.data.model = { provider: "openrouter", id: "black-forest-labs/flux.2-pro" };
+  }
+  const savedMixed = await env.workflows.save(mixedDoc.id, mixedDoc.revision, mixedDoc);
+  assert.equal(savedMixed.ok, true);
+  if (!savedMixed.ok) return;
+  const mixedPlan = await prepared(env, { id: mixedDoc.id, revision: savedMixed.revision });
+  assert.deepEqual(mixedPlan.estimate, { kind: "estimated", usd: 0.04, partial: true });
+
+  // Only unknown models -> falls back to { kind: "unknown" }.
+  const unknownDoc = structuredClone(mixedDoc);
+  unknownDoc.revision = savedMixed.revision;
+  const firstGen = unknownDoc.nodes.find((n) => n.id === "g1");
+  if (firstGen?.type === "generate-image") {
+    firstGen.data.model = { provider: "openrouter", id: "black-forest-labs/flux.2-pro" };
+  }
+  const savedUnknown = await env.workflows.save(unknownDoc.id, unknownDoc.revision, unknownDoc);
+  assert.equal(savedUnknown.ok, true);
+  if (!savedUnknown.ok) return;
+  const unknownPlan = await prepared(env, { id: unknownDoc.id, revision: savedUnknown.revision });
+  assert.deepEqual(unknownPlan.estimate, { kind: "unknown" });
+});
+
+test("skipUnchanged skips unchanged nodes across prepare/start and startDirect, and catches Prompt List item-0 edits", async (t) => {
+  const env = await fixture(t);
+  const listNodes: WorkflowNode[] = [
+    { id: "pl", type: "prompt-list", position: { x: 0, y: 0 }, data: { items: ["Dawn light", "Noon sun", "Dusk glow"] } },
+    { id: "g1", type: "generate-image", position: { x: 200, y: 0 }, data: { model: NANO_BANANA, count: 1 } },
+    { id: "p2", type: "prompt", position: { x: 200, y: 120 }, data: { text: "Refine style" } },
+    { id: "g2", type: "generate-image", position: { x: 420, y: 0 }, data: { model: NANO_BANANA, count: 1 } },
+    { id: "o2", type: "output", position: { x: 640, y: 0 }, data: {} },
+  ];
+  const initial = await saveWorkflow(env.workflows, (doc) => ({
+    ...doc,
+    nodes: listNodes,
+    edges: [
+      { id: "e1", source: "pl", sourcePort: "text", target: "g1", targetPort: "prompt" },
+      { id: "e2", source: "p2", sourcePort: "text", target: "g2", targetPort: "prompt" },
+      { id: "e3", source: "g1", sourcePort: "images", target: "g2", targetPort: "references" },
+      { id: "e4", source: "g2", sourcePort: "images", target: "o2", targetPort: "images" },
+    ],
+  }));
+
+  // First run executes all 3 variants of g1 plus g2 (4 provider calls total).
+  const firstRun = await env.coordinator.startDirect({ workflowId: initial.id, revision: initial.revision, scope: { kind: "all" } });
+  assert.ok("runId" in firstRun);
+  await env.coordinator.whenIdle();
+  assert.equal(env.fake.calls.length, 4);
+  assert.deepEqual(env.coordinator.staleNodeIds(initial), []);
+
+  // Re-running with skipUnchanged: true when nothing changed refuses with no_requests (0 spend).
+  const cachedDirect = await env.coordinator.startDirect({
+    workflowId: initial.id,
+    revision: initial.revision,
+    scope: { kind: "all" },
+    skipUnchanged: true,
+  });
+  assert.ok("issues" in cachedDirect);
+  assert.equal(cachedDirect.issues[0]?.code, "no_requests");
+  assert.equal(env.fake.calls.length, 4);
+
+  // Edit only p2: prepare + start with skipUnchanged: true skips g1 and runs ONLY g2 (1 provider call).
+  const editedP2 = structuredClone(initial);
+  const p2Node = editedP2.nodes.find((n) => n.id === "p2");
+  if (p2Node?.type === "prompt") p2Node.data.text = "Dramatic chiaroscuro";
+  const savedP2 = await env.workflows.save(editedP2.id, editedP2.revision, editedP2);
+  assert.equal(savedP2.ok, true);
+  if (!savedP2.ok) return;
+  const prep = await env.coordinator.prepare(OWNER, {
+    workflowId: editedP2.id,
+    revision: savedP2.revision,
+    scope: { kind: "all" },
+    skipUnchanged: true,
+  });
+  assert.ok("plan" in prep);
+  assert.deepEqual(prep.plan.requests.map((r) => r.nodeId), ["g2"]);
+  const started = await env.coordinator.start(OWNER, prep.plan.consentId);
+  assert.ok("runId" in started);
+  await env.coordinator.whenIdle();
+  assert.equal(env.fake.calls.length, 5);
+
+  // Now edit item 0 of the Prompt List: staleNodeIds MUST flag g1, g2, o2 and skipUnchanged MUST re-run them!
+  const editedList = structuredClone(editedP2);
+  editedList.revision = savedP2.revision;
+  const plNode = editedList.nodes.find((n) => n.id === "pl");
+  if (plNode?.type === "prompt-list") plNode.data.items[0] = "First light";
+  const savedList = await env.workflows.save(editedList.id, editedList.revision, editedList);
+  assert.equal(savedList.ok, true);
+  if (!savedList.ok) return;
+  const reloaded = (await env.workflows.get(editedList.id))!;
+  assert.deepEqual(env.coordinator.staleNodeIds(reloaded).sort(), ["g1", "g2", "o2"]);
+  const rerun = await env.coordinator.startDirect({
+    workflowId: reloaded.id,
+    revision: reloaded.revision,
+    scope: { kind: "all" },
+    skipUnchanged: true,
+  });
+  assert.ok("runId" in rerun);
+  await env.coordinator.whenIdle();
+  assert.equal(env.fake.calls.length, 9);
 });

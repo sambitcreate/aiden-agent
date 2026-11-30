@@ -3,18 +3,52 @@
 
 import type { FalAspectRatioSupport, ImageAspectRatio } from "./aspect-ratio.js";
 
-export const IMAGE_GENERATION_PROVIDER_IDS = ["openrouter", "replicate", "fal"] as const;
+export const IMAGE_GENERATION_PROVIDER_IDS = ["openrouter", "replicate", "fal", "google", "openai"] as const;
 export type ImageGenerationProviderId = (typeof IMAGE_GENERATION_PROVIDER_IDS)[number];
 
 export const IMAGE_GENERATION_PROVIDER_NAMES: Readonly<Record<ImageGenerationProviderId, string>> = {
   openrouter: "OpenRouter",
   replicate: "Replicate",
   fal: "fal",
+  google: "Google Gemini",
+  openai: "OpenAI",
 };
 
 export function isImageGenerationProviderId(value: unknown): value is ImageGenerationProviderId {
   return typeof value === "string" && (IMAGE_GENERATION_PROVIDER_IDS as readonly string[]).includes(value);
 }
+
+export const IMAGE_OUTPUT_FORMATS = ["png", "jpeg", "webp"] as const;
+export type ImageOutputFormat = (typeof IMAGE_OUTPUT_FORMATS)[number];
+
+export function isImageOutputFormat(value: unknown): value is ImageOutputFormat {
+  return typeof value === "string" && (IMAGE_OUTPUT_FORMATS as readonly string[]).includes(value);
+}
+
+export const IMAGE_GENERATION_COUNT_RANGE = { min: 1, max: 4 } as const;
+
+/**
+ * Provider-neutral generation parameters carried in `ImagesOptions.metadata`.
+ * Each adapter forwards every parameter its provider supports and ignores the rest.
+ */
+export interface ImageGenerationParams {
+  aspectRatio?: ImageAspectRatio;
+  count?: number;
+  resolution?: string;
+  size?: string;
+  seed?: number;
+  negativePrompt?: string;
+  guidanceScale?: number;
+  steps?: number;
+  outputFormat?: ImageOutputFormat;
+  quality?: string;
+}
+
+export const GOOGLE_IMAGE_ADAPTER_MODES = ["gemini", "imagen"] as const;
+export type GoogleImageAdapterMode = (typeof GOOGLE_IMAGE_ADAPTER_MODES)[number];
+
+export const OPENAI_IMAGE_ADAPTER_FAMILIES = ["gpt-image", "dall-e-3"] as const;
+export type OpenAIImageAdapterFamily = (typeof OPENAI_IMAGE_ADAPTER_FAMILIES)[number];
 
 /** Replicate input fields that carry reference images, with how many each holds. */
 export const REPLICATE_REFERENCE_FIELDS = {
@@ -76,6 +110,18 @@ export type ImageModelAdapter =
       maxReferences?: number;
       /** How the model takes a requested shape; absent means it is never sent. */
       aspectRatio?: FalAspectRatioSupport;
+    }
+  | {
+      kind: "google";
+      mode: GoogleImageAdapterMode;
+      maxReferences?: number;
+      aspectRatios?: readonly ImageAspectRatio[];
+      supportsResolution?: boolean;
+    }
+  | {
+      kind: "openai";
+      family: OpenAIImageAdapterFamily;
+      maxReferences?: number;
     };
 
 /** How a Replicate model's reference field takes images: its own mode, else the field's usual one. */
@@ -116,7 +162,7 @@ export interface ImageGenerationProviderView {
   /** Epoch ms of the last successful Fetch latest models, or null. */
   fetchedAt: number | null;
   fetchedCount: number;
-  /** Replicate's catalog needs a key; OpenRouter and fal do not. */
+  /** Replicate, Google Gemini, and OpenAI catalogs need a key; OpenRouter and fal do not. */
   fetchRequiresKey: boolean;
 }
 
@@ -171,10 +217,10 @@ export interface ImageGenerationSetModelsEnabledRequest {
 
 export interface ImageGenerationAddCustomModelRequest {
   provider: ImageGenerationProviderId;
-  /** OpenRouter model id, Replicate `owner/name`, or fal text endpoint id. */
+  /** OpenRouter model id, Replicate `owner/name`, fal text endpoint id, or Google/OpenAI model id. */
   id: string;
   name?: string;
-  /** OpenRouter only: the model takes reference images as input. */
+  /** OpenRouter, Google, or OpenAI: the model takes reference images as input. */
   acceptsReferenceImages?: boolean;
   /** Replicate or fal: the input field that carries reference images. */
   referenceField?: string;

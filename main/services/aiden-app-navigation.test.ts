@@ -63,3 +63,29 @@ test("document invalidation cannot be reported as successful navigation", async 
   invalidate();
   assert.equal((await result).status, "unavailable");
 });
+
+test("Create Images and Image Generation destinations route to studio and settings pages", async () => {
+  const navigation = new AidenAppNavigation();
+  const cases = [
+    ["images", "/images"],
+    ["image-generation", "/settings?section=imageGeneration"],
+    ["images-settings", "/settings?section=images"],
+  ] as const;
+
+  for (const [destination, expectedPath] of cases) {
+    let payload: { requestId: string; path: string } | undefined;
+    const owner: ChatGenerationOwner = {
+      id: 9,
+      documentId: `doc-${destination}`,
+      isDestroyed: () => false,
+      onInvalidated: () => () => {},
+      send: (_channel, value) => {
+        payload = value as typeof payload;
+      },
+    };
+    const pending = navigation.open(destination, owner);
+    assert.equal(payload?.path, expectedPath);
+    assert.equal(navigation.acknowledge(payload?.requestId, "opened", owner), true);
+    assert.deepEqual(await pending, { status: "opened", destination });
+  }
+});

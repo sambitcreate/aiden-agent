@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { imageModelConsentLabel, type ImageGenerationPort, type ImageModelOption } from "../../../renderer/shared/images/port.js";
 import type {
   ImageRunConsentPlan,
+  ImageRunCostEstimate,
   OutputRef,
   RunScope,
   RunSnapshot,
@@ -14,22 +15,32 @@ import { createThrottledTrigger } from "../portable-config-watch-core.js";
 import type { StudioAssetStore } from "../studio-assets/store.js";
 import { RunConsentStore } from "./consent-core.js";
 import type { CreateImagesExports } from "./image-export.js";
-import { executeRun } from "./run-executor.js";
+import type { LlmPromptPort } from "./llm-prompt-port.js";
+import { executeRun, type CreateImagesSpendingGate } from "./run-executor.js";
 import { RUN_RETENTION, type GeneratedAttempt, type ImageRunLedger } from "./run-ledger.js";
 import { clampRunConcurrency, planDigest, planRun, staleNodeIds, type PlanIssue, type RunPlan } from "./scheduler-core.js";
-import type { ImageWorkflowStore } from "./workflow-store.js";
+import { ImageWorkflowLoadError, type ImageWorkflowStore } from "./workflow-store.js";
 
 export type PrepareRunResult = { plan: ImageRunConsentPlan } | { issues: PlanIssue[] };
 export type StartRunResult = { runId: string } | { error: "expired" | "stale" | "model-unavailable" | "too-many-runs" };
+export type StartDirectRunResult = { runId: string } | { issues: PlanIssue[] };
+
+export interface CreateImagesSpendingProvider {
+  forWorkflow(workflowId: string): CreateImagesSpendingGate;
+}
 
 export interface RunCoordinatorDependencies {
   ledger: ImageRunLedger;
   port: ImageGenerationPort;
-  /** `usage` and `release` are optional: without them the executor skips its storage headroom check and its release-on-fault. */
+  /** Optional chat LLM port used by `llm-prompt` nodes. */
+  llmPort?: LlmPromptPort;
+  /** `usage`, `release`, `collectGarbage`, `clearRecoveredAssets`, and `deleteAsset` are optional for lightweight test mocks. */
   assets: Pick<StudioAssetStore, "get" | "read" | "put" | "retain" | "releaseAllForHolder"> &
-    Partial<Pick<StudioAssetStore, "usage" | "release">>;
-  workflows: Pick<ImageWorkflowStore, "get" | "delete" | "imageInputAssets">;
+    Partial<Pick<StudioAssetStore, "usage" | "release" | "collectGarbage" | "clearRecoveredAssets" | "deleteAsset">>;
+  workflows: Pick<ImageWorkflowStore, "get" | "delete" | "imageInputAssets"> & Partial<Pick<ImageWorkflowStore, "has">>;
   notify(snapshot: RunSnapshot): void;
+  /** Optional spending limit provider (wired to `spendingService` in production). */
+  spending?: CreateImagesSpendingProvider;
   /** Auto-saves each stored Generate output, in the background. Without it nothing is saved to a folder. */
   exports?: Pick<CreateImagesExports, "autoSave" | "whenIdle">;
   /** Receives failures that have no caller to throw to: a run that crashed, a ledger that would not close. */
@@ -89,12 +100,12 @@ const DEFAULT_SHUTDOWN_SETTLE_MS = 1_500;
 const DEFAULT_SHUTDOWN_SAVE_WAIT_MS = 3_000;
 const TOO_MANY_RUNS = `Aiden is already running ${MAX_ACTIVE_RUNS} image runs. Wait for one to finish or stop one, then try again.`;
 
-function refused(code: string, message: string): PrepareRunResult {
+function refused(code: string, message: string): { issues: PlanIssue[] } {
   return { issues: [{ code, message }] };
 }
 
 export class ImageRunCoordinator {
-  private readonly consents: RunConsentStore<{ digest: string }>;
+  private readonly consents: RunConsentStore<{ digest: string; skipUnchanged?: boolean }>;
   private readonly active = new Map<string, ActiveRun>();
   private readonly starting = new Set<string>();
   private readonly deleting = new Set<string>();
@@ -122,17 +133,27 @@ export class ImageRunCoordinator {
 
   async prepare(
     ownerKey: string,
-    request: { workflowId: string; revision: number; scope: RunScope },
+    request: { workflowId: string; revision: number; scope: RunScope; skipUnchanged?: boolean },
   ): Promise<PrepareRunResult> {
     this.requireOpen();
-    const doc = await this.deps.workflows.get(request.workflowId);
+    let doc: WorkflowDocV1 | null;
+    try {
+      doc = await this.deps.workflows.get(request.workflowId);
+    } catch (error) {
+      if (error instanceof ImageWorkflowLoadError) {
+        return { issues: error.issues.map((message) => ({ code: "invalid_graph", message })) };
+      }
+      throw error;
+    }
     if (!doc) return refused("unknown_workflow", "This workflow no longer exists.");
     if (doc.revision !== request.revision) return refused("stale_revision", "Aiden is still saving this workflow. Try again.");
     if (this.deleting.has(doc.id)) return refused("workflow_deleting", "This workflow is being deleted.");
     if (this.hasActiveRun(doc.id)) return refused("run_in_progress", "A run is already in progress for this workflow.");
     if (this.atRunCapacity()) return refused("too_many_runs", TOO_MANY_RUNS);
+    const spendingRefusal = await this.checkSpending(doc.id);
+    if (spendingRefusal) return refused("spending_limit", spendingRefusal);
     const models = await this.deps.port.listModels();
-    const planned = this.plan(doc, request.scope, models);
+    const planned = this.plan(doc, request.scope, models, request.skipUnchanged);
     if (!planned.ok) return { issues: planned.issues };
     const missing = planned.plan.requests.filter((item) => !findModel(models, item.provider, item.model));
     if (missing.length > 0) {
@@ -166,11 +187,63 @@ export class ImageRunCoordinator {
           };
         }),
         totalRequests: planned.plan.requests.length,
-        estimate: { kind: "unknown" },
+        estimate: this.estimatePlanCost(planned.plan),
       },
-      { digest: planDigest(planned.plan) },
+      {
+        digest: planDigest(planned.plan),
+        ...(request.skipUnchanged ? { skipUnchanged: true } : {}),
+      },
     );
     return { plan };
+  }
+
+  /**
+   * Frictionless direct-run path for normal user clicks without a blocking consent modal.
+   * Still enforces active-run/capacity bounds, spending limits, graph/model/reference validation,
+   * `requests_sent < request_limit` in SQLite, and `maxRetries: 0`.
+   */
+  async startDirect(
+    request: { workflowId: string; revision?: number; scope: RunScope; skipUnchanged?: boolean },
+  ): Promise<StartDirectRunResult> {
+    this.requireOpen();
+    if (this.deleting.has(request.workflowId)) return refused("workflow_deleting", "This workflow is being deleted.");
+    if (this.hasActiveRun(request.workflowId)) return refused("run_in_progress", "A run is already in progress for this workflow.");
+    if (this.atRunCapacity()) return refused("too_many_runs", TOO_MANY_RUNS);
+    this.starting.add(request.workflowId);
+    try {
+      let doc: WorkflowDocV1 | null;
+      try {
+        doc = await this.deps.workflows.get(request.workflowId);
+      } catch (error) {
+        if (error instanceof ImageWorkflowLoadError) {
+          return { issues: error.issues.map((message) => ({ code: "invalid_graph", message })) };
+        }
+        throw error;
+      }
+      if (!doc) return refused("unknown_workflow", "This workflow no longer exists.");
+      if (request.revision !== undefined && doc.revision !== request.revision) {
+        return refused("stale_revision", "Aiden is still saving this workflow. Try again.");
+      }
+      const spendingRefusal = await this.checkSpending(doc.id);
+      if (spendingRefusal) return refused("spending_limit", spendingRefusal);
+      const models = await this.deps.port.listModels();
+      const planned = this.plan(doc, request.scope, models, request.skipUnchanged);
+      if (!planned.ok) return { issues: planned.issues };
+      const missing = planned.plan.requests.filter((item) => !findModel(models, item.provider, item.model));
+      if (missing.length > 0) {
+        return {
+          issues: missing.map((item) => ({
+            code: "model_unavailable",
+            nodeId: item.nodeId,
+            message: "This image model is not available. Choose another model, or add an image key in Settings → Image Generation.",
+          })),
+        };
+      }
+      if (this.closed) return refused("stale_revision", "Create Images is shutting down.");
+      return { runId: this.launch(doc, planned.plan, planned.plan.requests.length) };
+    } finally {
+      this.starting.delete(request.workflowId);
+    }
   }
 
   async start(ownerKey: string, consentId: string): Promise<StartRunResult> {
@@ -182,10 +255,18 @@ export class ImageRunCoordinator {
     if (this.atRunCapacity()) return { error: "too-many-runs" };
     this.starting.add(workflowId);
     try {
-      const doc = await this.deps.workflows.get(workflowId);
+      let doc: WorkflowDocV1 | null;
+      try {
+        doc = await this.deps.workflows.get(workflowId);
+      } catch (error) {
+        if (error instanceof ImageWorkflowLoadError) return { error: "stale" };
+        throw error;
+      }
       if (!doc || doc.revision !== consent.plan.workflowRevision) return { error: "stale" };
+      const spendingRefusal = await this.checkSpending(doc.id);
+      if (spendingRefusal) return { error: "stale" };
       const models = await this.deps.port.listModels();
-      const planned = this.plan(doc, consent.plan.scope, models);
+      const planned = this.plan(doc, consent.plan.scope, models, consent.internal.skipUnchanged);
       if (!planned.ok || planDigest(planned.plan) !== consent.internal.digest) return { error: "stale" };
       if (planned.plan.requests.some((item) => !findModel(models, item.provider, item.model))) {
         return { error: "model-unavailable" };
@@ -243,9 +324,51 @@ export class ImageRunCoordinator {
     return this.deps.ledger.generatedAssets(assetIds);
   }
 
-  /** Nodes whose output is older than a newer upstream Generate result, e.g. after a node-only run. */
+  /** Nodes whose output predates a newer upstream Generate result or whose inputs/model/params changed. */
   staleNodeIds(doc: WorkflowDocV1): string[] {
-    return staleNodeIds(doc, this.deps.ledger.latestOutputSequence(doc.id));
+    return staleNodeIds(doc, this.deps.ledger.latestOutputSequence(doc.id), {
+      inputSignatures: this.deps.ledger.latestInputSignatures(doc.id),
+      latestOutputs: this.deps.ledger.latestOutputs(doc.id),
+    });
+  }
+
+  /**
+   * Deletes one generated image from run history, releases its `images-run` holds, and
+   * immediately deletes the underlying asset blob when no other holder (such as a workflow's
+   * Image Input) still references it.
+   */
+  async deleteAsset(assetId: string): Promise<boolean> {
+    this.requireOpen();
+    const hadGenerated = this.deps.ledger.generatedAsset(assetId) !== undefined;
+    if (!hadGenerated) return false;
+    const releasableRuns = this.deps.ledger.removeAssetFromHistory(assetId);
+    for (const runId of releasableRuns) {
+      try {
+        this.deps.assets.release?.({ kind: "images-run", id: runId }, [assetId]);
+      } catch (error) {
+        this.deps.reportIssue?.(`Could not release deleted image ${assetId} from run ${runId}.`, error);
+      }
+    }
+    try {
+      await this.deps.assets.deleteAsset?.(assetId);
+    } catch (error) {
+      this.deps.reportIssue?.(`Could not delete image file for ${assetId}.`, error);
+    }
+    return true;
+  }
+
+  /** Manually prunes older finished runs beyond `keep` and releases their image holds. */
+  pruneRuns(keep = this.deps.retainRuns ?? RUN_RETENTION): number {
+    this.requireOpen();
+    const removed = this.deps.ledger.pruneRuns(Math.max(0, Math.trunc(keep)));
+    this.releaseRuns(removed, "pruning runs");
+    return removed.length;
+  }
+
+  /** Clears recovered asset markers so unheld recovered blobs can be garbage-collected. */
+  clearRecoveredAssets(): number {
+    this.requireOpen();
+    return this.deps.assets.clearRecoveredAssets?.() ?? 0;
   }
 
   /** Distinct images per workflow: what its runs generated plus its Image Input assets. Each is released on delete. */
@@ -278,6 +401,7 @@ export class ImageRunCoordinator {
   async deleteWorkflow(workflowId: string): Promise<"deleted" | "not-found" | "busy"> {
     this.requireOpen();
     if (this.deleting.has(workflowId) || this.hasActiveRun(workflowId)) return "busy";
+    if (this.deps.workflows.has && !this.deps.workflows.has(workflowId)) return "not-found";
     this.deleting.add(workflowId);
     try {
       // History first: if the ledger fails, nothing was removed and the workflow is intact. If the
@@ -354,11 +478,14 @@ export class ImageRunCoordinator {
     const run: ActiveRun = { runId, workflowId: doc.id, controller, trigger, done: Promise.resolve() };
     this.active.set(runId, run);
     this.publish(runId);
+    const spendingGate = this.deps.spending?.forWorkflow(doc.id);
     run.done = executeRun(
       {
         ledger: this.deps.ledger,
         port: this.deps.port,
+        ...(this.deps.llmPort ? { llmPort: this.deps.llmPort } : {}),
         assets: this.deps.assets,
+        ...(spendingGate ? { spending: spendingGate } : {}),
         onChange: () => trigger.trigger(),
         onRequestStart: () => {
           this.inFlight += 1;
@@ -409,14 +536,64 @@ export class ImageRunCoordinator {
     }
   }
 
+  private async checkSpending(workflowId: string): Promise<string | undefined> {
+    if (!this.deps.spending) return undefined;
+    try {
+      return await this.deps.spending.forWorkflow(workflowId).refusal();
+    } catch (error) {
+      this.deps.reportIssue?.(`Could not check spending limits for workflow ${workflowId}.`, error);
+      return error instanceof Error && error.message ? error.message : "Spending limits could not be checked safely.";
+    }
+  }
+
   private atRunCapacity(): boolean {
     const cap = Math.min(this.deps.maxActiveRuns ?? MAX_ACTIVE_RUNS, MAX_ACTIVE_RUNS);
     return this.active.size + this.starting.size >= cap;
   }
 
-  private plan(doc: WorkflowDocV1, scope: RunScope, models: readonly ImageModelOption[]) {
+  private estimatePlanCost(plan: RunPlan): ImageRunCostEstimate {
+    const estimator = this.deps.port.estimateCost;
+    if (!estimator || plan.requests.length === 0) return { kind: "unknown" };
+    const signal = new AbortController().signal;
+    let totalUsd = 0;
+    let estimatedCount = 0;
+    let unknownCount = 0;
+    for (const item of plan.requests) {
+      let result: ReturnType<typeof estimator>;
+      try {
+        result = estimator.call(this.deps.port, {
+          provider: item.provider,
+          model: item.model,
+          prompt: "",
+          references: [],
+          signal,
+          ...item.params,
+        });
+      } catch {
+        result = undefined;
+      }
+      if (result && result.kind === "estimated" && Number.isFinite(result.usd) && result.usd >= 0) {
+        totalUsd += result.usd;
+        estimatedCount += 1;
+      } else {
+        unknownCount += 1;
+      }
+    }
+    if (estimatedCount === 0) return { kind: "unknown" };
+    const hasLlmSteps = plan.steps.some((step) => step.llm !== undefined);
+    const usd = Math.round(totalUsd * 1_000_000) / 1_000_000;
+    return { kind: "estimated", usd, partial: unknownCount > 0 || hasLlmSteps };
+  }
+
+  private plan(doc: WorkflowDocV1, scope: RunScope, models: readonly ImageModelOption[], skipUnchanged?: boolean) {
     return planRun(doc, scope, {
       priorOutputs: this.deps.ledger.latestOutputs(doc.id),
+      ...(skipUnchanged
+        ? {
+            skipUnchanged: true,
+            priorInputSignatures: this.deps.ledger.latestInputSignatures(doc.id),
+          }
+        : {}),
       asset: (assetId) => {
         const record = this.deps.assets.get(assetId);
         return record ? { assetId, width: record.width, height: record.height, mediaType: record.mediaType } : undefined;

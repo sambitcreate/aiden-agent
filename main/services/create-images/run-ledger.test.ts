@@ -501,3 +501,53 @@ test("export records round-trip and are forgotten once no remaining run names th
   assert.equal(ledger.exportPath(out("a").assetId), undefined);
   assert.equal(ledger.exportPath(out("b").assetId), "/p/b (1).png");
 });
+
+test("group scope, textOutput, multi-variant latestOutputs, and legacy runs CHECK upgrade round-trip cleanly", async (t) => {
+  const root = await directory(t);
+  // Seed a pre-group SQLite database whose runs table lacks 'group' in its CHECK constraint.
+  const seed = new DatabaseSync(path.join(root, "runs-v1.sqlite"));
+  seed.exec(`
+    CREATE TABLE runs (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, workflow_revision INTEGER NOT NULL,
+      scope TEXT NOT NULL CHECK(scope IN ('all','from-node','node-only')), scope_node_id TEXT
+      CHECK((scope = 'all' AND scope_node_id IS NULL) OR (scope <> 'all' AND coalesce(length(scope_node_id), 0) > 0)),
+      state TEXT NOT NULL CHECK(state IN ('running','succeeded','partial','failed','cancelled','interrupted')),
+      request_limit INTEGER NOT NULL, requests_sent INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL, finished_at INTEGER, end_reason TEXT);
+    CREATE INDEX runs_by_workflow ON runs(workflow_id, created_at DESC);
+    CREATE TABLE attempts (id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      node_id TEXT NOT NULL, variant INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL CHECK(state IN
+      ('queued','running','succeeded','failed','skipped','cancelled','interrupted')),
+      provider TEXT, model TEXT, submitted_at INTEGER, finished_at INTEGER, error_code TEXT,
+      error_message TEXT CHECK(length(error_message) <= 1024), cancel_requested INTEGER NOT NULL DEFAULT 0,
+      truncated INTEGER NOT NULL DEFAULT 0, cost_usd REAL, cost_status TEXT, output TEXT,
+      UNIQUE(run_id, node_id, variant));
+    PRAGMA user_version=1;
+  `);
+  seed.close();
+
+  const ledger = ImageRunLedger.open({ directory: root });
+  t.after(() => ledger.close());
+  ledger.createRun({
+    runId: "r-group",
+    workflowId: "wf",
+    workflowRevision: 1,
+    scope: { kind: "group", groupId: "grp-1" },
+    requestLimit: 2,
+    attempts: [
+      { nodeId: "llm", variant: 0 },
+      { nodeId: "g1", variant: 0, provider: "openrouter", model: "m" },
+      { nodeId: "g1", variant: 1, provider: "openrouter", model: "m" },
+    ],
+  });
+  ledger.finishAttempts([
+    { runId: "r-group", nodeId: "llm", variant: 0, state: "succeeded", textOutput: "Enhanced prompt text" },
+    { runId: "r-group", nodeId: "g1", variant: 0, state: "succeeded", output: [out("1")] },
+    { runId: "r-group", nodeId: "g1", variant: 1, state: "succeeded", output: [out("2")] },
+  ]);
+  ledger.finishRun("r-group", "succeeded");
+
+  const snap = ledger.snapshot("r-group")!;
+  assert.deepEqual(snap.run.scope, { kind: "group", groupId: "grp-1" });
+  assert.equal(snap.attempts.find((a) => a.nodeId === "llm")?.textOutput, "Enhanced prompt text");
+  assert.deepEqual(ledger.latestOutputs("wf").g1, [out("1"), out("2")]);
+});

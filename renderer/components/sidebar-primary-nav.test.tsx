@@ -29,28 +29,27 @@ function render(overrides: Partial<SidebarPrimaryNavProps> = {}) {
   return { label: nav[0]?.getAttribute("aria-label") ?? null, navCount: nav.length, rows };
 }
 
-test("with both flags off the nav is exactly New Agent, Scheduled, Bots", () => {
+test("the primary nav always includes New Agent, Scheduled, optional Bots, and Images — and never Design", () => {
   const { label, navCount, rows } = render();
   assert.equal(navCount, 1);
   assert.equal(label, "Primary");
   assert.deepEqual(
     rows.map(({ title }) => title),
-    ["New Agent", "Scheduled", "Bots"],
+    ["New Agent", "Scheduled", "Bots", "Images"],
   );
   assert.deepEqual(
     render({ capabilities: { bots: false, createImages: false } }).rows.map(
       ({ title }) => title,
     ),
-    ["New Agent", "Scheduled"],
+    ["New Agent", "Scheduled", "Images"],
   );
-});
-
-test("the Images row appears only with its capability, after the existing rows, and no Design row exists", () => {
-  const titles = (capabilities: SidebarPrimaryNavProps["capabilities"]) =>
-    render({ capabilities }).rows.map(({ title }) => title);
-  assert.deepEqual(titles({ bots: false, createImages: true }), ["New Agent", "Scheduled", "Images"]);
-  assert.deepEqual(titles(ALL), ["New Agent", "Scheduled", "Bots", "Images"]);
-  assert.equal(titles(ALL).includes("Design"), false);
+  assert.deepEqual(
+    render({ capabilities: { bots: false, createImages: true } }).rows.map(
+      ({ title }) => title,
+    ),
+    ["New Agent", "Scheduled", "Images"],
+  );
+  assert.equal(rows.map(({ title }) => title).includes("Design"), false);
 });
 
 test("the current row follows the path, including nested studio routes", () => {

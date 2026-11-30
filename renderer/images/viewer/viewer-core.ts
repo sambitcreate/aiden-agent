@@ -49,17 +49,60 @@ export function canZoom(natural: Size, box: Size): boolean {
   return fitScale(natural, box) < 1;
 }
 
+/** Maximum continuous zoom factor in the image viewer (400%). */
+export const MAX_VIEWER_ZOOM = 4;
+
+/** Clamps a continuous zoom scale between the fitted scale and `max`. */
+export function clampZoomScale(scale: number, fit: number, max = MAX_VIEWER_ZOOM): number {
+  const lower = Number.isFinite(fit) && fit > 0 ? Math.min(fit, max) : 0.1;
+  if (!Number.isFinite(scale)) return lower;
+  return Math.max(lower, Math.min(max, scale));
+}
+
 /**
- * Keeps an actual-size image covering the stage: the offset of the image's centre from the
- * stage's centre may move only as far as the image overhangs that side.
+ * Keeps a scaled image covering the stage: the offset of the image's centre from the
+ * stage's centre may move only as far as the scaled image overhangs that side.
  */
-export function clampPan(offset: Point, natural: Size, box: Size): Point {
-  const limit = (image: number, stage: number) => Math.max(0, (image - stage) / 2);
+export function clampPanForScale(offset: Point, natural: Size, scale: number, box: Size): Point {
+  const limit = (image: number, stage: number) => Math.max(0, (image * scale - stage) / 2);
   const clamp = (value: number, max: number) => (max === 0 ? 0 : Math.max(-max, Math.min(max, value)));
   return {
     x: clamp(offset.x, limit(natural.width, box.width)),
     y: clamp(offset.y, limit(natural.height, box.height)),
   };
+}
+
+/**
+ * Keeps an actual-size image covering the stage: the offset of the image's centre from the
+ * stage's centre may move only as far as the image overhangs that side.
+ */
+export function clampPan(offset: Point, natural: Size, box: Size): Point {
+  return clampPanForScale(offset, natural, 1, box);
+}
+
+/**
+ * Computes the pan after changing zoom from `fromScale` to `toScale` while keeping `point`
+ * (relative to stage centre) anchored on the same image pixel.
+ */
+export function zoomAnchorPanForScale(
+  point: Point,
+  currentPan: Point,
+  fromScale: number,
+  toScale: number,
+  natural: Size,
+  box: Size,
+): Point {
+  if (!Number.isFinite(fromScale) || fromScale <= 0) return { x: 0, y: 0 };
+  const ratio = toScale / fromScale;
+  return clampPanForScale(
+    {
+      x: point.x - (point.x - currentPan.x) * ratio,
+      y: point.y - (point.y - currentPan.y) * ratio,
+    },
+    natural,
+    toScale,
+    box,
+  );
 }
 
 /**
@@ -69,6 +112,30 @@ export function clampPan(offset: Point, natural: Size, box: Size): Point {
 export function zoomAnchorPan(point: Point, natural: Size, box: Size): Point {
   const scale = fitScale(natural, box);
   return clampPan({ x: point.x * (1 - 1 / scale), y: point.y * (1 - 1 / scale) }, natural, box);
+}
+
+/** Smooth continuous scale step for a wheel or trackpad pinch delta. */
+export function wheelZoomScale(
+  currentScale: number,
+  deltaY: number,
+  fit: number,
+  max = MAX_VIEWER_ZOOM,
+): number {
+  if (!Number.isFinite(deltaY) || deltaY === 0) return clampZoomScale(currentScale, fit, max);
+  const clampedDelta = Math.max(-180, Math.min(180, deltaY));
+  const factor = Math.exp(-clampedDelta * 0.0025);
+  return clampZoomScale(currentScale * factor, fit, max);
+}
+
+/** Discrete zoom step for toolbar +/- buttons (25% multiplicative steps). */
+export function stepZoomScale(
+  currentScale: number,
+  direction: 1 | -1,
+  fit: number,
+  max = MAX_VIEWER_ZOOM,
+): number {
+  const factor = direction > 0 ? 1.25 : 1 / 1.25;
+  return clampZoomScale(currentScale * factor, fit, max);
 }
 
 const FORMAT_LABELS: Record<ImageMediaType, string> = {
@@ -128,7 +195,16 @@ export function revealLabel(isMac: boolean): string {
   return isMac ? "Show in Finder" : "Show in folder";
 }
 
-export type ImageActionOp = "save-as" | "save-all" | "copy" | "reveal" | "reveal-saved" | "reveal-folder" | "drag" | "view";
+export type ImageActionOp =
+  | "save-as"
+  | "save-all"
+  | "copy"
+  | "reveal"
+  | "reveal-saved"
+  | "reveal-folder"
+  | "drag"
+  | "view"
+  | "delete";
 
 /** `savedId` names what a save wrote, so the toast can offer to show it (also after a partial Save All). */
 export type ActionOutcome = { kind: "success" | "error"; text: string; savedId?: string } | null;
@@ -142,6 +218,7 @@ const FAILED: Record<ImageActionOp, string> = {
   "reveal-folder": "Aiden couldn't open the folder.",
   drag: "Aiden couldn't drag the image.",
   view: "Aiden couldn't open the full-size image.",
+  delete: "Aiden couldn't delete the image.",
 };
 
 const UNSUPPORTED: Record<ImageActionOp, string> = {
@@ -153,6 +230,7 @@ const UNSUPPORTED: Record<ImageActionOp, string> = {
   "reveal-folder": "Showing files isn't available on this computer.",
   drag: "Dragging images out isn't available on this computer.",
   view: "The full-size image isn't available on this computer.",
+  delete: "Deleting images isn't available on this computer.",
 };
 
 /**
@@ -168,6 +246,7 @@ function baseOutcome(op: ImageActionOp, response: ImageActionResponse): ActionOu
   if (response.ok) {
     if (op === "save-as") return { kind: "success", text: "Image saved" };
     if (op === "copy") return { kind: "success", text: "Image copied" };
+    if (op === "delete") return { kind: "success", text: "Image deleted" };
     if (op === "save-all") {
       const count = response.count ?? 0;
       return { kind: "success", text: count === 1 ? "Saved 1 image" : `Saved ${count} images` };
@@ -190,4 +269,44 @@ function baseOutcome(op: ImageActionOp, response: ImageActionResponse): ActionOu
 /** The same outcome for a call that threw before main answered. */
 export function thrownOutcome(op: ImageActionOp): ActionOutcome {
   return { kind: "error", text: FAILED[op] };
+}
+
+export type ViewerCompareMode = "slider" | "side-by-side";
+
+/** Default second image for Compare mode: the previous image, or the next image when on the first. */
+export function defaultCompareIndex(active: number, count: number): number | null {
+  if (count < 2) return null;
+  const clamped = Math.max(0, Math.min(count - 1, active));
+  return clamped > 0 ? clamped - 1 : 1;
+}
+
+/** Resolves a valid comparison target distinct from `active`, or null when fewer than 2 images exist. */
+export function resolveCompareIndex(active: number, current: number | null, count: number): number | null {
+  if (count < 2) return null;
+  const clampedActive = Math.max(0, Math.min(count - 1, active));
+  if (current !== null && current >= 0 && current < count && current !== clampedActive) return current;
+  return defaultCompareIndex(clampedActive, count);
+}
+
+export function clampSplitPercent(value: number): number {
+  if (!Number.isFinite(value)) return 50;
+  return Math.max(0, Math.min(100, value));
+}
+
+/**
+ * Index of the adjacent remaining image after deleting `deletedAssetId` from `items` while viewing `active`.
+ * Prefers the next surviving image, falling back to the previous surviving image, or null if none remain.
+ */
+export function adjacentIndexAfterAssetDelete(
+  items: readonly Pick<GalleryItem, "assetId">[],
+  active: number,
+  deletedAssetId: string,
+): number | null {
+  for (let index = active + 1; index < items.length; index += 1) {
+    if (items[index]!.assetId !== deletedAssetId) return index;
+  }
+  for (let index = active - 1; index >= 0; index -= 1) {
+    if (items[index]!.assetId !== deletedAssetId) return index;
+  }
+  return null;
 }

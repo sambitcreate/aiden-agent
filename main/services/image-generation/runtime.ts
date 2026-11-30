@@ -15,8 +15,13 @@ import {
   type ImagesOptions,
   type Models,
   type MutableModels,
+  type Usage,
 } from "@earendil-works/pi-ai";
 import { openrouterImagesApi } from "@earendil-works/pi-ai/api/openrouter-images.lazy";
+import {
+  IMAGE_ASPECT_RATIOS,
+  type ImageAspectRatio,
+} from "../../../renderer/shared/image-generation/aspect-ratio.js";
 import {
   curatedImageModels,
   inferImageModelMaker,
@@ -26,6 +31,7 @@ import {
   IMAGE_GENERATION_LIMITS,
   IMAGE_GENERATION_PROVIDER_IDS,
   IMAGE_GENERATION_PROVIDER_NAMES,
+  MAX_IMAGE_REFERENCES,
   REPLICATE_REFERENCE_FIELDS,
   type ImageCatalogEntry,
   type ImageGenerationAddCustomModelRequest,
@@ -42,10 +48,17 @@ import {
   replicateReferenceMode,
 } from "../../../renderer/shared/image-generation/types.js";
 import { DEFAULT_IMAGE_MODEL } from "../../../renderer/shared/images/schema.js";
-import { requestedAspectRatio } from "./adapter-core.js";
+import {
+  parseResolutionTier,
+  requestedAspectRatio,
+  requestedImageParams,
+  resolveTimeoutMs,
+} from "./adapter-core.js";
 import { createImageCredentialView } from "./credential-view.js";
 import { CatalogFetchError, fetchImageModels, IMAGE_CATALOG_FETCH_TIMEOUT_MS } from "./catalog-fetch.js";
 import { FAL_IMAGES_API, falImagesApi } from "./fal-images.js";
+import { GOOGLE_API_BASE, GOOGLE_IMAGES_API, googleImagesApi } from "./google-images.js";
+import { OPENAI_API_BASE, OPENAI_IMAGES_API, openaiImagesApi } from "./openai-images.js";
 import { REPLICATE_API_BASE, REPLICATE_IMAGES_API, replicateImagesApi } from "./replicate-images.js";
 import {
   isValidImageModelId,
@@ -64,7 +77,11 @@ export const IMAGE_GENERATION_ENV_VARS: Readonly<Record<ImageGenerationProviderI
   openrouter: "AIDEN_IMAGE_OPENROUTER_API_KEY",
   replicate: "AIDEN_IMAGE_REPLICATE_API_TOKEN",
   fal: "AIDEN_IMAGE_FAL_KEY",
+  google: "AIDEN_IMAGE_GEMINI_API_KEY",
+  openai: "AIDEN_IMAGE_OPENAI_API_KEY",
 };
+
+const IMAGEN_ASPECT_RATIOS: readonly ImageAspectRatio[] = ["1:1", "16:9", "9:16", "4:3", "3:4"];
 
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 const FAL_BASE_URL = "https://queue.fal.run";
@@ -158,7 +175,8 @@ export function openRouterEntry(model: ImageModel<ImageApi>): ImageCatalogEntry 
   };
 }
 
-function maxReferences(adapter: ImageModelAdapter): number | undefined {
+function maxReferences(entry: ImageCatalogEntry): number | undefined {
+  const { adapter } = entry;
   if (adapter.kind === "replicate") {
     const mode = replicateReferenceMode(adapter);
     if (!mode) return undefined;
@@ -168,13 +186,21 @@ function maxReferences(adapter: ImageModelAdapter): number | undefined {
     if (!adapter.editEndpoint) return undefined;
     return adapter.referenceField === "image_url" ? 1 : adapter.maxReferences ?? 4;
   }
+  if (adapter.kind === "google") {
+    if (!entry.acceptsReferenceImages || adapter.mode !== "gemini") return undefined;
+    return adapter.maxReferences ?? MAX_IMAGE_REFERENCES;
+  }
+  if (adapter.kind === "openai") {
+    if (!entry.acceptsReferenceImages || adapter.family !== "gpt-image") return undefined;
+    return adapter.maxReferences ?? MAX_IMAGE_REFERENCES;
+  }
   return undefined;
 }
 
 function piModel(entry: ImageCatalogEntry, bundled?: ImageModel<ImageApi>): ImageModel<ImageApi> {
   // Register the same display name Settings shows, so every surface agrees.
   if (bundled) return bundled.name === entry.name ? bundled : { ...bundled, name: entry.name };
-  const max = maxReferences(entry.adapter);
+  const max = maxReferences(entry);
   const base = {
     type: "image" as const,
     id: entry.id,
@@ -189,6 +215,17 @@ function piModel(entry: ImageCatalogEntry, bundled?: ImageModel<ImageApi>): Imag
   }
   if (entry.adapter.kind === "fal") {
     return { ...base, api: FAL_IMAGES_API, baseUrl: FAL_BASE_URL, output: ["image"] };
+  }
+  if (entry.adapter.kind === "google") {
+    return {
+      ...base,
+      api: GOOGLE_IMAGES_API,
+      baseUrl: GOOGLE_API_BASE,
+      output: entry.adapter.mode === "gemini" ? ["image", "text"] : ["image"],
+    };
+  }
+  if (entry.adapter.kind === "openai") {
+    return { ...base, api: OPENAI_IMAGES_API, baseUrl: OPENAI_API_BASE, output: ["image"] };
   }
   return {
     ...base,
@@ -238,16 +275,22 @@ export function customEntry(request: ImageGenerationAddCustomModelRequest): Imag
         ? "Enter a Replicate model as owner/name."
         : provider === "fal"
           ? "Enter a fal endpoint id such as fal-ai/flux/schnell."
-          : "Enter an OpenRouter model id such as vendor/model.",
+          : provider === "google"
+            ? "Enter a Google Gemini or Imagen model id such as gemini-2.5-flash-image."
+            : provider === "openai"
+              ? "Enter an OpenAI image model id such as gpt-image-1."
+              : "Enter an OpenRouter model id such as vendor/model.",
     );
   }
   const name = request.name?.trim() || id;
   if (name.length > IMAGE_GENERATION_LIMITS.maxModelNameLength) throw invalidRequest("That name is too long.");
   const maker = inferImageModelMaker(provider, id);
   let adapter: ImageModelAdapter;
+  let acceptsReferenceImages = false;
   if (provider === "openrouter") {
     if (request.referenceField !== undefined || request.editEndpoint !== undefined) throw invalidRequest();
     adapter = { kind: "openrouter" };
+    acceptsReferenceImages = request.acceptsReferenceImages === true;
   } else if (provider === "replicate") {
     if (request.editEndpoint !== undefined || request.acceptsReferenceImages !== undefined) throw invalidRequest();
     const field = request.referenceField;
@@ -255,6 +298,25 @@ export function customEntry(request: ImageGenerationAddCustomModelRequest): Imag
       throw invalidRequest("Choose a supported reference image field.");
     }
     adapter = { kind: "replicate", ...(field ? { referenceField: field as ReplicateReferenceField } : {}) };
+  } else if (provider === "google") {
+    if (request.referenceField !== undefined || request.editEndpoint !== undefined) throw invalidRequest();
+    const mode = /^imagen-/iu.test(id) ? "imagen" : "gemini";
+    acceptsReferenceImages = mode === "gemini" && request.acceptsReferenceImages === true;
+    adapter = {
+      kind: "google",
+      mode,
+      ...(acceptsReferenceImages ? { maxReferences: MAX_IMAGE_REFERENCES } : {}),
+      aspectRatios: mode === "imagen" ? IMAGEN_ASPECT_RATIOS : IMAGE_ASPECT_RATIOS,
+    };
+  } else if (provider === "openai") {
+    if (request.referenceField !== undefined || request.editEndpoint !== undefined) throw invalidRequest();
+    const family = /^dall-e-/iu.test(id) ? "dall-e-3" : "gpt-image";
+    acceptsReferenceImages = family === "gpt-image" && request.acceptsReferenceImages === true;
+    adapter = {
+      kind: "openai",
+      family,
+      ...(acceptsReferenceImages ? { maxReferences: MAX_IMAGE_REFERENCES } : {}),
+    };
   } else {
     if (request.acceptsReferenceImages !== undefined) throw invalidRequest();
     const edit = request.editEndpoint?.trim();
@@ -275,7 +337,7 @@ export function customEntry(request: ImageGenerationAddCustomModelRequest): Imag
     id,
     name,
     ...(maker ? { maker } : {}),
-    acceptsReferenceImages: provider === "openrouter" ? request.acceptsReferenceImages === true : false,
+    acceptsReferenceImages,
     adapter,
   });
 }
@@ -301,27 +363,67 @@ export function explainAspectRatioRejection(
 }
 
 /**
- * Translate Aiden's provider-neutral `metadata.aspectRatio` for the provider.
- * Replicate and fal adapters read the metadata themselves (and send it only
- * where the model supports it). OpenRouter's Pi adapter has no option for it,
- * so it is added to the outgoing body as `image_config.aspect_ratio`, which
- * OpenRouter forwards to models that support it and ignores otherwise.
+ * Translate Aiden's provider-neutral `metadata` parameters for the provider.
+ * Replicate, fal, Google Gemini and OpenAI adapters read the metadata
+ * themselves. OpenRouter's Pi adapter has no options for them, so supported
+ * parameters (`image_config.aspect_ratio`, `image_config.image_size`, `seed`)
+ * are added to the outgoing body and an explicit timeout ceiling is applied.
  */
-export function imageRequestOptions(provider: string, options: ImagesOptions | undefined): ImagesOptions | undefined {
-  const aspectRatio = requestedAspectRatio(options);
-  if (provider !== "openrouter" || !aspectRatio) return options;
+export function imageRequestOptions(
+  provider: string,
+  options: ImagesOptions | undefined,
+  attemptIndex = 0,
+): ImagesOptions | undefined {
+  if (provider !== "openrouter") return options;
+  const params = requestedImageParams(options);
+  const timeoutMs = resolveTimeoutMs(options);
+  const imageSize = parseResolutionTier(params.resolution);
+  const seed = params.seed !== undefined ? params.seed + attemptIndex : undefined;
+  const hasPayloadPatch = params.aspectRatio !== undefined || imageSize !== undefined || seed !== undefined;
+  if (!hasPayloadPatch) {
+    return options?.timeoutMs !== undefined ? options : { ...options, timeoutMs };
+  }
   const callerOnPayload = options?.onPayload;
   return {
     ...options,
+    timeoutMs,
     onPayload: async (payload, model) => {
       const replaced = await callerOnPayload?.(payload, model);
       const body = (replaced === undefined ? payload : replaced) as Record<string, unknown> | null;
       if (body === null || typeof body !== "object" || Array.isArray(body)) return replaced;
-      const imageConfig =
-        body.image_config !== null && typeof body.image_config === "object" && !Array.isArray(body.image_config)
-          ? (body.image_config as Record<string, unknown>)
-          : {};
-      return { ...body, image_config: { ...imageConfig, aspect_ratio: aspectRatio } };
+      const next: Record<string, unknown> = { ...body };
+      if (params.aspectRatio !== undefined || imageSize !== undefined) {
+        const imageConfig =
+          body.image_config !== null && typeof body.image_config === "object" && !Array.isArray(body.image_config)
+            ? (body.image_config as Record<string, unknown>)
+            : {};
+        next.image_config = {
+          ...imageConfig,
+          ...(params.aspectRatio !== undefined ? { aspect_ratio: params.aspectRatio } : {}),
+          ...(imageSize !== undefined ? { image_size: imageSize } : {}),
+        };
+      }
+      if (seed !== undefined) next.seed = seed;
+      return next;
+    },
+  };
+}
+
+function mergeUsage(first: Usage | undefined, second: Usage | undefined): Usage | undefined {
+  if (!first) return second;
+  if (!second) return first;
+  return {
+    input: first.input + second.input,
+    output: first.output + second.output,
+    cacheRead: first.cacheRead + second.cacheRead,
+    cacheWrite: first.cacheWrite + second.cacheWrite,
+    totalTokens: first.totalTokens + second.totalTokens,
+    cost: {
+      input: first.cost.input + second.cost.input,
+      output: first.cost.output + second.cost.output,
+      cacheRead: first.cost.cacheRead + second.cost.cacheRead,
+      cacheWrite: first.cost.cacheWrite + second.cost.cacheWrite,
+      total: first.cost.total + second.cost.total,
     },
   };
 }
@@ -375,8 +477,66 @@ export class ImageGenerationRuntime {
             timestamp: Date.now(),
           };
         }
-        const result = await native.generateImages(registered, context, imageRequestOptions(registered.provider, options));
-        return explainAspectRatioRejection(registered.provider, options, result);
+        const first = await native.generateImages(registered, context, imageRequestOptions(registered.provider, options, 0));
+        const requestedCount = requestedImageParams(options).count ?? 1;
+        if (registered.provider !== "openrouter" || requestedCount <= 1 || first.stopReason !== "stop") {
+          return explainAspectRatioRejection(registered.provider, options, first);
+        }
+        const combinedOutput = [...first.output];
+        let imageCount = combinedOutput.filter((item) => item.type === "image").length;
+        let combinedUsage = first.usage;
+        // Follow-up calls in a single OpenRouter multi-image batch omit
+        // `transformHeaders` so single-request caller claims are not charged twice.
+        const followUpOptions = options
+          ? (() => {
+              const { transformHeaders: _claimOnce, ...rest } = options;
+              return rest;
+            })()
+          : undefined;
+        for (let attempt = 1; attempt < requestedCount && imageCount < requestedCount; attempt += 1) {
+          if (options?.signal?.aborted) {
+            return {
+              ...first,
+              output: [],
+              stopReason: "aborted",
+              errorMessage: "Image generation was cancelled.",
+              ...(combinedUsage ? { usage: combinedUsage } : {}),
+            };
+          }
+          const next = await native.generateImages(
+            registered,
+            context,
+            imageRequestOptions(registered.provider, followUpOptions, attempt),
+          );
+          combinedUsage = mergeUsage(combinedUsage, next.usage);
+          if (next.stopReason === "aborted" || options?.signal?.aborted) {
+            return {
+              ...next,
+              output: [],
+              stopReason: "aborted",
+              errorMessage: "Image generation was cancelled.",
+              ...(combinedUsage ? { usage: combinedUsage } : {}),
+            };
+          }
+          if (next.stopReason !== "stop") {
+            if (imageCount > 0) break;
+            return explainAspectRatioRejection(registered.provider, options, {
+              ...next,
+              ...(combinedUsage ? { usage: combinedUsage } : {}),
+            });
+          }
+          for (const item of next.output) {
+            if (item.type === "image" && imageCount < requestedCount) {
+              combinedOutput.push(item);
+              imageCount += 1;
+            }
+          }
+        }
+        return {
+          ...first,
+          output: combinedOutput,
+          ...(combinedUsage ? { usage: combinedUsage } : {}),
+        };
       },
     };
   }
@@ -548,6 +708,36 @@ export class ImageGenerationRuntime {
         },
       });
     }
+    if (provider === "google") {
+      return createProvider({
+        ...common,
+        baseUrl: GOOGLE_API_BASE,
+        images: {
+          [GOOGLE_IMAGES_API]: googleImagesApi({
+            ...adapterDeps,
+            metadata: (id) => {
+              const adapter = this.adapterFor("google", id);
+              return adapter?.kind === "google" ? adapter : undefined;
+            },
+          }),
+        },
+      });
+    }
+    if (provider === "openai") {
+      return createProvider({
+        ...common,
+        baseUrl: OPENAI_API_BASE,
+        images: {
+          [OPENAI_IMAGES_API]: openaiImagesApi({
+            ...adapterDeps,
+            metadata: (id) => {
+              const adapter = this.adapterFor("openai", id);
+              return adapter?.kind === "openai" ? adapter : undefined;
+            },
+          }),
+        },
+      });
+    }
     return createProvider({ ...common, baseUrl: OPENROUTER_BASE_URL, images: { "openrouter-images": openrouterImagesApi() } });
   }
 
@@ -601,7 +791,7 @@ export class ImageGenerationRuntime {
           key: { ...keys[id] },
           fetchedAt: fetched?.fetchedAt ?? null,
           fetchedCount: fetched?.models.length ?? 0,
-          fetchRequiresKey: id === "replicate",
+          fetchRequiresKey: id === "replicate" || id === "google" || id === "openai",
         };
       }),
     );

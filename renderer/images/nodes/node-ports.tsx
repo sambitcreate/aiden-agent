@@ -34,40 +34,64 @@ export function NodePorts({ type }: { type: ImageNodeType }) {
   const onKeyDown = usePortKeys();
   return (
     <>
-      {definition.inputs.map((port, index) => (
-        <Handle
-          key={`in-${port.id}`}
-          id={port.id}
-          type="target"
-          position={Position.Left}
-          className="image-port"
-          data-kind={port.kind}
-          role="button"
-          tabIndex={0}
-          aria-label={`${port.label} input`}
-          aria-keyshortcuts="Enter Space Escape"
-          title={port.label}
-          onKeyDown={onKeyDown}
-          style={{ top: FIRST_PORT_TOP + index * PORT_GAP }}
-        />
-      ))}
-      {definition.outputs.map((port, index) => (
-        <Handle
-          key={`out-${port.id}`}
-          id={port.id}
-          type="source"
-          position={Position.Right}
-          className="image-port"
-          data-kind={port.kind}
-          role="button"
-          tabIndex={0}
-          aria-label={`${port.label} output`}
-          aria-keyshortcuts="Enter Space Escape"
-          title={port.label}
-          onKeyDown={onKeyDown}
-          style={{ top: FIRST_PORT_TOP + index * PORT_GAP }}
-        />
-      ))}
+      {definition.inputs.map((port, index) => {
+        const top = FIRST_PORT_TOP + index * PORT_GAP;
+        return (
+          <div key={`in-${port.id}`} className="contents">
+            <Handle
+              id={port.id}
+              type="target"
+              position={Position.Left}
+              className="image-port"
+              data-kind={port.kind}
+              role="button"
+              tabIndex={0}
+              aria-label={`${port.label} input`}
+              aria-keyshortcuts="Enter Space Escape"
+              title={port.label}
+              onKeyDown={onKeyDown}
+              style={{ top }}
+            />
+            <span
+              aria-hidden="true"
+              className="node-handle-label node-handle-label-in"
+              data-kind={port.kind}
+              style={{ top }}
+            >
+              {port.label}
+            </span>
+          </div>
+        );
+      })}
+      {definition.outputs.map((port, index) => {
+        const top = FIRST_PORT_TOP + index * PORT_GAP;
+        return (
+          <div key={`out-${port.id}`} className="contents">
+            <Handle
+              id={port.id}
+              type="source"
+              position={Position.Right}
+              className="image-port"
+              data-kind={port.kind}
+              role="button"
+              tabIndex={0}
+              aria-label={`${port.label} output`}
+              aria-keyshortcuts="Enter Space Escape"
+              title={port.label}
+              onKeyDown={onKeyDown}
+              style={{ top }}
+            />
+            <span
+              aria-hidden="true"
+              className="node-handle-label node-handle-label-out"
+              data-kind={port.kind}
+              style={{ top }}
+            >
+              {port.label}
+            </span>
+          </div>
+        );
+      })}
     </>
   );
 }

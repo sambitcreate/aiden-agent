@@ -86,6 +86,31 @@ export const ANALYTICS_EVENTS = {
   design_mode_exited: {},
   design_mode_declined: {},
   design_comments_sent: { count_bucket: enumProp(...COUNT_BUCKETS) },
+  // Create Images studio. Strictly anonymous enums and buckets: never prompts,
+  // file paths, workflow titles or model names.
+  create_images_opened: {},
+  create_images_workflow_created: {
+    template: enumProp(
+      "blank",
+      "starter",
+      "img2img-edit",
+      "prompt-enhancer",
+      "ab-model-compare",
+      "prompt-batch-sweep",
+      "annotate-and-edit",
+      "custom",
+    ),
+  },
+  create_images_run_started: {
+    scope: enumProp("all", "from-node", "node-only", "group"),
+    node_count_bucket: enumProp(...COUNT_BUCKETS),
+  },
+  create_images_run_completed: {
+    outcome: enumProp("succeeded", "partial", "failed", "cancelled", "interrupted"),
+  },
+  create_images_imported: {
+    source: enumProp("archive", "workflow-json", "chat"),
+  },
   browser_element_grabbed: {
     kind: enumProp("react", "dom"),
     source: enumProp("toolbar", "shortcut"),

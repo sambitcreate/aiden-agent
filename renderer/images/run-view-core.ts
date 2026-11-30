@@ -9,6 +9,7 @@ import type {
   RunSummary,
 } from "../shared/images/run-types";
 import type { GraphIssue } from "../shared/images/ipc-types";
+import type { WorkflowDocV1 } from "../shared/images/schema";
 
 export function acceptSnapshot(current: RunSnapshot | null, next: RunSnapshot): RunSnapshot {
   if (!current) return next;
@@ -53,6 +54,171 @@ export function attemptDetail(attempt: AttemptSnapshot): string | null {
     default:
       return null;
   }
+}
+
+export interface NodeAttemptSummary {
+  status: { label: string; tone: "gray" | "blue" | "green" | "red" | "warning" };
+  detail: string | null;
+  representative: AttemptSnapshot;
+}
+
+/** Groups all snapshot attempts for each node in variant order so multi-variant fan-out is preserved. */
+export function groupAttemptsByNode(
+  attempts: readonly AttemptSnapshot[],
+): Map<string, readonly AttemptSnapshot[]> {
+  const grouped = new Map<string, AttemptSnapshot[]>();
+  for (const attempt of attempts) {
+    const bucket = grouped.get(attempt.nodeId);
+    if (bucket) bucket.push(attempt);
+    else grouped.set(attempt.nodeId, [attempt]);
+  }
+  for (const bucket of grouped.values()) {
+    if (bucket.length > 1) {
+      bucket.sort((left, right) => left.variant - right.variant);
+    }
+  }
+  return grouped;
+}
+
+/**
+ * Summarizes one or more variant attempts for a single node (e.g. Prompt List fan-out).
+ * Single-variant nodes match `attemptStatus`/`attemptDetail` directly; multi-variant nodes
+ * prioritize active progress (`running`), then errors (`failed`), then stops/interruptions,
+ * then completed counts (`2/4 done`).
+ */
+export function summarizeNodeAttempts(
+  attempts: readonly AttemptSnapshot[],
+): NodeAttemptSummary | null {
+  if (attempts.length === 0) return null;
+  if (attempts.length === 1) {
+    const only = attempts[0]!;
+    return {
+      status: attemptStatus(only),
+      detail: attemptDetail(only),
+      representative: only,
+    };
+  }
+
+  const total = attempts.length;
+  const running: AttemptSnapshot[] = [];
+  const failed: AttemptSnapshot[] = [];
+  const interrupted: AttemptSnapshot[] = [];
+  const cancelled: AttemptSnapshot[] = [];
+  const succeeded: AttemptSnapshot[] = [];
+  const queued: AttemptSnapshot[] = [];
+  const skipped: AttemptSnapshot[] = [];
+
+  for (const attempt of attempts) {
+    switch (attempt.state) {
+      case "running":
+        running.push(attempt);
+        break;
+      case "failed":
+        failed.push(attempt);
+        break;
+      case "interrupted":
+        interrupted.push(attempt);
+        break;
+      case "cancelled":
+        cancelled.push(attempt);
+        break;
+      case "succeeded":
+        succeeded.push(attempt);
+        break;
+      case "queued":
+        queued.push(attempt);
+        break;
+      case "skipped":
+        skipped.push(attempt);
+        break;
+    }
+  }
+
+  const doneCount = succeeded.length;
+  const pickBilledFirst = (list: readonly AttemptSnapshot[]) =>
+    list.find((entry) => entry.mayHaveBeenBilled) ?? list[0]!;
+
+  if (running.length > 0) {
+    const submitted = running.find((entry) => entry.submittedAt !== undefined);
+    const representative = submitted ?? running[0]!;
+    const verb = submitted ? "Generating" : "Starting";
+    return {
+      status: { label: `${verb} · ${doneCount}/${total} done`, tone: "blue" },
+      detail: failed.length > 0 ? attemptDetail(failed[0]!) : null,
+      representative,
+    };
+  }
+
+  if (failed.length > 0) {
+    const representative = failed.find((entry) => entry.errorMessage) ?? failed[0]!;
+    const label =
+      doneCount > 0
+        ? `${doneCount}/${total} done · ${failed.length} failed`
+        : `${failed.length}/${total} failed`;
+    return {
+      status: { label, tone: "red" },
+      detail: attemptDetail(representative),
+      representative,
+    };
+  }
+
+  if (interrupted.length > 0) {
+    const representative = pickBilledFirst(interrupted);
+    const label =
+      doneCount > 0
+        ? `${doneCount}/${total} done · Interrupted`
+        : `Interrupted · ${doneCount}/${total} done`;
+    return {
+      status: { label, tone: "warning" },
+      detail: attemptDetail(representative),
+      representative,
+    };
+  }
+
+  if (cancelled.length > 0) {
+    const representative = pickBilledFirst(cancelled);
+    const label =
+      doneCount > 0
+        ? `${doneCount}/${total} done · Stopped`
+        : `Stopped · ${doneCount}/${total} done`;
+    return {
+      status: { label, tone: "warning" },
+      detail: attemptDetail(representative),
+      representative,
+    };
+  }
+
+  if (queued.length > 0 && doneCount > 0) {
+    return {
+      status: { label: `Waiting · ${doneCount}/${total} done`, tone: "blue" },
+      detail: null,
+      representative: queued[0]!,
+    };
+  }
+
+  if (doneCount > 0) {
+    const notable = succeeded.find((entry) => entry.cancelRequested || entry.truncated) ?? succeeded[succeeded.length - 1]!;
+    return {
+      status: { label: `${doneCount}/${total} done`, tone: "green" },
+      detail: attemptDetail(notable),
+      representative: notable,
+    };
+  }
+
+  if (queued.length > 0) {
+    return {
+      status: { label: `Waiting · 0/${total}`, tone: "gray" },
+      detail: null,
+      representative: queued[0]!,
+    };
+  }
+
+  const firstSkipped = skipped[0]!;
+  return {
+    status: { label: `Skipped · 0/${total}`, tone: "gray" },
+    detail: attemptDetail(firstSkipped),
+    representative: firstSkipped,
+  };
 }
 
 export function requestCountLabel(count: number): string {
@@ -125,6 +291,8 @@ export function scopeNote(scope: RunScope): string | null {
       return "This node and everything after it will run. Earlier nodes reuse their images.";
     case "node-only":
       return `Only this node will run. Nodes after it keep their previous images and show ${STALE_LABEL} until you run them.`;
+    case "group":
+      return "Only the nodes inside this group will run. Earlier nodes outside it reuse their images.";
   }
 }
 
@@ -147,8 +315,91 @@ export function outputsForNode(
   latest: Readonly<Record<string, readonly OutputRef[]>>,
   nodeId: string,
 ): readonly OutputRef[] {
-  const current = snapshot?.attempts.find((attempt) => attempt.nodeId === nodeId && attempt.state === "succeeded" && attempt.output.length > 0);
-  return current?.output ?? ownValue(latest, nodeId) ?? [];
+  if (snapshot) {
+    const succeeded = snapshot.attempts
+      .filter((attempt) => attempt.nodeId === nodeId && attempt.state === "succeeded" && attempt.output.length > 0)
+      .sort((left, right) => left.variant - right.variant);
+    if (succeeded.length > 0) {
+      return succeeded.length === 1 ? succeeded[0]!.output : succeeded.flatMap((attempt) => attempt.output);
+    }
+  }
+  return ownValue(latest, nodeId) ?? [];
+}
+
+export interface ResolvedInputImage {
+  assetId: string;
+  url?: string;
+  width?: number;
+  height?: number;
+}
+
+/**
+ * Resolves the latest available image connected into `nodeId`'s `portId` (e.g. `imageA` / `imageB`
+ * on Image Compare, or `source` on Annotation), traversing Image Input, Annotation, and Generate Image nodes.
+ */
+export function resolveInputImageForPort(
+  doc: Pick<WorkflowDocV1, "nodes" | "edges">,
+  nodeId: string,
+  portId: string,
+  outputsFor: (sourceNodeId: string) => readonly OutputRef[],
+  assetUrls: Readonly<Record<string, string>>,
+  visited: Set<string> = new Set(),
+): ResolvedInputImage | null {
+  const visitKey = `${nodeId}\u0000${portId}`;
+  if (visited.has(visitKey)) return null;
+  visited.add(visitKey);
+
+  const edge = doc.edges.find((candidate) => candidate.target === nodeId && candidate.targetPort === portId);
+  if (!edge) return null;
+  const source = doc.nodes.find((candidate) => candidate.id === edge.source);
+  if (!source) return null;
+
+  if (source.type === "image-input") {
+    if (!source.data.assetId) return null;
+    return { assetId: source.data.assetId, url: ownValue(assetUrls, source.data.assetId) };
+  }
+  if (source.type === "annotation") {
+    if (source.data.annotatedAssetId) {
+      return { assetId: source.data.annotatedAssetId, url: ownValue(assetUrls, source.data.annotatedAssetId) };
+    }
+    return resolveInputImageForPort(doc, source.id, "source", outputsFor, assetUrls, visited);
+  }
+  const outputs = outputsFor(source.id);
+  const first = outputs[0];
+  if (!first) return null;
+  return {
+    assetId: first.assetId,
+    url: ownValue(assetUrls, first.assetId),
+    width: first.width,
+    height: first.height,
+  };
+}
+
+export const RUN_CONFIRMATION_STORAGE_KEY = "aiden.createImages.runConfirmation";
+export const LARGE_BATCH_CONFIRM_THRESHOLD = 8;
+
+export type RunConfirmationMode = "instant" | "large-batch" | "always";
+
+export function parseRunConfirmationMode(value: unknown): RunConfirmationMode {
+  if (value === "large-batches") return "large-batch";
+  if (value === "always" || value === "large-batch" || value === "instant") return value;
+  return "instant";
+}
+
+export function readRunConfirmationMode(storage?: Pick<Storage, "getItem"> | null): RunConfirmationMode {
+  const source = storage !== undefined ? storage : typeof localStorage !== "undefined" ? localStorage : null;
+  if (!source) return "instant";
+  try {
+    return parseRunConfirmationMode(source.getItem(RUN_CONFIRMATION_STORAGE_KEY));
+  } catch {
+    return "instant";
+  }
+}
+
+export function shouldConfirmRun(mode: RunConfirmationMode, totalRequests: number): boolean {
+  if (mode === "always") return true;
+  if (mode === "large-batch") return totalRequests > LARGE_BATCH_CONFIRM_THRESHOLD;
+  return false;
 }
 
 export const START_ERROR_MESSAGES: Record<"expired" | "stale" | "model-unavailable" | "too-many-runs", string> = {

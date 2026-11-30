@@ -2,13 +2,30 @@
 // repaired. There is no migration code: v1 is the only schema that has shipped.
 import { hasExactKeys, isRecord } from "../../shared/guards.js";
 import {
+  ANNOTATION_MODES,
   IMAGE_ASSET_ID_PATTERN,
+  IMAGE_COMPARE_MODES,
   IMAGE_NODE_TYPES,
+  IMAGE_OUTPUT_FORMATS,
   IMAGE_WORKFLOW_ID_PATTERN,
   IMAGE_WORKFLOW_LIMITS as LIMITS,
+  LLM_PROMPT_PRESETS,
+  WORKFLOW_GROUP_COLORS,
+  type AnnotationMode,
+  type AnnotationNodeData,
+  type GenerateImageNodeData,
+  type GroupNodeData,
+  type ImageCompareMode,
+  type ImageCompareNodeData,
+  type ImageGenerationCount,
   type ImageModelRef,
+  type ImageOutputFormat,
+  type LlmPromptNodeData,
+  type LlmPromptPreset,
+  type PromptListNodeData,
   type WorkflowDocV1,
   type WorkflowEdge,
+  type WorkflowGroupColor,
   type WorkflowNode,
   type WorkflowNodeDimensions,
   type WorkflowPosition,
@@ -24,7 +41,7 @@ export function hasControlCharacter(value: string): boolean {
   }
   return false;
 }
-const PORT_ID = /^[a-z][a-z-]{0,31}$/u;
+const PORT_ID = /^[a-z][a-zA-Z0-9-]{0,31}$/u;
 
 function finiteIn(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
@@ -55,10 +72,10 @@ function position(value: unknown): WorkflowPosition | undefined {
     : undefined;
 }
 
-function dimensions(value: unknown): WorkflowNodeDimensions | undefined {
+function dimensions(value: unknown, maxSize: number = LIMITS.maxNodeSize): WorkflowNodeDimensions | undefined {
   if (!isRecord(value) || !hasExactKeys(value, ["width", "height"])) return undefined;
-  return finiteIn(value.width, LIMITS.minNodeSize, LIMITS.maxNodeSize) &&
-    finiteIn(value.height, LIMITS.minNodeSize, LIMITS.maxNodeSize)
+  return finiteIn(value.width, LIMITS.minNodeSize, maxSize) &&
+    finiteIn(value.height, LIMITS.minNodeSize, maxSize)
     ? { width: value.width, height: value.height }
     : undefined;
 }
@@ -88,20 +105,170 @@ function nodeData(type: WorkflowNode["type"], value: unknown): WorkflowNode["dat
       };
     }
     case "generate-image": {
-      if (!hasExactKeys(value, ["count"], ["model"]) || value.count !== 1) return undefined;
-      if (value.model === undefined) return { count: 1 };
-      const model = modelRef(value.model);
-      return model ? { model, count: 1 } : undefined;
+      if (
+        !hasExactKeys(value, [], [
+          "model",
+          "count",
+          "aspectRatio",
+          "resolution",
+          "seed",
+          "negativePrompt",
+          "guidanceScale",
+          "steps",
+          "outputFormat",
+          "quality",
+        ])
+      ) {
+        return undefined;
+      }
+      const count = value.count === undefined ? 1 : value.count;
+      if (!integerIn(count, LIMITS.minCount, LIMITS.maxCount)) return undefined;
+      let model: ImageModelRef | undefined;
+      if (value.model !== undefined) {
+        model = modelRef(value.model);
+        if (!model) return undefined;
+      }
+      if (value.aspectRatio !== undefined && !label(value.aspectRatio, LIMITS.maxParamLabelLength, false)) return undefined;
+      if (value.resolution !== undefined && !label(value.resolution, LIMITS.maxParamLabelLength, false)) return undefined;
+      if (value.seed !== undefined && !integerIn(value.seed, 0, LIMITS.maxSeed)) return undefined;
+      if (
+        value.negativePrompt !== undefined &&
+        (typeof value.negativePrompt !== "string" || Buffer.byteLength(value.negativePrompt, "utf8") > LIMITS.maxPromptBytes)
+      ) {
+        return undefined;
+      }
+      if (value.guidanceScale !== undefined && !finiteIn(value.guidanceScale, 0, LIMITS.maxGuidanceScale)) return undefined;
+      if (value.steps !== undefined && !integerIn(value.steps, LIMITS.minSteps, LIMITS.maxSteps)) return undefined;
+      if (value.outputFormat !== undefined && !(IMAGE_OUTPUT_FORMATS as readonly unknown[]).includes(value.outputFormat)) {
+        return undefined;
+      }
+      if (value.quality !== undefined && !label(value.quality, LIMITS.maxParamLabelLength, false)) return undefined;
+      const data: GenerateImageNodeData = {
+        ...(model ? { model } : {}),
+        count: count as ImageGenerationCount,
+        ...(value.aspectRatio !== undefined ? { aspectRatio: value.aspectRatio as string } : {}),
+        ...(value.resolution !== undefined ? { resolution: value.resolution as string } : {}),
+        ...(value.seed !== undefined ? { seed: value.seed as number } : {}),
+        ...(value.negativePrompt !== undefined ? { negativePrompt: value.negativePrompt as string } : {}),
+        ...(value.guidanceScale !== undefined ? { guidanceScale: value.guidanceScale as number } : {}),
+        ...(value.steps !== undefined ? { steps: value.steps as number } : {}),
+        ...(value.outputFormat !== undefined ? { outputFormat: value.outputFormat as ImageOutputFormat } : {}),
+        ...(value.quality !== undefined ? { quality: value.quality as string } : {}),
+      };
+      return data;
     }
     case "output":
       if (!hasExactKeys(value, [], ["label"])) return undefined;
       if (value.label !== undefined && !label(value.label, LIMITS.maxLabelLength)) return undefined;
       return value.label !== undefined ? { label: value.label as string } : {};
+    case "image-compare": {
+      if (!hasExactKeys(value, [], ["label", "mode"])) return undefined;
+      if (value.label !== undefined && !label(value.label, LIMITS.maxLabelLength)) return undefined;
+      if (value.mode !== undefined && !(IMAGE_COMPARE_MODES as readonly unknown[]).includes(value.mode)) {
+        return undefined;
+      }
+      const data: ImageCompareNodeData = {
+        ...(value.label !== undefined ? { label: value.label as string } : {}),
+        ...(value.mode !== undefined ? { mode: value.mode as ImageCompareMode } : {}),
+      };
+      return data;
+    }
+    case "annotation": {
+      if (!hasExactKeys(value, [], ["label", "annotatedAssetId", "strokesJson", "mode"])) return undefined;
+      if (value.label !== undefined && !label(value.label, LIMITS.maxLabelLength)) return undefined;
+      if (
+        value.annotatedAssetId !== undefined &&
+        !(typeof value.annotatedAssetId === "string" && IMAGE_ASSET_ID_PATTERN.test(value.annotatedAssetId))
+      ) {
+        return undefined;
+      }
+      if (
+        value.strokesJson !== undefined &&
+        (typeof value.strokesJson !== "string" || Buffer.byteLength(value.strokesJson, "utf8") > LIMITS.maxStrokesJsonBytes)
+      ) {
+        return undefined;
+      }
+      if (value.mode !== undefined && !(ANNOTATION_MODES as readonly unknown[]).includes(value.mode)) {
+        return undefined;
+      }
+      const data: AnnotationNodeData = {
+        ...(value.label !== undefined ? { label: value.label as string } : {}),
+        ...(value.annotatedAssetId !== undefined ? { annotatedAssetId: value.annotatedAssetId as string } : {}),
+        ...(value.strokesJson !== undefined ? { strokesJson: value.strokesJson as string } : {}),
+        ...(value.mode !== undefined ? { mode: value.mode as AnnotationMode } : {}),
+      };
+      return data;
+    }
+    case "llm-prompt": {
+      if (!hasExactKeys(value, [], ["systemPrompt", "preset", "model", "lastOutput"])) return undefined;
+      if (
+        value.systemPrompt !== undefined &&
+        (typeof value.systemPrompt !== "string" || Buffer.byteLength(value.systemPrompt, "utf8") > LIMITS.maxLlmSystemPromptBytes)
+      ) {
+        return undefined;
+      }
+      if (value.preset !== undefined && !(LLM_PROMPT_PRESETS as readonly unknown[]).includes(value.preset)) {
+        return undefined;
+      }
+      let model: ImageModelRef | undefined;
+      if (value.model !== undefined) {
+        model = modelRef(value.model);
+        if (!model) return undefined;
+      }
+      if (
+        value.lastOutput !== undefined &&
+        (typeof value.lastOutput !== "string" || Buffer.byteLength(value.lastOutput, "utf8") > LIMITS.maxLlmLastOutputBytes)
+      ) {
+        return undefined;
+      }
+      const data: LlmPromptNodeData = {
+        ...(value.systemPrompt !== undefined ? { systemPrompt: value.systemPrompt as string } : {}),
+        ...(value.preset !== undefined ? { preset: value.preset as LlmPromptPreset } : {}),
+        ...(model ? { model } : {}),
+        ...(value.lastOutput !== undefined ? { lastOutput: value.lastOutput as string } : {}),
+      };
+      return data;
+    }
+    case "prompt-list": {
+      if (!hasExactKeys(value, ["items"], ["label"])) return undefined;
+      if (!Array.isArray(value.items) || value.items.length < 1 || value.items.length > LIMITS.maxPromptListItems) {
+        return undefined;
+      }
+      const items: string[] = [];
+      for (const entry of value.items) {
+        if (typeof entry !== "string" || Buffer.byteLength(entry, "utf8") > LIMITS.maxPromptListItemBytes) {
+          return undefined;
+        }
+        items.push(entry);
+      }
+      if (value.label !== undefined && !label(value.label, LIMITS.maxLabelLength)) return undefined;
+      const data: PromptListNodeData = {
+        items,
+        ...(value.label !== undefined ? { label: value.label as string } : {}),
+      };
+      return data;
+    }
+    case "group": {
+      if (!hasExactKeys(value, [], ["label", "color", "collapsed", "locked"])) return undefined;
+      if (value.label !== undefined && !label(value.label, LIMITS.maxLabelLength)) return undefined;
+      if (value.color !== undefined && !(WORKFLOW_GROUP_COLORS as readonly unknown[]).includes(value.color)) {
+        return undefined;
+      }
+      if (value.collapsed !== undefined && typeof value.collapsed !== "boolean") return undefined;
+      if (value.locked !== undefined && typeof value.locked !== "boolean") return undefined;
+      const data: GroupNodeData = {
+        ...(value.label !== undefined ? { label: value.label as string } : {}),
+        ...(value.color !== undefined ? { color: value.color as WorkflowGroupColor } : {}),
+        ...(value.collapsed !== undefined ? { collapsed: value.collapsed } : {}),
+        ...(value.locked !== undefined ? { locked: value.locked } : {}),
+      };
+      return data;
+    }
   }
 }
 
 function node(value: unknown): WorkflowNode | undefined {
-  if (!isRecord(value) || !hasExactKeys(value, ["id", "type", "position", "data"], ["title", "dimensions"])) {
+  if (!isRecord(value) || !hasExactKeys(value, ["id", "type", "position", "data"], ["title", "dimensions", "parentId"])) {
     return undefined;
   }
   if (!opaqueId(value.id) || !(IMAGE_NODE_TYPES as readonly unknown[]).includes(value.type)) return undefined;
@@ -110,14 +277,17 @@ function node(value: unknown): WorkflowNode | undefined {
   const data = nodeData(type, value.data);
   if (!at || !data) return undefined;
   if (value.title !== undefined && !label(value.title, LIMITS.maxTitleLength)) return undefined;
-  const size = value.dimensions === undefined ? undefined : dimensions(value.dimensions);
+  const maxSize = type === "group" ? LIMITS.maxGroupSize : LIMITS.maxNodeSize;
+  const size = value.dimensions === undefined ? undefined : dimensions(value.dimensions, maxSize);
   if (value.dimensions !== undefined && !size) return undefined;
+  if (value.parentId !== undefined && !opaqueId(value.parentId)) return undefined;
   return {
     id: value.id,
     type,
     position: at,
     ...(value.title !== undefined ? { title: value.title as string } : {}),
     ...(size ? { dimensions: size } : {}),
+    ...(value.parentId !== undefined ? { parentId: value.parentId as string } : {}),
     data,
   } as WorkflowNode;
 }

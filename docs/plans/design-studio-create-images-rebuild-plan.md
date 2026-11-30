@@ -266,7 +266,7 @@ Rules:
     - The `aiden-asset:` protocol with document-bound grants (ported `asset-delivery-core.ts`), registered in the **same** `registerSchemesAsPrivileged` call as `aiden-genui:`.
   - **Chat visibility:** a `isUserVisibleChat()` / chat `owner` predicate that replaces the ten scattered `ASSISTANT_WORKSPACE_ID` exclusions.
   - **Tests:** npm suites (`test:chat-visibility`, `test:studio-foundation`, later `test:design-studio`, `test:create-images`) filed into the existing CI lanes; no new lanes (ADR-F).
-- [ ] **ADR-DS (Design Studio)**
+- [x] **ADR-DS (Design Studio)** *(superseded 2026-10-31 by Design mode)*
   - **Ownership:** a project is a first-class record that *owns* a hidden chat via the `owner` field, not a sentinel workspace.
   - **Storage:**
     - Project manifest JSON via `writeJsonAtomic`, one file per project.
@@ -282,7 +282,7 @@ Rules:
     - export-history store
     - handoff V2 journal and effect store (handoff reuses main's managed-worktree service later)
     - multi-file transactions until re-justified
-- [ ] **ADR-CI (Create Images)**
+- [x] **ADR-CI (Create Images)**
   - **Provider:**
     - Generate through **Pi image models** (`models.getAvailableOfType("image")`, `models.generateImages`), the same path as main's `generate_image` tool in `main/services/pi-model-tools.ts`. Any configured image-capable provider works (OpenRouter today).
     - All 59 bundled image models are OpenRouter's; bundled Google has none. `registerImagesApiProvider` only feeds Pi's standalone `generateImages()`, so direct Google needs a wrapped provider (as `concentrate-provider.ts` does), reusing the `main/services/tts/credentials.ts` saved-key / dedicated-key pattern (fails closed). **Deferred to CI-2** (owner has an OpenRouter key).
@@ -298,7 +298,7 @@ Rules:
     - renderer rate limits, the external workspace folder and Finder sync
     - decoder window and `sips`
     - stress routes and spike fixtures
-- [ ] Owner review and approval of the three ADRs (gate).
+- [x] Owner review and approval of the three ADRs (gate).
 - [x] Write `docs/plans/studio-foundation-tasks.md` (TDD task plan for Track F).
 
 **Exit:** the ADRs are approved, the Track F task plan exists, and `docs/plans/README.md` lists this plan as Active with Designer Mode marked superseded.
@@ -406,7 +406,9 @@ Rules:
 - **Consent:** sheet naming provider, model and request count.
 - **Restart:** marks in-flight attempts as interrupted.
 
-**Status (2026-10-08):** CI-1.1 to CI-1.9 are implemented. PR A is `feature/create-images-v2` (CI-1.1 to CI-1.7, including CI-1.6a), and PR B is `feature/create-images-v2-ui` (CI-1.8 and CI-1.9). The `createImages` flag defaults off. Both PRs merged as [#382](https://github.com/sambitcreate/aiden-agent/pull/382) and [#383](https://github.com/sambitcreate/aiden-agent/pull/383), and CI-1.10 (owner-attended live OpenRouter acceptance) passed on 2026-10-08.
+**Status (2026-10-08):** CI-1.1 to CI-1.9 are implemented. PR A is `feature/create-images-v2` (CI-1.1 to CI-1.7, including CI-1.6a), and PR B is `feature/create-images-v2-ui` (CI-1.8 and CI-1.9). Both PRs merged as [#382](https://github.com/sambitcreate/aiden-agent/pull/382) and [#383](https://github.com/sambitcreate/aiden-agent/pull/383), and CI-1.10 (owner-attended live OpenRouter acceptance) passed on 2026-10-08 (no standalone `create-images-ci-1-evidence.md` file was committed).
+
+**Status (2026-11-30):** Create Images CI-2, CI-3, and CI-4 are implemented and Create Images is **always on** (`AIDEN_EXPERIMENTAL_CREATE_IMAGES` removed): 9 node types (`prompt`, `prompt-list`, `llm-prompt`, `image-input`, `annotation`, `generate-image`, `image-compare`, `output`, `group`), 5 image providers (OpenRouter, Replicate, fal, Google Gemini, OpenAI), Templates Explorer, `.aiden-images` ZIP archive export/import and `.json` workflow import/export, All Images library and viewer, Chat ↔ Images bridge, **Settings → Create Images** (auto-save toggle, custom save folder, canvas navigation preset, run confirmation), **Settings → Storage** cleanup, onboarding bento tile + art, analytics events, built-in help, keyboard shortcuts, and in-flight image request confirmation on quit and onboarding reset.
 
 | Task | Deliverable | Port from `ref-create-images` |
 |---|---|---|

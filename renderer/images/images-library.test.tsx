@@ -100,6 +100,8 @@ test("All Images sections by day, and the search narrows by prompt, title or mod
   assert.equal(status(), "2 of 4 images");
   fireEvent.change(search, { target: { value: "hero" } });
   assert.deepEqual(tileNames(), ["Image 1 of 1, Product shots: white sneaker"]);
+  fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  assert.equal(tiles().length, 4);
 
   fireEvent.change(search, { target: { value: "nothing like this" } });
   assert.equal(tiles().length, 0);
@@ -318,4 +320,86 @@ test("the home keeps All Images selected across opening a workflow from it and c
   await act(async () => router.history.back());
   await waitFor(() => assert.equal(tab("All Images").getAttribute("aria-selected"), "true"));
   assert.equal(view(), "images");
+});
+
+test("All Images supports multi-select with Shift-click range, batch Save Selected, batch Delete Selected, and Escape/Done exit", async () => {
+  const log: string[] = [];
+  const deleted: string[] = [];
+  let refreshes = 0;
+  function MultiSelectHost() {
+    const [items, setItems] = React.useState(LIBRARY);
+    const actions: ImageActions = React.useMemo(
+      () => ({
+        ...fakeActions(log),
+        deleteImage: async (assetId) => {
+          deleted.push(assetId);
+          setItems((current) => current.filter((entry) => entry.assetId !== assetId));
+          return true;
+        },
+        deleteImages: async (assetIds) => {
+          deleted.push(...assetIds);
+          const removed = new Set(assetIds);
+          setItems((current) => current.filter((entry) => !removed.has(entry.assetId)));
+          return { deleted: [...assetIds], failed: 0 };
+        },
+      }),
+      [],
+    );
+    return (
+      <ImageLibrary
+        gallery={{
+          status: "ready",
+          items,
+          saveFolderLabel: "Pictures › Aiden",
+          refresh: () => {
+            refreshes += 1;
+          },
+        }}
+        actions={actions}
+        liveWorkflowIds={new Set(["wf-a", "wf-b"])}
+        onOpenWorkflow={() => undefined}
+        now={NOW}
+      />
+    );
+  }
+
+  render(<MultiSelectHost />);
+  // Enter multi-select mode.
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  assert.equal(status(), "0 selected");
+
+  // Click tile 0, then Shift+click tile 2 to select 0..2 (3 images).
+  fireEvent.click(tiles()[0]!);
+  assert.equal(status(), "1 selected");
+  fireEvent.click(tiles()[2]!, { shiftKey: true });
+  assert.equal(status(), "3 selected");
+
+  // Batch Save Selected calls saveAll with the 3 selected assets.
+  fireEvent.click(screen.getByRole("button", { name: "Save Selected…" }));
+  assert.deepEqual(log, ["save-all:3:abc"]);
+
+  // Batch Delete Selected confirms via AlertDialog and removes the 3 items.
+  fireEvent.click(screen.getByRole("button", { name: "Delete Selected…" }));
+  const dialog = await screen.findByRole("alertdialog");
+  assert.ok(within(dialog).getByText("Delete 3 images?"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+  await waitFor(() => assert.equal(deleted.length, 3));
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog"), null));
+  assert.equal(tiles().length, 1);
+  assert.ok(refreshes >= 1);
+
+  // Escape exits select mode cleanly.
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  await waitFor(() => assert.equal(status(), "1 image"));
+  assert.ok(screen.getByRole("button", { name: "Select" }));
+
+  // Context menu Delete Image confirms and deletes the remaining image.
+  fireEvent.contextMenu(tiles()[0]!);
+  const menu = await screen.findByRole("menu");
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Delete Image" }));
+  const confirmSingle = await screen.findByRole("alertdialog");
+  assert.ok(within(confirmSingle).getByText("Delete image?"));
+  fireEvent.click(within(confirmSingle).getByRole("button", { name: "Delete" }));
+  await waitFor(() => assert.equal(deleted.length, 4));
+  await waitFor(() => assert.ok(screen.getByText("No images yet")));
 });

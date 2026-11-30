@@ -18,6 +18,8 @@ test("the scan slows and the caption changes once a job passes a minute", () => 
 });
 
 test("the placeholder shape is the call's ratio, or square", () => {
-  assert.equal(placeholderAspectRatio("9:16"), "9:16");
-  for (const value of [undefined, "", "21:9", "16x9", 1.5, null]) assert.equal(placeholderAspectRatio(value), "1:1");
+  for (const ratio of ["9:16", "21:9", "4:5", "5:4"] as const) {
+    assert.equal(placeholderAspectRatio(ratio), ratio);
+  }
+  for (const value of [undefined, "", "32:9", "16x9", 1.5, null]) assert.equal(placeholderAspectRatio(value), "1:1");
 });

@@ -3,7 +3,10 @@ import { isRecord } from "../shared/guards.js";
 import { hasCanonicalBase64Padding, validateDisplayImageDimensions } from "./display-image-extension.js";
 
 export const MAX_GENERATED_IMAGES = 4;
+/** Maximum decoded size of any single generated or reference image. */
 export const MAX_GENERATED_IMAGE_BYTES = 8 * 1024 * 1024;
+/** Maximum combined decoded size across a 4-image generation batch. */
+export const MAX_GENERATED_TOTAL_BYTES = 32 * 1024 * 1024;
 const OUTPUT_MIME_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u;
 
@@ -14,18 +17,31 @@ export interface ParsedGeneratedImages {
   truncated: boolean;
 }
 
+export interface ParseGeneratedImagesOptions {
+  name?: string;
+  overflow?: "reject" | "truncate";
+  /** Maximum number of images accepted in this batch. Default MAX_GENERATED_IMAGES (4). */
+  maxImages?: number;
+  /** Maximum combined decoded bytes across the batch. Default MAX_GENERATED_TOTAL_BYTES (32 MiB). */
+  maxTotalBytes?: number;
+}
+
 /**
  * Validates provider image output, or reference images, with one decode per image.
- * "reject" (chat generate_image and its references) fails past 4 images or 8 MiB.
- * "truncate" (Create Images) keeps the first valid images that fit and flags the
- * rest, so a paid attempt is never failed for returning extra interim images.
+ * Every individual image is bounded to 8 MiB, while a multi-image batch allows
+ * up to 32 MiB combined by default so 4 high-res PNGs are not truncated early.
+ * "reject" fails past the count or byte limit; "truncate" (Create Images) keeps
+ * the first valid images that fit and flags the rest, so a paid attempt is never
+ * failed for returning extra interim images.
  */
 export function parseGeneratedImages(
   output: unknown,
-  options: { name?: string; overflow?: "reject" | "truncate" } = {},
+  options: ParseGeneratedImagesOptions = {},
 ): ParsedGeneratedImages {
   const name = options.name ?? "Generated image";
   const truncate = options.overflow === "truncate";
+  const maxImages = options.maxImages ?? MAX_GENERATED_IMAGES;
+  const maxTotalBytes = options.maxTotalBytes ?? MAX_GENERATED_TOTAL_BYTES;
   if (!Array.isArray(output) || output.length > 64) throw new Error("Invalid image-generation output.");
   const images: ImageContent[] = [];
   const sizes: ParsedGeneratedImages["sizes"] = [];
@@ -60,12 +76,16 @@ export function parseGeneratedImages(
       }
       if (!hasCanonicalBase64Padding(raw.data)) throw new Error("Invalid generated image encoding.");
       const data = Buffer.from(raw.data, "base64");
-      if (bytes + data.length > MAX_GENERATED_IMAGE_BYTES || images.length >= MAX_GENERATED_IMAGES) {
+      if (data.length > MAX_GENERATED_IMAGE_BYTES) {
+        throw new Error("Invalid generated image data.");
+      }
+      if (bytes + data.length > maxTotalBytes || images.length >= maxImages) {
         if (truncate) {
           truncated = true;
           continue;
         }
-        throw new Error("Generated images exceed the 4-image or 8 MiB output limit.");
+        const totalMiB = Math.round(maxTotalBytes / (1024 * 1024));
+        throw new Error(`Generated images exceed the ${maxImages}-image or ${totalMiB} MiB output limit.`);
       }
       const size = validateDisplayImageDimensions(data, raw.mimeType, name);
       bytes += data.length;

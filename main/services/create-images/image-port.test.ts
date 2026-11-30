@@ -41,16 +41,16 @@ test("listModels lists configured image models and hides auto routers", async ()
   ]);
   assert.deepEqual(await images.listModels(), [
     { provider: "openrouter", providerLabel: "OpenRouter", model: "black-forest-labs/flux.2-pro", label: "FLUX.2 Pro", acceptsReferences: false, textOutput: true },
-    { provider: "openrouter", providerLabel: "OpenRouter", model: NANO, label: "Google: Nano Banana 2 (Gemini 3.1 Flash Image)", acceptsReferences: true, maxReferences: 4, textOutput: true },
+    { provider: "openrouter", providerLabel: "OpenRouter", model: NANO, label: "Google: Nano Banana 2 (Gemini 3.1 Flash Image)", acceptsReferences: true, maxReferences: 14, textOutput: true },
   ]);
 });
 
 test("a model's own reference limit is listed and enforced before anything is sent", async () => {
-  const fake = port(undefined, [{ id: "editor", maxReferences: 1 }, { id: NANO, maxReferences: 9 }]);
+  const fake = port(undefined, [{ id: "editor", maxReferences: 1 }, { id: NANO, maxReferences: 9 }, { id: "huge", maxReferences: 20 }]);
   assert.deepEqual(
     (await fake.port.listModels()).map(({ model, maxReferences }) => [model, maxReferences]),
-    [["editor", 1], [NANO, 4]],
-    "never above Aiden's four",
+    [["editor", 1], [NANO, 9], ["huge", 14]],
+    "honors model limit up to MAX_IMAGE_REFERENCES (14)",
   );
   const reference = { mimeType: "image/png", bytes: pngBytes(8, 8, 1) };
   const refused = await fake.port.preflight(request({ model: "editor", references: [reference, reference] }));
@@ -123,20 +123,23 @@ test("one generate is one provider call with maxRetries 0 and one usage record",
   assert.equal(fake.usage[0]?.usage?.cost.total, 0.039);
 });
 
-test("references reach the provider as image inputs, and text-only models refuse them unsent", async () => {
+test("references reach the provider up to MAX_IMAGE_REFERENCES (14), and text-only or oversized batches fail unsent", async () => {
   const fake = port(undefined, [{ id: NANO }, { id: "flux", input: ["text"] }]);
   const reference = { mimeType: "image/png", bytes: pngBytes(8, 8, 1) };
   await fake.port.generate(request({ references: [reference, reference] }));
   assert.equal(fake.calls[0]?.references, 2);
+  const fourteen = await fake.port.generate(request({ references: Array.from({ length: 14 }, () => reference) }));
+  assert.equal(fourteen.kind, "images");
+  assert.equal(fake.calls[1]?.references, 14);
   const refused = await fake.port.generate(request({ model: "flux", references: [reference] }));
   assert.deepEqual(refused.kind === "failed" ? refused.code : refused.kind, "references-unsupported");
-  const oversized = await fake.port.generate(request({ references: Array.from({ length: 5 }, () => reference) }));
+  const oversized = await fake.port.generate(request({ references: Array.from({ length: 15 }, () => reference) }));
   assert.deepEqual(
     oversized.kind === "failed" ? [oversized.code, oversized.message] : oversized.kind,
-    ["references-unsupported", "This image request has 5 reference images. Aiden sends at most 4."],
+    ["references-unsupported", "This image request has 15 reference images. Aiden sends at most 14."],
   );
-  assert.equal(fake.calls.length, 1);
-  assert.equal(fake.usage.length, 1);
+  assert.equal(fake.calls.length, 2);
+  assert.equal(fake.usage.length, 2);
 });
 
 test("provider errors and aborts are outcomes, accounted exactly once", async () => {
@@ -243,4 +246,86 @@ test("listing hydrates the offline registry first and gives up when the caller a
   const stopped = new AbortController();
   stopped.abort();
   await assert.rejects(images.listModels(stopped.signal));
+});
+
+test("generation parameters are forwarded via metadata and OpenRouter requests honour their timeout", async () => {
+  let receivedOptions: Record<string, unknown> | undefined;
+  const fake = fakeImageModels({
+    reply: () => ({ kind: "images" }),
+  });
+  const origGenerate = fake.models.generateImages.bind(fake.models);
+  const models = {
+    getAvailableOfType: fake.models.getAvailableOfType.bind(fake.models),
+    getModelOfType: fake.models.getModelOfType.bind(fake.models),
+    generateImages: (model: any, context: any, opts: any) => {
+      receivedOptions = opts;
+      return origGenerate(model, context, opts);
+    },
+  };
+  const images = createPiImageGenerationPort({ models, providerLabel: (id) => id });
+  const result = await images.generate(
+    request({
+      aspectRatio: "16:9",
+      count: 2,
+      resolution: "2K",
+      seed: 123,
+      negativePrompt: "low quality",
+      guidanceScale: 7.5,
+      steps: 28,
+      outputFormat: "webp",
+      quality: "high",
+    }),
+  );
+  assert.equal(result.kind, "images");
+  assert.deepEqual(receivedOptions?.metadata, {
+    aspectRatio: "16:9",
+    count: 2,
+    resolution: "2K",
+    seed: 123,
+    negativePrompt: "low quality",
+    guidanceScale: 7.5,
+    steps: 28,
+    outputFormat: "webp",
+    quality: "high",
+  });
+  assert.equal(typeof receivedOptions?.timeoutMs, "number");
+
+  // Explicit OpenRouter timeout aborts a hanging provider and reports provider-error (not user abort).
+  const hanging = fakeImageModels({ reply: () => ({ kind: "hold" }) });
+  const timedPort = createPiImageGenerationPort({
+    models: hanging.models,
+    providerLabel: (id) => id,
+    openRouterTimeoutMs: 20,
+  });
+  const timedOut = await timedPort.generate(request());
+  assert.equal(timedOut.kind, "failed");
+  if (timedOut.kind === "failed") {
+    assert.equal(timedOut.code, "provider-error");
+    assert.match(timedOut.message, /timed out/u);
+  }
+});
+
+test("estimateCost returns curated USD estimates across all 5 providers and undefined for unknown models", () => {
+  const { port: images } = port();
+  assert.deepEqual(images.estimateCost({ provider: "google", model: "gemini-2.5-flash-image", count: 2 }), {
+    usd: 0.078,
+    kind: "estimated",
+  });
+  assert.deepEqual(images.estimateCost({ provider: "openai", model: "gpt-image-1", quality: "high", count: 2 }), {
+    usd: 0.334,
+    kind: "estimated",
+  });
+  assert.deepEqual(images.estimateCost({ provider: "fal", model: "fal-ai/flux/schnell", count: 4 }), {
+    usd: 0.012,
+    kind: "estimated",
+  });
+  assert.deepEqual(images.estimateCost({ provider: "replicate", model: "google/nano-banana-pro", resolution: "4K" }), {
+    usd: 0.24,
+    kind: "estimated",
+  });
+  assert.deepEqual(images.estimateCost({ provider: "openrouter", model: NANO, count: 1 }), {
+    usd: 0.067,
+    kind: "estimated",
+  });
+  assert.equal(images.estimateCost({ provider: "fal", model: "acme/custom-unlisted-model" }), undefined);
 });

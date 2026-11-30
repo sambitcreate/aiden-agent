@@ -1,11 +1,13 @@
 import * as React from "react";
-import { Copy, Download, Expand, FileImage, FileText, Maximize2 } from "lucide-react";
+import { Copy, Download, Expand, FileImage, FileText, Layers, Maximize2 } from "lucide-react";
 import type { Attachment } from "../lib/types";
 import { cn } from "../lib/ui-utils";
 import { imagePixelSize } from "../shared/image-dimensions";
 import { isCanonicalRasterImageMimeType } from "../shared/attachment-contract";
 import { withoutGrabbedElementThumbnails } from "../shared/browser-element-grab";
 import { chatsApi } from "../lib/ipc";
+import { useAppCapabilities } from "../lib/app-capabilities";
+import { useOpenChatImageInImages } from "./assistant-image-actions";
 import { Button, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, Dialog, toast } from "./ui";
 
 const EMPTY_FAILED_IMAGE_IDS: ReadonlySet<string> = new Set();
@@ -250,11 +252,14 @@ function AssistantImage({
   imageActions?: MessageImageActions;
 }) {
   const controller = React.useContext(MessageAttachmentPreviewContext)!;
+  const capabilities = useAppCapabilities();
+  const openInImages = useOpenChatImageInImages(attachment, source);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const open = () => {
     if (triggerRef.current) controller.openPreview(attachment, triggerRef.current);
   };
   const chatId = imageActions?.chatId;
+  const canOpenInImages = Boolean(chatId && capabilities.createImages);
   // Reserve the box from the header so a long history never shifts as images
   // decode lazily: natural size, at most the column width, 22.5rem wide and
   // 20rem tall.
@@ -302,6 +307,9 @@ function AssistantImage({
               <ContextMenuItem onSelect={() => void copyImage(chatId, attachment)}>Copy image</ContextMenuItem>
             </>
           ) : null}
+          {canOpenInImages ? (
+            <ContextMenuItem onSelect={() => void openInImages()}>Open in Images</ContextMenuItem>
+          ) : null}
           <ContextMenuItem onSelect={open}>Open full view</ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
@@ -322,6 +330,11 @@ function AssistantImage({
             <ImageCaptionAction label="Save" onClick={() => void saveImageToDownloads(chatId, attachment)}>
               <Download aria-hidden="true" className="size-3.5" />
             </ImageCaptionAction>
+            {canOpenInImages ? (
+              <ImageCaptionAction label="Open in Images" onClick={() => void openInImages()}>
+                <Layers aria-hidden="true" className="size-3.5" />
+              </ImageCaptionAction>
+            ) : null}
           </>
         ) : null}
       </figcaption>

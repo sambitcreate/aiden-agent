@@ -77,6 +77,7 @@ test("a queued text request is submitted, polled and read back", async () => {
 
   assert.equal(result.stopReason, "stop", result.errorMessage);
   assert.deepEqual(result.output, [{ type: "image", mimeType: "image/png", data: pngBase64(1) }]);
+  assert.equal(result.usage?.cost.total, 0.003);
   const submit = requests[0]!;
   assert.equal(submit.url, "https://queue.fal.run/fal-ai/flux/schnell");
   assert.equal(submit.headers.authorization, `Key ${KEY}`);
@@ -265,4 +266,80 @@ test("a status poll that keeps failing gives up, cancels the queued request and 
   assert.match(result.errorMessage ?? "", /fal had a problem \(503\)/u);
   const cancels = requests.filter((request) => request.method === "PUT");
   assert.deepEqual(cancels.map((request) => request.url), [info.cancel_url]);
+});
+
+test("extended generation parameters are forwarded to fal queue payload", async () => {
+  const dataUri = `data:image/png;base64,${pngBase64(2)}`;
+  const { fetch, requests } = scripted("fal-ai/flux/schnell", {
+    result: { images: [{ url: dataUri }, { url: dataUri }] },
+  });
+  const withSizes = falImagesApi({
+    fetch,
+    pollIntervalMs: 1,
+    metadata: () => ({
+      kind: "fal",
+      textEndpoint: "fal-ai/flux/schnell",
+      aspectRatio: { field: "image_size", customSizes: true },
+    }),
+  });
+
+  const result = await withSizes.generateImages(model("fal-ai/flux/schnell"), context("a sunlit greenhouse"), {
+    apiKey: KEY,
+    metadata: {
+      count: 2,
+      size: "1280x768",
+      seed: 99,
+      negativePrompt: "text, border",
+      guidanceScale: 3.5,
+      steps: 20,
+      outputFormat: "webp",
+      // Unsupported by fal; ignored without error.
+      quality: "hd",
+    },
+  });
+
+  assert.equal(result.stopReason, "stop", result.errorMessage);
+  assert.equal(result.output.length, 2);
+  assert.equal(result.usage?.cost.total, 0.006);
+  assert.deepEqual(requests[0]!.body, {
+    prompt: "a sunlit greenhouse",
+    num_images: 2,
+    sync_mode: true,
+    image_size: { width: 1280, height: 768 },
+    seed: 99,
+    negative_prompt: "text, border",
+    guidance_scale: 3.5,
+    num_inference_steps: 20,
+    output_format: "webp",
+  });
+});
+
+test("fal maps 21:9, 4:5, and 5:4 custom sizes and prefers provider-reported USD cost", async () => {
+  const dataUri = `data:image/png;base64,${pngBase64(1)}`;
+  const sizeCases: ["21:9" | "4:5" | "5:4", { width: number; height: number }][] = [
+    ["21:9", { width: 1344, height: 576 }],
+    ["4:5", { width: 1024, height: 1280 }],
+    ["5:4", { width: 1280, height: 1024 }],
+  ];
+  for (const [aspectRatio, expected] of sizeCases) {
+    const { fetch, requests } = scripted("fal-ai/flux/schnell", {
+      result: { cost_usd: 0.012, images: [{ url: dataUri }] },
+    });
+    const fluxApi = falImagesApi({
+      fetch,
+      pollIntervalMs: 1,
+      metadata: () => ({
+        kind: "fal",
+        textEndpoint: "fal-ai/flux/schnell",
+        aspectRatio: { field: "image_size", customSizes: true },
+      }),
+    });
+    const res = await fluxApi.generateImages(model("fal-ai/flux/schnell"), context("banner"), {
+      apiKey: KEY,
+      metadata: { aspectRatio },
+    });
+    assert.equal(res.stopReason, "stop", res.errorMessage);
+    assert.deepEqual((requests[0]!.body as { image_size?: unknown }).image_size, expected);
+    assert.equal(res.usage?.cost.total, 0.012);
+  }
 });

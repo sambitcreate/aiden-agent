@@ -47,15 +47,16 @@ test("direction, unknown ports, duplicates and self loops are reported per edge"
   );
 });
 
-test("connection limits: one prompt, at most four references", () => {
-  const nodes = [prompt("p1"), prompt("p2"), generate("g"), ...[1, 2, 3, 4, 5].map((n) => input(`i${n}`, ASSET))];
+test("connection limits: one prompt, at most 14 references", () => {
+  const refIndices = Array.from({ length: 15 }, (_, idx) => idx + 1);
+  const nodes = [prompt("p1"), prompt("p2"), generate("g"), ...refIndices.map((n) => input(`i${n}`, ASSET))];
   const edges = [
     edge("p1", "p1", "text", "g", "prompt"),
     edge("p2", "p2", "text", "g", "prompt"),
-    ...[1, 2, 3, 4, 5].map((n) => edge(`r${n}`, `i${n}`, "image", "g", "references")),
+    ...refIndices.map((n) => edge(`r${n}`, `i${n}`, "image", "g", "references")),
   ];
   const issues = validateWorkflowGraph(doc(nodes, edges));
-  assert.deepEqual(issues.map((issue) => [issue.edgeId, issue.code]), [["p2", "connection_limit"], ["r5", "connection_limit"]]);
+  assert.deepEqual(issues.map((issue) => [issue.edgeId, issue.code]), [["p2", "connection_limit"], ["r15", "connection_limit"]]);
 });
 
 test("cycles are rejected and the order follows document order among ready nodes", () => {
@@ -86,4 +87,43 @@ test("run validation reports missing inputs, prompt, asset and model only for th
   const scoped = validateWorkflowGraph(workflow, { forRun: true, nodeIds: new Set(["g", "empty"]) });
   assert.deepEqual(scoped.map((issue) => issue.nodeId).sort(), ["empty", "g"]);
   assert.deepEqual(validateWorkflowGraph(workflow), []);
+});
+
+test("Phase 2 node ports validate image-compare, annotation, llm-prompt, prompt-list, and group parenting", () => {
+  const valid = doc(
+    [
+      { id: "grp", type: "group", position: { x: 0, y: 0 }, data: { label: "G", color: "blue" } },
+      { id: "var", type: "prompt", parentId: "grp", position: { x: 0, y: 0 }, data: { text: "style=noir" } },
+      { id: "pl", type: "prompt-list", parentId: "grp", position: { x: 0, y: 0 }, data: { items: ["${style} street"] } },
+      { id: "i", type: "image-input", position: { x: 0, y: 0 }, data: { assetId: ASSET } },
+      { id: "ann", type: "annotation", position: { x: 0, y: 0 }, data: { mode: "annotate" } },
+      { id: "llm", type: "llm-prompt", position: { x: 0, y: 0 }, data: { preset: "expand" } },
+      generate("g"),
+      { id: "cmp", type: "image-compare", position: { x: 0, y: 0 }, data: { mode: "slider" } },
+    ],
+    [
+      edge("e1", "var", "text", "pl", "variables"),
+      edge("e2", "pl", "text", "g", "prompt"),
+      edge("e3", "i", "image", "ann", "source"),
+      edge("e4", "ann", "image", "g", "references"),
+      edge("e5", "ann", "image", "cmp", "imageA"),
+      edge("e6", "g", "images", "cmp", "imageB"),
+      edge("e7", "var", "text", "llm", "prompt"),
+    ],
+  );
+  assert.deepEqual(validateWorkflowGraph(valid, { forRun: true }), []);
+
+  // Nested groups or dangling parentId must be rejected structurally.
+  const nestedGroup = doc(
+    [
+      { id: "g1", type: "group", position: { x: 0, y: 0 }, data: {} },
+      { id: "g2", type: "group", parentId: "g1", position: { x: 0, y: 0 }, data: {} },
+      { id: "p", type: "prompt", parentId: "missing", position: { x: 0, y: 0 }, data: { text: "hi" } },
+    ],
+    [],
+  );
+  assert.deepEqual(
+    validateWorkflowGraph(nestedGroup).map((issue) => [issue.nodeId, issue.code]),
+    [["g2", "invalid_parent"], ["p", "invalid_parent"]],
+  );
 });

@@ -1,5 +1,6 @@
 /* xyflow theme mapped onto Aiden's semantic tokens. Imported only by lazy studio routes. */
 .studio-canvas {
+  --keyboard-focus-offset: -2px;
   --xy-background-color: var(--color-background);
   --xy-background-pattern-color: var(--color-separator);
   --xy-edge-stroke: var(--color-tertiary);
@@ -8,13 +9,37 @@
   --xy-selection-background-color: color-mix(in srgb, var(--color-accent) 12%, transparent);
   --xy-selection-border: none;
   --xy-minimap-background-color: var(--color-popover);
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--color-background) 72%, transparent);
+  --xy-minimap-mask-stroke-color: var(--color-separator);
+  --xy-minimap-node-background-color: color-mix(in srgb, var(--color-tertiary) 36%, transparent);
+  --xy-minimap-node-stroke-color: transparent;
   --xy-node-background-color: transparent;
   --xy-node-border: none;
+  --xy-node-boxshadow-hover: none;
+  --xy-node-boxshadow-selected: none;
 }
 
 .studio-canvas:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
+}
+
+.studio-canvas .react-flow__node {
+  border-radius: var(--radius-button);
+}
+
+/* Composite the selection fill opaquely over the card surface so canvas dots and wires never bleed through. */
+.studio-canvas [data-canvas-chrome][data-selected="true"]:not([data-tinted="true"]) {
+  background:
+    linear-gradient(var(--color-list-selection), var(--color-list-selection)),
+    var(--color-popover);
+  box-shadow: var(--shadow-popover);
+}
+
+.studio-canvas .react-flow__minimap {
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-popover);
 }
 
 :root[data-reduce-motion="true"] .studio-canvas .react-flow__viewport {

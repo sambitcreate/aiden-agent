@@ -1,7 +1,18 @@
+import { LiveGuard } from "../components/live-guard";
 import { IMAGE_WORKFLOW_LIMITS } from "../shared/images/schema";
 import { Dialog, Text } from "../components/ui";
-import type { ImageRunConsentPlan } from "../shared/images/run-types";
+import type { ImageRunConsentPlan, ImageRunCostEstimate } from "../shared/images/run-types";
 import { consentTitle, referenceSummary, requestCountLabel, scopeNote } from "./run-view-core";
+
+export function formatRunEstimate(estimate: ImageRunCostEstimate): string {
+  if (estimate.kind === "estimated" && Number.isFinite(estimate.usd) && estimate.usd >= 0) {
+    const formatted = estimate.usd > 0 && estimate.usd < 0.01 ? estimate.usd.toFixed(4) : estimate.usd.toFixed(2);
+    return estimate.partial
+      ? `Estimated ~$${formatted}+ (partial). The cost each request reports is shown after it finishes.`
+      : `Estimated ~$${formatted}. The cost each request reports is shown after it finishes.`;
+  }
+  return "Estimate unavailable. The cost each request reports is shown after it finishes.";
+}
 
 export function ConsentSummary({ plan }: { plan: ImageRunConsentPlan }) {
   const note = scopeNote(plan.scope);
@@ -26,7 +37,7 @@ export function ConsentSummary({ plan }: { plan: ImageRunConsentPlan }) {
         </Text>
       ) : null}
       <Text as="p" variant="small" color="secondary">
-        Estimate unavailable. The cost each request reports is shown after it finishes.
+        {formatRunEstimate(plan.estimate)}
       </Text>
       <Text as="p" variant="small" color="secondary">
         Each request is sent once. Aiden never retries a paid request automatically.
@@ -50,21 +61,23 @@ export function ConsentSheet({
   returnFocus?: () => HTMLElement | null;
 }) {
   return (
-    <Dialog
-      open={plan !== null}
-      onOpenChange={(open) => {
-        if (!open) onCancel();
-      }}
-      title={plan ? consentTitle(plan) : ""}
-      description={plan ? `Generating sends ${requestCountLabel(plan.totalRequests)} and may incur charges.` : undefined}
-      confirmLabel="Generate"
-      cancelLabel="Cancel"
-      busy={busy}
-      onCancel={onCancel}
-      onConfirm={onConfirm}
-      returnFocus={returnFocus}
-    >
-      {plan ? <ConsentSummary plan={plan} /> : null}
-    </Dialog>
+    <LiveGuard guard="you">
+      <Dialog
+        open={plan !== null}
+        onOpenChange={(open) => {
+          if (!open) onCancel();
+        }}
+        title={plan ? consentTitle(plan) : ""}
+        description={plan ? `Generating sends ${requestCountLabel(plan.totalRequests)} and may incur charges.` : undefined}
+        confirmLabel="Generate"
+        cancelLabel="Cancel"
+        busy={busy}
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+        returnFocus={returnFocus}
+      >
+        {plan ? <ConsentSummary plan={plan} /> : null}
+      </Dialog>
+    </LiveGuard>
   );
 }

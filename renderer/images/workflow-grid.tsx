@@ -57,13 +57,13 @@ function WorkflowCard({
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="transparent" size="small" iconOnly className="image-workflow-card-menu" aria-label={`More actions for ${workflow.title}`}>
-              <MoreHorizontal />
+              <MoreHorizontal aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem onSelect={() => actions.rename(workflow)}>Rename…</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => actions.duplicate(workflow)}>Duplicate</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => actions.remove(workflow)}>Delete…</DropdownMenuItem>
+            <DropdownMenuItem color="status-red" onSelect={() => actions.remove(workflow)}>Delete…</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

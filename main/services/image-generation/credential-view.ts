@@ -18,7 +18,7 @@ function outside(providerId: string): Error {
 
 /**
  * A namespaced view over the shared encrypted credential store. Provider id
- * `p` maps to the stored id `aiden-internal:image-gen:<p>`, only the three
+ * `p` maps to the stored id `aiden-internal:image-gen:<p>`, only the five
  * image providers have a slot, and every other stored credential is invisible.
  */
 export function createImageCredentialView(base: CredentialStore): CredentialStore {

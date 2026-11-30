@@ -1,9 +1,8 @@
 // How the production image port is assembled from the app's singletons. Electron-free
 // so the wiring (offline registry hydration, usage source) can be tested without the app.
-import type { ImageGenerationPort } from "../../../renderer/shared/images/port.js";
 import { modelOperationUsageRecord } from "../usage-accounting.js";
 import type { UsageRequestRecord } from "../usage-store-core.js";
-import { createPiImageGenerationPort, type PiImagePortOptions } from "./image-port.js";
+import { createPiImageGenerationPort, type PiImageGenerationPort, type PiImagePortOptions } from "./image-port.js";
 
 export interface ImagePortWiring {
   /** The image-generation registry (Settings → Image Generation), never the chat registry. */
@@ -19,7 +18,7 @@ export interface ImagePortWiring {
 }
 
 /** The image port the app uses: offline model lookups, and every request accounted as "create-images". */
-export function createWiredImagePort(wiring: ImagePortWiring): ImageGenerationPort {
+export function createWiredImagePort(wiring: ImagePortWiring): PiImageGenerationPort {
   return createPiImageGenerationPort({
     models: wiring.models,
     providerLabel: wiring.providerLabel,

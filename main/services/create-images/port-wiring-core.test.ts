@@ -96,3 +96,12 @@ test("a request is accounted once under the create-images source with the provid
     ["create-images", "openrouter", NANO, "completed", "reported", 0.039, false],
   );
 });
+
+test("wired image port exposes offline pre-run cost estimates", () => {
+  const { port, fake } = wired();
+  assert.deepEqual(port.estimateCost({ provider: "openai", model: "gpt-image-1-mini", quality: "low", count: 2 }), {
+    usd: 0.01,
+    kind: "estimated",
+  });
+  assert.equal(fake.calls.length, 0);
+});

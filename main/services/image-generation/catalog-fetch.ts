@@ -1,9 +1,10 @@
-// User-initiated "Fetch latest models" for the three image providers. Fixed
+// User-initiated "Fetch latest models" for the five image providers. Fixed
 // endpoints, no redirects, bounded bytes and pages, strict parsing. Nothing
 // here runs on startup, in the background, or during onboarding.
 
 import { readBoundedBody } from "../../shared/bounded-body.js";
 import {
+  CURATED_FAL_IMAGE_MODELS,
   inferImageModelMaker,
   openRouterImageModelDisplayName,
 } from "../../../renderer/shared/image-generation/catalog.js";
@@ -11,6 +12,7 @@ import {
   IMAGE_GENERATION_LIMITS,
   MAX_IMAGE_REFERENCES,
   REPLICATE_REFERENCE_FIELDS,
+  type FalReferenceField,
   type ImageCatalogEntry,
   type ImageGenerationErrorCode,
   type ImageGenerationProviderId,
@@ -18,10 +20,14 @@ import {
   type ReplicateReferenceMode,
 } from "../../../renderer/shared/image-generation/types.js";
 import {
+  IMAGE_ASPECT_RATIOS,
   supportedImageAspectRatios,
+  type FalAspectRatioSupport,
   type ImageAspectRatio,
 } from "../../../renderer/shared/image-generation/aspect-ratio.js";
 import { isFalEndpointId } from "./fal-images.js";
+import { isGoogleModelId } from "./google-images.js";
+import { isOpenAIModelId } from "./openai-images.js";
 import { REPLICATE_VERSION_ID } from "./settings-store.js";
 
 type Fetch = typeof fetch;
@@ -29,6 +35,8 @@ type Fetch = typeof fetch;
 export const OPENROUTER_IMAGE_MODELS_URL = "https://openrouter.ai/api/v1/models?output_modalities=image";
 export const FAL_MODELS_URL = "https://api.fal.ai/v1/models";
 export const REPLICATE_TEXT_TO_IMAGE_COLLECTION_URL = "https://api.replicate.com/v1/collections/text-to-image";
+export const GOOGLE_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models";
+export const OPENAI_MODELS_URL = "https://api.openai.com/v1/models";
 
 const MAX_CATALOG_BYTES = 4 * 1024 * 1024;
 const MAX_PAGES_PER_CATEGORY = 5;
@@ -181,6 +189,147 @@ export interface FalModelSummary {
   name: string;
   group?: string;
   groupLabel?: string;
+  referenceField?: FalReferenceField;
+  maxReferences?: number;
+  hasSchema?: boolean;
+  aspectRatio?: FalAspectRatioSupport;
+}
+
+const CURATED_FAL_EDIT_META = new Map<string, { field: FalReferenceField; max: number }>(
+  CURATED_FAL_IMAGE_MODELS.flatMap((entry) => {
+    if (entry.adapter.kind !== "fal" || !entry.adapter.editEndpoint) return [];
+    const field = entry.adapter.referenceField ?? "image_urls";
+    const max = field === "image_url" ? 1 : (entry.adapter.maxReferences ?? 4);
+    return [[entry.adapter.editEndpoint, { field, max }] as const];
+  }),
+);
+
+function schemaEnumValues(
+  value: unknown,
+  schemas: Record<string, unknown> | undefined,
+  depth = 0,
+): unknown[] | undefined {
+  const node = record(value);
+  if (!node || depth > 4) return undefined;
+  if (Array.isArray(node.enum)) return node.enum;
+  const ref = node.$ref;
+  if (typeof ref === "string" && ref.startsWith("#/components/schemas/")) {
+    const name = ref.slice("#/components/schemas/".length);
+    return Object.prototype.hasOwnProperty.call(schemas ?? {}, name)
+      ? schemaEnumValues(schemas![name], schemas, depth + 1)
+      : undefined;
+  }
+  for (const key of ["allOf", "anyOf", "oneOf"] as const) {
+    const list = node[key];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const found = schemaEnumValues(item, schemas, depth + 1);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+function hasCustomSizeObject(
+  value: unknown,
+  schemas: Record<string, unknown> | undefined,
+  depth = 0,
+): boolean {
+  const node = record(value);
+  if (!node || depth > 4) return false;
+  const ref = node.$ref;
+  if (typeof ref === "string" && ref.startsWith("#/components/schemas/")) {
+    const name = ref.slice("#/components/schemas/".length);
+    return Object.prototype.hasOwnProperty.call(schemas ?? {}, name)
+      ? hasCustomSizeObject(schemas![name], schemas, depth + 1)
+      : false;
+  }
+  const properties = record(node.properties);
+  if (properties && Object.prototype.hasOwnProperty.call(properties, "width") && Object.prototype.hasOwnProperty.call(properties, "height")) {
+    return true;
+  }
+  for (const key of ["allOf", "anyOf", "oneOf"] as const) {
+    const list = node[key];
+    if (!Array.isArray(list)) continue;
+    if (list.some((item) => hasCustomSizeObject(item, schemas, depth + 1))) return true;
+  }
+  return false;
+}
+
+function extractFalInputSchema(
+  entry: Record<string, unknown>,
+  metadata: Record<string, unknown> | undefined,
+): { properties: Record<string, unknown>; schemas?: Record<string, unknown> } | undefined {
+  const openapi = record(entry.openapi);
+  if (openapi) {
+    const schemas = record(record(openapi.components)?.schemas);
+    const paths = record(openapi.paths);
+    if (paths) {
+      for (const pathValue of Object.values(paths)) {
+        const post = record(record(pathValue)?.post);
+        const schema = record(record(record(record(post?.requestBody)?.content)?.["application/json"])?.schema);
+        const resolved = resolvedSchemaNode(schema, schemas);
+        const props = record(resolved?.properties ?? schema?.properties);
+        if (props) return { properties: props, schemas };
+      }
+    }
+    if (schemas) {
+      const directInput = record(record(schemas.Input)?.properties);
+      if (directInput) return { properties: directInput, schemas };
+      for (const [key, value] of Object.entries(schemas)) {
+        if (!key.endsWith("Input")) continue;
+        const props = record(record(value)?.properties);
+        if (props) return { properties: props, schemas };
+      }
+    }
+  }
+  const inputSchema = record(entry.input_schema ?? metadata?.input_schema);
+  const directProps = record(inputSchema?.properties);
+  if (directProps) return { properties: directProps };
+  return undefined;
+}
+
+function falSchemaCapabilities(
+  entry: Record<string, unknown>,
+  metadata: Record<string, unknown> | undefined,
+): Pick<FalModelSummary, "referenceField" | "maxReferences" | "hasSchema" | "aspectRatio"> {
+  const extracted = extractFalInputSchema(entry, metadata);
+  if (!extracted) return {};
+  const { properties, schemas } = extracted;
+
+  let referenceField: FalReferenceField | undefined;
+  let maxReferences: number | undefined;
+  const multi = resolvedSchemaNode(properties.image_urls, schemas);
+  if (multi && (multi.type === "array" || Object.prototype.hasOwnProperty.call(properties, "image_urls"))) {
+    referenceField = "image_urls";
+    const max = multi.maxItems;
+    maxReferences =
+      typeof max === "number" && Number.isSafeInteger(max) && max >= 1 ? Math.min(max, MAX_IMAGE_REFERENCES) : 4;
+  } else {
+    const single = resolvedSchemaNode(properties.image_url, schemas);
+    if (single && (single.type === "string" || Object.prototype.hasOwnProperty.call(properties, "image_url"))) {
+      referenceField = "image_url";
+      maxReferences = 1;
+    }
+  }
+
+  let aspectRatio: FalAspectRatioSupport | undefined;
+  if (Object.prototype.hasOwnProperty.call(properties, "aspect_ratio")) {
+    const values = schemaEnumValues(properties.aspect_ratio, schemas);
+    const supported = values ? supportedImageAspectRatios(values) : [];
+    if (supported.length > 0) aspectRatio = { field: "aspect_ratio", values: supported };
+  }
+  if (!aspectRatio && Object.prototype.hasOwnProperty.call(properties, "image_size")) {
+    aspectRatio = hasCustomSizeObject(properties.image_size, schemas)
+      ? { field: "image_size", customSizes: true }
+      : { field: "image_size" };
+  }
+
+  return {
+    hasSchema: true,
+    ...(referenceField ? { referenceField, maxReferences } : {}),
+    ...(aspectRatio ? { aspectRatio } : {}),
+  };
 }
 
 /** Parse one page of `GET /v1/models`. */
@@ -197,11 +346,13 @@ export function parseFalModelsPage(value: unknown): { models: FalModelSummary[];
     if (metadata?.status !== undefined && metadata.status !== "active") continue;
     if (metadata?.kind !== undefined && metadata.kind !== "inference") continue;
     const group = record(metadata?.group);
+    const capabilities = falSchemaCapabilities(entry!, metadata);
     models.push({
       endpoint,
       name: cleanName(metadata?.display_name, endpoint),
       ...(typeof group?.key === "string" ? { group: group.key } : {}),
       ...(typeof group?.label === "string" ? { groupLabel: group.label } : {}),
+      ...capabilities,
     });
   }
   const cursor = body?.next_cursor;
@@ -221,46 +372,101 @@ function editCandidates(endpoint: string): string[] {
   return candidates;
 }
 
+function falEditReferenceSpec(
+  editModel: FalModelSummary,
+): { field: FalReferenceField; max: number } | undefined {
+  if (editModel.referenceField) {
+    return {
+      field: editModel.referenceField,
+      max: editModel.referenceField === "image_url" ? 1 : (editModel.maxReferences ?? 4),
+    };
+  }
+  // If we inspected the edit model's OpenAPI schema and it had neither `image_url` nor `image_urls`,
+  // do not blindly force an unsupported reference field.
+  if (editModel.hasSchema) return undefined;
+  const curated = CURATED_FAL_EDIT_META.get(editModel.endpoint);
+  if (curated) return curated;
+  if (/\bkontext\b/iu.test(editModel.endpoint) && !/\bmulti\b/iu.test(editModel.endpoint)) {
+    return { field: "image_url", max: 1 };
+  }
+  return { field: "image_urls", max: 4 };
+}
+
 /**
- * Pair text-to-image endpoints with their edit siblings: a known path
- * pattern first, then the same model group with an "Edit" label inside the
- * same namespace. Paired edit endpoints take `image_urls`.
+ * Pair text-to-image endpoints with their edit siblings (by path pattern, then
+ * same model group + namespace) and keep unpaired standalone image-to-image
+ * models. Reference-image fields and aspect-ratio support come from the model's
+ * OpenAPI schema whenever present, instead of assuming `image_urls`.
  */
 export function pairFalModels(
   textModels: readonly FalModelSummary[],
   editModels: readonly FalModelSummary[],
 ): ImageCatalogEntry[] {
   const editByEndpoint = new Map(editModels.map((model) => [model.endpoint, model]));
+  const pairedEdits = new Set<string>();
   const entries: ImageCatalogEntry[] = [];
   const seen = new Set<string>();
   for (const model of textModels) {
     if (entries.length >= MAX_MODELS) break;
     if (seen.has(model.endpoint)) continue;
     seen.add(model.endpoint);
-    let edit = editCandidates(model.endpoint).find((candidate) => editByEndpoint.has(candidate));
-    if (!edit && model.group) {
+    const matchedEndpoint = editCandidates(model.endpoint).find((candidate) => editByEndpoint.has(candidate));
+    let editModel = matchedEndpoint ? editByEndpoint.get(matchedEndpoint) : undefined;
+    if (!editModel && model.group) {
       const namespace = model.endpoint.split("/", 1)[0];
-      edit = editModels.find(
+      editModel = editModels.find(
         (candidate) =>
           candidate.group === model.group &&
           /\bedit/iu.test(candidate.groupLabel ?? "") &&
           candidate.endpoint.split("/", 1)[0] === namespace,
-      )?.endpoint;
+      );
     }
+    const refSpec = editModel ? falEditReferenceSpec(editModel) : undefined;
+    if (editModel && refSpec) pairedEdits.add(editModel.endpoint);
+    const aspectRatio = model.aspectRatio ?? editModel?.aspectRatio;
     const maker = inferImageModelMaker("fal", model.endpoint);
     entries.push({
       provider: "fal",
       id: model.endpoint,
       name: model.name,
       ...(maker ? { maker } : {}),
-      acceptsReferenceImages: edit !== undefined,
+      acceptsReferenceImages: editModel !== undefined && refSpec !== undefined,
       adapter: {
         kind: "fal",
         textEndpoint: model.endpoint,
-        ...(edit ? { editEndpoint: edit, referenceField: "image_urls" as const, maxReferences: 4 } : {}),
+        ...(editModel && refSpec
+          ? { editEndpoint: editModel.endpoint, referenceField: refSpec.field, maxReferences: refSpec.max }
+          : {}),
+        ...(aspectRatio ? { aspectRatio } : {}),
       },
     });
   }
+
+  // Keep standalone image-to-image endpoints that have no text-to-image sibling.
+  for (const editModel of editModels) {
+    if (entries.length >= MAX_MODELS) break;
+    if (pairedEdits.has(editModel.endpoint) || seen.has(editModel.endpoint)) continue;
+    const refSpec = falEditReferenceSpec(editModel);
+    if (!refSpec) continue;
+    seen.add(editModel.endpoint);
+    const maker = inferImageModelMaker("fal", editModel.endpoint);
+    entries.push({
+      provider: "fal",
+      id: editModel.endpoint,
+      name: editModel.name,
+      ...(maker ? { maker } : {}),
+      acceptsReferenceImages: true,
+      adapter: {
+        kind: "fal",
+        textEndpoint: editModel.endpoint,
+        editEndpoint: editModel.endpoint,
+        referenceField: refSpec.field,
+        maxReferences: refSpec.max,
+        ...(editModel.aspectRatio ? { aspectRatio: editModel.aspectRatio } : {}),
+      },
+    });
+  }
+
   return entries;
 }
 
@@ -277,6 +483,7 @@ async function fetchFalCategory(
     const url = new URL(FAL_MODELS_URL);
     url.searchParams.set("category", category);
     url.searchParams.set("status", "active");
+    url.searchParams.set("expand", "openapi-3.0");
     if (cursor) url.searchParams.set("cursor", cursor);
     const parsed = parseFalModelsPage(await getJson(fetchImpl, url.href, "fal", headers, signal));
     models.push(...parsed.models);
@@ -308,8 +515,9 @@ const REFERENCE_FIELD_PREFERENCE: readonly ReplicateReferenceField[] = [
 ];
 
 /**
- * The schema node for an Input property with `$ref` and single-item
- * `allOf`/`anyOf`/`oneOf` wrappers followed, the way Cog writes them.
+ * The schema node for an Input property with `$ref` and `allOf`/`anyOf`/`oneOf`
+ * wrappers followed, skipping `{ type: "null" }` branches so nullable schemas
+ * resolve to their non-null type.
  */
 function resolvedSchemaNode(
   value: unknown,
@@ -317,7 +525,12 @@ function resolvedSchemaNode(
   depth = 0,
 ): Record<string, unknown> | undefined {
   const node = record(value);
-  if (!node || depth > 3) return undefined;
+  if (!node || depth > 4) return undefined;
+  if (node.type === "null") return undefined;
+  if (Array.isArray(node.type)) {
+    const nonNull = node.type.find((entry): entry is string => typeof entry === "string" && entry !== "null");
+    return nonNull ? { ...node, type: nonNull } : undefined;
+  }
   if (typeof node.type === "string") return node;
   const ref = node.$ref;
   if (typeof ref === "string" && ref.startsWith("#/components/schemas/")) {
@@ -453,11 +666,172 @@ export async function fetchReplicateImageModels(
   );
 }
 
+// ---- Google Gemini ----
+
+const GOOGLE_PAGE_TOKEN = /^[A-Za-z0-9+/=_-]{1,256}$/u;
+const IMAGEN_ASPECT_RATIOS: readonly ImageAspectRatio[] = ["1:1", "16:9", "9:16", "4:3", "3:4"];
+
+export function parseGoogleImageModelsPage(value: unknown): {
+  models: ImageCatalogEntry[];
+  nextPageToken?: string;
+} {
+  const body = record(value);
+  const list = body?.models;
+  if (!Array.isArray(list)) throw invalid("Google Gemini");
+  const models: ImageCatalogEntry[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    if (models.length >= MAX_MODELS) break;
+    const entry = record(raw);
+    const rawName = typeof entry?.name === "string" ? entry.name.trim() : "";
+    const id = rawName.startsWith("models/") ? rawName.slice("models/".length) : rawName;
+    if (!id || id.length > MAX_ID || !isGoogleModelId(id) || seen.has(id)) continue;
+    const methods = stringArray(entry?.supportedGenerationMethods);
+    const lower = id.toLowerCase();
+    const isImagen = lower.startsWith("imagen-");
+    const isGeminiImage = lower.startsWith("gemini-") && lower.includes("image");
+    if (!isImagen && !isGeminiImage) continue;
+    if (isImagen && methods.length > 0 && !methods.includes("predict")) continue;
+    if (isGeminiImage && methods.length > 0 && !methods.includes("generateContent")) continue;
+    seen.add(id);
+    const displayName = cleanName(entry?.displayName, humanize(id));
+    if (isImagen) {
+      models.push({
+        provider: "google",
+        id,
+        name: displayName,
+        maker: "google",
+        acceptsReferenceImages: false,
+        adapter: {
+          kind: "google",
+          mode: "imagen",
+          aspectRatios: IMAGEN_ASPECT_RATIOS,
+        },
+      });
+    } else {
+      models.push({
+        provider: "google",
+        id,
+        name: displayName,
+        maker: "google",
+        acceptsReferenceImages: true,
+        adapter: {
+          kind: "google",
+          mode: "gemini",
+          maxReferences: MAX_IMAGE_REFERENCES,
+          aspectRatios: IMAGE_ASPECT_RATIOS,
+          ...(/gemini-3/iu.test(lower) ? { supportsResolution: true } : {}),
+        },
+      });
+    }
+  }
+  const token = body?.nextPageToken;
+  const nextPageToken = typeof token === "string" && GOOGLE_PAGE_TOKEN.test(token) ? token : undefined;
+  return { models, ...(nextPageToken ? { nextPageToken } : {}) };
+}
+
+export async function fetchGoogleImageModels(
+  fetchImpl: Fetch,
+  key: string | undefined,
+  signal?: AbortSignal,
+): Promise<ImageCatalogEntry[]> {
+  if (!key) throw new CatalogFetchError("key_required", "Add a Google Gemini key to fetch its model list.");
+  const models: ImageCatalogEntry[] = [];
+  const seen = new Set<string>();
+  let pageToken: string | undefined;
+  for (let page = 0; page < MAX_PAGES_PER_CATEGORY; page += 1) {
+    const url = new URL(GOOGLE_MODELS_URL);
+    url.searchParams.set("pageSize", "100");
+    if (pageToken) url.searchParams.set("pageToken", pageToken);
+    const parsed = parseGoogleImageModelsPage(
+      await getJson(fetchImpl, url.href, "Google Gemini", { "x-goog-api-key": key }, signal),
+    );
+    for (const model of parsed.models) {
+      if (models.length >= MAX_MODELS) break;
+      if (seen.has(model.id)) continue;
+      seen.add(model.id);
+      models.push(model);
+    }
+    if (!parsed.nextPageToken || parsed.nextPageToken === pageToken || models.length >= MAX_MODELS) break;
+    pageToken = parsed.nextPageToken;
+  }
+  return models;
+}
+
+// ---- OpenAI ----
+
+function openAIModelDisplayName(id: string): string {
+  const lower = id.toLowerCase();
+  if (lower.startsWith("dall-e-")) return `DALL·E ${id.slice("dall-e-".length)}`.slice(0, MAX_NAME);
+  if (lower.startsWith("gpt-image-")) {
+    return `GPT Image ${humanize(id.slice("gpt-image-".length))}`.trim().slice(0, MAX_NAME);
+  }
+  return humanize(id);
+}
+
+export function parseOpenAIImageModels(value: unknown): ImageCatalogEntry[] {
+  const list = record(value)?.data;
+  if (!Array.isArray(list)) throw invalid("OpenAI");
+  const models: ImageCatalogEntry[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    if (models.length >= MAX_MODELS) break;
+    const entry = record(raw);
+    const id = typeof entry?.id === "string" ? entry.id.trim() : "";
+    if (!id || id.length > MAX_ID || !isOpenAIModelId(id) || seen.has(id)) continue;
+    const lower = id.toLowerCase();
+    const isGptImage = lower.startsWith("gpt-image-");
+    const isDalle = lower.startsWith("dall-e-");
+    if (!isGptImage && !isDalle) continue;
+    seen.add(id);
+    if (isGptImage) {
+      models.push({
+        provider: "openai",
+        id,
+        name: openAIModelDisplayName(id),
+        maker: "openai",
+        acceptsReferenceImages: true,
+        adapter: {
+          kind: "openai",
+          family: "gpt-image",
+          maxReferences: MAX_IMAGE_REFERENCES,
+        },
+      });
+    } else {
+      models.push({
+        provider: "openai",
+        id,
+        name: openAIModelDisplayName(id),
+        maker: "openai",
+        acceptsReferenceImages: false,
+        adapter: {
+          kind: "openai",
+          family: "dall-e-3",
+        },
+      });
+    }
+  }
+  return models;
+}
+
+export async function fetchOpenAIImageModels(
+  fetchImpl: Fetch,
+  key: string | undefined,
+  signal?: AbortSignal,
+): Promise<ImageCatalogEntry[]> {
+  if (!key) throw new CatalogFetchError("key_required", "Add an OpenAI key to fetch its model list.");
+  return parseOpenAIImageModels(
+    await getJson(fetchImpl, OPENAI_MODELS_URL, "OpenAI", { authorization: `Bearer ${key}` }, signal),
+  );
+}
+
 export function fetchImageModels(
   provider: ImageGenerationProviderId,
   options: { fetch: Fetch; key: string | undefined; signal?: AbortSignal },
 ): Promise<ImageCatalogEntry[]> {
   if (provider === "openrouter") return fetchOpenRouterImageModels(options.fetch, options.signal);
   if (provider === "fal") return fetchFalImageModels(options.fetch, options.key, options.signal);
+  if (provider === "google") return fetchGoogleImageModels(options.fetch, options.key, options.signal);
+  if (provider === "openai") return fetchOpenAIImageModels(options.fetch, options.key, options.signal);
   return fetchReplicateImageModels(options.fetch, options.key, options.signal);
 }

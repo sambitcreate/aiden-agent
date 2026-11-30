@@ -1,8 +1,115 @@
 /* Create Images: semantic tokens only. Imported only by the lazy images route. */
 /* Width comes from ImageNodeFrame (IMAGE_NODE_WIDTH); a sized node fills exactly its stored box. */
-.image-node[data-sized="true"] > [role="group"],
+.image-node {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.image-node[data-sized="true"] > [role="group"] {
+  height: 100%;
+  width: 100%;
+}
+
 .image-node[data-sized="true"] .image-node-body {
   height: 100%;
+  min-height: 0;
+}
+
+.image-node[data-sized="true"] .image-node-fill-textarea {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  field-sizing: fixed;
+  overflow-y: auto;
+}
+
+.image-node[data-sized="true"] .image-node-fill-slot {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.image-node[data-sized="true"] .image-node-fill-grid {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  align-content: start;
+}
+
+.image-node[data-sized="true"] .image-compare-node-stage {
+  flex: 1 1 0;
+  min-height: 0;
+  aspect-ratio: auto;
+  height: 100%;
+}
+
+.image-node[data-sized="true"] .image-prompt-list-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  overflow-x: hidden;
+}
+
+.image-node[data-sized="true"] .image-node-scroll-content {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.image-numeric-input {
+  appearance: textfield;
+}
+
+.image-numeric-input::-webkit-inner-spin-button,
+.image-numeric-input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.image-search-input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+/* Menu rows and picker options match Aiden's 8px menu radius rather than the 16px button squircle. */
+:root .image-menu-item {
+  border-radius: var(--radius-menu);
+  corner-shape: initial;
+}
+
+.image-node[data-sized="true"] .image-llm-output-box {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.image-node[data-sized="true"] .image-llm-output {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+}
+
+.image-node-resizer-line {
+  border-color: transparent !important;
+}
+
+.image-node-resizer-handle {
+  width: 9px !important;
+  height: 9px !important;
+  border: none !important;
+  border-radius: var(--radius-pill) !important;
+  background: var(--color-control-active) !important;
+  box-shadow: var(--shadow-control);
+  transition: transform var(--motion-duration) var(--motion-easing), background-color var(--motion-duration) var(--motion-easing);
+}
+
+.image-node-resizer-handle:hover {
+  background: var(--color-secondary) !important;
+}
+
+.image-node-title {
+  cursor: default;
+  user-select: none;
 }
 
 .image-node-media {
@@ -17,6 +124,35 @@
   flex: 1 1 0;
   min-height: 0;
   object-fit: contain;
+}
+
+/* Generate Image inline artwork preview and multi-output mini-carousel. */
+.image-generate-preview {
+  width: 100%;
+}
+
+.image-generate-preview-trigger {
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background: var(--color-control);
+}
+
+.image-generate-preview-trigger img {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  height: auto;
+  object-fit: contain;
+  background: var(--color-control);
+}
+
+.image-generate-preview-trigger .image-gallery-placeholder {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+}
+
+.image-generate-carousel {
+  background: var(--color-well);
 }
 
 .image-gallery {
@@ -38,10 +174,26 @@
 }
 
 .studio-canvas .image-port {
-  width: 10px;
-  height: 10px;
+  width: 11px;
+  height: 11px;
   border: none;
   background: var(--color-tertiary);
+}
+
+.studio-canvas .image-port[data-kind="text"] {
+  background: var(--color-status-accent);
+}
+
+.studio-canvas .image-port[data-kind="text-list"] {
+  background: var(--chart-5);
+}
+
+.studio-canvas .image-port[data-kind="image"] {
+  background: var(--color-status-green);
+}
+
+.studio-canvas .image-port[data-kind="images"] {
+  background: var(--color-status-warning);
 }
 
 /* A port started from the keyboard or a click stays filled until the connection completes or is abandoned. */
@@ -52,6 +204,52 @@
 .studio-canvas .image-port:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+.node-handle-label {
+  position: absolute;
+  transform: translateY(calc(-100% - 4px));
+  max-width: 76px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  font-size: 9.5px;
+  line-height: 1.15;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  background: var(--color-control);
+  color: var(--color-secondary);
+}
+
+.node-handle-label[data-kind="text"] {
+  background: var(--color-status-accent-surface);
+  color: var(--color-status-accent);
+}
+
+.node-handle-label[data-kind="text-list"] {
+  background: color-mix(in srgb, var(--chart-5) 14%, var(--color-control));
+  color: var(--chart-5);
+}
+
+.node-handle-label[data-kind="image"] {
+  background: var(--color-status-green-surface);
+  color: var(--color-status-green);
+}
+
+.node-handle-label[data-kind="images"] {
+  background: var(--color-status-warning-surface);
+  color: var(--color-status-warning);
+}
+
+.node-handle-label-in {
+  right: calc(100% + 6px);
+}
+
+.node-handle-label-out {
+  left: calc(100% + 6px);
 }
 
 .image-side-panel {
@@ -167,6 +365,10 @@
   cursor: default;
 }
 
+.image-workflow-card-open:focus-visible {
+  outline: none !important;
+}
+
 .image-workflow-card-open::after {
   content: "";
   position: absolute;
@@ -174,7 +376,7 @@
   border-radius: var(--radius-card);
 }
 
-.image-workflow-card-open:focus-visible::after {
+:root:not([data-input-modality="pointer"]) .image-workflow-card-open:focus-visible::after {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -274,6 +476,7 @@
 }
 
 .image-viewer-filmstrip button {
+  position: relative;
   display: block;
   width: 48px;
   height: 48px;
@@ -286,8 +489,176 @@
 }
 
 .image-viewer-filmstrip button:hover,
-.image-viewer-filmstrip button[aria-current="true"] {
+.image-viewer-filmstrip button[aria-current="true"],
+.image-viewer-filmstrip button[data-compare-target="true"] {
   opacity: 1;
+}
+
+.image-viewer-filmstrip-tag {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-popover);
+  color: var(--color-primary);
+  font-size: var(--text-mini);
+  line-height: 1;
+  font-weight: 600;
+  box-shadow: var(--shadow-control);
+  pointer-events: none;
+}
+
+/* Interactive viewer compare stage (slider & side-by-side). */
+.image-viewer-compare-side {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px;
+}
+
+.image-viewer-compare-pane {
+  position: relative;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background: var(--color-control);
+}
+
+.image-viewer-compare-pane img {
+  position: static;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.image-viewer-compare-slider {
+  cursor: ew-resize;
+}
+
+.image-viewer-compare-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.image-viewer-compare-layer img {
+  position: static;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.image-viewer-compare-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--color-popover) 92%, transparent);
+  box-shadow: var(--shadow-popover);
+  cursor: ew-resize;
+  outline: none;
+}
+
+.image-viewer-compare-divider:focus-visible .image-viewer-compare-handle {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.image-viewer-compare-handle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 36px;
+  border-radius: var(--radius-pill);
+  background: var(--color-popover);
+  color: var(--color-primary);
+  box-shadow: var(--shadow-popover);
+  transition: transform var(--motion-duration) var(--motion-easing);
+}
+
+.image-viewer-compare-divider:hover .image-viewer-compare-handle {
+  transform: translate(-50%, -50%) scale(1.06);
+}
+
+.image-viewer-compare-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-popover) 84%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--color-primary);
+  font-size: var(--text-mini);
+  line-height: var(--text-mini--line-height);
+  font-weight: 500;
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+}
+
+.image-viewer-compare-badge-left {
+  left: 10px;
+  right: auto;
+}
+
+.image-viewer-compare-badge-right {
+  left: auto;
+  right: 10px;
+}
+
+/* Multi-select indicator in All Images library (soft fill, no decorative borders). */
+.image-select-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-popover) 82%, transparent);
+  color: var(--color-primary);
+  box-shadow: var(--shadow-control);
+  transition: background-color var(--motion-duration) var(--motion-easing), color var(--motion-duration) var(--motion-easing);
+  pointer-events: none;
+}
+
+.image-select-check[data-checked="true"] {
+  background: var(--color-fill-accent);
+  color: var(--color-fill-accent-foreground);
+}
+
+.image-thumb[data-selected="true"] img {
+  opacity: 0.85;
+}
+
+:root[data-reduce-motion="true"] .image-select-check {
+  transition: none;
 }
 
 .image-viewer-filmstrip button:focus-visible {
@@ -357,4 +728,339 @@
     width: auto;
     max-height: 40%;
   }
+}
+
+/* Image Compare node inline stage (slider & side-by-side). */
+.image-compare-node-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background: var(--color-well);
+  user-select: none;
+  touch-action: none;
+}
+
+.image-compare-node-slider {
+  cursor: ew-resize;
+}
+
+.image-compare-node-side {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+}
+
+.image-compare-node-pane {
+  position: relative;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: calc(var(--radius-control) - 4px);
+  background: var(--color-control);
+}
+
+.image-compare-node-pane img,
+.image-compare-node-layer img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.image-compare-node-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.image-compare-node-pill {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-popover) 84%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--color-primary);
+  font-size: var(--text-mini);
+  line-height: var(--text-mini--line-height);
+  font-weight: 600;
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+}
+
+.image-compare-node-pill-left {
+  left: 6px;
+  right: auto;
+}
+
+.image-compare-node-pill-right {
+  left: auto;
+  right: 6px;
+}
+
+.image-compare-node-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--color-popover) 92%, transparent);
+  box-shadow: var(--shadow-popover);
+  cursor: ew-resize;
+  outline: none;
+}
+
+.image-compare-node-divider:focus-visible .image-compare-node-handle {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.image-compare-node-handle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  background: var(--color-popover);
+  color: var(--color-primary);
+  box-shadow: var(--shadow-popover);
+  transition: transform var(--motion-duration) var(--motion-easing);
+}
+
+.image-compare-node-divider:hover .image-compare-node-handle {
+  transform: translate(-50%, -50%) scale(1.06);
+}
+
+/* Annotation editor dialog & swatches (no decorative borders). */
+.image-annotation-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  color: var(--color-fill-danger-foreground);
+  box-shadow: var(--shadow-control);
+  cursor: default;
+  transition: transform var(--motion-duration) var(--motion-easing);
+}
+
+.image-annotation-swatch[data-swatch-contrast="dark"] {
+  color: var(--bot-avatar-face);
+}
+
+.image-annotation-swatch[aria-pressed="true"] {
+  transform: scale(1.1);
+}
+
+.image-annotation-swatch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.image-annotation-canvas-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-height: 50vh;
+  overflow: auto;
+  border-radius: var(--radius-card);
+  background: var(--color-well);
+  padding: 8px;
+}
+
+.image-annotation-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 46vh;
+  width: auto;
+  height: auto;
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-control);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+/* LLM Prompt output preview */
+.image-llm-output {
+  max-height: 8.5rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* Group node frame: soft semantic fills only, zero decorative colored borders. */
+.image-group-node {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-dialog);
+  background: var(--color-well);
+  box-shadow: var(--shadow-control);
+  transition: background-color var(--motion-duration) var(--motion-easing);
+}
+
+.image-group-node[data-group-color="blue"] {
+  background: var(--color-status-accent-surface);
+}
+
+.image-group-node[data-group-color="green"] {
+  background: var(--color-status-green-surface);
+}
+
+.image-group-node[data-group-color="amber"] {
+  background: var(--color-status-warning-surface);
+}
+
+.image-group-node[data-group-color="purple"] {
+  background: color-mix(in srgb, var(--chart-5) 11%, var(--color-well));
+}
+
+.image-group-node[data-selected="true"] {
+  box-shadow: var(--shadow-popover);
+}
+
+.image-group-node[data-locked="true"] {
+  opacity: 0.72;
+}
+
+.image-group-node-header {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.image-group-label-btn {
+  border: none;
+  background: transparent;
+  cursor: default;
+  transition: background-color var(--motion-duration) var(--motion-easing);
+}
+
+.image-group-label-btn:hover {
+  background: var(--color-list-hover);
+}
+
+.image-group-label-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.image-group-color-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-control);
+  cursor: default;
+}
+
+.image-group-color-swatch[data-swatch-color="neutral"] {
+  background: var(--color-control);
+}
+
+.image-group-color-swatch[data-swatch-color="blue"] {
+  background: color-mix(in srgb, var(--color-status-accent) 26%, var(--color-control));
+}
+
+.image-group-color-swatch[data-swatch-color="green"] {
+  background: color-mix(in srgb, var(--color-status-green) 26%, var(--color-control));
+}
+
+.image-group-color-swatch[data-swatch-color="amber"] {
+  background: color-mix(in srgb, var(--color-status-warning) 28%, var(--color-control));
+}
+
+.image-group-color-swatch[data-swatch-color="purple"] {
+  background: color-mix(in srgb, var(--chart-5) 26%, var(--color-control));
+}
+
+.image-group-color-swatch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.image-group-resizer-line {
+  border-color: transparent !important;
+}
+
+.image-group-resizer-handle {
+  width: 9px !important;
+  height: 9px !important;
+  border: none !important;
+  border-radius: var(--radius-pill) !important;
+  background: var(--color-control-active) !important;
+  box-shadow: var(--shadow-control);
+  transition: transform var(--motion-duration) var(--motion-easing), background-color var(--motion-duration) var(--motion-easing);
+}
+
+.image-group-resizer-handle:hover {
+  background: var(--color-secondary) !important;
+}
+
+/* Templates Explorer grid inside Dialog */
+.image-templates-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  padding: 2px;
+}
+
+.image-template-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: none;
+  border-radius: var(--radius-card);
+  background: var(--color-well);
+  text-align: left;
+  cursor: default;
+  transition: background-color var(--motion-duration) var(--motion-easing);
+}
+
+.image-template-card:hover:not(:disabled) {
+  background: var(--color-list-hover);
+}
+
+.image-template-card:active:not(:disabled) {
+  background: var(--color-control);
+}
+
+.image-template-card:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+:root[data-reduce-motion="true"] .image-annotation-swatch,
+:root[data-reduce-motion="true"] .image-compare-node-handle,
+:root[data-reduce-motion="true"] .image-group-node,
+:root[data-reduce-motion="true"] .image-group-label-btn,
+:root[data-reduce-motion="true"] .image-group-resizer-handle,
+:root[data-reduce-motion="true"] .image-node-resizer-handle,
+:root[data-reduce-motion="true"] .image-template-card,
+:root[data-reduce-motion="true"] .image-viewer-compare-handle {
+  transition: none;
 }

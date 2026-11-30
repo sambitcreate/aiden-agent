@@ -5,17 +5,20 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import type { ImageGenerationPort } from "../../../renderer/shared/images/port.js";
 import type {
+  ExportArchiveResponse,
   GalleryResponse,
   GetRunResponse,
   GetWorkflowResponse,
   ImageActionResponse,
   ImportImageResponse,
+  ImportWorkflowResponse,
+  ListLlmModelsResponse,
   ListWorkflowsResponse,
   PrepareRunResponse,
   WorkflowResponse,
 } from "../../../renderer/shared/images/ipc-types.js";
 import type { WorkflowDocV1 } from "../../../renderer/shared/images/schema.js";
-import type { ExportFileSystem } from "../../services/create-images/image-export.js";
+import type { CreateImagesExportPreferences, ExportFileSystem } from "../../services/create-images/image-export.js";
 import { createPiImageGenerationPort } from "../../services/create-images/image-port.js";
 import type { CreateImagesServices } from "../../services/create-images/runtime.js";
 import { CreateImagesRuntime } from "../../services/create-images/runtime.js";
@@ -41,9 +44,11 @@ function ownerOf(event: FakeEvent): CreateImagesOwner {
 }
 
 const CHANNELS = [
-  "imageWorkflows:cancel-run", "imageWorkflows:create", "imageWorkflows:gallery", "imageWorkflows:get", "imageWorkflows:get-run",
-  "imageWorkflows:image-action", "imageWorkflows:import-image", "imageWorkflows:list", "imageWorkflows:list-models",
-  "imageWorkflows:list-runs", "imageWorkflows:mutate", "imageWorkflows:prepare-run", "imageWorkflows:save", "imageWorkflows:start-run",
+  "imageWorkflows:cancel-run", "imageWorkflows:cleanup", "imageWorkflows:create", "imageWorkflows:export-archive",
+  "imageWorkflows:gallery", "imageWorkflows:get", "imageWorkflows:get-run", "imageWorkflows:image-action",
+  "imageWorkflows:import-image", "imageWorkflows:import-workflow", "imageWorkflows:list", "imageWorkflows:list-llm-models",
+  "imageWorkflows:list-models", "imageWorkflows:list-runs", "imageWorkflows:mutate", "imageWorkflows:prepare-run",
+  "imageWorkflows:run-direct", "imageWorkflows:save", "imageWorkflows:start-run",
 ];
 
 const DOWNLOADS = path.join(path.sep, "fake-home", "Downloads");
@@ -51,7 +56,13 @@ const DOWNLOADS = path.join(path.sep, "fake-home", "Downloads");
 /** Records every Electron-side file action; the dialogs answer with whatever the test sets. */
 function fakeFiles() {
   const calls: { op: string; arg?: unknown }[] = [];
-  const answers: { savePath: string | null; folder: string | null; copyDecodes: boolean } = { savePath: null, folder: null, copyDecodes: true };
+  const answers: {
+    savePath: string | null;
+    folder: string | null;
+    copyDecodes: boolean;
+    archiveSavePath: string | null;
+    workflowFile: { fileName: string; bytes: Uint8Array } | null;
+  } = { savePath: null, folder: null, copyDecodes: true, archiveSavePath: null, workflowFile: null };
   const files: CreateImagesFileActions<FakeEvent> = {
     chooseSavePath: async (_event, options) => {
       calls.push({ op: "save-dialog", arg: options });
@@ -69,6 +80,14 @@ function fakeFiles() {
     showItemInFolder: (file) => void calls.push({ op: "show", arg: file }),
     openFolder: async (folder) => void calls.push({ op: "open-folder", arg: folder }),
     startDrag: (_event, file) => void calls.push({ op: "drag", arg: file }),
+    chooseArchiveSavePath: async (_event, options) => {
+      calls.push({ op: "archive-save-dialog", arg: options });
+      return answers.archiveSavePath;
+    },
+    pickWorkflowFile: async () => {
+      calls.push({ op: "pick-workflow-file" });
+      return answers.workflowFile;
+    },
   };
   return { files, calls, answers };
 }
@@ -86,7 +105,11 @@ function listModelsOnly(port: ImageGenerationPort): ImageGenerationPort {
   });
 }
 
-async function harness(t: TestContext, reply?: (index: number) => FakeImageReply, options: { exportFs?: ExportFileSystem } = {}) {
+async function harness(
+  t: TestContext,
+  reply?: (index: number) => FakeImageReply,
+  options: { exportFs?: ExportFileSystem; preferences?: () => Promise<CreateImagesExportPreferences> } = {},
+) {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiden-image-ipc-"));
   const saveRoot = path.join(root, "Pictures", "Aiden", "Create Images");
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -100,9 +123,10 @@ async function harness(t: TestContext, reply?: (index: number) => FakeImageReply
     port: () => createPiImageGenerationPort({ models: fake.models, providerLabel: () => "OpenRouter" }),
     notify: () => undefined,
     saveRoot: () => saveRoot,
+    ...(options.preferences ? { preferences: options.preferences } : {}),
     ...(options.exportFs ? { exportFs: options.exportFs } : {}),
   });
-  assert.equal(await runtime.initialize({ enabled: true, onError: (error) => assert.fail(String(error)) }), true);
+  assert.equal(await runtime.initialize({ onError: (error) => assert.fail(String(error)) }), true);
   t.after(async () => {
     fake.release();
     await runtime.services().coordinator.whenIdle();
@@ -118,7 +142,6 @@ async function harness(t: TestContext, reply?: (index: number) => FakeImageReply
   const grants = new StudioAssetGrants();
   const files = fakeFiles();
   const registered = registerCreateImagesHandlers<FakeEvent>({
-    enabled: true,
     handle: (channel, listener) => listeners.set(channel, listener),
     owner: ownerOf,
     services: guardedServices,
@@ -150,12 +173,12 @@ async function starter(env: Awaited<ReturnType<typeof harness>>, prompt = "A red
   return (await env.invoke<GetWorkflowResponse>("imageWorkflows:get", { workflowId: workflow.id })).workflow;
 }
 
-test("the inventory is exactly the fourteen ADR channels, and the flag gates all of them", async (t) => {
+test("the inventory is exactly the registered Create Images channels and registers unconditionally", async (t) => {
   const env = await harness(t);
-  assert.equal(env.registered, 14);
+  assert.equal(env.registered, CHANNELS.length);
   assert.deepEqual([...env.listeners.keys()].sort(), CHANNELS);
   let calls = 0;
-  const none = registerCreateImagesHandlers<FakeEvent>({
+  const alwaysRegistered = registerCreateImagesHandlers<FakeEvent>({
     enabled: false,
     handle: () => (calls += 1),
     owner: ownerOf,
@@ -164,7 +187,7 @@ test("the inventory is exactly the fourteen ADR channels, and the flag gates all
     pickImage: async () => null,
     files: fakeFiles().files,
   });
-  assert.deepEqual([none, calls], [0, 0]);
+  assert.deepEqual([alwaysRegistered, calls], [CHANNELS.length, CHANNELS.length]);
 });
 
 test("every channel rejects unexpected fields before touching storage", async (t) => {
@@ -192,9 +215,14 @@ test("every channel refuses a valid request from a document that is not an Aiden
     "imageWorkflows:save": { workflowId: doc.id, baseRevision: doc.revision, document: edited },
     "imageWorkflows:mutate": { op: "duplicate", workflowId: doc.id },
     "imageWorkflows:list-models": {},
+    "imageWorkflows:list-llm-models": {},
     "imageWorkflows:import-image": { source: "bytes", name: "x.png", mimeType: "image/png", data: pngBytes(6, 6, 3) },
+    "imageWorkflows:export-archive": { workflowId: doc.id },
+    "imageWorkflows:import-workflow": {},
     "imageWorkflows:prepare-run": { workflowId: doc.id, revision: doc.revision, scope: { kind: "node-only", nodeId: generate.id } },
+    "imageWorkflows:run-direct": { workflowId: doc.id, scope: { kind: "node-only", nodeId: generate.id } },
     "imageWorkflows:start-run": { consentId: prepared.plan.consentId },
+    "imageWorkflows:cleanup": { op: "clear-recovered" },
     "imageWorkflows:cancel-run": { runId: "a-run-that-does-not-exist" },
     "imageWorkflows:get-run": { workflowId: doc.id },
     "imageWorkflows:list-runs": { workflowId: doc.id, limit: 5 },
@@ -506,28 +534,45 @@ test("gallery thumbnails and the full-size view are bound to the document that a
   assert.deepEqual(resolve(fromB.thumbUrl), { assetId: fromA.assetId, rendition: "thumb-512" });
 });
 
-test("image actions refuse assets Create Images neither generated nor holds for a workflow", async (t) => {
+test("image actions refuse assets Create Images neither generated, holds, nor imported in this session", async (t) => {
   const env = await harness(t);
   await starter(env);
-  // In the asset store, but only as an unplaced import: no run made it and no workflow holds it.
-  const loose = await env.invoke<ImportImageResponse>("imageWorkflows:import-image", { source: "bytes", name: "l.png", mimeType: "image/png", data: pngBytes(7, 7, 9) });
-  assert.ok("assetId" in loose);
+  // Put directly into the shared studio asset store (e.g. another feature), never generated or imported by Create Images.
+  const foreign = await env.assets.put({ bytes: pngBytes(7, 7, 9) });
+  // Freshly imported by WINDOW_A is authorized for WINDOW_A immediately, but refused for WINDOW_B before save.
+  const importedByA = await env.invoke<ImportImageResponse>(
+    "imageWorkflows:import-image",
+    { source: "bytes", name: "l.png", mimeType: "image/png", data: pngBytes(7, 7, 11) },
+    WINDOW_A,
+  );
+  assert.ok("assetId" in importedByA);
   const unknown = "0".repeat(64);
-  for (const assetId of [loose.assetId, unknown]) {
-    for (const op of ["view", "save-as", "copy", "reveal", "drag"]) {
+  for (const assetId of [foreign.assetId, unknown]) {
+    for (const op of ["view", "save-as", "copy", "reveal", "drag", "delete"]) {
       assert.deepEqual(await env.invoke("imageWorkflows:image-action", { op, assetId }), { ok: false, reason: "not-found" }, `${op} ${assetId}`);
     }
     assert.deepEqual(await env.invoke("imageWorkflows:image-action", { op: "save-all", assetIds: [assetId] }), { ok: false, reason: "not-found" });
   }
-  assert.deepEqual(env.files.calls, []);
+  assert.deepEqual(await env.invoke("imageWorkflows:image-action", { op: "view", assetId: importedByA.assetId }, WINDOW_B), { ok: false, reason: "not-found" });
+  // WINDOW_A can immediately view and copy its freshly imported image before workflow save.
+  const immediateView = await env.invoke<ImageActionResponse>("imageWorkflows:image-action", { op: "view", assetId: importedByA.assetId }, WINDOW_A);
+  assert.ok(immediateView.ok && immediateView.url?.startsWith("aiden-asset://grant/"));
+  assert.deepEqual(await env.invoke("imageWorkflows:image-action", { op: "copy", assetId: importedByA.assetId }, WINDOW_A), { ok: true });
   assert.deepEqual(await savedFiles(env.saveRoot), []);
 });
 
-test("an Image Input a workflow holds can be viewed, copied and revealed", async (t) => {
+test("an Image Input can be viewed, copied, and dragged without polluting Pictures, and reveal refuses imported inputs", async (t) => {
   const env = await harness(t);
   const doc = await starter(env);
-  const imported = await env.invoke<ImportImageResponse>("imageWorkflows:import-image", { source: "bytes", name: "r.png", mimeType: "image/png", data: pngBytes(10, 6, 5) });
+  const imported = await env.invoke<ImportImageResponse>("imageWorkflows:import-image", {
+    source: "bytes",
+    name: "r.png",
+    mimeType: "image/png",
+    data: pngBytes(10, 6, 5),
+    workflowId: doc.id,
+  });
   assert.ok("assetId" in imported);
+  assert.ok(env.assets.holders(imported.assetId).some((h) => h.kind === "images-workflow" && h.id === doc.id));
   const withImage = { ...doc, nodes: [...doc.nodes, { id: "in", type: "image-input" as const, position: { x: 0, y: 0 }, data: { assetId: imported.assetId } }] };
   await env.invoke("imageWorkflows:save", { workflowId: doc.id, baseRevision: doc.revision, document: withImage });
   const view = await env.invoke<ImageActionResponse>("imageWorkflows:image-action", { op: "view", assetId: imported.assetId });
@@ -538,11 +583,105 @@ test("an Image Input a workflow holds can be viewed, copied and revealed", async
   assert.deepEqual(await env.invoke("imageWorkflows:image-action", { op: "copy", assetId: imported.assetId }), {
     ok: false, reason: "unsupported", message: "This image can't be copied.",
   });
-  assert.deepEqual(await env.invoke("imageWorkflows:image-action", { op: "reveal", assetId: imported.assetId }), { ok: true });
-  const [file] = await savedFiles(env.saveRoot);
-  // Named after the workflow that holds it.
-  assert.ok(path.basename(file!).endsWith(` ${doc.title} ${imported.assetId.slice(0, 8)}.png`), path.basename(file!));
-  assert.deepEqual(env.files.calls[env.files.calls.length - 1], { op: "show", arg: file });
+  // Imported inputs are never copied into <Pictures>/Aiden/Create Images by reveal or drag.
+  assert.deepEqual(await env.invoke("imageWorkflows:image-action", { op: "reveal", assetId: imported.assetId }), {
+    ok: false,
+    reason: "unsupported",
+    message: "Only generated images are auto-saved to the Pictures folder.",
+  });
+  assert.deepEqual(await env.invoke("imageWorkflows:image-action", { op: "drag", assetId: imported.assetId }), { ok: true });
+  const draggedFile = env.files.calls[env.files.calls.length - 1]?.arg as string;
+  assert.equal(env.files.calls[env.files.calls.length - 1]?.op, "drag");
+  assert.ok(!draggedFile.startsWith(env.saveRoot), "drag stages a temp file outside the Pictures auto-save folder");
+  assert.deepEqual(await savedFiles(env.saveRoot), []);
+});
+
+test("run-direct, delete image action, cleanup, and mutate error shapes work end to end", async (t) => {
+  const env = await harness(t);
+  const doc = await starter(env);
+
+  // Direct run starts immediately without prepare-run consent.
+  const started = await env.invoke<{ runId: string }>("imageWorkflows:run-direct", {
+    workflowId: doc.id,
+    revision: doc.revision,
+    scope: { kind: "all" },
+  });
+  assert.ok("runId" in started);
+  await env.runtime.services().coordinator.whenIdle();
+  const galleryBefore = await env.invoke<GalleryResponse>("imageWorkflows:gallery", { workflowId: doc.id });
+  assert.equal(galleryBefore.items.length, 1);
+
+  // Delete image action removes the generated image from gallery and asset store.
+  const assetId = galleryBefore.items[0]!.assetId;
+  assert.deepEqual(await env.invoke("imageWorkflows:image-action", { op: "delete", assetId }), { ok: true });
+  assert.deepEqual(await env.invoke("imageWorkflows:image-action", { op: "delete", assetId }), { ok: false, reason: "not-found" });
+  const galleryAfter = await env.invoke<GalleryResponse>("imageWorkflows:gallery", { workflowId: doc.id });
+  assert.equal(galleryAfter.items.length, 0);
+
+  // Cleanup prunes finished runs and clears recovered markers.
+  assert.deepEqual(await env.invoke("imageWorkflows:cleanup", { op: "prune-runs", keep: 0 }), { ok: true, count: 1 });
+  assert.deepEqual(await env.invoke("imageWorkflows:cleanup", { op: "clear-recovered" }), { ok: true, count: 0 });
+
+  // Mutate rename/duplicate on missing workflow returns structured reason: "not-found".
+  assert.deepEqual(await env.invoke("imageWorkflows:mutate", { op: "rename", workflowId: "missing-wf", title: "New" }), {
+    ok: false,
+    reason: "not-found",
+  });
+  assert.deepEqual(await env.invoke("imageWorkflows:mutate", { op: "duplicate", workflowId: "missing-wf" }), {
+    ok: false,
+    reason: "not-found",
+  });
+});
+
+test("copyImageBytes and dragIconForFile decode WebP images cleanly via PNG fallback", async (t) => {
+  const { copyStudioImageBytes, dragIconForStudioFile } = await import("../../services/studio-assets/thumbnailer-core.js");
+  const { webpBytes } = await import("../../services/studio-assets/test-fixture.js");
+  const dir = await mkdtemp(path.join(os.tmpdir(), "aiden-webp-action-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const webp = webpBytes(120, 80, "VP8L");
+  const fallbackPng = pngBytes(64, 43, 3);
+  const writtenImages: Buffer[] = [];
+  const fakeNative = (buf: Buffer) => {
+    const isPng = buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50;
+    return {
+      isEmpty: () => !isPng,
+      getSize: () => ({ width: 64, height: 43 }),
+      resize: () => fakeNative(buf),
+      toPNG: () => buf,
+      _buf: buf,
+    };
+  };
+  const copied = await copyStudioImageBytes(webp, {
+    createFromBuffer: fakeNative,
+    writeImage: (img) => {
+      writtenImages.push(img._buf);
+    },
+    decode: {
+      createFromBuffer: fakeNative,
+      decodeWebpToPng: async () => fallbackPng,
+    },
+  });
+  assert.equal(copied, true);
+  assert.equal(writtenImages.length, 1);
+  assert.deepEqual(new Uint8Array(writtenImages[0]!), fallbackPng);
+
+  const webpFile = path.join(dir, "sample.webp");
+  await writeFile(webpFile, webp);
+  let usedFallbackIcon = false;
+  const icon = await dragIconForStudioFile(webpFile, {
+    createFromPath: () => fakeNative(Buffer.alloc(0)),
+    createFromBuffer: fakeNative,
+    createFromDataURL: () => {
+      usedFallbackIcon = true;
+      return fakeNative(Buffer.from(fallbackPng));
+    },
+    decode: {
+      createFromBuffer: fakeNative,
+      decodeWebpToPng: async () => fallbackPng,
+    },
+  });
+  assert.equal(usedFallbackIcon, false);
+  assert.equal(icon.isEmpty(), false);
 });
 
 test("save-as, save-all, reveal-saved, drag and reveal-folder write through main and honour a cancelled dialog", async (t) => {
@@ -748,4 +887,232 @@ test("a Save All that writes only some images says how many, and can still show 
   writesInto = 1;
   const none = await env.invoke<{ ok: false; message: string; savedId?: string }>("imageWorkflows:image-action", { op: "save-all", assetIds });
   assert.deepEqual([none.ok, none.message, none.savedId], [false, "Aiden saved 0 of 2 images.", undefined]);
+});
+
+test("curated templates, list-llm-models, .aiden-images export/import, and external workflow JSON import work end to end", async (t) => {
+  const env = await harness(t);
+
+  // Curated template creation works for all Phase 2 templates.
+  const created = await env.invoke<WorkflowResponse>("imageWorkflows:create", { template: "annotate-and-edit" });
+  assert.equal(created.workflow.nodes.some((node) => node.type === "annotation"), true);
+
+  // list-llm-models returns an empty list cleanly when no llmPort is wired.
+  const llmModels = await env.invoke<ListLlmModelsResponse>("imageWorkflows:list-llm-models", {});
+  assert.deepEqual(llmModels, { models: [] });
+
+  // Attach an imported image to both Image Input and Annotation, save, export archive, and re-import.
+  const img = await env.invoke<ImportImageResponse>("imageWorkflows:import-image", {
+    source: "bytes",
+    name: "source.png",
+    mimeType: "image/png",
+    data: pngBytes(12, 12, 7),
+    workflowId: created.workflow.id,
+  });
+  assert.ok("assetId" in img);
+  const edited = structuredClone(created.workflow);
+  const inputNode = edited.nodes.find((node) => node.type === "image-input");
+  const annNode = edited.nodes.find((node) => node.type === "annotation");
+  assert.ok(inputNode?.type === "image-input" && annNode?.type === "annotation");
+  inputNode.data.assetId = img.assetId;
+  annNode.data.annotatedAssetId = img.assetId;
+  assert.deepEqual(
+    await env.invoke("imageWorkflows:save", { workflowId: edited.id, baseRevision: edited.revision, document: edited }),
+    { ok: true, revision: 2 },
+  );
+
+  // get returns document-bound URLs for annotated assets as well.
+  const fetched = await env.invoke<GetWorkflowResponse>("imageWorkflows:get", { workflowId: edited.id });
+  assert.ok(fetched.assetUrls[img.assetId]);
+
+  const archivePath = path.join(env.root, "exported.aiden-images");
+  env.files.answers.archiveSavePath = archivePath;
+  const exported = await env.invoke<ExportArchiveResponse>("imageWorkflows:export-archive", { workflowId: edited.id });
+  assert.equal(exported.ok, true);
+  if (!exported.ok) return;
+  assert.equal(exported.assetCount, 1);
+
+  const archiveBytes = await readFile(archivePath);
+  env.files.answers.workflowFile = { fileName: "exported.aiden-images", bytes: archiveBytes };
+  const importedArchive = await env.invoke<ImportWorkflowResponse>("imageWorkflows:import-workflow", {});
+  assert.equal(importedArchive.ok, true);
+  if (!importedArchive.ok) return;
+  assert.equal(importedArchive.source, "archive");
+  assert.notEqual(importedArchive.workflow.id, edited.id);
+
+  // External workflow JSON import with an embedded base64 data URL and an unsupported node type.
+  const pngB64 = Buffer.from(pngBytes(8, 8, 5)).toString("base64");
+  const externalWorkflowJson = JSON.stringify({
+    name: "Imported Flow",
+    nodes: [
+      { id: "p1", type: "prompt", position: { x: 0, y: 0 }, data: { text: "Neon koi pond" } },
+      { id: "i1", type: "imageInput", position: { x: 0, y: 200 }, data: { image: `data:image/png;base64,${pngB64}` } },
+      { id: "g1", type: "nanoBanana", position: { x: 300, y: 80 }, data: { model: "nano-banana-2", aspectRatio: "1:1" } },
+      { id: "o1", type: "output", position: { x: 600, y: 80 }, data: {} },
+      { id: "v1", type: "videoGen", position: { x: 900, y: 80 }, data: {} },
+    ],
+    edges: [
+      { id: "e1", source: "p1", target: "g1" },
+      { id: "e2", source: "i1", target: "g1" },
+      { id: "e3", source: "g1", target: "o1" },
+    ],
+  });
+  env.files.answers.workflowFile = { fileName: "imported-flow.json", bytes: Buffer.from(externalWorkflowJson, "utf8") };
+  const importedExternal = await env.invoke<ImportWorkflowResponse>("imageWorkflows:import-workflow", {});
+  assert.equal(importedExternal.ok, true);
+  if (!importedExternal.ok) return;
+  assert.equal(importedExternal.source, "workflow-json");
+  assert.equal(importedExternal.workflow.title, "Imported Flow");
+  assert.ok(importedExternal.warnings.some((warning) => warning.includes("videoGen")));
+  const importedInput = importedExternal.workflow.nodes.find((node) => node.type === "image-input");
+  assert.ok(importedInput?.type === "image-input" && importedInput.data.assetId);
+  assert.ok(env.assets.get(importedInput.data.assetId));
+});
+
+test("gallery saveFolderLabel, reveal-folder, and manual save-as respect Create Images preferences", async (t) => {
+  let customFolder = "";
+  let prefs: CreateImagesExportPreferences = {
+    autoSave: false,
+    saveFolder: null,
+    saveFolderLabel: "Pictures › Aiden › Create Images",
+  };
+  const env = await harness(t, undefined, { preferences: async () => prefs });
+  customFolder = path.join(env.root, "CustomGallery");
+  prefs = {
+    autoSave: false,
+    saveFolder: customFolder,
+    saveFolderLabel: "~ › CustomGallery",
+  };
+  const doc = await starter(env, "Moonlit lighthouse");
+  const prepared = await env.invoke<PrepareRunResponse>("imageWorkflows:prepare-run", {
+    workflowId: doc.id,
+    revision: doc.revision,
+    scope: { kind: "all" },
+  });
+  assert.ok("plan" in prepared);
+  await env.invoke("imageWorkflows:start-run", { consentId: prepared.plan.consentId });
+  await env.runtime.services().coordinator.whenIdle();
+
+  // With autoSave off, gallery reports unsaved and reflects the custom folder label.
+  const gallery = await env.invoke<GalleryResponse>("imageWorkflows:gallery", {});
+  assert.equal(gallery.saveFolderLabel, "~ › CustomGallery");
+  assert.equal(gallery.items.length, 1);
+  assert.equal(gallery.items[0]!.saved, false);
+
+  // reveal-folder opens the configured custom folder.
+  assert.deepEqual(await env.invoke<ImageActionResponse>("imageWorkflows:image-action", { op: "reveal-folder" }), { ok: true });
+  assert.deepEqual(
+    env.files.calls.filter((call) => call.op === "open-folder").map((call) => call.arg),
+    [customFolder],
+  );
+
+  // Manual save-as still works cleanly when autoSave is off.
+  const manualTarget = path.join(env.root, "manual-save.png");
+  env.files.answers.savePath = manualTarget;
+  const saved = await env.invoke<ImageActionResponse>("imageWorkflows:image-action", {
+    op: "save-as",
+    assetId: gallery.items[0]!.assetId,
+  });
+  assert.equal(saved.ok, true);
+  assert.ok((await readFile(manualTarget)).byteLength > 0);
+});
+
+test("image-action read-bytes returns raw image bytes only for authorized Create Images assets", async (t) => {
+  const env = await harness(t);
+  const doc = await starter(env, "A teal ceramic vase");
+  const prepared = await env.invoke<PrepareRunResponse>("imageWorkflows:prepare-run", {
+    workflowId: doc.id,
+    revision: doc.revision,
+    scope: { kind: "all" },
+  });
+  assert.ok("plan" in prepared);
+  await env.invoke("imageWorkflows:start-run", { consentId: prepared.plan.consentId });
+  await env.runtime.services().coordinator.whenIdle();
+
+  const gallery = await env.invoke<GalleryResponse>("imageWorkflows:gallery", {});
+  const generatedId = gallery.items[0]!.assetId;
+
+  // Authorized generated asset returns exact PNG bytes and media type.
+  const readGenerated = await env.invoke<ImageActionResponse>("imageWorkflows:image-action", {
+    op: "read-bytes",
+    assetId: generatedId,
+  });
+  assert.equal(readGenerated.ok, true);
+  if (!readGenerated.ok) return;
+  assert.equal(readGenerated.mimeType, "image/png");
+  assert.ok(readGenerated.bytes instanceof Uint8Array && readGenerated.bytes.byteLength > 8);
+  assert.deepEqual([...readGenerated.bytes.slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+
+  // Authorized session-imported asset is also readable for immediate annotation.
+  const imported = await env.invoke<ImportImageResponse>("imageWorkflows:import-image", {
+    source: "bytes",
+    name: "source.png",
+    mimeType: "image/png",
+    data: pngBytes(4, 4, 9),
+    workflowId: doc.id,
+  });
+  assert.ok("assetId" in imported);
+  const readImported = await env.invoke<ImageActionResponse>("imageWorkflows:image-action", {
+    op: "read-bytes",
+    assetId: imported.assetId,
+  });
+  assert.equal(readImported.ok, true);
+  if (!readImported.ok) return;
+  assert.equal(readImported.mimeType, "image/png");
+
+  // An asset belonging to another surface (not held by Create Images) is refused.
+  const foreign = await env.assets.put({ bytes: pngBytes(4, 4, 21), declaredMimeType: "image/png" });
+  const readForeign = await env.invoke<ImageActionResponse>("imageWorkflows:image-action", {
+    op: "read-bytes",
+    assetId: foreign.assetId,
+  });
+  assert.deepEqual(readForeign, { ok: false, reason: "not-found" });
+
+  // An unknown asset id is refused.
+  const readUnknown = await env.invoke<ImageActionResponse>("imageWorkflows:image-action", {
+    op: "read-bytes",
+    assetId: "f".repeat(64),
+  });
+  assert.deepEqual(readUnknown, { ok: false, reason: "not-found" });
+});
+
+test("export-archive with format: 'json' writes a pretty-printed .json workflow that round-trips through import-workflow", async (t) => {
+  const env = await harness(t);
+  const { workflow } = await env.invoke<WorkflowResponse>("imageWorkflows:create", {
+    template: "starter",
+    title: "Git Friendly Studio",
+  });
+  const jsonPath = path.join(env.root, "git-friendly-studio.json");
+  env.files.answers.archiveSavePath = jsonPath;
+
+  const exported = await env.invoke<ExportArchiveResponse>("imageWorkflows:export-archive", {
+    workflowId: workflow.id,
+    format: "json",
+  });
+  assert.equal(exported.ok, true);
+  if (!exported.ok) return;
+  assert.equal(exported.assetCount, 0);
+
+  const dialogCall = env.files.calls.find((entry) => entry.op === "archive-save-dialog");
+  assert.ok(dialogCall);
+  assert.deepEqual(dialogCall.arg, {
+    defaultPath: path.join(DOWNLOADS, "Git Friendly Studio.json"),
+    format: "json",
+  });
+
+  const rawText = await readFile(jsonPath, "utf8");
+  assert.ok(rawText.endsWith("\n"));
+  const parsedJson = JSON.parse(rawText) as { schemaVersion: number; title: string };
+  assert.equal(parsedJson.schemaVersion, 1);
+  assert.equal(parsedJson.title, "Git Friendly Studio");
+
+  env.files.answers.workflowFile = {
+    fileName: "git-friendly-studio.json",
+    bytes: new Uint8Array(Buffer.from(rawText, "utf8")),
+  };
+  const imported = await env.invoke<ImportWorkflowResponse>("imageWorkflows:import-workflow", {});
+  assert.equal(imported.ok, true);
+  if (!imported.ok) return;
+  assert.equal(imported.source, "aiden-json");
+  assert.equal(imported.workflow.title, "Git Friendly Studio");
+  assert.notEqual(imported.workflow.id, workflow.id);
 });

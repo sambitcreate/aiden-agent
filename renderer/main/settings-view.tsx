@@ -12,6 +12,7 @@ import {
   Wand2,
   Globe,
   Image as ImageIcon,
+  Layers,
   Mic,
   Keyboard,
   ListFilter,
@@ -34,6 +35,7 @@ import { SkillsSettings } from "../components/settings/skills-settings";
 import { McpSettings } from "../components/settings/mcp-settings";
 import { WebSearchSettings } from "../components/settings/web-search-settings";
 import { ImageGenerationSettings } from "../components/settings/image-generation-settings";
+import { ImagesSettings } from "../components/settings/images-settings";
 import { TelegramSettings } from "../components/settings/telegram-settings";
 import { VoiceSettings } from "../components/settings/voice-settings";
 import { TtsSettings } from "../components/settings/tts-settings";
@@ -98,6 +100,7 @@ const NAV_ICONS: Record<SettingsPageId, React.ReactNode> = {
   hooks: <Webhook className="size-5" />,
   websearch: <Globe className="size-5" />,
   imageGeneration: <ImageIcon className="size-5" />,
+  images: <Layers className="size-5" />,
   memory: <MemoryCardIcon className="size-5" />,
   approvals: <Bot className="size-5" />,
   scheduledTasks: <Clock3 className="size-5" />,
@@ -136,6 +139,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   hooks: HooksSettings,
   websearch: WebSearchSettings,
   imageGeneration: ImageGenerationSettings,
+  images: ImagesSettings,
   approvals: ApprovalsSettings,
   appControls: AppControlSettings,
   computerUse: ComputerUseSettings,
@@ -166,6 +170,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "agentSlider",
   "websearch",
   "imageGeneration",
+  "images",
   "about",
   "voice",
   "tts",
@@ -217,6 +222,7 @@ const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSecti
   otherApps: "Let apps on this computer, such as Claude Code and Codex, read your chats and work in them.",
   websearch: "Choose how Aiden searches and reads the web.",
   imageGeneration: "Connect image providers and choose the models Aiden uses to make images.",
+  images: "Choose how Create Images saves generated files, navigates the canvas, and confirms workflow runs.",
   approvals: "Choose when Aiden asks before acting, and review what it may repeat without asking.",
   appControls: "Ask Aiden how a feature works or to show its settings. Chat controls use the same settings and permissions as the app.",
   computerUse: "Manage Aiden’s access to native apps and your screen.",

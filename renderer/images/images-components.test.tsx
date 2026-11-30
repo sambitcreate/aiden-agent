@@ -11,9 +11,11 @@ import { toFlowNodes } from "./flow-adapter-core";
 import { IMAGE_NODE_WIDTH, fitNodeToMediaAspect } from "./node-dimensions-core";
 import { ImageNodeFrame } from "./nodes/node-frame";
 import { NodePorts } from "./nodes/node-ports";
-import { ModelPicker } from "./model-picker";
+import { ModelPicker, filterModelOptions, referenceCapabilityLabel } from "./model-picker";
 import { GenerateImageNodeBody } from "./nodes/generate-image-node";
+import { ImageInputNodeBody } from "./nodes/image-input-node";
 import { OutputNodeBody } from "./nodes/output-node";
+import { PromptNodeBody, promptLimitCue } from "./nodes/prompt-node";
 import { RunPanel } from "./run-panel";
 
 function render(element: ReactElement) {
@@ -40,7 +42,7 @@ const run = (state: RunSnapshot["run"]["state"], attempts: AttemptSnapshot[]): R
   attempts,
 });
 
-test("the consent summary names provider, model, references and the unavailable estimate", () => {
+test("the consent summary names provider, model, references and formats unknown, exact, and partial estimates", () => {
   const plan: ImageRunConsentPlan = {
     consentId: "c".repeat(32), workflowId: "wf", workflowRevision: 2, scope: { kind: "all" }, totalRequests: 1,
     estimate: { kind: "unknown" }, createdAt: 0, expiresAt: 300_000,
@@ -52,6 +54,12 @@ test("the consent summary names provider, model, references and the unavailable 
   assert.match(text, /2 reference images \(1\.5 MB\)/u);
   assert.match(text, /Estimate unavailable/u);
   assert.match(text, /never retries a paid request/u);
+
+  const exact = render(<ConsentSummary plan={{ ...plan, estimate: { kind: "estimated", usd: 0.067, partial: false } }} />);
+  assert.match(exact.text, /Estimated ~\$0\.07\./u);
+
+  const partial = render(<ConsentSummary plan={{ ...plan, estimate: { kind: "estimated", usd: 0.04, partial: true } }} />);
+  assert.match(partial.text, /Estimated ~\$0\.04\+ \(partial\)\./u);
 });
 
 test("a consent for references from earlier steps states the per-request upper bound", () => {
@@ -61,7 +69,7 @@ test("a consent for references from earlier steps states the per-request upper b
     requests: [{ nodeId: "g", variant: 0, provider: "openrouter", providerLabel: "OpenRouter", model: "m", modelLabel: "M",
       referenceCount: 1, referenceBytes: 0, pendingReferenceCount: 1 }],
   };
-  assert.match(render(<ConsentSummary plan={plan} />).text, /Up to 4 reference images per request, including images from earlier steps\./u);
+  assert.match(render(<ConsentSummary plan={plan} />).text, /Up to 14 reference images per request, including images from earlier steps\./u);
 });
 
 test("the run panel offers Stop only while running and flags stopped requests as possibly billed", () => {
@@ -198,4 +206,157 @@ test("ports are keyboard controls that announce which port they are", () => {
     assert.equal(port.getAttribute("role"), "button");
     assert.match(port.getAttribute("aria-label") ?? "", / (input|output)$/u);
   }
+});
+
+test("NodePorts renders visible port labels with semantic data-kind attributes", () => {
+  const rendered = render(
+    <ReactFlowProvider>
+      <NodePorts type="generate-image" />
+    </ReactFlowProvider>,
+  );
+  const labels = rendered.all.filter((node) => (node.getAttribute("class") ?? "").includes("node-handle-label"));
+  assert.deepEqual(
+    labels.map((label) => [label.textContent, label.getAttribute("data-kind")]),
+    [
+      ["Prompt", "text"],
+      ["References", "images"],
+      ["Images", "images"],
+    ],
+  );
+});
+
+test("LiveGuard wraps Run from Here and RunPanel retry triggers with data-live-guard='you'", () => {
+  const generate = render(
+    <GenerateImageNodeBody model={undefined} models={[]} attempt={undefined} running={false} onModel={noop} onRunFromHere={noop} />,
+  );
+  const guardedRun = generate.all.find((node) => node.getAttribute("data-live-guard") === "you");
+  assert.ok(guardedRun);
+  assert.match(guardedRun.textContent ?? "", /Run from Here/u);
+
+  const failed = run("failed", [attempt({ state: "failed", submittedAt: 1 })]);
+  const panel = render(<RunPanel snapshot={failed} nodeTitles={new Map()} onStop={noop} onRetry={noop} />);
+  const guardedRetry = panel.all.find((node) => node.getAttribute("data-live-guard") === "you");
+  assert.ok(guardedRetry);
+  assert.match(guardedRetry.textContent ?? "", /Retry from here/u);
+  assert.match(guardedRetry.textContent ?? "", /Retry this node only/u);
+});
+
+test("ModelPicker announces both 'Image model' and the selected model name, shows ref cues, and filters catalogs", () => {
+  const models = [
+    {
+      provider: "openrouter",
+      providerLabel: "OpenRouter",
+      model: "google/gemini-3.1-flash-image",
+      label: "Nano Banana 2",
+      acceptsReferences: true,
+      maxReferences: 4,
+      textOutput: false,
+    },
+    {
+      provider: "fal",
+      providerLabel: "fal",
+      model: "fal-ai/flux-pro/kontext/max",
+      label: "FLUX Kontext Max",
+      acceptsReferences: true,
+      maxReferences: 1,
+      textOutput: false,
+    },
+    {
+      provider: "replicate",
+      providerLabel: "Replicate",
+      model: "black-forest-labs/flux-schnell",
+      label: "FLUX Schnell",
+      acceptsReferences: false,
+      textOutput: false,
+    },
+  ];
+  const picker = render(
+    <ModelPicker value={{ provider: "openrouter", id: "google/gemini-3.1-flash-image" }} models={models} onChange={noop} />,
+  );
+  const [trigger] = picker.buttons;
+  assert.equal(trigger?.getAttribute("aria-label"), "Image model: Nano Banana 2");
+  assert.match(trigger?.textContent ?? "", /Up to 4 refs/u);
+  assert.equal(referenceCapabilityLabel(models[1]!), "1 ref");
+  assert.equal(referenceCapabilityLabel(models[2]!), null);
+  assert.equal(referenceCapabilityLabel({ acceptsReferences: true }), "Refs");
+  assert.deepEqual(filterModelOptions(models, "fal kontext").map((option) => option.model), ["fal-ai/flux-pro/kontext/max"]);
+  assert.deepEqual(filterModelOptions(models, "schnell").map((option) => option.model), ["black-forest-labs/flux-schnell"]);
+});
+
+test("ImageInputNodeBody shows loading state when an asset is set without a URL, supports Clear, and sets draggable=false", () => {
+  const loading = render(<ImageInputNodeBody hasAsset label="Ref" onChoose={noop} onClear={noop} />);
+  assert.match(loading.text, /Loading image…/u);
+  assert.doesNotMatch(loading.text, /No image chosen/u);
+  assert.deepEqual(loading.buttons.map((button) => button.textContent), ["Replace Image…", "Clear"]);
+
+  const loaded = render(<ImageInputNodeBody hasAsset url="aiden-asset://grant/abc" label="Ref" onChoose={noop} onClear={noop} />);
+  assert.equal(loaded.images[0]?.getAttribute("draggable"), "false");
+  assert.deepEqual(loaded.buttons.map((button) => button.textContent), ["Replace Image…", "Clear"]);
+});
+
+test("PromptNodeBody surfaces a byte limit cue near 16 KiB and stays quiet for short prompts", () => {
+  assert.equal(promptLimitCue("a sunset"), null);
+  const nearText = "a".repeat(14_500);
+  const near = render(<PromptNodeBody text={nearText} onChange={noop} />);
+  assert.match(near.text, /\/ 16 KB/u);
+  const atLimit = render(<PromptNodeBody text={"a".repeat(16 * 1024)} onChange={noop} />);
+  assert.match(atLimit.text, /At 16 KB limit/u);
+});
+
+test("RunPanel shows past-run selector when multiple runs exist and disables Stop while stopping", () => {
+  const live = render(
+    <RunPanel
+      snapshot={run("running", [attempt({ state: "running", submittedAt: 1 })])}
+      runs={[
+        { runId: "r2", workflowId: "wf", workflowRevision: 2, scope: { kind: "all" }, state: "running", requestLimit: 1, requestsSent: 1, createdAt: 2000 },
+        { runId: "r1", workflowId: "wf", workflowRevision: 1, scope: { kind: "all" }, state: "failed", requestLimit: 1, requestsSent: 1, createdAt: 1000 },
+      ]}
+      selectedRunId="r2"
+      onSelectRun={noop}
+      stopping
+      nodeTitles={new Map()}
+      onStop={noop}
+      onRetry={noop}
+    />,
+  );
+  const stop = live.buttons.find((button) => button.textContent === "Stopping…");
+  assert.ok(stop);
+  assert.equal(stop.hasAttribute("disabled"), true);
+  assert.ok(live.all.some((node) => node.getAttribute("aria-label") === "Select run"));
+});
+
+test("GenerateImageNodeBody shows Aspect Ratio, Count, and collapsed Advanced summary count", () => {
+  const plain = render(
+    <GenerateImageNodeBody
+      model={undefined}
+      models={[]}
+      params={{ count: 2, aspectRatio: "16:9" }}
+      attempt={undefined}
+      running={false}
+      onModel={noop}
+      onParams={noop}
+      onRunFromHere={noop}
+    />,
+  );
+  assert.ok(plain.all.some((node) => node.getAttribute("aria-label") === "Aspect ratio"));
+  assert.ok(plain.all.some((node) => node.getAttribute("aria-label") === "Image count"));
+  const togglePlain = plain.buttons.find((button) => button.textContent === "Advanced");
+  assert.ok(togglePlain);
+  assert.equal(togglePlain.getAttribute("aria-expanded"), "false");
+
+  const withAdvanced = render(
+    <GenerateImageNodeBody
+      model={undefined}
+      models={[]}
+      params={{ resolution: "2K", seed: 42, negativePrompt: "blurry" }}
+      attempt={undefined}
+      running={false}
+      onModel={noop}
+      onParams={noop}
+      onRunFromHere={noop}
+    />,
+  );
+  const toggleBadge = withAdvanced.buttons.find((button) => button.textContent === "Advanced · 3");
+  assert.ok(toggleBadge);
+  assert.equal(toggleBadge.getAttribute("aria-expanded"), "false");
 });

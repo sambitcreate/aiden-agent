@@ -5,16 +5,20 @@
 import { DataStore } from "../data-store.js";
 import {
   FAL_REFERENCE_FIELDS,
+  GOOGLE_IMAGE_ADAPTER_MODES,
   IMAGE_GENERATION_LIMITS,
   isImageGenerationProviderId,
   MAX_IMAGE_REFERENCES,
+  OPENAI_IMAGE_ADAPTER_FAMILIES,
   REPLICATE_REFERENCE_FIELDS,
   REPLICATE_REFERENCE_MODES,
   type FalReferenceField,
+  type GoogleImageAdapterMode,
   type ImageCatalogEntry,
   type ImageGenerationProviderId,
   type ImageModelAdapter,
   type ImageModelRef,
+  type OpenAIImageAdapterFamily,
   type ReplicateReferenceField,
   type ReplicateReferenceMode,
 } from "../../../renderer/shared/image-generation/types.js";
@@ -25,6 +29,8 @@ import {
   type ImageAspectRatio,
 } from "../../../renderer/shared/image-generation/aspect-ratio.js";
 import { isFalEndpointId } from "./fal-images.js";
+import { isGoogleModelId } from "./google-images.js";
+import { isOpenAIModelId } from "./openai-images.js";
 
 export const IMAGE_GENERATION_SETTINGS_FILE = "image-generation-settings.json";
 
@@ -58,6 +64,8 @@ export function isValidImageModelId(provider: ImageGenerationProviderId, id: str
   if (id.length === 0 || id.length > IMAGE_GENERATION_LIMITS.maxModelIdLength || id.trim() !== id) return false;
   if (provider === "openrouter") return OPENROUTER_ID.test(id);
   if (provider === "replicate") return REPLICATE_ID.test(id);
+  if (provider === "google") return isGoogleModelId(id);
+  if (provider === "openai") return isOpenAIModelId(id);
   return isFalEndpointId(id);
 }
 
@@ -143,6 +151,28 @@ function parseAdapter(provider: ImageGenerationProviderId, id: string, value: un
       ...(ratios ? { aspectRatios: ratios } : {}),
     };
   }
+  if (provider === "google") {
+    const mode = adapter.mode;
+    if (typeof mode !== "string" || !(GOOGLE_IMAGE_ADAPTER_MODES as readonly unknown[]).includes(mode)) fail();
+    if (adapter.supportsResolution !== undefined && typeof adapter.supportsResolution !== "boolean") fail();
+    const ratios = aspectRatios(adapter.aspectRatios);
+    return {
+      kind: "google",
+      mode: mode as GoogleImageAdapterMode,
+      ...(mode === "gemini" && max ? { maxReferences: max } : {}),
+      ...(ratios ? { aspectRatios: ratios } : {}),
+      ...(adapter.supportsResolution === true ? { supportsResolution: true } : {}),
+    };
+  }
+  if (provider === "openai") {
+    const family = adapter.family;
+    if (typeof family !== "string" || !(OPENAI_IMAGE_ADAPTER_FAMILIES as readonly unknown[]).includes(family)) fail();
+    return {
+      kind: "openai",
+      family: family as OpenAIImageAdapterFamily,
+      ...(family === "gpt-image" && max ? { maxReferences: max } : {}),
+    };
+  }
   if (adapter.textEndpoint !== id) fail();
   const edit = adapter.editEndpoint;
   if (edit !== undefined && (typeof edit !== "string" || !isFalEndpointId(edit))) fail();
@@ -176,7 +206,13 @@ export function parseImageCatalogEntry(provider: ImageGenerationProviderId, valu
   let acceptsReferenceImages: boolean;
   if (adapter.kind === "replicate") acceptsReferenceImages = adapter.referenceField !== undefined;
   else if (adapter.kind === "fal") acceptsReferenceImages = adapter.editEndpoint !== undefined;
-  else if (typeof entry.acceptsReferenceImages === "boolean") acceptsReferenceImages = entry.acceptsReferenceImages;
+  else if (adapter.kind === "google") {
+    if (typeof entry.acceptsReferenceImages !== "boolean") fail();
+    acceptsReferenceImages = adapter.mode === "imagen" ? false : entry.acceptsReferenceImages;
+  } else if (adapter.kind === "openai") {
+    if (typeof entry.acceptsReferenceImages !== "boolean") fail();
+    acceptsReferenceImages = adapter.family === "dall-e-3" ? false : entry.acceptsReferenceImages;
+  } else if (typeof entry.acceptsReferenceImages === "boolean") acceptsReferenceImages = entry.acceptsReferenceImages;
   else fail();
   return {
     provider,

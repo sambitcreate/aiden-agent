@@ -77,6 +77,7 @@ import { useBotNotificationsSync } from "../lib/bot-notifications-sync";
 import { useInboxDockBadgeSync } from "../lib/use-sidebar-view";
 import { subscribeLateReturnedGuidance } from "../lib/composer-draft-store";
 import { onAssistantAutomationComposerRequested } from "../lib/assistant-dock";
+import { attachImageAssetToChat, subscribeSendImageToChat } from "../lib/send-image-to-chat";
 import { WindowControls } from "../components/window-controls";
 import { SubagentModelCatalogProvider } from "../lib/subagent-model-name";
 
@@ -819,6 +820,28 @@ function RootContent() {
           return;
         }
         void current.navigate({ to: payload.path }).then(() => acknowledge("opened"), () => acknowledge("blocked"));
+      })();
+    });
+  }, []);
+
+  React.useEffect(() => {
+    return subscribeSendImageToChat((detail) => {
+      void (async () => {
+        const current = latestNavRef.current;
+        if (current.navigationBlockedReason) {
+          toast.info(current.navigationBlockedReason);
+          return;
+        }
+        try {
+          await attachImageAssetToChat(detail, {
+            workspaceId: current.activeId,
+            openNewChatIn: current.openNewChatIn,
+          });
+        } catch (error) {
+          toast.error(
+            error instanceof Error ? error.message : "Aiden couldn't send that image to chat.",
+          );
+        }
       })();
     });
   }, []);

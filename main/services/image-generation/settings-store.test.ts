@@ -5,6 +5,8 @@ import * as path from "node:path";
 import test from "node:test";
 import {
   CURATED_FAL_IMAGE_MODELS,
+  CURATED_GOOGLE_IMAGE_MODELS,
+  CURATED_OPENAI_IMAGE_MODELS,
   CURATED_REPLICATE_IMAGE_MODELS,
 } from "../../../renderer/shared/image-generation/catalog.js";
 import {
@@ -120,7 +122,12 @@ test("validation enforces per-provider id shapes, adapter fields and size bounds
 });
 
 test("every bundled curated entry passes the stored-entry validator unchanged", () => {
-  for (const entry of [...CURATED_REPLICATE_IMAGE_MODELS, ...CURATED_FAL_IMAGE_MODELS]) {
+  for (const entry of [
+    ...CURATED_REPLICATE_IMAGE_MODELS,
+    ...CURATED_FAL_IMAGE_MODELS,
+    ...CURATED_GOOGLE_IMAGE_MODELS,
+    ...CURATED_OPENAI_IMAGE_MODELS,
+  ]) {
     assert.deepEqual(parseImageCatalogEntry(entry.provider, structuredClone(entry)), entry, entry.id);
   }
 });

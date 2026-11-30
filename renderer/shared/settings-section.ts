@@ -7,6 +7,7 @@ export const SETTINGS_SECTIONS = [
   "hooks",
   "websearch",
   "imageGeneration",
+  "images",
   "telegram",
   "remoteAccess",
   "peerHosts",
@@ -117,6 +118,22 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "nano banana",
       "seedream",
       "api keys",
+    ],
+  },
+  {
+    id: "images",
+    title: "Create Images",
+    keywords: [
+      "create images",
+      "image workflows",
+      "auto-save",
+      "autosave",
+      "save folder",
+      "canvas",
+      "trackpad",
+      "mouse",
+      "run confirmation",
+      "workflow json",
     ],
   },
   {
@@ -318,6 +335,7 @@ export type SettingsPageId =
   | "hooks"
   | "websearch"
   | "imageGeneration"
+  | "images"
   | "memory"
   | "approvals"
   | "scheduledTasks"
@@ -351,6 +369,7 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   { id: "hooks", title: "Hooks", group: "Capabilities", tabs: ["hooks"] },
   { id: "websearch", title: "Web Search", group: "Capabilities", tabs: ["websearch"] },
   { id: "imageGeneration", title: "Image Generation", group: "Capabilities", tabs: ["imageGeneration"] },
+  { id: "images", title: "Create Images", group: "Capabilities", tabs: ["images"] },
   { id: "memory", title: "Memory", group: "Capabilities", tabs: ["memory"] },
   { id: "approvals", title: "Approvals", group: "Autonomy & Devices", tabs: ["approvals", "appControls"], anchors: ["bots"] },
   { id: "scheduledTasks", title: "Scheduled tasks", group: "Autonomy & Devices", tabs: ["scheduledTasks"] },
@@ -380,6 +399,8 @@ export type SettingsCapabilities = {
   geminiLive?: boolean;
   /** Bots on this host (Settings → Bots). Callers that don't know it leave it out, and the page stays. */
   bots?: boolean;
+  /** Create Images studio (Settings → Create Images). Callers that don't know it leave it out, and the page stays. */
+  createImages?: boolean;
 };
 
 function isSettingsSectionAvailable(
@@ -393,7 +414,8 @@ function isSettingsSectionAvailable(
     (section !== "hooks" || capabilities.hooks) &&
     (section !== "otherApps" || capabilities.mcpServer) &&
     (section !== "geminiLive" || capabilities.geminiLive !== false) &&
-    (section !== "botBubbles" || capabilities.bots !== false)
+    (section !== "botBubbles" || capabilities.bots !== false) &&
+    (section !== "images" || capabilities.createImages !== false)
   );
 }
 

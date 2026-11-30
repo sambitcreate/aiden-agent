@@ -186,8 +186,7 @@ Besides the keyed commands above, the palette lists commands with no default
 key. You can give any of them one in Settings.
 
 - **Places:** Go to Bots, Open a Bot… (searches Bots by name), Go to Scheduled,
-  Go to Profile. Open Create Images appears in the palette only while its
-  experimental feature is turned on, and can't be given a key.
+  Go to Profile, Open Create Images. Each can be given a custom shortcut in Settings.
 - **Workspace tools:** Open Changes, Files, Browser, Device, Context,
   Subagents and Artifacts.
 - **Chat actions:** Rename chat…, Duplicate chat, Delete chat…, Export chat,
@@ -203,6 +202,22 @@ appears on hover or focus and is reachable with `Tab`. A chat's menu has
 Rename, Rename with Apple (where available) and Delete; `/delete` and ⌘K →
 Delete chat… ask the same question for the open chat.
 
+## Create Images canvas & authoring
+
+In a Create Images workflow editor, these built-in keys act while focus is on the canvas (never while typing in a text field) and appear under **Built-in keys** in `⌘/` (`Ctrl+/` on Linux):
+
+| Key | Does |
+| --- | --- |
+| `V` / `H` | Select / Hand tool |
+| `M` | Show / hide minimap |
+| `=` / `-` | Zoom in / out |
+| `Shift+0` / `Shift+1` | Reset zoom to 100% / fit workflow in view |
+| `⌘Z` / `⇧⌘Z` (`Ctrl+Z` / `Ctrl+Shift+Z` on Linux) | Undo / redo workflow edits |
+| `⌘C` / `⌘V` / `⌘D` (`Ctrl+C` / `Ctrl+V` / `Ctrl+D` on Linux) | Copy / paste / duplicate selected nodes |
+| `⌘↩` (`Ctrl+Enter` on Linux) | Run workflow from anywhere in the editor (including inside prompt text fields) |
+| `Shift+P` / `I` / `G` / `O` / `L` / `A` / `B` / `K` / `F` | Quick-add Prompt, Image, Generate, Output, LLM Prompt, Annotate, Prompt List, Compare, or Group node (or double-click empty canvas for searchable Quick Add) |
+| `Backspace` / `Delete` | Delete selected nodes or edges |
+
 ## Create Images library
 
 On the Images home, **All Images** lists every generated image by day. The
@@ -210,17 +225,15 @@ thumbnail grid is a single `Tab` stop: `←` / `→` step through the images in
 order, `↑` / `↓` move to the row above or below (into the next or previous
 day), `Home` / `End` jump to the first or last image, and `↩` or `Space` opens
 the viewer. `⇧F10` (or the Menu key) opens a thumbnail's menu: Save…, Copy
-Image, Show in Finder (Show in folder on Linux) and Open Workflow. `Esc` in the
-search field clears it. These keys can't be changed in Settings and are not
-listed under **Built-in keys** while Create Images is experimental.
+Image, Show in Finder (Show in folder on Linux), Send to chat, and Open Workflow. `Esc` in the
+search field clears it. These grid keys can't be changed in Settings.
 
 ## Create Images image viewer
 
-Create Images is experimental (`AIDEN_EXPERIMENTAL_CREATE_IMAGES=1`). In a
-workflow, a thumbnail on an Output node or in the **History** tab opens the
+In a workflow, a thumbnail on an Output node or in the **History** tab opens the
 image viewer; thumbnails are buttons, so `Tab` reaches them and `↩` or `Space`
 opens one. `⇧F10` (or the Menu key) on an Output thumbnail opens its menu:
-Save…, Copy Image and Show in Finder (Show in folder on Linux).
+Save…, Copy Image, Show in Finder (Show in folder on Linux), and Send to chat.
 
 | Key | Does |
 | --- | --- |
@@ -229,7 +242,7 @@ Save…, Copy Image and Show in Finder (Show in folder on Linux).
 | `Esc` | Close the viewer |
 
 These keys act only inside the viewer, can't be changed in Settings, and are
-not listed under **Built-in keys** while Create Images is experimental. They
+listed under **Built-in keys → Create Images** in `⌘/` (`Ctrl+/` on Linux). They
 do nothing while focus is in a text field. The thumbnail strip under the image is one `Tab` stop that
 follows the arrow keys. Clicking the image switches between fitting the window
 and actual size (never larger than the image's own size), and an actual-size

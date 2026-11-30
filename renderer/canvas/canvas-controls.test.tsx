@@ -7,6 +7,7 @@ import { CanvasNodeChrome } from "./canvas-node-chrome";
 import { CanvasToolRail } from "./canvas-tool-rail";
 import { CanvasZoomControls, type CanvasZoomControlsProps } from "./canvas-zoom-controls";
 import { CANVAS_MAX_ZOOM, CANVAS_MIN_ZOOM } from "./canvas-viewport-core";
+import { StudioSurface } from "./studio-surface";
 
 const noop = () => undefined;
 
@@ -68,6 +69,20 @@ test("the overview map toggle reports its state", () => {
   assert.equal(toggle(true)?.getAttribute("aria-pressed"), "true");
 });
 
+test("optional snap-to-grid toggle and tidy layout controls render only when wired", () => {
+  const withoutExtras = parse(<CanvasZoomControls zoom={1} {...zoomProps} />).buttons;
+  assert.equal(withoutExtras.some((b) => b.getAttribute("aria-label") === "Snap to grid"), false);
+  assert.equal(withoutExtras.some((b) => b.getAttribute("aria-label") === "Tidy layout"), false);
+
+  const withExtras = parse(
+    <CanvasZoomControls zoom={1} {...zoomProps} snapToGrid onToggleSnapToGrid={noop} onAutoArrange={noop} />,
+  ).buttons;
+  const snap = withExtras.find((b) => b.getAttribute("aria-label") === "Snap to grid");
+  const tidy = withExtras.find((b) => b.getAttribute("aria-label") === "Tidy layout");
+  assert.equal(snap?.getAttribute("aria-pressed"), "true");
+  assert.ok(tidy);
+});
+
 test("node chrome names the node, exposes selection, and shows status as text", () => {
   const { byRole, all } = parse(
     <CanvasNodeChrome title="Hero screen" selected status="Generating">
@@ -81,5 +96,22 @@ test("node chrome names the node, exposes selection, and shows status as text", 
   assert.equal(
     parse(<CanvasNodeChrome title="Idle" selected={false}><p /></CanvasNodeChrome>).byRole("group")[0]?.getAttribute("data-selected"),
     "false",
+  );
+});
+
+test("StudioSurface renders optional leading control and custom titleSlot alongside actions", () => {
+  const rendered = parse(
+    <StudioSurface
+      title="Workflow"
+      leading={<button type="button" aria-label="Back to Images">Back</button>}
+      titleSlot={<button type="button">Editable Title</button>}
+      actions={<button type="button">Run All</button>}
+    >
+      <p>body</p>
+    </StudioSurface>,
+  );
+  assert.deepEqual(
+    rendered.buttons.map((button) => button.getAttribute("aria-label") || button.textContent),
+    ["Back to Images", "Editable Title", "Run All"],
   );
 });

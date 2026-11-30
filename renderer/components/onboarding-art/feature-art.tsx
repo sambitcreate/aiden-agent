@@ -8,6 +8,7 @@ import { BotOpenWorkArt } from "./bot-open-work-art";
 import { BotRoutineModelsArt } from "./bot-routine-models-art";
 import { BotPeersArt } from "./bot-peers-art";
 import { ChatsThatRunChatsArt } from "./chats-that-run-chats-art";
+import { CreateImagesArt } from "./create-images-art";
 import { QuickChatArt } from "./quick-chat-art";
 import {
   BrowserArt,
@@ -69,6 +70,7 @@ export const FEATURE_ART = {
   inlineVisuals: { tint: "rose", Art: InlineVisualsArt },
   workspaceArtifacts: { tint: "lilac", Art: WorkspaceArtifactsArt },
   designMode: { tint: "mint", Art: DesignModeArt },
+  createImages: { tint: "peach", Art: CreateImagesArt },
   filesEditor: { tint: "sun", Art: FilesEditorArt },
   reviewDiffs: { tint: "aqua", Art: ReviewDiffsArt },
   terminal: { tint: "periwinkle", Art: TerminalArt },

@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { SAVE_ALL_MAX_IMAGES } from "../../../renderer/shared/images/ipc-types.js";
 import {
+  parseCleanupRequest,
   parseConsentRequest,
   parseCreateRequest,
+  parseDirectRunRequest,
   parseEmptyRequest,
+  parseExportArchiveRequest,
   parseGalleryRequest,
   parseGetRunRequest,
   parseImageActionRequest,
@@ -13,6 +16,7 @@ import {
   parseMutateRequest,
   parsePrepareRequest,
   parseRunRequest,
+  parseRunScope,
   parseSaveRequest,
   parseWorkflowRequest,
 } from "./parse.js";
@@ -95,7 +99,7 @@ test("the gallery takes nothing or one workflow id", () => {
 
 test("image actions name images by asset id only, with exact keys per op", () => {
   const ASSET = "a".repeat(64);
-  for (const op of ["view", "save-as", "copy", "reveal", "drag"] as const) {
+  for (const op of ["view", "save-as", "copy", "reveal", "drag", "delete"] as const) {
     assert.deepEqual(parseImageActionRequest({ op, assetId: ASSET }), { op, assetId: ASSET });
     refuses(parseImageActionRequest, [
       { op },
@@ -124,8 +128,96 @@ test("image actions name images by asset id only, with exact keys per op", () =>
     { op: "save-all", assetIds: sparse },
     { op: "save-all", assetIds: ASSET },
     { op: "save-all", assetIds: [ASSET], folder: "/tmp" },
-    { op: "delete", assetId: ASSET },
+    { op: "purge", assetId: ASSET },
     { assetId: ASSET },
     Object.assign(Object.create({ op: "view" }) as object, { assetId: ASSET }),
+  ]);
+});
+
+test("direct run, cleanup, and workflow-scoped import requests validate strictly", () => {
+  assert.deepEqual(parseDirectRunRequest({ workflowId: ID, scope: { kind: "all" } }), {
+    workflowId: ID,
+    scope: { kind: "all" },
+  });
+  assert.deepEqual(parseDirectRunRequest({ workflowId: ID, revision: 2, scope: { kind: "node-only", nodeId: "g1" }, skipUnchanged: true }), {
+    workflowId: ID,
+    revision: 2,
+    scope: { kind: "node-only", nodeId: "g1" },
+    skipUnchanged: true,
+  });
+  refuses(parseDirectRunRequest, [
+    { workflowId: ID },
+    { workflowId: ID, scope: { kind: "all" }, revision: 0 },
+    { workflowId: ID, scope: { kind: "all" }, skipUnchanged: "yes" },
+    { workflowId: ID, scope: { kind: "all" }, extra: true },
+  ]);
+  assert.deepEqual(parsePrepareRequest({ workflowId: ID, revision: 1, scope: { kind: "all" }, skipUnchanged: true }), {
+    workflowId: ID,
+    revision: 1,
+    scope: { kind: "all" },
+    skipUnchanged: true,
+  });
+  refuses(parsePrepareRequest, [{ workflowId: ID, revision: 1, scope: { kind: "all" }, skipUnchanged: 1 }]);
+
+  assert.deepEqual(parseCleanupRequest({ op: "clear-recovered" }), { op: "clear-recovered" });
+  assert.deepEqual(parseCleanupRequest({ op: "prune-runs" }), { op: "prune-runs" });
+  assert.deepEqual(parseCleanupRequest({ op: "prune-runs", keep: 10 }), { op: "prune-runs", keep: 10 });
+  refuses(parseCleanupRequest, [
+    { op: "clear-recovered", keep: 0 },
+    { op: "prune-runs", keep: -1 },
+    { op: "prune-runs", keep: 1_001 },
+    { op: "unknown" },
+  ]);
+
+  assert.deepEqual(parseImportRequest({ source: "dialog", workflowId: ID }), { source: "dialog", workflowId: ID });
+  refuses(parseImportRequest, [{ source: "dialog", workflowId: "BAD/ID" }]);
+
+  for (const template of [
+    "blank",
+    "starter",
+    "img2img-edit",
+    "prompt-enhancer",
+    "ab-model-compare",
+    "prompt-batch-sweep",
+    "annotate-and-edit",
+  ] as const) {
+    assert.deepEqual(parseCreateRequest({ template }), { template });
+  }
+  refuses(parseCreateRequest, [{ template: "nonexistent" }]);
+
+  assert.deepEqual(parseRunScope({ kind: "group", groupId: "grp-1" }), { kind: "group", groupId: "grp-1" });
+  refuses(parseRunScope, [
+    { kind: "group" },
+    { kind: "group", nodeId: "grp-1" },
+    { kind: "group", groupId: "grp-1", extra: true },
+    { kind: "group", groupId: "BAD" },
+  ]);
+
+  assert.deepEqual(parseExportArchiveRequest({ workflowId: ID }), { workflowId: ID });
+  assert.deepEqual(parseExportArchiveRequest({ workflowId: ID, includeOutputs: true, format: "archive" }), {
+    workflowId: ID,
+    includeOutputs: true,
+    format: "archive",
+  });
+  assert.deepEqual(parseExportArchiveRequest({ workflowId: ID, format: "json" }), {
+    workflowId: ID,
+    format: "json",
+  });
+  refuses(parseExportArchiveRequest, [
+    {},
+    { workflowId: ID, includeOutputs: "yes" },
+    { workflowId: ID, format: "yaml" },
+    { workflowId: ID, extra: 1 },
+  ]);
+
+  const ASSET = "a".repeat(64);
+  assert.deepEqual(parseImageActionRequest({ op: "read-bytes", assetId: ASSET }), {
+    op: "read-bytes",
+    assetId: ASSET,
+  });
+  refuses(parseImageActionRequest, [
+    { op: "read-bytes" },
+    { op: "read-bytes", assetId: "not-a-sha256" },
+    { op: "read-bytes", assetId: ASSET, extra: true },
   ]);
 });

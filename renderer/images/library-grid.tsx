@@ -1,9 +1,11 @@
+import { Check } from "lucide-react";
 import * as React from "react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger, Text } from "../components/ui";
 import type { GalleryItem } from "../shared/images/ipc-types";
 import { openContextMenuFromKeyboard } from "../lib/keyboard-context-menu";
-import { imageCountLabel } from "./gallery-core";
+import { galleryEntryKeys, imageCountLabel } from "./gallery-core";
 import { gridMove, tileLabel, type GridKey, type LibraryDaySection } from "./library-core";
+import { dispatchSendImageToChat } from "./viewer/use-image-actions";
 
 const GRID_KEYS = new Set<string>(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
 
@@ -14,12 +16,23 @@ export interface LibraryTileActions {
   reveal(item: GalleryItem): void;
   openWorkflow(item: GalleryItem): void;
   canOpenWorkflow(item: GalleryItem): boolean;
+  sendToChat?(item: GalleryItem): void;
+  deleteImage?(item: GalleryItem): void;
   revealLabel: string;
 }
 
-/** The thumbnail of this image, wherever the current filters and sort put it, or null when it is not shown. */
-export const libraryTileFor = (grid: HTMLElement | null, assetId: string) =>
-  Array.from(grid?.querySelectorAll<HTMLButtonElement>("[data-library-asset]") ?? []).find((tile) => tile.dataset.libraryAsset === assetId) ?? null;
+/**
+ * The thumbnail of this image, wherever the current filters and sort put it, or null when it is
+ * not shown. Matches by unique entry key first, falling back to `assetId`.
+ */
+export const libraryTileFor = (grid: HTMLElement | null, keyOrAssetId: string) => {
+  const tiles = Array.from(grid?.querySelectorAll<HTMLButtonElement>("[data-library-index]") ?? []);
+  return (
+    tiles.find((tile) => tile.dataset.libraryEntry === keyOrAssetId) ??
+    tiles.find((tile) => tile.dataset.libraryAsset === keyOrAssetId) ??
+    null
+  );
+};
 
 /**
  * The library's day sections of thumbnails. The grid is one Tab stop: the arrow keys, Home
@@ -33,6 +46,9 @@ export function LibraryGrid({
   onFocusIndexChange,
   actions,
   gridRef,
+  selectMode = false,
+  selectedKeys,
+  onToggleSelect,
 }: {
   sections: readonly LibraryDaySection[];
   count: number;
@@ -40,10 +56,14 @@ export function LibraryGrid({
   onFocusIndexChange(index: number): void;
   actions: LibraryTileActions;
   gridRef: React.RefObject<HTMLDivElement | null>;
+  selectMode?: boolean;
+  selectedKeys?: ReadonlySet<string>;
+  onToggleSelect?: (index: number, entryKey: string, shiftKey: boolean) => void;
 }) {
   const headingPrefix = React.useId();
   const [menuItem, setMenuItem] = React.useState<GalleryItem | null>(null);
   const items = React.useMemo(() => sections.flatMap((section) => section.entries.map((entry) => entry.item)), [sections]);
+  const entryKeys = React.useMemo(() => galleryEntryKeys(items), [items]);
   const active = Math.min(Math.max(focusIndex, 0), Math.max(count - 1, 0));
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -90,24 +110,46 @@ export function LibraryGrid({
                 <Text variant="small" color="tertiary">{imageCountLabel(section.entries.length)}</Text>
               </header>
               <ul className="image-library-grid">
-                {section.entries.map(({ item, index }) => (
-                  <li key={item.assetId}>
-                    <button
-                      type="button"
-                      className="image-thumb"
-                      data-library-index={index}
-                      data-library-asset={item.assetId}
-                      tabIndex={index === active ? 0 : -1}
-                      aria-label={tileLabel(item, index, count)}
-                      onFocus={() => {
-                        if (index !== focusIndex) onFocusIndexChange(index);
-                      }}
-                      onClick={() => actions.open(index)}
-                    >
-                      {item.thumbUrl ? <img src={item.thumbUrl} alt="" loading="lazy" decoding="async" draggable={false} /> : null}
-                    </button>
-                  </li>
-                ))}
+                {section.entries.map(({ item, index }) => {
+                  const entryKey = entryKeys[index] ?? `${item.assetId}:${index}`;
+                  const isSelected = Boolean(selectMode && selectedKeys?.has(entryKey));
+                  return (
+                    <li key={entryKey}>
+                      <button
+                        type="button"
+                        className="image-thumb"
+                        data-library-index={index}
+                        data-library-entry={entryKey}
+                        data-library-asset={item.assetId}
+                        data-selected={isSelected ? "true" : undefined}
+                        aria-pressed={selectMode ? isSelected : undefined}
+                        tabIndex={index === active ? 0 : -1}
+                        aria-label={tileLabel(item, index, count)}
+                        onFocus={() => {
+                          if (index !== focusIndex) onFocusIndexChange(index);
+                        }}
+                        onClick={(event) => {
+                          if (selectMode && onToggleSelect) {
+                            onToggleSelect(index, entryKey, event.shiftKey);
+                          } else {
+                            actions.open(index);
+                          }
+                        }}
+                      >
+                        {item.thumbUrl ? (
+                          <img src={item.thumbUrl} alt="" loading="lazy" decoding="async" draggable={false} />
+                        ) : (
+                          <div className="image-gallery-placeholder" aria-hidden="true" />
+                        )}
+                        {selectMode ? (
+                          <span className="image-select-check" data-checked={isSelected ? "true" : "false"} aria-hidden="true">
+                            {isSelected ? <Check className="size-3.5" /> : null}
+                          </span>
+                        ) : null}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           ))}
@@ -123,6 +165,22 @@ export function LibraryGrid({
             <ContextMenuItem disabled={!actions.canOpenWorkflow(menuItem)} onSelect={() => actions.openWorkflow(menuItem)}>
               Open Workflow
             </ContextMenuItem>
+            <ContextMenuItem
+              onSelect={() => {
+                if (actions.sendToChat) actions.sendToChat(menuItem);
+                else dispatchSendImageToChat(menuItem.assetId);
+              }}
+            >
+              Send to Chat
+            </ContextMenuItem>
+            {actions.deleteImage ? (
+              <>
+                <ContextMenuSeparator />
+                <ContextMenuItem color="status-red" onSelect={() => actions.deleteImage!(menuItem)}>
+                  Delete Image
+                </ContextMenuItem>
+              </>
+            ) : null}
           </>
         ) : null}
       </ContextMenuContent>

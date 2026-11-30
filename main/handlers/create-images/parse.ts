@@ -1,9 +1,19 @@
 // Exact-shape request parsers for the Create Images channels. Anything else is
 // rejected with one generic message before any store is touched.
 import { hasExactKeys, isRecord } from "../../shared/guards.js";
-import { IMAGE_IMPORT_MAX_BYTES, SAVE_ALL_MAX_IMAGES, type ImageActionRequest } from "../../../renderer/shared/images/ipc-types.js";
+import {
+  IMAGE_IMPORT_MAX_BYTES,
+  SAVE_ALL_MAX_IMAGES,
+  type CleanupRequest,
+  type DirectRunRequest,
+  type ExportArchiveRequest,
+  type ExportWorkflowFormat,
+  type ImageActionRequest,
+  type PrepareRunRequest,
+} from "../../../renderer/shared/images/ipc-types.js";
 import type { RunScope } from "../../../renderer/shared/images/run-types.js";
 import { IMAGE_WORKFLOW_ID_PATTERN, IMAGE_WORKFLOW_LIMITS } from "../../../renderer/shared/images/schema.js";
+import { isImageWorkflowTemplate, type ImageWorkflowTemplate } from "../../../renderer/shared/images/templates.js";
 import { hasControlCharacter } from "../../services/create-images/workflow-schema.js";
 import { isStudioAssetId } from "../../services/studio-assets/contract.js";
 
@@ -51,9 +61,9 @@ export function parseWorkflowRequest(value: unknown): { workflowId: string } {
   return { workflowId: id(shape(value, ["workflowId"]).workflowId) };
 }
 
-export function parseCreateRequest(value: unknown): { template: "blank" | "starter"; title?: string } {
+export function parseCreateRequest(value: unknown): { template: ImageWorkflowTemplate; title?: string } {
   const request = shape(value, ["template"], ["title"]);
-  if (request.template !== "blank" && request.template !== "starter") invalid();
+  if (!isImageWorkflowTemplate(request.template)) invalid();
   return { template: request.template, ...(request.title !== undefined ? { title: title(request.title) } : {}) };
 }
 
@@ -79,31 +89,95 @@ export function parseMutateRequest(
 
 export function parseImportRequest(
   value: unknown,
-): { source: "dialog" } | { source: "bytes"; name: string; mimeType: string; data: Uint8Array } {
+): { source: "dialog"; workflowId?: string } | { source: "bytes"; name: string; mimeType: string; data: Uint8Array; workflowId?: string } {
   if (!plain(value)) invalid();
   if (value.source === "dialog") {
-    shape(value, ["source"]);
-    return { source: "dialog" };
+    const request = shape(value, ["source"], ["workflowId"]);
+    return {
+      source: "dialog",
+      ...(request.workflowId !== undefined ? { workflowId: id(request.workflowId) } : {}),
+    };
   }
   if (value.source !== "bytes") invalid();
-  const request = shape(value, ["source", "name", "mimeType", "data"]);
+  const request = shape(value, ["source", "name", "mimeType", "data"], ["workflowId"]);
   if (typeof request.name !== "string" || request.name.length > 255) invalid();
   if (typeof request.mimeType !== "string" || !IMPORT_TYPES.has(request.mimeType)) invalid();
   const data = request.data;
   if (!(data instanceof Uint8Array) || data.byteLength === 0 || data.byteLength > IMAGE_IMPORT_MAX_BYTES) invalid();
-  return { source: "bytes", name: request.name, mimeType: request.mimeType, data };
+  return {
+    source: "bytes",
+    name: request.name,
+    mimeType: request.mimeType,
+    data,
+    ...(request.workflowId !== undefined ? { workflowId: id(request.workflowId) } : {}),
+  };
 }
 
 export function parseRunScope(value: unknown): RunScope {
-  const scope = shape(value, ["kind"], ["nodeId"]);
-  if (scope.kind === "all" && scope.nodeId === undefined) return { kind: "all" };
-  if (scope.kind === "from-node" || scope.kind === "node-only") return { kind: scope.kind, nodeId: id(scope.nodeId) };
+  if (!plain(value)) invalid();
+  if (value.kind === "all") {
+    shape(value, ["kind"]);
+    return { kind: "all" };
+  }
+  if (value.kind === "from-node" || value.kind === "node-only") {
+    const scope = shape(value, ["kind", "nodeId"]);
+    return { kind: value.kind, nodeId: id(scope.nodeId) };
+  }
+  if (value.kind === "group") {
+    const scope = shape(value, ["kind", "groupId"]);
+    return { kind: "group", groupId: id(scope.groupId) };
+  }
   return invalid();
 }
 
-export function parsePrepareRequest(value: unknown): { workflowId: string; revision: number; scope: RunScope } {
-  const request = shape(value, ["workflowId", "revision", "scope"]);
-  return { workflowId: id(request.workflowId), revision: revision(request.revision), scope: parseRunScope(request.scope) };
+export function parseExportArchiveRequest(value: unknown): ExportArchiveRequest {
+  const request = shape(value, ["workflowId"], ["includeOutputs", "format"]);
+  if (request.includeOutputs !== undefined && typeof request.includeOutputs !== "boolean") invalid();
+  if (request.format !== undefined && request.format !== "archive" && request.format !== "json") invalid();
+  return {
+    workflowId: id(request.workflowId),
+    ...(request.includeOutputs !== undefined ? { includeOutputs: request.includeOutputs } : {}),
+    ...(request.format !== undefined ? { format: request.format as ExportWorkflowFormat } : {}),
+  };
+}
+
+export function parsePrepareRequest(value: unknown): PrepareRunRequest {
+  const request = shape(value, ["workflowId", "revision", "scope"], ["skipUnchanged"]);
+  if (request.skipUnchanged !== undefined && typeof request.skipUnchanged !== "boolean") invalid();
+  return {
+    workflowId: id(request.workflowId),
+    revision: revision(request.revision),
+    scope: parseRunScope(request.scope),
+    ...(request.skipUnchanged !== undefined ? { skipUnchanged: request.skipUnchanged } : {}),
+  };
+}
+
+export function parseDirectRunRequest(value: unknown): DirectRunRequest {
+  const request = shape(value, ["workflowId", "scope"], ["revision", "skipUnchanged"]);
+  if (request.skipUnchanged !== undefined && typeof request.skipUnchanged !== "boolean") invalid();
+  return {
+    workflowId: id(request.workflowId),
+    ...(request.revision !== undefined ? { revision: revision(request.revision) } : {}),
+    scope: parseRunScope(request.scope),
+    ...(request.skipUnchanged !== undefined ? { skipUnchanged: request.skipUnchanged } : {}),
+  };
+}
+
+export function parseCleanupRequest(value: unknown): CleanupRequest {
+  if (!plain(value)) invalid();
+  if (value.op === "prune-runs") {
+    const request = shape(value, ["op"], ["keep"]);
+    if (request.keep !== undefined) {
+      if (!Number.isSafeInteger(request.keep) || (request.keep as number) < 0 || (request.keep as number) > 1_000) invalid();
+      return { op: "prune-runs", keep: request.keep as number };
+    }
+    return { op: "prune-runs" };
+  }
+  if (value.op === "clear-recovered") {
+    shape(value, ["op"]);
+    return { op: "clear-recovered" };
+  }
+  return invalid();
 }
 
 export function parseConsentRequest(value: unknown): { consentId: string } {
@@ -142,10 +216,12 @@ export function parseImageActionRequest(value: unknown): ImageActionRequest {
   if (!plain(value)) invalid();
   switch (value.op) {
     case "view":
+    case "read-bytes":
     case "save-as":
     case "copy":
     case "reveal":
     case "drag":
+    case "delete":
       return { op: value.op, assetId: assetId(shape(value, ["op", "assetId"]).assetId) };
     case "save-all": {
       const ids = shape(value, ["op", "assetIds"]).assetIds;

@@ -360,3 +360,47 @@ test("floating Quick Chat events accept allowlisted enums/booleans and drop inva
   );
   assert.equal(sent.length, 3);
 });
+
+test("Create Images events accept only anonymous enums and buckets and strip free-text fields", () => {
+  const { core, sent } = harness();
+  const untyped = core.track as (event: string, props: Record<string, unknown>) => boolean;
+
+  assert.equal(core.track("create_images_opened", {}), true);
+  assert.equal(
+    untyped("create_images_workflow_created", {
+      template: "starter",
+      title: "Secret product launch",
+      prompt: "do not send",
+    }),
+    true,
+  );
+  assert.equal(
+    untyped("create_images_run_started", {
+      scope: "all",
+      node_count_bucket: "4-10",
+      model: "flux-pro",
+      path: "/Users/dev/img.png",
+    }),
+    true,
+  );
+  assert.equal(core.track("create_images_run_completed", { outcome: "succeeded" }), true);
+  assert.equal(core.track("create_images_imported", { source: "workflow-json" }), true);
+  assert.equal(core.track("create_images_imported", { source: "chat" }), true);
+  assert.equal(core.track("create_images_imported", { source: "archive" }), true);
+
+  // Invalid enum values are rejected.
+  assert.equal(untyped("create_images_workflow_created", { template: "/Users/dev/secret" }), false);
+  assert.equal(untyped("create_images_run_started", { scope: "everything", node_count_bucket: "1" }), false);
+  assert.equal(untyped("create_images_run_started", { scope: "all", node_count_bucket: "99" }), false);
+  assert.equal(untyped("create_images_run_completed", { outcome: "exploded" }), false);
+  assert.equal(untyped("create_images_imported", { source: "clipboard-secret" }), false);
+
+  assert.equal(sent.length, 7);
+  assert.equal("title" in sent[1]!.properties, false);
+  assert.equal("prompt" in sent[1]!.properties, false);
+  assert.equal("model" in sent[2]!.properties, false);
+  assert.equal("path" in sent[2]!.properties, false);
+  for (const message of sent) {
+    assert.ok(validateOutgoingEvent(message), message.event);
+  }
+});

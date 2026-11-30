@@ -99,7 +99,7 @@ test("a running generate_image call holds a placeholder at its requested shape, 
 });
 
 test("a call without a known aspect ratio is square", () => {
-  for (const detail of [undefined, "21:9", "wide"]) {
+  for (const detail of [undefined, "7:3", "wide"]) {
     const markup = renderToStaticMarkup(list({ timeline: timeline(generateStep("running", detail ? { detail } : {})) }));
     assert.deepEqual(placeholders(markup), ["Generating image, 1:1"], String(detail));
   }

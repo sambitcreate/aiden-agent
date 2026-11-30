@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { WorkflowDocV1, WorkflowNode } from "../shared/images/schema";
+import { IMAGE_NODE_TYPES, type WorkflowDocV1, type WorkflowNode } from "../shared/images/schema";
 import {
+  GENERATE_ASPECT_RATIOS,
+  applyGenerateImageParamsPatch,
   boundedCanvasPosition,
   boundedPromptText,
   commitEditorHistory,
@@ -11,7 +13,7 @@ import {
   redoEditorHistory,
   undoEditorHistory,
 } from "./editor-core";
-import { IMAGE_NODE_WIDTH, MEDIA_NODE_FRAME, fitNodeToMediaAspect } from "./node-dimensions-core";
+import { IMAGE_NODE_WIDTH, MEDIA_NODE_FRAME, MIN_NODE_DIMENSIONS, fitNodeToMediaAspect } from "./node-dimensions-core";
 
 const node = (id: string, type: WorkflowNode["type"]): WorkflowNode =>
   ({ id, type, position: { x: 0, y: 0 }, data: type === "prompt" ? { text: "x" } : type === "generate-image" ? { count: 1 } : {} }) as WorkflowNode;
@@ -76,4 +78,52 @@ test("an image node is sized so the rendered frame holds its image at the image'
   assert.deepEqual(fitNodeToMediaAspect(undefined, 10_000, 100), { width: 280, height: 120 });
   assert.equal(fitNodeToMediaAspect(undefined, 0, 10), undefined);
   assert.equal(fitNodeToMediaAspect(undefined, Number.NaN, 10), undefined);
+});
+
+test("decideCanvasConnection supports ignoreEdgeId for reconnecting onto single-connection ports", () => {
+  const base = doc(
+    [node("p1", "prompt"), node("p2", "prompt"), node("g1", "generate-image")],
+    [{ id: "e1", source: "p1", sourcePort: "text", target: "g1", targetPort: "prompt" }],
+  );
+  // Without ignoreEdgeId, maxConnections=1 refuses a second wire into g1.prompt.
+  assert.equal(
+    decideCanvasConnection(base, { source: "p2", sourcePort: "text", target: "g1", targetPort: "prompt" }, "e2").allowed,
+    false,
+  );
+  // With ignoreEdgeId="e1", reconnecting e1 from p1 to p2 succeeds.
+  const reconnected = decideCanvasConnection(
+    base,
+    { source: "p2", sourcePort: "text", target: "g1", targetPort: "prompt" },
+    "e1",
+    { ignoreEdgeId: "e1" },
+  );
+  assert.deepEqual(reconnected, {
+    allowed: true,
+    edge: { id: "e1", source: "p2", sourcePort: "text", target: "g1", targetPort: "prompt" },
+  });
+});
+
+test("MIN_NODE_DIMENSIONS defines per-type minimum bounds for all 9 node types", () => {
+  for (const type of IMAGE_NODE_TYPES) {
+    const min = MIN_NODE_DIMENSIONS[type];
+    assert.ok(min && min.width >= 200 && min.height >= 140, `Invalid min dimensions for ${type}`);
+  }
+  assert.deepEqual(MIN_NODE_DIMENSIONS.prompt, { width: 220, height: 140 });
+  assert.deepEqual(MIN_NODE_DIMENSIONS["image-input"], { width: 200, height: 180 });
+  assert.deepEqual(MIN_NODE_DIMENSIONS["generate-image"], { width: 280, height: 240 });
+  assert.deepEqual(MIN_NODE_DIMENSIONS.output, { width: 240, height: 200 });
+  assert.deepEqual(MIN_NODE_DIMENSIONS["prompt-list"], { width: 250, height: 180 });
+  assert.deepEqual(MIN_NODE_DIMENSIONS["llm-prompt"], { width: 260, height: 200 });
+  assert.deepEqual(MIN_NODE_DIMENSIONS.annotation, { width: 240, height: 200 });
+  assert.deepEqual(MIN_NODE_DIMENSIONS["image-compare"], { width: 260, height: 220 });
+  assert.deepEqual(MIN_NODE_DIMENSIONS.group, { width: 280, height: 220 });
+});
+
+test("GENERATE_ASPECT_RATIOS exposes all 10 aspect ratios including 21:9, 4:5, and 5:4", () => {
+  assert.equal(GENERATE_ASPECT_RATIOS.length, 10);
+  for (const ratio of ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "4:5", "5:4"] as const) {
+    assert.ok(GENERATE_ASPECT_RATIOS.includes(ratio), `Expected aspect ratio ${ratio}`);
+    const patched = applyGenerateImageParamsPatch({ count: 1 }, { aspectRatio: ratio });
+    assert.equal(patched.aspectRatio, ratio);
+  }
 });

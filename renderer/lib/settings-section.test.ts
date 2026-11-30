@@ -411,3 +411,19 @@ test("Bots → Bubbles is its own page under Autonomy & Devices, found by bubble
   assert.equal(availableSettingsPages(noBots).some((entry) => entry.id === "botBubbles"), false);
   assert.equal(resolveSettingsSection("botBubbles", noBots), "providers");
 });
+
+test("Create Images preferences live under Capabilities and hide when createImages is off", () => {
+  const page = availableSettingsPages({ ...APPLE_SILICON, createImages: true }).find(
+    (entry) => entry.id === "images",
+  );
+  assert.equal(page?.title, "Create Images");
+  assert.equal(page?.group, "Capabilities");
+  assert.deepEqual(page?.tabs, ["images"]);
+  assert.equal(parseSettingsSection("images"), "images");
+  for (const term of ["auto-save", "save folder", "trackpad", "run confirmation"]) {
+    assert.ok(searchIds(term).includes("images"), term);
+  }
+  const hidden = { ...APPLE_SILICON, createImages: false };
+  assert.equal(availableSettingsPages(hidden).some((entry) => entry.id === "images"), false);
+  assert.equal(resolveSettingsSection("images", hidden), "providers");
+});

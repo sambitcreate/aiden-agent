@@ -7,35 +7,42 @@ import {
   type ImageModelAdapter,
 } from "../../../renderer/shared/image-generation/types.js";
 import {
+  assertOriginUrl,
   base64ByteLength,
-  collectImages,
+  bestEffortCancel,
+  clampReferenceLimit,
+  collectDataOrHostedImages,
   dataUri,
-  downloadImage,
   emptyResult,
+  estimateImageRequestUsd,
+  extensionForMime,
+  extractReportedCostUsd,
   failureResult,
   hostIs,
   httpFailure,
-  imageFromDataUri,
+  imageBlob,
   ImageAdapterError,
   NO_REFERENCES,
+  parseResolutionTier,
   promptFromContext,
+  providerDetail,
   readJson,
   record,
-  providerDetail,
   referenceLimitError,
   referencesFromContext,
+  requestedImageParams,
   requestScope,
   sleep,
   validatedOutput,
   withPollRetries,
+  withUsageCost,
   type AdapterDeps,
-  type Fetch,
   type RequestScope,
-  requestedAspectRatio,
 } from "./adapter-core.js";
 
 export const REPLICATE_IMAGES_API = "replicate-images";
 export const REPLICATE_API_BASE = "https://api.replicate.com/v1";
+const REPLICATE_API_ORIGIN = "https://api.replicate.com";
 const PROVIDER = "Replicate";
 /** References at or under this many bytes go inline as data URIs. */
 export const REPLICATE_INLINE_REFERENCE_BYTES = 256 * 1024;
@@ -57,6 +64,7 @@ interface Prediction {
   status: string;
   output: unknown;
   error: unknown;
+  raw: unknown;
 }
 
 function parsePrediction(value: unknown): Prediction {
@@ -66,7 +74,7 @@ function parsePrediction(value: unknown): Prediction {
   if (typeof id !== "string" || !PREDICTION_ID.test(id) || typeof status !== "string") {
     throw new ImageAdapterError("Replicate returned an unexpected prediction.");
   }
-  return { id, status, output: body?.output, error: body?.error };
+  return { id, status, output: body?.output, error: body?.error, raw: body };
 }
 
 function outputSources(output: unknown): string[] {
@@ -81,12 +89,7 @@ async function uploadReference(
   scope: RequestScope,
 ): Promise<string> {
   const form = new FormData();
-  const extension = image.mimeType.split("/")[1] ?? "bin";
-  form.append(
-    "content",
-    new Blob([Buffer.from(image.data, "base64")], { type: image.mimeType }),
-    `reference.${extension}`,
-  );
+  form.append("content", imageBlob(image), `reference.${extensionForMime(image.mimeType, "bin")}`);
   const response = await scope.fetch(`${REPLICATE_API_BASE}/files`, {
     method: "POST",
     headers: { authorization: `Bearer ${key}` },
@@ -96,17 +99,7 @@ async function uploadReference(
   });
   if (!response.ok) throw await httpFailure(response, PROVIDER, scope.signal);
   const url = record(record(await readJson(response, PROVIDER, scope.signal))?.urls)?.get;
-  if (typeof url !== "string") throw new ImageAdapterError("Replicate didn't accept the reference image.");
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new ImageAdapterError("Replicate didn't accept the reference image.");
-  }
-  if (parsed.origin !== "https://api.replicate.com") {
-    throw new ImageAdapterError("Replicate returned an unexpected file address.");
-  }
-  return parsed.href;
+  return assertOriginUrl(url, REPLICATE_API_ORIGIN, "Replicate returned an unexpected file address.");
 }
 
 async function referenceValue(image: ImageContent, key: string, scope: RequestScope): Promise<string> {
@@ -130,20 +123,6 @@ async function latestVersion(modelPath: string, key: string, scope: RequestScope
   return version;
 }
 
-async function cancelPrediction(fetchImpl: Fetch, key: string, id: string): Promise<void> {
-  try {
-    const response = await fetchImpl(`${REPLICATE_API_BASE}/predictions/${id}/cancel`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${key}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(10_000),
-    });
-    await response.body?.cancel().catch(() => undefined);
-  } catch {
-    // Cancellation is best effort.
-  }
-}
-
 export function replicateImagesApi(deps: ReplicateImagesDeps): ProviderImages {
   const pollIntervalMs = deps.pollIntervalMs ?? 1500;
   return {
@@ -162,14 +141,26 @@ export function replicateImagesApi(deps: ReplicateImagesDeps): ProviderImages {
         if (!prompt) throw new ImageAdapterError("Describe the image to generate.");
 
         const references = referencesFromContext(context);
+        const params = requestedImageParams(options);
         const input: Record<string, unknown> = { ...(meta.input ?? {}), prompt };
-        const aspectRatio = requestedAspectRatio(options);
-        if (aspectRatio && meta.aspectRatios?.includes(aspectRatio)) input.aspect_ratio = aspectRatio;
+        if (params.aspectRatio && meta.aspectRatios?.includes(params.aspectRatio)) {
+          input.aspect_ratio = params.aspectRatio;
+        }
+        if (params.count !== undefined && params.count > 1) input.num_outputs = params.count;
+        if (params.seed !== undefined) input.seed = params.seed;
+        if (params.negativePrompt) input.negative_prompt = params.negativePrompt;
+        if (params.guidanceScale !== undefined) input.guidance = params.guidanceScale;
+        if (params.steps !== undefined) input.num_inference_steps = params.steps;
+        if (params.outputFormat) {
+          input.output_format = params.outputFormat === "jpeg" ? "jpg" : params.outputFormat;
+        }
+        const resolutionTier = parseResolutionTier(params.resolution);
+        if (resolutionTier) input.resolution = resolutionTier;
         if (references.length > 0) {
           const field = meta.referenceField;
           if (!field) throw new ImageAdapterError(NO_REFERENCES);
           const single = replicateReferenceMode(meta) === "single";
-          const max = single ? 1 : Math.max(1, meta.maxReferences ?? 4);
+          const max = single ? 1 : clampReferenceLimit(meta.maxReferences, 4);
           if (references.length > max) throw referenceLimitError(max);
           const values: string[] = [];
           for (const image of references) values.push(await referenceValue(image, key, scope));
@@ -180,13 +171,14 @@ export function replicateImagesApi(deps: ReplicateImagesDeps): ProviderImages {
         const activeKey = key;
         const activeScope = scope;
         const modelPath = `${REPLICATE_API_BASE}/models/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+        // Async creation (no `Prefer: wait=60`) returns `predictionId` right away
+        // so user Stop/abort can cancel the billed prediction immediately.
         const create = (url: string, body: Record<string, unknown>) =>
           activeScope.fetch(url, {
             method: "POST",
             headers: {
               authorization: `Bearer ${activeKey}`,
               "content-type": "application/json",
-              prefer: "wait=60",
             },
             body: JSON.stringify(body),
             redirect: "error",
@@ -242,21 +234,34 @@ export function replicateImagesApi(deps: ReplicateImagesDeps): ProviderImages {
         if (prediction.status === "canceled" || prediction.status === "aborted") {
           throw new ImageAdapterError("Replicate cancelled this prediction.");
         }
-        const images = await collectImages(outputSources(prediction.output), (source) =>
-          source.startsWith("data:")
-            ? Promise.resolve(imageFromDataUri(source, PROVIDER))
-            : downloadImage(source, {
-                provider: PROVIDER,
-                allowHost: isReplicateDelivery,
-                fetch: activeScope.fetch,
-                signal: activeScope.signal,
-              }),
-        );
+        const images = await collectDataOrHostedImages(outputSources(prediction.output), {
+          provider: PROVIDER,
+          allowHost: isReplicateDelivery,
+          scope: activeScope,
+        });
         result.output = validatedOutput(images, PROVIDER);
+        const usage = withUsageCost(
+          undefined,
+          extractReportedCostUsd(prediction.raw),
+          estimateImageRequestUsd({
+            provider: "replicate",
+            model: model.id,
+            count: result.output.length,
+            resolution: resolutionTier ?? params.resolution,
+            size: params.size,
+            quality: params.quality,
+          }),
+        );
+        if (usage) result.usage = usage;
         return result;
       } catch (error) {
         // A submitted, unfinished prediction keeps billing until cancelled.
-        if (predictionId && key && scope) await cancelPrediction(scope.fetch, key, predictionId);
+        if (predictionId && key && scope) {
+          await bestEffortCancel(scope.fetch, `${REPLICATE_API_BASE}/predictions/${predictionId}/cancel`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${key}` },
+          });
+        }
         return failureResult(result, error, PROVIDER, scope, key);
       }
     },

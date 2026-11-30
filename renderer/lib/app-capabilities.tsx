@@ -30,6 +30,7 @@ export interface AppCapabilities {
   appleFoundationModels: boolean;
   geminiLive: boolean;
   devices: boolean;
+  /** Create Images studio (always enabled by main). */
   createImages: boolean;
   /** Design mode: a chat column beside a design canvas (on unless `AIDEN_DESIGN_MODE=0`). */
   designMode: boolean;

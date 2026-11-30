@@ -71,3 +71,38 @@ test("holder keys round-trip the ADR strings and reject unsafe holders", () => {
     assert.throws(() => holderKey(holder as never), code("invalid_holder"), JSON.stringify(holder));
   }
 });
+
+test("valid JPEGs with trailing null padding, MPF secondary JPEG, or Motion Photo trailers and PNGs with trailing null padding are accepted", () => {
+  const baseJpeg = Buffer.from(jpegBytes(320, 200));
+  // Trailing null padding after EOI
+  const paddedJpeg = new Uint8Array(Buffer.concat([baseJpeg, Buffer.alloc(16, 0x00)]));
+  assert.deepEqual(validateStudioImage(paddedJpeg, "image/jpeg"), { mediaType: "image/jpeg", width: 320, height: 200 });
+
+  // MPF / embedded secondary JPEG after EOI
+  const mpfJpeg = new Uint8Array(Buffer.concat([baseJpeg, Buffer.from(jpegBytes(80, 60))]));
+  assert.deepEqual(validateStudioImage(mpfJpeg, "image/jpeg"), { mediaType: "image/jpeg", width: 320, height: 200 });
+
+  // Motion Photo MP4 ftyp box appended after EOI
+  const ftyp = Buffer.alloc(24);
+  ftyp.writeUInt32BE(24, 0);
+  ftyp.write("ftypmp42", 4, "ascii");
+  const motionPhoto = new Uint8Array(Buffer.concat([baseJpeg, ftyp]));
+  assert.deepEqual(validateStudioImage(motionPhoto, "image/jpeg"), { mediaType: "image/jpeg", width: 320, height: 200 });
+
+  // Random non-image garbage trailing EOI is still rejected
+  const garbageJpeg = new Uint8Array(Buffer.concat([baseJpeg, Buffer.from("<script>alert(1)</script>")]));
+  assert.throws(() => validateStudioImage(garbageJpeg, "image/jpeg"), code("invalid_image"));
+
+  // Truncated JPEG missing EOI is rejected
+  const truncatedJpeg = new Uint8Array(baseJpeg.subarray(0, baseJpeg.length - 2));
+  assert.throws(() => validateStudioImage(truncatedJpeg, "image/jpeg"), code("invalid_image"));
+
+  // Valid PNG with benign trailing null padding after IEND
+  const basePng = Buffer.from(pngBytes(128, 96));
+  const paddedPng = new Uint8Array(Buffer.concat([basePng, Buffer.alloc(8, 0x00)]));
+  assert.deepEqual(validateStudioImage(paddedPng, "image/png"), { mediaType: "image/png", width: 128, height: 96 });
+
+  // Non-null bytes after PNG IEND are still rejected
+  const garbagePng = new Uint8Array(Buffer.concat([basePng, Buffer.from("JUNK")]));
+  assert.throws(() => validateStudioImage(garbagePng, "image/png"), code("invalid_image"));
+});

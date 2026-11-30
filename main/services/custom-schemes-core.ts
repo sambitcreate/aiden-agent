@@ -29,13 +29,11 @@ const LOCAL_CONTENT_PRIVILEGES: CustomSchemeDefinition["privileges"] = Object.fr
 });
 
 /** Every custom scheme Aiden registers. Electron accepts exactly one call, before app ready. */
-export function customSchemePrivileges(options: { studioAssets: boolean; designMode?: boolean }): CustomSchemeDefinition[] {
+export function customSchemePrivileges(options: { designMode?: boolean } = {}): CustomSchemeDefinition[] {
   return [
     { scheme: GENERATIVE_UI_PROTOCOL_SCHEME, privileges: { ...LOCAL_CONTENT_PRIVILEGES } },
     { scheme: CHAT_ATTACHMENT_SCHEME, privileges: { ...LOCAL_CONTENT_PRIVILEGES } },
-    ...(options.studioAssets
-      ? [{ scheme: STUDIO_ASSET_SCHEME, privileges: { ...LOCAL_CONTENT_PRIVILEGES } }]
-      : []),
+    { scheme: STUDIO_ASSET_SCHEME, privileges: { ...LOCAL_CONTENT_PRIVILEGES } },
     ...(options.designMode
       ? [{ scheme: DESIGN_SCHEME, privileges: { ...LOCAL_CONTENT_PRIVILEGES } }]
       : []),
@@ -44,9 +42,9 @@ export function customSchemePrivileges(options: { studioAssets: boolean; designM
 
 export function createCustomSchemeRegistrar(target: {
   registerSchemesAsPrivileged(schemes: CustomSchemeDefinition[]): void;
-}): (options: { studioAssets: boolean; designMode?: boolean }) => boolean {
+}): (options?: { designMode?: boolean }) => boolean {
   let registered = false;
-  return (options) => {
+  return (options = {}) => {
     if (registered) return false;
     target.registerSchemesAsPrivileged(customSchemePrivileges(options));
     registered = true;

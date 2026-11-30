@@ -753,3 +753,9 @@ test("quickChat.toggle defaults to Command+Shift+Space but yields to legacy glob
   assert.equal(effectiveBinding("chat.search", repairedV1), "Command+Shift+Space");
   assert.equal(effectiveBinding("quickChat.toggle", repairedV1), null);
 });
+
+test("images.open is customizable in Settings and gated by the createImages capability", () => {
+  assert.equal(COMMAND_BY_ID["images.open"].showInSettings, true);
+  assert.equal(COMMAND_BY_ID["images.open"].showInPalette, true);
+  assert.equal(COMMAND_BY_ID["images.open"].requiresCapability, "createImages");
+});

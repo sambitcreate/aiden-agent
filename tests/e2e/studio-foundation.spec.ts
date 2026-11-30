@@ -4,11 +4,6 @@ import type { Page } from "@playwright/test";
 import { expect, finishLmStudioOnboarding, test } from "./fixtures";
 
 const PRIMARY_MODIFIER = process.platform === "darwin" ? "Meta" : "Control";
-const STUDIO_FLAGS = {
-  // Design Studio was removed; its old flag must change nothing.
-  AIDEN_EXPERIMENTAL_DESIGN_STUDIO: "1",
-  AIDEN_EXPERIMENTAL_CREATE_IMAGES: "1",
-};
 // Lazy studio chunks the Vite build emits for the Images route and the shared canvas.
 const STUDIO_CHUNK = /\/assets\/(images-route|canvas)-[\w-]+\.(js|css)(\?|$)/u;
 
@@ -99,55 +94,17 @@ async function expectHomeChat(page: Page) {
   await expect(page.getByRole("region", { name: /(Design|Images) canvas/u })).toHaveCount(0);
 }
 
-test.describe("Studio foundation with both flags off", () => {
-  // Design mode is on by default, so its kill switch turns it off here.
-  test.use({ workspaceSeed: true, appEnvironment: { AIDEN_DESIGN_MODE: "0" } });
+test.describe("Studio foundation default-on launch", () => {
+  test.use({ workspaceSeed: true });
 
-  test("adds no studio rows, commands, chunks or routes", async ({ aiden }) => {
+  test("Images is enabled by default beside the sidebar, chunks stay lazy, and Design Studio is gone", async ({ aiden }) => {
     const { page } = aiden;
-    await finishLmStudioOnboarding(page);
-    await expectHomeChat(page);
-
-    const nav = page.getByRole("navigation", { name: "Primary" });
-    await expect(nav.getByRole("button", { name: "Scheduled", exact: true })).toBeVisible();
-    await expect(nav.getByRole("button", { name: "Design", exact: true })).toHaveCount(0);
-    await expect(nav.getByRole("button", { name: "Images", exact: true })).toHaveCount(0);
-
-    const search = await openCommandPalette(page);
-    await search.fill("Open Design Studio");
-    await expect(page.getByRole("option", { name: /Open Design Studio/u })).toHaveCount(0);
-    await search.fill("Open Create Images");
-    await expect(page.getByRole("option", { name: /Open Create Images/u })).toHaveCount(0);
-    await closeCommandPalette(page);
-
-    // The home screen never requested the studio canvas or placeholder route chunks.
-    expect(await studioChunkCount(page)).toBe(0);
-
-    // Startup never touched the studio asset store, so userData has no trace of it.
-    expect(await pathExists(path.join(aiden.userDataDir, "studio-assets"))).toBe(false);
-
-    // Studio routes redirect to the home chat, whether or not they carry an id.
-    for (const path of ["/design", "/design/project-1", "/images", "/images/workflow-1"]) {
-      await navigateTo(page, "/scheduled");
-      await expect.poll(() => currentPath(page)).toBe("/scheduled");
-      await navigateTo(page, path);
-      await expectHomeChat(page);
-      await expect(nav.getByRole("button", { name: "Scheduled", exact: true })).toBeVisible();
-    }
-  });
-});
-
-test.describe("Studio foundation with both flags on", () => {
-  test.use({ workspaceSeed: true, appEnvironment: STUDIO_FLAGS });
-
-  test("Images opens beside the sidebar, and Design Studio is gone", async ({ aiden }) => {
-    let page = aiden.page;
     await finishLmStudioOnboarding(page);
     await page.mouse.move(1, 1); // keep the onboarding toast from pausing over the toolbar
     await expectHomeChat(page);
-    expect(await studioChunkCount(page)).toBe(0); // studio code stays lazy until a route opens
+    expect(await studioChunkCount(page)).toBe(0); // studio code stays lazy until /images opens
 
-    // Startup opens the asset store, creating its database under userData.
+    // Startup opens the studio asset store automatically under userData.
     const assetDatabase = path.join(aiden.userDataDir, "studio-assets", "assets-v1.sqlite");
     await expect.poll(() => pathExists(assetDatabase)).toBe(true);
 
@@ -157,7 +114,6 @@ test.describe("Studio foundation with both flags on", () => {
 
     // Primary navigation sits above the workspace outline, in a fixed order.
     const nav = page.getByRole("navigation", { name: "Primary" });
-    // Icon-only helpers (the New chat in… chevron) have no text, so each row is named by its aria-label or text.
     const readRowNames = () =>
       nav.getByRole("button").evaluateAll((buttons) =>
         buttons.map((button) => (button.getAttribute("aria-label") ?? button.textContent ?? "").trim()),
@@ -211,16 +167,45 @@ test.describe("Studio foundation with both flags on", () => {
       await navigateTo(page, stale);
       await expectHomeChat(page);
     }
+  });
+});
 
-    // Relaunching without the flags removes every trace.
-    page = await aiden.relaunch(undefined, {});
+test.describe("Studio foundation with Design Mode kill switch and retired flags", () => {
+  // Design mode kill switch stays independent; retired Design Studio flag changes nothing.
+  test.use({
+    workspaceSeed: true,
+    appEnvironment: {
+      AIDEN_DESIGN_MODE: "0",
+      AIDEN_EXPERIMENTAL_DESIGN_STUDIO: "1",
+    },
+  });
+
+  test("keeps Create Images enabled while hiding Design Studio routes and commands", async ({ aiden }) => {
+    const { page } = aiden;
+    await finishLmStudioOnboarding(page);
     await expectHomeChat(page);
-    const relaunchedNav = page.getByRole("navigation", { name: "Primary" });
-    await expect(relaunchedNav.getByRole("button", { name: "Scheduled", exact: true })).toBeVisible();
-    await expect(relaunchedNav.getByRole("button", { name: "Images", exact: true })).toHaveCount(0);
-    const relaunchedSearch = await openCommandPalette(page);
-    await relaunchedSearch.fill("Open Create Images");
-    await expect(page.getByRole("option", { name: /Open Create Images/u })).toHaveCount(0);
+
+    const nav = page.getByRole("navigation", { name: "Primary" });
+    await expect(nav.getByRole("button", { name: "Scheduled", exact: true })).toBeVisible();
+    await expect(nav.getByRole("button", { name: "Images", exact: true })).toBeVisible();
+    await expect(nav.getByRole("button", { name: "Design", exact: true })).toHaveCount(0);
+
+    const search = await openCommandPalette(page);
+    await search.fill("Open Design Studio");
+    await expect(page.getByRole("option", { name: /Open Design Studio/u })).toHaveCount(0);
+    await search.fill("Open Create Images");
+    await expect(page.getByRole("option", { name: /Open Create Images/u })).toHaveCount(1);
     await closeCommandPalette(page);
+
+    // Home chat still has not loaded lazy studio chunks before opening /images.
+    expect(await studioChunkCount(page)).toBe(0);
+
+    // Stale Design Studio routes still redirect to the home chat.
+    for (const stale of ["/design", "/design/project-1"]) {
+      await navigateTo(page, "/scheduled");
+      await expect.poll(() => currentPath(page)).toBe("/scheduled");
+      await navigateTo(page, stale);
+      await expectHomeChat(page);
+    }
   });
 });

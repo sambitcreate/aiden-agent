@@ -440,3 +440,27 @@ test("imageInputAssets answers from what the store wrote, without re-reading eve
   await writeFile(documentFile(created.id), "{ damaged");
   assert.deepEqual(await store.imageInputAssets(), { [created.id]: [asset.assetId] });
 });
+
+test("annotation annotatedAssetId is held by images-workflow and released on update and delete", async (t) => {
+  const { store, assets } = await fixture(t);
+  const inputAsset = await assets.put({ bytes: pngBytes(4, 4, 21) });
+  const annAsset = await assets.put({ bytes: pngBytes(4, 4, 22) });
+  const created = await store.create("blank");
+  const saved = await store.save(created.id, 1, {
+    ...created,
+    nodes: [
+      { id: "i", type: "image-input", position: { x: 0, y: 0 }, data: { assetId: inputAsset.assetId } },
+      { id: "a", type: "annotation", position: { x: 200, y: 0 }, data: { annotatedAssetId: annAsset.assetId, mode: "annotate" } },
+    ],
+    edges: [{ id: "e1", source: "i", sourcePort: "image", target: "a", targetPort: "source" }],
+  });
+  assert.deepEqual(saved, { ok: true, revision: 2 });
+  assert.deepEqual(await store.imageInputAssets(), {
+    [created.id]: [inputAsset.assetId, annAsset.assetId].sort(),
+  });
+  assert.deepEqual(assets.holders(annAsset.assetId), [{ kind: "images-workflow", id: created.id }]);
+
+  assert.equal(await store.delete(created.id), true);
+  assert.deepEqual(assets.holders(annAsset.assetId), []);
+  assert.deepEqual(assets.holders(inputAsset.assetId), []);
+});
