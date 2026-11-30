@@ -10,7 +10,10 @@ import { createServer as createNetServer, type Server as NetServer, type Socket 
 import os from "node:os";
 import { peerLanInterfaceAddresses } from "./peer-routes.js";
 import type { Duplex } from "node:stream";
-import { AIDEN_REMOTE_BASE_PATH } from "./aiden-remote-protocol.js";
+import {
+  AIDEN_REMOTE_BASE_PATH,
+  type AidenRemoteProgressCapability,
+} from "./aiden-remote-protocol.js";
 import {
   AidenRemotePairingService,
   type AidenRemoteDesktopPairing,
@@ -28,10 +31,11 @@ import {
 import {
   createAidenRemoteRequestHandler,
   createAidenRemoteUpgradeHandler,
+  progressCapabilitySupported,
   type AidenRemoteRouterDependencies,
 } from "./aiden-remote-router.js";
 import {
-  isAidenRemotePairedDevice,
+  isAidenRemoteLivePairedDevice,
   type AidenRemoteConnectionMode,
   type AidenRemoteStateDocument,
   type AidenRemoteStateRegistry,
@@ -742,6 +746,10 @@ export class AidenRemoteService {
       const workspaceApi = await this.options.workspaceApi?.(state.instanceId);
       this.settleRemoteApi = workspaceApi?.settle;
       let pairingRequests: AidenRemotePairingRequestService | null = null;
+      // Pairing grants only the progress capabilities `/server` offers, judged
+      // from the same router dependencies (built below, read at exchange time).
+      const progressSupported = (capability: AidenRemoteProgressCapability) =>
+        progressCapabilitySupported(routerDependencies, capability);
       const pairing = new AidenRemotePairingService(
         state.instanceId,
         this.options.state,
@@ -754,6 +762,7 @@ export class AidenRemoteService {
         this.options.botCapabilitiesSupported,
         // Desktop pairing earns host-wide run authority only where it is served.
         () => Boolean(workspaceApi?.hostFeed && workspaceApi.hostRuns && workspaceApi.chats),
+        progressSupported,
       );
       pairingRequests = this.options.pairingRequestSettings
         ? new AidenRemotePairingRequestService({
@@ -771,6 +780,7 @@ export class AidenRemoteService {
             botCapabilitiesSupported: this.options.botCapabilitiesSupported ?? (() => true),
             hostCapabilitiesSupported: () =>
               Boolean(workspaceApi?.hostFeed && workspaceApi.hostRuns && workspaceApi.chats),
+            progressCapabilitySupported: progressSupported,
             onChanged: () => this.options.notifyPairingRequestsChanged?.(),
             now: this.now,
           })
@@ -890,7 +900,7 @@ export class AidenRemoteService {
 
       const mayMoveFreshProfile =
         !state.lanPortCommitted &&
-        !state.devices.some(isAidenRemotePairedDevice) &&
+        !state.devices.some(isAidenRemoteLivePairedDevice) &&
         state.tailscaleOwnership === undefined;
       const maySelectAlternatePort =
         mayMoveFreshProfile || options.allowEndpointRelocation === true;
@@ -1705,7 +1715,7 @@ export class AidenRemoteService {
         // explicit advanced operation, rather than silently choosing both.
         if (
           mode !== current.connectionMode &&
-          (current.devices.some(isAidenRemotePairedDevice) || current.tailscaleOwnership)
+          (current.devices.some(isAidenRemoteLivePairedDevice) || current.tailscaleOwnership)
         ) {
           throw new Error(
             "This computer already has a saved connection. Use its current method, or review Connection settings before changing it.",
@@ -1898,7 +1908,7 @@ export class AidenRemoteService {
         : tailscaleErrorCode
           ? { tailscaleErrorCode }
           : {}),
-      pairedDeviceCount: state.devices.filter(isAidenRemotePairedDevice).length,
+      pairedDeviceCount: state.devices.filter(isAidenRemoteLivePairedDevice).length,
       approvedRootCount: state.approvedRoots.filter((root) => !root.botsOnly).length,
       ...(this.options.pairingRequestSettings
         ? { acceptPairingRequests: await this.loadPairingRequestSetting() }

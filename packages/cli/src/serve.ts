@@ -10,6 +10,7 @@ import {
   recoverStaleServeLease,
 } from "./serve-lifecycle.ts";
 import { createCliScheduler, daemonSocket } from "./schedules.ts";
+import { assertDaemonSocketPathFits } from "./daemon-control.ts";
 import { createDaemonChats } from "./daemon-chats.ts";
 import { createCliTelegram } from "./telegram.ts";
 import { workspaceCommand } from "./workspaces.ts";
@@ -46,6 +47,8 @@ export async function serve(
   signal: AbortSignal,
   options: { remote?: boolean; onReady?: () => void } = {},
 ) {
+  // Before the lease, hooks, Bots or Remote: a socket that cannot bind would fail late and cryptically.
+  assertDaemonSocketPathFits(agentDir);
   ensurePrivateDirectory(agentDir, "reject");
   recoverStaleServeLease(agentDir);
   // startDaemon marks the background daemon so `serve stop` may force-kill its

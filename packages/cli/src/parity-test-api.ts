@@ -135,6 +135,7 @@ export {
   createPromptCacheTelemetry,
   promptCacheWarmsSinceLastResponse,
 } from "../../../main/services/pi-cache-telemetry.js";
+export { LegacyBotChatFence } from "./legacy-bot-chat-fence.ts";
 export {
   assertCanonicalDirectoryIdentity,
   bindCliModelRuntimeAuthority,

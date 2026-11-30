@@ -1,14 +1,12 @@
-import type {
-  AidenRemoteDesktopPairing,
-  AidenRemotePairingWindowStatus,
-} from "../../../main/services/aiden-remote-pairing.js";
+import type { AidenRemoteDesktopPairing } from "../../../main/services/aiden-remote-pairing.js";
+import type { CliPairingStatus } from "./remote.ts";
 import {
   reportServerRejection,
   serverAnalyticsContext,
   showServerNoticeInTerminal,
   startServerAnalytics,
 } from "./server-analytics.ts";
-import { remoteDaemonCommand } from "./daemon-control.ts";
+import { assertDaemonSocketPathFits, remoteDaemonCommand } from "./daemon-control.ts";
 
 export const SERVE_USAGE =
   "Usage: aiden serve [--no-remote] [--pair lan|tailscale | --no-pair] [--daemon] | serve stop | serve status";
@@ -175,7 +173,7 @@ export async function showStartupPairing(
   while (!signal.aborted) {
     await wait(Math.min(POLL_MS, Math.max(0, expiresAt - Date.now())), signal);
     if (signal.aborted) return pairing.sessionId;
-    let status: AidenRemotePairingWindowStatus | { state: "none" };
+    let status: CliPairingStatus;
     try {
       status = (await remoteDaemonCommand(agentDir, "remote", ["pair-status"])) as typeof status;
     } catch {
@@ -189,7 +187,7 @@ export async function showStartupPairing(
       err.write(`aiden: Pairing failed. Run \`aiden remote pair ${transport}\` to try again.\n`);
       return pairing.sessionId;
     }
-    if (status.state === "finishing" && status.deviceId) {
+    if (status.state === "paired") {
       out.write(
         "A device paired. Run `aiden remote pair lan` (or `aiden remote pair tailscale`) to add another.\n",
       );
@@ -228,6 +226,8 @@ export async function serveCommand(agentDir: string, args: string[]): Promise<vo
     return;
   }
   const flags = parseServeFlags(args);
+  // Before the analytics notice or client: a server that cannot bind its socket never starts.
+  assertDaemonSocketPathFits(agentDir);
   const analyticsContext = serverAnalyticsContext(agentDir);
   if (flags.daemon) {
     // The detached child has no terminal, so the notice belongs here, before it starts.

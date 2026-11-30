@@ -698,10 +698,10 @@ test("summary query enforces chat:read, defaults, and hard bounds over HTTP", as
       headers,
     })
   ).json()) as { features?: string[] };
-  // The read-only messages window is advertised to every device that can read chats.
+  // The read-only messages window is advertised to every device that can read
+  // chats. This chat service wires no skill catalog, so skills are not.
   assert.deepEqual(serverProjection.features, [
     "chat-summaries-v1",
-    "chat-skills-v1",
     "chat-messages-window-v1",
     "chat-messages-window-metadata-v1",
     "chat-visuals-v1",

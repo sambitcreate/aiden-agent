@@ -38,6 +38,26 @@ export const CLI_COMMANDS: readonly string[] = [
 // Each command loads its own module on demand, so an administration command
 // does not evaluate the daemon, Telegram, speech, or pairing code it is not
 // going to run.
+/** Where each `bots` subcommand takes a JSON file. */
+const BOTS_FILE_ARGUMENT: Readonly<Record<string, number>> = {
+  create: 1,
+  update: 1,
+  "chat-access": 1,
+  access: 2,
+  chat: 2,
+  send: 2,
+};
+
+/**
+ * The server reads a Bots file argument, and its working directory is not the
+ * caller's (it is `/` under launchd), so a relative path is made absolute here.
+ */
+function botsArgsForDaemon(args: string[], cwd: string): string[] {
+  const index = BOTS_FILE_ARGUMENT[args[0] ?? ""];
+  if (index === undefined || !args[index]) return args;
+  return args.map((arg, position) => (position === index ? resolve(cwd, arg) : arg));
+}
+
 export async function dispatchCommand(
   agentDir: string,
   cwd: string,
@@ -136,7 +156,9 @@ export async function dispatchCommand(
       result = await (await import("./speech.ts")).speechCommand(agentDir, rest);
       break;
     case "bots":
-      result = await (await import("./schedules.ts")).remoteDaemonCommand(agentDir, "bots", rest);
+      result = await (
+        await import("./schedules.ts")
+      ).remoteDaemonCommand(agentDir, "bots", botsArgsForDaemon(rest, cwd));
       break;
     case "remote": {
       if (rest[0] === "check") {

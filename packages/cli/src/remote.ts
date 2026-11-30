@@ -1,3 +1,5 @@
+import type { AidenRemotePairingWindowStatus } from "../../../main/services/aiden-remote-pairing.js";
+import { aidenRemoteHostPlatform } from "../../../main/services/aiden-remote-protocol.js";
 import { createCliMcpPool } from "./mcp.ts";
 import { selectedMcpServers } from "../../../main/services/mcp-selection.js";
 import { createCliBots } from "./bots.ts";
@@ -236,6 +238,29 @@ export async function setRemoteNetwork(
 }
 
 /** Shared protocol services retain their own identity, revision and authorization checks. */
+/** `remote pair-status`: what `aiden remote pair-status` and a waiting `aiden serve` read. */
+export type CliPairingStatus =
+  | Exclude<AidenRemotePairingWindowStatus, { state: "finishing" }>
+  | { sessionId: string; state: "finishing" }
+  | { sessionId: string; state: "paired"; deviceId: string }
+  | { state: "none" };
+
+/**
+ * The shared window stays `finishing` once a device is issued (the desktop
+ * shows that until the phone confirms); for this command the pairing is done.
+ */
+export function cliPairingStatus(
+  status: AidenRemotePairingWindowStatus | undefined,
+): CliPairingStatus {
+  if (!status) return { state: "none" };
+  if (status.state === "finishing") {
+    return status.deviceId
+      ? { sessionId: status.sessionId, state: "paired", deviceId: status.deviceId }
+      : { sessionId: status.sessionId, state: "finishing" };
+  }
+  return { sessionId: status.sessionId, state: status.state };
+}
+
 export async function createCliRemote(
   agentDir: string,
   chats: ReturnType<typeof createDaemonChats>,
@@ -372,6 +397,8 @@ export async function createCliRemote(
     hostname: lanHostnames.endpoint,
     tailscale,
     bonjour: options.discovery ?? bonjourPublisher(),
+    // The `/health?detail=host` descriptor names the platform, as on the desktop.
+    hostPlatform: aidenRemoteHostPlatform(process.platform),
     loadTlsIdentity: () =>
       loadOrCreateAidenRemoteTlsIdentity({
         directory: join(agentDir, "remote-tls"),
@@ -622,7 +649,7 @@ export async function createCliRemote(
             : service.beginPairing(value);
         }
         case "pair-status":
-          return service.pairingStatus() ?? { state: "none" };
+          return cliPairingStatus(service.pairingStatus());
         case "pair-cancel": {
           if (!value) throw new Error("Provide a pairing session id.");
           return { closed: await service.closePairing(value) };
