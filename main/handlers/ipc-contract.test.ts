@@ -117,6 +117,16 @@ import { MAX_ATTACHMENTS_PER_MESSAGE } from "../../renderer/shared/attachment-co
 import type { ChatMetadataUpdatedPatch } from "../../renderer/shared/chat-metadata-update.js";
 import { OPENAI_CODEX_PROVIDER_ID as SharedCodexProviderId } from "../../renderer/shared/ipc-provider-contracts.js";
 import type { SubagentSnapshotRole } from "../../renderer/shared/subagent-runs.js";
+import { createLazyModule } from "../lazy-module.js";
+import { createLoadedSubsystemRegistry } from "../loaded-subsystems.js";
+import { createLazyLlmLifecycleClient } from "../services/llm-turn-gates.js";
+import {
+  closeLazyIpcGroups,
+  createIpcCaptureScope,
+  createLazyIpcGroup,
+  settleInFlightLazyIpcGroups,
+  type IpcInvokeHandler,
+} from "./lazy-ipc-core.js";
 
 interface IpcInventory {
   handlers: Set<string>;
@@ -132,8 +142,6 @@ const RENDERER_IPC_PATH = path.join(RENDERER_ROOT, "lib", "ipc.ts");
 const RENDERER_IPC_VOICE_PATH = path.join(RENDERER_ROOT, "lib", "ipc-voice.ts");
 const RENDERER_BOT_PEERS_API_PATH = path.join(RENDERER_ROOT, "lib", "bot-peers-api.ts");
 const ATTACHMENT_HANDLER_PATH = path.join(MAIN_ROOT, "handlers", "attachments.ts");
-
-const HANDLER_BOOTSTRAP_PATH = path.join(MAIN_ROOT, "handlers", "index.ts");
 
 /**
  * Explicit exemptions for desktop IPC client methods that intentionally have no
@@ -161,8 +169,6 @@ const DESKTOP_IPC_CALLER_ALLOWLIST: Readonly<Record<string, string>> = {
     "Fail-closed form-fill progress subscription retained alongside form-fill status/remove controls.",
   "formFillApi.setEnabled":
     "Fail-closed form-fill toggle verified by main/services/computer-use/controller-form-fill.test.ts.",
-  "gitApi.restoreManagedWorktree":
-    "Temporary exemption only while renderer/lib/ipc.ts still defines gitApi.restoreManagedWorktree before separate worktree-restore cleanup.",
   "peerHostsApi.operation":
     "Retained throwing RPC wrapper over remote:peerOperation alongside peerHostsApi.call.",
   "peerHostsApi.pair":
@@ -174,6 +180,7 @@ const DESKTOP_IPC_CALLER_ALLOWLIST: Readonly<Record<string, string>> = {
   "workspacesApi.get":
     "workspaces:get is exercised directly by E2E specs while desktop flows read workspacesApi.list.",
 };
+
 function calleeName(expression: ts.LeftHandSideExpression): string | undefined {
   if (ts.isIdentifier(expression)) return expression.text;
   if (ts.isPropertyAccessExpression(expression)) return expression.name.text;
@@ -1652,21 +1659,380 @@ test("every Bot bubble overlay preload channel exists in live main inventory", (
   assert.deepEqual(missingNotifications, [], "Bot bubble overlay notification channels missing from main notification sites");
 });
 
-test("handler bootstrap registers every dedicated handler surface", async () => {
-  const bootstrap = await fs.readFile(HANDLER_BOOTSTRAP_PATH, "utf8");
-
-  for (const registration of ["registerSubagentHandlers", "registerTelegramHandlers"]) {
-    assert.match(
-      bootstrap,
-      new RegExp(`import \\{ ${registration} \\} from "\\./[a-z-]+\\.js";`, "u"),
-      `${registration} must be imported by the IPC bootstrap`,
-    );
-    assert.match(
-      bootstrap,
-      new RegExp(`\\b${registration}\\(\\);`, "u"),
-      `${registration} must be invoked by the IPC bootstrap`,
+test("handler inventory registers every deferred subsystem surface", () => {
+  for (const requiredPrefix of [
+    "subagents:",
+    "telegram:",
+    "browser:",
+    "devices:",
+    "designCanvas:",
+    "remote:",
+    "assistant-live:",
+    "chats:goal:",
+  ]) {
+    assert.equal(
+      [...inventory.handlers].some((channel) => channel.startsWith(requiredPrefix)),
+      true,
+      `Expected at least one registered handler starting with ${requiredPrefix}`,
     );
   }
+});
+
+test("lazy IPC forwarder registers channels synchronously and loads the module once on first invoke", async () => {
+  const registered = new Map<string, IpcInvokeHandler>();
+  const scope = createIpcCaptureScope<IpcInvokeHandler>();
+  const registerHandle = (channel: string, listener: IpcInvokeHandler) => {
+    scope.handle(channel, listener, (targetChannel, targetListener) => {
+      if (registered.has(targetChannel)) {
+        throw new Error(`Duplicate top-level registration for "${targetChannel}"`);
+      }
+      registered.set(targetChannel, targetListener);
+    });
+  };
+
+  let loaderCalls = 0;
+  const group = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "demo",
+    ["demo:alpha", "demo:beta"],
+    async () => {
+      loaderCalls += 1;
+      await Promise.resolve();
+      return () => {
+        registerHandle("demo:alpha", (_event, value) => `alpha:${String(value)}`);
+        registerHandle("demo:beta", (_event, value) => `beta:${String(value)}`);
+      };
+    },
+  );
+
+  // Synchronous registration happens before startup IPC admission opens, while
+  // the underlying module remains unloaded until an invoke arrives.
+  assert.deepEqual([...registered.keys()], ["demo:alpha", "demo:beta"]);
+  assert.equal(group.isLoaded(), false);
+  assert.equal(loaderCalls, 0);
+
+  const [first, second] = await Promise.all([
+    registered.get("demo:alpha")?.({}, 1),
+    registered.get("demo:beta")?.({}, 2),
+  ]);
+  assert.equal(first, "alpha:1");
+  assert.equal(second, "beta:2");
+  assert.equal(group.isLoaded(), true);
+  assert.equal(loaderCalls, 1);
+});
+
+test("lazy IPC forwarder rejects channel drift and retries after transient loader failure", async () => {
+  const registered = new Map<string, IpcInvokeHandler>();
+  const scope = createIpcCaptureScope<IpcInvokeHandler>();
+  const registerHandle = (channel: string, listener: IpcInvokeHandler) => {
+    scope.handle(channel, listener, (targetChannel, targetListener) => {
+      registered.set(targetChannel, targetListener);
+    });
+  };
+
+  const mismatched = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "mismatched",
+    ["mismatch:expected"],
+    async () => () => {
+      registerHandle("mismatch:unexpected", () => "wrong");
+    },
+  );
+  await assert.rejects(
+    async () => await registered.get("mismatch:expected")?.({}),
+    /channel mismatch: missing=\[mismatch:expected\] unexpected=\[mismatch:unexpected\]/u,
+  );
+  assert.equal(mismatched.isLoaded(), false);
+
+  let attempts = 0;
+  const recoverable = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "recoverable",
+    ["recoverable:ping"],
+    async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("transient load failure");
+      return () => {
+        registerHandle("recoverable:ping", () => "pong");
+      };
+    },
+  );
+  await assert.rejects(
+    async () => await registered.get("recoverable:ping")?.({}),
+    /transient load failure/u,
+  );
+  assert.equal(await registered.get("recoverable:ping")?.({}), "pong");
+  assert.equal(recoverable.isLoaded(), true);
+  assert.equal(attempts, 2);
+});
+
+test("lazy modules and loaded-subsystem registry skip unloaded subsystems on shutdown", async () => {
+  interface TestSubsystems {
+    loadedService: { stop: () => void };
+    unloadedService: { stop: () => void };
+  }
+  const registry = createLoadedSubsystemRegistry<TestSubsystems>();
+  let unloadedImports = 0;
+  let loadedStopped = 0;
+  let unloadedStopped = 0;
+
+  const unloadedModule = createLazyModule(async () => {
+    unloadedImports += 1;
+    return registry.register("unloadedService", {
+      stop: () => {
+        unloadedStopped += 1;
+      },
+    });
+  });
+  const loadedModule = createLazyModule(async () =>
+    registry.register("loadedService", {
+      stop: () => {
+        loadedStopped += 1;
+      },
+    }),
+  );
+
+  await loadedModule.load();
+  assert.equal(loadedModule.isLoaded(), true);
+  assert.equal(unloadedModule.isLoaded(), false);
+  assert.equal(await unloadedModule.peekOrAwaitInFlight(), undefined);
+  assert.equal(unloadedImports, 0);
+
+  registry.peek("loadedService")?.stop();
+  registry.peek("unloadedService")?.stop();
+
+  assert.equal(loadedStopped, 1);
+  assert.equal(unloadedStopped, 0);
+  assert.equal(unloadedImports, 0);
+});
+
+test("closing lazy IPC groups fences in-flight loads before subsystem teardown and skips untouched groups", async () => {
+  interface TestSubsystems {
+    goalLoop: { shutdown: () => void };
+  }
+  const registry = createLoadedSubsystemRegistry<TestSubsystems>();
+  const registered = new Map<string, IpcInvokeHandler>();
+  const scope = createIpcCaptureScope<IpcInvokeHandler>();
+  const registerHandle = (channel: string, listener: IpcInvokeHandler) => {
+    scope.handle(channel, listener, (targetChannel, targetListener) => {
+      registered.set(targetChannel, targetListener);
+    });
+  };
+
+  let resolveImport!: () => void;
+  const importGate = new Promise<void>((resolve) => {
+    resolveImport = resolve;
+  });
+
+  let goalLoopStarted = 0;
+  let goalLoopShutDown = 0;
+  let handlerDispatched = 0;
+  let untouchedImports = 0;
+
+  const inFlightGroup = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "goals",
+    ["chats:goal:set"],
+    async () => {
+      await importGate;
+      registry.register("goalLoop", {
+        shutdown: () => {
+          goalLoopShutDown += 1;
+        },
+      });
+      return () => {
+        goalLoopStarted += 1;
+        registerHandle("chats:goal:set", () => {
+          handlerDispatched += 1;
+          return "started";
+        });
+      };
+    },
+  );
+
+  const untouchedGroup = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "untouched",
+    ["untouched:ping"],
+    async () => {
+      untouchedImports += 1;
+      return () => {
+        registerHandle("untouched:ping", () => "pong");
+      };
+    },
+  );
+
+  const pendingInvoke = Promise.resolve().then(() => registered.get("chats:goal:set")?.({}));
+  await Promise.resolve();
+  assert.notEqual(inFlightGroup.peekInFlight(), null);
+  assert.equal(untouchedGroup.peekInFlight(), null);
+
+  // Shutdown begins: close admission, let the in-flight module import settle, then tear down.
+  closeLazyIpcGroups([inFlightGroup, untouchedGroup]);
+  assert.equal(inFlightGroup.isClosed(), true);
+  assert.equal(untouchedGroup.isClosed(), true);
+
+  const settledPromise = settleInFlightLazyIpcGroups([inFlightGroup, untouchedGroup]);
+  resolveImport();
+  await settledPromise;
+
+  await assert.rejects(pendingInvoke, /closed for shutdown/u);
+  assert.equal(inFlightGroup.peekInFlight(), null);
+  assert.equal(inFlightGroup.isLoaded(), false);
+  assert.equal(goalLoopStarted, 0);
+  assert.equal(handlerDispatched, 0);
+
+  // Module-level registration finished before teardown peeks, while untouched groups never imported.
+  registry.peek("goalLoop")?.shutdown();
+  assert.equal(goalLoopShutDown, 1);
+
+  await assert.rejects(
+    async () => await registered.get("untouched:ping")?.({}),
+    /closed for shutdown/u,
+  );
+  assert.equal(untouchedImports, 0);
+});
+
+test("closing lazy IPC groups fences already-loaded groups against new invokes while letting active handler work finish", async () => {
+  const registered = new Map<string, IpcInvokeHandler>();
+  const scope = createIpcCaptureScope<IpcInvokeHandler>();
+  const registerHandle = (channel: string, listener: IpcInvokeHandler) => {
+    scope.handle(channel, listener, (targetChannel, targetListener) => {
+      registered.set(targetChannel, targetListener);
+    });
+  };
+
+  let sendCalls = 0;
+  let resumeCalls = 0;
+  let releaseInFlightSend!: () => void;
+  const inFlightSendGate = new Promise<void>((resolve) => {
+    releaseInFlightSend = resolve;
+  });
+
+  const botsGroup = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "bots",
+    ["bots:send", "bots:resume"],
+    async () => () => {
+      registerHandle("bots:send", async (_event, mode) => {
+        sendCalls += 1;
+        if (mode === "hold") {
+          await inFlightSendGate;
+          return "completed-in-flight";
+        }
+        return "sent";
+      });
+      registerHandle("bots:resume", () => {
+        resumeCalls += 1;
+        return "resumed";
+      });
+    },
+  );
+
+  // Load the group during normal operation.
+  assert.equal(await registered.get("bots:send")?.({}, "immediate"), "sent");
+  assert.equal(botsGroup.isLoaded(), true);
+  assert.equal(sendCalls, 1);
+
+  // Start a handler call before shutdown begins, then close the group while it is running.
+  const activeInvoke = Promise.resolve().then(() => registered.get("bots:send")?.({}, "hold"));
+  await Promise.resolve();
+  assert.equal(sendCalls, 2);
+
+  closeLazyIpcGroups([botsGroup]);
+  assert.equal(botsGroup.isClosed(), true);
+  assert.equal(botsGroup.isLoaded(), true);
+
+  // Every new invoke and direct load() call on the already-loaded group is rejected.
+  await assert.rejects(
+    async () => await registered.get("bots:send")?.({}, "after-close"),
+    /closed for shutdown/u,
+  );
+  await assert.rejects(
+    async () => await registered.get("bots:resume")?.({}),
+    /closed for shutdown/u,
+  );
+  await assert.rejects(
+    async () => await botsGroup.load(),
+    /closed for shutdown/u,
+  );
+  assert.equal(sendCalls, 2);
+  assert.equal(resumeCalls, 0);
+
+  // Work already started before close() still finishes cleanly into bounded teardown.
+  releaseInFlightSend();
+  assert.equal(await activeInvoke, "completed-in-flight");
+});
+
+test("closing a lazy IPC group right as its loader resolves still prevents handler dispatch", async () => {
+  const registered = new Map<string, IpcInvokeHandler>();
+  const scope = createIpcCaptureScope<IpcInvokeHandler>();
+  const registerHandle = (channel: string, listener: IpcInvokeHandler) => {
+    scope.handle(channel, listener, (targetChannel, targetListener) => {
+      registered.set(targetChannel, targetListener);
+    });
+  };
+
+  let resolveImport!: () => void;
+  const importGate = new Promise<void>((resolve) => {
+    resolveImport = resolve;
+  });
+
+  let dispatched = 0;
+  const group = createLazyIpcGroup(
+    { handle: registerHandle, capture: (run) => scope.capture(run) },
+    "race",
+    ["race:run"],
+    async () => {
+      await importGate;
+      return () => {
+        registerHandle("race:run", () => {
+          dispatched += 1;
+          return "ran";
+        });
+      };
+    },
+  );
+
+  // Start load() and register a close() microtask ahead of a second caller that
+  // joins the same in-flight load via the forwarder, so close() lands between
+  // load() fulfilling and the forwarder resuming after `await load()`.
+  const firstLoad = group.load();
+  const closeOnLoad = firstLoad.then(() => {
+    group.close();
+  });
+  const pendingInvoke = Promise.resolve().then(() => registered.get("race:run")?.({}));
+  await Promise.resolve();
+  assert.equal(group.peekInFlight(), firstLoad);
+
+  resolveImport();
+  await closeOnLoad;
+  await assert.rejects(pendingInvoke, /closed for shutdown/u);
+  assert.equal(dispatched, 0);
+});
+
+test("lazy LLM lifecycle client serializes chat export against concurrent exports and turns without loading llmClient", () => {
+  const lifecycle = createLazyLlmLifecycleClient({
+    peekLlmClient: () => undefined,
+    forgetScratch: async () => undefined,
+  });
+  const chatId = "export-fence-chat";
+  const finishExport = lifecycle.beginChatExport(chatId);
+  assert.notEqual(finishExport, null);
+  assert.equal(lifecycle.beginChatExport(chatId), null);
+  assert.equal(lifecycle.beginChatTurn(chatId, "turn-1", "doc-1"), null);
+
+  finishExport?.();
+
+  const turnLease = lifecycle.beginChatTurn(chatId, "turn-1", "doc-1");
+  assert.notEqual(turnLease, null);
+  assert.equal(lifecycle.beginChatExport(chatId), null);
+  turnLease?.settleAsyncWork();
+  turnLease?.release();
+
+  const secondExport = lifecycle.beginChatExport(chatId);
+  assert.notEqual(secondExport, null);
+  secondExport?.();
 });
 
 test("every desktop IPC client and preload method has an active renderer caller or valid allowlist exemption", () => {
