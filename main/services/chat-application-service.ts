@@ -542,211 +542,211 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
       } = {},
     ): Promise<AttachToWorkspaceResult<Chat>> {
       return trackDesignOperation(async () => {
-      if (!deps.chatStore.attachChatToWorkspace) {
-        throw new Error("Attaching chats to a workspace is not available.");
-      }
-      const report = captureAnalyticsReporter();
-      if (targetWorkspaceId === ASSISTANT_WORKSPACE_ID) {
-        throw new Error("A chat cannot attach to the Assistant workspace.");
-      }
-      const finishMove = deps.llmClient.beginChatWorkspaceChange(chatId);
-      if (!finishMove) {
-        throw new Error("Finish or stop the current response before attaching to a workspace.");
-      }
-      let finishFollowThroughMove: (() => void) | undefined;
-      const admissions: Array<{ release(): void; signal?: AbortSignal }> = [];
-      let admissionsReleased = false;
-      const releaseAdmissions = () => {
-        if (admissionsReleased) return;
-        admissionsReleased = true;
-        for (let i = admissions.length - 1; i >= 0; i -= 1) {
-          admissions[i]!.release();
+        if (!deps.chatStore.attachChatToWorkspace) {
+          throw new Error("Attaching chats to a workspace is not available.");
         }
-      };
-      let rollbackCopiedFiles: (() => Promise<void>) | undefined;
-      try {
-        finishFollowThroughMove = await deps.followThrough?.beginMove?.(chatId);
-        const current = await getChatWithReferences(chatId);
-        if (!current) throw new Error(`Chat ${chatId} not found`);
-        const surface = chatSurface(current);
-        if (surface !== "regular" && surface !== "ephemeral") {
-          throw new Error("Only regular or temporary chats can attach to a workspace.");
+        const report = captureAnalyticsReporter();
+        if (targetWorkspaceId === ASSISTANT_WORKSPACE_ID) {
+          throw new Error("A chat cannot attach to the Assistant workspace.");
         }
-        const oldWorkspaceId = persistedChatWorkspaceId(current.workspaceId);
-        if (oldWorkspaceId === targetWorkspaceId) {
-          throw new Error("This chat is already in that workspace.");
+        const finishMove = deps.llmClient.beginChatWorkspaceChange(chatId);
+        if (!finishMove) {
+          throw new Error("Finish or stop the current response before attaching to a workspace.");
         }
-        const [oldWorkspace, targetWorkspace] = await Promise.all([
-          deps.configStore.getWorkspace(oldWorkspaceId),
-          deps.configStore.getWorkspace(targetWorkspaceId),
-        ]);
-        if (!oldWorkspace || oldWorkspace.noWorkspace !== true) {
-          throw new Error("Only No workspace or temporary chats can attach to a project workspace.");
-        }
-        if (!targetWorkspace) {
-          throw new Error(`Workspace ${targetWorkspaceId} not found.`);
-        }
-        if (targetWorkspace.noWorkspace === true) {
-          throw new Error("Choose a project workspace to attach this chat to.");
-        }
-        if (!targetWorkspace.folderPath) {
-          throw new Error("The target workspace does not have a folder on disk.");
-        }
-        const checkMissing = deps.workspaceFolderMissing ?? defaultWorkspaceFolderMissing;
-        if (await checkMissing(targetWorkspace)) {
-          throw new WorkspaceFolderMissingError(targetWorkspace);
-        }
-        const checkWorktree = deps.assertManagedWorktreeAdmission ?? defaultAssertManagedWorktreeAdmission;
-        await checkWorktree(targetWorkspace);
-
-        // Admit both workspaces in deterministic ID order so concurrent mutations cannot race.
-        for (const wsId of [oldWorkspaceId, targetWorkspaceId].sort()) {
-          const gate = deps.workspaceMutationGate.admit(wsId);
-          admissions.push(gate);
-          if (options.owner) {
-            const op = admitOwnedWorkspaceOperation(deps.workspaceOperationRegistry, options.owner, wsId);
-            admissions.push(op);
-          }
-        }
-        const assertAdmitted = () => {
-          if (options.owner?.isDestroyed()) {
-            throw new Error("The renderer document is no longer active.");
-          }
-          if (admissions.some((admission) => admission.signal?.aborted)) {
-            throw new Error("A workspace changed while attaching this chat.");
+        let finishFollowThroughMove: (() => void) | undefined;
+        const admissions: Array<{ release(): void; signal?: AbortSignal }> = [];
+        let admissionsReleased = false;
+        const releaseAdmissions = () => {
+          if (admissionsReleased) return;
+          admissionsReleased = true;
+          for (let i = admissions.length - 1; i >= 0; i -= 1) {
+            admissions[i]!.release();
           }
         };
-        assertAdmitted();
+        let rollbackCopiedFiles: (() => Promise<void>) | undefined;
+        try {
+          finishFollowThroughMove = await deps.followThrough?.beginMove?.(chatId);
+          const current = await getChatWithReferences(chatId);
+          if (!current) throw new Error(`Chat ${chatId} not found`);
+          const surface = chatSurface(current);
+          if (surface !== "regular" && surface !== "ephemeral") {
+            throw new Error("Only regular or temporary chats can attach to a workspace.");
+          }
+          const oldWorkspaceId = persistedChatWorkspaceId(current.workspaceId);
+          if (oldWorkspaceId === targetWorkspaceId) {
+            throw new Error("This chat is already in that workspace.");
+          }
+          const [oldWorkspace, targetWorkspace] = await Promise.all([
+            deps.configStore.getWorkspace(oldWorkspaceId),
+            deps.configStore.getWorkspace(targetWorkspaceId),
+          ]);
+          if (!oldWorkspace || oldWorkspace.noWorkspace !== true) {
+            throw new Error("Only No workspace or temporary chats can attach to a project workspace.");
+          }
+          if (!targetWorkspace) {
+            throw new Error(`Workspace ${targetWorkspaceId} not found.`);
+          }
+          if (targetWorkspace.noWorkspace === true) {
+            throw new Error("Choose a project workspace to attach this chat to.");
+          }
+          if (!targetWorkspace.folderPath) {
+            throw new Error("The target workspace does not have a folder on disk.");
+          }
+          const checkMissing = deps.workspaceFolderMissing ?? defaultWorkspaceFolderMissing;
+          if (await checkMissing(targetWorkspace)) {
+            throw new WorkspaceFolderMissingError(targetWorkspace);
+          }
+          const checkWorktree = deps.assertManagedWorktreeAdmission ?? defaultAssertManagedWorktreeAdmission;
+          await checkWorktree(targetWorkspace);
 
-        const sharedLegacyScratch = (await deps.chatStore.list(oldWorkspaceId)).some(
-          (meta) => meta.id !== chatId,
-        );
-        assertAdmitted();
-        if (sharedLegacyScratch && options.fileAction === "copy") {
-          throw new Error(
-            "This chat shares a legacy No workspace folder with other chats, so its files cannot be copied automatically.",
-          );
-        }
-
-        if (!sharedLegacyScratch && options.fileAction === undefined && oldWorkspace.folderPath) {
-          const liveScratch = await inspectScratchFolderFiles(oldWorkspace.folderPath);
+          // Admit both workspaces in deterministic ID order so concurrent mutations cannot race.
+          for (const wsId of [oldWorkspaceId, targetWorkspaceId].sort()) {
+            const gate = deps.workspaceMutationGate.admit(wsId);
+            admissions.push(gate);
+            if (options.owner) {
+              const op = admitOwnedWorkspaceOperation(deps.workspaceOperationRegistry, options.owner, wsId);
+              admissions.push(op);
+            }
+          }
+          const assertAdmitted = () => {
+            if (options.owner?.isDestroyed()) {
+              throw new Error("The renderer document is no longer active.");
+            }
+            if (admissions.some((admission) => admission.signal?.aborted)) {
+              throw new Error("A workspace changed while attaching this chat.");
+            }
+          };
           assertAdmitted();
-          if (liveScratch.hasFiles) {
+
+          const sharedLegacyScratch = (await deps.chatStore.list(oldWorkspaceId)).some(
+            (meta) => meta.id !== chatId,
+          );
+          assertAdmitted();
+          if (sharedLegacyScratch && options.fileAction === "copy") {
             throw new Error(
-              "Files were found in this chat's temporary folder. Choose whether to copy them to the workspace or discard them before attaching.",
+              "This chat shares a legacy No workspace folder with other chats, so its files cannot be copied automatically.",
             );
           }
-        }
 
-        let copiedPaths: string[] = [];
-        let copied: Array<{ from: string; to: string }> = [];
-        if (!sharedLegacyScratch && options.fileAction === "copy" && oldWorkspace.folderPath) {
-          const copyTx = await copyScratchFilesToWorkspaceWithRollback(
-            oldWorkspace.folderPath,
-            targetWorkspace.folderPath,
-          );
-          copiedPaths = copyTx.copiedPaths;
-          copied = copyTx.copied;
-          rollbackCopiedFiles = copyTx.rollback;
-          assertAdmitted();
-        }
-
-        let wasEphemeral = false;
-        const updated = await deps.chatStore.attachChatToWorkspace(
-          chatId,
-          targetWorkspaceId,
-          async (chat) => {
+          if (!sharedLegacyScratch && options.fileAction === undefined && oldWorkspace.folderPath) {
+            const liveScratch = await inspectScratchFolderFiles(oldWorkspace.folderPath);
             assertAdmitted();
-            const liveSurface = chatSurface(chat);
-            if (liveSurface !== "regular" && liveSurface !== "ephemeral") {
-              throw new Error("Only regular or temporary chats can attach to a workspace.");
+            if (liveScratch.hasFiles) {
+              throw new Error(
+                "Files were found in this chat's temporary folder. Choose whether to copy them to the workspace or discard them before attaching.",
+              );
             }
-            if (persistedChatWorkspaceId(chat.workspaceId) !== oldWorkspaceId) {
-              throw new Error("This chat's workspace changed before attaching.");
-            }
-            wasEphemeral = chat.ephemeral === true;
-            await options.assertCurrent?.(chat);
-          },
-        );
-        // Commit succeeded: keep copied files from here on.
-        rollbackCopiedFiles = undefined;
-        if (wasEphemeral) {
-          report("floating_chat_promoted", { target: "workspace" });
+          }
+
+          let copiedPaths: string[] = [];
+          let copied: Array<{ from: string; to: string }> = [];
+          if (!sharedLegacyScratch && options.fileAction === "copy" && oldWorkspace.folderPath) {
+            const copyTx = await copyScratchFilesToWorkspaceWithRollback(
+              oldWorkspace.folderPath,
+              targetWorkspace.folderPath,
+            );
+            copiedPaths = copyTx.copiedPaths;
+            copied = copyTx.copied;
+            rollbackCopiedFiles = copyTx.rollback;
+            assertAdmitted();
+          }
+
+          let wasEphemeral = false;
+          const updated = await deps.chatStore.attachChatToWorkspace(
+            chatId,
+            targetWorkspaceId,
+            async (chat) => {
+              assertAdmitted();
+              const liveSurface = chatSurface(chat);
+              if (liveSurface !== "regular" && liveSurface !== "ephemeral") {
+                throw new Error("Only regular or temporary chats can attach to a workspace.");
+              }
+              if (persistedChatWorkspaceId(chat.workspaceId) !== oldWorkspaceId) {
+                throw new Error("This chat's workspace changed before attaching.");
+              }
+              wasEphemeral = chat.ephemeral === true;
+              await options.assertCurrent?.(chat);
+            },
+          );
+          // Commit succeeded: keep copied files from here on.
+          rollbackCopiedFiles = undefined;
+          if (wasEphemeral) {
+            report("floating_chat_promoted", { target: "workspace" });
+          }
+
+          // Record Pi context transition boundary only if the chat already has a journal.
+          if (deps.piCompactionSessionStore.recordWorkspaceAttached) {
+            await deps.piCompactionSessionStore
+              .recordWorkspaceAttached(chatId, {
+                targetWorkspaceId,
+                targetWorkspaceName: targetWorkspace.name,
+                targetFolderPath: targetWorkspace.folderPath,
+                copiedPaths,
+              })
+              .catch((error: unknown) => {
+                deps.logError("chats", "Could not record workspace-attached Pi boundary.", error);
+              });
+          }
+
+          // Invalidate only workspace-scoped per-chat caches, grants, hooks, ACP scratch, and old memory metadata.
+          // Never call `releaseChatContext` here: that clears per-chat spending and interrupted waits.
+          deps.designGrants?.revokeChat(chatId);
+          deps.invalidateChatWorkspaceContext?.(chatId);
+          await deps.resetChatWorkspaceSession?.(chatId).catch((error: unknown) => {
+            deps.logError("chats", "Could not reset workspace session after attach.", error);
+          });
+          await deps.memoryStore?.deleteSourceChat(chatId).catch((error: unknown) => {
+            deps.logError("memory", "Could not clear old workspace memory index after attach.", error);
+          });
+
+          // The canvas comes along while the hidden workspace, and so its canvas,
+          // still exists. Page and image frames follow the files that were copied;
+          // with none copied (trash, or nothing to copy) only those frames stay
+          // behind, and notes, shapes, visuals and comments still come. The chat
+          // has already moved, so a canvas that cannot come is reported rather
+          // than undoing the attach. A legacy folder shared with other chats keeps
+          // its canvas for them.
+          let canvasCarried: boolean | undefined;
+          if (!sharedLegacyScratch && deps.designCanvasCarry) {
+            const outcome = await deps.designCanvasCarry
+              .carry({
+                chatId,
+                label: updated.title,
+                fromWorkspaceId: oldWorkspaceId,
+                toWorkspaceId: targetWorkspaceId,
+                copied,
+              })
+              .catch((error: unknown) => {
+                deps.logError("design", "Could not bring this chat's canvas along after attach.", error);
+                return "failed" as const;
+              });
+            if (outcome === "too-large" || outcome === "failed") canvasCarried = false;
+          }
+
+          // Release workspace operation admissions BEFORE releasing the old hidden
+          // workspace, otherwise `workspaceOperationRegistry.cancelAndSettle(oldWorkspaceId)`
+          // would wait on this exact operation and deadlock.
+          releaseAdmissions();
+          await deps.afterChatRemoved?.(oldWorkspaceId).catch((error: unknown) => {
+            deps.logError("workspace", "Could not release old No workspace folder after attach.", error);
+          });
+
+          return {
+            chat: chatForRenderer(updated)!,
+            copiedPaths,
+            oldWorkspaceId,
+            ...(canvasCarried === false ? { canvasCarried } : {}),
+          };
+        } catch (error) {
+          if (rollbackCopiedFiles) {
+            await rollbackCopiedFiles().catch(() => undefined);
+          }
+          throw error;
+        } finally {
+          releaseAdmissions();
+          finishFollowThroughMove?.();
+          finishMove();
         }
-
-        // Record Pi context transition boundary only if the chat already has a journal.
-        if (deps.piCompactionSessionStore.recordWorkspaceAttached) {
-          await deps.piCompactionSessionStore
-            .recordWorkspaceAttached(chatId, {
-              targetWorkspaceId,
-              targetWorkspaceName: targetWorkspace.name,
-              targetFolderPath: targetWorkspace.folderPath,
-              copiedPaths,
-            })
-            .catch((error: unknown) => {
-              deps.logError("chats", "Could not record workspace-attached Pi boundary.", error);
-            });
-        }
-
-        // Invalidate only workspace-scoped per-chat caches, grants, hooks, ACP scratch, and old memory metadata.
-        // Never call `releaseChatContext` here: that clears per-chat spending and interrupted waits.
-        deps.designGrants?.revokeChat(chatId);
-        deps.invalidateChatWorkspaceContext?.(chatId);
-        await deps.resetChatWorkspaceSession?.(chatId).catch((error: unknown) => {
-          deps.logError("chats", "Could not reset workspace session after attach.", error);
-        });
-        await deps.memoryStore?.deleteSourceChat(chatId).catch((error: unknown) => {
-          deps.logError("memory", "Could not clear old workspace memory index after attach.", error);
-        });
-
-        // The canvas comes along while the hidden workspace, and so its canvas,
-        // still exists. Page and image frames follow the files that were copied;
-        // with none copied (trash, or nothing to copy) only those frames stay
-        // behind, and notes, shapes, visuals and comments still come. The chat
-        // has already moved, so a canvas that cannot come is reported rather
-        // than undoing the attach. A legacy folder shared with other chats keeps
-        // its canvas for them.
-        let canvasCarried: boolean | undefined;
-        if (!sharedLegacyScratch && deps.designCanvasCarry) {
-          const outcome = await deps.designCanvasCarry
-            .carry({
-              chatId,
-              label: updated.title,
-              fromWorkspaceId: oldWorkspaceId,
-              toWorkspaceId: targetWorkspaceId,
-              copied,
-            })
-            .catch((error: unknown) => {
-              deps.logError("design", "Could not bring this chat's canvas along after attach.", error);
-              return "failed" as const;
-            });
-          if (outcome === "too-large" || outcome === "failed") canvasCarried = false;
-        }
-
-        // Release workspace operation admissions BEFORE releasing the old hidden
-        // workspace, otherwise `workspaceOperationRegistry.cancelAndSettle(oldWorkspaceId)`
-        // would wait on this exact operation and deadlock.
-        releaseAdmissions();
-        await deps.afterChatRemoved?.(oldWorkspaceId).catch((error: unknown) => {
-          deps.logError("workspace", "Could not release old No workspace folder after attach.", error);
-        });
-
-        return {
-          chat: chatForRenderer(updated)!,
-          copiedPaths,
-          oldWorkspaceId,
-          ...(canvasCarried === false ? { canvasCarried } : {}),
-        };
-      } catch (error) {
-        if (rollbackCopiedFiles) {
-          await rollbackCopiedFiles().catch(() => undefined);
-        }
-        throw error;
-      } finally {
-        releaseAdmissions();
-        finishFollowThroughMove?.();
-        finishMove();
-      }
       });
     },
 
@@ -771,153 +771,153 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
       options: ChatApplicationMutationOptions = {},
     ): Promise<void> {
       return trackDesignOperation(async () => {
-      if (options.rejectFeatureOwned) {
-        // Refuse before the deletion window opens, so a live design run never sees
-        // its chat as deleting. A chat's owner never changes, so this cannot race
-        // the check below.
-        const target = await getChatWithReferences(chatId);
-        if (target) assertRenameAllowedFromChat(target, options);
-      }
-      const finishDeletion = deps.llmClient.beginChatDeletion(chatId);
-      let finishAttachmentDeletion: (() => void) | undefined;
-      let releaseAdmission = false;
-      let chatRemoved = false;
-      let rollForwardPublished = false;
-      const publishRollForward = () => {
-        if (rollForwardPublished) return;
-        rollForwardPublished = true;
-        deps.attachments?.revokeChat(chatId);
-        options.onDeletionRollForward?.();
-      };
-      try {
-        finishAttachmentDeletion = deps.attachments?.beginChatDeletion(chatId);
-        const current = await getChatWithReferences(chatId);
-        if (!current) throw new Error(`Chat ${chatId} not found`);
-        assertRenameAllowedFromChat(current, options);
-        await options.assertCurrent?.(current);
-        await deps.llmClient.cancelChat(chatId);
-        deps.visualSnapshots?.cancelChat(chatId);
-        await deps.followThrough?.deleteChat(chatId).catch((error: unknown) => {
-          deps.logError("follow-through", "Could not stop the chat's background jobs.", error);
-        });
+        if (options.rejectFeatureOwned) {
+          // Refuse before the deletion window opens, so a live design run never sees
+          // its chat as deleting. A chat's owner never changes, so this cannot race
+          // the check below.
+          const target = await getChatWithReferences(chatId);
+          if (target) assertRenameAllowedFromChat(target, options);
+        }
+        const finishDeletion = deps.llmClient.beginChatDeletion(chatId);
+        let finishAttachmentDeletion: (() => void) | undefined;
+        let releaseAdmission = false;
+        let chatRemoved = false;
+        let rollForwardPublished = false;
+        const publishRollForward = () => {
+          if (rollForwardPublished) return;
+          rollForwardPublished = true;
+          deps.attachments?.revokeChat(chatId);
+          options.onDeletionRollForward?.();
+        };
         try {
-          await deps.subagentRunStore.deleteChat(chatId);
-        } catch (error) {
-          // The V1/V2 dispatcher can fail after one durable tombstone commits.
-          // If its status is unreadable, conservatively retain roll-forward:
-          // startup may still observe that tombstone and delete the chat.
-          let deletionIsPending = true;
+          finishAttachmentDeletion = deps.attachments?.beginChatDeletion(chatId);
+          const current = await getChatWithReferences(chatId);
+          if (!current) throw new Error(`Chat ${chatId} not found`);
+          assertRenameAllowedFromChat(current, options);
+          await options.assertCurrent?.(current);
+          await deps.llmClient.cancelChat(chatId);
+          deps.visualSnapshots?.cancelChat(chatId);
+          await deps.followThrough?.deleteChat(chatId).catch((error: unknown) => {
+            deps.logError("follow-through", "Could not stop the chat's background jobs.", error);
+          });
           try {
-            deletionIsPending = (await deps.subagentRunStore.pendingChatDeletions()).includes(chatId);
-          } catch (pendingError) {
-            deps.logError(
-              "subagents",
-              "Could not inspect a failed chat deletion's durable state.",
-              pendingError,
-            );
-          }
-          if (deletionIsPending) publishRollForward();
-          deps.logError("subagents", "Could not delete private subagent history.", error);
-          throw new Error("Aiden could not delete this chat's subagent history.");
-        }
-        publishRollForward();
-        await deps.toolOutputStore?.deleteByChat(chatId);
-        try {
-          await deps.displayImageArtifactStore.deleteChat(chatId);
-        } catch (error) {
-          deps.logError("pi", "Could not delete staged image artifacts.", error);
-          throw new Error("Aiden could not delete this chat's staged image artifacts.");
-        }
-        try {
-          await deps.generativeUiArtifactStore.deleteChat(chatId);
-        } catch (error) {
-          deps.logError("pi", "Could not delete staged HTML artifacts.", error);
-          throw new Error("Aiden could not delete this chat's staged HTML artifacts.");
-        }
-        try {
-          await deps.piRuntimeEffectStore.deleteChat(chatId);
-        } catch (error) {
-          deps.logError("pi", "Could not delete private Pi effect history.", error);
-          throw new Error("Aiden could not delete this chat's tool-effect history.");
-        }
-        try {
-          await deps.piCompactionSessionStore.deleteChat(chatId);
-        } catch (error) {
-          deps.logError("pi", "Could not delete the private compaction journal.", error);
-          throw new Error("Aiden could not delete this chat's compaction history.");
-        }
-        try {
-          await deps.memoryStore?.deleteSourceChat(chatId);
-        } catch (error) {
-          deps.logError("memory", "Could not delete facts sourced from this chat.", error);
-          throw new Error("Aiden could not delete this chat's sourced memory.");
-        }
-        try {
-          await deps.chatPullRequestStore?.deleteChat(chatId);
-        } catch (error) {
-          deps.logError("git", "Could not delete the chat's pull request links.", error);
-          throw new Error("Aiden could not delete this chat's pull request links.");
-        }
-        deps.designGrants?.revokeChat(chatId);
-        // The workspace the chat was in, read before the delete: its canvas keeps no trace of the chat.
-        const canvasWorkspaceId = persistedChatWorkspaceId(current.workspaceId);
-        try {
-          await deps.designCanvasCleanup?.forgetChat(chatId, canvasWorkspaceId);
-        } catch (error) {
-          deps.logError("design", "Could not remove the chat's comments from its design canvas.", error);
-          throw new Error("Aiden could not remove this chat's comments from its design canvas.");
-        }
-        await deps.chatStore.remove(chatId, async (chat) => {
-          if (!chat) throw new Error(`Chat ${chatId} not found`);
-          assertRenameAllowedFromChat(chat, options);
-          await options.assertCurrent?.(chat);
-        });
-        chatRemoved = true;
-        // The chat is gone whichever surface deleted it, so its idle cache
-        // warmer stops now rather than waiting for a window to leave it.
-        releaseChatCacheWarmer(chatId);
-        // A canvas save or grant that passed its chat check before the remove
-        // committed may have landed since the first cleanup; repeat it.
-        deps.designGrants?.revokeChat(chatId);
-        await deps.designCanvasCleanup?.forgetChat(chatId, canvasWorkspaceId).catch((error: unknown) => {
-          deps.logError("design", "Could not remove the deleted chat's comments from its design canvas.", error);
-        });
-        void forgetChatInboxState(deps.inboxState, chatId, deps.logError);
-        await deps.scheduledTasks?.releaseOriginChat(chatId).catch((error: unknown) => {
-          // A run finds the chat gone and falls back anyway; this keeps the editor truthful.
-          deps.logError("schedule", "Could not move the deleted chat's scheduled tasks to their own chats.", error);
-        });
-        await deps.subagentRunStore.completeChatDeletion(chatId);
-        releaseAdmission = true;
-        // Scratch cleanup is best effort and must not delay the delete reply.
-        void deps.forgetDeletedChat?.(chatId).catch((error: unknown) =>
-          deps.logError("chats", "Could not remove the deleted chat's agent scratch folder.", error),
-        );
-        await deps.afterChatRemoved?.(persistedChatWorkspaceId(current.workspaceId)).catch((error: unknown) => {
-          deps.logError("workspace", "Could not release the deleted chat's folder.", error);
-        });
-      } finally {
-        if (!releaseAdmission) {
-          try {
-            releaseAdmission = !(await deps.subagentRunStore.pendingChatDeletions()).includes(chatId);
+            await deps.subagentRunStore.deleteChat(chatId);
           } catch (error) {
-            deps.logError(
-              "subagents",
-              "Could not inspect pending chat deletion state.",
-              error,
-            );
+            // The V1/V2 dispatcher can fail after one durable tombstone commits.
+            // If its status is unreadable, conservatively retain roll-forward:
+            // startup may still observe that tombstone and delete the chat.
+            let deletionIsPending = true;
+            try {
+              deletionIsPending = (await deps.subagentRunStore.pendingChatDeletions()).includes(chatId);
+            } catch (pendingError) {
+              deps.logError(
+                "subagents",
+                "Could not inspect a failed chat deletion's durable state.",
+                pendingError,
+              );
+            }
+            if (deletionIsPending) publishRollForward();
+            deps.logError("subagents", "Could not delete private subagent history.", error);
+            throw new Error("Aiden could not delete this chat's subagent history.");
+          }
+          publishRollForward();
+          await deps.toolOutputStore?.deleteByChat(chatId);
+          try {
+            await deps.displayImageArtifactStore.deleteChat(chatId);
+          } catch (error) {
+            deps.logError("pi", "Could not delete staged image artifacts.", error);
+            throw new Error("Aiden could not delete this chat's staged image artifacts.");
+          }
+          try {
+            await deps.generativeUiArtifactStore.deleteChat(chatId);
+          } catch (error) {
+            deps.logError("pi", "Could not delete staged HTML artifacts.", error);
+            throw new Error("Aiden could not delete this chat's staged HTML artifacts.");
+          }
+          try {
+            await deps.piRuntimeEffectStore.deleteChat(chatId);
+          } catch (error) {
+            deps.logError("pi", "Could not delete private Pi effect history.", error);
+            throw new Error("Aiden could not delete this chat's tool-effect history.");
+          }
+          try {
+            await deps.piCompactionSessionStore.deleteChat(chatId);
+          } catch (error) {
+            deps.logError("pi", "Could not delete the private compaction journal.", error);
+            throw new Error("Aiden could not delete this chat's compaction history.");
+          }
+          try {
+            await deps.memoryStore?.deleteSourceChat(chatId);
+          } catch (error) {
+            deps.logError("memory", "Could not delete facts sourced from this chat.", error);
+            throw new Error("Aiden could not delete this chat's sourced memory.");
+          }
+          try {
+            await deps.chatPullRequestStore?.deleteChat(chatId);
+          } catch (error) {
+            deps.logError("git", "Could not delete the chat's pull request links.", error);
+            throw new Error("Aiden could not delete this chat's pull request links.");
+          }
+          deps.designGrants?.revokeChat(chatId);
+          // The workspace the chat was in, read before the delete: its canvas keeps no trace of the chat.
+          const canvasWorkspaceId = persistedChatWorkspaceId(current.workspaceId);
+          try {
+            await deps.designCanvasCleanup?.forgetChat(chatId, canvasWorkspaceId);
+          } catch (error) {
+            deps.logError("design", "Could not remove the chat's comments from its design canvas.", error);
+            throw new Error("Aiden could not remove this chat's comments from its design canvas.");
+          }
+          await deps.chatStore.remove(chatId, async (chat) => {
+            if (!chat) throw new Error(`Chat ${chatId} not found`);
+            assertRenameAllowedFromChat(chat, options);
+            await options.assertCurrent?.(chat);
+          });
+          chatRemoved = true;
+          // The chat is gone whichever surface deleted it, so its idle cache
+          // warmer stops now rather than waiting for a window to leave it.
+          releaseChatCacheWarmer(chatId);
+          // A canvas save or grant that passed its chat check before the remove
+          // committed may have landed since the first cleanup; repeat it.
+          deps.designGrants?.revokeChat(chatId);
+          await deps.designCanvasCleanup?.forgetChat(chatId, canvasWorkspaceId).catch((error: unknown) => {
+            deps.logError("design", "Could not remove the deleted chat's comments from its design canvas.", error);
+          });
+          void forgetChatInboxState(deps.inboxState, chatId, deps.logError);
+          await deps.scheduledTasks?.releaseOriginChat(chatId).catch((error: unknown) => {
+            // A run finds the chat gone and falls back anyway; this keeps the editor truthful.
+            deps.logError("schedule", "Could not move the deleted chat's scheduled tasks to their own chats.", error);
+          });
+          await deps.subagentRunStore.completeChatDeletion(chatId);
+          releaseAdmission = true;
+          // Scratch cleanup is best effort and must not delay the delete reply.
+          void deps.forgetDeletedChat?.(chatId).catch((error: unknown) =>
+            deps.logError("chats", "Could not remove the deleted chat's agent scratch folder.", error),
+          );
+          await deps.afterChatRemoved?.(persistedChatWorkspaceId(current.workspaceId)).catch((error: unknown) => {
+            deps.logError("workspace", "Could not release the deleted chat's folder.", error);
+          });
+        } finally {
+          if (!releaseAdmission) {
+            try {
+              releaseAdmission = !(await deps.subagentRunStore.pendingChatDeletions()).includes(chatId);
+            } catch (error) {
+              deps.logError(
+                "subagents",
+                "Could not inspect pending chat deletion state.",
+                error,
+              );
+            }
+          }
+          const settlement = chatDeletionSettlement(releaseAdmission, chatRemoved);
+          // A delete that rolled back keeps the chat, so it keeps its context
+          // (interrupted waits, Unavailable prompts, spending) too.
+          if (settlement === "rolled_back") deps.followThrough?.restoreChat?.(chatId);
+          else deps.releaseChatContext?.(chatId);
+          if (settlement !== "roll_forward_pending") {
+            finishAttachmentDeletion?.();
+            finishDeletion();
           }
         }
-        const settlement = chatDeletionSettlement(releaseAdmission, chatRemoved);
-        // A delete that rolled back keeps the chat, so it keeps its context
-        // (interrupted waits, Unavailable prompts, spending) too.
-        if (settlement === "rolled_back") deps.followThrough?.restoreChat?.(chatId);
-        else deps.releaseChatContext?.(chatId);
-        if (settlement !== "roll_forward_pending") {
-          finishAttachmentDeletion?.();
-          finishDeletion();
-        }
-      }
       });
     },
   };

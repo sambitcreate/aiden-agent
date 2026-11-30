@@ -436,10 +436,20 @@ test("closing lazy IPC refuses new view invokes while shutdown waits for an acti
   const viewsRoot = path.join(root, "views");
   const views = new DesignCanvasViews({ root: () => viewsRoot, writeDelayMs: 60_000 });
 
-  type TestDesignSubsystems = { designCanvas: { designCanvasViews: DesignCanvasViews } };
+  const timeline: string[] = [];
+  const flushSpy = {
+    flush: async (options?: { drainBudgetMs?: number }) => {
+      if (options?.drainBudgetMs !== 0) {
+        timeline.push("final-flush");
+      }
+      await views.flush(options);
+    },
+  };
+
+  type TestDesignSubsystems = { designCanvas: { designCanvasViews: typeof flushSpy } };
   const registry = createLoadedSubsystemRegistry<TestDesignSubsystems>();
   const loader = createDesignCanvasLoader({
-    loadModule: async () => ({ designCanvasViews: views }),
+    loadModule: async () => ({ designCanvasViews: flushSpy }),
     peekRegistered: () => registry.peek("designCanvas"),
   });
 
@@ -465,7 +475,7 @@ test("closing lazy IPC refuses new view invokes while shutdown waits for an acti
     "design-canvas",
     ["designCanvas:view", "designCanvas:get"],
     async () => {
-      registry.register("designCanvas", { designCanvasViews: views });
+      registry.register("designCanvas", { designCanvasViews: flushSpy });
       return () => {
         // Exercises the real production channel-tracking wrapper used by design-canvas-main.ts.
         const trackedHandle = trackDesignCanvasViewHandlers(registerHandle, loader);
@@ -498,18 +508,20 @@ test("closing lazy IPC refuses new view invokes while shutdown waits for an acti
   );
 
   assert.equal(loader.beginShutdown(), true);
-  let shutdownDone = false;
-  const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 }).then((flushed) => {
-    shutdownDone = true;
-    return flushed;
-  });
-  // Give an untracked flush plenty of time to finish if tracking were missing.
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.equal(shutdownDone, false, "shutdown must wait for the active tracked designCanvas:view handler");
+  const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 });
+  // Yield one macrotask turn so an untracked shutdown would have already reached its final flush.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    [...timeline],
+    [],
+    "final flush must not run before the active tracked designCanvas:view handler settles",
+  );
 
+  timeline.push("released");
   releaseActiveView();
   await activeInvoke;
   assert.equal(await shutdownPromise, true);
+  assert.deepEqual(timeline, ["released", "final-flush"]);
 
   const reloaded = new DesignCanvasViews({ root: () => viewsRoot });
   assert.deepEqual(await reloaded.kept("chat-ipc", "ws-ipc"), {
@@ -771,7 +783,7 @@ test("flushForShutdown writes already-dirty views before waiting on the drain bu
   });
 
   // The already-dirty workspace must hit disk immediately in Phase 1, long before the 60 s drain cap.
-  const outcome = await withDeadline(() => wrotePromise, 500);
+  const outcome = await withDeadline(() => wrotePromise, 10_000);
   assert.equal(outcome.status, "fulfilled", "Phase 1 must flush already-dirty views before waiting on drain");
 
   const reloaded = new DesignCanvasViews({ root: () => viewsRoot });

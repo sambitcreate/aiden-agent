@@ -858,8 +858,13 @@ test("shutdown waits for an admitted attach paused before canvas carry and persi
     const chatId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     await chatStore.create({ id: chatId, workspaceId: "nows-attach" });
 
-    // Start attachToWorkspace and pause it in pre-Design cleanup before loader.run() is ever reached.
+    // Start attachToWorkspace and verify tracking begins synchronously on admission (before any await).
     const attachPromise = service.attachToWorkspace(chatId, "ws-project", { fileAction: "copy" });
+    assert.equal(
+      loader.hasPendingOrLoaded(),
+      true,
+      "attachToWorkspace must start tracking synchronously before its first await",
+    );
     await reachedPreDesignStep;
     assert.equal(loadCalls, 0, "design-canvas module has not started loading yet");
 
@@ -887,5 +892,83 @@ test("shutdown waits for an admitted attach paused before canvas carry and persi
     assert.ok(kept, "carried view must be persisted on disk when shutdown finishes");
     assert.equal(kept.pageId, "carried-1");
     assert.equal(kept.focusId, 1);
+  });
+});
+
+test("attachToWorkspace registers tracking synchronously so beginShutdown observes it in the same turn", async () => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "chats");
+    const projectDir = path.join(dir, "project");
+    const scratchDir = path.join(dir, "nows-sync");
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(scratchDir, { recursive: true });
+
+    const workspaces: Record<string, Workspace> = {
+      "ws-project": { id: "ws-project", name: "Project", folderPath: projectDir, permission: "ask", createdAt: 1, updatedAt: 1 },
+      "nows-sync": { id: "nows-sync", name: "No workspace", folderPath: scratchDir, permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 },
+    };
+
+    let loadCalls = 0;
+    const loader = createDesignCanvasLoader({
+      loadModule: async () => {
+        loadCalls += 1;
+        return { designCanvasViews: new DesignCanvasViews() };
+      },
+    });
+    const chatStore = createChatStore(async () => {
+      await fs.mkdir(storeDir, { recursive: true });
+      return storeDir;
+    });
+    const service = createChatApplicationService({
+      chatStore,
+      configStore: { getWorkspace: async (id) => workspaces[id] ?? null },
+      llmClient: {
+        isChatOwnedByInactiveRenderer: () => false,
+        isChatBusy: () => false,
+        waitForChatIdle: async () => true,
+        requiresAppendReconciliation: () => false,
+        markAppendReconciliationRequired: () => undefined,
+        clearAppendReconciliationRequired: () => undefined,
+        beginChatWorkspaceChange: () => () => undefined,
+        beginChatDeletion: () => () => undefined,
+        cancelChat: async () => undefined,
+      },
+      displayImageArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      generativeUiArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      workspaceMutationGate: new WorkspaceMutationGate(),
+      workspaceOperationRegistry: new WorkspaceOperationRegistry(),
+      subagentRunStore: {
+        deleteChat: async () => undefined,
+        completeChatDeletion: async () => undefined,
+        pendingChatDeletions: async () => [],
+      },
+      piRuntimeEffectStore: { deleteChat: async () => undefined },
+      piCompactionSessionStore: { deleteChat: async () => undefined },
+      trackDesignOperation: (work) => loader.track(work),
+      assertManagedWorktreeAdmission: async () => undefined,
+      logError: () => undefined,
+    });
+
+    const chatId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    await chatStore.create({ id: chatId, workspaceId: "nows-sync" });
+
+    // Call attachToWorkspace without awaiting it and assert beginShutdown() in the same synchronous turn.
+    const attachPromise = service.attachToWorkspace(chatId, "ws-project", { fileAction: "copy" });
+    assert.equal(
+      loader.beginShutdown(),
+      true,
+      "attachToWorkspace must register tracking synchronously on entry",
+    );
+    await attachPromise;
+    assert.equal(await loader.flushForShutdown({ drainBudgetMs: 1_000 }), false);
+    assert.equal(loadCalls, 0);
   });
 });

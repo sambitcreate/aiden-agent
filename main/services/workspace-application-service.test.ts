@@ -10,6 +10,7 @@ import { compileAum } from "../../renderer/shared/aiden-ui/compile.js";
 import { AIDEN_UI_CATALOG_VERSION } from "../../renderer/shared/aiden-ui/types.js";
 import { DesignGrantRegistry } from "./design-canvas/grants.js";
 import { createDesignWorkspaceCleanup } from "./design-canvas/cleanup.js";
+import { createDesignCanvasLoader } from "./design-canvas/lazy-main.js";
 import { DesignCanvasStore } from "./design-canvas/store.js";
 import { DesignCanvasViews } from "./design-canvas/views.js";
 import { emptyDesignCanvas } from "../../renderer/shared/design-canvas/schema.js";
@@ -261,6 +262,32 @@ test("shared workspace removal cancels and restores schedules only after passing
     "resume-schedules",
   ]);
   assert.deepEqual(tracked, ["enter", "exit"]);
+});
+
+test("shared workspace removal registers tracking synchronously before its first await", async () => {
+  const application = fixture({ existing: workspace({ permission: "ask" }) });
+  let loadCalls = 0;
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      loadCalls += 1;
+      return { designCanvasViews: new DesignCanvasViews() };
+    },
+  });
+  const service = createWorkspaceApplicationService({
+    ...application.deps,
+    trackDesignOperation: (work) => loader.track(work),
+  });
+
+  // Call remove without awaiting and check beginShutdown in the same synchronous turn.
+  const removePromise = service.remove("workspace-1");
+  assert.equal(
+    loader.beginShutdown(),
+    true,
+    "workspace remove must start tracking synchronously on admission",
+  );
+  await removePromise;
+  assert.equal(await loader.flushForShutdown({ drainBudgetMs: 1_000 }), false);
+  assert.equal(loadCalls, 0);
 });
 
 test("scratch creation marks the workspace as scratch, and folder or named workspaces are not", async () => {
