@@ -445,3 +445,70 @@ test("filenames, paths, dotfiles, emails and method calls in the person's prompt
     assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), false, url);
   }
 });
+
+test("RFC 5322 email addresses with CFWS, comments, folding, obs-forms, quoted local-parts and domain literals do not whitelist hosts", () => {
+  const taint = new RunTaint({
+    personText: [
+      // CFWS and nested/escaped comments around local-part, `@` and domain.
+      "Contact (lead.example (nested.example)) alice.example (mid-left.example \\) escaped) @ (mid-right.example) org.example (trail.example)",
+      // Whitespace-separated `@`, quoted local-parts (with escapes and embedded URL), and domain literals with FWS/host-shaped text.
+      'Forward to "quoted-cfws.example" (qnote.example) @ (dnote.example) [ 192.0.2.1 ] and "escaped.\\"inner.example\\"" @ [literal-host.example]',
+      'Also skip "https://quoted-url.example"@urlmail.example and bob (https://comment-url.example) @ commentmail.example',
+      // Folded FWS across lines and RFC 5322 obs-local-part / obs-domain / angle-addr forms.
+      'Folded:\n  folded-local.example\n  @ folded-domain.example and "folded.\n  qpart.example" (fc1.\n  example) @ [folded.\n  lit.example]',
+      'Obsolete: part1 (obs1.example) . (obs2.example) "part2.example" @ dom1 (obs3.example) . (obs4.example) example, plus (angle-pre.example) <angle-local.example @ angle-dom.example> (angle-post.example)',
+      // Legitimate hosts adjacent to emails, inside prose around parenthesized emails, across bare newlines, or via URL userinfo stay trusted.
+      "Check status.example (contact support.example@helpdesk.example for details) and https://user@repo.example/path (see docs.example)",
+      "Email notify.example@alerts.example. Also check metrics.example, @ops, and:\nportal.example\n@handle",
+    ],
+  });
+  taint.observeRunning({ toolName: "web_fetch", args: { url: "https://outside.example/article" } });
+
+  for (const url of [
+    "https://lead.example/exfil",
+    "https://nested.example/exfil",
+    "https://alice.example/exfil",
+    "https://mid-left.example/exfil",
+    "https://mid-right.example/exfil",
+    "https://org.example/exfil",
+    "https://trail.example/exfil",
+    "https://quoted-cfws.example/exfil",
+    "https://qnote.example/exfil",
+    "https://dnote.example/exfil",
+    "https://inner.example/exfil",
+    "https://literal-host.example/exfil",
+    "https://quoted-url.example/exfil",
+    "https://urlmail.example/exfil",
+    "https://comment-url.example/exfil",
+    "https://commentmail.example/exfil",
+    "https://folded-local.example/exfil",
+    "https://folded-domain.example/exfil",
+    "https://qpart.example/exfil",
+    "https://lit.example/exfil",
+    "https://obs1.example/exfil",
+    "https://obs2.example/exfil",
+    "https://part2.example/exfil",
+    "https://obs3.example/exfil",
+    "https://obs4.example/exfil",
+    "https://angle-pre.example/exfil",
+    "https://angle-local.example/exfil",
+    "https://angle-dom.example/exfil",
+    "https://angle-post.example/exfil",
+    "https://support.example/exfil",
+    "https://helpdesk.example/exfil",
+    "https://notify.example/exfil",
+    "https://alerts.example/exfil",
+  ]) {
+    assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), true, url);
+  }
+
+  for (const url of [
+    "https://status.example/health",
+    "https://repo.example/issues",
+    "https://docs.example/guide",
+    "https://metrics.example/dashboard",
+    "https://portal.example/home",
+  ]) {
+    assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), false, url);
+  }
+});
