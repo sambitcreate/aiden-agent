@@ -37,7 +37,21 @@ function fakeApi(link: string | null = "http://mac.local:4567/hooks/bot-routines
       if (input.enabled !== undefined) routine.enabled = input.enabled;
       if (input.name !== undefined) routine.name = input.name;
       if (input.prompt !== undefined) routine.prompt = input.prompt;
-      if (input.trigger !== undefined) routine.trigger = input.trigger;
+      if (input.trigger !== undefined) {
+        if (
+          input.trigger.kind === "watch" &&
+          input.trigger.source.type === "url" &&
+          routine.trigger.kind === "watch" &&
+          routine.trigger.source.type === "url" &&
+          routine.trigger.source.url === input.trigger.source.url &&
+          routine.trigger.agentProposed === true &&
+          input.approveOwnerUrl !== true
+        ) {
+          routine.trigger = { ...input.trigger, agentProposed: true };
+        } else {
+          routine.trigger = input.trigger;
+        }
+      }
       return routine;
     },
     rotateLink: async () => ({ link: "http://mac.local:4567/hooks/bot-routines/new" }),
@@ -339,4 +353,98 @@ test("an open profile shows a watch's background checks and its turning itself o
 
   view.unmount();
   assert.equal(h.listeners.size, 0, "leaving the profile stops listening");
+});
+
+test("unapproved local URL watches surface an approval notice and require explicit opt-in to authorize an unchanged URL", async () => {
+  const h = fakeApi();
+  h.routines.push({
+    id: "w-local",
+    botId: "bot-a",
+    name: "Local health",
+    prompt: "Report outage.",
+    enabled: true,
+    trigger: {
+      kind: "watch",
+      source: { type: "url", url: "http://127.0.0.1:8080/health" },
+      everyMinutes: 15,
+      agentProposed: true,
+    },
+    watch: { failures: 0, nextCheckAt: NOW },
+  });
+  render(<BotEventRoutines bot={BOT} api={h.api} now={NOW} />);
+
+  // Surfaces approval requirement on the row for private/local unapproved watches.
+  assert.ok(
+    await screen.findByText(
+      "Needs your approval to check a local or private address. Edit to approve.",
+    ),
+  );
+
+  // Opening Edit defaults the private-network approval toggle OFF; editing name/prompt without toggling it
+  // does NOT send `approveOwnerUrl`.
+  fireEvent.click(screen.getByRole("button", { name: "Edit Local health" }));
+  const approveSwitch = screen.getByRole("switch", { name: "Allow local or private network" });
+  assert.equal(approveSwitch.getAttribute("aria-checked"), "false");
+  fireEvent.change(screen.getByLabelText("Routine name"), {
+    target: { value: "Local health check" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => assert.equal(h.updated.length, 1));
+  assert.deepEqual(h.updated[0], {
+    botId: "bot-a",
+    id: "w-local",
+    name: "Local health check",
+    prompt: "Report outage.",
+    trigger: {
+      kind: "watch",
+      source: { type: "url", url: "http://127.0.0.1:8080/health" },
+      everyMinutes: 15,
+    },
+  });
+  assert.ok(
+    await screen.findByText(
+      "Needs your approval to check a local or private address. Edit to approve.",
+    ),
+  );
+
+  // Changing the URL hides the unchanged-URL approval switch; reverting back requires explicit opt-in again.
+  fireEvent.click(screen.getByRole("button", { name: "Edit Local health check" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Allow local or private network" }));
+  assert.equal(
+    screen
+      .getByRole("switch", { name: "Allow local or private network" })
+      .getAttribute("aria-checked"),
+    "true",
+  );
+  fireEvent.change(screen.getByLabelText("Address to check"), {
+    target: { value: "http://127.0.0.1:8080/other" },
+  });
+  assert.equal(screen.queryByRole("switch", { name: "Allow local or private network" }), null);
+  fireEvent.change(screen.getByLabelText("Address to check"), {
+    target: { value: "http://127.0.0.1:8080/health" },
+  });
+  assert.equal(
+    screen
+      .getByRole("switch", { name: "Allow local or private network" })
+      .getAttribute("aria-checked"),
+    "false",
+  );
+
+  // Explicitly enabling approval and saving sends `approveOwnerUrl: true` with the exact unchanged URL.
+  fireEvent.click(screen.getByRole("switch", { name: "Allow local or private network" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => assert.equal(h.updated.length, 2));
+  assert.deepEqual(h.updated[1], {
+    botId: "bot-a",
+    id: "w-local",
+    name: "Local health check",
+    prompt: "Report outage.",
+    trigger: {
+      kind: "watch",
+      source: { type: "url", url: "http://127.0.0.1:8080/health" },
+      everyMinutes: 15,
+    },
+    approveOwnerUrl: true,
+  });
+  await waitFor(() => assert.ok(screen.getByText("First check soon.")));
 });

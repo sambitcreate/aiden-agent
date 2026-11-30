@@ -19,16 +19,38 @@ import {
   eventRoutineTask,
 } from "./runner.js";
 import { createBotEventRoutineStore, type BotEventRoutine } from "./store.js";
+import { createBotUrlWatchAuthority } from "./url-watch-authority.js";
 import { createBotWatches } from "./watch.js";
 import { productionConnectorWatchService } from "./connector-host-main.js";
 import { checkBotWatchSource } from "./watch-sources.js";
+import { botPublicOnlyFetch } from "../public-only-fetch.js";
 import { createKeyedSerial } from "../bot-routine-notes.js";
 import { createBotWebhookHandler } from "./webhook.js";
 
 const REARM_INTERVAL_MS = 5 * 60_000;
 
+export const botUrlWatchAuthority = createBotUrlWatchAuthority({
+  persistence: {
+    read: async () => {
+      const { initializeBotApplicationService } =
+        await import("../bot-application-service-main.js");
+      await initializeBotApplicationService();
+      const { botCapabilityStore } = await import("../bot-capability-services-main.js");
+      return botCapabilityStore.getUrlWatchAuthorityState();
+    },
+    write: async (previous, next, assertCurrent, isCurrent) => {
+      const { initializeBotApplicationService } =
+        await import("../bot-application-service-main.js");
+      await initializeBotApplicationService();
+      const { botCapabilityStore } = await import("../bot-capability-services-main.js");
+      await botCapabilityStore.saveUrlWatchAuthorityState(previous, next, assertCurrent, isCurrent);
+    },
+  },
+});
+
 export const botEventRoutines = createBotEventRoutineStore({
   profileDir: () => app.getPath("userData"),
+  urlWatchAuthority: botUrlWatchAuthority,
 });
 
 /**
@@ -90,6 +112,11 @@ export async function forgetBotEventRoutine(botId: string, routineId: string): P
   await scheduleStore.removeRuns(routineId);
   const { botRoutineNotes } = await import("../scheduled-bot-routines-main.js");
   await botRoutineNotes.clear(botId, routineId).catch(() => undefined);
+  await botUrlWatchAuthority
+    .revoke(botId, routineId)
+    .catch((error: unknown) =>
+      logger.warn("bots", `Could not clear URL watch authority for routine ${routineId}.`, error),
+    );
   await watchIssueSerial(`event_claim:${botId}:${routineId}`, async () => {
     await (
       await import("../bot-issues/service-main.js")
@@ -101,6 +128,11 @@ export async function forgetBotEventRoutine(botId: string, routineId: string): P
 export async function forgetBotEventRoutines(botId: string): Promise<void> {
   for (const routine of await botEventRoutines.list(botId))
     await forgetBotEventRoutine(botId, routine.id);
+  await botUrlWatchAuthority
+    .forgetBot(botId)
+    .catch((error: unknown) =>
+      logger.warn("bots", `Could not clear URL watch authority for Bot ${botId}.`, error),
+    );
 }
 
 /**
@@ -303,11 +335,18 @@ async function reportWatchPaused(routine: BotEventRoutine, error: string): Promi
 const watches = createBotWatches({
   routines: () => botEventRoutines.all(),
   store: botEventRoutines,
-  check: (routine, signal) => {
-    if (routine.trigger.kind !== "watch")
-      return Promise.resolve({ ok: false as const, error: "Not a watch." });
+  check: async (routine, signal) => {
+    if (routine.trigger.kind !== "watch") return { ok: false as const, error: "Not a watch." };
     if (routine.trigger.source.type === "connector")
       return botConnectorWatches.check(routine, signal);
+    const publicOnly =
+      routine.trigger.source.type === "url" &&
+      (routine.trigger.agentProposed === true ||
+        !(await botUrlWatchAuthority.isOwnerApproved(
+          routine.botId,
+          routine.id,
+          routine.trigger.source.url,
+        )));
     return checkBotWatchSource(
       routine.trigger.source,
       async () => {
@@ -316,6 +355,7 @@ const watches = createBotWatches({
       },
       {
         signal,
+        ...(publicOnly ? { fetch: botPublicOnlyFetch } : {}),
         // A script runs only under the Bot's current Shell access.
         authorize: async () =>
           (await import("../bot-runtime/bot-session-main.js")).admitBotShellWork(routine.botId),

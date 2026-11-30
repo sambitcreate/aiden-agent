@@ -9,6 +9,8 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -350,6 +352,7 @@ printf '%s\\n%s\\n%s\\n' "$3" "$(sha512sum -- "$3" | cut -d ' ' -f 1)" "$(stat -
   const runHelper = (args: string[], env: Record<string, string> = {}) =>
     spawnSync(helper, args, {
       encoding: "utf8",
+      timeout: 10_000,
       env: { ...process.env, FAKE_SOURCE: download, ...env },
     });
   return {
@@ -413,6 +416,37 @@ test(
       assert.equal(h.runHelper(["deb", h.download, SHA512, "0.67.0"]).status, 2);
       assert.equal(h.runHelper(["deb", h.download, SHA512_HEX, "0.67.0; rm -rf /"]).status, 2);
       assert.equal(h.runHelper(["deb", h.download, SHA512_HEX]).status, 2);
+      assert.equal(existsSync(h.log), false, "apt-get never ran");
+    } finally {
+      h.cleanup();
+    }
+  },
+);
+
+test(
+  "root's helper refuses symlinks, FIFOs, empty files and oversized downloads",
+  { skip: process.platform !== "linux" },
+  () => {
+    const h = helperHarness();
+    try {
+      const link = path.join(h.root, "link.deb");
+      symlinkSync(h.download, link);
+      assert.equal(h.runHelper(["deb", link, SHA512_HEX, "0.67.0"]).status, 3);
+
+      const fifo = path.join(h.root, "pipe.deb");
+      assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+      assert.equal(h.runHelper(["deb", fifo, SHA512_HEX, "0.67.0"]).status, 3);
+
+      const empty = path.join(h.root, "empty.deb");
+      writeFileSync(empty, "");
+      const emptySha = createHash("sha512").update("").digest("hex");
+      assert.equal(h.runHelper(["deb", empty, emptySha, "0.67.0"]).status, 3);
+
+      const huge = path.join(h.root, "huge.deb");
+      writeFileSync(huge, "");
+      truncateSync(huge, 1024 * 1024 * 1024 + 1);
+      assert.equal(h.runHelper(["deb", huge, SHA512_HEX, "0.67.0"]).status, 3);
+
       assert.equal(existsSync(h.log), false, "apt-get never ran");
     } finally {
       h.cleanup();

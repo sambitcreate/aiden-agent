@@ -787,8 +787,8 @@ test("status primitives keep semantic fills and icons without decorative edges",
   );
   assert.ok(callout.includes("[&_.text-support-red]:text-status-red"));
   const radio = ui.slice(
-    ui.indexOf("export const RadioGroupItem"),
-    ui.indexOf("export const Command ="),
+    ui.indexOf("export function RadioGroupItem"),
+    ui.indexOf("export function Command("),
   );
   assert.match(radio, /bg-tertiary[\s\S]*hover:bg-secondary/u);
   assert.match(radio, /data-\[state=checked\]:bg-fill-accent/u);

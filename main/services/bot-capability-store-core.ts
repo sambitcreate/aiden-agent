@@ -164,6 +164,8 @@ export interface BotCapabilityState {
   routineModels?: string;
   /** Private named pair/delegation authority, authenticated by the same checkpoint. */
   peerMessaging?: string;
+  /** Private owner-approved URL watch source bindings, authenticated by the same checkpoint. */
+  urlWatchAuthority?: string;
 }
 
 export type BotCapabilityRevisionKind = "policy" | "chat" | "notice" | "migration";
@@ -578,7 +580,7 @@ export function parseBotCapabilityState(value: unknown): BotCapabilityState {
     !exactKeys(
       value,
       ["version", "sequence", "policies", "chats", "notices", "incarnations"],
-      ["legacyMigration", "routineModels", "peerMessaging"],
+      ["legacyMigration", "routineModels", "peerMessaging", "urlWatchAuthority"],
     ) ||
     value.version !== BOT_CAPABILITY_STORE_VERSION ||
     !safeInteger(value.sequence) ||
@@ -612,6 +614,13 @@ export function parseBotCapabilityState(value: unknown): BotCapabilityState {
       value.sequence === 0)
   )
     throw new BotCapabilityUnavailableError("Peer messaging authority storage is invalid.");
+  if (
+    value.urlWatchAuthority !== undefined &&
+    (typeof value.urlWatchAuthority !== "string" ||
+      Buffer.byteLength(value.urlWatchAuthority) > 1024 * 1024 ||
+      value.sequence === 0)
+  )
+    throw new BotCapabilityUnavailableError("URL watch authority storage is invalid.");
   if (new Set(policies.map(({ botId }) => botId)).size !== policies.length) {
     throw new BotCapabilityUnavailableError(
       "Bot access storage contains duplicate Bot identities.",
@@ -667,6 +676,9 @@ export function parseBotCapabilityState(value: unknown): BotCapabilityState {
     ...(legacyMigration ? { legacyMigration } : {}),
     ...(value.routineModels === undefined ? {} : { routineModels: value.routineModels as string }),
     ...(value.peerMessaging === undefined ? {} : { peerMessaging: value.peerMessaging as string }),
+    ...(value.urlWatchAuthority === undefined
+      ? {}
+      : { urlWatchAuthority: value.urlWatchAuthority as string }),
   };
 }
 

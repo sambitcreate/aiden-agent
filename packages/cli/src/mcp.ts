@@ -1,4 +1,7 @@
-import { validateMcpServerMetadata } from "../../../renderer/shared/mcp-oauth-config.js";
+import {
+  parseMcpOAuthEndpointUrl,
+  validateMcpServerMetadata,
+} from "../../../renderer/shared/mcp-oauth-config.js";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
   isMcpFieldSecretMarker,
@@ -420,7 +423,8 @@ function cliOAuthRuntime(
     gate: oauthOperations,
     status: noLiveStatus,
     openBrowser: async (url) => {
-      await (options.openBrowser ?? printSignInUrl)(url);
+      const checked = parseMcpOAuthEndpointUrl(url, server.url);
+      await (options.openBrowser ?? printSignInUrl)(checked);
     },
     // Info and warnings repeat what the caller already returns or throws; errors
     // (a sign-in that could not be rolled back) have no other channel.
@@ -755,7 +759,7 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
                 serviceHeaders: server.headers,
                 ...(options.child
                   ? {
-                      fetch: createBoundedSubagentMcpFetch(),
+                      wrapFetch: (send) => createBoundedSubagentMcpFetch(send),
                       maximumBytes: MAX_SUBAGENT_MCP_RAW_RESPONSE_BYTES,
                     }
                   : {}),

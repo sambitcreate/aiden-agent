@@ -732,7 +732,9 @@ test("Bot revocation during identity inspection drains work before releasing aut
 });
 
 test("Bot file listing revalidates authority twice across batched entries and rejects mid-scan policy or home mutations without issuing or superseding handles", async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-bot-boundary-revalidation-"));
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), "aiden-bot-boundary-revalidation-")),
+  );
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   for (let i = 0; i < 12; i += 1) {
     await fs.writeFile(

@@ -3,7 +3,7 @@
 // - `bots:eventRoutines:list({ botId })`: this Bot's event routines.
 // - `bots:eventRoutines:create({ botId, name, prompt, trigger })`: a new one.
 //   A webhook routine answers with its link once; only a hash is kept.
-// - `bots:eventRoutines:update({ botId, id, name?, prompt?, trigger?, enabled? })`.
+// - `bots:eventRoutines:update({ botId, id, name?, prompt?, trigger?, enabled?, approveOwnerUrl? })`.
 // - `bots:eventRoutines:remove({ botId, id })`.
 // - `bots:eventRoutines:rotateLink({ botId, id })`: a new link; the old one stops working.
 
@@ -12,7 +12,10 @@ import type {
   BotEventRoutineView,
 } from "../services/bot-routine-events/store.js";
 import { viewOf } from "../services/bot-routine-events/store.js";
-import { parseBotRoutineTrigger } from "../../renderer/shared/bot-routine-trigger.js";
+import {
+  parseBotRoutineTrigger,
+  type BotRoutineTrigger,
+} from "../../renderer/shared/bot-routine-trigger.js";
 import { parseBotId } from "./bot-params.js";
 
 export const BOT_EVENT_ROUTINE_CHANNELS = {
@@ -45,6 +48,15 @@ function text(value: unknown): string {
   return value;
 }
 
+function rendererTrigger(value: unknown): BotRoutineTrigger {
+  const trigger = parseBotRoutineTrigger(value);
+  if (trigger.kind === "watch") {
+    const { agentProposed: _agentProposed, ...rest } = trigger;
+    return rest;
+  }
+  return trigger;
+}
+
 export interface BotEventRoutineHandlerDependencies<Event = unknown> {
   handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
   store: Pick<BotEventRoutineStore, "list" | "create" | "update" | "remove" | "rotateToken">;
@@ -66,13 +78,13 @@ export function registerBotEventRoutineHandlers<Event = unknown>(
   dependencies.handle(BOT_EVENT_ROUTINE_CHANNELS.create, async (_event, input) => {
     const record = fields(input, ["botId", "name", "prompt", "trigger"]);
     const botId = parseBotId(record.botId);
-    const trigger = parseBotRoutineTrigger(record.trigger);
+    const trigger = rendererTrigger(record.trigger);
     if (trigger.kind === "watch" && trigger.source.type === "connector")
       throw new Error("Create a connector watch through its approved source controls.");
     const { routine, token } = await dependencies.store.create(botId, {
       name: text(record.name),
       prompt: text(record.prompt),
-      trigger: record.trigger,
+      trigger,
     });
     dependencies.changed(botId);
     return {
@@ -83,20 +95,35 @@ export function registerBotEventRoutineHandlers<Event = unknown>(
   dependencies.handle(
     BOT_EVENT_ROUTINE_CHANNELS.update,
     async (_event, input): Promise<BotEventRoutineView> => {
-      const record = fields(input, ["botId", "id", "name", "prompt", "trigger", "enabled"]);
+      const record = fields(input, [
+        "botId",
+        "id",
+        "name",
+        "prompt",
+        "trigger",
+        "enabled",
+        "approveOwnerUrl",
+      ]);
       const botId = parseBotId(record.botId);
       if (record.enabled !== undefined && typeof record.enabled !== "boolean")
         throw new Error("Invalid event routine request.");
-      if (record.trigger !== undefined) {
-        const trigger = parseBotRoutineTrigger(record.trigger);
-        if (trigger.kind === "watch" && trigger.source.type === "connector")
-          throw new Error("Edit a connector watch through its approved source controls.");
+      if (record.approveOwnerUrl !== undefined && record.approveOwnerUrl !== true)
+        throw new Error("Invalid event routine request.");
+      const trigger = record.trigger === undefined ? undefined : rendererTrigger(record.trigger);
+      if (trigger?.kind === "watch" && trigger.source.type === "connector")
+        throw new Error("Edit a connector watch through its approved source controls.");
+      if (
+        record.approveOwnerUrl === true &&
+        (trigger?.kind !== "watch" || trigger.source.type !== "url")
+      ) {
+        throw new Error("Invalid event routine request.");
       }
       const routine = await dependencies.store.update(botId, routineId(record.id), {
         ...(record.name !== undefined ? { name: text(record.name) } : {}),
         ...(record.prompt !== undefined ? { prompt: text(record.prompt) } : {}),
-        ...(record.trigger !== undefined ? { trigger: record.trigger } : {}),
+        ...(trigger !== undefined ? { trigger } : {}),
         ...(record.enabled !== undefined ? { enabled: record.enabled as boolean } : {}),
+        ...(record.approveOwnerUrl === true ? { approveOwnerUrl: true as const } : {}),
       });
       dependencies.changed(botId);
       return viewOf(routine);

@@ -251,7 +251,8 @@ export class AidenMcpOAuthProvider implements McpRemoteOAuthProvider {
     this.requestIsCurrent = options.isCurrent ?? (() => true);
     this.transaction = options.transaction;
     this.observeTokens = options.observeTokens;
-    this.authorization = options.authorization ?? new McpOAuthAuthorizationFlow();
+    this.authorization =
+      options.authorization ?? new McpOAuthAuthorizationFlow(options.server?.url);
     this.server = options.server;
     this.metadataSignal = options.metadataSignal;
     this.redirectUri = options.redirectUri ?? options.runtime.loopback.redirectUri;
@@ -870,7 +871,7 @@ export async function authorizeMcpServerWithRuntime(
     const transaction = new McpOAuthSessionTransaction(
       sessionForMcpAuthorizationAttempt(previousSession, binding),
     );
-    const authorization = new McpOAuthAuthorizationFlow();
+    const authorization = new McpOAuthAuthorizationFlow(serviceUrl);
     loopback = await startMcpOAuthLoopback({
       port: runtime.loopback.port,
       redirectUri: runtime.loopback.redirectUri,

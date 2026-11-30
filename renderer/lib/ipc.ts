@@ -2502,6 +2502,7 @@ export const botsApi = {
       name?: string;
       prompt?: string;
       trigger?: import("../shared/bot-routine-trigger").BotRoutineTrigger;
+      approveOwnerUrl?: true;
     }) =>
       invoke<import("../shared/bot-event-routines").BotEventRoutineView>(
         "bots:eventRoutines:update",

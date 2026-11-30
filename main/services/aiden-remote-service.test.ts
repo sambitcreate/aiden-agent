@@ -41,36 +41,68 @@ test("Remote discovery selects the Node Bonjour backend on Linux", () => {
   assert.equal(aidenRemoteBonjourBackend("linux"), "node");
 });
 
-async function canBind(port: number, host: "::" | "127.0.0.1" = "127.0.0.1"): Promise<boolean> {
+async function canBind(
+  port: number,
+  host: "::" | "0.0.0.0" | "127.0.0.1" = "127.0.0.1",
+): Promise<boolean> {
   const server = createServer();
   return new Promise((resolve) => {
-    server.once("error", () => resolve(false));
+    server.once("error", (error: NodeJS.ErrnoException) => {
+      if (host === "::" && (error.code === "EAFNOSUPPORT" || error.code === "EADDRNOTAVAIL")) {
+        void canBind(port, "0.0.0.0").then(resolve);
+        return;
+      }
+      resolve(false);
+    });
     server.listen(port, host, () => {
       server.close(() => resolve(true));
     });
   });
 }
 
-async function availablePortPair(): Promise<number> {
-  for (let port = 51_000; port < 55_000; port += 2) {
-    if ((await canBind(port)) && (await canBind(port + 1))) return port;
-  }
-  throw new Error("No test port pair was available.");
+async function canBindPortPair(port: number): Promise<boolean> {
+  return (
+    (await canBind(port, "127.0.0.1")) &&
+    (await canBind(port, "::")) &&
+    (await canBind(port + 1, "127.0.0.1"))
+  );
 }
+
+// Stay below Linux's default ephemeral range (32768-60999) so concurrent test
+// files using listen(0) cannot claim a port between probing and binding, and
+// advance a cursor so consecutive tests don't collide with TIME_WAIT sockets.
+const PORT_POOL_START = 21_000;
+const PORT_POOL_END = 31_000;
+let nextEvenPort = PORT_POOL_START;
+let nextOddPort = 31_001;
 
 async function availablePortPairs(count: number): Promise<number[]> {
   const ports: number[] = [];
-  for (let port = 51_000; port < 55_000 && ports.length < count; port += 2) {
-    if ((await canBind(port)) && (await canBind(port + 1))) ports.push(port);
+  const totalSlots = (PORT_POOL_END - PORT_POOL_START) / 2;
+  for (let checked = 0; checked < totalSlots && ports.length < count; checked += 1) {
+    const port = nextEvenPort;
+    nextEvenPort = nextEvenPort + 2 < PORT_POOL_END ? nextEvenPort + 2 : PORT_POOL_START;
+    if (await canBindPortPair(port)) ports.push(port);
   }
   if (ports.length !== count)
     throw new Error(`Only ${ports.length} test port pairs were available.`);
   return ports;
 }
 
+async function availablePortPair(): Promise<number> {
+  const [port] = await availablePortPairs(1);
+  if (port === undefined) throw new Error("No test port pair was available.");
+  return port;
+}
+
 async function availableLegacyOddPort(): Promise<number> {
-  for (let port = 53_001; port < 54_999; port += 2) {
-    if ((await canBind(port)) && (await canBind(port + 1))) return port;
+  const start = 31_001;
+  const end = 32_501;
+  const totalSlots = (end - start) / 2;
+  for (let checked = 0; checked < totalSlots; checked += 1) {
+    const port = nextOddPort;
+    nextOddPort = nextOddPort + 2 < end ? nextOddPort + 2 : start;
+    if (await canBindPortPair(port)) return port;
   }
   throw new Error("No legacy odd test port pair was available.");
 }

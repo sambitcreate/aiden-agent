@@ -1771,6 +1771,9 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
       await (await import("../bot-peers/host-main.js")).botPeerHost.forgetBot(botId);
       await botRoutineModels.forgetBot(botId);
       await (await import("../bot-open-work/service-main.js")).botOpenWork.forgetBot(botId);
+      await (
+        await import("../bot-routine-events/sources-main.js")
+      ).botUrlWatchAuthority.forgetBot(botId);
     },
     deleteEffects: [
       // Open chats of the deleted Bot stop receiving its live view.
