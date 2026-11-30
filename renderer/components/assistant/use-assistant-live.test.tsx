@@ -2565,3 +2565,237 @@ test("a Linux desktop with nothing to share says so", async () => {
     await fixture.unmount();
   }
 });
+
+test("queued deferred Live launch waits through provider refresh when microphone readiness resolves mid-refresh", async () => {
+  const { AssistantDockPresentation } = await import("./assistant-dock.js");
+  const { createRoot } = await import("react-dom/client");
+  const { flushSync } = await import("react-dom");
+
+  const document = new DOMImplementation().createDocument(
+    null,
+    "html",
+    null,
+  ) as unknown as Document;
+  const body = document.createElement("body");
+  const container = document.createElement("div");
+  body.appendChild(container);
+  document.documentElement.appendChild(body);
+  const elementPrototype = Object.getPrototypeOf(container) as HTMLElement &
+    Record<string, unknown>;
+  elementPrototype.addEventListener = () => undefined;
+  elementPrototype.removeEventListener = () => undefined;
+  Object.defineProperty(elementPrototype, "style", { configurable: true, get: () => ({}) });
+  const documentPrototype = Object.getPrototypeOf(document) as Document & Record<string, unknown>;
+  documentPrototype.addEventListener = () => undefined;
+  documentPrototype.removeEventListener = () => undefined;
+  documentPrototype.querySelector = () => null;
+  Object.defineProperty(document, "body", { configurable: true, value: body });
+  const storage = new Map<string, string>([["aiden.live.setup-complete", "true"]]);
+  const windowValue = {
+    document,
+    event: undefined,
+    HTMLIFrameElement: class HTMLIFrameElement {},
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
+  };
+  Object.defineProperty(document, "defaultView", { configurable: true, value: windowValue });
+  const keys = ["window", "document", "navigator", "Node", "Element", "HTMLElement"] as const;
+  const previous = new Map(
+    keys.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+  );
+  const ElementConstructor = Object.getPrototypeOf(document.documentElement).constructor;
+  Object.defineProperties(globalThis, {
+    window: { configurable: true, value: windowValue },
+    document: { configurable: true, value: document },
+    navigator: { configurable: true, value: { userAgent: "assistant-live-test" } },
+    Node: { configurable: true, value: ElementConstructor },
+    Element: { configurable: true, value: ElementConstructor },
+    HTMLElement: { configurable: true, value: ElementConstructor },
+  });
+
+  const initialStatus = deferred<AssistantLiveSnapshot>();
+  const refreshedStatus = deferred<AssistantLiveSnapshot>();
+  const micStatus = deferred<"granted" | "denied">();
+  let statusCallCount = 0;
+  let startCalls = 0;
+  const openedSettings: string[] = [];
+  let latest!: AssistantLiveController;
+
+  const baseDependencies: AssistantLiveDependencies = {
+    geminiLive: true,
+    availabilityRefreshReady: true,
+    availabilityRefreshToken: 1,
+    api: {
+      status: () => {
+        statusCallCount += 1;
+        return statusCallCount === 1 ? initialStatus.promise : refreshedStatus.promise;
+      },
+      start: async () => {
+        startCalls += 1;
+        return {
+          available: true,
+          reason: "available",
+          model: "gemini-live-test",
+          sessionId: "session-refreshed",
+          state: "open",
+        };
+      },
+      stop: async () => ({ available: true, reason: "available", state: "idle" }),
+      sendAudio: async () => true,
+      onEvent: () => () => undefined,
+    },
+    askForMicrophone: async () => true,
+    getMicrophoneStatus: () => micStatus.promise,
+    getUserMedia: async () => ({ getTracks: () => [new FakeTrack()] }) as unknown as MediaStream,
+    createCaptureContext: () => new FakeCaptureContext() as unknown as AudioContext,
+    createWorklet: () => new FakeWorklet() as unknown as AudioWorkletNode,
+    loadWorklet: async () => undefined,
+    createPlayer: () => new RecordingPlayer(),
+    computerUse: {
+      status: async () => ({
+        enabled: false,
+        beta: true,
+        state: "unsupported",
+        detail: "",
+        ready: false,
+        available: false,
+        retryable: false,
+        canRequestPermissions: false,
+        permissions: { accessibility: false, screenRecording: false },
+      }),
+    },
+  };
+
+  let dependencies = baseDependencies;
+  function Harness() {
+    latest = useAssistantLiveWithDependencies(dependencies);
+    return (
+      <AssistantDockPresentation
+        live={latest}
+        enabled
+        openRequestNonce={1}
+        useCommand={() => undefined}
+        onOpenSettings={(section) => openedSettings.push(section)}
+      />
+    );
+  }
+
+  const root = createRoot(container);
+  try {
+    flushSync(() => root.render(<Harness />));
+    await settle();
+
+    // First status settles as unavailable while microphone readiness is still pending.
+    initialStatus.resolve({
+      available: false,
+      reason: "missing_google_credential",
+      state: "idle",
+    });
+    await settleUntil(
+      () => latest.availabilityChecked === true,
+      "initial availability check to settle",
+    );
+    assert.equal(latest.microphonePermission, "checking");
+    assert.deepEqual(openedSettings, []);
+    assert.equal(startCalls, 0);
+
+    // Provider refresh starts; readiness must immediately close.
+    dependencies = { ...dependencies, availabilityRefreshReady: false };
+    flushSync(() => root.render(<Harness />));
+    await settle();
+    assert.equal(latest.availabilityChecked, false);
+
+    // Microphone permission resolves while provider availability is still refreshing.
+    // The queued deferred open must NOT fire on the stale unavailable snapshot.
+    micStatus.resolve("granted");
+    await settleUntil(
+      () => latest.microphonePermission === "granted",
+      "microphone status to settle",
+    );
+    await settle();
+    assert.deepEqual(openedSettings, []);
+    assert.equal(startCalls, 0);
+
+    // Provider refresh finishes and starts a fresh status() check; still wait while in flight.
+    dependencies = {
+      ...dependencies,
+      availabilityRefreshReady: true,
+      availabilityRefreshToken: 2,
+    };
+    flushSync(() => root.render(<Harness />));
+    await settle();
+    assert.equal(statusCallCount, 2);
+    assert.equal(latest.availabilityChecked, false);
+    assert.deepEqual(openedSettings, []);
+    assert.equal(startCalls, 0);
+
+    // Fresh status settles as available: the queued launch now starts Live instead of opening Settings.
+    refreshedStatus.resolve({
+      available: true,
+      reason: "available",
+      model: "gemini-live-test",
+      state: "idle",
+    });
+    await settleUntil(
+      () => startCalls === 1,
+      "deferred Live launch to start after refreshed status settles",
+    );
+    assert.equal(latest.availabilityChecked, true);
+    assert.deepEqual(openedSettings, []);
+  } finally {
+    flushSync(() => root.unmount());
+    await settle();
+    for (const key of keys) {
+      const descriptor = previous.get(key);
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
+test("provider refresh re-enables availabilityChecked if the refreshed status request fails", async () => {
+  let attempt = 0;
+  const refreshed = deferred<AssistantLiveSnapshot>();
+  const fixture = await mountHook({
+    availabilityRefreshToken: 1,
+    api: {
+      status: () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return Promise.resolve({
+            available: false,
+            reason: "missing_google_credential",
+            state: "idle",
+          });
+        }
+        return refreshed.promise;
+      },
+      start: async () => ({ available: false, reason: "missing_google_credential", state: "idle" }),
+      stop: async () => ({ available: false, reason: "missing_google_credential", state: "idle" }),
+      sendAudio: async () => true,
+      onEvent: () => () => undefined,
+    },
+  });
+  try {
+    await settleUntil(
+      () => fixture.controller().availabilityChecked === true,
+      "initial status check",
+    );
+    const refreshing = fixture.refreshAvailability();
+    await settleUntil(() => attempt === 2, "refreshed status request to start");
+    assert.equal(fixture.controller().availabilityChecked, false);
+    refreshed.reject(new Error("transient IPC failure"));
+    await refreshing;
+    await settleUntil(
+      () => fixture.controller().availabilityChecked === true,
+      "failed status check to settle",
+    );
+  } finally {
+    await fixture.unmount();
+  }
+});

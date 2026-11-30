@@ -258,7 +258,7 @@ _(Open question Q4.)_
 
 ## F-D10 Bundle budget
 
-`scripts/check-renderer-bundle-budget.mjs` caps entry + modulepreloads at 3,520,000 B raw / 1,075,000 B gzip.
+`scripts/check-renderer-bundle-budget.mjs` caps the main window's initial JavaScript closure (entry scripts, modulepreloads, transitive static ESM imports, and unconditional Vite `__vite__mapDeps` preloads) at 2,735,000 B raw / 880,000 B gzip.
 
 - The entry chunk gains only the routes, the sidebar rows, the command rows, `chat-visibility.ts` and `studio-routes.ts`. That is expected to be under 4 KB raw.
 - React Flow, `base.css` and the kit load only with `/design` or `/images`.

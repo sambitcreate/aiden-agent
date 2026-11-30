@@ -1,4 +1,3 @@
-import { AppControlsPanel } from "./app-controls-panel";
 // Renders the transcript: persisted messages + the in-progress streaming reply.
 
 import * as React from "react";
@@ -58,7 +57,7 @@ import {
   HtmlArtifactFrame,
   type GuestPromptHandler,
 } from "./html-artifact-frame";
-import { AidenUiBlock } from "./aiden-ui/aiden-ui-block";
+import type { AidenUiBlock } from "./aiden-ui/aiden-ui-block";
 import { useKeepVisualActions, useSendToCanvasActions } from "../lib/visual-menu-actions";
 import { AIDEN_UI_LIMITS, type ChatUiVisualV1 } from "../shared/aiden-ui/types";
 import { isWireSafeKey } from "../shared/aiden-ui/visual";
@@ -255,6 +254,13 @@ function FollowUpAwareHtmlArtifactFrame(
   );
 }
 
+const LazyAppControlsPanel = React.lazy(() =>
+  import("./app-controls-panel").then((module) => ({ default: module.AppControlsPanel })),
+);
+const LazyAidenUiBlock = React.lazy(() =>
+  import("./aiden-ui/aiden-ui-block").then((module) => ({ default: module.AidenUiBlock })),
+);
+
 function FollowUpAwareAidenUiBlock({
   messageId,
   ...props
@@ -263,12 +269,11 @@ function FollowUpAwareAidenUiBlock({
   messageId?: string;
 }) {
   const actions = useKeepVisualActions(props.draft ? undefined : messageId, props.visual.id);
+  const followUpBusy = React.useContext(VisualFollowUpBusyContext);
   return (
-    <AidenUiBlock
-      {...props}
-      actions={actions}
-      followUpBusy={React.useContext(VisualFollowUpBusyContext)}
-    />
+    <React.Suspense fallback={null}>
+      <LazyAidenUiBlock {...props} actions={actions} followUpBusy={followUpBusy} />
+    </React.Suspense>
   );
 }
 
@@ -733,9 +738,13 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
             uiVisuals={uiVisuals}
             renderUiVisual={renderSettledUiVisual ? renderUiVisual : undefined}
           />
-          {message.appPanels?.map((panel) => (
-            <AppControlsPanel key={panel.id} panel={panel} chatId={chatId} />
-          ))}
+          {message.appPanels && message.appPanels.length > 0 ? (
+            <React.Suspense fallback={null}>
+              {message.appPanels.map((panel) => (
+                <LazyAppControlsPanel key={panel.id} panel={panel} chatId={chatId} />
+              ))}
+            </React.Suspense>
+          ) : null}
           {message.providerFailure ? (
             <ProviderFailureCallout failure={message.providerFailure} actions={failureActions} />
           ) : null}

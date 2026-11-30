@@ -7,7 +7,6 @@ import {
   WORKSPACE_TOOLS,
   workspaceToolLabel,
 } from "./workspace-tool-launcher";
-import { ArtifactsPanel } from "./artifacts-panel";
 import {
   useWorkspaceArtifacts,
   type WorkspaceArtifactsState,
@@ -22,18 +21,18 @@ import type {
   WorkspaceArtifactView,
 } from "../shared/workspace-artifacts";
 import { sendPromptToChat } from "../lib/chat-prompt-bridge";
-import { TerminalSideTarget, useWorkspaceTerminal, TERMINAL_PANEL_EVENT } from "./terminal-drawer";
+import {
+  TerminalSideTarget,
+  useWorkspaceTerminal,
+  TERMINAL_PANEL_EVENT,
+} from "./workspace-terminal-provider";
 import type { BrowserState } from "../shared/browser";
 import { acceptBrowserState } from "../lib/browser-ui-state";
 import { cn } from "../lib/ui-utils";
 import { setRendererLifecycleGuard } from "../lib/lifecycle-guard";
 import { useActiveWorkspace } from "../lib/workspace-context";
 import { LinkOpenerProvider, useBrowserSurface } from "../lib/link-opener";
-import {
-  FilesPanel,
-  type FilesEditorState,
-  type FilesEditorStateChangeOptions,
-} from "./files-panel";
+import type { FilesEditorState, FilesEditorStateChangeOptions } from "./files-panel";
 import {
   ChangesRows,
   EnvironmentRows,
@@ -61,8 +60,7 @@ import {
 } from "../lib/quick-view-layout";
 import { contextPressurePercent, type ChatContextPressureV1 } from "../shared/context-pressure";
 import type { Workspace } from "../lib/types";
-import { ReviewPanel } from "./review-panel";
-import { SubagentsPanel, type SubagentsPanelHelperChat } from "./subagents-panel";
+import type { SubagentsPanelHelperChat, SubagentsPanelProps } from "./subagents-panel";
 import {
   askMainChatToRetrySubagent,
   createSubagentHelperChatStore,
@@ -164,17 +162,40 @@ import {
   type WorkbenchWidthState,
 } from "./workbench-panel";
 
-// The browser and simulator tabs carry their own heavy dependencies and are
-// rarely opened, so their code loads with the panel instead of at startup.
-const BrowserPanel = React.lazy(() =>
+// Heavy workspace tool tabs carry their own dependencies (diff viewers, file
+// editors, subagent transcripts, artifact previews, browser, and simulator) and
+// load when their tab activates instead of at startup.
+const ArtifactsPanel = React.lazy(() =>
+  import("./artifacts-panel").then((module) => ({ default: module.ArtifactsPanel })),
+);
+const FilesPanel = React.lazy(() =>
+  import("./files-panel").then((module) => ({ default: module.FilesPanel })),
+);
+const ReviewPanel = React.lazy(() =>
+  import("./review-panel").then((module) => ({ default: module.ReviewPanel })),
+);
+const SubagentsPanel = React.lazy(() =>
+  import("./subagents-panel").then((module) => ({ default: module.SubagentsPanel })),
+);
+const DefaultBrowserPanel = React.lazy(() =>
   import("./browser-panel").then((module) => ({ default: module.BrowserPanel })),
 );
-const DevicesPanel = React.lazy(() =>
+const DefaultDevicesPanel = React.lazy(() =>
   import("./devices-panel").then((module) => ({ default: module.DevicesPanel })),
 );
 const DeviceMiniPlayerHost = React.lazy(() =>
   import("./device-mini-player").then((module) => ({ default: module.DeviceMiniPlayerHost })),
 );
+
+export interface EnvironmentPanelLazyViews {
+  BrowserPanel: React.ComponentType<React.ComponentProps<typeof DefaultBrowserPanel>>;
+  DevicesPanel: React.ComponentType<React.ComponentProps<typeof DefaultDevicesPanel>>;
+}
+
+export const EnvironmentPanelLazyViewsContext = React.createContext<EnvironmentPanelLazyViews>({
+  BrowserPanel: DefaultBrowserPanel,
+  DevicesPanel: DefaultDevicesPanel,
+});
 
 export type { EnvironmentPanelTab } from "../lib/environment-panel-state";
 export type EnvironmentReviewMode = "changes" | "compare";
@@ -1634,17 +1655,32 @@ export function useEnvironmentPanelCore(): EnvironmentPanelContextValue {
  * helper's slices of the helper chat state, so another helper's streamed
  * tokens do not redraw the panel.
  */
+function SubagentsPanelReadyBeacon({
+  onReady,
+  children,
+}: {
+  onReady?: () => void;
+  children: React.ReactNode;
+}) {
+  React.useLayoutEffect(() => {
+    onReady?.();
+  }, [onReady]);
+  return <>{children}</>;
+}
+
 function HelperAwareSubagentsPanel({
   onClosePanel,
   onTranscriptIncomplete,
   transcriptRefetchFailures,
   onRetryTranscript,
+  onMounted,
   ...props
-}: Omit<React.ComponentProps<typeof SubagentsPanel>, "helperChat"> & {
+}: Omit<SubagentsPanelProps, "helperChat"> & {
   onClosePanel: () => void;
   onTranscriptIncomplete?: (runId: string, reason: string) => void;
   transcriptRefetchFailures: Readonly<Record<string, string>>;
   onRetryTranscript: (runId: string) => void;
+  onMounted?: () => void;
 }) {
   const store = useSubagentHelperChatStore();
   const chatId = props.chatId;
@@ -1721,13 +1757,23 @@ function HelperAwareSubagentsPanel({
     store,
     transcriptRefetchFailures,
   ]);
+  const [panelMounted, setPanelMounted] = React.useState(false);
+  const handleReady = React.useCallback(() => {
+    setPanelMounted(true);
+    onMounted?.();
+  }, [onMounted]);
   return (
-    <SubagentsPanel
-      {...props}
-      runs={runs}
-      selectedRunSnapshot={selectedRunSnapshot}
-      helperChat={helperChat}
-    />
+    <React.Suspense fallback={null}>
+      <SubagentsPanelReadyBeacon onReady={handleReady}>
+        <SubagentsPanel
+          {...props}
+          detailRequestVersion={panelMounted ? props.detailRequestVersion : 0}
+          runs={runs}
+          selectedRunSnapshot={selectedRunSnapshot}
+          helperChat={helperChat}
+        />
+      </SubagentsPanelReadyBeacon>
+    </React.Suspense>
   );
 }
 
@@ -1763,6 +1809,7 @@ function EnvironmentPanelSurface({
   persistWidth: (value: number) => void;
 }) {
   const panel = useEnvironmentPanel();
+  const { BrowserPanel, DevicesPanel } = React.useContext(EnvironmentPanelLazyViewsContext);
   const { active } = useActiveWorkspace();
   const fullOpen = panel.toolsOpen;
   const terminal = useWorkspaceTerminal();
@@ -1792,8 +1839,14 @@ function EnvironmentPanelSurface({
     setBrowserFocusRequest(null);
   }, [active?.id, fullOpen, panel.tab, panel.frontSurface, presented]);
   const handledSubagentFocusRef = React.useRef(0);
+  const [subagentsLoaded, setSubagentsLoaded] = React.useState(false);
+  const markSubagentsLoaded = React.useCallback(() => setSubagentsLoaded(true), []);
   const activeFileRequest =
     panel.fileRequest?.workspaceId === active?.id ? panel.fileRequest : null;
+  const mountedLazyTabsRef = React.useRef<Set<EnvironmentPanelTab>>(new Set());
+  if (fullOpen) mountedLazyTabsRef.current.add(panel.tab);
+  if (activeFileRequest) mountedLazyTabsRef.current.add("files");
+  if (panel.selectedArtifactId) mountedLazyTabsRef.current.add("artifacts");
   const availableTabs = availableEnvironmentPanelTabs(panel.subagentsEnabled, panel.devicesEnabled);
   const panelTabs = [
     ...new Set([...panel.openTabs.filter((tab) => availableTabs.includes(tab)), panel.tab]),
@@ -1970,17 +2023,27 @@ function EnvironmentPanelSurface({
       panel.tab === "subagents" &&
       panel.subagentFocusDetailVersion > handledSubagentFocusRef.current
     ) {
-      handledSubagentFocusRef.current = panel.subagentFocusDetailVersion;
+      if (subagentsLoaded) {
+        handledSubagentFocusRef.current = panel.subagentFocusDetailVersion;
+      }
       const frame = window.requestAnimationFrame(() => {
         const heading = surfaceRef.current?.querySelector<HTMLElement>(
           "[data-subagent-detail-heading]",
         );
+        if (heading) handledSubagentFocusRef.current = panel.subagentFocusDetailVersion;
         (heading ?? activeTabRef.current)?.focus();
       });
       return () => window.cancelAnimationFrame(frame);
     }
     activeTabRef.current?.focus();
-  }, [fullOpen, panel.frontSurface, panel.subagentFocusDetailVersion, panel.tab, presented]);
+  }, [
+    fullOpen,
+    panel.frontSurface,
+    panel.subagentFocusDetailVersion,
+    panel.tab,
+    presented,
+    subagentsLoaded,
+  ]);
 
   // Only a strip interaction requests this handoff. Wait for React to commit the
   // authoritative selection; a RAF after IPC can run before the new tab's ref.
@@ -2020,90 +2083,103 @@ function EnvironmentPanelSurface({
       />
     ),
     context: () => <ChatContextPanel details={panel.contextDetails} />,
-    artifacts: () => (
-      <ArtifactsPanel
-        workspace={active ?? null}
-        active={presented && panel.tab === "artifacts"}
-        artifacts={panel.artifacts}
-        selectedId={panel.selectedArtifactId}
-        onSelect={panel.selectArtifact}
-        onAskAiden={(view) => {
-          const chatId = artifactChat(view);
-          if (chatId)
-            stageComposerText(chatId, workspaceArtifactChangeRequest(view), { notice: null });
-        }}
-        onAction={(view, action) => {
-          if (action.kind !== "send" && action.kind !== "compose") return;
-          const chatId = artifactChat(view);
-          if (!chatId) return;
-          // A confirmed follow-up sends through the chat's own path; compose only fills its composer.
-          if (action.kind === "compose" || !sendPromptToChat(chatId, action.text))
-            stageComposerText(chatId, action.text);
-        }}
-        onDraftNewPage={(request) => {
-          // Only ever staged: the person reads the request and sends it.
-          if (newPageChatId) stageComposerText(newPageChatId, request, { notice: null });
-        }}
-        newPageUnavailable={
-          newPageChatId ? null : "Open a chat in this workspace first, then draft the page there."
-        }
-      />
-    ),
+    artifacts: () =>
+      mountedLazyTabsRef.current.has("artifacts") ? (
+        <React.Suspense fallback={null}>
+          <ArtifactsPanel
+            workspace={active ?? null}
+            active={presented && panel.tab === "artifacts"}
+            artifacts={panel.artifacts}
+            selectedId={panel.selectedArtifactId}
+            onSelect={panel.selectArtifact}
+            onAskAiden={(view) => {
+              const chatId = artifactChat(view);
+              if (chatId)
+                stageComposerText(chatId, workspaceArtifactChangeRequest(view), { notice: null });
+            }}
+            onAction={(view, action) => {
+              if (action.kind !== "send" && action.kind !== "compose") return;
+              const chatId = artifactChat(view);
+              if (!chatId) return;
+              // A confirmed follow-up sends through the chat's own path; compose only fills its composer.
+              if (action.kind === "compose" || !sendPromptToChat(chatId, action.text))
+                stageComposerText(chatId, action.text);
+            }}
+            onDraftNewPage={(request) => {
+              // Only ever staged: the person reads the request and sends it.
+              if (newPageChatId) stageComposerText(newPageChatId, request, { notice: null });
+            }}
+            newPageUnavailable={
+              newPageChatId
+                ? null
+                : "Open a chat in this workspace first, then draft the page there."
+            }
+          />
+        </React.Suspense>
+      ) : null,
     terminal: () => <TerminalSideTarget presented={presented && panel.tab === "terminal"} />,
-    review: () => (
-      <ReviewPanel
-        workspace={active}
-        chatId={panel.activeChat.chatId ?? undefined}
-        active={presented && panel.tab === "review"}
-        mode={panel.reviewMode}
-        onModeChange={panel.openReview}
-        onOpenFile={panel.openFile}
-      />
-    ),
-    subagents: () => (
-      <HelperAwareSubagentsPanel
-        onClosePanel={panel.closeTools}
-        onTranscriptIncomplete={panel.refetchSubagentTranscript}
-        transcriptRefetchFailures={panel.subagentTranscriptRefetchFailures}
-        onRetryTranscript={panel.retrySubagentTranscript}
-        chatId={panel.subagents.chatId}
-        workspaceId={panel.subagents.workspaceId}
-        runs={panel.subagentViews}
-        handoffSnapshots={panel.subagents.handoffSnapshots}
-        selectedRunId={panel.selectedSubagentRunId}
-        selectedRunSnapshot={
-          panel.subagentViews.find((run) => run.runId === panel.selectedSubagentRunId)?.snapshot
-        }
-        detailLoading={panel.subagentDetailLoading}
-        detailError={panel.subagentDetailError}
-        effectActivity={panel.subagentDetailEffects}
-        onSelectedRunChange={panel.selectSubagent}
-        onRetryDetail={panel.retrySubagentDetail}
-        onStopRun={panel.stopSubagent}
-        stopPendingRunIds={panel.subagentStopPendingRunIds}
-        stopErrorsByRunId={panel.subagentStopErrorsByRunId}
-        onDetailAnnouncement={panel.announceSubagentDetail}
-        detailRequestVersion={panel.subagentFocusDetailVersion}
-        compact={width < 620}
-        active={presented && panel.tab === "subagents"}
-        ownerReplacementFallbackFocusTarget={() => activeTabRef.current}
-      />
-    ),
-    files: () => (
-      <FilesPanel
-        workspace={active}
-        active={presented && panel.tab === "files"}
-        requestedPath={activeFileRequest?.path ?? null}
-        requestedPathKey={activeFileRequest?.id ?? 0}
-        compact={width < 540}
-        interactionBlockedReason={
-          panel.gitOperationBusy ? "Wait for the current Git operation to finish." : null
-        }
-        onEditorStateChange={panel.reportEditorState}
-      />
-    ),
+    review: () =>
+      mountedLazyTabsRef.current.has("review") ? (
+        <React.Suspense fallback={null}>
+          <ReviewPanel
+            workspace={active}
+            chatId={panel.activeChat.chatId ?? undefined}
+            active={presented && panel.tab === "review"}
+            mode={panel.reviewMode}
+            onModeChange={panel.openReview}
+            onOpenFile={panel.openFile}
+          />
+        </React.Suspense>
+      ) : null,
+    subagents: () =>
+      mountedLazyTabsRef.current.has("subagents") ? (
+        <HelperAwareSubagentsPanel
+          onClosePanel={panel.closeTools}
+          onTranscriptIncomplete={panel.refetchSubagentTranscript}
+          transcriptRefetchFailures={panel.subagentTranscriptRefetchFailures}
+          onRetryTranscript={panel.retrySubagentTranscript}
+          onMounted={markSubagentsLoaded}
+          chatId={panel.subagents.chatId}
+          workspaceId={panel.subagents.workspaceId}
+          runs={panel.subagentViews}
+          handoffSnapshots={panel.subagents.handoffSnapshots}
+          selectedRunId={panel.selectedSubagentRunId}
+          selectedRunSnapshot={
+            panel.subagentViews.find((run) => run.runId === panel.selectedSubagentRunId)?.snapshot
+          }
+          detailLoading={panel.subagentDetailLoading}
+          detailError={panel.subagentDetailError}
+          effectActivity={panel.subagentDetailEffects}
+          onSelectedRunChange={panel.selectSubagent}
+          onRetryDetail={panel.retrySubagentDetail}
+          onStopRun={panel.stopSubagent}
+          stopPendingRunIds={panel.subagentStopPendingRunIds}
+          stopErrorsByRunId={panel.subagentStopErrorsByRunId}
+          onDetailAnnouncement={panel.announceSubagentDetail}
+          detailRequestVersion={panel.subagentFocusDetailVersion}
+          compact={width < 620}
+          active={presented && panel.tab === "subagents"}
+          ownerReplacementFallbackFocusTarget={() => activeTabRef.current}
+        />
+      ) : null,
+    files: () =>
+      mountedLazyTabsRef.current.has("files") ? (
+        <React.Suspense fallback={null}>
+          <FilesPanel
+            workspace={active}
+            active={presented && panel.tab === "files"}
+            requestedPath={activeFileRequest?.path ?? null}
+            requestedPathKey={activeFileRequest?.id ?? 0}
+            compact={width < 540}
+            interactionBlockedReason={
+              panel.gitOperationBusy ? "Wait for the current Git operation to finish." : null
+            }
+            onEditorStateChange={panel.reportEditorState}
+          />
+        </React.Suspense>
+      ) : null,
     browser: () =>
-      active && (
+      active && mountedLazyTabsRef.current.has("browser") ? (
         <React.Suspense fallback={null}>
           <BrowserPanel
             workspaceId={active.id}
@@ -2113,9 +2189,9 @@ function EnvironmentPanelSurface({
             onDock={() => panel.showTools("browser")}
           />
         </React.Suspense>
-      ),
+      ) : null,
     devices: () =>
-      active && (
+      active && mountedLazyTabsRef.current.has("devices") ? (
         <React.Suspense fallback={null}>
           <DevicesPanel
             workspaceId={active.id}
@@ -2136,7 +2212,7 @@ function EnvironmentPanelSurface({
             }}
           />
         </React.Suspense>
-      ),
+      ) : null,
   };
   const views: WorkbenchView[] = environmentPanelViewOrder(
     panel.subagentsEnabled,

@@ -32,7 +32,7 @@ PR A and PR B can be reviewed in parallel. Merge PR A first, because both touch 
 
 - Port from the `ref-*` worktrees by reading them. Never merge or cherry-pick the old tips.
 - Both capabilities default **off**. There is no onboarding tile and no Settings section in Track F.
-- Every feature route uses `lazyRouteComponent`, and feature CSS is imported only by the lazy route. `npm run check:bundle-budget` stays ≤ 3,520,000 B raw / 1,075,000 B gzip.
+- Every feature route uses `lazyRouteComponent`, and feature CSS is imported only by the lazy route. `npm run check:bundle-budget` stays ≤ 2,735,000 B raw / 880,000 B gzip.
 - No new IPC channels in Track F. Feature tracks own their own handlers later.
 - New persistence uses `durable-fs.ts` or `node:sqlite`. No base64 in JSON stores. Stores initialize in the `main/index.ts` reconcile chain before `openProcessStartupIpcAdmission()`.
 - CSP: exactly one ADR-approved edit, `aiden-asset:` in `img-src` (F-D6). No global `webRequest` listeners. Exactly one `registerSchemesAsPrivileged` call.

@@ -1,17 +1,23 @@
-import { installBotTestIpc } from "../main/bots/test-dom";
+import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
+import * as React from "react";
 import { afterEach, test } from "node:test";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createBotTestQueryClient } from "../main/bots/test-providers";
 import {
+  EnvironmentPanelLazyViewsContext,
   EnvironmentPanelProvider,
+  EnvironmentWorkbench,
   useEnvironmentPanel,
   type EnvironmentPanelContextValue,
 } from "./environment-panel";
 import { WorkspaceTerminalProvider } from "./terminal-drawer";
-import { WorkspaceProvider } from "../lib/workspace-context";
+import { WorkspaceProvider, useActiveWorkspace } from "../lib/workspace-context";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
+import { CommandSystemProvider } from "../lib/command-system";
+import { deviceWorkspace } from "../lib/device-workspace-store";
+import type { Workspace } from "../lib/types";
 
 afterEach(() => {
   cleanup();
@@ -70,4 +76,211 @@ test("closing a subagent opened from a run chip puts focus back on that chip", a
     await nextFrame();
   });
   assert.equal(document.activeElement === chip, true);
+});
+
+const RETURNING_WORKSPACE: Workspace = {
+  id: "ws-returning",
+  name: "Returning Workspace",
+  folderPath: "/tmp/returning-workspace",
+  permission: "full",
+  createdAt: 1,
+  updatedAt: 1,
+};
+
+function renderWorkbenchWithLazySpies({
+  onPanel,
+  onActiveWorkspaceId,
+  onBrowserLoad,
+  onDevicesLoad,
+}: {
+  onPanel: (panel: EnvironmentPanelContextValue) => void;
+  onActiveWorkspaceId: (id: string | undefined) => void;
+  onBrowserLoad: () => void;
+  onDevicesLoad: () => void;
+}) {
+  const LazyBrowserPanel = React.lazy(async () => {
+    onBrowserLoad();
+    return {
+      default: ({ workspaceId, active }: { workspaceId: string; active: boolean }) => (
+        <div
+          data-testid="spy-browser-panel"
+          data-workspace={workspaceId}
+          data-active={String(active)}
+        />
+      ),
+    };
+  });
+  const LazyDevicesPanel = React.lazy(async () => {
+    onDevicesLoad();
+    return {
+      default: ({ workspaceId, active }: { workspaceId: string; active: boolean }) => (
+        <div
+          data-testid="spy-devices-panel"
+          data-workspace={workspaceId}
+          data-active={String(active)}
+        />
+      ),
+    };
+  });
+
+  function PanelCapture() {
+    onPanel(useEnvironmentPanel());
+    onActiveWorkspaceId(useActiveWorkspace().active?.id);
+    return null;
+  }
+
+  return render(
+    <QueryClientProvider client={createBotTestQueryClient()}>
+      <AppCapabilitiesProvider
+        capabilities={{ ...DISABLED_APP_CAPABILITIES, subagents: true, devices: true }}
+      >
+        <CommandSystemProvider>
+          <WorkspaceProvider>
+            <WorkspaceTerminalProvider>
+              <EnvironmentPanelProvider>
+                <EnvironmentPanelLazyViewsContext.Provider
+                  value={{ BrowserPanel: LazyBrowserPanel, DevicesPanel: LazyDevicesPanel }}
+                >
+                  <PanelCapture />
+                  <EnvironmentWorkbench>
+                    <div>Chat body</div>
+                  </EnvironmentWorkbench>
+                </EnvironmentPanelLazyViewsContext.Provider>
+              </EnvironmentPanelProvider>
+            </WorkspaceTerminalProvider>
+          </WorkspaceProvider>
+        </CommandSystemProvider>
+      </AppCapabilitiesProvider>
+    </QueryClientProvider>,
+  );
+}
+
+test("Browser and Devices lazy loaders stay dormant for a returning workspace until explicitly activated", async () => {
+  window.localStorage.setItem("aiden-agent.workspaceId", RETURNING_WORKSPACE.id);
+  window.localStorage.setItem(
+    "aiden.environmentPanel.tabs",
+    JSON.stringify(["browser", "devices"]),
+  );
+  installBotTestIpc({
+    "workspaces:list": () => [RETURNING_WORKSPACE],
+    "settings:set": () => undefined,
+    "browser:link-preference": () => "ask",
+    "workspace-artifacts:list": () => [],
+    "devices:get-state": () => ({ hostStatus: "stopped", hosts: [], devices: [], sessions: [] }),
+  });
+
+  let browserLoads = 0;
+  let devicesLoads = 0;
+  let activeWorkspaceId: string | undefined;
+  let panel!: EnvironmentPanelContextValue;
+  await act(async () => {
+    renderWorkbenchWithLazySpies({
+      onPanel: (value) => (panel = value),
+      onActiveWorkspaceId: (id) => (activeWorkspaceId = id),
+      onBrowserLoad: () => {
+        browserLoads += 1;
+      },
+      onDevicesLoad: () => {
+        devicesLoads += 1;
+      },
+    });
+  });
+  await waitFor(() => assert.equal(activeWorkspaceId, RETURNING_WORKSPACE.id));
+
+  // Returning workspace with closed panel: neither heavy view loader runs.
+  assert.equal(panel.toolsOpen, false);
+  assert.equal(browserLoads, 0);
+  assert.equal(devicesLoads, 0);
+
+  // Opening the panel on its default New Tab still leaves Browser and Devices dormant.
+  await act(async () => {
+    panel.showTools();
+    await nextFrame();
+  });
+  assert.equal(panel.toolsOpen, true);
+  assert.equal(panel.tab, "new-tab");
+  assert.equal(browserLoads, 0);
+  assert.equal(devicesLoads, 0);
+
+  // Direct Browser activation loads only Browser.
+  await act(async () => {
+    panel.showTools("browser");
+  });
+  const browserView = await screen.findByTestId("spy-browser-panel");
+  assert.equal(browserView.getAttribute("data-workspace"), RETURNING_WORKSPACE.id);
+  assert.equal(browserView.getAttribute("data-active"), "true");
+  assert.equal(browserLoads, 1);
+  assert.equal(devicesLoads, 0);
+
+  // Direct Devices activation loads Devices.
+  await act(async () => {
+    panel.showTools("devices");
+  });
+  const devicesView = await screen.findByTestId("spy-devices-panel");
+  assert.equal(devicesView.getAttribute("data-workspace"), RETURNING_WORKSPACE.id);
+  assert.equal(devicesView.getAttribute("data-active"), "true");
+  assert.equal(browserLoads, 1);
+  assert.equal(devicesLoads, 1);
+});
+
+test("browser show and device reveal notifications activate dormant lazy loaders directly", async () => {
+  window.localStorage.setItem("aiden-agent.workspaceId", RETURNING_WORKSPACE.id);
+  deviceWorkspace.setAutoFloat(false);
+  installBotTestIpc({
+    "workspaces:list": () => [RETURNING_WORKSPACE],
+    "settings:set": () => undefined,
+    "browser:link-preference": () => "ask",
+    "workspace-artifacts:list": () => [],
+    "devices:get-state": () => ({ hostStatus: "stopped", hosts: [], devices: [], sessions: [] }),
+  });
+
+  let browserLoads = 0;
+  let devicesLoads = 0;
+  let activeWorkspaceId: string | undefined;
+  let panel!: EnvironmentPanelContextValue;
+  try {
+    await act(async () => {
+      renderWorkbenchWithLazySpies({
+        onPanel: (value) => (panel = value),
+        onActiveWorkspaceId: (id) => (activeWorkspaceId = id),
+        onBrowserLoad: () => {
+          browserLoads += 1;
+        },
+        onDevicesLoad: () => {
+          devicesLoads += 1;
+        },
+      });
+    });
+    await waitFor(() => assert.equal(activeWorkspaceId, RETURNING_WORKSPACE.id));
+
+    await act(async () => {
+      panel.setActiveChat("chat-1", RETURNING_WORKSPACE.id);
+      await nextFrame();
+    });
+
+    assert.equal(browserLoads, 0);
+    assert.equal(devicesLoads, 0);
+
+    await act(async () => {
+      emitBotTestNotification("browser:event", {
+        type: "show",
+        workspaceId: RETURNING_WORKSPACE.id,
+      });
+    });
+    await screen.findByTestId("spy-browser-panel");
+    assert.equal(browserLoads, 1);
+    assert.equal(devicesLoads, 0);
+
+    await act(async () => {
+      emitBotTestNotification("devices:reveal", {
+        chatId: "chat-1",
+        hostId: "local",
+        deviceId: "sim-1",
+      });
+    });
+    await screen.findByTestId("spy-devices-panel");
+    assert.equal(devicesLoads, 1);
+  } finally {
+    deviceWorkspace.setAutoFloat(true);
+  }
 });
