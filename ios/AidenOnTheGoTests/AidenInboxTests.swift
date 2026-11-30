@@ -1228,6 +1228,9 @@ extension AidenInboxTests {
     /// Load more, parked at the machine, while a poll comes and goes.
     @MainActor
     private func loadMoreUnderAPoll(_ fixture: AidenInboxTabFixture, store: AidenUnifiedInboxStore, cursor: String, poll: () -> Void) async {
+        // Let any still-finishing cold-start fetch clear `fetches["studio"]` so
+        // the `refreshAll()` below starts a fresh poll rather than joining it.
+        await store.refreshAll()
         let query = "limit=100&cursor=\(cursor)"
         let release = fixture.responder.hold(instanceId: "studio", path: "/chat-summaries", query: query)
         let sent = fixture.requests("GET /chat-summaries", on: "studio")
@@ -1298,6 +1301,11 @@ extension AidenInboxTests {
         store.start()
         defer { store.stop() }
         await fixture.waitUntil("a page left") { store.moreChats == .available }
+        // `moreChats` flips as soon as `pollChats` lands, before the cold-start
+        // poll's workspace/bot reads clear `fetches["studio"]`. Joining it here
+        // guarantees round 1's `refreshAll()` starts a fresh poll rather than
+        // coalescing onto the cold-start fetch.
+        await store.refreshAll()
         let releases = (1...3).map { fixture.responder.hold(instanceId: "studio", path: "/chat-summaries", query: "limit=100&cursor=\(cursor($0))") }
 
         let sent = fixture.requests("GET /chat-summaries", on: "studio")
