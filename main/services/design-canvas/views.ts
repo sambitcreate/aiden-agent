@@ -23,6 +23,7 @@
 
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { isRecord } from "../../shared/guards.js";
 import { writeJsonAtomic } from "../durable-fs.js";
 import type { DesignViewState } from "../../../renderer/shared/design-canvas/canvas-summary.js";
 import { DESIGN_CANVAS_LIMITS, isDesignChatId, type DesignCanvas, type DesignViewport } from "../../../renderer/shared/design-canvas/schema.js";
@@ -351,6 +352,3 @@ function parseStoredEntry(value: unknown): Entry | null {
   return entry;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
