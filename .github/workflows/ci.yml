@@ -303,6 +303,9 @@ jobs:
         with:
           node-version: 22.23.4
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            packages/cli/package-lock.json
       - name: Restore Electron binary cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -310,8 +313,14 @@ jobs:
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
       - name: Install locked dependencies
         run: npm ci
+      - name: Install CLI locked dependencies
+        if: ${{ needs.changes.outputs.cli == 'true' }}
+        run: npm --prefix packages/cli ci
       - name: Verify TypeScript
         run: npm run type-check && npm run type-check:e2e
+      - name: Verify CLI TypeScript
+        if: ${{ needs.changes.outputs.cli == 'true' }}
+        run: npm --prefix packages/cli run type-check
       - name: Verify lint
         run: npm run lint
       - name: Verify Aiden design rules
