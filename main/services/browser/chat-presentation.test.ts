@@ -351,7 +351,8 @@ test("no-chat foreground intent overrides stale ownership and presentation attri
   assert.equal(backgroundOverOwnerless.preserveForeground, true);
   assert.equal(backgroundOverOwnerless.hidePrevious, false);
 
-  // An ownerless foreground activation from the no-chat state itself is allowed through.
+  // An ownerless foreground activation from the no-chat state itself is allowed through
+  // without attributing the selection to the previous chat.
   const noChatOpen = planBrowserTabActivation({
     target: { id: "shared-2", presentationChatId: undefined },
     previous: ownedPrevious,
@@ -361,4 +362,55 @@ test("no-chat foreground intent overrides stale ownership and presentation attri
   });
   assert.equal(noChatOpen.preserveForeground, false);
   assert.equal(noChatOpen.hidePrevious, true);
+  assert.equal(noChatOpen.rememberChatSelection, undefined);
+});
+
+test("ownerless foreground open updates the foreground chat's remembered tab without reverting to an earlier page", () => {
+  const foregroundIntent = advanceBrowserPresentationIntent(undefined, 1, "chat-a");
+  const selectedTabIdByChat: Record<string, string> = {
+    "chat-a": "shared-html",
+    "chat-b": "tab-b",
+  };
+
+  // A foreground chat has already remembered an ownerless HTML preview (e.g. via open_link),
+  // and now an ownerless open_file (preview.pdf) runs without an initiatingChatId.
+  const openPdfPlan = planBrowserTabActivation({
+    target: { id: "shared-pdf", presentationChatId: undefined },
+    previous: {
+      id: "shared-html",
+      visible: true,
+      floating: false,
+      presentationChatId: undefined,
+      presentedByChatId: "chat-a",
+    },
+    initiatingChatId: undefined,
+    foregroundIntent,
+    preserveForeground: true,
+  });
+  assert.equal(openPdfPlan.preserveForeground, false);
+  assert.equal(openPdfPlan.hidePrevious, true);
+  assert.deepEqual(openPdfPlan.rememberChatSelection, {
+    chatId: "chat-a",
+    tabId: "shared-pdf",
+  });
+
+  if (openPdfPlan.rememberChatSelection) {
+    selectedTabIdByChat[openPdfPlan.rememberChatSelection.chatId] =
+      openPdfPlan.rememberChatSelection.tabId;
+  }
+
+  // Projected chat state for chat-a now stays on shared-pdf (so BrowserPanel does not
+  // fire restore_selection back to shared-html), while chat-b retains tab-b and
+  // shared-pdf stays ownerless.
+  const state = {
+    activeTabId: "shared-pdf",
+    selectedTabIdByChat,
+    tabs: [
+      { id: "shared-html" },
+      { id: "shared-pdf" },
+      { id: "tab-b", presentationChatId: "chat-b", selectedInChat: true },
+    ],
+  } as unknown as BrowserState;
+  assert.equal(chatBrowserState(state, "chat-a").activeTabId, "shared-pdf");
+  assert.equal(chatBrowserState(state, "chat-b").activeTabId, "tab-b");
 });

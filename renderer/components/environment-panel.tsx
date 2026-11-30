@@ -114,7 +114,6 @@ import {
   ENVIRONMENT_TAB_STORAGE_KEY,
   ENVIRONMENT_TABS_STORAGE_KEY,
   environmentPanelViewOrder,
-  hasUnmigratedLegacyEnvironmentNavigation,
   parseEnvironmentOpenTabs,
   openEnvironmentTab,
   normalizeEnvironmentPanelTab,
@@ -884,7 +883,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   const openReview = React.useCallback(
     (mode: EnvironmentReviewMode) => {
       setReviewMode(mode);
-      localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}${navigationOwner ? `.${navigationOwner}` : ""}`, mode);
+      if (navigationOwner) localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}.${navigationOwner}`, mode);
       showTools("review");
     },
     [navigationOwner, showTools],
@@ -1408,17 +1407,15 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
 
   React.useLayoutEffect(() => {
     // A switch commits the previous surface once before the restored
-    // navigation renders. Persist only navigation that belongs to this chat,
-    // and never overwrite unmigrated legacy tab keys before the first chat
-    // adopts them.
+    // navigation renders. Persist tab navigation only when an explicit chat
+    // owns it so non-chat mounts and transitions (e.g. Bots, Settings, initial
+    // mount before a chat activates) neither clobber unmigrated legacy keys nor
+    // recreate the retired unsuffixed keys.
     if ((surfaceState.navigationOwner ?? null) !== navigationOwner) return;
-    const preserveLegacyTabs =
-      navigationOwner === null && hasUnmigratedLegacyEnvironmentNavigation(localStorage);
-    const suffix = navigationOwner ? `.${navigationOwner}` : "";
-    if (!preserveLegacyTabs) {
+    if (navigationOwner) {
+      const suffix = `.${navigationOwner}`;
       localStorage.setItem(TABS_STORAGE_KEY + suffix, JSON.stringify({ version: 1, tabs: surfaceState.openTabs ?? [surfaceState.toolsTab] }));
       localStorage.setItem(TAB_STORAGE_KEY + suffix, surfaceState.toolsTab);
-      if (!navigationOwner) localStorage.setItem(LAST_TOOLS_TAB_STORAGE_KEY, surfaceState.toolsTab);
     }
     localStorage.setItem(OPEN_STORAGE_KEY, surfaceState.toolsOpen ? "1" : "0");
     localStorage.setItem(QUICK_VIEW_OPEN_STORAGE_KEY, surfaceState.quickViewOpen ? "1" : "0");

@@ -148,12 +148,42 @@ test("an upgraded installation migrates legacy unsuffixed Environment tabs once 
   await act(async () => current().setActiveChat(null, "workspace"));
   assert.equal(current().tab, "new-tab");
   assert.deepEqual(current().openTabs, ["new-tab"]);
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.tab"), null);
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.open-tabs-v1"), null);
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.review-mode"), null);
 
   // Returning to the first chat restores its migrated tabs and review mode.
   await act(async () => current().setActiveChat("first", "workspace"));
   assert.equal(current().tab, "files");
   assert.deepEqual(current().openTabs, ["files", "context"]);
   assert.equal(current().reviewMode, "compare");
+});
+
+test("leaving a chat for a non-chat surface never writes retired unsuffixed Environment tab keys", async () => {
+  const current = await renderPanel();
+  // Fresh mount before any chat activates does not seed unsuffixed keys.
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.open-tabs-v1"), null);
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.tab"), null);
+
+  await act(async () => current().setActiveChat("chat-1", "workspace"));
+  await act(async () => current().showTools("files"));
+  await act(async () => current().openReview("compare"));
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.open-tabs-v1"), null);
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.tab"), null);
+
+  // Navigating to a non-chat surface (e.g. Bots) clears activeChat without
+  // recreating the retired unsuffixed tab keys.
+  await act(async () => current().setActiveChat(null, null));
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.open-tabs-v1"), null);
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.tab"), null);
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.review-mode"), null);
+
+  // Returning to the chat restores its persisted per-chat tabs and review mode.
+  await act(async () => current().setActiveChat("chat-1", "workspace"));
+  assert.equal(current().tab, "review");
+  assert.deepEqual(current().openTabs, ["files", "review"]);
+  assert.equal(current().reviewMode, "compare");
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.open-tabs-v1"), null);
 });
 
 const RETURNING_WORKSPACE: Workspace = {

@@ -60,16 +60,6 @@ interface EnvironmentNavigationStorage extends EnvironmentPanelStorage {
   removeItem(key: string): void;
 }
 
-export function hasUnmigratedLegacyEnvironmentNavigation(
-  storage: Pick<EnvironmentPanelStorage, "getItem">,
-): boolean {
-  return (
-    storage.getItem(ENVIRONMENT_CHAT_NAVIGATION_MIGRATED_STORAGE_KEY) !== "1" &&
-    (storage.getItem(ENVIRONMENT_TAB_STORAGE_KEY) !== null ||
-      storage.getItem(ENVIRONMENT_TABS_STORAGE_KEY) !== null)
-  );
-}
-
 /**
  * Restore one chat's Environment tab navigation. On an upgraded installation,
  * migrate the shipped unsuffixed global tab keys once into the first explicit

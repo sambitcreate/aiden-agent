@@ -84,11 +84,18 @@ export function planBrowserTabActivation(params: {
   preserveForeground: boolean;
 }): BrowserTabActivationPlan {
   const chatId = params.initiatingChatId ?? params.target.presentationChatId;
-  const rememberChatSelection = chatId ? { chatId, tabId: params.target.id } : undefined;
   const previous = params.previous;
   const foregroundChatId = params.foregroundIntent
     ? params.foregroundIntent.chatId
     : (previous?.presentationChatId ?? previous?.presentedByChatId);
+  // An ownerless foreground activation (e.g. open_file or an ownerless popup)
+  // takes over the visible workspace page; align the foreground chat's
+  // remembered selection so BrowserPanel does not immediately restore the
+  // previous tab over the newly opened page.
+  const rememberChatId = chatId ?? foregroundChatId;
+  const rememberChatSelection = rememberChatId
+    ? { chatId: rememberChatId, tabId: params.target.id }
+    : undefined;
 
   if (
     chatId &&
