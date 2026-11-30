@@ -4,6 +4,30 @@
 
 - **2026-11-25 — Agent Slider moves to Remote revision 70.** Commands in plain words (`approval:plain-words`) took revision 69 on `main` first, so `chat:agent-slider` is now contract revision 70. The phone still asks for `approval:plain-words` alone after `approval:cards`, and for `chat:agent-slider` alone when the Mac lists it. No behavior change.
 
+- **2026-11-25 — Chats tab and the side drawer (new direction, Phase 1).** No Remote wire or revision change.
+  - The tabs are Chats, Bots, Workspaces and Inbox, and the app opens on Chats, a list of every chat across your computers. Search moved into the drawer.
+  - The menu button at the top of each list, or a swipe in from the screen's leading edge at a list, opens a drawer with search, pinned Bots and workspaces, recent chats, Usage, Computers and Settings. A pinned Bot shows its avatar and a dot when it needs you.
+  - The drawer stays open while chats update in the background and closes when you pick something, tap outside it, or press Escape; focus returns to the menu button.
+  - While the drawer is open, VoiceOver reads only the drawer. The swipe that opens it starts at the very edge of the screen, so a row's own swipe just inside the edge still reaches the row, and it doesn't open under a sheet.
+  - Search shows a placeholder until the query you typed has answered, never "No results" or the previous query's hits. Dragging the results puts the keyboard away. Deleting a Bot also removes its drawer pin.
+  - An error raised while the drawer is open shows over the drawer, Add Computer from the drawer opens pairing once the drawer has gone, and new-chat haptics keep working after the drawer closes.
+  - Reopening the drawer keeps your last search results on screen and refreshes them quietly.
+  - Chats and the drawer stay as current as the Inbox while they are on screen.
+  - Show all chats keeps the chat that is open beside the list on an iPad or an unfolded iPhone Duo.
+
+- **2026-11-24 — Home and the ambient background.** Client-only; no Remote wire or revision change.
+  - The Chats root opens with Home: a greeting, your Bots as sprites, a "From your Bots" card and a composer.
+    - The card ranks needs you, failed, working, then news, at most three rows. A Bot whose issue is resolved drops out of Needs you. News covers the last 24 hours, and "Your Bots worked while you were away" shows when there is news since your last visit. See all shows only above three rows and opens Catch Up, or the Bots tab when nothing waits.
+    - The card says "Nothing new" only after Home has read every shown computer's whole feed itself. While a connected computer is still being read it shows skeletons. If some computers answered and others failed or are offline, it says so and asks for a pull to refresh. If none answered, it says the read failed or that the computer is offline. With no Bots it offers "Make your first Bot".
+    - Send starts a chat on the computer the chip shows (the one you last used, until you pick another; a pick stays) and sends the message at once. Text typed after Send stays. The draft, including words still on their way to a new chat, survives folding a Duo and relaunching. Once the chat exists on the Mac, Home's saved draft drops those words at once, and the new chat sends them exactly once without putting them back in its field. If the chat can't start, the words come back to Home's composer with the reason, which stays until you type.
+    - Home opens the new chat only if you are still on Home and it is your latest Send. Otherwise it says "Chat started. Tap to open it."
+    - The feed refreshes every minute while Home shows and with pull to refresh. Unpairing a computer or narrowing its access drops its rows at once. The mic says "New voice chat".
+  - Settings → Appearance → Home sets the name Home greets you by. It stays on this iPhone; empty gives a plain greeting.
+  - Settings → Appearance → Ambient background (Off, Subtle, Vivid; Subtle by default) draws a soft light behind Home's lower 400 pt that shows when work runs, finishes or needs you. Follow activity off keeps it at rest.
+  - Done shows only after a run you were not watching really finishes. Archiving or deleting a chat, pausing a Bot, a Bot going unavailable, a computer going offline and a reconnect's first read never show it.
+  - The light never blurs live and slows to 15 frames a second for slow states. It is still with Reduce Motion, Reduce Transparency or VoiceOver, capped at half of Subtle with Increase Contrast or Reduce Transparency, and off in Low Power Mode.
+  - Its opacity is capped per theme so body and secondary text stay legible over every colour it draws. Monochrome's working light is grey.
+
 - **2026-11-24 — Bots waiting on you (provisional Remote revision 68, `bot:needs-you`).** On a Mac that offers it, the app asks for `bot:needs-you` in a call of its own. A Bot the Mac says waits on the person reads "Waiting for you" on its Bots row and is no longer shown as working, and the Inbox lists it under Needs you with that reason (after an open-issue count). A Bot waiting on an approval the phone can see in its chat reads "Needs your OK" (or "Waiting for your OK on your Mac" when only the Mac may answer) instead, as on Android, with or without this capability. Other Macs look as before.
 
 - **2026-11-24 — Commands in plain words (Remote revision 69).** On a Mac offering `approval:plain-words`, the app asks for it alone after `approval:cards`. A "Run on your Mac?" card then opens on **What it will do**, the one-line description Aiden wrote with the command, and a flip button in the corner turns it to the exact command and back. Under it, Aiden's own tags read from the command: soft red for risky steps (deleting files, the internet, a downloaded script, admin rights, files outside the project, stopping programs), grey for calm ones. While an answer can't be sent, only the buttons dim, so the command can still be checked. Older Macs, and commands sent without a description, show the command as before. Contract-test revision assertions now expect 69.
