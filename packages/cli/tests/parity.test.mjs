@@ -755,6 +755,106 @@ test("source-attributed usage is stored in the desktop ledger format", async (t)
   assert.equal(raw.buckets.reduce((total, bucket) => total + bucket.tokens.total, 0), 30);
 });
 
+test("a turn's usage recorded as one batch leaves the same ledger as recording each message, and skips a message it cannot read", async (t) => {
+  const batched = temporary(t), single = temporary(t);
+  const cost = (total) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total });
+  const message = (overrides) => ({ role: "assistant", provider: "test", model: "one", timestamp: Date.UTC(2026, 10, 2, 12), stopReason: "stop", content: [], usage: { input: 10, output: 5, cacheRead: 2, cacheWrite: 0, totalTokens: 17, cost: cost(0.3) }, ...overrides });
+  const turn = [
+    message({}),
+    message({ model: "two", stopReason: "toolUse" }),
+    null,
+    message({ stopReason: "aborted", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: cost(0) } }),
+    message({ provider: "ollama", model: "local", stopReason: "error" }),
+    message({ stopReason: "length", timestamp: Date.UTC(2026, 10, 3, 12), usage: undefined }),
+    message({}),
+  ];
+  // Both ledgers already hold an advisor attempt, which the batch keeps.
+  for (const dir of [batched, single]) await api.recordUsageRecord(dir, { timestamp: Date.UTC(2026, 10, 1, 12), source: "advisor", providerId: "p", providerLabel: "p", modelId: "m", modelLabel: "m", local: false, status: "failed", tokens: null, costStatus: "unavailable" }, "attempt");
+  await api.recordUsages(batched, "chat", turn);
+  for (const entry of turn) await api.recordUsage(single, "chat", entry).catch(() => {});
+  const ledger = (dir) => JSON.parse(readFileSync(join(dir, "usage.json"), "utf8"));
+  assert.deepEqual(ledger(batched), ledger(single));
+  assert.equal((await api.usageSummary(batched)).totals.requests, 7, "six readable messages plus the earlier attempt");
+  assert.equal(ledger(batched).accountedAttempts.length, 1);
+  // An empty turn writes nothing.
+  const empty = temporary(t);
+  await api.recordUsages(empty, "chat", []);
+  assert.equal(existsSync(join(empty, "usage.json")), false);
+});
+
+test("a turn's usage batch survives a transient ledger failure without losing or doubling records", async (t) => {
+  const nodeFs = createRequire(import.meta.url)("node:fs");
+  const { readFileSync: originalRead, openSync: originalOpen } = nodeFs;
+  t.after(() => { nodeFs.readFileSync = originalRead; nodeFs.openSync = originalOpen; syncBuiltinESMExports(); });
+  const message = (model) => ({ role: "assistant", provider: "test", model, timestamp: Date.UTC(2026, 10, 2, 12), stopReason: "stop", content: [], usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.3 } } });
+  const turn = [message("one"), message("two"), message("three")];
+  const expected = temporary(t);
+  await api.recordUsages(expected, "chat", turn);
+  const ledger = (dir) => JSON.parse(originalRead(join(dir, "usage.json"), "utf8"));
+
+  // The batch's read fails once; every message is still recorded.
+  const readFails = temporary(t);
+  let reads = 0;
+  nodeFs.readFileSync = (path, ...rest) => {
+    if (String(path) === join(readFails, "usage.json") && ++reads === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalRead(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(readFails, "chat", turn);
+  nodeFs.readFileSync = originalRead; syncBuiltinESMExports();
+  assert.equal(reads > 1, true, "the records were retried after the failed read");
+  assert.deepEqual(ledger(readFails), ledger(expected));
+
+  // The write fails after its rename (the directory fsync); the turn is not counted twice.
+  const syncFails = temporary(t);
+  let syncs = 0;
+  nodeFs.openSync = (path, flags, ...rest) => {
+    if (String(path) === syncFails && flags === "r" && ++syncs === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalOpen(path, flags, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(syncFails, "chat", turn);
+  nodeFs.openSync = originalOpen; syncBuiltinESMExports();
+  assert.equal(syncs, 1);
+  assert.deepEqual(ledger(syncFails), ledger(expected));
+  assert.equal((await api.usageSummary(syncFails)).totals.requests, 3);
+
+  // The directory fsync fails and so does the read that would confirm the
+  // rename; the write may have landed, so the records are not retried.
+  const unverifiable = temporary(t);
+  let unverifiableSyncs = 0, unverifiableReads = 0;
+  nodeFs.openSync = (path, flags, ...rest) => {
+    if (String(path) === unverifiable && flags === "r" && ++unverifiableSyncs === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalOpen(path, flags, ...rest);
+  };
+  nodeFs.readFileSync = (path, ...rest) => {
+    if (String(path) === join(unverifiable, "usage.json") && ++unverifiableReads === 2) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalRead(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  await api.recordUsages(unverifiable, "chat", turn);
+  nodeFs.openSync = originalOpen; nodeFs.readFileSync = originalRead; syncBuiltinESMExports();
+  assert.equal(unverifiableReads, 2, "no record was retried after the unverifiable write");
+  assert.deepEqual(ledger(unverifiable), ledger(expected));
+  assert.equal((await api.usageSummary(unverifiable)).totals.requests, 3);
+
+  // Releasing the lease fails after a successful write; the turn is not counted twice.
+  const releaseFails = temporary(t);
+  const originalRemove = nodeFs.rmSync;
+  let removals = 0;
+  nodeFs.rmSync = (target, ...rest) => {
+    const result = originalRemove(target, ...rest);
+    if (String(target) === join(releaseFails, "usage-writer.lock") && ++removals === 1) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return result;
+  };
+  syncBuiltinESMExports();
+  try { await api.recordUsages(releaseFails, "chat", turn); }
+  finally { nodeFs.rmSync = originalRemove; syncBuiltinESMExports(); }
+  assert.equal(removals, 1, "no record was retried after the batch was written");
+  assert.deepEqual(ledger(releaseFails), ledger(expected));
+  assert.equal((await api.usageSummary(releaseFails)).totals.requests, 3);
+});
+
 test("portable chat import persists user-only conversations and never changes its source", async (t) => {
   const dir = temporary(t), source = join(dir, "source.aiden-chat.json");
   api.atomicJson(source, { schema: "aiden.chat.export", version: 1, chat: { title: "Imported chat", messages: [{ id: "one", role: "user", content: "Hello", createdAt: 100 }] } });

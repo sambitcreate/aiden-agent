@@ -1,5 +1,5 @@
 import type { IpcMainInvokeEvent } from "electron";
-import { captureIpcHandlers, ipcMain } from "../platform.js";
+import { captureIpcHandlers, handleIpc } from "../platform.js";
 import {
   closeLazyIpcGroups,
   createLazyIpcGroup,
@@ -23,7 +23,7 @@ export function registerLazyIpcGroup(
 ): LazyIpcGroup {
   return createLazyIpcGroup<IpcMainInvokeEvent>(
     {
-      handle: (channel, listener) => ipcMain.handle(channel, listener),
+      handle: handleIpc,
       capture: captureIpcHandlers,
     },
     name,

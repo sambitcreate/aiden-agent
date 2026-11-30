@@ -1527,6 +1527,46 @@ test("visual documents read a stored picture back from its file", async () => {
   assert.deepEqual(ui.kind === "ui" && ui.attachments, [{ id: "photo-1", mimeType: "image/png", data: ONE_PIXEL_PNG }]);
 });
 
+test("visual documents open a visual from a later message, past messages that cannot project it", async () => {
+  const stored = visualsMessage();
+  const storedUi = stored.uiVisuals![0]!;
+  const recorder = viewerRecorder({ "html-1": "<p>Weekly</p>", "html-2": "<p>Later</p>" });
+  const { service } = fixture(chat({
+    messages: [
+      // A user message never projects visuals, whatever it carries.
+      { id: "user-1", role: "user", content: "Draw it", createdAt: 500, uiVisuals: [{ ...storedUi, title: "From the user" }] },
+      // An earlier reply whose copy of the visual is damaged is passed over.
+      visualsMessage({
+        id: "assistant-damaged",
+        htmlArtifacts: [{ mediaId: "html-2" } as NonNullable<ChatMessage["htmlArtifacts"]>[number]],
+        uiVisuals: [{ ...storedUi, tree: undefined } as unknown as NonNullable<ChatMessage["uiVisuals"]>[number]],
+      }),
+      { id: "assistant-plain", role: "assistant", content: "Thinking.", createdAt: 1_500 },
+      visualsMessage({
+        id: "assistant-later",
+        htmlArtifacts: [...stored.htmlArtifacts!, { mediaId: "html-2", title: "Later total" } as NonNullable<ChatMessage["htmlArtifacts"]>[number]],
+        uiVisuals: [{ ...storedUi, title: "Later plan" }],
+      }),
+    ],
+  }), { visualViewer: recorder.viewer });
+  const light = { scheme: "light" as const, preset: "aiden" as const };
+
+  assert.equal(await service.visualDocument("chat-1", "ui-1", light), "<!DOCTYPE html><title>Later plan</title>");
+  assert.equal(await service.visualDocument("chat-1", "html-2", light), "<!DOCTYPE html><title>Later total</title>");
+  assert.deepEqual(recorder.htmlReads, [["chat-1", "html-2"]]);
+});
+
+test("visual documents only open the visuals a message's capped projection lists", async () => {
+  const artifacts = Array.from({ length: 41 }, (_, index) => ({ mediaId: `html-${index + 1}`, title: `Chart ${index + 1}` }) as NonNullable<ChatMessage["htmlArtifacts"]>[number]);
+  const recorder = viewerRecorder(Object.fromEntries(artifacts.map((artifact) => [artifact.mediaId, "<p>x</p>"])));
+  const { service } = fixture(chat({
+    messages: [visualsMessage({ htmlArtifacts: artifacts, htmlArtifactPlacements: [], uiVisuals: [], visualSnapshots: [] })],
+  }), { visualViewer: recorder.viewer });
+  const light = { scheme: "light" as const, preset: "aiden" as const };
+  assert.equal(await service.visualDocument("chat-1", "html-40", light), "<!DOCTYPE html><title>Chart 40</title>");
+  await assert.rejects(service.visualDocument("chat-1", "html-41", light), hasCode("not_found", 404));
+});
+
 test("visual documents refuse visuals the chat does not project and hosts without a viewer", async () => {
   const recorder = viewerRecorder({});
   const { service } = fixture(chat({ messages: [visualsMessage()] }), { visualViewer: recorder.viewer });

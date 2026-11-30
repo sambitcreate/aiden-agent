@@ -24,7 +24,8 @@ import {
   admitRendererOwnedWorkspaceOperation,
   workspaceOperationRegistry,
 } from "../services/workspace-operation-registry.js";
-import { asString, createRendererChatMutationHandlers } from "./chat-renderer-mutations.js";
+import { asString } from "../shared/guards.js";
+import { createRendererChatMutationHandlers } from "./chat-renderer-mutations.js";
 import { parseUiVisualStateUpdate } from "./chat-ui-visual-state.js";
 import { parseChatFirstMessage } from "./chat-first-message-params.js";
 import {

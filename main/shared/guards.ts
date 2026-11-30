@@ -54,3 +54,11 @@ export function hasExactKeys(
     Object.keys(record).every((key) => allowed.has(key))
   );
 }
+
+/** The value itself when it is a non-empty string; otherwise throws naming `name`. */
+export function asString(value: unknown, name: string): string {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(`Expected non-empty string for "${name}".`);
+  }
+  return value;
+}
