@@ -241,6 +241,49 @@ export function clearFrameUpdated(frameId: string): void {
   update(frameId, (current) => (current.updated ? { ...current, updated: false } : current));
 }
 
+// 5c round 1 (M1): an app a page action is writing. Its saves still mark the
+// frames they update, but don't toast: the action's own toast says what
+// changed, and 4b's would stack over it and hide its Undo.
+type PageActionWindow = { from: number; until: number };
+const pageActionWrites = new Map<string, Set<PageActionWindow>>();
+const writeKey = (workspaceId: string, appRoot: string) => `${workspaceId}\u0000${appRoot}`;
+
+/** The note a page action keeps while its writes may still be told as saves. */
+export type PageActionWriteNote = {
+  /** The window now ends at `until` (the reply's time plus the save window). */
+  setUntil(until: number): void;
+  /** Forgets the window: the action wrote nothing to keep quiet about. */
+  clear(): void;
+};
+
+/** A page action writes this app's files from `from` to at most `until` (the save feedback's clock). */
+export function notePageActionWrite(workspaceId: string, appRoot: string, from: number, until: number): PageActionWriteNote {
+  const key = writeKey(workspaceId, appRoot);
+  const windows = pageActionWrites.get(key) ?? new Set<PageActionWindow>();
+  // Windows that ended before this one started can't hold a save any more.
+  for (const old of windows) if (old.until < from) windows.delete(old);
+  const span: PageActionWindow = { from, until };
+  windows.add(span);
+  pageActionWrites.set(key, windows);
+  return {
+    setUntil(next) {
+      span.until = next;
+    },
+    clear() {
+      const current = pageActionWrites.get(key);
+      if (!current) return;
+      current.delete(span);
+      if (current.size === 0) pageActionWrites.delete(key);
+    },
+  };
+}
+
+/** Whether a save of this app broadcast at `at` falls inside a page action's write window. */
+export function pageActionWrote(workspaceId: string, appRoot: string, at: number): boolean {
+  const windows = pageActionWrites.get(writeKey(workspaceId, appRoot));
+  return windows !== undefined && [...windows].some((span) => at >= span.from && at <= span.until);
+}
+
 /** A route change or the frame's removal from the canvas; a remount keeps the entry (S181). */
 export function forgetFrameFeedback(frameId: string): void {
   cancelClear(frameId);
@@ -255,6 +298,7 @@ export function resetFrameFeedbackForTests(): void {
   clears.clear();
   entries.clear();
   signalListeners.clear();
+  pageActionWrites.clear();
   withErrors = NO_ERRORS;
   withCards = NO_ERRORS;
   for (const listener of [...listeners]) listener();

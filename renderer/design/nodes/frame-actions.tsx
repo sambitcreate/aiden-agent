@@ -63,13 +63,20 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
     direction && adoptDirection && !compact ? (
       direction.locked ? (
         <>
-          {/* A disabled button gets no pointer or focus, so its wrapper carries the reason (S348). */}
+          {/* Round 1 (m4): aria-disabled keeps the button focusable and hoverable, so its name and the reason stay reachable; a click does nothing. */}
           <Tooltip content={ADOPT_LOCKED_REASON}>
-            <span tabIndex={0} aria-describedby={reasonId} className="inline-flex rounded-button">
-              <Button ref={headerTrigger} size="small" variant="muted" disabled aria-label={adoptName}>
-                Adopt
-              </Button>
-            </span>
+            <Button
+              ref={headerTrigger}
+              size="small"
+              variant="muted"
+              aria-label={adoptName}
+              aria-disabled="true"
+              aria-describedby={reasonId}
+              className="opacity-45"
+              onClick={() => undefined}
+            >
+              Adopt
+            </Button>
           </Tooltip>
           <span id={reasonId} className="sr-only">
             {ADOPT_LOCKED_REASON}

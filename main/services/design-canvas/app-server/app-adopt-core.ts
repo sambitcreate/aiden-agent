@@ -40,11 +40,13 @@ export type AdoptOwners = { original: OwnerFile; adopted: Direction; directions:
  *
  * `adoptedPath` must be one of `directionPaths` (else `not-direction`), and
  * there may be at most `ADOPT_LIMITS.directions` of them (else `too-many`).
+ * A refusal about one page's files names that page in `at` (UI m5): the
+ * original's or the direction's path, or the later of two that share a file.
  */
 export function adoptOwners(
   walk: Pick<RouteFileWalk, "files" | "layouts" | "truncated" | "configRouter"> | null,
   input: { originalPath: string; adoptedPath: string; directionPaths: readonly { path: string; n: number }[]; caseInsensitive?: boolean },
-): AdoptOwners | { refused: AdoptRefusal } {
+): AdoptOwners | { refused: AdoptRefusal; at?: string } {
   const adoptedAt = input.directionPaths.findIndex((direction) => direction.path === input.adoptedPath);
   if (adoptedAt < 0) return { refused: "not-direction" };
   if (input.directionPaths.length > ADOPT_LIMITS.directions) return { refused: "too-many" };
@@ -52,18 +54,18 @@ export function adoptOwners(
   if (walk.configRouter) return { refused: "config-router" };
   if (walk.truncated) return { refused: "truncated" };
   const original = ownerOf(input.originalPath, walk);
-  if ("refused" in original) return { refused: original.refused };
+  if ("refused" in original) return { refused: original.refused, at: input.originalPath };
   const owned: Direction[] = [];
   for (const direction of input.directionPaths) {
     const owner = ownerOf(direction.path, walk);
-    if ("refused" in owner) return { refused: owner.refused };
+    if ("refused" in owner) return { refused: owner.refused, at: direction.path };
     owned.push({ path: direction.path, n: direction.n, owner: owner.owner });
   }
   const fold = input.caseInsensitive ?? process.platform === "darwin";
   const key = (file: OwnerFile) => (fold ? file.appRelPath.toLowerCase() : file.appRelPath);
   const seen = new Set<string>([key(original.owner)]);
   for (const direction of owned) {
-    if (seen.has(key(direction.owner))) return { refused: "several-files" };
+    if (seen.has(key(direction.owner))) return { refused: "several-files", at: direction.path };
     seen.add(key(direction.owner));
   }
   const adopted = owned[adoptedAt];

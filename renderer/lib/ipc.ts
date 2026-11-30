@@ -447,11 +447,19 @@ export type DesignAdoptPlan = {
   views: number;
 };
 
-export type DesignAdoptPlanResult = { plan: DesignAdoptPlan } | { error: DesignAdoptRefusal };
+/**
+ * 5c round 1 (UI m5): where a refusal is, when main knows. `route` is the page
+ * path whose files refused (the original's or a direction's, such as
+ * `/pricing-v3`); `file` is the workspace-relative file a read refused.
+ * Both are display-only, from main's own walk.
+ */
+export type DesignAdoptRefusalAt = { route?: string; file?: string };
+
+export type DesignAdoptPlanResult = { plan: DesignAdoptPlan } | ({ error: DesignAdoptRefusal } & DesignAdoptRefusalAt);
 
 export type DesignAdoptResult =
   | { adopted: { original: string; trashed: string[] }; originalFrameId: string; removed: string[]; revision: number; n: number }
-  | { error: DesignAdoptRefusal | "moved"; plan?: DesignAdoptPlan; unrestored?: string[] };
+  | ({ error: DesignAdoptRefusal | "moved"; plan?: DesignAdoptPlan; unrestored?: string[] } & DesignAdoptRefusalAt);
 import { invoke, onNotification } from "./ipc-bridge";
 import {
   APPROVAL_RULE_CHANNELS,

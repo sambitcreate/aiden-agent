@@ -49,8 +49,9 @@ type Frame = SavedFrame & { x: number; y: number; w: number; h: number };
 const picker = (p: Page) => p.getByRole("dialog", { name: "Add a page from your app" });
 const composer = (p: Page) => p.locator("textarea").first();
 const chipList = (p: Page) => p.getByRole("list", { name: "Design elements for Aiden" });
-const adoptDialog = (p: Page, n = 2) => p.getByRole("alertdialog", { name: `Adopt v${n}` });
-const toastWith = (p: Page, text: string) => p.locator("[data-sonner-toast]").filter({ hasText: text });
+// Round 1 (m3): the dialog is named by its visible title.
+const adoptDialog = (p: Page, n = 2) => p.getByRole("alertdialog", { name: `Adopt v${n} into /pricing?` });
+const toastWith = (p: Page, text: string | RegExp) => p.locator("[data-sonner-toast]").filter({ hasText: text });
 const more = (p: Page, title: string) => frameGroup(p, title).getByRole("button", { name: `More actions for ${title}` });
 
 /** Adds the route the filter narrows to through Add ▸ Page from app…, as the person would. */
@@ -121,6 +122,15 @@ async function shot(p: Page, name: string): Promise<void> {
     await p.screenshot({ path: path.join(SHOTS, `1440-directions-${name}-${scheme}.png`), animations: "disabled" });
   }
   await previewAppearance(p, null);
+}
+
+/** Holds the window "unfocused" for the updated dots' clear, so a dot stays until let go (as design-live-feedback does). */
+async function holdDots(p: Page, held: boolean): Promise<void> {
+  await p.evaluate((hold) => {
+    const doc = document as Document & { __realHasFocus?: () => boolean };
+    doc.__realHasFocus ??= doc.hasFocus.bind(doc);
+    doc.hasFocus = hold ? () => false : doc.__realHasFocus;
+  }, held);
 }
 
 async function undo(p: Page): Promise<void> {
@@ -283,15 +293,16 @@ live("A: Explore 3 directions adds a directions chip and focuses the composer; t
   await expect(composer(p)).toBeFocused();
   await waitForToastsToClear(p);
   await shot(p, "explore-chip");
-  // It sends nothing by itself.
-  await p.waitForTimeout(1_000);
-  expect(posts()).toBe(before);
 
   const prompt = "Make them bolder";
   const sent = lmStudio.enqueueToolScenario!({ prompt, calls: [], finalText: "Noted." });
   await composer(p).fill(prompt);
   await composer(p).press("Enter");
   await expect.poll(() => sent.completed, { timeout: 30_000 }).toBe(true);
+  // It sent nothing by itself: every request since the chip was added is this turn's, with the person's words in it.
+  const since = lmStudio.requests.filter((request) => request.method === "POST").slice(before);
+  expect(since.length).toBeGreaterThan(0);
+  for (const request of since) expect(sentWith([request], prompt)).not.toBe("");
   const text = sentWith(lmStudio.requests, prompt);
   expect(text).toContain("<attached-design-elements>");
   expect(text).toMatch(/"kind":\s*"directions"/u);
@@ -330,7 +341,10 @@ live("C: Adopt v2 writes v2's code into the page, sends both copies to the Trash
   live.slow();
   const { page: p, workspaceDir } = aiden;
   const pricing = await openPricing(aiden);
+  const first = await bytesOf(aiden, ORIGINAL);
   await writeDirections(aiden, pricing);
+  // The page's updated dot stays until let go, so the spec can see 4b count Adopt's own write.
+  await holdDots(p, true);
   await adoptV2(aiden, { shots: true });
   await expectAdopted(aiden);
   if (process.platform === "linux") {
@@ -343,13 +357,23 @@ live("C: Adopt v2 writes v2's code into the page, sends both copies to the Trash
   await expect(done.getByRole("button", { name: "Undo" })).toBeVisible();
   // The original is selected and the canvas has focus, so ⌘Z undoes it at once.
   await expect(p.locator(".studio-canvas")).toBeFocused();
-  if (SHOTS) {
-    // 4b's save toast for the same write can land on top of this one; the
-    // stack, hovered, shows both in each picture.
-    await p.waitForTimeout(1_500);
-    await p.locator("[data-sonner-toast]").first().hover({ force: true });
-    await shot(p, "adopted-toast");
-  }
+  await shot(p, "adopted-toast");
+  // The pointer on the toast pauses its own timer for the steps below; with one toast there's no stack to open.
+  await done.hover();
+
+  // Round 1 (M1): 4b counted the page's update from Adopt's write (its dot), and shows no "Updated" toast over Adopt's.
+  const dot = frameGroup(p, "/pricing").locator("[data-updated-dot]");
+  await expect(dot).toBeVisible({ timeout: 15_000 });
+  // Let go, the dot clears once seen for a second: past 4b's toast delay (600 ms) from the same count.
+  await holdDots(p, false);
+  await expect(dot).toHaveCount(0, { timeout: 10_000 });
+  await expect(toastWith(p, /Updated \d|frames? updated/u)).toHaveCount(0);
+  await expect(p.locator("[data-sonner-toast]")).toHaveCount(1);
+
+  // S353 end to end: the toast's own Undo puts the page and both directions back.
+  await done.getByRole("button", { name: "Undo" }).click();
+  await expectPutBack(aiden, first);
+  await expect(toastWith(p, "Put back v2's page and src/routes/pricing.tsx.")).toBeVisible();
 });
 
 live("D: ⌘Z puts the directions and the page back, ⇧⌘Z adopts again, and a frame removed by hand keeps its file", async ({ aiden }) => {
@@ -375,12 +399,25 @@ live("D: ⌘Z puts the directions and the page back, ⇧⌘Z adopts again, and a
 
   await undo(p);
   await expectPutBack(aiden, first);
+  await waitForToastsToClear(p);
   await designCanvas(p).getByRole("button", { name: "Fit to screen" }).click();
   await frameGroup(p, "/pricing-v3").click();
   await p.keyboard.press("Backspace");
   await expect.poll(async () => (await appFrames(userDataDir, "/pricing-v3")).length).toBe(0);
-  // Removing a frame never touches its file.
-  await p.waitForTimeout(1_000);
+
+  // Removing a frame never touches its file. The ledger reconciles each committed save in order on the
+  // workspace's queue, so a later reconcile that says what it did is the sync point: v2's page goes to
+  // the Trash, and ⌘Z puts it back through the same queue.
+  await frameGroup(p, "/pricing-v2").click();
+  await more(p, "/pricing-v2").click();
+  await p.getByRole("menuitem", { name: "Move page file to Trash…" }).click();
+  await p.getByRole("alertdialog", { name: "Move page file to Trash" }).getByRole("button", { name: "Move to Trash" }).click();
+  await expect.poll(() => exists(path.join(workspaceDir, V2))).toBe(false);
+  await expect(toastWith(p, `Moved ${V2} to the Trash.`)).toBeVisible();
+  await waitForToastsToClear(p);
+  await undo(p);
+  await expect(toastWith(p, `Put ${V2} back.`)).toBeVisible();
+  expect(await bytesOf(aiden, V2)).toBe(V2_BYTES);
   expect(await exists(path.join(workspaceDir, V3))).toBe(true);
   expect(await bytesOf(aiden, V3)).toBe(V3_BYTES);
 });
@@ -401,7 +438,10 @@ live("E: an undo after the page changed brings the frames back and leaves the pa
   await writeFile(path.join(workspaceDir, ORIGINAL), edited);
   await expect(inside(p, "/pricing").getByRole("heading", { name: "Pricing, edited" })).toBeVisible({ timeout: 30_000 });
   await undo(p);
-  await expect(toastWith(p, "src/routes/pricing.tsx changed since, so it was left as it is.")).toBeVisible();
+  // Round 1 (m6): the frames come back, and the toast says their files are still in the Trash.
+  await expect(
+    toastWith(p, "src/routes/pricing.tsx changed since, so it was left as it is. v2's file and any other direction files are still in the Trash."),
+  ).toBeVisible();
   await expect.poll(async () => (await appFrames(userDataDir, "/pricing-v2")).length).toBe(1);
   await expect.poll(async () => (await appFrames(userDataDir, "/pricing-v3")).length).toBe(1);
   expect(await bytesOf(aiden, ORIGINAL)).toBe(edited);
@@ -437,7 +477,8 @@ live("F: a direction whose file has another link refuses, and Ask Aiden to adopt
   const before = await snapshot();
   await openAdoptFromMore(p);
   const dialog = adoptDialog(p);
-  await expect(dialog).toContainText("This page's file is a link or not a regular file, so it was left alone.");
+  // Round 1 (m5): Adopt's own sentence, naming the direction's file main refused.
+  await expect(dialog).toContainText(`${V2} is a link or not a regular file, so Adopt can't change it.`);
   await expect(dialog.getByRole("button", { name: "Adopt v2" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   await shot(p, "refusal-ask-aiden");

@@ -125,16 +125,19 @@ export function placeAppVariant(
  * for a new group, `page-full` or `canvas-full`. A refusal leaves the
  * document as it was. The caller applies the frame's own changes (title,
  * size, label, look) first, so the placement and the fit use its new size.
+ * A frame the person placed is never moved (S370): it is refused `person`,
+ * and stays where they put it.
  */
 export function joinAppVariant(
   doc: DesignCanvas,
   original: DesignFrame,
   frameId: string,
   input: { groupId: string; createdBy: "aiden" | "person" },
-): { doc: DesignCanvas; joined: boolean } | { error: AppVariantRefusal | "not-found" } {
+): { doc: DesignCanvas; joined: boolean } | { error: AppVariantRefusal | "not-found" | "person" } {
   const frame = doc.frames.find((entry) => entry.id === frameId);
   if (!frame || frame.kind !== "app" || frame.pageId !== original.pageId) return { error: "not-found" };
   if (frame.id === original.id || frame.variantOf === original.id) return { doc, joined: false };
+  if (frame.createdBy === "person") return { error: "person" };
   if (original.locked || frame.locked) return { error: "locked" };
   const pageId = original.pageId;
   const group = original.groupId

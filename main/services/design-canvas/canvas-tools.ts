@@ -833,12 +833,13 @@ const LOCKED_MESSAGE =
   "That frame is locked, so it stays as it is. Unlock it (canvas_update_frame with locked: false) only if the person asked you to.";
 
 /** 5c (S332): why a reused frame couldn't join its original's set. */
-const JOIN_REFUSALS: Record<AppVariantRefusal | "not-found", string> = {
+const JOIN_REFUSALS: Record<AppVariantRefusal | "not-found" | "person", string> = {
   locked: "the original is locked, so this frame stays where it was.",
   "locked-group": "a group it would join or leave is locked, so it stays where it was.",
   "page-full": `the page is full (${DESIGN_CANVAS_LIMITS.framesPerPage} frames), so there's no room for the set's group.`,
   "canvas-full": `the canvas is full (${DESIGN_CANVAS_LIMITS.frames} frames), so there's no room for the set's group.`,
   "not-found": "it isn't an app frame on the original's page.",
+  person: "the person placed it, so it stays where they put it.",
 };
 
 /**

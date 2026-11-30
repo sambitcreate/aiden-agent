@@ -170,6 +170,14 @@ test("5c: joinAppVariant moves an outside /pricing-v2 frame right of the set int
   assert.ok(inside(doc.frames.find((frame) => frame.id === "g")!, moved), "the group holds it");
 });
 
+test("5c (S370): joinAppVariant never moves a frame the person placed", () => {
+  const original = appFrame("a");
+  const theirs = appFrame("d", { route: "/pricing-v2", x: 3000, y: 3000, createdBy: "person" });
+  const before = canvas(original, theirs);
+  assert.deepEqual(joinAppVariant(before, original, "d", JOIN), { error: "person" });
+  assert.deepEqual(before.frames.find((frame) => frame.id === "d"), theirs);
+});
+
 test("5c: joinAppVariant makes a new group of the given id and createdBy around the original and the joined frame when there is none", () => {
   const original = appFrame("a");
   const outside = appFrame("d", { route: "/pricing-v2", x: -2000, y: 900 });

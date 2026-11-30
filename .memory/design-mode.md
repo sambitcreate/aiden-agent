@@ -660,7 +660,7 @@ Branch `t3/design-mode-v2-p5b`, stacked on 5a (`origin/t3/design-mode-v2-p5`, me
 
 ## v2 Phase 5c: directions and Adopt (2026-11-29, built, PR pending)
 
-Branch `t3/design-mode-v2-p5c`, stacked on 5b (`origin/t3/design-mode-v2-p5b`, merged at `74d33f012`), behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`. Plan: `docs/superpowers/plans/2026-11-29-design-mode-v2-p5c-directions-adopt.md` (five review rounds, then built). Decisions: S244–S252 and S330–S369, in the spec's Phase 5c amendments; S358, S359 and S364 are unused. The deviations are in the plan's As built.
+Branch `t3/design-mode-v2-p5c`, stacked on 5b (`origin/t3/design-mode-v2-p5b`, merged at `74d33f012`), behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`. Plan: `docs/superpowers/plans/2026-11-29-design-mode-v2-p5c-directions-adopt.md` (five review rounds, then built). Decisions: S244–S252 and S330–S374, in the spec's Phase 5c amendments; S358, S359 and S364 are unused. The deviations are in the plan's As built.
 
 Where things live:
 - **What a direction is:** `renderer/shared/design-canvas/app-directions.ts` (`directionOf`, `setDirections`, `adoptCanvasChange`, `adoptLockedFrames`).
@@ -694,4 +694,4 @@ Gotchas:
 - The route walk skips symlinked route files (`no-file`). E2E F therefore uses a hard link to get the `not-regular` refusal.
 - The fixture's `App.tsx` takes route components from an eager glob, so an HMR edit that renames a page's component doesn't show. Keep the name in E2E edits.
 - More than three fitted frames land below the 25% live floor, so the spec takes the home frame off first.
-- **Open follow-up:** 4b's save feedback stacks "Updated 1 frame / Show" on top of Adopt's toast (as it does for ⌘D and the Trash), which hides Undo until hovered.
+- Code review 1: S370 (person-placed frames never join a set), S371 (a page-action write window in `app-frame-feedback.ts` stops 4b's save toast covering Adopt's Undo), S372–S374 (dialog a11y, refusals naming route or file, E2E sync points). Main m1 is deferred until `lazy-main.ts` reaches the stack (track `designCanvas:appAdopt` and drain the ledger on quit).

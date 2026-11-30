@@ -18,8 +18,13 @@ export const UNSAVED = "The canvas couldn't be saved, so nothing was changed.";
 
 export type PageActionError = DesignAppPageRefusal | "unavailable" | "not-found" | "locked" | "full" | "io";
 
-/** Why a copy, a Trash or an Adopt (5c, S249) was refused, in one plain line. */
-export function pageActionMessage(error: PageActionError, action: "copy" | "trash" | "adopt"): string {
+/**
+ * Why a copy, a Trash or an Adopt (5c, S249) was refused, in one plain line.
+ * Adopt's plan walks the original and every direction, so its sentences name
+ * the route or file main found the refusal at when it says (round 1, m5), and
+ * otherwise speak of "these" page files rather than "this page's".
+ */
+export function pageActionMessage(error: PageActionError, action: "copy" | "trash" | "adopt", at: { route?: string; file?: string } = {}): string {
   const verb = action === "copy" ? "copied" : action === "trash" ? "moved to the Trash" : "adopted";
   const adopt = action === "adopt";
   switch (error) {
@@ -28,15 +33,23 @@ export function pageActionMessage(error: PageActionError, action: "copy" | "tras
         ? "This app sets its routes in code, so this direction can't be adopted from here."
         : `This app sets its routes in code, so its page files can't be ${verb} from here.`;
     case "dynamic":
+      if (adopt) return `${at.route ?? "One of these pages"} comes from a dynamic route, so its file serves other pages too.`;
       return action === "copy"
         ? "This page comes from a dynamic route, so copying its file would copy every page it serves."
         : "This page comes from a dynamic route, so its file serves other pages too.";
     case "layout":
+      if (adopt) {
+        return at.route
+          ? `The file that makes ${at.route} is also the layout of the pages under it.`
+          : "One of these page files is also the layout of the pages under it.";
+      }
       return "This page's file is also the layout of the pages under it.";
     case "no-file":
-      return "No single file in the app makes this page.";
+      return adopt ? `No single file in the app makes ${at.route ?? "one of these pages"}.` : "No single file in the app makes this page.";
     case "several-files":
-      return "More than one file makes this page, so it isn't clear which one to use.";
+      return adopt
+        ? `More than one file makes ${at.route ?? "one of these pages"}, so it isn't clear which one to use.`
+        : "More than one file makes this page, so it isn't clear which one to use.";
     case "special-files":
       return adopt
         ? "This direction's folder has its own layout or loading files, which the page would lose."
@@ -50,13 +63,17 @@ export function pageActionMessage(error: PageActionError, action: "copy" | "tras
         ? "This direction's route path couldn't be changed safely to the page's."
         : "This page's route path couldn't be updated safely in a copy.";
     case "too-many":
-      return "This page already has copies up to -v9.";
+      return adopt ? "This page has more directions than Adopt can take at once." : "This page already has copies up to -v9.";
     case "too-large":
-      return adopt ? "These page files are too large to be adopted here." : `This page's file is too large to be ${verb} here.`;
+      if (adopt) return at.file ? `${at.file} is too large to be adopted here.` : "These page files are too large to be adopted here.";
+      return `This page's file is too large to be ${verb} here.`;
     case "not-regular":
+      if (adopt) return `${at.file ?? "One of these page files"} is a link or not a regular file, so Adopt can't change it.`;
       return "This page's file is a link or not a regular file, so it was left alone.";
     case "truncated":
-      return "This app has too many files to be sure which one makes this page.";
+      return adopt
+        ? "This app has too many files to be sure which ones make these pages."
+        : "This app has too many files to be sure which one makes this page.";
     case "read-only":
       return "This workspace can't change files, so nothing was changed.";
     case "locked":
@@ -160,6 +177,8 @@ export function pageFileMessage(outcome: DesignPageFileOutcome): string {
   const left = outcome.left ?? [];
   const extra = [
     left.length > 0 ? `${listed(left)} ${left.length === 1 ? "was" : "were"} put back.` : "",
+    // Round 1 (m6): an undo that put nothing back left every direction's file in the Trash, while the canvas shows their frames again.
+    outcome.failed === "adopt-undo" && left.length === 0 ? `${version}'s file and any other direction files are still in the Trash.` : "",
     adoptUnrestoredMessage(outcome.unrestored ?? []),
   ].filter((part) => part.length > 0);
   return [failed, ...extra].join(" ");

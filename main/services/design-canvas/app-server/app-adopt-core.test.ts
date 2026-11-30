@@ -61,10 +61,10 @@ test("a direction page with two owner files refuses several-files; one served by
   const input = (extra: string) => ({ originalPath: "/pricing", adoptedPath: "/pricing-v2", directionPaths: directions(["/pricing-v2", 2], [extra, 3]) });
   assert.deepEqual(
     adoptOwners(walkOf({ ...base, "/pricing-v3": ["src/routes/pricing-v3.tsx", "src/routes/pricing-v3.index.tsx"] }), input("/pricing-v3")),
-    { refused: "several-files" },
+    { refused: "several-files", at: "/pricing-v3" },
   );
-  assert.deepEqual(adoptOwners(walkOf({ ...base, "/[slug]": "src/routes/$slug.tsx" }), input("/pricing-v3")), { refused: "dynamic" });
-  assert.deepEqual(adoptOwners(walkOf(base, { layouts: ["/pricing-v3"] }), input("/pricing-v3")), { refused: "layout" });
+  assert.deepEqual(adoptOwners(walkOf({ ...base, "/[slug]": "src/routes/$slug.tsx" }), input("/pricing-v3")), { refused: "dynamic", at: "/pricing-v3" });
+  assert.deepEqual(adoptOwners(walkOf(base, { layouts: ["/pricing-v3"] }), input("/pricing-v3")), { refused: "layout", at: "/pricing-v3" });
   // The original's own lookup refuses the same way.
   assert.deepEqual(
     adoptOwners(walkOf({ "/pricing-v2": "src/routes/pricing-v2.tsx" }, { layouts: ["/pricing"] }), {
@@ -72,7 +72,7 @@ test("a direction page with two owner files refuses several-files; one served by
       adoptedPath: "/pricing-v2",
       directionPaths: directions(["/pricing-v2", 2]),
     }),
-    { refused: "layout" },
+    { refused: "layout", at: "/pricing" },
   );
 });
 
@@ -80,7 +80,7 @@ test("a direction page with no owner refuses no-file, even when the adopted one 
   const walk = walkOf({ "/pricing": "src/routes/pricing.tsx", "/pricing-v2": "src/routes/pricing-v2.tsx" });
   assert.deepEqual(
     adoptOwners(walk, { originalPath: "/pricing", adoptedPath: "/pricing-v2", directionPaths: directions(["/pricing-v2", 2], ["/pricing-v4", 4]) }),
-    { refused: "no-file" },
+    { refused: "no-file", at: "/pricing-v4" },
   );
 });
 
@@ -115,7 +115,7 @@ test("two directions, or a direction and the original, resolving to the same fil
   const sameAsOriginal = walkOf({ "/pricing": "src/routes/pricing.tsx", "/pricing-v2": "src/routes/pricing.tsx" });
   assert.deepEqual(
     adoptOwners(sameAsOriginal, { originalPath: "/pricing", adoptedPath: "/pricing-v2", directionPaths: directions(["/pricing-v2", 2]) }),
-    { refused: "several-files" },
+    { refused: "several-files", at: "/pricing-v2" },
   );
   const twoDirections = walkOf({ "/pricing": "src/routes/pricing.tsx", "/pricing-v2": "src/routes/pricing-v2.tsx", "/pricing-v3": "src/routes/pricing-v2.tsx" });
   assert.deepEqual(
@@ -124,20 +124,20 @@ test("two directions, or a direction and the original, resolving to the same fil
       adoptedPath: "/pricing-v2",
       directionPaths: directions(["/pricing-v2", 2], ["/pricing-v3", 3]),
     }),
-    { refused: "several-files" },
+    { refused: "several-files", at: "/pricing-v3" },
   );
   // The same page path listed twice is one file twice as well.
   const walk = walkOf({ "/pricing": "src/routes/pricing.tsx", "/pricing-v2": "src/routes/pricing-v2.tsx" });
   assert.deepEqual(
     adoptOwners(walk, { originalPath: "/pricing", adoptedPath: "/pricing-v2", directionPaths: directions(["/pricing-v2", 2], ["/pricing-v2", 2]) }),
-    { refused: "several-files" },
+    { refused: "several-files", at: "/pricing-v2" },
   );
 });
 
 test("with caseInsensitive true, Pricing-v2.tsx and pricing-v2.tsx collide; with false they don't", () => {
   const walk = walkOf({ "/pricing": "src/routes/pricing.tsx", "/pricing-v2": "src/routes/pricing-v2.tsx", "/Pricing-v2": "src/routes/Pricing-v2.tsx" });
   const input = { originalPath: "/pricing", adoptedPath: "/pricing-v2", directionPaths: directions(["/pricing-v2", 2], ["/Pricing-v2", 2]) };
-  assert.deepEqual(adoptOwners(walk, { ...input, caseInsensitive: true }), { refused: "several-files" });
+  assert.deepEqual(adoptOwners(walk, { ...input, caseInsensitive: true }), { refused: "several-files", at: "/Pricing-v2" });
   const sensitive = adoptOwners(walk, { ...input, caseInsensitive: false });
   assert.ok(!("refused" in sensitive));
   assert.deepEqual(
@@ -147,7 +147,7 @@ test("with caseInsensitive true, Pricing-v2.tsx and pricing-v2.tsx collide; with
   // The original collides under case-folding too.
   const original = walkOf({ "/pricing": "src/routes/pricing.tsx", "/pricing-v2": "src/routes/PRICING.tsx" });
   const one = { originalPath: "/pricing", adoptedPath: "/pricing-v2", directionPaths: directions(["/pricing-v2", 2]) };
-  assert.deepEqual(adoptOwners(original, { ...one, caseInsensitive: true }), { refused: "several-files" });
+  assert.deepEqual(adoptOwners(original, { ...one, caseInsensitive: true }), { refused: "several-files", at: "/pricing-v2" });
   assert.ok(!("refused" in adoptOwners(original, { ...one, caseInsensitive: false })));
 });
 

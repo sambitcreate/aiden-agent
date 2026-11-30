@@ -27,6 +27,7 @@ import {
   Popover,
   PopoverAnchor,
   PopoverContent,
+  toast,
 } from "../components/ui";
 import { returnFocus } from "../lib/focus-return";
 import { focusRegionEntry } from "../lib/focus-regions";
@@ -234,14 +235,28 @@ export const ADOPT_LOCKED_REASON = "Unlock the frames first";
 export type AppMoreAdopt = { state: AdoptState } & Pick<AppAdopt, "confirmAdopt" | "askAidenToAdopt" | "closeAdopt">;
 
 /**
- * The body of the Adopt confirmation (S246, S343): a status line while main
- * checks the files, then the plan in plain words, or the refusal and Ask
- * Aiden to adopt. Cancel is there in every state, so it keeps focus from
- * checking to ready.
+ * The Adopt dialog's title (round 1, m3): what is being confirmed, such as
+ * "Adopt v2 into /pricing?". The number and the route come from main's plan,
+ * else from the direction on the canvas; an unknown number isn't made up (n3).
+ */
+function adoptTitle(n: number | undefined, originalRoute: string | undefined): string {
+  if (n === undefined) return originalRoute ? `Adopt a direction into ${originalRoute}?` : "Adopt this direction?";
+  return originalRoute ? `Adopt v${n} into ${originalRoute}?` : `Adopt v${n}?`;
+}
+
+/**
+ * The body of the Adopt confirmation (S246, S343): its title, a status line
+ * while main checks the files, then the plan in plain words, or the refusal
+ * and Ask Aiden to adopt. Cancel is there in every state, so it keeps focus
+ * from checking to ready. The text sits in one polite live region that stays
+ * mounted from checking to ready or refused, so what arrives is said once
+ * (round 1, m3).
  */
 function AdoptDialogBody({
   state,
-  route,
+  title,
+  titleId,
+  originalRoute,
   textId,
   cancel,
   onConfirm,
@@ -249,7 +264,10 @@ function AdoptDialogBody({
   onCancel,
 }: {
   state: NonNullable<AdoptState>;
-  route: string;
+  title: string;
+  titleId: string;
+  /** The original's route as the canvas shows it, for a plan without one (n2). */
+  originalRoute: string | undefined;
   textId: string;
   cancel: React.RefObject<HTMLButtonElement | null>;
   onConfirm(): void;
@@ -258,18 +276,20 @@ function AdoptDialogBody({
 }) {
   const plan = state.status === "ready" || state.status === "adopting" ? state.plan : null;
   const directions = plan?.trashed ?? [];
+  const viewsOf = plan?.original.route || originalRoute;
   return (
     <div className="flex flex-col gap-3">
-      <div id={textId} className="flex flex-col gap-2 text-regular text-primary">
+      <h2 id={titleId} className="break-words text-strong font-medium text-primary">
+        {title}
+      </h2>
+      <div id={textId} aria-live="polite" className="flex flex-col gap-2 text-regular text-primary">
         {state.status === "checking" ? (
-          <p role="status" className="text-secondary">
-            Checking the page files…
-          </p>
+          <p className="text-secondary">Checking the page files…</p>
         ) : state.status === "refused" ? (
-          <p>{adoptMessage(state.error)}</p>
+          <p>{adoptMessage(state.error, state.at)}</p>
         ) : plan ? (
           <>
-            {state.status === "ready" && state.changed ? <p role="status">The page's files changed. Check the list again.</p> : null}
+            {state.status === "ready" && state.changed ? <p>The page's files changed. Check the list again.</p> : null}
             <p>
               <span className="break-all text-secondary">{plan.original.file}</span>
               {` gets v${plan.n}'s code.`}
@@ -286,7 +306,7 @@ function AdoptDialogBody({
             </div>
             <p>
               {`${plan.frames === 1 ? "1 frame leaves" : `${plan.frames} frames leave`} the canvas.`}
-              {plan.views > 0 ? ` Views of ${plan.original.route || route} stay.` : null}
+              {plan.views > 0 && viewsOf ? ` Views of ${viewsOf} stay.` : null}
             </p>
             <p>You can undo this.</p>
           </>
@@ -353,8 +373,11 @@ export function AppMoreMenu({
    * once the menu has closed (the open menu hides the rest of the window).
    */
   onExplore?(): boolean;
-  /** 5c (S246): opens Adopt for this direction; left out (or no `direction`), no item. */
-  onAdopt?(opener: AdoptOpener): void;
+  /**
+   * 5c (S246): opens Adopt for this direction; left out (or no `direction`),
+   * no item. Answers whether a dialog opened or took focus (round 1, m1).
+   */
+  onAdopt?(opener: AdoptOpener): boolean;
   adopt?: AppMoreAdopt;
   /** 5c (S345): set when this frame is a direction. */
   direction?: AppDirectionInfo | null;
@@ -381,6 +404,7 @@ export function AppMoreMenu({
   };
   const route = frame.route ?? "/";
   const textId = React.useId();
+  const titleId = React.useId();
   const adoptState = adopt?.state ?? null;
   const ownAdopt = adoptState !== null && adoptState.frameId === frame.id ? adoptState : null;
   // S348: from More, only once the menu has closed (`layer`); from the header, at once.
@@ -421,7 +445,9 @@ export function AppMoreMenu({
     }),
     [],
   );
-  const adoptN = ownAdopt && "plan" in ownAdopt ? ownAdopt.plan.n : (direction?.n ?? 2);
+  const adoptPlan = ownAdopt && "plan" in ownAdopt ? ownAdopt.plan : null;
+  const adoptOriginalRoute = adoptPlan?.original.route || direction?.originalRoute;
+  const adoptHeading = adoptTitle(adoptPlan?.n ?? direction?.n, adoptOriginalRoute);
   return (
     <Popover
       open={popoverOpen}
@@ -444,8 +470,12 @@ export function AppMoreMenu({
           onCloseAutoFocus={(event) => {
             if (toComposer.current) {
               toComposer.current = false;
-              event.preventDefault();
-              focusRegionEntry("composer")?.focus();
+              // Round 1 (m2): with no composer on screen (the chat panel closed), Radix returns focus to More.
+              const composer = focusRegionEntry("composer");
+              if (composer) {
+                event.preventDefault();
+                composer.focus();
+              }
               return;
             }
             const next = opening.current;
@@ -481,13 +511,21 @@ export function AppMoreMenu({
           ) : null}
           {onAdopt && direction ? (
             <DropdownMenuItem
-              disabled={direction.locked}
-              className="flex-col items-start gap-0"
-              onSelect={() => {
+              // Round 1 (m4): still reachable by the arrow keys, so a keyboard or screen reader learns why it's off.
+              aria-disabled={direction.locked || undefined}
+              className="flex-col items-start gap-0 aria-disabled:opacity-45"
+              onSelect={(event) => {
+                if (direction.locked) {
+                  // The menu stays open; the toast's live region is left out of the modal menu's hiding.
+                  event.preventDefault();
+                  toast(adoptMessage("locked"));
+                  return;
+                }
                 // The ticket is taken now, in openAdopt; the popover mounts once the menu has closed.
+                // When nothing opened (m1), the menu returns focus to More as usual.
+                if (!onAdopt("menu")) return;
                 adoptOpener.current = "menu";
                 open("adopt");
-                onAdopt("menu");
               }}
             >
               <span>{`Adopt v${direction.n}…`}</span>
@@ -519,7 +557,9 @@ export function AppMoreMenu({
       </DropdownMenu>
       <PopoverContent
         role={kind === "trash" || kind === "adopt" ? "alertdialog" : "dialog"}
-        aria-label={kind === "adopt" ? `Adopt v${adoptN}` : kind === "trash" ? "Move page file to Trash" : "Add view at width"}
+        // Round 1 (m3): Adopt is named by its visible title.
+        aria-label={kind === "adopt" ? undefined : kind === "trash" ? "Move page file to Trash" : "Add view at width"}
+        aria-labelledby={kind === "adopt" ? titleId : undefined}
         aria-describedby={kind === "trash" || kind === "adopt" ? textId : undefined}
         align="end"
         className={kind === "adopt" ? "w-80 p-3" : kind === "trash" ? "w-72 p-3" : "w-auto p-3"}
@@ -527,6 +567,11 @@ export function AppMoreMenu({
           if (kind !== "trash" && kind !== "adopt") return;
           event.preventDefault();
           cancel.current?.focus();
+        }}
+        onInteractOutside={(event) => {
+          // Round 1 (n6): the header's Adopt button, pressed while its own dialog is open, keeps it open; its click only focuses it.
+          const header = headerTrigger?.current;
+          if (kind === "adopt" && header && event.target instanceof Node && header.contains(event.target)) event.preventDefault();
         }}
         onCloseAutoFocus={(event) => {
           // Round 5: read and reset both signals first, so a later open never reuses a dirty one.
@@ -546,7 +591,9 @@ export function AppMoreMenu({
         {kind === "adopt" && ownAdopt ? (
           <AdoptDialogBody
             state={ownAdopt}
-            route={route}
+            title={adoptHeading}
+            titleId={titleId}
+            originalRoute={adoptOriginalRoute}
             textId={textId}
             cancel={cancel}
             onCancel={() => adopt?.closeAdopt()}

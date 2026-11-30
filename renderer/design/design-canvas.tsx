@@ -20,7 +20,7 @@ import { keepMeasure, removeMeasure, type KeepMeasureResult } from "../shared/de
 import type { DesignExportFormat } from "../shared/design-canvas/frame-export";
 import { presentationOrder } from "../shared/design-canvas/presentation";
 import { containerAt, regroupFrames } from "../shared/design-canvas/drawing";
-import { DESIGN_CANVAS_LIMITS, framesOnPage, isDesignContainer, withoutStylesFrames } from "../shared/design-canvas/schema";
+import { DESIGN_CANVAS_LIMITS, emptyDesignCanvas, framesOnPage, isDesignContainer, withoutStylesFrames } from "../shared/design-canvas/schema";
 import type { DesignCanvas as CanvasDocument, DesignConnectorEnd, DesignFrame } from "../shared/design-canvas/schema";
 import {
   applyNodeChanges,
@@ -173,6 +173,34 @@ function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>) {
 
 function basename(path: string) {
   return path.slice(path.lastIndexOf("/") + 1) || path;
+}
+
+const NO_DIRECTIONS: ReadonlyMap<string, AppDirectionInfo> = new Map();
+
+/**
+ * 5c (S345, round 1 n5): each direction frame's number, its original's route,
+ * and whether Adopt is off for a lock (S249's 4). A set's lock check runs
+ * once for all its directions.
+ */
+function directionInfoMap(frames: readonly DesignFrame[], designLive: boolean): ReadonlyMap<string, AppDirectionInfo> {
+  if (!designLive || !frames.some((frame) => frame.variantOf !== undefined)) return NO_DIRECTIONS;
+  const doc: CanvasDocument = { ...emptyDesignCanvas(), frames: [...frames] };
+  const infos = new Map<string, AppDirectionInfo>();
+  const lockedSets = new Map<string, boolean>();
+  for (const frame of frames) {
+    if (frame.variantOf === undefined) continue;
+    const found = directionOf(doc, frame.id);
+    if (!found || found.original.route === undefined) continue;
+    const original = found.original;
+    let locked = lockedSets.get(original.id);
+    if (locked === undefined) {
+      const appRoot = original.appRoot ?? ".";
+      locked = adoptLockedFrames(doc, { originalId: original.id, appRoot, directionPaths: setDirections(doc, original).paths }).length > 0;
+      lockedSets.set(original.id, locked);
+    }
+    infos.set(frame.id, { n: found.n, originalRoute: original.route!, locked });
+  }
+  return infos;
 }
 
 const EXPORT_ERRORS = {
@@ -652,17 +680,9 @@ function LoadedDesignCanvas({
     [pageActions.trashing, adopt.dimming],
   );
   // S345: what a frame is as a direction, and whether Adopt is off for a lock (S249's 4), from the document on screen.
-  const directionInfo = React.useCallback(
-    (frameId: string): AppDirectionInfo | null => {
-      if (!designLive) return null;
-      const found = directionOf(doc, frameId);
-      if (!found || found.original.route === undefined) return null;
-      const appRoot = found.original.appRoot ?? ".";
-      const locked = adoptLockedFrames(doc, { originalId: found.original.id, appRoot, directionPaths: setDirections(doc, found.original).paths });
-      return { n: found.n, originalRoute: found.original.route, locked: locked.length > 0 };
-    },
-    [designLive, doc],
-  );
+  // Round 1 (n5): worked out once per frame list, so a save's revision bump re-renders no node.
+  const directionInfos = React.useMemo(() => directionInfoMap(doc.frames, designLive), [doc.frames, designLive]);
+  const directionInfo = React.useCallback((frameId: string): AppDirectionInfo | null => directionInfos.get(frameId) ?? null, [directionInfos]);
   // S244: Explore 3 directions adds a chip; More then puts focus in the composer. It sends nothing.
   const exploreDirections = React.useCallback(
     (frameId: string) => {

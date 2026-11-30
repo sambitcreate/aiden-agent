@@ -13,7 +13,7 @@ import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-c
 import type { AppBridgeCommand } from "../shared/design-canvas/app-bridge-messages";
 import { DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, DESIGN_APP_SAVED_CHANNEL, type DesignAppSaved } from "../shared/design-canvas/app-saved";
 import type { DesignFrame } from "../shared/design-canvas/schema";
-import { frameFeedback, noteFrameSignal, notePageError, resetFrameFeedbackForTests } from "./app-frame-feedback";
+import { frameFeedback, noteFrameSignal, notePageActionWrite, notePageError, resetFrameFeedbackForTests } from "./app-frame-feedback";
 import { deliverFrameReply, registerFrameProbe } from "./frame-probe";
 import type { DesignAppStatus, DesignAppsSnapshot } from "../shared/design-app";
 import { resetDesignAppChipForTests } from "./design-app-chip";
@@ -76,8 +76,8 @@ function stand(frameId: string, changed: boolean | null = false): AppBridgeComma
   return posted;
 }
 
-function Feedback({ frames, live, fit }: { frames: DesignFrame[]; live: string[]; fit(ids: readonly string[]): void }) {
-  useAppSaveFeedback({ chatId: "chat-1", workspaceId: "ws-1", pageFrames: frames, live: new Set(live), fit, now: () => clock });
+function Feedback({ frames, live, fit, workspaceId = "ws-1" }: { frames: DesignFrame[]; live: string[]; fit(ids: readonly string[]): void; workspaceId?: string }) {
+  useAppSaveFeedback({ chatId: "chat-1", workspaceId, pageFrames: frames, live: new Set(live), fit, now: () => clock });
   return null;
 }
 
@@ -262,6 +262,43 @@ test("a second save replaces the toast by id", async () => {
   });
   await waitFor(() => assert.match(toastText()[0] ?? "", /App\.tsx saved · 1 frame updated/u));
   assert.equal(toastText().length, 1);
+});
+
+test("5c round 1 (M1): a save inside a page action's write window marks its frame but shows no toast; a save after the window toasts", async () => {
+  stand("f1", null);
+  stand("f2", null);
+  // A second workspace's canvas, whose toast has its own id: its save, counted just after, shows when the first one's would have.
+  render(
+    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}>
+      <Feedback frames={[frame("f1")]} live={["f1"]} fit={() => undefined} />
+      <Feedback workspaceId="ws-2" frames={[frame("f2")]} live={["f2"]} fit={() => undefined} />
+      <Toaster />
+    </AppCapabilitiesProvider>,
+  );
+  // Adopt notes its write window at the click, on the same clock as the saves.
+  notePageActionWrite("ws-1", ".", clock - 100, clock + 1000);
+  save({ own: { name: "pricing.tsx", count: 1 } });
+  act(() => {
+    clock += 10;
+    noteFrameSignal("f1", "hmr", clock);
+  });
+  save({ workspaceId: "ws-2" });
+  act(() => {
+    clock += 10;
+    noteFrameSignal("f2", "hmr", clock);
+  });
+  await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
+  assert.equal(toastText().length, 1, "only the other workspace's save toasts");
+  assert.equal(frameFeedback("f1").updated, true, "the page action's frame counts and gets its dot");
+
+  // The window has ended: the next save of the app is told as before.
+  clock += 6000;
+  save({ own: { name: "App.tsx", count: 1 } });
+  act(() => {
+    clock += 10;
+    noteFrameSignal("f1", "hmr", clock);
+  });
+  await waitFor(() => assert.ok(toastText().some((text) => /App\.tsx saved · 1 frame updated/u.test(text))));
 });
 
 test("Show fits exactly the counted frames", async () => {

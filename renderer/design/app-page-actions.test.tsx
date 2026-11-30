@@ -210,6 +210,13 @@ test("5c: adopt-undo and adopt-redo outcomes toast in their own chat only, with 
     left: ["src/routes/pricing-v2.tsx", "src/routes/pricing-v3.tsx"],
   });
   assert.ok(await screen.findByText("src/routes/pricing.tsx couldn't be put back. src/routes/pricing-v2.tsx and src/routes/pricing-v3.tsx were put back."));
+  // Round 1 (m6): an undo that put nothing back says the directions' files are still in the Trash, as their frames come back.
+  outcome({ chatId: "chat-1", file: "src/routes/pricing.tsx", n: 2, failed: "adopt-undo", reason: "changed" });
+  assert.ok(
+    await screen.findByText(
+      "src/routes/pricing.tsx changed since, so it was left as it is. v2's file and any other direction files are still in the Trash.",
+    ),
+  );
   outcome({ chatId: "chat-1", file: "src/routes/pricing-v3.tsx", n: 2, failed: "adopt-undo", reason: "exists", left: ["src/routes/pricing-v2.tsx"] });
   assert.ok(await screen.findByText("Something is already at src/routes/pricing-v3.tsx, so it wasn't put back. src/routes/pricing-v2.tsx was put back."));
   outcome({ chatId: "chat-1", file: "src/routes/pricing-v2.tsx", n: 2, failed: "adopt-redo", reason: "changed" });

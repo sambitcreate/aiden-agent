@@ -525,6 +525,27 @@ test("on Linux, the held folder renamed away and replaced by another folder betw
   assert.deepEqual([await readFile(path.join(root, "src/routes/pricing.tsx"), "utf8"), await readFile(path.join(root, "src/routes-aside/pricing.tsx"), "utf8")], ["theirs", "held"]);
 });
 
+test("a file renamed away between open and write answers touched: false, and neither the moved file nor a new one at its path changes", { skip: DESKTOP_ONLY }, async (t) => {
+  const root = await workspace(t, { "src/routes/pricing.tsx": "held" });
+  const handle = await opened(root, "src/routes/pricing.tsx", {
+    race: {
+      beforeWrite: async () => {
+        await rename(path.join(root, "src/routes/pricing.tsx"), path.join(root, "src/routes/pricing.old.tsx"));
+        await writeFile(path.join(root, "src/routes/pricing.tsx"), "theirs");
+      },
+    },
+  });
+  try {
+    const written = await handle.write(Buffer.from("adopted"));
+    assert.equal(written.ok, false);
+    assert.ok(!written.ok && written.touched === false);
+  } finally {
+    await handle.close();
+  }
+  // check-aiden-rules: allow no-source-grep-test reads files in a temp workspace, not Aiden source
+  assert.deepEqual([await readFile(path.join(root, "src/routes/pricing.tsx"), "utf8"), await readFile(path.join(root, "src/routes/pricing.old.tsx"), "utf8")], ["theirs", "held"]);
+});
+
 test("a platform other than darwin and linux is unavailable", async (t) => {
   const root = await workspace(t, { "a.tsx": "a" });
   for (const platform of ["win32", "freebsd"] as const) {

@@ -13,9 +13,11 @@ import {
   markFrameUpdated,
   noteFrameSignal,
   noteLoadFailed,
+  notePageActionWrite,
   notePageError,
   noteServerState,
   onFrameSignal,
+  pageActionWrote,
   resetFrameFeedbackForTests,
   subscribeFrameFeedback,
 } from "./app-frame-feedback";
@@ -157,4 +159,21 @@ test("a flood of repeat page errors tells listeners a few times a second, while 
   } finally {
     off();
   }
+});
+
+test("5c round 1 (M1): a page action's write window holds saves of its app only, ends where its reply sets it, and goes when cleared", () => {
+  const first = notePageActionWrite("ws-1", ".", 1000, 70_000);
+  assert.equal(pageActionWrote("ws-1", ".", 999), false, "before the click");
+  assert.equal(pageActionWrote("ws-1", ".", 1500), true);
+  assert.equal(pageActionWrote("ws-1", "web", 1500), false, "another app of the workspace");
+  assert.equal(pageActionWrote("ws-2", ".", 1500), false, "another workspace");
+  first.setUntil(7000);
+  assert.equal(pageActionWrote("ws-1", ".", 6999), true);
+  assert.equal(pageActionWrote("ws-1", ".", 7001), false, "after the reply's window");
+  // A second action on the same app keeps its own window when the first is cleared.
+  const second = notePageActionWrite("ws-1", ".", 2000, 9000);
+  first.clear();
+  assert.equal(pageActionWrote("ws-1", ".", 8000), true);
+  second.clear();
+  assert.equal(pageActionWrote("ws-1", ".", 8000), false);
 });
