@@ -136,6 +136,12 @@ export interface ChatApplicationDependencies {
   /** Forgets the person's "Not now" on Aiden's design mode card once they open design mode themselves. */
   designModeConsent?: { forgetDecline(chatId: string): void };
   /**
+   * Tracks chat mutations that may reach Design canvas cleanup, carry, or entry
+   * placement from admission through settlement so shutdown waits before
+   * deciding whether `designCanvasViews` needs a final flush.
+   */
+  trackDesignOperation?<T>(work: () => Promise<T>): Promise<T>;
+  /**
    * Runs once design mode turns on: puts the HTML pages this chat's earlier
    * replies wrote on an empty canvas. Never awaited by the switch.
    */
@@ -221,6 +227,8 @@ function chatDeletionSettlement(
 }
 
 export function createChatApplicationService(deps: ChatApplicationDependencies) {
+  const trackDesignOperation = <T>(work: () => Promise<T>): Promise<T> =>
+    deps.trackDesignOperation ? deps.trackDesignOperation(work) : work();
   const getChatWithReferences = (chatId: string) =>
     deps.chatStore.getWithImageReferences
       ? deps.chatStore.getWithImageReferences(chatId)
@@ -398,73 +406,77 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
      * folder. Turning it off is always allowed. A running reply is not
      * affected, because design mode only changes the layout.
      */
-    async setDesignMode(chatId: string, enabled: boolean, options: ChatApplicationMutationOptions = {}) {
-      let turnedOn = false;
-      let workspaceRoot: string | undefined;
-      const updated = await deps.chatStore.setDesignMode(chatId, enabled, async (chat) => {
-        assertRenameAllowedFromChat(chat, options);
-        await options.assertCurrent?.(chat);
-        if (!enabled) return;
-        const workspace = await deps.configStore.getWorkspace(persistedChatWorkspaceId(chat.workspaceId));
-        if (!workspace || (!workspace.folderPath && workspace.noWorkspace !== true)) {
-          throw new ChatStoreError("design-mode-unavailable", DESIGN_MODE_UNAVAILABLE_MESSAGE);
-        }
-        turnedOn = chat.designMode !== true;
-        workspaceRoot = workspace.folderPath;
-      });
-      if (!enabled) deps.designGrants?.revokeChat(chatId);
-      else deps.designModeConsent?.forgetDecline(chatId);
-      if (turnedOn && workspaceRoot && deps.designPagesOnEntry) {
-        void deps.designPagesOnEntry(updated, workspaceRoot).catch((error) => {
-          deps.logError("design", "Could not put earlier pages on the design canvas.", error);
+    setDesignMode(chatId: string, enabled: boolean, options: ChatApplicationMutationOptions = {}) {
+      return trackDesignOperation(async () => {
+        let turnedOn = false;
+        let workspaceRoot: string | undefined;
+        const updated = await deps.chatStore.setDesignMode(chatId, enabled, async (chat) => {
+          assertRenameAllowedFromChat(chat, options);
+          await options.assertCurrent?.(chat);
+          if (!enabled) return;
+          const workspace = await deps.configStore.getWorkspace(persistedChatWorkspaceId(chat.workspaceId));
+          if (!workspace || (!workspace.folderPath && workspace.noWorkspace !== true)) {
+            throw new ChatStoreError("design-mode-unavailable", DESIGN_MODE_UNAVAILABLE_MESSAGE);
+          }
+          turnedOn = chat.designMode !== true;
+          workspaceRoot = workspace.folderPath;
         });
-      }
-      return chatForRenderer(updated);
+        if (!enabled) deps.designGrants?.revokeChat(chatId);
+        else deps.designModeConsent?.forgetDecline(chatId);
+        if (turnedOn && workspaceRoot && deps.designPagesOnEntry) {
+          void deps.designPagesOnEntry(updated, workspaceRoot).catch((error) => {
+            deps.logError("design", "Could not put earlier pages on the design canvas.", error);
+          });
+        }
+        return chatForRenderer(updated);
+      });
     },
 
-    async moveEmptyToWorkspace(
+    moveEmptyToWorkspace(
       chatId: string,
       workspaceId: string,
       options: ChatApplicationMutationOptions = {},
     ) {
-      const finishMove = deps.llmClient.beginChatWorkspaceChange(chatId);
-      if (!finishMove) {
-        throw new Error("Finish or stop the current response before changing workspaces.");
-      }
-      let finishFollowThroughMove: (() => void) | undefined;
-      try {
-        finishFollowThroughMove = await deps.followThrough?.beginMove?.(chatId);
-        const current = await getChatWithReferences(chatId);
-        if (!current) throw new Error(`Chat ${chatId} not found`);
-        if (current.botId) {
-          throw new Error("Bot conversations stay in their Aiden-managed folder.");
+      return trackDesignOperation(async () => {
+        const finishMove = deps.llmClient.beginChatWorkspaceChange(chatId);
+        if (!finishMove) {
+          throw new Error("Finish or stop the current response before changing workspaces.");
         }
-        if (!(await deps.configStore.getWorkspace(workspaceId))) {
-          throw new Error(`Workspace ${workspaceId} not found.`);
+        let finishFollowThroughMove: (() => void) | undefined;
+        try {
+          finishFollowThroughMove = await deps.followThrough?.beginMove?.(chatId);
+          const current = await getChatWithReferences(chatId);
+          if (!current) throw new Error(`Chat ${chatId} not found`);
+          if (current.botId) {
+            throw new Error("Bot conversations stay in their Aiden-managed folder.");
+          }
+          if (!(await deps.configStore.getWorkspace(workspaceId))) {
+            throw new Error(`Workspace ${workspaceId} not found.`);
+          }
+          const moved = await deps.chatStore.moveEmptyChatToWorkspace(
+            chatId,
+            workspaceId,
+            async (chat) => {
+              if (chat.botId) {
+                throw new Error("Bot conversations stay in their Aiden-managed folder.");
+              }
+              await options.assertCurrent?.(chat);
+            },
+          );
+          // A grant names the old workspace root; the canvas asks again for the new one.
+          deps.designGrants?.revokeChat(chatId);
+          // The chat's view and comments on the old workspace's canvas are no one's now.
+          await deps.designCanvasCleanup
+            ?.forgetChat(chatId, persistedChatWorkspaceId(current.workspaceId))
+            .catch((error: unknown) => {
+              deps.logError("design", "Could not clear the chat's view of its old workspace's canvas.", error);
+            });
+          return chatForRenderer(moved);
+        } finally {
+          finishFollowThroughMove?.();
+          finishMove();
         }
-        const moved = await deps.chatStore.moveEmptyChatToWorkspace(
-          chatId,
-          workspaceId,
-          async (chat) => {
-            if (chat.botId) {
-              throw new Error("Bot conversations stay in their Aiden-managed folder.");
-            }
-            await options.assertCurrent?.(chat);
-          },
-        );
-        // A grant names the old workspace root; the canvas asks again for the new one.
-        deps.designGrants?.revokeChat(chatId);
-        // The chat's view and comments on the old workspace's canvas are no one's now.
-        await deps.designCanvasCleanup
-          ?.forgetChat(chatId, persistedChatWorkspaceId(current.workspaceId))
-          .catch((error: unknown) => {
-            deps.logError("design", "Could not clear the chat's view of its old workspace's canvas.", error);
-          });
-        return chatForRenderer(moved);
-      } finally {
-        finishFollowThroughMove?.();
-        finishMove();
-      }
+      });
     },
 
     /** Promote an ephemeral floating chat into a durable No workspace chat. */
@@ -521,7 +533,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
      * context boundary, invalidating workspace-bound caches, and releasing the
      * old hidden No workspace folder.
      */
-    async attachToWorkspace(
+    attachToWorkspace(
       chatId: string,
       targetWorkspaceId: string,
       options: ChatApplicationMutationOptions & {
@@ -529,6 +541,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         owner?: ChatApplicationOwner;
       } = {},
     ): Promise<AttachToWorkspaceResult<Chat>> {
+      return trackDesignOperation(async () => {
       if (!deps.chatStore.attachChatToWorkspace) {
         throw new Error("Attaching chats to a workspace is not available.");
       }
@@ -734,6 +747,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         finishFollowThroughMove?.();
         finishMove();
       }
+      });
     },
 
     /** Startup cleanup: remove any unpromoted ephemeral chats left over from a prior run/crash. */
@@ -752,10 +766,11 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
       return swept;
     },
 
-    async remove(
+    remove(
       chatId: string,
       options: ChatApplicationMutationOptions = {},
     ): Promise<void> {
+      return trackDesignOperation(async () => {
       if (options.rejectFeatureOwned) {
         // Refuse before the deletion window opens, so a live design run never sees
         // its chat as deleting. A chat's owner never changes, so this cannot race
@@ -903,6 +918,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           finishDeletion();
         }
       }
+      });
     },
   };
 }

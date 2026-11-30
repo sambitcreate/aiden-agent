@@ -2879,33 +2879,35 @@ if (!ownsSingleInstanceLock) {
         logger.warn("background-jobs", "Could not finish recovery of prior-session processes.", error);
         return false;
       });
-      await reconcilePendingChatDeletions(subagentRunStore, async (chatId) => {
-        await toolOutputStore.deleteByChat(chatId);
-        if (displayImageArtifactAvailability.available) {
-          await displayImageArtifactStore.deleteChat(chatId);
-        }
-        if (generativeUiArtifactAvailability.available) {
-          await generativeUiArtifactStore.deleteChat(chatId);
-        }
-        await piRuntimeEffectStore.deleteChat(chatId);
-        await piCompactionSessionStore.deleteChat(chatId);
-        // The chat's comments and view leave its workspace's canvas, which stays.
-        const meta = await chatStore.getMeta(chatId);
-        const [, { forgetChatInboxState }] = await Promise.all([
-          meta
-            ? designCanvasLoader.run(({ designCanvasChatCleanup }) =>
-                designCanvasChatCleanup.forgetChat(chatId, persistedChatWorkspaceId(meta.workspaceId)),
-              )
-            : Promise.resolve(),
-          chatInboxForgetModule.load(),
-        ]);
-        await chatStore.remove(chatId);
-        // The same Inbox cleanup the live delete runs: no snooze or pin is left
-        // behind for a chat whose delete a crash cut short.
-        await forgetChatInboxState({ readMarkers: chatReadMarkers, triage: chatTriage }, chatId, (area, message, error) =>
-          logger.warn(area, message, error),
-        );
-      });
+      await reconcilePendingChatDeletions(subagentRunStore, (chatId) =>
+        designCanvasLoader.track(async () => {
+          await toolOutputStore.deleteByChat(chatId);
+          if (displayImageArtifactAvailability.available) {
+            await displayImageArtifactStore.deleteChat(chatId);
+          }
+          if (generativeUiArtifactAvailability.available) {
+            await generativeUiArtifactStore.deleteChat(chatId);
+          }
+          await piRuntimeEffectStore.deleteChat(chatId);
+          await piCompactionSessionStore.deleteChat(chatId);
+          // The chat's comments and view leave its workspace's canvas, which stays.
+          const meta = await chatStore.getMeta(chatId);
+          const [, { forgetChatInboxState }] = await Promise.all([
+            meta
+              ? designCanvasLoader.run(({ designCanvasChatCleanup }) =>
+                  designCanvasChatCleanup.forgetChat(chatId, persistedChatWorkspaceId(meta.workspaceId)),
+                )
+              : Promise.resolve(),
+            chatInboxForgetModule.load(),
+          ]);
+          await chatStore.remove(chatId);
+          // The same Inbox cleanup the live delete runs: no snooze or pin is left
+          // behind for a chat whose delete a crash cut short.
+          await forgetChatInboxState({ readMarkers: chatReadMarkers, triage: chatTriage }, chatId, (area, message, error) =>
+            logger.warn(area, message, error),
+          );
+        }),
+      );
       // Sweep any temporary floating chats left over from a prior crash, then
       // prepare No workspace folders before any renderer draft exists.
       const [{ chatApplicationService }, { workspaceApplicationService }] = await Promise.all([
@@ -3059,15 +3061,16 @@ if (!ownsSingleInstanceLock) {
             managed.worktreeInode,
           );
         },
-        removeWorkspaceRecord: async (workspaceId) => {
-          await configStore.removeWorkspace(workspaceId);
-          // Artifacts first, so a design-canvas load failure never leaves them behind.
-          const { removeWorkspaceArtifacts } = await workspaceArtifactsModule.load();
-          await removeWorkspaceArtifacts(workspaceId);
-          await designCanvasLoader.run(({ removeDesignCanvasWorkspace }) =>
-            removeDesignCanvasWorkspace(workspaceId),
-          );
-        },
+        removeWorkspaceRecord: (workspaceId) =>
+          designCanvasLoader.track(async () => {
+            await configStore.removeWorkspace(workspaceId);
+            // Artifacts first, so a design-canvas load failure never leaves them behind.
+            const { removeWorkspaceArtifacts } = await workspaceArtifactsModule.load();
+            await removeWorkspaceArtifacts(workspaceId);
+            await designCanvasLoader.run(({ removeDesignCanvasWorkspace }) =>
+              removeDesignCanvasWorkspace(workspaceId),
+            );
+          }),
         finalizeDeletion: async (workspace) => {
           const managed = workspace.managedWorktree!;
           await gitFinalizeManagedWorktreeDeletion(

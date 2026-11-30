@@ -132,6 +132,8 @@ export interface WorkspaceWorktreeApplicationDependencies {
   removeWorkspace(workspaceId: string): Promise<void>;
   /** Ends aiden-design grants that serve a removed worktree's folder. */
   designGrants?: { revokeRoot(workspaceRoot: string): void };
+  /** Tracks managed worktree removals from admission through settlement so shutdown waits before flushing design views. */
+  trackDesignOperation?<T>(work: () => Promise<T>): Promise<T>;
   beginWorkspaceMutation(workspaceId: string): () => void;
   workspaceIsChanging(workspaceId: string): boolean;
   cancelWorkspaceOperations(workspaceId: string, exceptSignal: AbortSignal): Promise<void>;
@@ -542,12 +544,14 @@ export function createWorkspaceWorktreeApplicationService(
       rollbackOwnedWorktree(resolved.folderPath, attempt.branch, attempt.ownershipToken, attempt.baseCommit));
   };
 
-  const remove = async (
+  const remove = (
     owner: WorkspaceOperationDocumentOwner,
     workspaceId: string,
     validateWorkspace: (workspace: Workspace) => void = () => undefined,
     options?: { force?: boolean },
-  ): Promise<GitDeleteWorktreeResult> => dependencies.environment.runRecord(
+  ): Promise<GitDeleteWorktreeResult> => {
+    const track = dependencies.trackDesignOperation ?? (<T>(work: () => Promise<T>) => work());
+    return track(() => dependencies.environment.runRecord(
     owner,
     workspaceId,
     async (workspace, signal) => {
@@ -798,7 +802,8 @@ export function createWorkspaceWorktreeApplicationService(
         dependencies.closeWorkspaceGitWatcher?.(workspaceId);
       }
     },
-  );
+  ));
+  };
 
   /**
    * A managed worktree whose folder was deleted outside Aiden: put its

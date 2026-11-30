@@ -139,6 +139,7 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
     );
   },
   designGrants,
+  trackDesignOperation: (work) => designCanvasLoader.track(work),
   beginWorkspaceMutation: (workspaceId) => workspaceMutationGate.begin(workspaceId),
   workspaceIsChanging: (workspaceId) => workspaceMutationGate.isChanging(workspaceId),
   cancelWorkspaceOperations: (workspaceId, exceptSignal) =>

@@ -161,11 +161,15 @@ export function createDesignCanvasLoader<TModule extends DesignCanvasFlushableMo
  * Covered paths:
  * - Lazy service consumers (`chat-application-service-main`,
  *   `workspace-application-service-main`, `workspace-worktree-application-service-main`,
- *   and startup reconciliation in `main/index.ts`) run through `run(...)`.
+ *   and startup reconciliation in `main/index.ts`) load via `run(...)` and track
+ *   their full enclosing service operations (`setDesignMode`, `moveEmptyToWorkspace`,
+ *   `attachToWorkspace`, chat `remove`, workspace `remove`, worktree `remove`, and
+ *   startup recovery) via `track(...)` from admission through settlement so shutdown
+ *   never skips `flushForShutdown()` while a pre-Design step is still running.
  * - Already-loaded IPC view mutations (`designCanvas:view`, `designCanvas:placeArtifact`
- *   in `main/handlers/design-canvas-main.ts`) and turn `showPage` calls in
- *   `main/services/llm-client.ts` (whose generations also settle in `llmClient.shutdown()`
- *   before the design shutdown step) run through `track(...)`.
+ *   in `main/handlers/design-canvas-main.ts`, `chats:remove` in `main/handlers/chats.ts`)
+ *   and turn `showPage` calls in `main/services/llm-client.ts` (whose generations also
+ *   settle in `llmClient.shutdown()` before the design shutdown step) run through `track(...)`.
  * - Untouched sessions never import `design-canvas/main.js` at startup or quit.
  */
 export const designCanvasLoader = createDesignCanvasLoader<DesignCanvasMainModule>({

@@ -68,6 +68,8 @@ export interface WorkspaceApplicationDependencies {
   designGrants?: { revokeRoot(workspaceRoot: string): void };
   /** Deletes the workspace's design canvas and its chats' views of it once its record is gone. */
   designCanvas?: { removeWorkspace(workspaceId: string): Promise<void> };
+  /** Tracks workspace removals from admission through settlement so shutdown waits before flushing design views. */
+  trackDesignOperation?<T>(work: () => Promise<T>): Promise<T>;
   workspaceMutationGate: Pick<typeof workspaceMutationGate, "begin">;
   workspaceOperationRegistry: Pick<typeof workspaceOperationRegistry, "cancelAndSettle">;
   createScratchWorkspaceDirectory: typeof createScratchWorkspaceDirectory;
@@ -507,10 +509,12 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
       throw new Error("The workspace kept changing; its Mac permission was not saved.");
     },
 
-    async remove(
+    remove(
       workspaceId: string,
       options: WorkspaceApplicationMutationOptions = {},
     ): Promise<void> {
+      const track = deps.trackDesignOperation ?? (<T>(work: () => Promise<T>) => work());
+      return track(async () => {
       const id = nonEmptyString(workspaceId, "id");
       const finishMutation = deps.workspaceMutationGate.begin(id);
       const followThroughChange: { finish?: FinishWorkspaceFollowThrough | void; committed: boolean } = { committed: false };
@@ -563,6 +567,7 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
         // request) lands here. Closing after a failed remove is harmless.
         deps.gitWatcher?.close(id);
       }
+      });
     },
   };
   return service;

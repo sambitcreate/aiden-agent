@@ -584,6 +584,36 @@ test("shutdown skips untouched design-canvas loader without importing it", async
   assert.equal(loadCalls, 0);
 });
 
+test("an admitted tracked operation that never reaches Design does not import the module on shutdown", async () => {
+  let loadCalls = 0;
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      loadCalls += 1;
+      return { designCanvasViews: new DesignCanvasViews() };
+    },
+  });
+
+  let releaseOp!: () => void;
+  const opGate = new Promise<void>((resolve) => {
+    releaseOp = resolve;
+  });
+
+  const op = loader.track(() => opGate);
+  assert.equal(loader.beginShutdown(), true);
+  let shutdownDone = false;
+  const shutdown = loader.flushForShutdown({ drainBudgetMs: 1_000 }).then((flushed) => {
+    shutdownDone = true;
+    return flushed;
+  });
+  await Promise.resolve();
+  assert.equal(shutdownDone, false);
+
+  releaseOp();
+  await op;
+  assert.equal(await shutdown, false);
+  assert.equal(loadCalls, 0);
+});
+
 test("DesignCanvasViews.flush waits for an in-flight showPage awaiting initial workspace load", async (t) => {
   const root = await tempRoot(t);
   const views = new DesignCanvasViews({ root: () => root, writeDelayMs: 60_000 });

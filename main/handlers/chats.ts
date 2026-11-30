@@ -5,6 +5,7 @@ import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { BrowserWindow, dialog, ipcMain } from "../platform.js";
 import { chatStore } from "../services/chat-store.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
+import { designCanvasLoader } from "../services/design-canvas/lazy-main.js";
 import { configStore } from "../services/config-store.js";
 import { lazyLlmLifecycleClient as llmClient } from "../services/llm-turn-gates-main.js";
 import { releaseChatCacheWarmer } from "../services/pi-cache-warming.js";
@@ -621,7 +622,9 @@ export function registerChatHistoryHandlers(): void {
 
   ipcMain.handle("chats:dismissComputerUseContinue", rendererChats.dismissComputerUseContinue);
 
-  ipcMain.handle("chats:remove", rendererChats.remove);
+  ipcMain.handle("chats:remove", (event, id) =>
+    designCanvasLoader.track(() => rendererChats.remove(event, id)),
+  );
 
   ipcMain.handle("chats:appendMessage", rendererChats.appendMessage);
 

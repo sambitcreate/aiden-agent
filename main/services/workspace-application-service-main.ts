@@ -50,6 +50,7 @@ export const workspaceApplicationService = createWorkspaceApplicationService({
         designCanvasWorkspaceCleanup.removeWorkspace(workspaceId),
       ),
   },
+  trackDesignOperation: (work) => designCanvasLoader.track(work),
   followThrough: { closeForWorkspace: closeWorkspaceFollowThrough },
   workspaceMutationGate,
   workspaceOperationRegistry,

@@ -23,6 +23,10 @@ import { AidenRemoteWorkspaceService } from "./aiden-remote-workspaces.js";
 import { filterRemoteVisibleWorkspaces } from "./visible-chat-projection.js";
 import { WorkspaceMutationGate } from "./workspace-mutation-gate.js";
 import { WorkspaceOperationRegistry } from "./workspace-operation-registry.js";
+import { createDesignCanvasCarry } from "./design-canvas/carry.js";
+import { createDesignCanvasLoader } from "./design-canvas/lazy-main.js";
+import { DesignCanvasStore } from "./design-canvas/store.js";
+import { DesignCanvasViews } from "./design-canvas/views.js";
 import type { Workspace } from "./types.js";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
@@ -738,4 +742,150 @@ test("AidenRemoteWorkspaceService hides ephemeral-only hidden workspaces from li
   await assert.rejects(() => remote.update("nows-ephemeral", "rev_1", { name: "X" }), /no longer exists/u);
   await assert.rejects(() => remote.remove("nows-ephemeral", "rev_1"), /no longer exists/u);
   assert.equal((await remote.get("ws-1")).id, "ws-1");
+});
+
+test("shutdown waits for an admitted attach paused before canvas carry and persists its carried view", async () => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "chats");
+    const projectDir = path.join(dir, "project");
+    const scratchDir = path.join(dir, "nows-attach");
+    const canvasesDir = path.join(dir, "canvases");
+    const viewsDir = path.join(dir, "views");
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(scratchDir, { recursive: true });
+    await fs.writeFile(path.join(scratchDir, "draft.md"), "hello");
+
+    const seedStore = new DesignCanvasStore({ root: () => canvasesDir });
+    await seedStore.update("nows-attach", (doc) => ({
+      ...doc,
+      frames: [
+        {
+          id: "f1",
+          kind: "note",
+          title: "Draft note",
+          text: "Keep me",
+          pageId: doc.pages[0]!.id,
+          x: 0,
+          y: 0,
+          w: 240,
+          h: 160,
+          createdBy: "person",
+        },
+      ],
+    }));
+
+    const workspaces: Record<string, Workspace> = {
+      "ws-project": { id: "ws-project", name: "Project", folderPath: projectDir, permission: "ask", createdAt: 1, updatedAt: 1 },
+      "nows-attach": { id: "nows-attach", name: "No workspace", folderPath: scratchDir, permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 },
+    };
+
+    let enteredPreDesignStep!: () => void;
+    const reachedPreDesignStep = new Promise<void>((resolve) => {
+      enteredPreDesignStep = resolve;
+    });
+    let releasePreDesignStep!: () => void;
+    const preDesignGate = new Promise<void>((resolve) => {
+      releasePreDesignStep = resolve;
+    });
+
+    let loadCalls = 0;
+    const loader = createDesignCanvasLoader({
+      loadModule: async () => {
+        loadCalls += 1;
+        const store = new DesignCanvasStore({ root: () => canvasesDir });
+        const views = new DesignCanvasViews({ root: () => viewsDir, writeDelayMs: 60_000 });
+        const carry = createDesignCanvasCarry({
+          store,
+          views,
+          newId: (() => {
+            let id = 0;
+            return () => `carried-${++id}`;
+          })(),
+        });
+        return { designCanvasViews: views, designCanvasCarry: carry };
+      },
+    });
+
+    const chatStore = createChatStore(async () => {
+      await fs.mkdir(storeDir, { recursive: true });
+      return storeDir;
+    });
+    const service = createChatApplicationService({
+      chatStore,
+      configStore: { getWorkspace: async (id) => workspaces[id] ?? null },
+      llmClient: {
+        isChatOwnedByInactiveRenderer: () => false,
+        isChatBusy: () => false,
+        waitForChatIdle: async () => true,
+        requiresAppendReconciliation: () => false,
+        markAppendReconciliationRequired: () => undefined,
+        clearAppendReconciliationRequired: () => undefined,
+        beginChatWorkspaceChange: () => () => undefined,
+        beginChatDeletion: () => () => undefined,
+        cancelChat: async () => undefined,
+      },
+      displayImageArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      generativeUiArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      workspaceMutationGate: new WorkspaceMutationGate(),
+      workspaceOperationRegistry: new WorkspaceOperationRegistry(),
+      subagentRunStore: {
+        deleteChat: async () => undefined,
+        completeChatDeletion: async () => undefined,
+        pendingChatDeletions: async () => [],
+      },
+      piRuntimeEffectStore: { deleteChat: async () => undefined },
+      piCompactionSessionStore: { deleteChat: async () => undefined },
+      resetChatWorkspaceSession: async () => {
+        enteredPreDesignStep();
+        await preDesignGate;
+      },
+      trackDesignOperation: (work) => loader.track(work),
+      designCanvasCarry: {
+        carry: (input) => loader.run(({ designCanvasCarry }) => designCanvasCarry.carry(input)),
+      },
+      assertManagedWorktreeAdmission: async () => undefined,
+      logError: () => undefined,
+    });
+
+    const chatId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    await chatStore.create({ id: chatId, workspaceId: "nows-attach" });
+
+    // Start attachToWorkspace and pause it in pre-Design cleanup before loader.run() is ever reached.
+    const attachPromise = service.attachToWorkspace(chatId, "ws-project", { fileAction: "copy" });
+    await reachedPreDesignStep;
+    assert.equal(loadCalls, 0, "design-canvas module has not started loading yet");
+
+    // Shutdown begins while the admitted attach is still ahead of loader.run().
+    assert.equal(loader.beginShutdown(), true, "beginShutdown must observe the admitted service operation");
+    let shutdownDone = false;
+    const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 }).then((flushed) => {
+      shutdownDone = true;
+      return flushed;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(shutdownDone, false, "shutdown must not finish before the admitted attach completes");
+
+    // Releasing the pre-Design step lets attach reach carry -> loader.run(), load views, and persist them.
+    releasePreDesignStep();
+    const attached = await attachPromise;
+    assert.equal(attached.chat.workspaceId, "ws-project");
+    assert.equal(attached.canvasCarried, undefined);
+    assert.equal(await shutdownPromise, true);
+    assert.equal(loadCalls, 1);
+
+    const reloaded = new DesignCanvasViews({ root: () => viewsDir });
+    const kept = await reloaded.kept(chatId, "ws-project");
+    assert.ok(kept, "carried view must be persisted on disk when shutdown finishes");
+    assert.equal(kept.pageId, "carried-1");
+    assert.equal(kept.focusId, 1);
+  });
 });

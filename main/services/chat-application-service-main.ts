@@ -52,6 +52,7 @@ export const chatApplicationService = createChatApplicationService({
     carry: (input) =>
       designCanvasLoader.run(({ designCanvasCarry }) => designCanvasCarry.carry(input)),
   },
+  trackDesignOperation: (work) => designCanvasLoader.track(work),
   designGrants,
   designModeConsent: {
     forgetDecline: (chatId) => {
