@@ -302,6 +302,29 @@ async function runStagedAidenRules(topLevel, commonRoot, changes, env) {
   }
 }
 
+function resolveRepositoryObjectDirs(topLevel, env) {
+  const objectDirs = new Set();
+  if (env.GIT_OBJECT_DIRECTORY) {
+    objectDirs.add(path.resolve(topLevel, env.GIT_OBJECT_DIRECTORY));
+  }
+  const repoObjectsDir = execFileSync(
+    "git",
+    ["rev-parse", "--path-format=absolute", "--git-path", "objects"],
+    { cwd: topLevel, env, encoding: "utf8" },
+  ).trim();
+  if (repoObjectsDir) {
+    objectDirs.add(repoObjectsDir);
+  }
+  if (env.GIT_ALTERNATE_OBJECT_DIRECTORIES) {
+    for (const altDir of env.GIT_ALTERNATE_OBJECT_DIRECTORIES.split(path.delimiter)) {
+      if (altDir) {
+        objectDirs.add(path.resolve(topLevel, altDir));
+      }
+    }
+  }
+  return [...objectDirs];
+}
+
 function runStagedCiPolicy(topLevel, commonRoot, env) {
   const baseRoot = resolveDependencyRoot(topLevel, commonRoot);
   const snapshotDir = realpathSync(mkdtempSync(path.join(tmpdir(), "aiden-pre-commit-policy-")));
@@ -317,15 +340,45 @@ function runStagedCiPolicy(topLevel, commonRoot, env) {
       env,
       maxBuffer: 64 * 1024 * 1024,
     });
+    const objectDirs = resolveRepositoryObjectDirs(topLevel, env);
     execFileSync("git", ["init", "--quiet"], {
       cwd: snapshotDir,
       env: snapshotEnv,
     });
+    if (objectDirs.length > 0) {
+      const alternatesPath = path.join(snapshotDir, ".git", "objects", "info", "alternates");
+      mkdirSync(path.dirname(alternatesPath), { recursive: true });
+      writeFileSync(alternatesPath, `${objectDirs.join("\n")}\n`, "utf8");
+    }
     execFileSync("git", ["update-index", "-z", "--index-info"], {
       cwd: snapshotDir,
       env: snapshotEnv,
       input: stagedIndexInfo,
       maxBuffer: 64 * 1024 * 1024,
+    });
+    const treeSha = execFileSync("git", ["write-tree"], {
+      cwd: snapshotDir,
+      env: snapshotEnv,
+      encoding: "utf8",
+    }).trim();
+    const commitSha = execFileSync(
+      "git",
+      ["commit-tree", treeSha, "-m", "pre-commit staged snapshot"],
+      {
+        cwd: snapshotDir,
+        env: {
+          ...snapshotEnv,
+          GIT_AUTHOR_NAME: "Aiden Pre-Commit",
+          GIT_AUTHOR_EMAIL: "pre-commit@aiden.local",
+          GIT_COMMITTER_NAME: "Aiden Pre-Commit",
+          GIT_COMMITTER_EMAIL: "pre-commit@aiden.local",
+        },
+        encoding: "utf8",
+      },
+    ).trim();
+    execFileSync("git", ["update-ref", "HEAD", commitSha], {
+      cwd: snapshotDir,
+      env: snapshotEnv,
     });
     linkNodeModules(baseRoot, snapshotDir);
     const policyResult = spawnSync("npm", ["run", "test:ci-policy"], {

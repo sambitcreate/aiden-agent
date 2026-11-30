@@ -75,7 +75,7 @@ function createTempWorkspace(t) {
 function seedHookedRepo(
   repoDir,
   {
-    policyCommand = "node -e \"const { execFileSync } = require('node:child_process'); const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\\0').filter(Boolean); if (!files.includes('package.json')) process.exit(1);\"",
+    policyCommand = "node -e \"const { execFileSync } = require('node:child_process'); const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\\0').filter(Boolean); if (!files.includes('package.json')) process.exit(1); execFileSync('git', ['show', 'HEAD:package.json'], { stdio: 'ignore' });\"",
     verifyStaticCommand,
     includeTypeCheck = false,
   } = {},
