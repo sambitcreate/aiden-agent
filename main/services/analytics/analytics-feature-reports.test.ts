@@ -327,6 +327,20 @@ test("design_drift_checked accepts only count_bucket from COUNT_BUCKETS", async 
   ]);
 });
 
+test("design_direction_adopted carries no properties", async (t) => {
+  const events = captureAnalyticsEvents(t);
+  reportAnalyticsEvent("design_direction_adopted", {});
+  // A route, a file count or the direction's number is stripped; the event is still kept.
+  reportAnalyticsEvent("design_direction_adopted", { route: "/pricing", files: 2 } as never);
+  reportAnalyticsEvent("design_direction_adopted", { n: 2 } as never);
+  await analyticsSettled();
+  assert.deepEqual(events, [
+    { event: "design_direction_adopted", props: {} },
+    { event: "design_direction_adopted", props: {} },
+    { event: "design_direction_adopted", props: {} },
+  ]);
+});
+
 test("design_app_started is sent with framework, manager and outcome", async (t) => {
   const events = captureAnalyticsEvents(t);
   reportAnalyticsEvent("design_app_started", { framework: "vite", manager: "pnpm", outcome: "running" });

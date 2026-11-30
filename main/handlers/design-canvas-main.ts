@@ -96,6 +96,8 @@ export function registerDesignCanvasIpc(): void {
       onPointUsed: (action) => reportAnalyticsEvent("design_point_used", { action }),
       // 5a (S227): a completed consistency check the person started, as its bucket only.
       onDriftChecked: (bucket) => reportAnalyticsEvent("design_drift_checked", { count_bucket: bucket }),
+      // 5c (S252): an Adopt the person confirmed, once its code change, Trash moves and canvas change all finished.
+      onDirectionAdopted: () => reportAnalyticsEvent("design_direction_adopted", {}),
       // 4b (S162): each live frame's page or load error, for canvas_read.
       errors: designAppFrameErrors,
       // 3c (S96): Move page file to Trash, and the ledger's undo of a copy. Electron has no restore from the Trash.

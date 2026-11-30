@@ -121,6 +121,10 @@ export const ANALYTICS_EVENTS = {
   // (5a, S227): the off-scale values plus the code drifts it found, bucketed.
   // Never a token name, value, route, path, app root or frame count.
   design_drift_checked: { count_bucket: enumProp(...COUNT_BUCKETS) },
+  // The person confirmed Adopt on a direction of a live app page and every
+  // file and canvas change finished (5c, S252). No properties: never the app,
+  // route, files or how many directions there were.
+  design_direction_adopted: {},
   browser_element_grabbed: {
     kind: enumProp("react", "dom"),
     source: enumProp("toolbar", "shortcut"),

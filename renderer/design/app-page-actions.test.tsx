@@ -3,7 +3,7 @@
 // when the canvas never shows the Trash.
 
 // Installs happy-dom and the fake IPC bridge; must stay the first import.
-import { installBotTestIpc } from "../main/bots/test-dom";
+import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
@@ -189,4 +189,33 @@ test("a copy refused after Aiden created its file names the empty file it left",
   const { result } = renderCopyActions();
   act(() => result.current.duplicateAppPage("app-1"));
   assert.ok(await screen.findByText("The page's file couldn't be copied. An empty file was left at src/routes/pricing-v2/route.tsx."));
+});
+
+test("5c: adopt-undo and adopt-redo outcomes toast in their own chat only, with left files named", async () => {
+  installBotTestIpc();
+  renderCopyActions();
+  const outcome = (payload: Record<string, unknown>) => act(() => emitBotTestNotification("designCanvas:pageFile", payload));
+  outcome({ chatId: "chat-2", file: "src/routes/other.tsx", n: 3, done: "adopt-undo" });
+  outcome({ chatId: "chat-1", file: "src/routes/pricing.tsx", n: 2, done: "adopt-undo" });
+  assert.ok(await screen.findByText("Put back v2's page and src/routes/pricing.tsx."));
+  assert.equal(screen.queryByText(/src\/routes\/other\.tsx/u) === null, true, "another chat's outcome isn't shown here");
+  outcome({ chatId: "chat-1", file: "src/routes/pricing.tsx", n: 2, done: "adopt-redo" });
+  assert.ok(await screen.findByText("Adopted v2 again into src/routes/pricing.tsx."));
+  outcome({
+    chatId: "chat-1",
+    file: "src/routes/pricing.tsx",
+    n: 2,
+    failed: "adopt-undo",
+    reason: "io",
+    left: ["src/routes/pricing-v2.tsx", "src/routes/pricing-v3.tsx"],
+  });
+  assert.ok(await screen.findByText("src/routes/pricing.tsx couldn't be put back. src/routes/pricing-v2.tsx and src/routes/pricing-v3.tsx were put back."));
+  outcome({ chatId: "chat-1", file: "src/routes/pricing-v3.tsx", n: 2, failed: "adopt-undo", reason: "exists", left: ["src/routes/pricing-v2.tsx"] });
+  assert.ok(await screen.findByText("Something is already at src/routes/pricing-v3.tsx, so it wasn't put back. src/routes/pricing-v2.tsx was put back."));
+  outcome({ chatId: "chat-1", file: "src/routes/pricing-v2.tsx", n: 2, failed: "adopt-redo", reason: "changed" });
+  assert.ok(await screen.findByText("src/routes/pricing-v2.tsx changed since, so it was left as it is."));
+  outcome({ chatId: "chat-1", file: "src/routes/pricing-v2.tsx", n: 2, failed: "adopt-redo", reason: "io", unrestored: ["src/routes/pricing.tsx"] });
+  assert.ok(
+    await screen.findByText("src/routes/pricing-v2.tsx couldn't be changed. Adopt couldn't finish. src/routes/pricing.tsx couldn't be put back as it was."),
+  );
 });

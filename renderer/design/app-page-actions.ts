@@ -13,16 +13,20 @@ import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import type { DesignCanvas, DesignFrame } from "../shared/design-canvas/schema";
 import type { AppViewSize } from "./app-frame-menus";
 
-const UNSAVED = "The canvas couldn't be saved, so nothing was changed.";
+/** Every page action's answer when the pending save didn't land (S246): main reads the saved canvas. */
+export const UNSAVED = "The canvas couldn't be saved, so nothing was changed.";
 
-type PageActionError = DesignAppPageRefusal | "unavailable" | "not-found" | "locked" | "full" | "io";
+export type PageActionError = DesignAppPageRefusal | "unavailable" | "not-found" | "locked" | "full" | "io";
 
-/** Why a copy or a Trash was refused, in one plain line. */
-export function pageActionMessage(error: PageActionError, action: "copy" | "trash"): string {
-  const verb = action === "copy" ? "copied" : "moved to the Trash";
+/** Why a copy, a Trash or an Adopt (5c, S249) was refused, in one plain line. */
+export function pageActionMessage(error: PageActionError, action: "copy" | "trash" | "adopt"): string {
+  const verb = action === "copy" ? "copied" : action === "trash" ? "moved to the Trash" : "adopted";
+  const adopt = action === "adopt";
   switch (error) {
     case "config-router":
-      return `This app sets its routes in code, so its page files can't be ${verb} from here.`;
+      return adopt
+        ? "This app sets its routes in code, so this direction can't be adopted from here."
+        : `This app sets its routes in code, so its page files can't be ${verb} from here.`;
     case "dynamic":
       return action === "copy"
         ? "This page comes from a dynamic route, so copying its file would copy every page it serves."
@@ -34,15 +38,21 @@ export function pageActionMessage(error: PageActionError, action: "copy" | "tras
     case "several-files":
       return "More than one file makes this page, so it isn't clear which one to use.";
     case "special-files":
-      return "This page's folder has its own layout or loading files, which a copy in another folder would lose.";
+      return adopt
+        ? "This direction's folder has its own layout or loading files, which the page would lose."
+        : "This page's folder has its own layout or loading files, which a copy in another folder would lose.";
     case "relative-imports":
-      return "This page imports files beside it, so a copy in another folder would break.";
+      return adopt
+        ? "This direction imports files beside it, which would break in the page's folder."
+        : "This page imports files beside it, so a copy in another folder would break.";
     case "route-literal":
-      return "This page's route path couldn't be updated safely in a copy.";
+      return adopt
+        ? "This direction's route path couldn't be changed safely to the page's."
+        : "This page's route path couldn't be updated safely in a copy.";
     case "too-many":
       return "This page already has copies up to -v9.";
     case "too-large":
-      return `This page's file is too large to be ${verb} here.`;
+      return adopt ? "These page files are too large to be adopted here." : `This page's file is too large to be ${verb} here.`;
     case "not-regular":
       return "This page's file is a link or not a regular file, so it was left alone.";
     case "truncated":
@@ -50,7 +60,7 @@ export function pageActionMessage(error: PageActionError, action: "copy" | "tras
     case "read-only":
       return "This workspace can't change files, so nothing was changed.";
     case "locked":
-      return "This frame, or a frame of its page, is locked.";
+      return adopt ? "A frame or group this would change is locked. Unlock the frames first." : "This frame, or a frame of its page, is locked.";
     case "full":
       return "There isn't room on this page for another frame.";
     case "not-found":
@@ -58,8 +68,32 @@ export function pageActionMessage(error: PageActionError, action: "copy" | "tras
     case "unavailable":
       return "This isn't available for this chat right now.";
     case "io":
-      return action === "copy" ? "The page's file couldn't be copied." : "The page's file couldn't be moved to the Trash.";
+      return action === "copy"
+        ? "The page's file couldn't be copied."
+        : action === "trash"
+          ? "The page's file couldn't be moved to the Trash."
+          : "The page's files couldn't be changed.";
   }
+}
+
+/** "a", "a and b", "a, b and c". */
+function listed(files: readonly string[]): string {
+  if (files.length <= 1) return files.join("");
+  return `${files.slice(0, -1).join(", ")} and ${files[files.length - 1]}`;
+}
+
+/**
+ * 5c (S339): where each file an Adopt failure couldn't put back is. When the
+ * original is known, a direction file is in the Trash and the original is as
+ * the failure left it; without it, every file is only named as not put back.
+ */
+export function adoptUnrestoredMessage(unrestored: readonly string[], original?: string): string {
+  if (unrestored.length === 0) return "";
+  if (original === undefined) {
+    return `Adopt couldn't finish. ${listed(unrestored)} couldn't be put back as ${unrestored.length === 1 ? "it was" : "they were"}.`;
+  }
+  const sentences = unrestored.map((file) => (file === original ? `${file} couldn't be put back as it was.` : `${file} is in the Trash.`));
+  return `Adopt couldn't finish. ${sentences.join(" ")}`;
 }
 
 /** Refusals Aiden could still carry out by editing the app: these offer Ask Aiden. */
@@ -98,10 +132,37 @@ function pageOf(route: string | undefined): string {
 
 /** What a page-file outcome says, in its own chat. */
 export function pageFileMessage(outcome: DesignPageFileOutcome): string {
-  if ("done" in outcome) return outcome.done === "trash" ? `Moved ${outcome.file} to the Trash.` : `Put ${outcome.file} back.`;
-  if (outcome.reason === "changed") return `${outcome.file} changed since, so it was left as it is.`;
-  if (outcome.reason === "exists") return `Something is already at ${outcome.file}, so it wasn't put back.`;
-  return outcome.failed === "trash" ? `${outcome.file} couldn't be moved to the Trash.` : `${outcome.file} couldn't be put back.`;
+  const version = outcome.n === undefined ? "the direction" : `v${outcome.n}`;
+  if ("done" in outcome) {
+    switch (outcome.done) {
+      case "trash":
+        return `Moved ${outcome.file} to the Trash.`;
+      case "restore":
+        return `Put ${outcome.file} back.`;
+      // 5c (S339): `file` is the original's.
+      case "adopt-undo":
+        return `Put back ${version}'s page and ${outcome.file}.`;
+      case "adopt-redo":
+        return `Adopted ${version} again into ${outcome.file}.`;
+    }
+  }
+  const failed =
+    outcome.reason === "changed"
+      ? `${outcome.file} changed since, so it was left as it is.`
+      : outcome.reason === "exists"
+        ? `Something is already at ${outcome.file}, so it wasn't put back.`
+        : outcome.failed === "trash"
+          ? `${outcome.file} couldn't be moved to the Trash.`
+          : outcome.failed === "adopt-redo"
+            ? `${outcome.file} couldn't be changed.`
+            : `${outcome.file} couldn't be put back.`;
+  // 5c (S248): what an adopt undo already put back, and what a redo's rollback couldn't.
+  const left = outcome.left ?? [];
+  const extra = [
+    left.length > 0 ? `${listed(left)} ${left.length === 1 ? "was" : "were"} put back.` : "",
+    adoptUnrestoredMessage(outcome.unrestored ?? []),
+  ].filter((part) => part.length > 0);
+  return [failed, ...extra].join(" ");
 }
 
 /** How long the Trash's Undo toast waits for the canvas to show the Trash before it says ⌘Z instead. */
@@ -284,7 +345,8 @@ export function useAppPageActions({
     [chatId, flush, focusCanvas, frameOf, latestDoc, refuse, showTrashToast],
   );
 
-  React.useEffect(() => {
+  // Mount-bound listeners are layout effects (S336, 4b's S302), so none misses a commit.
+  React.useLayoutEffect(() => {
     const pending = pendingTrash.current;
     for (const [revision, entry] of [...pending]) {
       if (doc.revision < revision) continue;
@@ -294,7 +356,7 @@ export function useAppPageActions({
     }
   }, [doc.revision, showTrashToast]);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const pending = pendingTrash.current;
     return () => {
       for (const entry of pending.values()) clearTimeout(entry.timer);
@@ -303,7 +365,7 @@ export function useAppPageActions({
   }, []);
 
   // What the ledger did after an undo or redo, in this chat only.
-  React.useEffect(
+  React.useLayoutEffect(
     () =>
       designCanvasApi.onDesignPageFile((outcome) => {
         if (outcome.chatId !== chatId) return;

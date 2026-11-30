@@ -1698,6 +1698,7 @@
         "renderer/design/app-viewport-ruler.test.tsx",
         "renderer/design/app-frame-menus.test.tsx",
         "renderer/design/app-page-actions.test.tsx",
+        "renderer/design/app-adopt.test.tsx",
         "renderer/design/element-chip-store.test.ts",
         "renderer/design/direction-chips.test.ts",
         "renderer/design/design-element-chips.test.tsx",

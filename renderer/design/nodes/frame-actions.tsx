@@ -4,7 +4,9 @@
 // A live app frame (Phase 3a, D16) has a Dark switch and Download (PNG or
 // PDF) only: no full window, no paper or layout, no original file. With
 // design live on (3c, S92, S93), its device button comes first and More
-// last; a narrow frame folds Dark and Download into More.
+// last; a narrow frame folds Dark and Download into More. A direction (5c,
+// S246) shows a small Adopt button first, which a narrow frame also folds
+// into More (where Adopt v<n>… already is).
 
 import { Download, Maximize2, Moon } from "lucide-react";
 import * as React from "react";
@@ -23,8 +25,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "../../components/ui";
+import { Tooltip } from "../../components/ui-primitives";
 import { useAppCapabilities } from "../../lib/app-capabilities";
-import { AppDeviceMenu, AppMoreMenu } from "../app-frame-menus";
+import { ADOPT_LOCKED_REASON, AppDeviceMenu, AppMoreMenu } from "../app-frame-menus";
 import { designExportFormats, type DesignExportFormat } from "../../shared/design-canvas/frame-export";
 import type { DesignFrame, DesignPaper, DesignPrintMode } from "../../shared/design-canvas/schema";
 import { useDesignNodeContext } from "./design-node-context";
@@ -49,8 +52,38 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
   // A narrow live frame's header keeps the device button and More; Dark and Download move into More.
   const fold = live && compact;
   const toggleDark = () => canvas.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
+  // 5c (S246, S345): a direction's Adopt, from the latest document; the header button folds into More when narrow.
+  const direction = live ? (canvas.directionInfo?.(frame.id) ?? null) : null;
+  const adoptDirection = live ? canvas.adoptDirection : undefined;
+  const headerTrigger = React.useRef<HTMLButtonElement | null>(null);
+  const reasonId = React.useId();
+  // The name starts with the visible word, so speaking "Adopt" presses it (WCAG 2.5.3).
+  const adoptName = direction ? `Adopt v${direction.n} into ${direction.originalRoute}` : "";
+  const adoptButton =
+    direction && adoptDirection && !compact ? (
+      direction.locked ? (
+        <>
+          {/* A disabled button gets no pointer or focus, so its wrapper carries the reason (S348). */}
+          <Tooltip content={ADOPT_LOCKED_REASON}>
+            <span tabIndex={0} aria-describedby={reasonId} className="inline-flex rounded-button">
+              <Button ref={headerTrigger} size="small" variant="muted" disabled aria-label={adoptName}>
+                Adopt
+              </Button>
+            </span>
+          </Tooltip>
+          <span id={reasonId} className="sr-only">
+            {ADOPT_LOCKED_REASON}
+          </span>
+        </>
+      ) : (
+        <Button ref={headerTrigger} size="small" variant="muted" aria-label={adoptName} onClick={() => adoptDirection(frame.id, "header")}>
+          Adopt
+        </Button>
+      )
+    ) : null;
   return (
     <div className="flex items-center gap-0.5" onDoubleClick={stop} onPointerDown={stop}>
+      {adoptButton}
       {live ? <AppDeviceMenu frame={frame} compact={compact} onViewport={(viewport) => canvas.setViewport(frame.id, viewport)} /> : null}
       {fold ? null : app ? (
         <Button
@@ -125,6 +158,15 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
           onTrash={() => canvas.trashAppPage(frame.id)}
           onRemove={() => canvas.remove(frame.id)}
           {...(canvas.checkConsistency ? { onCheckConsistency: () => canvas.checkConsistency!(frame.id) } : {})}
+          {...(canvas.exploreDirections ? { onExplore: () => canvas.exploreDirections!(frame.id) } : {})}
+          {...(adoptDirection && canvas.adoptActions
+            ? {
+                onAdopt: (opener: "menu" | "header") => adoptDirection(frame.id, opener),
+                adopt: { state: canvas.adoptState ?? null, ...canvas.adoptActions },
+              }
+            : {})}
+          direction={direction}
+          headerTrigger={headerTrigger}
           folded={
             fold ? (
               <>

@@ -410,8 +410,48 @@ export type DesignAppPageRefusal =
 
 /** 3c (S97): a page-file ledger outcome (main's `PageFileOutcome`). */
 export type DesignPageFileOutcome =
-  | { chatId: string; file: string; done: "trash" | "restore" }
-  | { chatId: string; file: string; failed: "trash" | "restore"; reason: "changed" | "exists" | "io" };
+  | { chatId: string; file: string; n?: number; done: "trash" | "restore" | "adopt-undo" | "adopt-redo" }
+  | {
+      chatId: string;
+      file: string;
+      n?: number;
+      failed: "trash" | "restore" | "adopt-undo" | "adopt-redo";
+      reason: "changed" | "exists" | "io";
+      /** 5c (S248): an adopt undo's files already put back. */
+      left?: string[];
+      /** 5c (S248, S340): files an adopt redo's rollback couldn't put back. */
+      unrestored?: string[];
+    };
+
+/** 5c (S249, S347): why Adopt can't change these files itself. */
+export type DesignAdoptRefusal =
+  | DesignAppPageRefusal
+  | "unavailable"
+  | "not-found"
+  | "not-direction"
+  | "locked"
+  | "convention"
+  | "changed"
+  | "io";
+
+/** 5c (S331): main's Adopt file plan; the renderer only shows and compares it. */
+export type DesignAdoptPlan = {
+  n: number;
+  original: { frameId: string; route: string; file: string };
+  direction: { frameId: string; route: string; file: string };
+  /** Every direction file of the set, the adopted one first, then by n. */
+  trashed: { route: string; file: string }[];
+  /** Direction frames that leave the canvas, on every page. */
+  frames: number;
+  /** Other frames of the original's route that stay, not counting the original. */
+  views: number;
+};
+
+export type DesignAdoptPlanResult = { plan: DesignAdoptPlan } | { error: DesignAdoptRefusal };
+
+export type DesignAdoptResult =
+  | { adopted: { original: string; trashed: string[] }; originalFrameId: string; removed: string[]; revision: number; n: number }
+  | { error: DesignAdoptRefusal | "moved"; plan?: DesignAdoptPlan; unrestored?: string[] };
 import { invoke, onNotification } from "./ipc-bridge";
 import {
   APPROVAL_RULE_CHANNELS,
@@ -3017,6 +3057,19 @@ export const designCanvasApi = {
       | { trashed: string; route: string; removed: string[]; revision: number }
       | { error: "unavailable" | "not-found" | "locked" | "io" | DesignAppPageRefusal; restore?: "failed" }
     >("designCanvas:appPageTrash", chatId, request),
+  /** 5c (S331, S355): main's Adopt plan for a direction frame; reads, never writes. */
+  planDesignAppAdopt: (chatId: string, request: { frameId: string }) =>
+    invoke<DesignAdoptPlanResult>("designCanvas:appAdoptPlan", chatId, request),
+  /**
+   * 5c (S247): Adopt a direction: the original route file gets its code in
+   * place, every direction file of the set goes to the Trash and their frames
+   * leave the canvas, as one undo step. `expect` is the plan the person read,
+   * compared in order; a mismatch answers `changed` with the new plan.
+   */
+  adoptDesignAppDirection: (
+    chatId: string,
+    request: { frameId: string; workspaceId: string; expect: { original: string; trashed: string[] } },
+  ) => invoke<DesignAdoptResult>("designCanvas:appAdopt", chatId, request),
   /** 3c (S97): what the page-file ledger did after an undo or redo, for every chat; show only your own. */
   onDesignPageFile: (handler: (outcome: DesignPageFileOutcome) => void) =>
     onNotification<DesignPageFileOutcome>("designCanvas:pageFile", handler),

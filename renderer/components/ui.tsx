@@ -1986,6 +1986,24 @@ export function DropdownMenu(props: React.ComponentProps<typeof DropdownMenuPrim
   return <DropdownMenuPrimitive.Root {...props} {...useRootLayer(props, "menu")} />;
 }
 export const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
+/**
+ * Whether something outside a closing menu or popover took focus while it
+ * closed (a dialog, a field, the composer), so its close auto-focus should
+ * leave focus there. Focus on the body, the document, the app's focus root
+ * or still inside the closing surface (`event.currentTarget`) didn't move.
+ */
+export function focusMovedAway(event: Event): boolean {
+  const active = document.activeElement;
+  const surface = event.currentTarget instanceof Element ? event.currentTarget : null;
+  return (
+    active instanceof Element &&
+    active.isConnected &&
+    active !== document.body &&
+    active !== document.documentElement &&
+    !active.hasAttribute("data-app-focus-root") &&
+    !surface?.contains(active)
+  );
+}
 export const DropdownMenuContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
@@ -2013,19 +2031,7 @@ export const DropdownMenuContent = React.forwardRef<
           // design app's scaffold card). Sending it back to the menu button
           // would pull it out from under the person, and their next Enter would
           // press the button.
-          const active = document.activeElement;
-          const menu = event.currentTarget instanceof Element ? event.currentTarget : null;
-          if (
-            !event.defaultPrevented &&
-            active instanceof Element &&
-            active.isConnected &&
-            active !== document.body &&
-            active !== document.documentElement &&
-            !active.hasAttribute("data-app-focus-root") &&
-            !menu?.contains(active)
-          ) {
-            event.preventDefault();
-          }
+          if (!event.defaultPrevented && focusMovedAway(event)) event.preventDefault();
         }}
       />
     </DropdownMenuPrimitive.Portal>

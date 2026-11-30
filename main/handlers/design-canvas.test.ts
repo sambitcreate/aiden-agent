@@ -919,6 +919,7 @@ test("a plain text change is written into the page's file only where it is found
     await invoke("designCanvas:editText", "chat-1", "page", [{ before: "Plan & ship", after: "Plan, build & ship" }]),
     { ok: true },
   );
+  // check-aiden-rules: allow no-source-grep-test reads a page file the handler wrote in a temp workspace, not Aiden source
   assert.equal(await fs.readFile(file, "utf8"), "<h1>Hi</h1>\n<p>Hi</p>\n<p>Plan, build &amp; ship</p>\n");
   assert.deepEqual(await invoke("designCanvas:editText", "chat-1", "page", [{ before: "Hi", after: "Hey" }]), {
     ok: false,
@@ -2124,6 +2125,10 @@ async function pageFixture(
     pageFs?: Parameters<typeof registerDesignCanvasHandlers>[0]["pageFs"];
     /** Runs as the handler reads the app list, after its first permission check. */
     onSnapshot?: () => void;
+    /** 5c: runs before the fake Trash moves its `count`th file (1-based); a throw fails that move. */
+    trashHook?: (absolute: string, count: number) => Promise<void> | void;
+    /** Deps laid over the defaults (5c: `pageRewrite`'s race and write hooks). */
+    extraDeps?: Partial<Parameters<typeof registerDesignCanvasHandlers>[0]>;
   },
 ) {
   const workspace = await pageWorkspace(t, setup.files);
@@ -2133,6 +2138,8 @@ async function pageFixture(
   const trashed: string[] = [];
   const reported: number[] = [];
   const outcomes: unknown[] = [];
+  const adoptedEvents: number[] = [];
+  const snapshots: string[] = [];
   const access: { permission: "full" | "ask" | "none" | "read-only" } = { permission: "full" };
   const framework = setup.framework === null ? undefined : (setup.framework ?? "tanstack-router");
   const result = await fixture(t, {
@@ -2145,6 +2152,7 @@ async function pageFixture(
       registry: () => null,
       apps: {
         snapshot: async (workspaceId) => {
+          snapshots.push(workspaceId);
           setup.onSnapshot?.();
           return snapshotOf(workspaceId);
         },
@@ -2155,14 +2163,17 @@ async function pageFixture(
         ? {}
         : {
             trash: async (absolute: string) => {
+              await setup.trashHook?.(absolute, trashed.length + 1);
               trashed.push(absolute);
               await fs.rename(absolute, path.join(trashDir, `${trashed.length}-${path.basename(absolute)}`));
             },
           }),
       broadcastPageFile: (outcome) => outcomes.push(outcome),
+      onDirectionAdopted: () => adoptedEvents.push(1),
     },
+    ...(setup.extraDeps ? { extraDeps: setup.extraDeps } : {}),
   });
-  return { ...result, workspace, trashed, reported, outcomes, access };
+  return { ...result, workspace, trashDir, trashed, reported, outcomes, access, adoptedEvents, snapshots };
 
   function snapshotOf(workspaceId: string): DesignAppsSnapshot {
     return {
@@ -2620,6 +2631,597 @@ test("5c: a save's redoneRoutes reaches the ledger with the committed document, 
   assert.ok((await fs.readFile(path.join(removed.workspace, "src/routes/pricing.tsx"))).equals(before));
   assert.ok(await exists(path.join(removed.workspace, "src/routes/pricing-v2.tsx")));
   assert.deepEqual([removed.trashed, removed.outcomes], [[], []]);
+});
+
+// ---- 5c: designCanvas:appAdoptPlan and designCanvas:appAdopt (S247, S249, S331, S340, S344, S352, S355) ----
+
+const tanstackPage = (route: string, words: string, padding = 0) =>
+  [
+    "import { createFileRoute } from '@tanstack/react-router'",
+    "",
+    `export const Route = createFileRoute('${route}')({`,
+    "  component: Page,",
+    "})",
+    "",
+    "function Page() {",
+    `  return <h1>${words}</h1>`,
+    "}",
+    ...(padding > 0 ? [`// ${"x".repeat(padding)}`] : []),
+    "",
+  ].join("\n");
+const PRICING = tanstackPage("/pricing", "Pricing");
+const PRICING_V2 = tanstackPage("/pricing-v2", "Bolder pricing");
+const PRICING_V3 = tanstackPage("/pricing-v3", "Calmer pricing");
+/** v2's code as the original's: only the route literal differs. */
+const ADOPTED_V2 = PRICING_V2.replace("createFileRoute('/pricing-v2')", "createFileRoute('/pricing')");
+const ORIGINAL_FILE = "src/routes/pricing.tsx";
+const V2_FILE = "src/routes/pricing-v2.tsx";
+const V3_FILE = "src/routes/pricing-v3.tsx";
+const ADOPT_FILES: Record<string, string | Buffer> = { [ORIGINAL_FILE]: PRICING, [V2_FILE]: PRICING_V2, [V3_FILE]: PRICING_V3 };
+const EXPECT_V2 = { original: ORIGINAL_FILE, trashed: [V2_FILE, V3_FILE] };
+
+/**
+ * The set: /pricing with v2 and v3 and a phone view, in a person's group on
+ * page 1, and another frame of /pricing-v2 (with a query) on page 2.
+ */
+function adoptSet(): DesignFrame[] {
+  return [
+    { id: "g", kind: "group", title: "/pricing", pageId: "page-1", x: -40, y: -40, w: 2400, h: 560, createdBy: "person" },
+    pageApp({ groupId: "g" }),
+    pageApp({ id: "v2", route: "/pricing-v2", title: "/pricing-v2", variantOf: "app-1", label: "v2", x: 700, groupId: "g" }),
+    pageApp({ id: "v3", route: "/pricing-v3", title: "/pricing-v3", variantOf: "app-1", label: "v3", x: 1400, groupId: "g" }),
+    pageApp({ id: "view", variantOf: "app-1", viewport: { width: 390, height: 844 }, w: 195, h: 422, x: 2100, groupId: "g" }),
+    pageApp({ id: "v2b", pageId: "page-2", route: "/pricing-v2?plan=pro", title: "/pricing-v2" }),
+  ];
+}
+
+async function adoptFixture(
+  t: TestContext,
+  setup: Partial<Parameters<typeof pageFixture>[1]> & { frames?: DesignFrame[] } = {},
+) {
+  const { frames, ...rest } = setup;
+  const fx = await pageFixture(t, { ...rest, files: setup.files ?? ADOPT_FILES });
+  await fx.store.update("chat-1", (doc) => ({ ...doc, pages: [...doc.pages, { id: "page-2", name: "Two" }] }));
+  await seedFrames(fx.store, ...(frames ?? adoptSet()));
+  const adopt = (request: Record<string, unknown> = {}) =>
+    fx.invoke("designCanvas:appAdopt", "chat-1", { frameId: "v2", workspaceId: "workspace-1", expect: EXPECT_V2, ...request });
+  const plan = (frameId = "v2") => fx.invoke("designCanvas:appAdoptPlan", "chat-1", { frameId });
+  const read = (file: string) => fs.readFile(path.join(fx.workspace, file), "utf8").catch(() => null);
+  const frameIds = async () => ((await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas).frames.map((frame) => frame.id).sort();
+  return { ...fx, adopt, plan, read, frameIds };
+}
+
+/**
+ * No file was deleted (S340): the original is on disk, and every direction
+ * file is on disk or in the fake Trash, with the bytes it had.
+ */
+async function assertNothingDeleted(fx: { workspace: string; trashDir: string }, directions: Record<string, string>, original = ORIGINAL_FILE) {
+  assert.ok(await exists(path.join(fx.workspace, original)), `${original} is still on disk`);
+  const inTrash = await Promise.all((await fs.readdir(fx.trashDir)).map((name) => fs.readFile(path.join(fx.trashDir, name), "utf8")));
+  for (const [file, bytes] of Object.entries(directions)) {
+    const onDisk = await fs.readFile(path.join(fx.workspace, file), "utf8").catch(() => null);
+    assert.ok(onDisk === bytes || inTrash.includes(bytes), `${file} is on disk or in the Trash with its bytes`);
+  }
+}
+
+/** A pageFs that counts every path confinedTarget looks at, and otherwise behaves as the real one. */
+function countingFs() {
+  const seen: string[] = [];
+  return {
+    seen,
+    pageFs: {
+      lstat: (target: string) => {
+        seen.push(target);
+        return fs.lstat(target);
+      },
+      realpath: (target: string) => {
+        seen.push(target);
+        return fs.realpath(target);
+      },
+    },
+  };
+}
+
+/** Runs `before` just before the handler's next canvas update, as another save or an editor landing first would. */
+function beforeNextUpdate(store: unknown, before: () => Promise<void>) {
+  const internals = store as { update: (...args: unknown[]) => Promise<unknown> };
+  const update = internals.update.bind(store);
+  internals.update = async (...args) => {
+    internals.update = update;
+    await before();
+    return update(...args);
+  };
+}
+
+/** Settles with `value`, or "pending" after `ms`. */
+function settledWithin<T>(promise: Promise<T>, ms: number): Promise<T | "pending"> {
+  return Promise.race([promise, new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), ms))]);
+}
+
+const changeFrames = (store: Parameters<typeof seedFrames>[0], change: (frames: DesignFrame[]) => DesignFrame[]) =>
+  store.update("chat-1", (doc) => ({ ...doc, frames: change(doc.frames) }));
+
+test("5c: the plan for v2 names pricing.tsx, trashes v2 then v3, counts their frames on every page and the original's views", async (t) => {
+  const { plan, trashed, snapshots } = await adoptFixture(t);
+  assert.deepEqual(await plan(), {
+    plan: {
+      n: 2,
+      original: { frameId: "app-1", route: "/pricing", file: ORIGINAL_FILE },
+      direction: { frameId: "v2", route: "/pricing-v2", file: V2_FILE },
+      trashed: [
+        { route: "/pricing-v2", file: V2_FILE },
+        { route: "/pricing-v3", file: V3_FILE },
+      ],
+      frames: 3,
+      views: 1,
+    },
+  });
+  // v3's plan lists it first, then v2.
+  const v3 = (await plan("v3")) as { plan: { n: number; trashed: { file: string }[] } };
+  assert.deepEqual([v3.plan.n, v3.plan.trashed.map((entry) => entry.file)], [3, [V3_FILE, V2_FILE]]);
+  assert.deepEqual(trashed, [], "a plan moves nothing");
+  assert.ok(snapshots.length > 0);
+});
+
+test("5c: a frame that isn't a direction is not-direction; a missing frame is not-found", async (t) => {
+  const { plan, adopt } = await adoptFixture(t);
+  assert.deepEqual(await plan("app-1"), { error: "not-direction" });
+  assert.deepEqual(await plan("view"), { error: "not-direction" }, "a view of the original isn't a direction");
+  assert.deepEqual(await plan("v2b"), { error: "not-direction" }, "a /pricing-v2 frame outside the set isn't one either");
+  assert.deepEqual(await plan("nope"), { error: "not-found" });
+  assert.deepEqual(await adopt({ frameId: "nope" }), { error: "not-found" });
+});
+
+test("5c: each S249 refusal, in order, writes and trashes nothing", async (t) => {
+  const big = Buffer.alloc(DESIGN_SOURCE_MAX_BYTES + 1, 0x20);
+  const next = (route: string) => `export default function Page() {\n  return <h1>${route}</h1>;\n}\n`;
+  const nextSet = (frames: DesignFrame[]) => frames.filter((frame) => frame.id !== "v3");
+  const eightBig = Object.fromEntries([2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`src/routes/pricing-v${n}.tsx`, tanstackPage(`/pricing-v${n}`, `v${n}`, 470 * 1024)]));
+  const eightFrames = (frames: DesignFrame[]) => [
+    ...frames.filter((frame) => frame.id !== "v3"),
+    ...[3, 4, 5, 6, 7, 8, 9].map((n) => pageApp({ id: `v${n}`, route: `/pricing-v${n}`, title: `/pricing-v${n}`, variantOf: "app-1", x: 700 * n, y: 1000 })),
+  ];
+  const cases: Array<{
+    name: string;
+    files?: Record<string, string | Buffer>;
+    frames?: (frames: DesignFrame[]) => DesignFrame[];
+    framework?: DesignAppsSnapshot["candidates"][number]["framework"] | null;
+    setup?: (workspace: string) => Promise<void>;
+    want: string;
+  }> = [
+    { name: "locked: a locked direction frame on another page", frames: (frames) => frames.map((frame) => (frame.id === "v2b" ? { ...frame, locked: true } : frame)), want: "locked" },
+    { name: "locked: the original", frames: (frames) => frames.map((frame) => (frame.id === "app-1" ? { ...frame, locked: true } : frame)), want: "locked" },
+    { name: "locked: the set's group", frames: (frames) => frames.map((frame) => (frame.id === "g" ? { ...frame, locked: true } : frame)), want: "locked" },
+    { name: "locked comes before a missing file", files: { [ORIGINAL_FILE]: PRICING, [V2_FILE]: PRICING_V2 }, frames: (frames) => frames.map((frame) => (frame.id === "v3" ? { ...frame, locked: true } : frame)), want: "locked" },
+    { name: "config-router", framework: null, want: "config-router" },
+    { name: "no-file: a direction page with no owner", files: { [ORIGINAL_FILE]: PRICING, [V2_FILE]: PRICING_V2 }, want: "no-file" },
+    { name: "several-files: a direction page with two owners", files: { ...ADOPT_FILES, "src/routes/pricing-v3/route.tsx": PRICING_V3 }, want: "several-files" },
+    {
+      name: "convention: the adopted direction in another kind of route file",
+      framework: "next",
+      files: { "app/pricing/page.tsx": next("/pricing"), "pages/pricing-v2.tsx": next("/pricing-v2") },
+      frames: nextSet,
+      want: "convention",
+    },
+    {
+      name: "special-files: the direction's own folder has a layout",
+      framework: "next",
+      files: { "app/pricing/page.tsx": next("/pricing"), "app/pricing-v2/page.tsx": next("/pricing-v2"), "app/pricing-v2/layout.tsx": next("layout") },
+      frames: nextSet,
+      want: "special-files",
+    },
+    { name: "not-regular: a hard-linked direction that isn't adopted", setup: (workspace) => fs.link(path.join(workspace, V3_FILE), path.join(workspace, "linked.tsx")), want: "not-regular" },
+    { name: "too-large: a direction over the cap", files: { ...ADOPT_FILES, [V3_FILE]: big }, want: "too-large" },
+    {
+      name: "relative-imports: a folder direction importing its own sibling",
+      files: { [ORIGINAL_FILE]: PRICING, "src/routes/pricing-v2/route.tsx": `import Card from "./-card";\n${PRICING_V2}`, "src/routes/pricing-v2/-card.tsx": "", [V3_FILE]: PRICING_V3 },
+      want: "relative-imports",
+    },
+    {
+      name: "not-regular comes before relative-imports: the read is before adoptedBytes",
+      files: { [ORIGINAL_FILE]: PRICING, "src/routes/pricing-v2/route.tsx": `import Card from "./-card";\n${PRICING_V2}`, "src/routes/pricing-v2/-card.tsx": "", [V3_FILE]: PRICING_V3 },
+      setup: (workspace) => fs.link(path.join(workspace, "src/routes/pricing-v2/route.tsx"), path.join(workspace, "linked.tsx")),
+      want: "not-regular",
+    },
+    { name: "route-literal: a direction naming another route", files: { ...ADOPT_FILES, [V2_FILE]: PRICING_V2.replace("'/pricing-v2'", "'/blog'") }, want: "route-literal" },
+    { name: "too-large: the total kept past 4 MiB", files: { [ORIGINAL_FILE]: PRICING, ...eightBig }, frames: eightFrames, want: "too-large" },
+  ];
+  for (const entry of cases) {
+    const spy = refusingFs();
+    const fx = await adoptFixture(t, {
+      files: entry.files ?? ADOPT_FILES,
+      pageFs: spy.pageFs,
+      ...(entry.framework !== undefined ? { framework: entry.framework } : {}),
+      ...(entry.frames ? { frames: entry.frames(adoptSet()) } : {}),
+    });
+    await entry.setup?.(fx.workspace);
+    assert.deepEqual(await fx.plan(), { error: entry.want }, `${entry.name}: the plan`);
+    const expect = { original: ORIGINAL_FILE, trashed: [V2_FILE] };
+    assert.deepEqual(await fx.adopt({ expect }), { error: entry.want }, `${entry.name}: Adopt`);
+    assert.deepEqual([spy.touched, fx.trashed, fx.adoptedEvents], [[], [], []], `${entry.name}: nothing written or trashed`);
+    for (const [file, bytes] of Object.entries(entry.files ?? ADOPT_FILES)) {
+      assert.ok((await fs.readFile(path.join(fx.workspace, file))).equals(Buffer.from(bytes)), `${entry.name}: ${file} unchanged`);
+    }
+  }
+});
+
+test("5c: flag off, a read-only workspace, a Bot chat and no Trash each answer unavailable or read-only and read no file", async (t) => {
+  const chats: Record<string, DesignCanvasChat> = {
+    "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true },
+    "bot-chat": { id: "bot-chat", workspaceId: "workspace-1", designMode: true, botId: "bot-1" },
+  };
+  for (const entry of [
+    { name: "flag off", options: { live: false }, want: "unavailable" },
+    { name: "no Trash", options: { trash: false }, want: "unavailable" },
+    { name: "read-only", options: {}, permission: "read-only" as const, want: "read-only" },
+    { name: "no permission", options: {}, permission: "none" as const, want: "read-only" },
+  ]) {
+    const spy = countingFs();
+    const fx = await adoptFixture(t, { ...entry.options, pageFs: spy.pageFs, chats });
+    if (entry.permission) fx.access.permission = entry.permission;
+    assert.deepEqual(await fx.plan(), { error: entry.want }, entry.name);
+    assert.deepEqual(await fx.adopt(), { error: entry.want }, entry.name);
+    assert.deepEqual([spy.seen, fx.snapshots, fx.trashed, fx.adoptedEvents], [[], [], [], []], `${entry.name}: nothing read`);
+  }
+  const spy = countingFs();
+  const bot = await adoptFixture(t, { pageFs: spy.pageFs, chats });
+  await assert.rejects(bot.invoke("designCanvas:appAdoptPlan", "bot-chat", { frameId: "v2" }), /not available/u);
+  await assert.rejects(bot.invoke("designCanvas:appAdopt", "bot-chat", { frameId: "v2", workspaceId: "workspace-1", expect: EXPECT_V2 }), /not available/u);
+  assert.deepEqual([spy.seen, bot.snapshots, bot.trashed], [[], [], []]);
+});
+
+test("5c: Adopt v2 puts v2's code in pricing.tsx in place, trashes v2 and v3, takes their frames off every page, and keeps the original and its view", async (t) => {
+  const fx = await adoptFixture(t);
+  const originalPath = path.join(fx.workspace, ORIGINAL_FILE);
+  await fs.chmod(originalPath, 0o600);
+  const inode = (await fs.stat(originalPath)).ino;
+  const answer = (await fx.adopt()) as { adopted: { original: string; trashed: string[] }; originalFrameId: string; removed: string[]; revision: number; n: number };
+  assert.deepEqual(
+    { ...answer, removed: [...answer.removed].sort() },
+    { adopted: { original: ORIGINAL_FILE, trashed: [V2_FILE, V3_FILE] }, originalFrameId: "app-1", removed: ["v2", "v2b", "v3"], revision: answer.revision, n: 2 },
+  );
+  assert.equal(await fx.read(ORIGINAL_FILE), ADOPTED_V2, "v2's bytes with the route literal rewritten");
+  const stat = await fs.stat(originalPath);
+  assert.deepEqual([stat.ino, stat.mode & 0o777], [inode, 0o600], "the same file, written in place, with its mode");
+  assert.deepEqual(fx.trashed, [path.join(fx.workspace, V2_FILE), path.join(fx.workspace, V3_FILE)], "in plan order");
+  assert.deepEqual([await fx.read(V2_FILE), await fx.read(V3_FILE)], [null, null]);
+  await assertNothingDeleted(fx, { [V2_FILE]: PRICING_V2, [V3_FILE]: PRICING_V3 });
+
+  const doc = (await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  assert.equal(doc.revision, answer.revision);
+  assert.deepEqual(doc.frames.map((frame) => frame.id).sort(), ["app-1", "g", "view"]);
+  const group = doc.frames.find((frame) => frame.id === "g")!;
+  const view = doc.frames.find((frame) => frame.id === "view")!;
+  assert.ok(group.x <= 0 && group.x + group.w >= view.x + view.w, "the set's group still holds the original and its view");
+  assert.ok(group.w < 2400, "and shrank to them, though the person made it");
+  assert.deepEqual(fx.adoptedEvents, [1], "onDirectionAdopted ran once");
+});
+
+test("5c: Adopt broadcasts the person step app-adopt:<rev> and focuses the original", async (t) => {
+  const fx = await adoptFixture(t);
+  const answer = (await fx.adopt()) as { revision: number };
+  assert.equal(fx.broadcasts[fx.broadcasts.length - 1]?.step, `app-adopt:${answer.revision}`);
+  const focus = fx.focusSent[fx.focusSent.length - 1]?.request as { frameIds: string[]; own?: boolean; pageId: string };
+  assert.deepEqual([focus.frameIds, focus.own, focus.pageId], [["app-1"], true, "page-1"]);
+});
+
+test("5c: expect that differs from main's plan, or lists the right files in another order, is changed with the new plan and touches nothing", async (t) => {
+  const fx = await adoptFixture(t);
+  const fresh = ((await fx.plan()) as { plan: unknown }).plan;
+  for (const expect of [
+    { original: ORIGINAL_FILE, trashed: [V3_FILE, V2_FILE] },
+    { original: ORIGINAL_FILE, trashed: [V2_FILE] },
+    { original: "src/routes/about.tsx", trashed: [V2_FILE, V3_FILE] },
+  ]) {
+    assert.deepEqual(await fx.adopt({ expect }), { error: "changed", plan: fresh }, JSON.stringify(expect));
+  }
+  assert.deepEqual([fx.trashed, fx.adoptedEvents], [[], []]);
+  assert.equal(await fx.read(ORIGINAL_FILE), PRICING);
+  assert.deepEqual(await fx.frameIds(), ["app-1", "g", "v2", "v2b", "v3", "view"]);
+});
+
+test("5c: a workspaceId the chat has left is moved, and reads nothing", async (t) => {
+  const spy = countingFs();
+  const fx = await adoptFixture(t, { pageFs: spy.pageFs });
+  assert.deepEqual(await fx.adopt({ workspaceId: "workspace-2" }), { error: "moved" });
+  assert.deepEqual([spy.seen, fx.snapshots, fx.trashed], [[], [], []]);
+});
+
+test("5c: v2 edited on disk between the plan and the lock is changed with a plan, and nothing moves", async (t) => {
+  const fx = await adoptFixture(t);
+  const edited = PRICING_V2.replace("Bolder", "Boldest");
+  beforeNextUpdate(fx.store, () => fs.writeFile(path.join(fx.workspace, V2_FILE), edited));
+  const answer = (await fx.adopt()) as { error: string; plan?: { trashed: { file: string }[] } };
+  assert.equal(answer.error, "changed");
+  assert.deepEqual(answer.plan?.trashed.map((entry) => entry.file), [V2_FILE, V3_FILE], "every changed carries a fresh plan");
+  assert.deepEqual([fx.trashed, fx.adoptedEvents], [[], []]);
+  assert.deepEqual([await fx.read(ORIGINAL_FILE), await fx.read(V2_FILE), await fx.read(V3_FILE)], [PRICING, edited, PRICING_V3]);
+  assert.deepEqual(await fx.frameIds(), ["app-1", "g", "v2", "v2b", "v3", "view"]);
+});
+
+test("5c: a direction removed from the canvas, or a new /pricing-v4 joining the set, between the plan and the update is changed with the new plan, and no file moves", async (t) => {
+  const removed = await adoptFixture(t);
+  beforeNextUpdate(removed.store, () => changeFrames(removed.store, (frames) => frames.filter((frame) => frame.id !== "v3")).then(() => undefined));
+  // The re-plan runs after the update settles, outside the store's chain: a deadlock would never answer.
+  const answer = (await settledWithin(removed.adopt() as Promise<{ error: string; plan?: { trashed: { file: string }[]; frames: number } }>, 5000));
+  assert.notEqual(answer, "pending", "the store didn't deadlock");
+  const changed = answer as { error: string; plan?: { trashed: { file: string }[]; frames: number } };
+  assert.deepEqual([changed.error, changed.plan?.trashed.map((entry) => entry.file), changed.plan?.frames], ["changed", [V2_FILE], 2]);
+  assert.deepEqual([removed.trashed, removed.adoptedEvents], [[], []]);
+  assert.equal(await removed.read(ORIGINAL_FILE), PRICING);
+
+  const joined = await adoptFixture(t, { files: { ...ADOPT_FILES, "src/routes/pricing-v4.tsx": tanstackPage("/pricing-v4", "v4") } });
+  beforeNextUpdate(joined.store, () =>
+    seedFrames(joined.store, pageApp({ id: "v4", route: "/pricing-v4", title: "/pricing-v4", variantOf: "app-1", x: 2800, y: 1000 })),
+  );
+  const grown = (await joined.adopt()) as { error: string; plan?: { trashed: { file: string }[] } };
+  assert.deepEqual([grown.error, grown.plan?.trashed.map((entry) => entry.file)], ["changed", [V2_FILE, V3_FILE, "src/routes/pricing-v4.tsx"]]);
+  assert.deepEqual([joined.trashed, joined.adoptedEvents], [[], []]);
+  assert.equal(await joined.read(ORIGINAL_FILE), PRICING);
+});
+
+test("5c: a changed whose new state refuses (the direction frame was locked meanwhile) answers locked, not changed", async (t) => {
+  const fx = await adoptFixture(t);
+  beforeNextUpdate(fx.store, () => changeFrames(fx.store, (frames) => frames.map((frame) => (frame.id === "v2b" ? { ...frame, locked: true } : frame))).then(() => undefined));
+  assert.deepEqual(await fx.adopt(), { error: "locked" });
+  // And through the re-plan: a direction retargeted away and v3 locked at once.
+  const other = await adoptFixture(t);
+  beforeNextUpdate(other.store, () =>
+    changeFrames(other.store, (frames) =>
+      frames.map((frame) => (frame.id === "v2" ? { ...frame, route: "/pricing-v3" } : frame.id === "v3" ? { ...frame, locked: true } : frame)),
+    ).then(() => undefined),
+  );
+  assert.deepEqual(await other.adopt(), { error: "locked" });
+  assert.deepEqual([fx.trashed, other.trashed], [[], []]);
+});
+
+test("5c: a re-plan after the chat moved answers moved, and reads nothing", async (t) => {
+  const chats: Record<string, DesignCanvasChat> = { "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true } };
+  const spy = countingFs();
+  const fx = await adoptFixture(t, { chats, pageFs: spy.pageFs });
+  beforeNextUpdate(fx.store, async () => {
+    await changeFrames(fx.store, (frames) => frames.filter((frame) => frame.id !== "v3"));
+    chats["chat-1"] = { id: "chat-1", workspaceId: "workspace-2", designMode: true };
+    spy.seen.length = 0;
+  });
+  assert.deepEqual(await fx.adopt(), { error: "moved" });
+  assert.deepEqual(spy.seen, [], "the re-plan read nothing");
+  assert.deepEqual(fx.trashed, []);
+});
+
+test("5c: an Adopt while design mode turns off between the plan and beforeWrite is unavailable and touches nothing", async (t) => {
+  const chats: Record<string, DesignCanvasChat> = { "chat-1": { id: "chat-1", workspaceId: "workspace-1", designMode: true } };
+  const fx = await adoptFixture(t, { chats });
+  beforeNextUpdate(fx.store, async () => {
+    chats["chat-1"] = { id: "chat-1", workspaceId: "workspace-1" };
+  });
+  assert.deepEqual(await fx.adopt(), { error: "unavailable" });
+  assert.deepEqual([fx.trashed, fx.adoptedEvents], [[], []]);
+  assert.equal(await fx.read(ORIGINAL_FILE), PRICING);
+  assert.deepEqual(await fx.frameIds(), ["app-1", "g", "v2", "v2b", "v3", "view"]);
+});
+
+test("5c: the original grown past the 4 MiB total between the plan and the lock refuses too-large with nothing written", async (t) => {
+  const numbers = [2, 3, 4, 5, 6, 7, 8];
+  const files = Object.fromEntries([[ORIGINAL_FILE, PRICING], ...numbers.map((n) => [`src/routes/pricing-v${n}.tsx`, tanstackPage(`/pricing-v${n}`, `v${n}`, 450 * 1024)])]);
+  const frames = [
+    ...adoptSet().filter((frame) => frame.id !== "v3"),
+    ...numbers.slice(1).map((n) => pageApp({ id: `v${n}`, route: `/pricing-v${n}`, title: `/pricing-v${n}`, variantOf: "app-1", x: 700 * n, y: 1000 })),
+  ];
+  const fx = await adoptFixture(t, { files, frames });
+  const expect = { original: ORIGINAL_FILE, trashed: numbers.map((n) => `src/routes/pricing-v${n}.tsx`) };
+  assert.ok("plan" in ((await fx.plan()) as object), "within the total at the plan");
+  const grown = tanstackPage("/pricing", "Pricing", 500 * 1024);
+  beforeNextUpdate(fx.store, () => fs.writeFile(path.join(fx.workspace, ORIGINAL_FILE), grown));
+  assert.deepEqual(await fx.adopt({ expect }), { error: "too-large" });
+  assert.equal(await fx.read(ORIGINAL_FILE), grown);
+  assert.deepEqual([fx.trashed, fx.adoptedEvents], [[], []]);
+});
+
+test("5c: the second Trash throwing rolls back: pricing.tsx has its old bytes, v2 is written back, v3 never moved, no event", async (t) => {
+  const fx = await adoptFixture(t, {
+    trashHook: (_absolute, count) => {
+      if (count === 2) throw new Error("The Trash is full.");
+    },
+  });
+  assert.deepEqual(await fx.adopt(), { error: "io" });
+  assert.deepEqual([await fx.read(ORIGINAL_FILE), await fx.read(V2_FILE), await fx.read(V3_FILE)], [PRICING, PRICING_V2, PRICING_V3]);
+  assert.deepEqual(fx.trashed, [path.join(fx.workspace, V2_FILE)], "v3 never moved");
+  await assertNothingDeleted(fx, { [V2_FILE]: PRICING_V2, [V3_FILE]: PRICING_V3 });
+  assert.deepEqual(fx.adoptedEvents, []);
+  assert.deepEqual(await fx.frameIds(), ["app-1", "g", "v2", "v2b", "v3", "view"], "the canvas is unchanged");
+});
+
+test("5c: a direction file that can't be written back is named in unrestored", async (t) => {
+  const stranger = "export default () => 'someone else';\n";
+  const fx = await adoptFixture(t, {
+    trashHook: async (_absolute, count) => {
+      if (count !== 2) return;
+      // Something new at v2's path, after v2 went to the Trash: the rollback's wx write must not replace it.
+      await fs.writeFile(path.join(fx.workspace, V2_FILE), stranger);
+      throw new Error("The Trash is full.");
+    },
+  });
+  assert.deepEqual(await fx.adopt(), { error: "io", unrestored: [V2_FILE] });
+  assert.deepEqual([await fx.read(ORIGINAL_FILE), await fx.read(V2_FILE), await fx.read(V3_FILE)], [PRICING, stranger, PRICING_V3]);
+  await assertNothingDeleted(fx, { [V2_FILE]: PRICING_V2, [V3_FILE]: PRICING_V3 });
+  assert.deepEqual(fx.adoptedEvents, []);
+});
+
+test("5c: the canvas write failing after beforeWrite rolls back under new locks", async (t) => {
+  const fx = await adoptFixture(t);
+  canvasWriteFails(fx.store);
+  const answer = await settledWithin(fx.adopt(), 5000);
+  assert.deepEqual(answer, { error: "io" }, "answered, so no lock was waited on twice");
+  assert.deepEqual([await fx.read(ORIGINAL_FILE), await fx.read(V2_FILE), await fx.read(V3_FILE)], [PRICING, PRICING_V2, PRICING_V3]);
+  assert.equal(fx.trashed.length, 2, "both had moved before the canvas write");
+  await assertNothingDeleted(fx, { [V2_FILE]: PRICING_V2, [V3_FILE]: PRICING_V3 });
+  assert.deepEqual(fx.adoptedEvents, []);
+  assert.deepEqual(await fx.frameIds(), ["app-1", "g", "v2", "v2b", "v3", "view"]);
+});
+
+test("5c: a canvas write failing after beforeWrite leaves an original edited meanwhile alone, naming it in unrestored", async (t) => {
+  const fx = await adoptFixture(t);
+  const edited = "export default () => 'an editor saved this';\n";
+  const internals = fx.store as unknown as { update: (chatId: unknown, mutate: unknown, options?: { beforeWrite?: () => Promise<void> }) => Promise<unknown> };
+  const update = internals.update.bind(fx.store);
+  internals.update = async (chatId, mutate, options) => {
+    internals.update = update;
+    return update(chatId, mutate, {
+      ...options,
+      beforeWrite: async () => {
+        await options?.beforeWrite?.();
+        await fs.writeFile(path.join(fx.workspace, ORIGINAL_FILE), edited);
+        throw new Error("The disk is full.");
+      },
+    });
+  };
+  assert.deepEqual(await fx.adopt(), { error: "io", unrestored: [ORIGINAL_FILE] });
+  assert.deepEqual([await fx.read(ORIGINAL_FILE), await fx.read(V2_FILE), await fx.read(V3_FILE)], [edited, PRICING_V2, PRICING_V3]);
+  await assertNothingDeleted(fx, { [V2_FILE]: PRICING_V2, [V3_FILE]: PRICING_V3 });
+  assert.deepEqual(fx.adoptedEvents, []);
+});
+
+test("5c: the original's write throwing after its first byte restores before through the same handle; no lock is taken twice", async (t) => {
+  const failing = { armed: true };
+  const fx = await adoptFixture(t, {
+    extraDeps: {
+      pageRewrite: {
+        handleWrite: (real) => async (buffer, offset, length, position) => {
+          if (!failing.armed) return real(buffer, offset, length, position);
+          failing.armed = false;
+          // Some bytes reach the file (ones no page has, so a missing restore shows), then the disk fails.
+          const torn = Buffer.alloc(length, 0x2a);
+          await real(torn, 0, Math.max(1, Math.floor(length / 2)), position);
+          throw Object.assign(new Error("The disk is full."), { code: "ENOSPC" });
+        },
+      },
+    },
+  });
+  const answer = await settledWithin(fx.adopt(), 5000);
+  assert.deepEqual(answer, { error: "io" }, "answered, so the restore didn't wait on its own lock");
+  assert.equal(failing.armed, false, "the write did fail part-way");
+  assert.equal(await fx.read(ORIGINAL_FILE), PRICING, "before, whole, with no tail of v2's bytes");
+  assert.deepEqual([fx.trashed, fx.adoptedEvents], [[], []]);
+  await assertNothingDeleted(fx, { [V2_FILE]: PRICING_V2, [V3_FILE]: PRICING_V3 });
+});
+
+test("5c: then ⌘Z, a save showing the frames, writes everything back; ⇧⌘Z with redoneRoutes adopts again; neither sends the event", async (t) => {
+  const fx = await adoptFixture(t);
+  const before = (await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  const adopted = (await fx.adopt()) as { revision: number };
+  const after = (await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  assert.equal(((await fx.invoke("designCanvas:save", "chat-1", before, adopted.revision)) as { ok: boolean }).ok, true);
+  await eventually(async () => (await fx.read(ORIGINAL_FILE)) === PRICING && (await fx.read(V3_FILE)) === PRICING_V3, "the undo put every file back");
+  assert.equal(await fx.read(V2_FILE), PRICING_V2);
+  await eventually(async () => fx.outcomes.length > 0, "the undo reported");
+  assert.deepEqual(fx.outcomes, [{ chatId: "chat-1", file: ORIGINAL_FILE, n: 2, done: "adopt-undo" }]);
+
+  const latest = (await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  const redoneRoutes = [appRouteKey(".", "/pricing-v2"), appRouteKey(".", "/pricing-v3"), appRouteKey(".", "/pricing-v2?plan=pro")];
+  assert.equal(((await fx.invoke("designCanvas:save", "chat-1", after, latest.revision, { redoneRoutes })) as { ok: boolean }).ok, true);
+  await eventually(async () => (await fx.read(ORIGINAL_FILE)) === ADOPTED_V2 && (await fx.read(V3_FILE)) === null, "the redo adopted again");
+  assert.equal(await fx.read(V2_FILE), null);
+  await eventually(async () => fx.outcomes.length > 1, "the redo reported");
+  assert.deepEqual(fx.outcomes[1], { chatId: "chat-1", file: ORIGINAL_FILE, n: 2, done: "adopt-redo" });
+  assert.deepEqual(fx.adoptedEvents, [1], "only the Adopt itself was counted");
+});
+
+test("5c: an editor's save of the original between the plan and the lock is what Adopt records, so ⌘Z puts it back", async (t) => {
+  const fx = await adoptFixture(t);
+  const edited = PRICING.replace("Pricing</h1>", "Pricing, saved by an editor</h1>");
+  beforeNextUpdate(fx.store, () => fs.writeFile(path.join(fx.workspace, ORIGINAL_FILE), edited));
+  const before = (await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  const adopted = (await fx.adopt()) as { revision: number };
+  assert.equal(await fx.read(ORIGINAL_FILE), ADOPTED_V2);
+  await fx.invoke("designCanvas:save", "chat-1", before, adopted.revision);
+  await eventually(async () => (await fx.read(ORIGINAL_FILE)) === edited, "the undo put the editor's bytes back");
+});
+
+test("5c: malformed requests throw and read nothing", async (t) => {
+  const spy = countingFs();
+  const fx = await adoptFixture(t, { pageFs: spy.pageFs });
+  const adoptRequests: unknown[] = [
+    null,
+    [],
+    "v2",
+    { frameId: "v2", workspaceId: "workspace-1" },
+    { frameId: "v2", workspaceId: "workspace-1", expect: null },
+    { frameId: "v2", workspaceId: "workspace-1", expect: { original: ORIGINAL_FILE, trashed: V2_FILE } },
+    { frameId: "v2", workspaceId: "workspace-1", expect: { original: ORIGINAL_FILE, trashed: [] } },
+    { frameId: "v2", workspaceId: "workspace-1", expect: { original: ORIGINAL_FILE, trashed: Array.from({ length: 9 }, () => V2_FILE) } },
+    { frameId: "v2", workspaceId: "workspace-1", expect: { original: ORIGINAL_FILE, trashed: [V2_FILE, 3] } },
+    { frameId: "v2", workspaceId: "workspace-1", expect: { original: 1, trashed: [V2_FILE] } },
+    { frameId: "v2", workspaceId: "../escape", expect: EXPECT_V2 },
+    { frameId: "v2", expect: EXPECT_V2 },
+    { frameId: "", workspaceId: "workspace-1", expect: EXPECT_V2 },
+    { frameId: "x".repeat(129), workspaceId: "workspace-1", expect: EXPECT_V2 },
+  ];
+  for (const request of adoptRequests) {
+    await assert.rejects(fx.invoke("designCanvas:appAdopt", "chat-1", request), /Adopt request/u, JSON.stringify(request)?.slice(0, 80));
+  }
+  for (const request of [null, [], {}, { frameId: 7 }, { frameId: "" }]) {
+    await assert.rejects(fx.invoke("designCanvas:appAdoptPlan", "chat-1", request), /Adopt request/u, JSON.stringify(request));
+  }
+  assert.deepEqual([spy.seen, fx.snapshots, fx.trashed], [[], [], []]);
+});
+
+test("5c: a plan read waits for another Adopt's locks, so it never sees a half-written original", async (t) => {
+  // The ledger's undo of an Adopt holds every file's lock; it pauses just before it writes the original back.
+  const pause: { armed: boolean; reached?: () => void; release?: () => void } = { armed: false };
+  const fx = await adoptFixture(t, {
+    extraDeps: {
+      pageRewrite: {
+        race: {
+          beforeWrite: async () => {
+            if (!pause.armed) return;
+            pause.armed = false;
+            await new Promise<void>((resolve) => {
+              pause.release = resolve;
+              pause.reached?.();
+            });
+          },
+        },
+      },
+    },
+  });
+  const before = (await fx.invoke("designCanvas:get", "chat-1")) as DesignCanvas;
+  const adopted = (await fx.adopt()) as { revision: number };
+  const reached = new Promise<void>((resolve) => (pause.reached = resolve));
+  pause.armed = true;
+  await fx.invoke("designCanvas:save", "chat-1", before, adopted.revision);
+  await reached;
+  // The undo has written v2 and v3 back, and the original still holds v2's code.
+  assert.equal(await fx.read(ORIGINAL_FILE), ADOPTED_V2);
+  const planned = fx.plan() as Promise<{ plan?: { trashed: { file: string }[] } }>;
+  assert.equal(await settledWithin(planned, 200), "pending", "the plan waits for the undo's locks");
+  pause.release!();
+  const answer = await planned;
+  assert.deepEqual(answer.plan?.trashed.map((entry) => entry.file), [V2_FILE, V3_FILE]);
+  assert.equal(await fx.read(ORIGINAL_FILE), PRICING);
+});
+
+test("5c: a plan whose direction file vanished under the locks answers not-found when its frame is gone too, else no-file", async (t) => {
+  for (const frameGone of [true, false]) {
+    const state: { armed: boolean; fx?: Awaited<ReturnType<typeof adoptFixture>> } = { armed: false };
+    const fx = await adoptFixture(t, {
+      pageFs: {
+        lstat: async (target: string) => {
+          const current = state.fx;
+          if (state.armed && current && target === path.join(current.workspace, V2_FILE)) {
+            // Another window's Trash of v2 lands after the walk, while this plan reads under the locks.
+            state.armed = false;
+            await fs.rename(target, path.join(current.trashDir, "elsewhere.tsx"));
+            if (frameGone) await changeFrames(current.store, (frames) => frames.filter((frame) => frame.id !== "v2"));
+          }
+          return fs.lstat(target);
+        },
+      },
+    });
+    state.fx = fx;
+    state.armed = true;
+    assert.deepEqual(await fx.plan(), { error: frameGone ? "not-found" : "no-file" }, `frame gone: ${frameGone}`);
+  }
 });
 
 // ---- designCanvas:elementSource (design mode v2 Phase 4a, S120, S143) ----

@@ -6,7 +6,7 @@ import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as React from "react";
-import { Toaster } from "../components/ui";
+import { Toaster, TooltipProvider } from "../components/ui";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { useComposerTypeFocus } from "../lib/use-composer-type-focus";
@@ -98,8 +98,9 @@ async function mount(options: { designLive?: boolean; commands?: boolean; hidden
         )}
       </QueryClientProvider>
     );
+    // The app's root provides tooltips (5c's disabled Adopt explains itself in one).
     return options.designLive === undefined ? (
-      inner
+      <TooltipProvider>{inner}</TooltipProvider>
     ) : (
       <AppCapabilitiesProvider
         capabilities={{
@@ -109,7 +110,7 @@ async function mount(options: { designLive?: boolean; commands?: boolean; hidden
           platform: isMacPlatform() ? "darwin" : "linux",
         }}
       >
-        {inner}
+        <TooltipProvider>{inner}</TooltipProvider>
       </AppCapabilitiesProvider>
     );
   };
@@ -1331,6 +1332,122 @@ test("3c: a page-file outcome shows a toast in its own chat only", async () => {
   assert.equal(screen.queryByText("Put src/routes/other.tsx back."), null);
   act(() => emitBotTestNotification("designCanvas:pageFile", { chatId: "chat-1", file: "src/routes/pricing.tsx", failed: "restore", reason: "exists" }));
   assert.ok(await screen.findByText("Something is already at src/routes/pricing.tsx, so it wasn't put back."));
+});
+
+// ── 5c: Explore 3 directions and Adopt (S244, S246, S345, S348) ──
+
+const pricingV2 = (overrides: Partial<DesignFrame> = {}) =>
+  liveAppFrame({ id: "app-2", title: "Pricing v2", route: "/pricing-v2", variantOf: "app-1", x: 700, ...overrides });
+const ADOPT_PLAN = {
+  n: 2,
+  original: { frameId: "app-1", route: "/pricing", file: "src/routes/pricing.tsx" },
+  direction: { frameId: "app-2", route: "/pricing-v2", file: "src/routes/pricing-v2.tsx" },
+  trashed: [{ route: "/pricing-v2", file: "src/routes/pricing-v2.tsx" }],
+  frames: 1,
+  views: 0,
+};
+
+test("5c: the header's Adopt button on a direction is named Adopt v2 into /pricing and opens the dialog; Esc returns focus to it", async () => {
+  const { calls } = await mountLiveApp(canvasWith(liveAppFrame(), pricingV2()), { "designCanvas:appAdoptPlan": () => ({ plan: ADOPT_PLAN }) });
+  assert.equal(screen.queryAllByRole("button", { name: /^Adopt v/u }).length, 1, "only the direction has one");
+  const button = screen.getByRole("button", { name: "Adopt v2 into /pricing" });
+  assert.equal(button.textContent, "Adopt", "the name starts with the visible word");
+  act(() => button.focus());
+  fireEvent.click(button);
+  const dialog = await screen.findByRole("alertdialog", { name: "Adopt v2" });
+  await waitFor(() => assert.ok(document.activeElement === within(dialog).getByRole("button", { name: "Cancel" })));
+  await waitFor(() => assert.match(dialog.textContent ?? "", /src\/routes\/pricing\.tsx gets v2's code\./u), SAVE_WAIT);
+  assert.deepEqual(calledWith(calls, "designCanvas:appAdoptPlan")[0]?.args, ["chat-1", { frameId: "app-2" }]);
+  act(() => {
+    fireEvent.keyDown(document.activeElement!, { key: "Escape", code: "Escape" });
+  });
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true));
+  await waitFor(() => assert.ok(document.activeElement === screen.getByRole("button", { name: "Adopt v2 into /pricing" })));
+});
+
+test("5c: with the original locked, or the set's group locked, the header button is disabled with the same tooltip", async () => {
+  const group: DesignFrame = { id: "g", kind: "group", title: "Set", pageId: "page-1", x: -32, y: -48, w: 1404, h: 516, createdBy: "person" };
+  for (const doc of [
+    canvasWith(liveAppFrame({ locked: true }), pricingV2()),
+    canvasWith({ ...group, locked: true }, liveAppFrame({ groupId: "g" }), pricingV2({ groupId: "g" })),
+  ]) {
+    await mountLiveApp(doc);
+    const button = screen.getByRole("button", { name: "Adopt v2 into /pricing" }) as HTMLButtonElement;
+    assert.equal(button.disabled, true);
+    const wrapper = button.parentElement!;
+    assert.equal(wrapper.tabIndex, 0, "its wrapper takes focus instead");
+    act(() => wrapper.focus());
+    fireEvent.focus(wrapper);
+    await waitFor(() => assert.ok(screen.getAllByText("Unlock the frames first").some((node) => node.closest("[role='tooltip'], [data-radix-popper-content-wrapper]"))), SAVE_WAIT);
+    assert.equal(document.getElementById(wrapper.getAttribute("aria-describedby") ?? "")?.textContent, "Unlock the frames first");
+    cleanup();
+  }
+});
+
+test("5c: on a compact frame the Adopt button folds into More", async () => {
+  await mountLiveApp(canvasWith(liveAppFrame(), pricingV2({ w: 200, h: 150, scale: 0.15 })));
+  assert.equal(screen.queryByRole("button", { name: "Adopt v2 into /pricing" }) === null, true);
+  const more = screen.getByRole("button", { name: "More actions for Pricing v2" });
+  fireEvent.pointerDown(more, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  assert.ok(await screen.findByRole("menuitem", { name: "Adopt v2…" }));
+});
+
+test("5c: flag off: no Explore or Adopt anywhere", async () => {
+  setup(canvasWith(liveAppFrame(), pricingV2()), { "designApp:status:get": () => APP_SNAPSHOT });
+  await mount({ designLive: false });
+  assert.equal(screen.queryAllByRole("button", { name: /^Adopt/u }).length, 0);
+  assert.equal(screen.queryAllByRole("button", { name: /^More actions/u }).length, 0, "no More on a frame that isn't live");
+  assert.equal(screen.queryByRole("menuitem", { name: /Explore|Adopt/u }) === null, true);
+});
+
+test("5c: Explore puts focus in the composer and sends nothing", async (t) => {
+  const composer = document.createElement("div");
+  composer.setAttribute("data-focus-region", "composer");
+  const message = document.createElement("textarea");
+  composer.append(message);
+  document.body.append(composer);
+  t.after(() => {
+    composer.remove();
+    clearDesignElementChips("chat-1");
+  });
+  const { calls } = await mountLiveApp(canvasWith(liveAppFrame(), pricingV2()));
+  const before = calls.length;
+  const more = screen.getByRole("button", { name: "More actions for Pricing v2" });
+  fireEvent.pointerDown(more, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Explore 3 directions" }));
+  await waitFor(() => assert.ok(document.activeElement === message, "focus is in the composer"), SAVE_WAIT);
+  const chips = peekDesignElementChips("chat-1")?.chips ?? [];
+  assert.deepEqual(chips.map((chip) => [chip.kind, chip.kind === "directions" ? chip.frameId : null]), [["directions", "app-1"]], "for the set's original");
+  assert.deepEqual(
+    calls.slice(before).filter((call) => /^(chat|chats|generation)[:.]/u.test(call.channel)),
+    [],
+    "nothing is sent",
+  );
+});
+
+test("5c: Adopt's dim ending doesn't undim a frame a Trash still dims", async () => {
+  render(<Toaster />);
+  let adopting: (value: unknown) => void = () => undefined;
+  let trashing: (value: unknown) => void = () => undefined;
+  const v3 = liveAppFrame({ id: "app-3", title: "Pricing v3", route: "/pricing-v3", variantOf: "app-1", x: 1400 });
+  await mountLiveApp(canvasWith(liveAppFrame(), pricingV2(), v3), {
+    "designCanvas:appAdoptPlan": () => ({ plan: { ...ADOPT_PLAN, n: 3, trashed: [{ route: "/pricing-v3", file: "a" }, { route: "/pricing-v2", file: "b" }] } }),
+    "designCanvas:appAdopt": () => new Promise((resolve) => (adopting = resolve)),
+    "designCanvas:appPageTrash": () => new Promise((resolve) => (trashing = resolve)),
+  });
+  const busy = (name: string) => screen.getByRole("group", { name }).getAttribute("aria-busy") === "true";
+  fireEvent.click(screen.getByRole("button", { name: "Adopt v3 into /pricing" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Adopt v3" }, SAVE_WAIT));
+  await waitFor(() => assert.deepEqual([busy("Pricing v2"), busy("Pricing v3")], [true, true]), SAVE_WAIT);
+  // While Adopt runs, the person sends v2's page to the Trash.
+  fireEvent.pointerDown(screen.getByRole("button", { name: "More actions for Pricing v2" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Move page file to Trash…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Move to Trash" }));
+  await act(async () => adopting({ error: "io" }));
+  await waitFor(() => assert.equal(busy("Pricing v3"), false), SAVE_WAIT);
+  assert.equal(busy("Pricing v2"), true, "the Trash still dims v2");
+  await act(async () => trashing({ error: "io" }));
+  await waitFor(() => assert.equal(busy("Pricing v2"), false), SAVE_WAIT);
 });
 
 // ---- 4c: Find a frame (⌘F) ---------------------------------------------------

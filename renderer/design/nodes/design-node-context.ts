@@ -6,7 +6,8 @@ import * as React from "react";
 import type { DesignPoint } from "../../shared/design-canvas/connectors";
 import type { DesignBridgeMessage, DesignTextCommand } from "../../shared/design-canvas/bridge-messages";
 import type { AppResizeMode } from "../../shared/design-canvas/app-frame";
-import type { AppViewSize } from "../app-frame-menus";
+import type { AppDirectionInfo, AppMoreAdopt, AppViewSize } from "../app-frame-menus";
+import type { AdoptOpener } from "../app-adopt";
 import type { DesignPageElement } from "../../shared/design-canvas/comments";
 import type { DesignExportFormat } from "../../shared/design-canvas/frame-export";
 import type { DesignFrame } from "../../shared/design-canvas/schema";
@@ -114,8 +115,25 @@ export type DesignNodeContextValue = {
   checkConsistency?(id: string): void;
   /** 3c (S96): Move page file to Trash, already confirmed: every frame of the route dims until main answers. */
   trashAppPage(id: string): void;
-  /** The frames dimmed while their page's file goes to the Trash. */
+  /** The frames dimmed while their page's file goes to the Trash, or while an Adopt runs (5c, S345). */
   trashing: ReadonlySet<string>;
+  /**
+   * 5c (S244): Explore 3 directions: a directions chip for the frame's set
+   * original; true when the composer should take focus (the chip is there).
+   * Left out with live design off.
+   */
+  exploreDirections?(id: string): boolean;
+  /** 5c (S246): opens Adopt for a direction, from More or the header's Adopt button; left out with live design off. */
+  adoptDirection?(id: string, opener: AdoptOpener): void;
+  /**
+   * 5c (S345): the frame as a direction of a page on this canvas, from the
+   * latest document; null when it isn't one. Left out (with the two below)
+   * where no canvas offers Adopt, such as a node rendered on its own.
+   */
+  directionInfo?(frameId: string): AppDirectionInfo | null;
+  /** 5c (S343): the Adopt dialog, which belongs to one frame at a time. */
+  adoptState?: AppMoreAdopt["state"];
+  adoptActions?: Omit<AppMoreAdopt, "state">;
   /**
    * Saves the canvas's pending edits now. A live app frame waits for it before
    * asking main for its origin, since main finds the frame on the saved canvas:

@@ -13,6 +13,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import * as fs from "node:fs/promises";
 import {
+  appRouteKey,
   DESIGN_CANVAS_LIMITS,
   isAppRouteKey,
   isDesignRelativePath,
@@ -81,6 +82,7 @@ import type { DesignAppsSnapshot } from "../../renderer/shared/design-app.js";
 import { APP_DEFAULT_SCALE, APP_DEFAULT_VIEWPORT, appFrameBox, fitAppScale, isAppRoot, isAppViewportSide } from "../../renderer/shared/design-canvas/app-frame.js";
 import { APP_DEVICES, isAppDevice } from "../../renderer/shared/design-canvas/app-devices.js";
 import { placeAppVariant, variantRootOf } from "../../renderer/shared/design-canvas/app-variants.js";
+import { adoptCanvasChange, adoptLockedFrames, directionOf, setDirections } from "../../renderer/shared/design-canvas/app-directions.js";
 import { isConcreteRoute, type AppRouteList } from "../../renderer/shared/design-canvas/app-routes.js";
 import type { DesignAppRoutesResult } from "../services/design-canvas/app-server/app-server-main.js";
 import type { AppFrameRegistry } from "../services/design-canvas/app-frames/app-frame-registry.js";
@@ -109,11 +111,28 @@ import {
   routeFiles,
   writeConfinedFile,
   type PageFileFs,
+  type PositionalWrite,
+  type RewriteRace,
+  type RewriteRefusal,
   type RouteFileWalk,
 } from "../services/design-canvas/app-server/app-page-files.js";
+import {
+  ADOPT_LIMITS,
+  adoptedBytes,
+  adoptOwners,
+  adoptSpecialFilesLost,
+  type AdoptRefusal,
+} from "../services/design-canvas/app-server/app-adopt-core.js";
 import { routeFromFile } from "../services/design-canvas/app-server/app-routes-core.js";
 import { routeFs } from "../services/design-canvas/app-server/app-routes.js";
-import { PageFileLedger, lockAllWith, pageDigest, type PageFileOutcome } from "../services/design-canvas/app-page-ledger.js";
+import {
+  PageFileLedger,
+  lockAllWith,
+  pageDigest,
+  rollbackWhileLocked,
+  type AdoptProgress,
+  type PageFileOutcome,
+} from "../services/design-canvas/app-page-ledger.js";
 import type { FrameworkId } from "../../renderer/shared/design-app.js";
 
 export { DESIGN_CANVAS_UPDATED_CHANNEL, type DesignCanvasUpdated };
@@ -187,6 +206,32 @@ export type DesignCanvasAppPageVariantResult =
 export type DesignCanvasAppPageTrashResult =
   | { trashed: string; route: string; removed: string[]; revision: number }
   | { error: "unavailable" | "not-found" | "locked" | "io" | AppPageRefusal; restore?: "failed" };
+
+/** 5c (S331): main's Adopt file plan. The renderer only shows it and sends its files back as `expect`. */
+export type DesignCanvasAdoptPlan = {
+  n: number;
+  original: { frameId: string; route: string; file: string };
+  direction: { frameId: string; route: string; file: string };
+  /** Every direction file of the set, the adopted one first, then by `n`. */
+  trashed: { route: string; file: string }[];
+  /** Direction frames that leave the canvas, on every page. */
+  frames: number;
+  /** Other frames of the original's route in its set, which stay. */
+  views: number;
+};
+
+/** `designCanvas:appAdoptPlan` reply (5c, S331, S355). */
+export type DesignCanvasAppAdoptPlanResult = { plan: DesignCanvasAdoptPlan } | { error: AdoptRefusal };
+
+/**
+ * `designCanvas:appAdopt` reply (5c, S247). `changed` always carries the plan
+ * main computed again (S346). `unrestored` names every file a rollback
+ * couldn't put back (S340): a direction file is then in the Trash, and the
+ * original is as it was left.
+ */
+export type DesignCanvasAppAdoptResult =
+  | { adopted: { original: string; trashed: string[] }; originalFrameId: string; removed: string[]; revision: number; n: number }
+  | { error: AdoptRefusal | "moved"; plan?: DesignCanvasAdoptPlan; unrestored?: string[] };
 
 /** 3c (S97): the ledger's outcomes, broadcast to every window; each shows only its own chat's. */
 export const DESIGN_PAGE_FILE_CHANNEL = "designCanvas:pageFile";
@@ -361,6 +406,44 @@ export const DESIGN_COPY_IMAGE_MAX_SIDE = 8192;
 
 const UNAVAILABLE = "Design mode is not available.";
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+/** A frame id as the page-file requests take it. */
+const isRequestFrameId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 128;
+/** The most characters of a workspace-relative file name an Adopt request may carry in `expect`. */
+const ADOPT_EXPECT_FILE_CHARS = 4096;
+const isExpectFile = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= ADOPT_EXPECT_FILE_CHARS;
+
+/** `designCanvas:appAdoptPlan`'s `{frameId}` (S344); anything else throws, as `saveOptions` does. */
+function parseAdoptPlanRequest(value: unknown): { frameId: string } {
+  if (!isPlainObject(value) || !isRequestFrameId(value.frameId)) throw new Error("Invalid Adopt request.");
+  return { frameId: value.frameId };
+}
+
+/**
+ * `designCanvas:appAdopt`'s request (S344), checked before anything is read:
+ * a frame id, the workspace the renderer's canvas is on, and the plan's files
+ * as the person saw them, which main only compares, in order. Anything else
+ * throws, as `saveOptions` does.
+ */
+function parseAdoptRequest(value: unknown): { frameId: string; workspaceId: string; expect: { original: string; trashed: string[] } } {
+  if (!isPlainObject(value)) throw new Error("Invalid Adopt request.");
+  const { frameId, workspaceId, expect } = value;
+  if (!isRequestFrameId(frameId) || !isWorkspaceArtifactWorkspaceId(workspaceId) || !isPlainObject(expect)) throw new Error("Invalid Adopt request.");
+  const { original, trashed } = expect;
+  if (
+    !isExpectFile(original) ||
+    !Array.isArray(trashed) ||
+    trashed.length < 1 ||
+    trashed.length > ADOPT_LIMITS.directions ||
+    !trashed.every(isExpectFile)
+  ) {
+    throw new Error("Invalid Adopt request.");
+  }
+  return { frameId, workspaceId, expect: { original, trashed: [...trashed] } };
+}
+
+const sameList = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((entry, index) => entry === b[index]);
+
 function isKeyList(value: unknown, isKey: (entry: string) => boolean): value is string[] | undefined {
   return (
     value === undefined ||
@@ -520,6 +603,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     trash?(absolute: string): Promise<void>;
     /** 3c (S97): sends a page-file outcome on `designCanvas:pageFile`. */
     broadcastPageFile?(outcome: PageFileOutcome): void;
+    /** 5c (S252): an Adopt the person confirmed finished: its code change, Trash moves and canvas change. */
+    onDirectionAdopted?(): void;
   };
   /**
    * 3c (S99): the chat's workspace folder and its permission, for the page-file
@@ -528,6 +613,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   workspaceAccess?(chat: DesignCanvasChat): Promise<{ root: string; permission: WorkspacePermission | "read-only" } | null>;
   /** 3c: parts of the page-file writes a test replaces (a case-insensitive volume). */
   pageFs?: Partial<PageFileFs>;
+  /** 5c, tests only: `rewriteConfinedFile`'s race hooks and write wrapper, for Adopt and the ledger's undo and redo. */
+  pageRewrite?: { race?: RewriteRace; handleWrite?(real: PositionalWrite): PositionalWrite };
 }): void {
   if (!deps.enabled()) return;
 
@@ -581,11 +668,19 @@ export function registerDesignCanvasHandlers<Event>(deps: {
    * still that real path and still writable.
    */
   const pageTrash = deps.appFrames?.trash;
+  /** 5c (S334): every file of an adopt at once, sorted and de-duplicated; nothing inside takes them again. */
+  const lockAll = <T>(absolutes: readonly string[], task: () => Promise<T>): Promise<T> => lockAllWith(withFileLock, absolutes, task);
+  /** 5c (S333, S340): the in-place rewrite and the `wx` write-back, shared by Adopt and the ledger's undo and redo. */
+  const pageIo = {
+    rewrite: (workspaceRoot: string, file: string) =>
+      rewriteConfinedFile(workspaceRoot, file, DESIGN_SOURCE_MAX_BYTES, { ...(deps.pageFs ? { fs: deps.pageFs } : {}), ...deps.pageRewrite }),
+    write: (workspaceRoot: string, file: string, bytes: Buffer, mode: number, create: boolean) =>
+      writeConfinedFile(workspaceRoot, file, bytes, mode, { create, ...(deps.pageFs ? { fs: deps.pageFs } : {}) }),
+  };
   const pageLedger = pageTrash
     ? new PageFileLedger({
         lock: (absolute, task) => withFileLock(absolute, task),
-        // 5c (S334): every file of an adopt at once, sorted and de-duplicated; nothing inside takes them again.
-        lockAll: (absolutes, task) => lockAllWith(withFileLock, absolutes, task),
+        lockAll: (absolutes, task) => lockAll(absolutes, task),
         canAct: async (chatId, workspaceId, workspaceRoot) => {
           if (!deps.appFrames?.enabled()) return false;
           const chat = await deps.getChat(chatId);
@@ -596,12 +691,10 @@ export function registerDesignCanvasHandlers<Event>(deps: {
         target: (workspaceRoot, file) => confinedTarget(workspaceRoot, file, { create: false, ...(deps.pageFs ? { fs: deps.pageFs } : {}) }),
         read: (absolute) => readRegularFileBytes(absolute, DESIGN_SOURCE_MAX_BYTES),
         readSingle: (absolute) => readRegularFileBytes(absolute, DESIGN_SOURCE_MAX_BYTES, { singleLink: true }),
-        rewrite: (workspaceRoot, file) =>
-          rewriteConfinedFile(workspaceRoot, file, DESIGN_SOURCE_MAX_BYTES, deps.pageFs ? { fs: deps.pageFs } : {}),
+        rewrite: pageIo.rewrite,
         checkAbsent: (workspaceRoot, file) => checkAbsent(workspaceRoot, file, deps.pageFs ? { fs: deps.pageFs } : {}),
         trash: (absolute) => pageTrash(absolute),
-        write: (workspaceRoot, file, bytes, mode, create) =>
-          writeConfinedFile(workspaceRoot, file, bytes, mode, { create, ...(deps.pageFs ? { fs: deps.pageFs } : {}) }),
+        write: pageIo.write,
         removeEmptyFolder: async (dir) => {
           await (deps.pageFs?.rmdir ?? rmdir)(dir);
         },
@@ -1278,11 +1371,15 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   const showsSamePage = (current: DesignFrame | undefined, appRoot: string, page: { path: string }): boolean =>
     current?.kind === "app" && current.route !== undefined && (current.appRoot ?? ".") === appRoot && pagePath(current.route).path === page.path;
 
-  /** The owner's bytes through a confined, no-follow read. */
-  const ownerBytes = async (real: string, file: string): Promise<{ bytes: Buffer; mode: number; absolute: string } | { error: AppPageRefusal | "io" }> => {
+  /** The owner's bytes through a confined, no-follow read; with `singleLink` (5c, S341), a hard-linked file is `not-regular`. */
+  const ownerBytes = async (
+    real: string,
+    file: string,
+    options: { singleLink?: boolean } = {},
+  ): Promise<{ bytes: Buffer; mode: number; absolute: string } | { error: AppPageRefusal | "io" }> => {
     const target = await confinedTarget(real, file, { create: false, ...(deps.pageFs ? { fs: deps.pageFs } : {}) });
     if (!target.ok) return { error: target.reason === "io" ? "io" : "not-regular" };
-    const read = await readRegularFileBytes(target.absolute, DESIGN_SOURCE_MAX_BYTES);
+    const read = await readRegularFileBytes(target.absolute, DESIGN_SOURCE_MAX_BYTES, options);
     if (!read.ok) return { error: read.reason === "missing" ? "no-file" : read.reason };
     return { bytes: read.bytes, mode: read.mode, absolute: target.absolute };
   };
@@ -1554,6 +1651,379 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       revision: saved.revision,
     });
     return { trashed: file, route: frame.route ?? "/", removed, revision: saved.revision };
+  });
+
+  // ── 5c (S247, S249, S331, S340, S344, S346, S352, S355): Adopt a direction ──
+
+  /** The platforms with a race-safe in-place rewrite (S333). */
+  const adoptPlatform = (): boolean => process.platform === "darwin" || process.platform === "linux";
+
+  /** `rewriteConfinedFile`'s refusal in Adopt's words, as `ownerBytes` maps a read's (S349). */
+  const adoptRewriteRefusal = (reason: RewriteRefusal["reason"]): AdoptRefusal =>
+    reason === "link" || reason === "outside" ? "not-regular" : reason === "missing" ? "no-file" : reason;
+
+  /** Everything one Adopt plan decided, and the bytes it read (under every file's lock) to decide it. */
+  type AdoptContext = {
+    chat: DesignCanvasChat;
+    workspaceId: string;
+    live: NonNullable<typeof deps.appFrames>;
+    trash: (absolute: string) => Promise<void>;
+    real: string;
+    plan: DesignCanvasAdoptPlan;
+    appRoot: string;
+    originalPage: { path: string };
+    directionPage: { path: string };
+    /** `setDirections`' page paths, by `n`: what the mutator must find again. */
+    directionPaths: string[];
+    /** The original and every direction file, absolute, for `lockAll`. */
+    absolutes: string[];
+    original: { bytes: Buffer };
+    /** In plan order, the adopted one first. */
+    directions: { route: string; file: string; digest: string }[];
+    after: Buffer;
+  };
+
+  /**
+   * The Adopt plan (S331, S355), shared by `designCanvas:appAdoptPlan`,
+   * Adopt's own step 2 and its re-plan. It decides everything from the stored
+   * canvas and one owner walk, and refuses in S249's order as S347 reorders it:
+   * the gates (with `moved`, before anything is read, when the caller names
+   * the workspace it expects), the frame, the direction, locks, the walk-only
+   * checks, the reads, `adoptedBytes`, then the size totals. Every file is read
+   * with one link, under every file's lock but outside the store's chain, so a
+   * plan never reads a file in the middle of another Adopt, undo or redo.
+   */
+  const planAdopt = async (
+    chatId: unknown,
+    frameId: string,
+    options: { expectedWorkspaceId?: string } = {},
+  ): Promise<AdoptContext | { error: AdoptRefusal | "moved" }> => {
+    const asked = await liveChat(chatId);
+    const trash = asked?.live.trash;
+    if (!asked || !trash || !pageLedger || !adoptPlatform()) return { error: "unavailable" };
+    const { chat, workspaceId, live } = asked;
+    if (options.expectedWorkspaceId !== undefined && options.expectedWorkspaceId !== workspaceId) return { error: "moved" };
+    const folder = await writableWorkspace(chat);
+    if (folder === null) return { error: "unavailable" };
+    if (folder === "read-only") return { error: "read-only" };
+    const { doc } = await deps.store.get(chat.id, { workspaceId });
+    const asks = doc.frames.find((entry) => entry.id === frameId);
+    if (!asks || asks.kind !== "app" || asks.route === undefined) return { error: "not-found" };
+    const found = directionOf(doc, frameId);
+    const originalRoute = found?.original.route;
+    const directionRoute = found?.direction.route;
+    if (!found || originalRoute === undefined || directionRoute === undefined) return { error: "not-direction" };
+    const { original, direction, n } = found;
+    const appRoot = original.appRoot ?? ".";
+    const set = setDirections(doc, original);
+    const canvasInput = { originalId: original.id, appRoot, directionPaths: set.paths };
+    if (adoptLockedFrames(doc, canvasInput).length > 0) return { error: "locked" };
+
+    // The walk-only checks (S249's 5–7).
+    const snapshot = await live.apps.snapshot(workspaceId);
+    if (snapshot.target === "unavailable") return { error: "unavailable" };
+    const known = [...snapshot.candidates, ...snapshot.apps].filter((app) => app.appRoot === appRoot);
+    const framework = known.find((app) => app.framework)?.framework;
+    const mock = known.some((app) => app.mock === true);
+    const walk = await routeFiles(routeFs(), folder.real, appRoot, { ...(framework ? { framework } : {}), ...(mock ? { mock: true as const } : {}) });
+    if (!(await stillFraming(chat.id, workspaceId))) return { error: "unavailable" };
+    const originalPage = pagePath(originalRoute);
+    const directionPage = pagePath(directionRoute);
+    const owners = adoptOwners(walk, {
+      originalPath: originalPage.path,
+      adoptedPath: directionPage.path,
+      // setDirections' paths all end in -v2…-v9.
+      directionPaths: set.paths.map((page) => ({ path: page, n: Number(page.slice(page.lastIndexOf("-v") + 2)) })),
+    });
+    if ("refused" in owners) return { error: owners.refused };
+    if (walk && adoptSpecialFilesLost(owners.original, owners.adopted.owner, await walk.siblings(owners.adopted.owner.appRelPath))) {
+      return { error: "special-files" };
+    }
+
+    // The reads (S249's 8th step), under every file's lock.
+    const routeOf = (page: string): string =>
+      page === directionPage.path
+        ? directionRoute
+        : (doc.frames.find(
+            (entry) =>
+              entry.pageId === original.pageId &&
+              entry.variantOf === original.id &&
+              entry.kind === "app" &&
+              (entry.appRoot ?? ".") === appRoot &&
+              entry.route !== undefined &&
+              pagePath(entry.route).path === page,
+          )?.route ?? page);
+    const originalFile = workspaceRelPath(appRoot, owners.original.appRelPath);
+    const directionFiles = owners.directions.map((entry) => ({ route: routeOf(entry.path), file: workspaceRelPath(appRoot, entry.owner.appRelPath) }));
+    const absolutes = [originalFile, ...directionFiles.map((entry) => entry.file)].map((file) => path.resolve(folder.real, file));
+    const reads = await lockAll(absolutes, async () => {
+      const first = await ownerBytes(folder.real, originalFile, { singleLink: true });
+      if ("error" in first) return first;
+      const each: Buffer[] = [];
+      for (const entry of directionFiles) {
+        const read = await ownerBytes(folder.real, entry.file, { singleLink: true });
+        if ("error" in read) return read;
+        each.push(read.bytes);
+      }
+      return { original: first.bytes, directions: each };
+    });
+    if ("error" in reads) {
+      // A file gone under the locks: when its frame went too (another window's Adopt or Trash), there's nothing to adopt.
+      if (reads.error === "no-file") {
+        const { doc: now } = await deps.store.get(chat.id, { workspaceId });
+        if (!now.frames.some((entry) => entry.id === frameId)) return { error: "not-found" };
+      }
+      return { error: reads.error };
+    }
+
+    // The bytes (S249's 9th and 10th steps).
+    const adoptedRead = reads.directions[0];
+    const adopted = adoptedBytes({ original: owners.original, direction: owners.adopted.owner, bytes: adoptedRead, text: adoptedRead.toString("utf8") });
+    if ("refused" in adopted) return { error: adopted.refused };
+    const after = adopted.bytes;
+    const kept = reads.original.length + after.length + reads.directions.reduce((sum, bytes) => sum + bytes.length, 0);
+    if (after.length > DESIGN_SOURCE_MAX_BYTES || kept > ADOPT_LIMITS.keptBytes) return { error: "too-large" };
+
+    return {
+      chat,
+      workspaceId,
+      live,
+      trash,
+      real: folder.real,
+      plan: {
+        n,
+        original: { frameId: original.id, route: originalRoute, file: originalFile },
+        direction: { frameId: direction.id, route: directionRoute, file: directionFiles[0].file },
+        trashed: directionFiles,
+        frames: set.frameIds.length,
+        views: set.views.length,
+      },
+      appRoot,
+      originalPage,
+      directionPage,
+      directionPaths: set.paths,
+      absolutes,
+      original: { bytes: reads.original },
+      directions: directionFiles.map((entry, index) => ({ ...entry, digest: pageDigest(reads.directions[index]) })),
+      after,
+    };
+  };
+
+  deps.handle("designCanvas:appAdoptPlan", async (_event, chatId, request): Promise<DesignCanvasAppAdoptPlanResult> => {
+    if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    const { frameId } = parseAdoptPlanRequest(request);
+    const context = await planAdopt(chatId, frameId);
+    // Without an expected workspace the plan never answers moved.
+    if ("error" in context) return { error: context.error === "moved" ? "unavailable" : context.error };
+    return { plan: context.plan };
+  });
+
+  deps.handle("designCanvas:appAdopt", async (event, chatId, request): Promise<DesignCanvasAppAdoptResult> => {
+    if (!deps.enabled()) throw new Error(UNAVAILABLE);
+    const { frameId, workspaceId: expectedWorkspaceId, expect } = parseAdoptRequest(request);
+    const context = await planAdopt(chatId, frameId, { expectedWorkspaceId });
+    if ("error" in context) return { error: context.error };
+    const { chat, workspaceId, live, trash, real, plan, appRoot, after } = context;
+    // What the person read is what happens, or nothing does (S331, S344).
+    if (expect.original !== plan.original.file || !sameList(expect.trashed, plan.trashed.map((entry) => entry.file))) {
+      return { error: "changed", plan };
+    }
+    const canvasInput = { originalId: plan.original.frameId, appRoot, directionPaths: context.directionPaths };
+    const afterDigest = pageDigest(after);
+    const progress: AdoptProgress = {
+      originalFile: plan.original.file,
+      workspaceRoot: real,
+      before: context.original.bytes,
+      afterDigest,
+      touched: false,
+      handle: null,
+      trashed: [],
+    };
+    const rolledBack = (unrestored: string[]): DesignCanvasAppAdoptResult => ({ error: "io", ...(unrestored.length > 0 ? { unrestored } : {}) });
+
+    let outcome: DesignCanvasAppAdoptResult | undefined;
+    // Set inside the store's chain or the locks; the re-plan runs only once the update settles (S352).
+    let replan = false;
+    let removedFrames: DesignFrame[] = [];
+    let found: { before: Buffer; mode: number } | undefined;
+    let moved: { file: string; route: string; bytes: Buffer; mode: number; digest: string }[] = [];
+    let saved: DesignCanvas | undefined;
+    try {
+      const update = await deps.store.update(
+        chat.id,
+        (latest) => {
+          // The pair, the set and the locks again against the latest canvas (S247's step 4).
+          const original = latest.frames.find((entry) => entry.id === plan.original.frameId);
+          const direction = latest.frames.find((entry) => entry.id === frameId);
+          const now = directionOf(latest, frameId);
+          if (
+            !showsSamePage(original, appRoot, context.originalPage) ||
+            !showsSamePage(direction, appRoot, context.directionPage) ||
+            !now ||
+            now.original.id !== plan.original.frameId ||
+            now.n !== plan.n ||
+            !sameList(setDirections(latest, now.original).paths, context.directionPaths)
+          ) {
+            replan = true;
+            throw UNCHANGED;
+          }
+          if (adoptLockedFrames(latest, canvasInput).length > 0) {
+            outcome = { error: "locked" };
+            throw UNCHANGED;
+          }
+          const change = adoptCanvasChange(latest, canvasInput);
+          const gone = new Set(change.removed);
+          removedFrames = latest.frames.filter((entry) => gone.has(entry.id));
+          return change.doc;
+        },
+        {
+          workspaceId,
+          byPerson: true,
+          // Every file changes only once the canvas is ready to write, under every file's lock, with every gate checked again.
+          beforeWrite: () =>
+            lockAll(context.absolutes, async () => {
+              try {
+                if (!deps.enabled() || !deps.appFrames?.enabled() || !(await stillFraming(chat.id, workspaceId))) {
+                  outcome = { error: "unavailable" };
+                  throw UNCHANGED;
+                }
+                const folder = await writableWorkspace(chat);
+                if (folder === "read-only" || folder === null || folder.real !== real) {
+                  outcome = { error: folder === "read-only" ? "read-only" : "unavailable" };
+                  throw UNCHANGED;
+                }
+                // 1. Every direction file again, each as the plan read it.
+                const now: typeof moved = [];
+                for (const entry of context.directions) {
+                  const read = await ownerBytes(real, entry.file, { singleLink: true });
+                  if ("error" in read || pageDigest(read.bytes) !== entry.digest) {
+                    replan = true;
+                    throw UNCHANGED;
+                  }
+                  now.push({ file: entry.file, route: entry.route, bytes: read.bytes, mode: read.mode, digest: entry.digest });
+                }
+                // 2. The original, through one handle. Its bytes now are what undo puts back, even if an editor saved meanwhile.
+                const handle = await pageIo.rewrite(real, plan.original.file);
+                if (!handle.ok) {
+                  outcome = { error: adoptRewriteRefusal(handle.reason) };
+                  throw UNCHANGED;
+                }
+                try {
+                  if (handle.before.length + after.length + now.reduce((sum, entry) => sum + entry.bytes.length, 0) > ADOPT_LIMITS.keptBytes) {
+                    outcome = { error: "too-large" };
+                    throw UNCHANGED;
+                  }
+                  progress.before = handle.before;
+                  progress.handle = handle;
+                  // 3. `after`, in place.
+                  const written = await handle.write(after);
+                  if (!written.ok) {
+                    if (!written.touched) {
+                      outcome = { error: written.reason === "io" ? "io" : "not-regular" };
+                      throw UNCHANGED;
+                    }
+                    // Half-written: `before` again through the same handle, under the same locks (S340).
+                    progress.touched = true;
+                    outcome = rolledBack(await rollbackWhileLocked(progress, pageIo));
+                    throw UNCHANGED;
+                  }
+                  progress.touched = true;
+                  found = { before: handle.before, mode: handle.mode };
+                } finally {
+                  progress.handle = null;
+                  await handle.close();
+                }
+                // 4. Every direction file to the Trash, by path, in plan order.
+                for (const entry of now) {
+                  try {
+                    await trash(path.resolve(real, entry.file));
+                  } catch {
+                    outcome = rolledBack(await rollbackWhileLocked(progress, pageIo));
+                    throw UNCHANGED;
+                  }
+                  progress.trashed.push({ file: entry.file, bytes: entry.bytes, mode: entry.mode });
+                }
+                moved = now;
+              } catch (error) {
+                if (error === UNCHANGED) throw error;
+                // Anything unexpected under the locks: put back what changed while they are still held.
+                outcome = rolledBack(progress.touched || progress.trashed.length > 0 ? await rollbackWhileLocked(progress, pageIo) : []);
+                throw UNCHANGED;
+              }
+            }),
+        },
+      );
+      saved = update.doc;
+    } catch (error) {
+      if (error !== UNCHANGED) {
+        // The canvas write failed after beforeWrite returned and released the locks: put everything back under new ones.
+        outcome =
+          progress.touched || progress.trashed.length > 0
+            ? rolledBack(
+                await lockAll(context.absolutes, () => rollbackWhileLocked(progress, pageIo)).catch(() => [
+                  plan.original.file,
+                  ...progress.trashed.map((entry) => entry.file),
+                ]),
+              )
+            : { error: "io" };
+      }
+    }
+    if (replan) {
+      // Outside the store's chain and every lock (S352): the latest canvas and a new walk decide the answer.
+      const again = await planAdopt(chatId, frameId, { expectedWorkspaceId });
+      return "error" in again ? { error: again.error } : { error: "changed", plan: again.plan };
+    }
+    if (!saved || !found) return outcome ?? { error: "io" };
+
+    deps.broadcast({ workspaceId, chatId: chat.id, revision: saved.revision, step: `app-adopt:${saved.revision}` });
+    pageLedger!.record({
+      kind: "adopt",
+      chatId: chat.id,
+      workspaceId,
+      workspaceRoot: real,
+      appRoot,
+      revision: saved.revision,
+      n: plan.n,
+      state: "adopted",
+      original: {
+        file: plan.original.file,
+        route: plan.original.route,
+        before: found.before,
+        after,
+        mode: found.mode,
+        beforeDigest: pageDigest(found.before),
+        afterDigest,
+      },
+      trashed: moved,
+      frameIds: removedFrames.map((entry) => entry.id),
+      // Exactly the keys `shownAppRoutes` and a redo's `redoneRoutes` carry (S248).
+      routeKeys: [
+        ...new Set(
+          removedFrames.flatMap((entry) => (entry.appRoot !== undefined && entry.route !== undefined ? [appRouteKey(entry.appRoot, entry.route)] : [])),
+        ),
+      ],
+    });
+    try {
+      live.onDirectionAdopted?.();
+    } catch {
+      // Reporting never changes the Adopt.
+    }
+    // As ⌘D does: the original's page on screen, and the view fitted to it.
+    const pageId = saved.frames.find((entry) => entry.id === plan.original.frameId)?.pageId;
+    if (pageId && (await stillFraming(chat.id, workspaceId))) {
+      const pages = designTurnPages({ views: deps.views, chatId: chat.id, message: { selection: [], pageId } });
+      const focusId = await pages.show(workspaceId, pageId, () => stillFraming(chat.id, workspaceId));
+      if (focusId !== undefined && (await stillFraming(chat.id, workspaceId))) {
+        deps.sendFocus?.(event, { chatId: chat.id, pageId, frameIds: [plan.original.frameId], focusId, own: true });
+      }
+    }
+    return {
+      adopted: { original: plan.original.file, trashed: moved.map((entry) => entry.file) },
+      originalFrameId: plan.original.frameId,
+      removed: removedFrames.map((entry) => entry.id),
+      revision: saved.revision,
+      n: plan.n,
+    };
   });
 
   deps.handle("designCanvas:designSystem", async (_event, request): Promise<DesignCanvasDesignSystemResult> => {

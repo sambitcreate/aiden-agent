@@ -70,6 +70,10 @@ import { reorderLayer, stepLayer, type DesignLayerPlace } from "./layers-core";
 import { DesignToolbar, type DesignAddKind, type DesignPageAction } from "./design-toolbar";
 import { appRoutePlacer, type AppRouteSource } from "./app-route-picker";
 import { useAppPageActions } from "./app-page-actions";
+import { useAppAdopt } from "./app-adopt";
+import { addExploreChip } from "./direction-chips";
+import type { AppDirectionInfo } from "./app-frame-menus";
+import { adoptLockedFrames, directionOf, setDirections } from "../shared/design-canvas/app-directions";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { DESIGN_LIVE_MIN_ZOOM, selectLiveFrames } from "./live-set-core";
 import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
@@ -628,6 +632,50 @@ function LoadedDesignCanvas({
     },
   });
   const pageActions = useAppPageActions({ chatId, doc, latestDoc, flush, undo, queueOnFrame: comments.queueOnFrame, focusCanvas });
+  // 5c (S246, S336): Adopt a direction. The toast's Undo goes through this session's own history entry (S353).
+  const selectFrames = React.useCallback((ids: string[]) => setSelection(new Set(ids)), []);
+  const adopt = useAppAdopt({
+    chatId,
+    workspaceId,
+    latestDoc,
+    revision: doc.revision,
+    announce,
+    historyTop: canvas.historyTop,
+    stepEntry: canvas.stepEntry,
+    undoIfTop: canvas.undoIfTop,
+    flush,
+    select: selectFrames,
+    focusCanvas,
+  });
+  // S345: Adopt's dim ending never undims a frame a Trash still dims, and the other way round.
+  const dimmed = React.useMemo<ReadonlySet<string>>(
+    () => (adopt.dimming.size === 0 ? pageActions.trashing : pageActions.trashing.size === 0 ? adopt.dimming : new Set([...pageActions.trashing, ...adopt.dimming])),
+    [pageActions.trashing, adopt.dimming],
+  );
+  // S345: what a frame is as a direction, and whether Adopt is off for a lock (S249's 4), from the document on screen.
+  const directionInfo = React.useCallback(
+    (frameId: string): AppDirectionInfo | null => {
+      if (!designLive) return null;
+      const found = directionOf(doc, frameId);
+      if (!found || found.original.route === undefined) return null;
+      const appRoot = found.original.appRoot ?? ".";
+      const locked = adoptLockedFrames(doc, { originalId: found.original.id, appRoot, directionPaths: setDirections(doc, found.original).paths });
+      return { n: found.n, originalRoute: found.original.route, locked: locked.length > 0 };
+    },
+    [designLive, doc],
+  );
+  // S244: Explore 3 directions adds a chip; More then puts focus in the composer. It sends nothing.
+  const exploreDirections = React.useCallback(
+    (frameId: string) => {
+      const answer = addExploreChip({ chatId, workspaceId, doc: latestDoc.current, frameId, announce });
+      return answer === "added" || answer === "already";
+    },
+    [chatId, workspaceId, announce],
+  );
+  const adoptActions = React.useMemo(
+    () => ({ confirmAdopt: adopt.confirmAdopt, askAidenToAdopt: adopt.askAidenToAdopt, closeAdopt: adopt.closeAdopt }),
+    [adopt.confirmAdopt, adopt.askAidenToAdopt, adopt.closeAdopt],
+  );
   forgetTextEdits.current = textEdits.forget;
   const toggleComments = () => {
     const next = !comments.active;
@@ -1710,7 +1758,11 @@ function LoadedDesignCanvas({
       duplicateAppPage: pageActions.duplicateAppPage,
       ...(designLive ? { checkConsistency: checkFrameConsistency } : {}),
       trashAppPage: pageActions.trashAppPage,
-      trashing: pageActions.trashing,
+      trashing: dimmed,
+      ...(designLive ? { exploreDirections, adoptDirection: adopt.openAdopt } : {}),
+      directionInfo,
+      adoptState: adopt.adoptState,
+      adoptActions,
       flushCanvas: flush,
       moveEnd,
       editing,
@@ -1749,7 +1801,12 @@ function LoadedDesignCanvas({
       designLive,
       checkFrameConsistency,
       pageActions.trashAppPage,
-      pageActions.trashing,
+      dimmed,
+      exploreDirections,
+      adopt.openAdopt,
+      directionInfo,
+      adopt.adoptState,
+      adoptActions,
       flush,
       moveEnd,
       editing,
