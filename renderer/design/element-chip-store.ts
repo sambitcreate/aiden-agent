@@ -22,6 +22,10 @@
 // Draft DESIGN.md for one app root, is "already" (never a replacement, so the
 // first press's value stays); both count toward the 8. Their adds take the
 // chip ticket at the gesture like every other (S168).
+//
+// Phase 5c (S244, S250): a second directions chip for one app root and page
+// is "already"; an adopt chip replaces the set original's earlier one in
+// place, even at the cap, as a drift chip's other direction does.
 
 import * as React from "react";
 import type { Attachment } from "../lib/types";
@@ -90,7 +94,9 @@ function drop(chatId: string): void {
 /** Whether `chip` takes the place of `same`, the matching chip already queued, rather than being "already". */
 function replaces(same: DesignChip, chip: DesignChip): boolean {
   // Token and draft chips never replace: the same one again is "already" (S242).
-  if (chip.kind === "text-edit" || chip.kind === "consistency") return true;
+  // 5c (S250): an adopt chip for another direction of the same set original
+  // takes the first one's place; a second Explore of one page is "already".
+  if (chip.kind === "text-edit" || chip.kind === "consistency" || chip.kind === "adopt") return true;
   return chip.kind === "drift" && same.kind === "drift" && same.direction !== chip.direction;
 }
 

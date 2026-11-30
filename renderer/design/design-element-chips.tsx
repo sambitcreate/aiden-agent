@@ -8,8 +8,10 @@
 // type mark. Phase 5a (S226): drift and consistency chips use the soft warning
 // fill with a ruler. Phase 5b (S242): token chips use the soft accent fill
 // with a palette, and draft chips the accent fill with a new-file mark.
+// Phase 5c (S244, S250): directions chips use the accent fill with a split
+// mark, and adopt chips the accent fill with a merge mark.
 
-import { FilePlus, Palette, Ruler, ScanSearch, TriangleAlert, Type, X } from "lucide-react";
+import { FilePlus, Merge, Palette, Ruler, ScanSearch, Split, TriangleAlert, Type, X } from "lucide-react";
 import * as React from "react";
 import { designChipDetail, designChipLabels, type DesignChip } from "../shared/design-canvas/element-chips";
 
@@ -19,6 +21,8 @@ function ChipIcon({ chip }: { chip: DesignChip }) {
   if (chip.kind === "drift" || chip.kind === "consistency") return <Ruler aria-hidden="true" className="size-3.5 shrink-0 text-status-warning" />;
   if (chip.kind === "token") return <Palette aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
   if (chip.kind === "draft") return <FilePlus aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "directions") return <Split aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "adopt") return <Merge aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
   return <ScanSearch aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
 }
 import { removeDesignElementChip, useDesignElementChips } from "./element-chip-store";

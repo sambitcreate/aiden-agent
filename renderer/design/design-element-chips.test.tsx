@@ -3,7 +3,16 @@ import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { DesignDraftChip, DesignDriftChip, DesignElementChip, DesignErrorChip, DesignTextEditChip, DesignTokenChip } from "../shared/design-canvas/element-chips";
+import type {
+  DesignAdoptChip,
+  DesignDirectionsChip,
+  DesignDraftChip,
+  DesignDriftChip,
+  DesignElementChip,
+  DesignErrorChip,
+  DesignTextEditChip,
+  DesignTokenChip,
+} from "../shared/design-canvas/element-chips";
 import { addDesignElementChip, clearDesignElementChips } from "./element-chip-store";
 import { DesignElementChips } from "./design-element-chips";
 
@@ -305,4 +314,51 @@ test("5a (S285): drift chips whose values share 70 characters show where they di
   assert.match(removes[0]!, /Arial/u);
   assert.match(removes[1]!, /Helvetica/u);
   assert.deepEqual(removes.slice(2), ["Remove Update code: colors.primary (1 of 2)", "Remove Update code: colors.primary (2 of 2)"]);
+});
+
+// ---- Phase 5c: directions and adopt chips (S244, S250) ----
+
+const directions = (id: string, appRoot = "web"): DesignDirectionsChip => ({ kind: "directions", id, appRoot, frameId: "o", route: "/pricing", title: "Pricing" });
+const adopt = (id: string, originalId: string): DesignAdoptChip => ({
+  kind: "adopt",
+  id,
+  appRoot: "web",
+  original: { frameId: originalId, route: "/pricing" },
+  direction: { frameId: `${originalId}-v2`, route: "/pricing-v2", n: 2 },
+  reason: "layout",
+});
+
+test("the composer row names an Explore directions chip and removes it with its button", async () => {
+  let composer = 0;
+  addDesignElementChip(CHAT, "ws", directions("x1"));
+  render(<Row onFocusComposer={() => (composer += 1)} />);
+  const [item] = within(screen.getByRole("list", { name: "Design elements for Aiden" })).getAllByRole("listitem");
+  assert.ok(item!.textContent?.includes("Explore directions: /pricing"));
+  assert.equal(item!.getAttribute("title"), "Explore directions: /pricing · Pricing · web");
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Remove Explore directions: /pricing" }));
+  });
+  assert.equal(screen.queryByRole("list"), null);
+  assert.equal(screen.getByRole("status").textContent, "Removed Explore directions: /pricing");
+  assert.equal(composer, 1, "focus goes back to the composer");
+});
+
+test("an adopt chip is named by its direction and original", () => {
+  addDesignElementChip(CHAT, "ws", adopt("a1", "o"));
+  render(<Row onFocusComposer={() => {}} />);
+  assert.ok(screen.getByRole("button", { name: "Remove Adopt v2 of /pricing" }));
+});
+
+test("directions chips of two apps' /pricing, and adopt chips of two /pricing originals, each get a Remove name of their own", () => {
+  act(() => void addDesignElementChip(CHAT, "ws", directions("x1")));
+  act(() => void addDesignElementChip(CHAT, "ws", directions("x2", "docs")));
+  act(() => void addDesignElementChip(CHAT, "ws", adopt("a1", "o")));
+  act(() => void addDesignElementChip(CHAT, "ws", adopt("a2", "o-on-page-2")));
+  render(<Row onFocusComposer={() => {}} />);
+  const removes = within(screen.getByRole("list", { name: "Design elements for Aiden" }))
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label") ?? "");
+  assert.equal(new Set(removes).size, 4, removes.join(" | "));
+  assert.ok(removes.slice(0, 2).every((name) => name.startsWith("Remove Explore directions: /pricing")));
+  assert.ok(removes.slice(2).every((name) => name.startsWith("Remove Adopt v2 of /pricing")));
 });

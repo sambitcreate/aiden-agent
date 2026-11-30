@@ -62,6 +62,11 @@ export interface DesignCanvasSyncView {
   status: DesignCanvasStatus;
   canUndo: boolean;
   canRedo: boolean;
+  /**
+   * 5c (S353): the newest entry of the undo history, or null. Compared by
+   * identity only: it changes whenever a step is pushed, undone or carried.
+   */
+  historyTop: object | null;
 }
 
 export interface DesignCanvasGuardState {
@@ -86,6 +91,8 @@ export interface DesignCanvasInFlightSave {
   readonly doc: DesignCanvas;
   readonly baseRevision: number;
   readonly undone: readonly string[];
+  /** 5c (S330): the app route keys a redo took off, sent as `redoneRoutes`. */
+  readonly redone: readonly string[];
   readonly replayed: boolean;
   readonly source: "open" | "close" | "flush";
 }
@@ -139,6 +146,19 @@ export interface DesignCanvasSyncState {
    * holds a NUL, which no page path can, so one set holds both.
    */
   readonly undonePages: ReadonlySet<string>;
+  /**
+   * 5c (S330): app route keys (`appRouteKey`) a redo took off, so main can
+   * tell a redo of a main-side step (Adopt) from the person's own removal.
+   * Follows `undonePages`' rules with the roles swapped: any other edit that
+   * takes a key off, or a canvas that shows it again, forgets it.
+   */
+  readonly redonePages: ReadonlySet<string>;
+  /**
+   * 5c (S353): for each person step made through main (`person:<step>`), the
+   * history entry it pushed, while the history still holds that very object.
+   * A carried-over history holds new objects, so its entries are not these.
+   */
+  readonly personSteps: ReadonlyMap<string, DesignCanvas>;
   readonly failed: boolean;
   /** The newest revision another writer announced. */
   readonly announced: number;
@@ -190,7 +210,13 @@ export interface DesignCanvasStoredClaims {
 export type DesignCanvasSyncEffect =
   | { readonly type: "schedule_timer"; readonly timer: DesignCanvasTimer }
   | { readonly type: "cancel_timer" }
-  | { readonly type: "start_save"; readonly doc: DesignCanvas; readonly baseRevision: number; readonly undone: readonly string[] }
+  | {
+      readonly type: "start_save";
+      readonly doc: DesignCanvas;
+      readonly baseRevision: number;
+      readonly undone: readonly string[];
+      readonly redone: readonly string[];
+    }
   | { readonly type: "refetch" }
   | { readonly type: "unsubscribe" }
   /** Tells the hook the workspace the chat is in now, so that canvas opens instead. */
@@ -208,6 +234,8 @@ interface CanvasSync {
   redo(): void;
   /** Saves what is pending now; true when nothing is left unsaved. */
   flush(): Promise<boolean>;
+  stepEntry(step: string): object | null;
+  undoIfTop(entry: object): boolean;
   dispose(): void;
 }
 
@@ -223,6 +251,8 @@ export function createInitialDesignCanvasSyncState(): DesignCanvasSyncState {
     timer: null,
     history: EMPTY_HISTORY,
     undonePages: new Set(),
+    redonePages: new Set(),
+    personSteps: new Map(),
     failed: false,
     announced: 0,
     aidenRevisions: new Map(),
@@ -248,7 +278,12 @@ export function selectDesignCanvasView(state: DesignCanvasSyncState): DesignCanv
             : "ready",
     canUndo: state.history.past.length > 0,
     canRedo: state.history.future.length > 0,
+    historyTop: historyTopOf(state.history),
   };
+}
+
+function historyTopOf(history: CanvasHistory): DesignCanvas | null {
+  return history.past[history.past.length - 1] ?? null;
 }
 
 export function selectDesignCanvasGuard(state: DesignCanvasSyncState): DesignCanvasGuardState {
@@ -302,20 +337,80 @@ function mayBeOneReply(
   return unknown;
 }
 
+const PERSON_STEP = "person:";
+
+type HistoryWithSteps = { history: CanvasHistory; personSteps: ReadonlyMap<string, DesignCanvas> };
+
+/** The person steps whose entry the history still holds (S353); the rest are forgotten. */
+function keepHeldSteps(steps: ReadonlyMap<string, DesignCanvas>, history: CanvasHistory): ReadonlyMap<string, DesignCanvas> {
+  if (steps.size === 0) return steps;
+  const held = new Set(history.past);
+  let all = true;
+  for (const entry of steps.values()) {
+    if (!held.has(entry)) {
+      all = false;
+      break;
+    }
+  }
+  if (all) return steps;
+  return new Map([...steps].filter(([, entry]) => held.has(entry)));
+}
+
+/**
+ * Takes a stored canvas into the history (`takeIn`), and when the change is a
+ * person step's, remembers the entry that step pushed or joined: the newest
+ * one. Shared by a live take-in and the rebuild after a late announcement,
+ * so both name the same entry (S353, round 5).
+ */
+function takeInNotingSteps(
+  built: HistoryWithSteps,
+  change: { before: DesignCanvas; from: DesignCanvas; to: DesignCanvas; aidenTurn?: string },
+): HistoryWithSteps {
+  const history = takeIn(built.history, change);
+  let personSteps = built.personSteps;
+  const turn = change.aidenTurn;
+  const top = historyTopOf(history);
+  if (turn !== undefined && turn.startsWith(PERSON_STEP) && history.aidenTurn === turn && top && personSteps.get(turn) !== top) {
+    personSteps = new Map(personSteps).set(turn, top);
+  }
+  return { history, personSteps: keepHeldSteps(personSteps, history) };
+}
+
+/**
+ * An unrecorded edit made in every kept step (`carryUnrecorded`): it pushes
+ * no step, so each remembered entry follows to its new object at the same
+ * place (S357). Every other carry, another writer's change, forgets them.
+ */
+function carryUnrecordedNotingSteps(built: HistoryWithSteps, edit: DesignCanvasMutation): HistoryWithSteps {
+  const history = carryUnrecorded(built.history, edit);
+  if (history.past === built.history.past || built.personSteps.size === 0) return { history, personSteps: built.personSteps };
+  const personSteps = new Map<string, DesignCanvas>();
+  for (const [turn, entry] of built.personSteps) {
+    const at = built.history.past.indexOf(entry);
+    if (at >= 0 && history.past[at]) personSteps.set(turn, history.past[at]!);
+  }
+  return { history, personSteps };
+}
+
 function historyAfter(
   base: CanvasHistory,
   changes: readonly DesignCanvasHistoryChange[],
   aidenRevisions: ReadonlyMap<number, string | null>,
-): CanvasHistory {
-  return changes.reduce((built, change) => {
-    if ("unrecorded" in change) return carryUnrecorded(built, change.unrecorded);
-    if ("carried" in change) return takeIn(built, change.carried);
-    const { from, to } = change.takenIn;
-    return takeIn(built, {
-      ...change.takenIn,
-      aidenTurn: aidenTurnBetween(aidenRevisions, from.revision, to.revision),
-    });
-  }, base);
+  personSteps: ReadonlyMap<string, DesignCanvas>,
+): HistoryWithSteps {
+  return changes.reduce<HistoryWithSteps>(
+    (built, change) => {
+      if ("unrecorded" in change) return carryUnrecordedNotingSteps(built, change.unrecorded);
+      if ("carried" in change) return takeInNotingSteps(built, change.carried);
+      const { from, to } = change.takenIn;
+      return takeInNotingSteps(built, {
+        ...change.takenIn,
+        aidenTurn: aidenTurnBetween(aidenRevisions, from.revision, to.revision),
+      });
+    },
+    // The rebuild starts from the base, so only the steps the base holds carry in.
+    { history: base, personSteps: keepHeldSteps(personSteps, base) },
+  );
 }
 
 function appendUnsettledChange(
@@ -367,50 +462,65 @@ function shownUndoKeys(doc: DesignCanvas): Set<string> {
   return shown;
 }
 
+/** What each step's keys are: an undo tracks pages and app routes, a redo app routes only (S330). */
+type ShownKeys = (doc: DesignCanvas) => Set<string>;
+
 /**
- * A page an undo took off that is shown again (a redo, Aiden, another window)
- * is no longer undone: if it is taken off later, that removal is someone's own.
+ * A key a step took off that is shown again (a redo, an undo, Aiden, another
+ * window) is no longer that step's: if it is taken off later, that removal is
+ * someone's own.
  */
-function pruneShownUndonePages(undonePages: ReadonlySet<string>, local: DesignCanvas | null): ReadonlySet<string> {
-  if (undonePages.size === 0 || !local) return undonePages;
-  const shown = shownUndoKeys(local);
+function pruneShownStepKeys(keys: ReadonlySet<string>, local: DesignCanvas | null, shownOf: ShownKeys): ReadonlySet<string> {
+  if (keys.size === 0 || !local) return keys;
+  const shown = shownOf(local);
   let changed = false;
-  for (const page of undonePages) {
-    if (shown.has(page)) {
+  for (const key of keys) {
+    if (shown.has(key)) {
       changed = true;
       break;
     }
   }
-  if (!changed) return undonePages;
+  if (!changed) return keys;
   const next = new Set<string>();
-  for (const page of undonePages) {
-    if (!shown.has(page)) next.add(page);
+  for (const key of keys) {
+    if (!shown.has(key)) next.add(key);
   }
   return next;
 }
 
-/** Tracks the pages an edit takes off: `undone` notes them, any other edit forgets them. */
-function updateUndonePagesForEdit(
-  undonePages: ReadonlySet<string>,
+/** Tracks the keys an edit takes off: the step that `adds` notes them, any other edit forgets them. */
+function updateStepKeysForEdit(
+  keys: ReadonlySet<string>,
   before: DesignCanvas,
   after: DesignCanvas,
-  undone: boolean,
+  adds: boolean,
+  shownOf: ShownKeys,
 ): ReadonlySet<string> {
-  const shown = shownUndoKeys(after);
+  const shown = shownOf(after);
   let next: Set<string> | null = null;
-  for (const page of shownUndoKeys(before)) {
-    if (shown.has(page)) continue;
-    if (undone) {
-      if (!undonePages.has(page)) {
-        next ??= new Set(undonePages);
-        next.add(page);
+  for (const key of shownOf(before)) {
+    if (shown.has(key)) continue;
+    if (adds) {
+      if (!keys.has(key)) {
+        next ??= new Set(keys);
+        next.add(key);
       }
-    } else if (undonePages.has(page)) {
-      next ??= new Set(undonePages);
-      next.delete(page);
+    } else if (keys.has(key)) {
+      next ??= new Set(keys);
+      next.delete(key);
     }
   }
-  return pruneShownUndonePages(next ?? undonePages, after);
+  return pruneShownStepKeys(next ?? keys, after, shownOf);
+}
+
+type StepKeys = Pick<DesignCanvasSyncState, "undonePages" | "redonePages">;
+
+/** Both step key sets pruned against `local`: the transitions `undonePages` takes, `redonePages` takes too (S330). */
+function pruneStepKeys(state: StepKeys, local: DesignCanvas | null): StepKeys {
+  return {
+    undonePages: pruneShownStepKeys(state.undonePages, local, shownUndoKeys),
+    redonePages: pruneShownStepKeys(state.redonePages, local, shownAppRoutes),
+  };
 }
 
 function replayMutations(base: DesignCanvas, edits: readonly DesignCanvasMutation[]): DesignCanvas {
@@ -425,6 +535,7 @@ function takeInStored(
 ): {
   server: DesignCanvas;
   history: CanvasHistory;
+  personSteps: ReadonlyMap<string, DesignCanvas>;
   unsettled: DesignCanvasUnsettledHistory | null;
   aidenRevisions: ReadonlyMap<number, string | null>;
 } {
@@ -436,13 +547,13 @@ function takeInStored(
     unsettled = { base: state.history, changes: [] };
   }
   if (unsettled) unsettled = appendUnsettledChange(unsettled, { takenIn: change });
-  const history = takeIn(state.history, {
-    ...change,
-    aidenTurn: aidenTurnBetween(state.aidenRevisions, from.revision, to.revision),
-  });
+  const { history, personSteps } = takeInNotingSteps(
+    { history: state.history, personSteps: state.personSteps },
+    { ...change, aidenTurn: aidenTurnBetween(state.aidenRevisions, from.revision, to.revision) },
+  );
   unsettled = settleUnsettledIfKnown(unsettled, state.aidenRevisions);
   const aidenRevisions = forgetOldRevisions(state.aidenRevisions, unsettled, to);
-  return { server: to, history, unsettled, aidenRevisions };
+  return { server: to, history, personSteps, unsettled, aidenRevisions };
 }
 
 function startSaveTransition(
@@ -458,12 +569,13 @@ function startSaveTransition(
   const baseRevision = state.server.revision;
   const shown = shownUndoKeys(doc);
   const undone = [...state.undonePages].filter((page) => !shown.has(page));
+  const redone = [...state.redonePages].filter((key) => isAppRouteKey(key) && !shown.has(key));
   let timer = state.timer;
   if (timer !== null) {
     timer = null;
     effects.push({ type: "cancel_timer" });
   }
-  effects.push({ type: "start_save", doc, baseRevision, undone });
+  effects.push({ type: "start_save", doc, baseRevision, undone, redone });
   return {
     ...state,
     unsent: [],
@@ -477,6 +589,7 @@ function startSaveTransition(
         doc,
         baseRevision,
         undone,
+        redone,
         replayed: options.replayed,
         source: options.source,
       },
@@ -523,7 +636,8 @@ function applyLocalEdit(
   state: DesignCanvasSyncState,
   mutate: DesignCanvasMutation,
   step: (() => CanvasHistory) | null,
-  undone: boolean,
+  /** Which history step made the edit: its keys are noted, the other step's forgotten (S330). */
+  made: "undo" | "redo" | null,
 ): DesignCanvasTransition {
   if (state.lifecycle !== "open" || !state.local) return { state, effects: [] };
   const before = state.local;
@@ -531,17 +645,20 @@ function applyLocalEdit(
   if (next === before) return { state, effects: [] };
 
   let history: CanvasHistory;
+  let personSteps = state.personSteps;
   let unsettled = state.unsettled;
   if (step) {
     history = step();
+    personSteps = keepHeldSteps(personSteps, history);
     // The person's own step is built on what they saw; a late announcement no longer changes it.
     unsettled = null;
   } else {
-    history = carryUnrecorded(state.history, mutate);
+    ({ history, personSteps } = carryUnrecordedNotingSteps({ history: state.history, personSteps }, mutate));
     if (unsettled) unsettled = appendUnsettledChange(unsettled, { unrecorded: mutate });
   }
 
-  const undonePages = updateUndonePagesForEdit(state.undonePages, before, next, undone);
+  const undonePages = updateStepKeysForEdit(state.undonePages, before, next, made === "undo", shownUndoKeys);
+  const redonePages = updateStepKeysForEdit(state.redonePages, before, next, made === "redo", shownAppRoutes);
   const timer: DesignCanvasTimer = { kind: "debounce", delayMs: DESIGN_CANVAS_SAVE_DELAY_MS };
   return {
     state: {
@@ -549,8 +666,10 @@ function applyLocalEdit(
       local: next,
       unsent: [...state.unsent, mutate],
       history,
+      personSteps,
       unsettled,
       undonePages,
+      redonePages,
       timer,
       debounceElapsedWhileSaving: false,
     },
@@ -577,7 +696,7 @@ export function reduceDesignCanvasSync(
           ...state,
           server: event.doc,
           local: event.doc,
-          undonePages: pruneShownUndonePages(state.undonePages, event.doc),
+          ...pruneStepKeys(state, event.doc),
         },
         effects,
       };
@@ -595,7 +714,7 @@ export function reduceDesignCanvasSync(
         state,
         event.mutate,
         event.recordHistory ? () => record(state.history, before) : null,
-        false,
+        null,
       );
     }
 
@@ -603,14 +722,14 @@ export function reduceDesignCanvasSync(
       if (state.lifecycle !== "open" || !state.local) return { state, effects: [] };
       const step = undo(state.history, state.local);
       if (!step) return { state, effects: [] };
-      return applyLocalEdit(state, changesBetween(state.local, step.doc), () => step.history, true);
+      return applyLocalEdit(state, changesBetween(state.local, step.doc), () => step.history, "undo");
     }
 
     case "redo": {
       if (state.lifecycle !== "open" || !state.local) return { state, effects: [] };
       const step = redo(state.history, state.local);
       if (!step) return { state, effects: [] };
-      return applyLocalEdit(state, changesBetween(state.local, step.doc), () => step.history, false);
+      return applyLocalEdit(state, changesBetween(state.local, step.doc), () => step.history, "redo");
     }
 
     case "debounce_fired": {
@@ -664,9 +783,12 @@ export function reduceDesignCanvasSync(
       const { save } = state.savePhase;
       const nextUndone = new Set(state.undonePages);
       for (const page of save.undone) nextUndone.delete(page);
+      const nextRedone = new Set(state.redonePages);
+      for (const key of save.redone) nextRedone.delete(key);
       let nextServer: DesignCanvas = { ...save.doc, revision: event.revision };
       let nextLocal = state.local === save.doc ? nextServer : state.local;
       let history = state.history;
+      let personSteps = state.personSteps;
       let unsettled = state.unsettled;
       if (event.storedClaims) {
         // The store kept its own chats' pages over what was sent: show those, and
@@ -679,7 +801,7 @@ export function reduceDesignCanvasSync(
         nextLocal = changesBetween(save.doc, nextServer)(before);
         const change: DesignCanvasTakenIn = { before, from: save.doc, to: nextServer };
         if (unsettled) unsettled = appendUnsettledChange(unsettled, { carried: change });
-        history = takeIn(history, change);
+        ({ history, personSteps } = takeInNotingSteps({ history, personSteps }, change));
       }
       const effects: DesignCanvasSyncEffect[] = [];
       let next: DesignCanvasSyncState = {
@@ -687,8 +809,9 @@ export function reduceDesignCanvasSync(
         server: nextServer,
         local: nextLocal,
         history,
+        personSteps,
         unsettled,
-        undonePages: pruneShownUndonePages(nextUndone, nextLocal),
+        ...pruneStepKeys({ undonePages: nextUndone, redonePages: nextRedone }, nextLocal),
         failed: false,
         savePhase: { kind: "idle" },
       };
@@ -732,9 +855,10 @@ export function reduceDesignCanvasSync(
         server: taken.server,
         local: nextLocal,
         history: taken.history,
+        personSteps: taken.personSteps,
         unsettled: taken.unsettled,
         aidenRevisions: taken.aidenRevisions,
-        undonePages: pruneShownUndonePages(state.undonePages, nextLocal),
+        ...pruneStepKeys(state, nextLocal),
         unsent: nextUnsent,
         savePhase: { kind: "idle" },
       };
@@ -819,7 +943,9 @@ export function reduceDesignCanvasSync(
           lifecycle: "moved",
           timer: null,
           history: EMPTY_HISTORY,
+          personSteps: new Map(),
           undonePages: new Set(),
+          redonePages: new Set(),
           unsettled: null,
         },
         effects,
@@ -869,9 +995,10 @@ export function reduceDesignCanvasSync(
       if (state.server && event.revision <= state.server.revision) {
         // A canvas already taken in, announced late: now it may be known to be one reply's.
         let history = state.history;
+        let personSteps = state.personSteps;
         let unsettled = state.unsettled;
         if (unsettled) {
-          history = historyAfter(unsettled.base, unsettled.changes, nextRevisions);
+          ({ history, personSteps } = historyAfter(unsettled.base, unsettled.changes, nextRevisions, state.personSteps));
           unsettled = settleUnsettledIfKnown(unsettled, nextRevisions);
         }
         return {
@@ -879,6 +1006,7 @@ export function reduceDesignCanvasSync(
             ...state,
             announced,
             history,
+            personSteps,
             unsettled,
             aidenRevisions: forgetOldRevisions(nextRevisions, unsettled, state.server),
           },
@@ -919,9 +1047,10 @@ export function reduceDesignCanvasSync(
           server: taken.server,
           local: taken.server,
           history: taken.history,
+          personSteps: taken.personSteps,
           unsettled: taken.unsettled,
           aidenRevisions: taken.aidenRevisions,
-          undonePages: pruneShownUndonePages(state.undonePages, taken.server),
+          ...pruneStepKeys(state, taken.server),
         },
         effects,
       };
@@ -975,7 +1104,7 @@ function publishDesignGuard() {
 }
 
 function viewsEqual(a: DesignCanvasSyncView, b: DesignCanvasSyncView): boolean {
-  return a.doc === b.doc && a.status === b.status && a.canUndo === b.canUndo && a.canRedo === b.canRedo;
+  return a.doc === b.doc && a.status === b.status && a.canUndo === b.canUndo && a.canRedo === b.canRedo && a.historyTop === b.historyTop;
 }
 
 function createCanvasSync(
@@ -1020,7 +1149,7 @@ function createCanvasSync(
     );
   };
 
-  const startSave = (doc: DesignCanvas, baseRevision: number, undone: readonly string[]) => {
+  const startSave = (doc: DesignCanvas, baseRevision: number, undone: readonly string[], redone: readonly string[]) => {
     let current: Promise<void> | null = null;
     current = (async () => {
       let event: DesignCanvasSyncEvent;
@@ -1029,6 +1158,7 @@ function createCanvasSync(
           workspaceId,
           ...(undone.some((key) => !isAppRouteKey(key)) ? { undone: undone.filter((key) => !isAppRouteKey(key)) } : {}),
           ...(undone.some(isAppRouteKey) ? { undoneRoutes: undone.filter(isAppRouteKey) } : {}),
+          ...(redone.length > 0 ? { redoneRoutes: [...redone] } : {}),
         });
         if (result.ok) {
           event = {
@@ -1074,7 +1204,7 @@ function createCanvasSync(
         clearScheduledTimer();
         break;
       case "start_save":
-        startSave(effect.doc, effect.baseRevision, effect.undone);
+        startSave(effect.doc, effect.baseRevision, effect.undone, effect.redone);
         break;
       case "refetch":
         startRefetch();
@@ -1143,6 +1273,17 @@ function createCanvasSync(
       dispatch({ type: "redo" });
     },
     flush,
+    stepEntry(step) {
+      const entry = state.personSteps.get(`${PERSON_STEP}${step}`);
+      return entry && state.history.past.includes(entry) ? entry : null;
+    },
+    undoIfTop(entry) {
+      // Only this session's own entry, on top now: never by revision (S353).
+      if (state.lifecycle !== "open" || historyTopOf(state.history) !== entry) return false;
+      const before = state.history;
+      dispatch({ type: "undo" });
+      return state.history !== before;
+    },
     dispose() {
       dispatch({ type: "dispose" });
     },
@@ -1170,12 +1311,19 @@ export function useDesignCanvas(
   flush(): Promise<boolean>;
   canUndo: boolean;
   canRedo: boolean;
+  /** 5c (S353): the history's newest entry, by identity; keys a wait for a person step's entry. */
+  historyTop: object | null;
+  /** 5c (S353): the entry the person step `person:<step>` pushed, while this session's history still holds it. */
+  stepEntry(step: string): object | null;
+  /** 5c (S353): undoes only when the history's newest entry is `entry` itself; false, and nothing changes, otherwise. */
+  undoIfTop(entry: object): boolean;
 } {
   const [state, setState] = React.useState<DesignCanvasSyncView>({
     doc: undefined,
     status: "loading",
     canUndo: false,
     canRedo: false,
+    historyTop: null,
   });
   const sync = React.useRef<CanvasSync | null>(null);
   const onMoved = React.useRef(options.onMoved);
@@ -1183,7 +1331,7 @@ export function useDesignCanvas(
 
   React.useEffect(() => {
     let mounted = true;
-    setState({ doc: undefined, status: "loading", canUndo: false, canRedo: false });
+    setState({ doc: undefined, status: "loading", canUndo: false, canRedo: false, historyTop: null });
     const current = createCanvasSync(
       workspaceId,
       chatId,
@@ -1209,6 +1357,9 @@ export function useDesignCanvas(
   const redoEdit = React.useCallback(() => sync.current?.redo(), []);
   /** Saves what is pending now, so main reads the canvas as the person sees it. */
   const flush = React.useCallback(async () => (sync.current ? sync.current.flush() : false), []);
+  // Through the session that is current now, so another chat's or an ended session's history is never asked.
+  const stepEntry = React.useCallback((step: string) => sync.current?.stepEntry(step) ?? null, []);
+  const undoIfTop = React.useCallback((entry: object) => sync.current?.undoIfTop(entry) ?? false, []);
 
-  return { ...state, change, undo: undoEdit, redo: redoEdit, flush };
+  return { ...state, change, undo: undoEdit, redo: redoEdit, flush, stepEntry, undoIfTop };
 }

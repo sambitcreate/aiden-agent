@@ -1666,3 +1666,268 @@ test("an edge drag whose first change rounds to the same viewport is still one u
   assert.equal(state.local!.frames.find((frame) => frame.id === "before")!.x, 500, "and leaves the earlier step");
   assert.equal(gesture.current, false, "the gesture ended");
 });
+
+// 5c (S330): the redo signal. Adopt's step, made in main, takes direction
+// frames off; ⌘Z brings them back and ⇧⌘Z takes them off again, and only the
+// save after that redo names their routes in `redoneRoutes`.
+const directionFrame = (id: string, route: string, x = 700): DesignFrame => ({
+  id,
+  kind: "app",
+  title: route,
+  appRoot: ".",
+  route,
+  viewport: { width: 1280, height: 800 },
+  scale: 0.5,
+  x,
+  y: 400,
+  w: 640,
+  h: 436,
+  pageId: "page-1",
+  createdBy: "aiden",
+});
+const V2 = appRouteKey(".", "/pricing-v2");
+type SaveOptions = { undone?: string[]; undoneRoutes?: string[]; redoneRoutes?: string[] } | undefined;
+const saveOptionsOf = (index: number) => saves()[index]!.args[3] as SaveOptions;
+const withoutFrame = (id: string) => (doc: DesignCanvas): DesignCanvas => ({ ...doc, frames: doc.frames.filter((frame) => frame.id !== id) });
+
+/** Mounts on a canvas holding /pricing-v2, then main's person step `adopt:5` takes it off, as Adopt does. */
+async function mountAfterAdoptStep() {
+  stored = canvas(4, note("a"), directionFrame("v2", "/pricing-v2"));
+  const view = await mount();
+  stored = canvas(5, note("a"));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 5, step: "adopt:5" }));
+  await settle();
+  assert.deepEqual(ids(controller.doc), ["a"], "the step took the direction off");
+  return view;
+}
+
+test("5c: undo of a step that took an app frame off, then redo, sends the route key in redoneRoutes once", async () => {
+  await mountAfterAdoptStep();
+  await act(async () => controller.undo());
+  await tick(800);
+  assert.deepEqual(ids(controller.doc), ["a", "v2"]);
+  assert.equal(saveOptionsOf(0)?.redoneRoutes, undefined, "an undo that brings a frame back names nothing");
+
+  await act(async () => controller.redo());
+  await tick(800);
+  assert.deepEqual(saveOptionsOf(1)?.redoneRoutes, [V2], "the redo took the route off");
+  assert.equal(saveOptionsOf(1)?.undoneRoutes, undefined);
+
+  await act(async () => controller.change(moveTo("a", 30)));
+  await tick(800);
+  assert.equal(saveOptionsOf(2)?.redoneRoutes, undefined, "a landed save forgets the keys it sent");
+});
+
+test("5c: removing that frame by hand after an undo sends no redoneRoutes", async () => {
+  await mountAfterAdoptStep();
+  await act(async () => controller.undo());
+  await act(async () => controller.change(withoutFrame("v2")));
+  await tick(800);
+  assert.equal(saveOptionsOf(0)?.redoneRoutes, undefined, "the person's own removal is not a redo");
+  assert.equal(saveOptionsOf(0)?.undoneRoutes, undefined);
+});
+
+test("5c: a redone key that is shown again before the next save is forgotten", async () => {
+  await mountAfterAdoptStep();
+  await act(async () => controller.undo());
+  await tick(800);
+  await act(async () => controller.redo());
+  await act(async () => controller.undo());
+  await tick(800);
+  assert.deepEqual(ids(controller.doc), ["a", "v2"]);
+  assert.equal(saveOptionsOf(1)?.redoneRoutes, undefined, "an undo showed the route again");
+
+  // Another window shows the route again (a frame of its own) while the redo waits to save.
+  await act(async () => controller.redo());
+  saveReplies.push(() => ({ ok: false, reason: "conflict", doc: canvas(stored.revision + 1, note("a"), directionFrame("theirs", "/pricing-v2", 2000)) }));
+  await tick(800);
+  assert.deepEqual(saveOptionsOf(2)?.redoneRoutes, [V2], "the first try names the redo");
+  assert.ok(ids(controller.doc).includes("theirs"));
+  assert.equal(saveOptionsOf(3)?.redoneRoutes, undefined, "the replay after the conflict shows the route, so it is no longer a redo's");
+});
+
+test("5c: a save that fails keeps redoneRoutes for the retry; one that lands forgets the keys it sent", async () => {
+  await mountAfterAdoptStep();
+  await act(async () => controller.undo());
+  await tick(800);
+  saveReplies.push(() => {
+    throw new Error("offline");
+  });
+  await act(async () => controller.redo());
+  await tick(800);
+  assert.equal(controller.status, "error");
+  assert.deepEqual(saveOptionsOf(1)?.redoneRoutes, [V2]);
+
+  await act(async () => controller.change(moveTo("a", 10)));
+  await tick(800);
+  assert.deepEqual(saveOptionsOf(2)?.redoneRoutes, [V2], "the retry still names the redo");
+  await act(async () => controller.change(moveTo("a", 20)));
+  await tick(800);
+  assert.equal(saveOptionsOf(3)?.redoneRoutes, undefined);
+});
+
+test("5c: a document change alone never adds to redoneRoutes, recorded or not", async () => {
+  stored = canvas(4, note("a"), directionFrame("v2", "/pricing-v2"), directionFrame("v3", "/pricing-v3", 1400));
+  await mount();
+  await act(async () => controller.change(withoutFrame("v2")));
+  await act(async () => controller.change(withoutFrame("v3"), { record: false }));
+  await tick(800);
+  assert.deepEqual(ids(controller.doc), ["a"]);
+  assert.equal(saveOptionsOf(0)?.redoneRoutes, undefined);
+});
+
+/** A reducer state where a redo has taken /pricing-v2 off and is not yet saved. */
+function redoneState() {
+  let state = createInitialDesignCanvasSyncState();
+  state = reduceDesignCanvasSync(state, { type: "load_succeeded", doc: canvas(4, note("a"), directionFrame("v2", "/pricing-v2")) }).state;
+  state = reduceDesignCanvasSync(state, { type: "change", mutate: withoutFrame("v2"), recordHistory: true }).state;
+  state = reduceDesignCanvasSync(state, { type: "undo" }).state;
+  state = reduceDesignCanvasSync(state, { type: "redo" }).state;
+  assert.deepEqual([...state.redonePages], [V2]);
+  return state;
+}
+
+test("5c reducer: a conflict, a move and a refetch prune redonePages the way they prune undonePages", () => {
+  // Conflict: a stored canvas showing the route again forgets it; one that doesn't keeps it.
+  const saving = reduceDesignCanvasSync(redoneState(), { type: "debounce_fired" });
+  const started = saving.effects.find((effect) => effect.type === "start_save");
+  assert.ok(started && started.type === "start_save");
+  assert.deepEqual(started.redone, [V2], "the start_save effect carries the redo");
+  const shownAgain = reduceDesignCanvasSync(saving.state, { type: "save_conflicted", doc: canvas(5, note("a"), directionFrame("o", "/pricing-v2", 2000)) });
+  assert.deepEqual([...shownAgain.state.redonePages], []);
+  const notShown = reduceDesignCanvasSync(saving.state, { type: "save_conflicted", doc: canvas(5, note("a"), note("c", 900)) });
+  assert.deepEqual([...notShown.state.redonePages], [V2]);
+  const retry = notShown.effects.find((effect) => effect.type === "start_save");
+  assert.ok(retry && retry.type === "start_save");
+  assert.deepEqual(retry.redone, [V2], "the replay still names the redo");
+
+  // Moved: everything is dropped.
+  assert.deepEqual([...reduceDesignCanvasSync(saving.state, { type: "save_moved", workspaceId: "ws-2" }).state.redonePages], []);
+
+  // Refetch and load: a canvas showing the route forgets it.
+  const idle = { ...createInitialDesignCanvasSyncState(), redonePages: new Set([V2]) };
+  const loaded = reduceDesignCanvasSync(idle, { type: "load_succeeded", doc: canvas(4, directionFrame("v2", "/pricing-v2")) }).state;
+  assert.deepEqual([...loaded.redonePages], []);
+  const kept = reduceDesignCanvasSync(idle, { type: "load_succeeded", doc: canvas(4, note("a")) }).state;
+  assert.deepEqual([...kept.redonePages], [V2]);
+  const refetched = reduceDesignCanvasSync(kept, { type: "refetch_succeeded", doc: canvas(6, note("a"), directionFrame("back", "/pricing-v2")) }).state;
+  assert.deepEqual([...refetched.redonePages], []);
+  const refetchedOff = reduceDesignCanvasSync(kept, { type: "refetch_succeeded", doc: canvas(6, note("a"), note("z")) }).state;
+  assert.deepEqual([...refetchedOff.redonePages], [V2]);
+
+  // A landed save forgets only the keys it sent.
+  const landed = reduceDesignCanvasSync(notShown.state, { type: "save_succeeded", revision: 6 }).state;
+  assert.deepEqual([...landed.redonePages], []);
+});
+
+// 5c (S353): the person-step entry map behind the Adopt toast's Undo.
+test("5c: stepEntry is the entry person:adopt:5 pushed, and undoIfTop undoes it once", async () => {
+  await mountAfterAdoptStep();
+  const entry = controller.stepEntry("adopt:5");
+  assert.ok(entry, "the step's entry is known");
+  assert.equal(controller.historyTop, entry, "and it is the history's top");
+  assert.equal(controller.stepEntry("adopt:4"), null, "another step has none");
+
+  let answer = false;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, true);
+  assert.deepEqual(ids(controller.doc), ["a", "v2"], "the step was undone");
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, false, "a second press finds the entry gone");
+  assert.deepEqual(ids(controller.doc), ["a", "v2"]);
+  assert.equal(controller.canRedo, true, "and changed nothing");
+  assert.equal(controller.stepEntry("adopt:5"), null);
+});
+
+test("5c: after a local edit undoIfTop answers false and changes nothing", async () => {
+  await mountAfterAdoptStep();
+  const entry = controller.stepEntry("adopt:5")!;
+  await act(async () => controller.change(moveTo("a", 40)));
+  assert.notEqual(controller.historyTop, entry);
+  let answer = true;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, false);
+  assert.equal(xOf(controller.doc, "a"), 40, "the person's edit stays");
+  assert.deepEqual(ids(controller.doc), ["a"]);
+  assert.equal(controller.stepEntry("adopt:5"), entry, "the step's entry is still in the history, just not on top");
+});
+
+test("5c: an edit without a step of its own keeps the step's entry on top", async () => {
+  await mountAfterAdoptStep();
+  await act(async () => controller.change(moveTo("a", 40), { record: false }));
+  const entry = controller.stepEntry("adopt:5");
+  assert.ok(entry);
+  assert.equal(controller.historyTop, entry);
+  let answer = false;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, true);
+  assert.deepEqual(ids(controller.doc), ["a", "v2"]);
+  assert.equal(xOf(controller.doc, "a"), 40, "the unrecorded edit is kept");
+});
+
+test("5c: after a refetch that carried the history over, undoIfTop answers false and changes nothing", async () => {
+  await mountAfterAdoptStep();
+  const entry = controller.stepEntry("adopt:5")!;
+  // Another chat's change is carried into every kept step: new objects.
+  stored = canvas(6, note("a"), note("b-1", 400));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-b", revision: 6, aidenTurn: "reply-b" }));
+  await settle();
+  assert.deepEqual(ids(controller.doc), ["a", "b-1"]);
+  assert.equal(controller.canUndo, true, "the step itself is still undoable with ⌘Z");
+  assert.notEqual(controller.historyTop, entry);
+  let answer = true;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, false);
+  assert.deepEqual(ids(controller.doc), ["a", "b-1"]);
+  assert.equal(controller.stepEntry("adopt:5"), null);
+});
+
+test("5c: in a new session undoIfTop answers false for the old session's entry", async () => {
+  const view = await mountAfterAdoptStep();
+  const entry = controller.stepEntry("adopt:5")!;
+  // A → B → A on one mount: the canvas comes back with a fresh session and history.
+  view.rerender(<Probe chatId="chat-2" />);
+  await settle();
+  view.rerender(<Probe chatId="chat-1" />);
+  await settle();
+  assert.equal(controller.stepEntry("adopt:5"), null, "a fresh history holds no step");
+  let answer = true;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, false);
+  assert.deepEqual(ids(controller.doc), ["a"]);
+});
+
+test("5c: a person step fetched before its announcement gets its entry when the announcement arrives", async () => {
+  stored = canvas(4, note("a"), directionFrame("v2", "/pricing-v2"), directionFrame("v3", "/pricing-v3", 1400));
+  await mount();
+  // Main's step made revisions 5 and 6; the fetch for 5's announcement already reads 6.
+  stored = canvas(6, note("a"));
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 5, step: "adopt:6" }));
+  await settle();
+  assert.deepEqual(ids(controller.doc), ["a"]);
+  assert.equal(controller.stepEntry("adopt:6"), null, "whose revision 6 was isn't known yet");
+
+  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-1", revision: 6, step: "adopt:6" }));
+  await settle();
+  const entry = controller.stepEntry("adopt:6");
+  assert.ok(entry, "the rebuilt history names the step's entry");
+  assert.equal(controller.historyTop, entry);
+  let answer = false;
+  await act(async () => {
+    answer = controller.undoIfTop(entry);
+  });
+  assert.equal(answer, true);
+  assert.deepEqual(ids(controller.doc), ["a", "v2", "v3"], "both of the step's revisions undo together");
+});

@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type {
+  DesignAdoptChip,
   DesignConsistencyChip,
+  DesignDirectionsChip,
   DesignDraftChip,
   DesignDriftChip,
   DesignElementChip,
@@ -424,4 +426,32 @@ test("undo after a failed send puts token and draft chips back", () => {
   assert.deepEqual(ids(chatId), []);
   taken.undo();
   assert.deepEqual(ids(chatId), ["t1", "r1"]);
+});
+
+// 5c (S244, S250): directions and adopt chips.
+const directions = (id: string, route = "/pricing", appRoot = "web"): DesignDirectionsChip => ({ kind: "directions", id, appRoot, frameId: "o", route, title: "Pricing" });
+const adopt = (id: string, n: number, originalId = "o"): DesignAdoptChip => ({
+  kind: "adopt",
+  id,
+  appRoot: "web",
+  original: { frameId: originalId, route: "/pricing" },
+  direction: { frameId: `v${n}`, route: `/pricing-v${n}`, n },
+  reason: "layout",
+});
+
+test("a second directions chip for the page is already; a second adopt chip for the set replaces the first in place, even at 8", () => {
+  const chatId = freshChat();
+  assert.equal(addDesignElementChip(chatId, "ws", directions("x1")), "added");
+  assert.equal(designElementChipRoom(chatId, "ws", directions("x2", "/pricing?plan=pro")), "already");
+  assert.equal(addDesignElementChip(chatId, "ws", directions("x2", "/pricing?plan=pro")), "already");
+  assert.equal(addDesignElementChip(chatId, "ws", adopt("a1", 2)), "added");
+  for (let index = 0; index < 6; index += 1) addDesignElementChip(chatId, "ws", chip(`e${index}`));
+  assert.equal(ids(chatId).length, 8);
+
+  assert.equal(designElementChipRoom(chatId, "ws", adopt("a2", 3)), "replace");
+  assert.equal(addDesignElementChip(chatId, "ws", adopt("a2", 3)), "replaced", "another direction of the set replaces, at the cap");
+  assert.deepEqual(ids(chatId), ["x1", "a2", "e0", "e1", "e2", "e3", "e4", "e5"], "in the first one's place");
+  assert.equal((peekDesignElementChips(chatId)!.chips[1] as DesignAdoptChip).direction.n, 3);
+  assert.equal(addDesignElementChip(chatId, "ws", adopt("a3", 2, "other-original")), "full", "another set's adopt chip is a new chip");
+  assert.equal(addDesignElementChip(chatId, "ws", directions("x3", "/about")), "full");
 });

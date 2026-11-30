@@ -2896,7 +2896,7 @@ export const designCanvasApi = {
     chatId: string,
     doc: DesignCanvas,
     baseRevision: number,
-    options?: { undone?: string[]; undoneRoutes?: string[]; workspaceId?: string },
+    options?: { undone?: string[]; undoneRoutes?: string[]; redoneRoutes?: string[]; workspaceId?: string },
   ) =>
     options === undefined
       ? invoke<DesignCanvasSaveResult>("designCanvas:save", chatId, doc, baseRevision)
