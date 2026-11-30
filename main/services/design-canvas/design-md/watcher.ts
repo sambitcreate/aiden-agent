@@ -357,7 +357,9 @@ export class DesignMdWatcher {
     if (app.closed) return null;
     if (!root) return "workspace";
     const workspaceReal = await fs.realpath(root);
-    const where = await this.locate(root, app.appRoot);
+    // Lookup and confinement both start from this one canonical root, so a link retargeted meanwhile
+    // can't have canvas.json and DESIGN.md read in one tree while the watched folders are pinned in another.
+    const where = await this.locate(workspaceReal, app.appRoot);
     if (app.closed) return null;
 
     const wanted = new Map<string, Set<string>>();

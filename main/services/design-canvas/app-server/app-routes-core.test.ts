@@ -158,15 +158,59 @@ test("scanTsTokens: an unterminated string, comment or template is null", () => 
   assert.equal(scanTsTokens('"line\nbreak"'), null);
 });
 
+/** The fastest of five runs, in ms: the run least slowed by other work on the machine or a collection. */
+function fastest(run: () => unknown): number {
+  let best = Infinity;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const started = performance.now();
+    run();
+    best = Math.min(best, performance.now() - started);
+  }
+  return best;
+}
+
+/**
+ * How much longer a 64× longer input takes: about 64 when the work is linear and about 4 096 when
+ * it's quadratic. A ratio, not a time, so a loaded machine slows both sides alike. The small side is
+ * timed as 64 runs (and the result scaled back), so neither side is below the timer's resolution,
+ * and both sizes run once first, so neither pays for the first compile.
+ */
+function growth(size: number, make: (size: number) => string, read: (text: string) => unknown): number {
+  const small = make(size);
+  const large = make(size * 64);
+  read(small);
+  read(large);
+  const smalls = () => {
+    for (let run = 0; run < 64; run += 1) read(small);
+  };
+  return (64 * fastest(() => read(large))) / fastest(smalls);
+}
+
+/**
+ * Well clear of both: these readers measured 64–136× on a loaded Mac (allocation makes a linear pass
+ * grow a little faster than its input), and scanTsTokens with a quadratic push (a scan of the tokens
+ * so far before each one) 3 772×.
+ */
+const LINEAR = 1_000;
+
 test("scanTsTokens and the readers stay linear on hostile text", () => {
-  const text = "(".repeat(256 * 1024);
-  const started = performance.now();
+  const parens = (size: number) => "(".repeat(size);
+  // 700 and 44 800: under the 50 000-token cap, so the cap doesn't stop the work early.
+  const cases: Array<[string, (size: number) => string, (text: string) => unknown]> = [
+    ["scanTsTokens", parens, (text) => scanTsTokens(text, Number.POSITIVE_INFINITY)],
+    ["scanTsTokens, nested templates", (size) => "`${".repeat(size), (text) => scanTsTokens(text, Number.POSITIVE_INFINITY)],
+    ["parseReactRouterConfig", parens, (text) => parseReactRouterConfig(`export default [${text}`)],
+    ["parseTanStackRouteTree", parens, (text) => parseTanStackRouteTree(`export interface FileRoutesByFullPath {${text}`)],
+  ];
+  for (const [name, make, read] of cases) {
+    const ratio = growth(700, make, read);
+    assert.ok(ratio < LINEAR, `${name}: 64× the input took ${ratio.toFixed(1)}× as long`);
+  }
+  const text = parens(256 * 1024);
   assert.equal(parseReactRouterConfig(`export default [${text}`), null);
   assert.equal(parseTanStackRouteTree(`export interface FileRoutesByFullPath {${text}`), null);
   assert.equal(scanTsTokens(text), null, "past the token cap");
-  assert.ok(performance.now() - started < 100, `took ${performance.now() - started} ms`);
-  const deepTemplates = "`${".repeat(20_000);
-  assert.equal(scanTsTokens(deepTemplates), null);
+  assert.equal(scanTsTokens("`${".repeat(20_000)), null);
 });
 
 const ROUTE_TREE = `/* eslint-disable */
