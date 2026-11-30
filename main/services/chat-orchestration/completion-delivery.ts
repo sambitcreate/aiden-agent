@@ -74,6 +74,8 @@ export class ChildChatCompletions {
   private readonly quiet = new Set<string>();
   /** When each Bot conversation was last given an ending turn, newest last. */
   private readonly botTurns = new Map<string, number[]>();
+  /** The ending turn being told in each Bot conversation, so they go one at a time. */
+  private readonly botTells = new Map<string, Promise<AgentNoticeOutcome>>();
 
   constructor(private readonly deps: ChildChatCompletionDeps) {}
 
@@ -143,7 +145,7 @@ export class ChildChatCompletions {
           const owed = this.stillOwed(chatIds, leadChatId);
           if (owed.length === 0) continue;
           if (owed[0]!.leadBotId !== undefined) {
-            await this.tellBot(leadChatId, owed);
+            await this.tellBot(leadChatId);
             continue;
           }
           const replies = await Promise.all(owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)));
@@ -174,7 +176,21 @@ export class ChildChatCompletions {
    * ending by sending more work can't loop unattended; past that the endings
    * stay owed and a timer tells them once the hour has room again.
    */
-  private async tellBot(leadChatId: string, owed: readonly OwedLink[]): Promise<AgentNoticeOutcome> {
+  private tellBot(leadChatId: string): Promise<AgentNoticeOutcome> {
+    // One at a time per conversation, each reading what is still owed when its
+    // turn comes: two flushes can't both pass the hourly cap or tell an ending twice.
+    const previous = this.botTells.get(leadChatId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(() => this.tellBotNow(leadChatId));
+    this.botTells.set(leadChatId, next);
+    void next.finally(() => {
+      if (this.botTells.get(leadChatId) === next) this.botTells.delete(leadChatId);
+    }).catch(() => undefined);
+    return next;
+  }
+
+  private async tellBotNow(leadChatId: string): Promise<AgentNoticeOutcome> {
+    const owed = this.owedTo(leadChatId);
+    if (owed.length === 0) return { kind: "recorded", messageId: "", reason: "not-waking" };
     if (this.quiet.has(leadChatId)) {
       const outcome: AgentNoticeOutcome = { kind: "recorded", messageId: "", reason: "not-waking" };
       await this.settle(owed, outcome);
@@ -243,7 +259,7 @@ export class ChildChatCompletions {
       const owed = this.stillOwed(group.chats, leadChatId);
       if (owed.length === 0) return undefined;
       // A Bot is told everything still owed to it, so one held back earlier goes too.
-      if (owed[0]!.leadBotId !== undefined) return await this.tellBot(leadChatId, this.owedTo(leadChatId));
+      if (owed[0]!.leadBotId !== undefined) return await this.tellBot(leadChatId);
       const replies = await Promise.all(owed.map((link) => this.deps.lastReply(link.childChatId).catch(() => undefined)));
       const outcome = await this.deps.post({
         chatId: leadChatId,

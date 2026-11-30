@@ -107,7 +107,9 @@ questions, saves no memory, isn't read as the person's words, and can't start
 more chats (it can `send` to, `read` or `stop` them, under the same rules as
 any unattended turn). It belongs to no routine: it gets no routine notepad,
 the legacy "Routines go ahead without asking" switch never covers it, and its
-cost counts against the Bot's per-routine-run spending limit like a wake-up's. Its request id is
+per-routine-run spending limit doesn't apply to it: its cost counts toward the
+Bot's monthly limit, and the six-an-hour cap below bounds how often it runs.
+Its request id is
 derived from the endings it reports, so telling the same endings twice starts
 one turn. While the Bot is busy the turn waits for the running one. A Bot's
 conversation gets at most six of these turns an hour, so a Bot that answers

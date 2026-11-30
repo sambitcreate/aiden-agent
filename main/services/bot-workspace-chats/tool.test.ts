@@ -15,7 +15,7 @@ interface Started {
   tainted?: boolean;
 }
 
-function fixture(options: { approvals?: Record<string, BotChatPlaceApproval>; views?: ChildChatView[]; chatPlaces?: Record<string, string> } = {}) {
+function fixture(options: { approvals?: Record<string, BotChatPlaceApproval>; views?: ChildChatView[]; chatPlaces?: Record<string, string>; startFails?: boolean } = {}) {
   const approvals = options.approvals ?? { "ws-repo": "always", "ws-ask": "ask" };
   const starts: Started[] = [];
   const calls: string[] = [];
@@ -23,6 +23,7 @@ function fixture(options: { approvals?: Record<string, BotChatPlaceApproval>; vi
   const childChats: BotWorkspaceChatsDeps["childChats"] = {
     async start(leadChatId, callKey, requests, send) {
       starts.push({ leadChatId, callKey, requests, ...(send?.tainted ? { tainted: true } : {}) });
+      if (options.startFails) return requests.map((request): ChildChatStartOutcome => ({ title: request.title, error: "That workspace is gone." }));
       // Like the core: a request without a place makes nothing.
       return requests.map((request, index): ChildChatStartOutcome =>
         request.place === undefined ? { title: request.title, error: "Name the workspace to start this chat in." } : { chatId: `chat-${index}`, title: request.title, runId: `run-${index}`, state: "running" });
@@ -57,6 +58,13 @@ function fixture(options: { approvals?: Record<string, BotChatPlaceApproval>; vi
 }
 
 const chat = (place: string, extra: Record<string, unknown> = {}) => ({ place, title: `Fix ${place}`, task: "Do the thing.", ...extra });
+
+test("a start that made no chat leaves the after-Stop hold in place", async () => {
+  const { run, resumed } = fixture({ startFails: true });
+  const { value } = await run({ action: "start", chats: [chat("ws-repo")] });
+  assert.equal(value.ok, false);
+  assert.deepEqual(resumed, [], "nothing began, so endings stay quiet");
+});
 
 test("places lists where the Bot may start chats, with each workspace's worktrees", async () => {
   const { run } = fixture();

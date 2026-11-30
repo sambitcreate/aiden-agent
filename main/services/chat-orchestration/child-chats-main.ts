@@ -154,10 +154,16 @@ export async function stopBotStartedChat(botId: string, chatId: string) {
  * conversation is gone, and an ending owed to it is let go.
  */
 export async function stopDeletedBotChats(botId: string): Promise<void> {
+  let failure: unknown;
   for (const leadChatId of await botLeadChats(botId)) {
-    await childChats.stopAll(leadChatId).catch(() => undefined);
+    // A stop that fails fails the delete step, so the pending delete stays and
+    // is retried rather than finishing while a chat may still run.
+    await childChats.stopAll(leadChatId, { strict: true }).catch((error: unknown) => {
+      failure ??= error;
+    });
     childChatsChanged(leadChatId);
   }
+  if (failure !== undefined) throw failure;
 }
 
 /** A deleted chat's links go with it. */
