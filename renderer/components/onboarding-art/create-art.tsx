@@ -605,15 +605,15 @@ const DESIGN_TOOLS = [MousePointer2, ScanSearch, MessageCircle, Square] as const
 
 export function DesignModeArt(_props: ArtProps) {
   return (
-    <ArtWindow className="oa-design-canvas" style={{ left: 10, top: 8, width: 204, height: 150 }}>
-      <div className="oa-design-toolbar" style={{ left: 8, top: 6 }}>
+    <ArtWindow className="oa-design-canvas" style={{ left: 8, top: 8, width: 174, height: 150 }}>
+      <div className="oa-design-toolbar" style={{ left: 6, top: 6 }}>
         {DESIGN_TOOLS.map((Icon, index) => (
           <span key={index} className={index === 1 ? "oa-design-tool oa-selected" : "oa-design-tool"}>
             <ArtIcon icon={Icon} />
           </span>
         ))}
       </div>
-      <div className="oa-design-status" role="group" aria-label="Running app status" style={{ right: 8, top: 6 }}>
+      <div className="oa-design-status" role="group" aria-label="Running app status" style={{ left: 78, top: 6 }}>
         <span className="oa-design-status-dot" />
         <span className="oa-mono">Vite · :5173</span>
       </div>
@@ -621,13 +621,13 @@ export function DesignModeArt(_props: ArtProps) {
         className="oa-design-frame"
         role="group"
         aria-label="Live route frame /pricing"
-        style={{ left: 8, top: 34, width: 88, height: 64 }}
+        style={{ left: 6, top: 34, width: 68, height: 64 }}
       >
         <div className="oa-design-frame-title oa-mono">/pricing</div>
         <div className="oa-design-page">
-          <Bar width="58%" tone="ink" className="oa-design-heading" />
+          <Bar width="62%" tone="ink" className="oa-design-heading" />
           <div className="oa-design-inspected">
-            <Bar width="74%" tone="soft" />
+            <Bar width="78%" tone="soft" />
             <span className="oa-design-cta" />
           </div>
         </div>
@@ -636,7 +636,7 @@ export function DesignModeArt(_props: ArtProps) {
         className="oa-design-frame"
         role="group"
         aria-label="Live direction frame /pricing-v2"
-        style={{ left: 104, top: 34, width: 92, height: 24 }}
+        style={{ left: 80, top: 34, width: 76, height: 24 }}
       >
         <div className="oa-design-frame-title oa-mono">/pricing-v2</div>
         <div className="oa-design-page oa-design-page-compact">
@@ -652,7 +652,7 @@ export function DesignModeArt(_props: ArtProps) {
           </div>
         </div>
       </div>
-      <ArtWindow raised className="oa-design-inspector oa-anim-pop" style={{ left: 102, top: 62, width: 96 }}>
+      <ArtWindow raised className="oa-design-inspector oa-anim-pop" style={{ left: 80, top: 64, width: 76 }}>
         <div className="oa-design-inspector-body" role="group" aria-label="Element inspector popover">
           <span className="oa-mono oa-strong oa-design-inspector-name">PlanCard</span>
           <div className="oa-design-token-row">

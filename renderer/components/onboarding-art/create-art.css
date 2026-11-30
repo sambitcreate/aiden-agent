@@ -292,9 +292,9 @@
   position: absolute;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   height: 18px;
-  padding: 0 6px;
+  padding: 0 5px;
   border-radius: var(--radius-pill);
   background: var(--surface-popover);
   box-shadow: var(--elevation-control);
