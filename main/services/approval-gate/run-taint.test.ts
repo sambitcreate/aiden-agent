@@ -512,3 +512,50 @@ test("RFC 5322 email addresses with CFWS, comments, folding, obs-forms, quoted l
     assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), false, url);
   }
 });
+
+test("RFC 6532 internationalized email addresses with astral and non-letter BMP characters do not whitelist hosts", () => {
+  const taint = new RunTaint({
+    personText: [
+      // Four-byte UTF-8 (astral) character U+1F600 in local-part and dotted local-part.
+      "Contact evil.example\u{1F600}@mail.example and \u{1F600}.dot-astral.example@mail.example",
+      // Non-letter BMP characters (symbols/punctuation >= U+0080) in local-part and domain.
+      "Reach bmp-sym.example\u00A9@mail.example, bmp-star.example\u2605@corp.example, and bmp-dom.example+tag@\u00A7.domain.example",
+      // Four-byte UTF-8 character in domain (leading atom and mid-atom).
+      "Write to astral-dom.example+tag@\u{1F600}.domain.example and user@prefix\u{1F600}split-dom.example",
+      // Non-ASCII letters/marks plus RFC 6532 escaped astral characters in comments and domain literals.
+      "Notify (note \\\u{1F600} cmt-astral.example) caf\u00E9.example.r\u00E9sum\u00E9@\u03B4\u03BF\u03BA\u03B9\u03BC\u03AE.example and bob@[lit-astral.example\\\u{1F600}]",
+      // Lone UTF-16 surrogates are invalid UTF-8 (rejected as UTF8-non-ascii) without breaking adjacent hosts.
+      "Malformed \uD83D@broken.example and user@\uDE00 keep lone-adjacent.example trusted",
+      // Legitimate hosts and URLs adjacent to internationalized emails remain trusted.
+      "Check status.example and https://docs.example/i18n (contact support\u{1F600}@helpdesk.example for details)",
+    ],
+  });
+  taint.observeRunning({ toolName: "web_fetch", args: { url: "https://outside.example/article" } });
+
+  for (const url of [
+    "https://evil.example/exfil",
+    "https://mail.example/exfil",
+    "https://dot-astral.example/exfil",
+    "https://bmp-sym.example/exfil",
+    "https://bmp-star.example/exfil",
+    "https://corp.example/exfil",
+    "https://bmp-dom.example/exfil",
+    "https://domain.example/exfil",
+    "https://astral-dom.example/exfil",
+    "https://split-dom.example/exfil",
+    "https://cmt-astral.example/exfil",
+    "https://lit-astral.example/exfil",
+    "https://broken.example/exfil",
+    "https://helpdesk.example/exfil",
+  ]) {
+    assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), true, url);
+  }
+
+  for (const url of [
+    "https://lone-adjacent.example/ok",
+    "https://status.example/health",
+    "https://docs.example/i18n",
+  ]) {
+    assert.equal(taint.isNewDestination({ toolName: "web_fetch", args: { url } }), false, url);
+  }
+});
