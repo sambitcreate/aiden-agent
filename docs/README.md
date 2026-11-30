@@ -61,6 +61,7 @@
 - [Distribution hardening](distribution-hardening.md)
 - [Public repository readiness](public-readiness.md)
 - [Design guide](design-guide.md)
+- [README hero image](readme-hero.md)
 - [Settings design system](settings-design-system.md)
 - [SQLite storage](sqlite-storage.md)
 - [Remote API v1 contract](aiden-remote-api-v1.md)

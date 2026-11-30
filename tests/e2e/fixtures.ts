@@ -214,7 +214,12 @@ export type AidenE2e = {
 
 type AidenE2eOptions = {
   portableConfigSeed: PortableConfigSeed;
-  workspaceSeed: boolean;
+  /**
+   * Seeds a full-access workspace. A string names it and its folder (default
+   * "Aiden E2E workspace" in `workspace/`); a list seeds one per name, the first
+   * being `workspaceDir`.
+   */
+  workspaceSeed: boolean | string | readonly string[];
   /** Extra variables for the app process, such as experimental feature flags. */
   appEnvironment: Record<string, string>;
   /**
@@ -228,6 +233,12 @@ type AidenE2eOptions = {
    * developer's login keychain or changing production secure-storage policy.
    */
   isolatedKeychain: boolean;
+  /**
+   * Display names for the mock LM Studio catalog. The first renames the
+   * deterministic model (its id and scripts are unchanged); the rest are
+   * listed but never answer. Used by the README hero capture.
+   */
+  lmStudioCatalog: readonly string[] | undefined;
 };
 
 type MockLmStudio = LmStudioEndpoint & {
@@ -348,7 +359,7 @@ function flushStreamedReply(reply: StreamedReply): void {
   }
 }
 
-async function startMockLmStudio(): Promise<MockLmStudio> {
+async function startMockLmStudio(catalog?: readonly string[]): Promise<MockLmStudio> {
   const requests: CapturedLmStudioRequest[] = [];
   const streamedReplies: StreamedReply[] = [];
   const toolFreeAnswers: Array<{ prompt: string; text: string; remaining?: number }> = [];
@@ -386,7 +397,7 @@ async function startMockLmStudio(): Promise<MockLmStudio> {
   };
   const nativeModel = {
     key: E2E_MODEL_ID,
-    display_name: E2E_MODEL_DISPLAY_NAME,
+    display_name: catalog?.[0] ?? E2E_MODEL_DISPLAY_NAME,
     type: "llm",
     state: "loaded",
     loaded_instances: [{ id: "aiden-e2e-loaded-instance" }],
@@ -399,23 +410,33 @@ async function startMockLmStudio(): Promise<MockLmStudio> {
     params_string: "1B",
     quantization: { name: "Q4_K_M" },
   };
+  const listedModels = [
+    nativeModel,
+    ...(catalog ?? []).slice(1).map((display_name) => ({
+      ...nativeModel,
+      key: display_name.toLowerCase().replace(/[^a-z0-9.]+/gu, "-"),
+      display_name,
+      state: "not-loaded",
+      loaded_instances: [],
+    })),
+  ];
   const server = createServer(async (request, response) => {
     const method = request.method ?? "GET";
     const url = request.url ?? "/";
     try {
       if (method === "GET" && url === "/api/v1/models") {
         requests.push({ method, url, headers: { ...request.headers }, body: null });
-        writeJson(response, { models: [nativeModel] });
+        writeJson(response, { models: listedModels });
         return;
       }
       if (method === "GET" && url === "/api/v0/models") {
         requests.push({ method, url, headers: { ...request.headers }, body: null });
-        writeJson(response, { data: [{ id: E2E_MODEL_ID, state: "loaded" }] });
+        writeJson(response, { data: listedModels.map(({ key, state }) => ({ id: key, state })) });
         return;
       }
       if (method === "GET" && url === "/v1/models") {
         requests.push({ method, url, headers: { ...request.headers }, body: null });
-        writeJson(response, { data: [{ id: E2E_MODEL_ID, type: "llm" }] });
+        writeJson(response, { data: listedModels.map(({ key }) => ({ id: key, type: "llm" })) });
         return;
       }
       if (method === "POST" && url === "/v1/chat/completions") {
@@ -659,18 +680,29 @@ async function seedPortableConfig(
   });
 }
 
-async function seedWorkspace(userDataDir: string, workspaceDir: string): Promise<void> {
+async function seedWorkspace(
+  userDataDir: string,
+  workspaceDir: string,
+  name = "Aiden E2E workspace",
+  extraNames: readonly string[] = [],
+): Promise<void> {
   const now = Date.now();
+  const extras = await Promise.all(extraNames.map(async (extraName, index) => {
+    const folderPath = path.join(path.dirname(workspaceDir), extraName);
+    await mkdir(folderPath, { recursive: true, mode: 0o700 });
+    return { id: `${E2E_WORKSPACE_ID}-${index + 2}`, name: extraName, folderPath, permission: "full", createdAt: now, updatedAt: now };
+  }));
   await writePrivateJson(path.join(userDataDir, "config.json"), {
     workspaces: [
       {
         id: E2E_WORKSPACE_ID,
-        name: "Aiden E2E workspace",
+        name,
         folderPath: workspaceDir,
         permission: "full",
         createdAt: now,
         updatedAt: now,
       },
+      ...extras,
     ],
     seeded: true,
     aidenDirMigratedAt: now,
@@ -1120,8 +1152,9 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
   appEnvironment: [{}, { option: true }],
   fakeOpenRouter: [false, { option: true }],
   isolatedKeychain: [false, { option: true }],
+  lmStudioCatalog: [undefined, { option: true }],
   aiden: async (
-    { browserName: _browserName, portableConfigSeed, workspaceSeed, appEnvironment, fakeOpenRouter, isolatedKeychain },
+    { browserName: _browserName, portableConfigSeed, workspaceSeed, appEnvironment, fakeOpenRouter, isolatedKeychain, lmStudioCatalog },
     use,
     testInfo,
   ) => {
@@ -1142,7 +1175,8 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
       const testXdgCacheDir = path.join(testRootDir, "xdg-cache");
       const testXdgConfigDir = path.join(testRootDir, "xdg-config");
       const testXdgDataDir = path.join(testRootDir, "xdg-data");
-      const testWorkspaceDir = path.join(testRootDir, "workspace");
+      const seedNames = typeof workspaceSeed === "string" ? [workspaceSeed] : Array.isArray(workspaceSeed) ? workspaceSeed : [];
+      const testWorkspaceDir = path.join(testRootDir, seedNames[0] ?? "workspace");
       rootDir = testRootDir;
       await Promise.all([
         mkdir(testUserDataDir, { recursive: true, mode: 0o700 }),
@@ -1152,10 +1186,12 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
         mkdir(testXdgDataDir, { recursive: true, mode: 0o700 }),
         mkdir(testWorkspaceDir, { recursive: true, mode: 0o700 }),
       ]);
-      if (workspaceSeed) await seedWorkspace(testUserDataDir, testWorkspaceDir);
+      if (workspaceSeed) {
+        await seedWorkspace(testUserDataDir, testWorkspaceDir, seedNames[0], seedNames.slice(1));
+      }
       if (isolatedKeychain) keychain = await provisionIsolatedKeychain(testRootDir);
 
-      mock = LIVE_LM_STUDIO_ACCEPTANCE ? undefined : await startMockLmStudio();
+      mock = LIVE_LM_STUDIO_ACCEPTANCE ? undefined : await startMockLmStudio(lmStudioCatalog);
       const lmStudio: LmStudioEndpoint = mock ?? {
         baseUrl: resolveLiveLmStudioBaseUrl(),
         live: true,
