@@ -3,7 +3,7 @@ import test from "node:test";
 import type { BotChatPlaceApproval } from "../../../renderer/shared/bot-workspace-chats.js";
 import type { ChildChatStartOutcome, ChildChatStartRequest, ChildChatView } from "../chat-orchestration/child-chats.js";
 import { botWorkspaceChatsApproval } from "./candidate.js";
-import { BotChatStartCards, createBotWorkspaceChatsTool, type BotWorkspaceChatsDeps } from "./tool.js";
+import { BotChatStartCards, botChatCardKey, createBotWorkspaceChatsTool, type BotWorkspaceChatsDeps } from "./tool.js";
 
 const PERSON = "desk-1";
 const ROUTINE = "routine:task:1700000000000";
@@ -97,7 +97,7 @@ test("a routine or wake-up starts chats only in Always-allow workspaces; the res
   assert.equal(starts[0]!.requests[1]!.place, "ws-repo");
 
   const attended = fixture();
-  attended.cards.record("call-1", ["ws-ask"]);
+  attended.cards.record(botChatCardKey(undefined, "call-1"), ["ws-ask"]);
   const { value: asked } = await attended.run({ action: "start", chats: [chat("ws-ask")] }, [PERSON]);
   assert.equal(asked.started[0].chatId, "chat-0");
 });
@@ -211,11 +211,19 @@ test("a workspace switched to Ask each time after the card was decided refuses t
 
 test("a card covers one start: a later call reusing the call id needs its own card", async () => {
   const { run, cards } = fixture();
-  cards.record("call-1", ["ws-ask"]);
+  cards.record(botChatCardKey(undefined, "call-1"), ["ws-ask"]);
   assert.equal((await run({ action: "start", chats: [chat("ws-ask")] })).value.ok, true);
   const again = await run({ action: "start", chats: [chat("ws-ask")] });
   assert.equal(again.value.ok, false);
   assert.match(again.value.started[0].error, /wasn't asked about this chat/u);
+});
+
+test("a card belongs to its own durable task: another task with the same provider call id gets nothing from it", async () => {
+  const cards = new BotChatStartCards();
+  cards.record(botChatCardKey("task-1", "call-1"), ["ws-ask"]);
+  assert.equal(cards.take(botChatCardKey("task-2", "call-1")).has("ws-ask"), false);
+  assert.equal(cards.take(botChatCardKey("task-1", "call-1")).has("ws-ask"), true);
+  assert.equal(cards.take(botChatCardKey("task-1", "call-1")).has("ws-ask"), false, "taken once");
 });
 
 test("send follows the list: no more work into a workspace taken off it, nor into an Ask one when nobody is here", async () => {

@@ -62,6 +62,11 @@ export interface BotWorkspaceChatsDeps {
  * Always allow to Ask each time after the card was decided (with no card)
  * refuses instead of starting unasked.
  */
+/** The key a card and its start share: the durable task, plus the provider's call id. */
+export function botChatCardKey(taskId: string | undefined, callId: string): string {
+  return `${taskId ?? ""}\n${callId}`;
+}
+
 export class BotChatStartCards {
   private readonly byCall = new Map<string, ReadonlySet<string>>();
 
@@ -71,13 +76,14 @@ export class BotChatStartCards {
     while (this.byCall.size > 256) this.byCall.delete(this.byCall.keys().next().value!);
   }
 
-  covers(callId: string, place: string): boolean {
-    return this.byCall.get(callId)?.has(place) === true;
-  }
-
-  /** A card covers one start: once it ran, a later call reusing the id needs its own. */
-  forget(callId: string): void {
+  /**
+   * The places a call's card named, removed in the same step so one card
+   * covers one start, even if two starts with the same key race.
+   */
+  take(callId: string): ReadonlySet<string> {
+    const places = this.byCall.get(callId) ?? new Set<string>();
     this.byCall.delete(callId);
+    return places;
   }
 }
 
@@ -165,7 +171,7 @@ function requestOf(entry: StartEntry): ChildChatStartRequest | string {
 
 export function createBotWorkspaceChatsTool(
   deps: BotWorkspaceChatsDeps,
-  call?: Pick<BotToolCall, "callId" | "runRequestIds" | "signal">,
+  call?: Pick<BotToolCall, "callId" | "runRequestIds" | "signal" | "taskId">,
 ): AgentTool {
   // send, wait, read, list and stop are the started-chat tool's own, led by the Bot's conversation.
   // A Bot's words are never the person's: what it sends marks the chat tainted.
@@ -226,18 +232,18 @@ export function createBotWorkspaceChatsTool(
         const working = (await deps.childChats.list(deps.leadChatId)).filter((view) => WORKING.has(view.state) && view.tookOver !== true).length;
         let slots = Math.max(0, BOT_WORKSPACE_CHATS_LIMITS.running - working);
         // Decided per chat before anything starts; the started-chat core still checks each place.
-        const callKey = call?.callId ?? toolCallId;
+        // Keyed by the host's durable task when there is one, never only the provider's call id.
+        const carded = deps.cards.take(botChatCardKey(call?.taskId, call?.callId ?? toolCallId));
         const refusals = await Promise.all(requests.map(async (request) => {
           const approval = await deps.approvalOf(request.place!);
           if (approval === "ask" && !attended) {
             return "Starting a chat there asks the person first, and nobody is here to answer. Tell the person instead, or ask them to set that workspace to Always allow.";
           }
-          if (approval === "ask" && !deps.cards.covers(callKey, request.place!)) {
+          if (approval === "ask" && !carded.has(request.place!)) {
             return "That workspace was just set to Ask each time, so the person wasn't asked about this chat. Start it again to ask them.";
           }
           return undefined;
         }));
-        deps.cards.forget(callKey);
         const allowed: Array<{ index: number; request: ChildChatStartRequest }> = [];
         const outcomes: ChildChatStartOutcome[] = requests.map((request, index) => {
           const title = request.title;
