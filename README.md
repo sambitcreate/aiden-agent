@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/aiden-agent-app.png" width="100%" alt="Aiden Agent showing a workspace chat and Personal Model Pad">
+  <img src="docs/assets/aiden-agent-app.png" width="100%" alt="Aiden Agent on a Mac with an interactive Q3 sales infographic, the Gemini model picker and a launch plan in Artifacts, next to Aiden On The Go on an iPhone showing the same chats and the run still in progress">
 </p>
 
 Aiden runs on the [Pi](https://github.com/earendil-works/pi) agent runtime and gives it a restrained desktop workspace for macOS and Linux—with folder-scoped permissions, built-in Git and review, Design mode, voice sessions, autonomous Bots, and paired iPhone, iPad, and Android apps.
