@@ -102,6 +102,8 @@ export interface BrowserState {
   revision: number;
   tabs: BrowserTab[];
   activeTabId: string | null;
+  /** Per-chat remembered page selection, including shared ownerless pages. */
+  selectedTabIdByChat?: Record<string, string>;
   profiles: BrowserProfile[];
   defaults: BrowserDefaults;
   agentAccessOverride: BrowserAgentAccessOverride;
@@ -211,7 +213,8 @@ export type BrowserCommand =
       readiness?: "none" | "domContentLoaded" | "load";
       timeoutMs?: number;
     }
-  | { action: "restore_selection"; tabId: string; previousTabId: string | null }
+  | { action: "presentation_intent"; intent: number }
+  | { action: "restore_selection"; tabId: string; previousTabId: string | null; intent?: number }
   | { action: "create"; url?: string; profileId?: string; show?: boolean }
   | {
       action:
@@ -233,7 +236,7 @@ export type BrowserCommand =
       timeoutMs?: number;
     }
   | { action: "reload"; tabId: string; ignoreCache?: boolean }
-  | { action: "present"; tabId: string; visible: boolean; bounds?: BrowserBounds }
+  | { action: "present"; tabId: string; visible: boolean; bounds?: BrowserBounds; intent?: number }
   | { action: "viewport"; tabId: string; viewport: BrowserViewport }
   | { action: "appearance"; tabId: string; appearance: BrowserAppearance }
   | { action: "zoom"; tabId: string; zoom: number }
@@ -378,7 +381,15 @@ export const BUILT_IN_BROWSER_PROFILES: BrowserProfile[] = [
 /** Project workspace-owned guests into the chat's tab strip and presenter. */
 export function chatBrowserState(state: BrowserState, chatId: string | null): BrowserState {
   const tabs = state.tabs.filter((tab) => !tab.presentationChatId || tab.presentationChatId === chatId);
-  const activeTabId = tabs.some((tab) => tab.id === state.activeTabId) ? state.activeTabId
-    : tabs.find((tab) => tab.selectedInChat)?.id ?? (state.activeTabId ? tabs[0]?.id : null) ?? null;
+  const remembered = chatId ? state.selectedTabIdByChat?.[chatId] : undefined;
+  const rememberedTab = remembered && tabs.some((tab) => tab.id === remembered) ? remembered : undefined;
+  const activeTab = tabs.find((tab) => tab.id === state.activeTabId);
+  const activeTabId =
+    activeTab && (!rememberedTab || activeTab.presentationChatId === chatId)
+      ? activeTab.id
+      : rememberedTab
+        ?? tabs.find((tab) => tab.selectedInChat)?.id
+        ?? (state.activeTabId ? tabs[0]?.id : null)
+        ?? null;
   return { ...state, tabs, activeTabId };
 }

@@ -109,12 +109,17 @@ import {
 import { useAppCapabilities } from "../lib/app-capabilities";
 import {
   availableEnvironmentPanelTabs,
+  ENVIRONMENT_REVIEW_MODE_STORAGE_KEY,
+  ENVIRONMENT_TAB_STORAGE_KEY,
+  ENVIRONMENT_TABS_STORAGE_KEY,
   environmentPanelViewOrder,
+  hasUnmigratedLegacyEnvironmentNavigation,
   parseEnvironmentOpenTabs,
   openEnvironmentTab,
   normalizeEnvironmentPanelTab,
   parseEnvironmentPanelTab,
   reduceEnvironmentSurfaceState,
+  restoreEnvironmentChatNavigation,
   shouldRestoreEnvironmentFocus,
   type EnvironmentSurfaceMode,
   type EnvironmentSurface,
@@ -400,12 +405,13 @@ function EnvironmentArtifactsProvider({
     </EnvironmentArtifactsContext.Provider>
   );
 }
-const TABS_STORAGE_KEY = "aiden-agent.environment.open-tabs-v1";
+const TABS_STORAGE_KEY = ENVIRONMENT_TABS_STORAGE_KEY;
 const OPEN_STORAGE_KEY = "aiden-agent.environment.open";
 const QUICK_VIEW_OPEN_STORAGE_KEY = "aiden-agent.quick-view.open";
 const FRONT_SURFACE_STORAGE_KEY = "aiden-agent.environment.front-surface";
 const SURFACE_STORAGE_VERSION_KEY = "aiden-agent.environment.surface-state-version";
-const TAB_STORAGE_KEY = "aiden-agent.environment.tab";
+const TAB_STORAGE_KEY = ENVIRONMENT_TAB_STORAGE_KEY;
+const REVIEW_MODE_STORAGE_KEY = ENVIRONMENT_REVIEW_MODE_STORAGE_KEY;
 const LAST_TOOLS_TAB_STORAGE_KEY = "aiden-agent.environment.last-tools-tab";
 const WIDTH_STORAGE_KEY = "aiden-agent.environment.width";
 const EMPTY_EDITOR_STATE: FilesEditorState = {
@@ -524,17 +530,17 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   }, []);
   React.useLayoutEffect(() => {
     if ((surfaceState.navigationOwner ?? null) === navigationOwner) return;
-    const suffix = navigationOwner ? `.${navigationOwner}` : "";
-    const saved = localStorage.getItem(TAB_STORAGE_KEY + suffix);
-    let toolsTab = parseEnvironmentPanelTab(saved) ?? "new-tab";
-    let openTabs = parseEnvironmentOpenTabs(localStorage.getItem(TABS_STORAGE_KEY + suffix), toolsTab);
-    if (terminal.placement !== "side" || !terminal.requestedOpen) {
-      openTabs = openTabs.filter((item) => item !== "terminal");
-      if (!openTabs.length) openTabs = ["new-tab"];
-      if (toolsTab === "terminal") toolsTab = openTabs[openTabs.length - 1];
-    }
-    setReviewMode(localStorage.getItem(`aiden-agent.environment.review-mode${suffix}`) === "compare" ? "compare" : "changes");
-    dispatchSurface({ type: "restore-navigation", owner: navigationOwner, toolsTab, openTabs });
+    const restored = restoreEnvironmentChatNavigation(localStorage, {
+      owner: navigationOwner,
+      terminalSideOpen: terminal.placement === "side" && terminal.requestedOpen,
+    });
+    setReviewMode(restored.reviewMode);
+    dispatchSurface({
+      type: "restore-navigation",
+      owner: navigationOwner,
+      toolsTab: restored.toolsTab,
+      openTabs: restored.openTabs,
+    });
   }, [navigationOwner, surfaceState.navigationOwner, terminal.placement, terminal.requestedOpen]);
   const subagentsRef = React.useRef<EnvironmentSubagentContext>(EMPTY_SUBAGENT_CONTEXT);
   const commitSubagents = React.useCallback(
@@ -854,7 +860,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   const openReview = React.useCallback(
     (mode: EnvironmentReviewMode) => {
       setReviewMode(mode);
-      localStorage.setItem(`aiden-agent.environment.review-mode${navigationOwner ? `.${navigationOwner}` : ""}`, mode);
+      localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}${navigationOwner ? `.${navigationOwner}` : ""}`, mode);
       showTools("review");
     },
     [navigationOwner, showTools],
@@ -1378,14 +1384,20 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
 
   React.useLayoutEffect(() => {
     // A switch commits the previous surface once before the restored
-    // navigation renders. Persist only navigation that belongs to this chat.
+    // navigation renders. Persist only navigation that belongs to this chat,
+    // and never overwrite unmigrated legacy tab keys before the first chat
+    // adopts them.
     if ((surfaceState.navigationOwner ?? null) !== navigationOwner) return;
+    const preserveLegacyTabs =
+      navigationOwner === null && hasUnmigratedLegacyEnvironmentNavigation(localStorage);
     const suffix = navigationOwner ? `.${navigationOwner}` : "";
-    localStorage.setItem(TABS_STORAGE_KEY + suffix, JSON.stringify({ version: 1, tabs: surfaceState.openTabs ?? [surfaceState.toolsTab] }));
+    if (!preserveLegacyTabs) {
+      localStorage.setItem(TABS_STORAGE_KEY + suffix, JSON.stringify({ version: 1, tabs: surfaceState.openTabs ?? [surfaceState.toolsTab] }));
+      localStorage.setItem(TAB_STORAGE_KEY + suffix, surfaceState.toolsTab);
+      if (!navigationOwner) localStorage.setItem(LAST_TOOLS_TAB_STORAGE_KEY, surfaceState.toolsTab);
+    }
     localStorage.setItem(OPEN_STORAGE_KEY, surfaceState.toolsOpen ? "1" : "0");
     localStorage.setItem(QUICK_VIEW_OPEN_STORAGE_KEY, surfaceState.quickViewOpen ? "1" : "0");
-    localStorage.setItem(TAB_STORAGE_KEY + suffix, surfaceState.toolsTab);
-    if (!navigationOwner) localStorage.setItem(LAST_TOOLS_TAB_STORAGE_KEY, surfaceState.toolsTab);
     if (surfaceState.frontSurface) {
       localStorage.setItem(FRONT_SURFACE_STORAGE_KEY, surfaceState.frontSurface);
     } else {

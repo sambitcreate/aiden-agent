@@ -289,6 +289,7 @@ import {
 } from "../shared/interrupted-reply";
 import type { CompactionEngine } from "../shared/compaction";
 import {
+  livePresentationActivityVisibility,
   resolveAgentActivity,
   resolveVisibleAgentActivity,
   type ToolActivity,
@@ -4077,17 +4078,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
     displayedStreamingReasoning ?? "",
   );
   // A prior reasoning block can remain open in the provider stream long
-  // after prose has pushed it away from the live edge of the transcript.
-  const lastLiveRow = chronologicalLiveRows?.[chronologicalLiveRows.length - 1];
-  const lastActivityStep = lastLiveRow?.kind === "activity" ? lastLiveRow.steps[lastLiveRow.steps.length - 1] : null;
-  const liveTool = lastActivityStep?.kind === "tool" &&
-    (lastActivityStep.status === "pending" || lastActivityStep.status === "running")
-    ? lastActivityStep : null;
-  const visibleAgentActivity = resolveVisibleAgentActivity(timelineActivity, {
-    reasoningVisible: lastLiveRow?.kind === "reasoning" && lastLiveRow.step.finishedAt === undefined,
-    visualizingVisible: liveTool?.toolName === RENDER_ARTIFACT_TOOL_NAME || liveTool?.toolName === RENDER_UI_TOOL_NAME,
-    toolVisible: liveTool !== null,
-  });
+  // after prose has pushed it away from the live edge of the transcript,
+  // while parallel tool calls in the final activity row can settle out of order.
+  const visibleAgentActivity = resolveVisibleAgentActivity(
+    timelineActivity,
+    livePresentationActivityVisibility(chronologicalLiveRows),
+  );
 
   React.useEffect(() => {
     if (!pending) return;

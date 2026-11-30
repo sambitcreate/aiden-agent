@@ -5,7 +5,7 @@ import { ArrowLeft, ArrowRight, ExternalLink, Globe, History, Link2, Loader2, Me
 import type { BrowserAnnotation, BrowserCommand, BrowserCommandResult, BrowserGrabSource, BrowserImage, BrowserSnapshot, BrowserState, BrowserStylePreview, BrowserTab, BrowserViewport } from "../shared/browser";
 import { resolveGrabAccent, type GrabbedElementAccent } from "../shared/browser-element-grab";
 import { browserApi } from "../lib/ipc";
-import { acceptBrowserState, BROWSER_DEVICE_PRESETS, browserBoundsFromRect, enqueueBrowserPresentation, resizeBrowserViewport, savedBrowserScreenshotPath, validBrowserViewport, visibleBrowserNativeOccluders, browserNativeViewObstructed, browserOcclusionMutated, browserOcclusionScrolled } from "../lib/browser-ui-state";
+import { acceptBrowserState, BROWSER_DEVICE_PRESETS, browserBoundsFromRect, enqueueBrowserPresentation, nextBrowserPresentationIntent, resizeBrowserViewport, savedBrowserScreenshotPath, validBrowserViewport, visibleBrowserNativeOccluders, browserNativeViewObstructed, browserOcclusionMutated, browserOcclusionScrolled } from "../lib/browser-ui-state";
 import { Button, Input, Text, TooltipProvider, toast } from "./ui";
 import { Kbd, Tooltip } from "./ui-primitives";
 import { BrowserMenuButton, type BrowserMenuOption } from "./browser-menu-button";
@@ -68,6 +68,8 @@ export function BrowserPanel({ workspaceId, presentationChatId, active, onDock, 
   const annotationTargetRef = React.useRef<{ workspaceId: string; tabId: string } | null>(null);
   const annotationPreviewQueueRef = React.useRef(new BrowserAnnotationPreviewQueue());
   const ownerRef = React.useRef(workspaceId);
+  const presentationChatIdRef = React.useRef(presentationChatId);
+  presentationChatIdRef.current = presentationChatId;
   const activeRef = React.useRef(active);
   const tabIdRef = React.useRef<string | null>(null);
   const mountedRef = React.useRef(true);
@@ -134,14 +136,32 @@ export function BrowserPanel({ workspaceId, presentationChatId, active, onDock, 
     }
   }, [workspaceId, presentationChatId, commit]);
 
+  const presentationIntentRef = React.useRef(0);
+  React.useLayoutEffect(() => {
+    if (presentationChatId === undefined) return;
+    const intent = nextBrowserPresentationIntent();
+    presentationIntentRef.current = intent;
+    void browserApi
+      .command(workspaceId, { action: "presentation_intent", intent }, presentationChatId)
+      .catch(() => undefined);
+  }, [workspaceId, presentationChatId, active]);
+
   // Main accepts presentation only for the active workspace guest. Select
   // the returning chat's remembered guest before its geometry is reported.
   const needsSelection = Boolean(active && presentationChatId !== undefined && tab && state?.activeTabId !== tab.id);
   React.useEffect(() => {
     if (!needsSelection || !tab?.id) return;
     let current = true;
+    const intent = presentationIntentRef.current;
     void enqueueBrowserPresentation(async () => {
-      if (current) await run({ action: "restore_selection", tabId: tab.id, previousTabId: state?.activeTabId ?? null });
+      if (current && presentationIntentRef.current === intent) {
+        await run({
+          action: "restore_selection",
+          tabId: tab.id,
+          previousTabId: state?.activeTabId ?? null,
+          ...(intent > 0 ? { intent } : {}),
+        });
+      }
     });
     return () => { current = false; };
   }, [needsSelection, tab?.id, state?.activeTabId, run]);
@@ -231,12 +251,22 @@ export function BrowserPanel({ workspaceId, presentationChatId, active, onDock, 
         ? browserNativeViewObstructed(bounds, occluders.map((element) => element.getBoundingClientRect()))
         : false;
       const visible = !needsSelection && surfaceActive && ready && !annotation && !settingsOpen && !overlay && Boolean(bounds);
-      const command: BrowserCommand = { action: "present", tabId, visible, ...(bounds ? { bounds } : {}) };
-      const key = JSON.stringify(command);
+      const currentChatId = presentationChatIdRef.current;
+      const intent = visible && currentChatId !== undefined && presentationIntentRef.current > 0
+        ? presentationIntentRef.current
+        : undefined;
+      const command: BrowserCommand = {
+        action: "present",
+        tabId,
+        visible,
+        ...(bounds ? { bounds } : {}),
+        ...(intent !== undefined ? { intent } : {}),
+      };
+      const key = JSON.stringify({ tabId, visible, bounds });
       if (previous === key) return;
       previous = key;
       void enqueueBrowserPresentation(async () => {
-        if (!disposed && previous === key) await browserApi.command(workspaceId, command);
+        if (!disposed && previous === key) await browserApi.command(workspaceId, command, currentChatId);
       }).catch(() => {
         if (previous === key) previous = "";
       });

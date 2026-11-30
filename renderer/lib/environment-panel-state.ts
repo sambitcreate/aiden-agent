@@ -45,9 +45,88 @@ export const ENVIRONMENT_PANEL_TABS = [
   "artifacts",
 ] as const satisfies readonly EnvironmentPanelTab[];
 
+export const ENVIRONMENT_TABS_STORAGE_KEY = "aiden-agent.environment.open-tabs-v1";
+export const ENVIRONMENT_TAB_STORAGE_KEY = "aiden-agent.environment.tab";
+export const ENVIRONMENT_REVIEW_MODE_STORAGE_KEY = "aiden-agent.environment.review-mode";
+export const ENVIRONMENT_CHAT_NAVIGATION_MIGRATED_STORAGE_KEY =
+  "aiden-agent.environment.chat-navigation-migrated-v1";
+
 interface EnvironmentPanelStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+}
+
+interface EnvironmentNavigationStorage extends EnvironmentPanelStorage {
+  removeItem(key: string): void;
+}
+
+export function hasUnmigratedLegacyEnvironmentNavigation(
+  storage: Pick<EnvironmentPanelStorage, "getItem">,
+): boolean {
+  return (
+    storage.getItem(ENVIRONMENT_CHAT_NAVIGATION_MIGRATED_STORAGE_KEY) !== "1" &&
+    (storage.getItem(ENVIRONMENT_TAB_STORAGE_KEY) !== null ||
+      storage.getItem(ENVIRONMENT_TABS_STORAGE_KEY) !== null)
+  );
+}
+
+/**
+ * Restore one chat's Environment tab navigation. On an upgraded installation,
+ * migrate the shipped unsuffixed global tab keys once into the first explicit
+ * chat owner before falling back to New tab.
+ */
+export function restoreEnvironmentChatNavigation(
+  storage: EnvironmentNavigationStorage,
+  {
+    owner,
+    terminalSideOpen,
+  }: {
+    owner: string | null;
+    terminalSideOpen: boolean;
+  },
+): {
+  toolsTab: EnvironmentPanelTab;
+  openTabs: EnvironmentPanelTab[];
+  reviewMode: "changes" | "compare";
+} {
+  const suffix = owner ? `.${owner}` : "";
+  let savedTab = storage.getItem(ENVIRONMENT_TAB_STORAGE_KEY + suffix);
+  let savedTabs = storage.getItem(ENVIRONMENT_TABS_STORAGE_KEY + suffix);
+  let savedReviewMode = storage.getItem(ENVIRONMENT_REVIEW_MODE_STORAGE_KEY + suffix);
+
+  if (owner && storage.getItem(ENVIRONMENT_CHAT_NAVIGATION_MIGRATED_STORAGE_KEY) !== "1") {
+    if (savedTab === null && savedTabs === null) {
+      const legacyTab = storage.getItem(ENVIRONMENT_TAB_STORAGE_KEY);
+      const legacyTabs = storage.getItem(ENVIRONMENT_TABS_STORAGE_KEY);
+      const legacyReviewMode = storage.getItem(ENVIRONMENT_REVIEW_MODE_STORAGE_KEY);
+      if (legacyTab !== null || legacyTabs !== null) {
+        savedTab = legacyTab;
+        savedTabs = legacyTabs;
+        if (savedReviewMode === null && legacyReviewMode !== null) {
+          savedReviewMode = legacyReviewMode;
+          storage.setItem(ENVIRONMENT_REVIEW_MODE_STORAGE_KEY + suffix, legacyReviewMode);
+        }
+        storage.removeItem(ENVIRONMENT_TAB_STORAGE_KEY);
+        storage.removeItem(ENVIRONMENT_TABS_STORAGE_KEY);
+        storage.removeItem(ENVIRONMENT_REVIEW_MODE_STORAGE_KEY);
+      }
+    }
+    storage.setItem(ENVIRONMENT_CHAT_NAVIGATION_MIGRATED_STORAGE_KEY, "1");
+  }
+
+  const parsedTab = parseEnvironmentPanelTab(savedTab);
+  let openTabs = parseEnvironmentOpenTabs(savedTabs, parsedTab ?? "new-tab");
+  let toolsTab: EnvironmentPanelTab = parsedTab ?? openTabs[openTabs.length - 1] ?? "new-tab";
+  if (!terminalSideOpen) {
+    openTabs = openTabs.filter((item) => item !== "terminal");
+    if (!openTabs.length) openTabs = ["new-tab"];
+    if (toolsTab === "terminal") toolsTab = openTabs[openTabs.length - 1];
+  }
+  return {
+    toolsTab,
+    openTabs,
+    reviewMode: savedReviewMode === "compare" ? "compare" : "changes",
+  };
 }
 
 interface EnvironmentClosestTarget {

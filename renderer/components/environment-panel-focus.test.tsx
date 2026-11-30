@@ -100,3 +100,48 @@ test("restoring a disabled Device tab falls back to the launcher without inventi
   assert.equal(current().tab, "new-tab");
   assert.equal(window.localStorage.getItem(`aiden-agent.environment.tab.${owner}`), "devices");
 });
+
+test("an upgraded installation migrates legacy unsuffixed Environment tabs once into the first chat", async () => {
+  window.localStorage.setItem("aiden-agent.environment.surface-state-version", "2");
+  window.localStorage.setItem("aiden-agent.environment.open", "1");
+  window.localStorage.setItem("aiden-agent.environment.tab", "files");
+  window.localStorage.setItem(
+    "aiden-agent.environment.open-tabs-v1",
+    JSON.stringify({ version: 1, tabs: ["files", "context"] }),
+  );
+  window.localStorage.setItem("aiden-agent.environment.review-mode", "compare");
+
+  const current = await renderPanel();
+  // Initial mount (before any chat activates) must not clobber the legacy keys.
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.tab"), "files");
+
+  // First explicit chat adopts the legacy open tabs, selected tab, and review mode.
+  await act(async () => current().setActiveChat("first", "workspace"));
+  assert.equal(current().tab, "files");
+  assert.deepEqual(current().openTabs, ["files", "context"]);
+  assert.equal(current().reviewMode, "compare");
+  const firstOwner = JSON.stringify(["workspace", "first"]);
+  assert.equal(window.localStorage.getItem(`aiden-agent.environment.tab.${firstOwner}`), "files");
+  assert.deepEqual(
+    JSON.parse(window.localStorage.getItem(`aiden-agent.environment.open-tabs-v1.${firstOwner}`) ?? "{}"),
+    { version: 1, tabs: ["files", "context"] },
+  );
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.tab"), null);
+  assert.equal(window.localStorage.getItem("aiden-agent.environment.open-tabs-v1"), null);
+
+  // Subsequent chats and draft do not receive duplicated legacy global tabs.
+  await act(async () => current().setActiveChat("second", "workspace"));
+  assert.equal(current().tab, "new-tab");
+  assert.deepEqual(current().openTabs, ["new-tab"]);
+  assert.equal(current().reviewMode, "changes");
+
+  await act(async () => current().setActiveChat(null, "workspace"));
+  assert.equal(current().tab, "new-tab");
+  assert.deepEqual(current().openTabs, ["new-tab"]);
+
+  // Returning to the first chat restores its migrated tabs and review mode.
+  await act(async () => current().setActiveChat("first", "workspace"));
+  assert.equal(current().tab, "files");
+  assert.deepEqual(current().openTabs, ["files", "context"]);
+  assert.equal(current().reviewMode, "compare");
+});

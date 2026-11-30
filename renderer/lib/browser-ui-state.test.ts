@@ -27,6 +27,21 @@ test("a chat restores its selected live browser guest while another chat uses th
   assert.equal(first.activeTabId, "a2");
   assert.equal(chatBrowserState(state, "third").activeTabId, null);
   assert.equal(chatBrowserState(state, "second").activeTabId, "b");
+
+  // A chat remembers its own selection even when another chat is actively viewing a shared ownerless page,
+  // and can also remember a reused shared ownerless page without taking ownership of it.
+  const sharedState = {
+    activeTabId: "shared",
+    selectedTabIdByChat: { first: "shared", second: "b" },
+    tabs: [
+      { id: "shared" },
+      { id: "a1", presentationChatId: "first" },
+      { id: "b", presentationChatId: "second", selectedInChat: true },
+    ],
+  } as unknown as BrowserState;
+  assert.equal(chatBrowserState(sharedState, "first").activeTabId, "shared");
+  assert.equal(chatBrowserState(sharedState, "second").activeTabId, "b");
+  assert.equal(chatBrowserState(sharedState, "third").activeTabId, "shared");
 });
 
 test("device dimensions have bounded area and lock ratio without accepting invalid edits", () => {
