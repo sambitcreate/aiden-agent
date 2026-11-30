@@ -161,8 +161,6 @@ const DESKTOP_IPC_CALLER_ALLOWLIST: Readonly<Record<string, string>> = {
     "Fail-closed form-fill progress subscription retained alongside form-fill status/remove controls.",
   "formFillApi.setEnabled":
     "Fail-closed form-fill toggle verified by main/services/computer-use/controller-form-fill.test.ts.",
-  "gitApi.restoreManagedWorktree":
-    "Temporary exemption only while renderer/lib/ipc.ts still defines gitApi.restoreManagedWorktree before separate worktree-restore cleanup.",
   "peerHostsApi.operation":
     "Retained throwing RPC wrapper over remote:peerOperation alongside peerHostsApi.call.",
   "peerHostsApi.pair":
