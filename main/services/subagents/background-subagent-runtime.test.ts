@@ -23,7 +23,11 @@ import {
   BackgroundSubagentCoordinatorV2,
   type PreparedBackgroundSubagentRunV2,
 } from "./background-subagent-coordinator-v2.js";
-import { createBackgroundSubagentRuntimeV2 } from "./background-subagent-runtime-core.js";
+import { createBackgroundRetryResumeAdapter } from "./background-retry-resume-v2.js";
+import {
+  createBackgroundSubagentRuntimeV2,
+  type BackgroundSubagentLaunchInputV2,
+} from "./background-subagent-runtime-core.js";
 import { SubagentRuntimeRegistry } from "./child-agent-runtime.js";
 import {
   DEFAULT_BACKGROUND_HOSTED_CONCURRENCY,
@@ -1515,4 +1519,400 @@ test("retry preparation preserves implementer write capability, rejects ACP prov
   assert.ok((finalSnap.terminalMarkdown?.length ?? 0) <= 12_000);
   assert.ok(!(finalSnap.terminalMarkdown ?? "").includes("sk-top-secret"));
   assert.ok(finalSnap.warnings.every((w) => w.length <= 240 && !w.includes("\n")));
+});
+
+test("resumed background runs cannot read or discard an ancestor run's retained worktree, while explicit detach worktreeOwnerRunId is scoped", async () => {
+  const store = new MemoryBackgroundStore();
+  let ancestorDiscarded = false;
+  const fakeWorktreeManager = {
+    async getRecord(runId: string) {
+      if (runId !== "run-ancestor-wt") return undefined;
+      return {
+        runId: "run-ancestor-wt",
+        chatId: "chat-wt-iso",
+        workspaceId: "ws-wt-iso",
+        baseCommitSha: "abc123",
+        createdAt: 100,
+        disposition: ancestorDiscarded ? "discarded" : "retained_dirty",
+        managedWorktree: {
+          repositoryPath: "/tmp/repo",
+          worktreePath: "/tmp/wt/ancestor",
+          branch: "aiden/subagent-ancestor",
+          createdFromHead: "abc123",
+        },
+      };
+    },
+    async readWorktreeDiff(input: { runId: string }) {
+      return {
+        summary: {
+          branch: "aiden/subagent-ancestor",
+          disposition: "retained_dirty" as const,
+          changedFileCount: 1,
+          aheadCommitCount: 0,
+          changedFiles: ["src/a.ts"],
+        },
+        diff: `diff for ${input.runId}`,
+        truncated: false,
+      };
+    },
+    async discardWorktree(input: { runId: string; confirmed: boolean }) {
+      assert.equal(input.confirmed, true);
+      if (input.runId === "run-ancestor-wt") ancestorDiscarded = true;
+      return {
+        branch: "aiden/subagent-ancestor",
+        disposition: "discarded" as const,
+        changedFileCount: 0,
+        aheadCommitCount: 0,
+        changedFiles: [],
+      };
+    },
+  };
+
+  const runtime = createBackgroundSubagentRuntimeV2({
+    store: { selection: "v2", background: store } as never,
+    worktreeManager: fakeWorktreeManager as never,
+    isEnabled: () => true,
+    runChild: async () => {
+      throw new Error("unused");
+    },
+  });
+
+  // Resumed run B has resumedFromRunId="run-ancestor-wt" and a cleaned worktreeSummary,
+  // but NO worktreeOwnerRunId -> must NEVER read or destroy ancestor's retained worktree.
+  const resumedAuth = makeAuthority({
+    runId: "run-resumed-b",
+    chatId: "chat-wt-iso",
+    workspaceId: "ws-wt-iso",
+  });
+  const resumedRun: BackgroundSubagentRunV2 = {
+    version: 2,
+    manifest: {
+      version: 2,
+      execution: "background",
+      context: "fresh",
+      reusableAuthority: false,
+      acceptedAt: 200,
+      task: "Resumed check",
+      authority: resumedAuth,
+    },
+    snapshot: makeSnapshot(resumedAuth, {
+      state: "completed",
+      revision: 3,
+      updatedAt: 400,
+      finishedAt: 400,
+      worktreeSummary: {
+        branch: "aiden/subagent-resumed-b",
+        disposition: "cleaned",
+        changedFileCount: 0,
+        aheadCommitCount: 0,
+        changedFiles: [],
+      },
+    }),
+    events: [{ sequence: 1, at: 200, kind: "accepted", state: "queued" }],
+    steering: [],
+    waitCount: 0,
+    waitedMs: 0,
+    resumedFromRunId: "run-ancestor-wt",
+  };
+  await store.put(resumedRun, null);
+
+  await assert.rejects(
+    () =>
+      runtime.manageForChat(
+        { chatId: "chat-wt-iso", workspaceId: "ws-wt-iso" },
+        { version: 2, action: "discard_worktree", runId: "run-resumed-b", confirmed: true },
+      ),
+    /No managed worktree is owned/u,
+  );
+  assert.equal(ancestorDiscarded, false, "ancestor worktree must remain intact");
+
+  const diffTarget = await runtime.readWorktreeDiff(
+    { chatId: "chat-wt-iso", workspaceId: "ws-wt-iso" },
+    "run-resumed-b",
+  );
+  assert.equal(diffTarget.diff, "diff for run-resumed-b", "resumed run must not fall back to ancestor worktree");
+
+  // Explicitly detached run C carries worktreeOwnerRunId="run-ancestor-wt" with matching branch -> allowed.
+  const detachedAuth = makeAuthority({
+    runId: "run-detached-c",
+    chatId: "chat-wt-iso",
+    workspaceId: "ws-wt-iso",
+  });
+  const detachedRun: BackgroundSubagentRunV2 = {
+    ...resumedRun,
+    manifest: { ...resumedRun.manifest, authority: detachedAuth },
+    snapshot: makeSnapshot(detachedAuth, {
+      state: "completed",
+      revision: 3,
+      updatedAt: 500,
+      finishedAt: 500,
+      worktreeSummary: {
+        branch: "aiden/subagent-ancestor",
+        disposition: "retained_dirty",
+        changedFileCount: 1,
+        aheadCommitCount: 0,
+        changedFiles: ["src/a.ts"],
+      },
+    }),
+    resumedFromRunId: "run-ancestor-wt",
+    worktreeOwnerRunId: "run-ancestor-wt",
+  };
+  await store.put(detachedRun, null);
+
+  const detachedDiff = await runtime.readWorktreeDiff(
+    { chatId: "chat-wt-iso", workspaceId: "ws-wt-iso" },
+    "run-detached-c",
+  );
+  assert.equal(detachedDiff.diff, "diff for run-ancestor-wt");
+  const discardResult = await runtime.manageForChat(
+    { chatId: "chat-wt-iso", workspaceId: "ws-wt-iso" },
+    { version: 2, action: "discard_worktree", runId: "run-detached-c", confirmed: true },
+  );
+  assert.equal(discardResult.action, "discard_worktree");
+  assert.equal(ancestorDiscarded, true);
+});
+
+test("background-retry-resume-v2 wires Full-mode write+shell approval brokers, checks prerequisites before worktree allocation, and fails closed when permission drops", async () => {
+  const priorAuth = makeAuthority({
+    runId: "run-prior-writer",
+    chatId: "chat-bg-retry",
+    workspaceId: "ws-bg-retry",
+    capabilities: {
+      workspaceRead: true,
+      workspaceWrite: true,
+      shell: true,
+      web: false,
+      delegation: false,
+      mcp: [],
+    },
+  });
+  const priorRun: BackgroundSubagentRunV2 = {
+    version: 2,
+    manifest: {
+      version: 2,
+      execution: "background",
+      context: "fresh",
+      reusableAuthority: false,
+      acceptedAt: 100,
+      task: "Implement fix and run tests",
+      authority: priorAuth,
+    },
+    snapshot: makeSnapshot(priorAuth, {
+      role: "implementer",
+      state: "failed",
+      revision: 3,
+      updatedAt: 300,
+      finishedAt: 300,
+      warnings: ["Transient error"],
+    }),
+    events: [{ sequence: 1, at: 100, kind: "accepted", state: "queued" }],
+    steering: [],
+    waitCount: 0,
+    waitedMs: 0,
+  };
+
+  let livePermission: "full" | "ask" | "none" = "full";
+  let worktreeAllocations = 0;
+  let launched: BackgroundSubagentLaunchInputV2 | undefined;
+  const fakeStore = {
+    selection: "v2" as const,
+    listEffectsByChat: async () => [],
+  } as unknown as ReturnType<typeof createSubagentRunStoreDispatcher>;
+
+  const makeAdapter = (overrides: { shellBinary?: string; store?: typeof fakeStore } = {}) =>
+    createBackgroundRetryResumeAdapter({
+      getChat: async () => ({
+        id: "chat-bg-retry",
+        workspaceId: "ws-bg-retry",
+        providerId: "openai",
+        model: "gpt-test",
+        thinkingLevel: "medium",
+      }),
+      getWorkspace: async () => ({
+        id: "ws-bg-retry",
+        name: "Repo",
+        folderPath: "/tmp/repo-bg-retry",
+        permission: livePermission,
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+      validateWorkspace: async () => {},
+      resolveRuntime: async () =>
+        makeRuntime(() => {
+          throw new Error("unused");
+        }),
+      worktreeManager: {
+        isGitRepository: async () => true,
+        allocateForRun: async () => {
+          worktreeAllocations += 1;
+          return {
+            worktreeRoot: "/tmp/wt/new",
+            effectiveWorkspace: {
+              id: "ws-bg-retry",
+              name: "Repo",
+              folderPath: "/tmp/wt/new",
+              permission: livePermission,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+            summary: {
+              branch: "aiden/subagent-new",
+              disposition: "active",
+              changedFileCount: 0,
+              aheadCommitCount: 0,
+              changedFiles: [],
+            },
+            record: {
+              managedWorktree: {
+                repositoryPath: "/tmp/repo-bg-retry",
+                worktreePath: "/tmp/wt/new",
+                branch: "aiden/subagent-new",
+                createdFromHead: "deadbeef",
+              },
+            },
+          };
+        },
+        validateAllocatedWorktree: async () => {},
+        rollbackPreLaunch: async () => true,
+      } as never,
+      launch: async (input) => {
+        launched = input;
+      },
+      writeEnabled: () => true,
+      shellEnabled: () => true,
+      worktreeEnabled: () => true,
+      fileMutatorBinary: "/bin/true",
+      shellBinary: overrides.shellBinary,
+      store: overrides.store,
+      now: () => 500,
+    });
+
+  // 1. Missing shell broker prerequisites fails closed BEFORE allocating any worktree.
+  await assert.rejects(
+    () =>
+      makeAdapter({ shellBinary: undefined, store: undefined }).retry({
+        scope: { chatId: "chat-bg-retry", workspaceId: "ws-bg-retry" },
+        prior: priorRun,
+      }),
+    /shell approval broker is unavailable/iu,
+  );
+  assert.equal(worktreeAllocations, 0, "must not allocate worktree when broker prerequisites fail");
+
+  // 2. Ask permission fails closed BEFORE allocating any worktree.
+  livePermission = "ask";
+  await assert.rejects(
+    () =>
+      makeAdapter({ shellBinary: "/bin/true", store: fakeStore }).retry({
+        scope: { chatId: "chat-bg-retry", workspaceId: "ws-bg-retry" },
+        prior: priorRun,
+      }),
+    /Full workspace permission/iu,
+  );
+  assert.equal(worktreeAllocations, 0);
+
+  // 3. Full permission preserves workspaceWrite + shell and wires both approval brokers.
+  livePermission = "full";
+  const result = await makeAdapter({ shellBinary: "/bin/true", store: fakeStore }).retry({
+    scope: { chatId: "chat-bg-retry", workspaceId: "ws-bg-retry" },
+    prior: priorRun,
+  });
+  assert.equal(worktreeAllocations, 1);
+  assert.ok(launched);
+  assert.equal(launched.prepared.authority.capabilities.workspaceWrite, true);
+  assert.equal(launched.prepared.authority.capabilities.shell, true);
+  assert.equal(typeof launched.execution.prepareWorkspaceWriteApproval, "function");
+  assert.equal(typeof launched.execution.prepareShellApproval, "function");
+  assert.equal(result.snapshot.retryOfRunId, "run-prior-writer");
+
+  // 4. Mid-run permission drop to "ask" causes the wired write broker to fail closed.
+  livePermission = "ask";
+  const writeBroker = launched.execution.prepareWorkspaceWriteApproval!(
+    [
+      {
+        toolName: "write_file",
+        operation: "write",
+      },
+    ],
+    new AbortController().signal,
+  );
+  const blockedWrite = await writeBroker.beforeToolCall(
+    {
+      toolCall: {
+        id: "tc-write-drop-1",
+        name: "write_file",
+        arguments: { path: "README.md", content: "hi" },
+      },
+      args: { path: "README.md", content: "hi" },
+    } as never,
+    new AbortController().signal,
+  );
+  assert.equal(blockedWrite?.block, true, "write broker must block when live permission drops below full");
+});
+
+test("foreground discard_worktree synchronizes SubagentControlMainV2 registry revision for subsequent status calls", async () => {
+  const controls = new SubagentControlMainV2();
+  const auth = makeAuthority({
+    runId: "run-fg-discard-sync",
+    chatId: "chat-fg-sync",
+    workspaceId: "ws-fg-sync",
+    execution: "foreground",
+    ownerDocumentId: "doc-fg-sync",
+  });
+  const initialTerminal = makeSnapshot(auth, {
+    execution: "foreground",
+    state: "completed",
+    revision: 3,
+    updatedAt: 300,
+    finishedAt: 300,
+    worktreeSummary: {
+      branch: "aiden/subagent-fg-sync",
+      disposition: "retained_dirty",
+      changedFileCount: 1,
+      aheadCommitCount: 0,
+      changedFiles: ["src/file.ts"],
+    },
+  });
+  delete (initialTerminal as unknown as Record<string, unknown>).activity;
+  controls.register({
+    snapshot: initialTerminal,
+    ownerDocumentId: "doc-fg-sync",
+    revokeApprovals: () => {},
+    stop: () => {},
+    settle: async () => {},
+  });
+  controls.installForegroundWorktreeDiscard(async ({ runId, confirmed }) => {
+    assert.equal(runId, "run-fg-discard-sync");
+    assert.equal(confirmed, true);
+    const worktreeSummary = {
+      branch: "aiden/subagent-fg-sync",
+      disposition: "discarded" as const,
+      changedFileCount: 0,
+      aheadCommitCount: 0,
+      changedFiles: [],
+    };
+    return {
+      snapshot: {
+        ...initialTerminal,
+        revision: 4,
+        worktreeSummary,
+      },
+      worktreeSummary,
+    };
+  });
+
+  const discarded = await controls.executeForDocument(
+    { chatId: "chat-fg-sync", workspaceId: "ws-fg-sync", ownerDocumentId: "doc-fg-sync" },
+    { version: 2, action: "discard_worktree", runId: "run-fg-discard-sync", confirmed: true },
+  );
+  assert.equal(discarded.action, "discard_worktree");
+  assert.equal(discarded.snapshot.revision, 4);
+  assert.equal(discarded.snapshot.worktreeSummary?.disposition, "discarded");
+
+  const status = await controls.executeForDocument(
+    { chatId: "chat-fg-sync", workspaceId: "ws-fg-sync", ownerDocumentId: "doc-fg-sync" },
+    { version: 2, action: "status", runId: "run-fg-discard-sync" },
+  );
+  assert.equal(status.action, "status");
+  assert.equal(status.snapshot.revision, 4, "registry status must reflect bumped post-discard revision");
+  assert.equal(status.snapshot.worktreeSummary?.disposition, "discarded");
 });

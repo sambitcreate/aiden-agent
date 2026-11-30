@@ -408,6 +408,8 @@ export interface SubagentComposerPillProps {
   returnFocus?: () => HTMLElement | null;
   /** The effective `subagents.toggleTray` binding, shown in the tray footer. */
   shortcut?: string | null;
+  /** True once the parent chat turn has settled while background helpers remain active. */
+  parentIdle?: boolean;
   className?: string;
 }
 
@@ -426,6 +428,7 @@ export function SubagentComposerPill({
   onDismiss,
   returnFocus,
   shortcut = null,
+  parentIdle = false,
   className,
 }: SubagentComposerPillProps) {
   const active = model.activeCount > 0;
@@ -444,8 +447,13 @@ export function SubagentComposerPill({
   const stoppable = model.runs
     .map(subagentStoppableSnapshot)
     .filter((snapshot): snapshot is SubagentRunSnapshot => snapshot !== undefined && !stopPending.has(snapshot.runId));
-  // Background runs keep working on their own and cannot be stopped here, so
-  // once only they remain the person may put the pill away. A run of unknown
+  const stoppableBackground = stoppable.filter(
+    (snapshot) => snapshot.version === 2 && snapshot.execution === "background",
+  );
+  const showStopAll =
+    stoppable.length > 1 || (parentIdle && stoppableBackground.length > 0);
+  // Background runs keep working on their own after the parent turn settles, so
+  // once only they remain the person may hide the pill. A run of unknown
   // execution (an older host) counts as foreground, and a run waiting on the
   // person stays until it is answered.
   const dismissible =
@@ -658,7 +666,7 @@ export function SubagentComposerPill({
             <PanelRight aria-hidden="true" className="size-3.5" />
             Open Subagents panel
           </Button>
-          {stoppable.length > 1 ? (
+          {showStopAll ? (
             <Button
               variant="muted"
               size="small"

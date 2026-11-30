@@ -1091,3 +1091,186 @@ test("revision 72: background agents stay live after parent turn ends, project e
   const legacySecond = await service.agentRoster("device-1", "chat-1");
   assert.equal(legacySecond.revision, legacyFirst.revision);
 });
+
+test("revision 73: steerAgent, retryAgent, detachAgent, and discardAgentWorktree enforce public agentId, preconditions, and pre-side-effect re-authorization", async () => {
+  const calls: string[] = [];
+  let authorizeCalls = 0;
+  let revokeOnSecondAuth = false;
+  let wtDisposition: "retained_dirty" | "discarded" = "retained_dirty";
+
+  const fgRun: SubagentRunSnapshot = {
+    version: 2,
+    runId: "run-fg-ctrl",
+    groupId: "group-ctrl",
+    generationId: "gen-ctrl",
+    childId: "child-fg",
+    chatId: "chat-1",
+    workspaceId: "ws-1",
+    depth: 1,
+    execution: "foreground",
+    context: "fresh",
+    authorityRevision: 1,
+    revision: 2,
+    role: "scout",
+    label: "Live foreground scout",
+    taskPreview: "Scan repo",
+    state: "running",
+    activity: "Searching",
+    startedAt: 1_000,
+    updatedAt: 2_000,
+    modelId: "model-1",
+    turns: 1,
+    tools: 1,
+    tokens: 100,
+    warnings: [],
+  };
+  const terminalBgRun = (): SubagentRunSnapshot => ({
+    version: 2,
+    runId: "run-bg-ctrl",
+    groupId: "group-ctrl",
+    generationId: "gen-ctrl",
+    childId: "child-bg",
+    chatId: "chat-1",
+    workspaceId: "ws-1",
+    depth: 1,
+    execution: "background",
+    context: "fresh",
+    authorityRevision: 1,
+    revision: wtDisposition === "discarded" ? 4 : 3,
+    role: "implementer",
+    label: "Finished background writer",
+    taskPreview: "Refactor auth",
+    state: "completed",
+    startedAt: 1_000,
+    updatedAt: 3_000,
+    finishedAt: 3_000,
+    modelId: "model-1",
+    turns: 2,
+    tools: 4,
+    tokens: 500,
+    warnings: [],
+    worktreeSummary: {
+      branch: "aiden/subagent-ctrl",
+      disposition: wtDisposition,
+      changedFileCount: wtDisposition === "discarded" ? 0 : 1,
+      aheadCommitCount: 0,
+      changedFiles: wtDisposition === "discarded" ? [] : ["src/auth.ts"],
+    },
+  });
+
+  const authorizedCaps: string[] = [];
+  const { events, service } = fixture({
+    authorize: async (_deviceId, chatId, capability) => {
+      authorizeCalls += 1;
+      authorizedCaps.push(capability);
+      if (revokeOnSecondAuth && authorizeCalls >= 2) {
+        const err = new Error("Revoked mid-flight.") as Error & { code: string; status: number };
+        err.code = "capability_denied";
+        err.status = 403;
+        throw err;
+      }
+      return { id: chatId, workspaceId: "ws-1", title: "Control chat" };
+    },
+    readAgents: async () => [fgRun, terminalBgRun()],
+    steerAgent: async (input) => {
+      calls.push(`steer:${input.runId}:${input.instruction}`);
+      return true;
+    },
+    retryAgent: async (input) => {
+      calls.push(`retry:${input.runId}`);
+      return true;
+    },
+    detachAgent: async (input) => {
+      calls.push(`detach:${input.runId}`);
+      return true;
+    },
+    discardAgentWorktree: async (input) => {
+      calls.push(`discard:${input.runId}:${String(input.confirmed)}`);
+      wtDisposition = "discarded";
+      return true;
+    },
+  });
+  events.begin("chat-1", "gen-ctrl");
+
+  assert.equal(service.supportsAgentControl, true);
+  const roster = await service.agentRoster("device-1", "chat-1", undefined, {
+    includeBackground: true,
+    includeWorktrees: true,
+  });
+  const fgAgent = roster.agents.find((a) => a.label === "Live foreground scout")!;
+  const bgAgent = roster.agents.find((a) => a.label === "Finished background writer")!;
+
+  // Steer & Detach succeed on active foreground agent by public agentId.
+  await service.steerAgent("device-1", "chat-1", fgAgent.agentId, "Check edge cases", {
+    includeBackground: true,
+  });
+  await service.detachAgent("device-1", "chat-1", fgAgent.agentId, { includeBackground: true });
+  // Retry & Discard worktree succeed on terminal background agent.
+  await service.retryAgent("device-1", "chat-1", bgAgent.agentId, {
+    includeBackground: true,
+    includeWorktrees: true,
+  });
+  const afterDiscard = await service.discardAgentWorktree(
+    "device-1",
+    "chat-1",
+    bgAgent.agentId,
+    true,
+    { includeBackground: true, includeWorktrees: true },
+  );
+  assert.equal(
+    afterDiscard.agents.find((a) => a.agentId === bgAgent.agentId)?.worktree?.disposition,
+    "discarded",
+  );
+  assert.deepEqual(calls, [
+    "steer:run-fg-ctrl:Check edge cases",
+    "detach:run-fg-ctrl",
+    "retry:run-bg-ctrl",
+    "discard:run-bg-ctrl:true",
+  ]);
+
+  // Refuses steering a finished run (409) and refuses retrying an active run (409).
+  await assert.rejects(
+    () =>
+      service.steerAgent("device-1", "chat-1", bgAgent.agentId, "Too late", {
+        includeBackground: true,
+      }),
+    hasCode("operation_stale", 409),
+  );
+  await assert.rejects(
+    () => service.retryAgent("device-1", "chat-1", fgAgent.agentId, { includeBackground: true }),
+    hasCode("operation_stale", 409),
+  );
+
+  // Pre-side-effect re-authorization checks "agents:control-v1" on every mutation.
+  assert.equal(
+    authorizedCaps.filter((cap) => cap === "agents:control-v1").length,
+    4,
+    "steer, detach, retry, and discard-worktree must each re-authorize agents:control-v1",
+  );
+
+  // Display-capability pairing: detach requires includeBackground; discard requires includeWorktrees.
+  await assert.rejects(
+    () => service.detachAgent("device-1", "chat-1", fgAgent.agentId, { includeBackground: false }),
+    hasCode("capability_denied", 403),
+  );
+  await assert.rejects(
+    () =>
+      service.discardAgentWorktree("device-1", "chat-1", bgAgent.agentId, true, {
+        includeBackground: true,
+        includeWorktrees: false,
+      }),
+    hasCode("capability_denied", 403),
+  );
+
+  // Mid-flight revocation blocks side effect immediately before execution.
+  authorizeCalls = 0;
+  revokeOnSecondAuth = true;
+  await assert.rejects(
+    () =>
+      service.steerAgent("device-1", "chat-1", fgAgent.agentId, "Should block", {
+        includeBackground: true,
+      }),
+    hasCode("capability_denied", 403),
+  );
+  assert.equal(calls.length, 4);
+});

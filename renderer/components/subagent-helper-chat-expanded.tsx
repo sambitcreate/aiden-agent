@@ -149,6 +149,11 @@ function ExpandedHelperChatView({ chatId, runId }: { chatId: string; runId: stri
         onStop={panel.stopSubagent}
         stopPending={stopPending}
         stopError={panel.subagentStopErrorsByRunId[run.runId] ?? null}
+        onSteer={panel.steerSubagent}
+        onDetach={panel.detachSubagent}
+        onRetry={panel.retrySubagent}
+        onDiscardWorktree={panel.discardSubagentWorktree}
+        onReadWorktreeDiff={panel.readSubagentWorktreeDiff}
         onAskRetry={(text) => askMainChatToRetrySubagent(store, chatId, text)}
         expanded
         onBack={() => store.collapse()}

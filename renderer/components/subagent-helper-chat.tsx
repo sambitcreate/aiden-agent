@@ -1,7 +1,19 @@
 import * as React from "react";
-import { ArrowDownToLine, ArrowLeft, Maximize2, MoreHorizontal, Square, X } from "lucide-react";
+import {
+  ArrowDownToLine,
+  ArrowLeft,
+  ArrowUpRight,
+  GitBranch,
+  Maximize2,
+  MoreHorizontal,
+  RotateCcw,
+  Send,
+  Square,
+  Trash2,
+  X,
+} from "lucide-react";
 import { cn } from "../lib/ui-utils";
-import type { ApprovalPrompt } from "../lib/ipc";
+import type { ApprovalPrompt, SubagentWorktreeDiffResult } from "../lib/ipc";
 import { prefersReducedMotion } from "../lib/appearance-runtime";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import type { MainChatWaitingKind } from "../lib/subagent-helper-chat-store";
@@ -24,7 +36,15 @@ import {
   subagentModelName,
   useSubagentModelCatalog,
 } from "../lib/subagent-model-name";
-import { subagentRoleLabel, type SubagentRunPresentation } from "../lib/subagent-view-state";
+import {
+  subagentDetachableSnapshot,
+  subagentDiscardableWorktreeSnapshot,
+  subagentRetryableSnapshot,
+  subagentRoleLabel,
+  subagentSteerableSnapshot,
+  type SubagentRunPresentation,
+} from "../lib/subagent-view-state";
+import { MAX_SUBAGENT_MANAGEMENT_INSTRUCTION_CHARS } from "../shared/subagent-management-v2";
 import {
   activityTimelineFragment,
   assistantPresentationRows,
@@ -87,6 +107,16 @@ export interface SubagentHelperChatProps {
   onStop?: (run: SubagentRunSnapshot) => Promise<void> | void;
   stopPending?: boolean;
   stopError?: string | null;
+  /** Send live steering guidance to an active foreground or background run. */
+  onSteer?: (run: SubagentRunSnapshot, instruction: string) => Promise<void> | void;
+  /** Detach an active eligible foreground run into the background lane. */
+  onDetach?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  /** Re-run a terminal or interrupted V2 helper with freshly resolved authority. */
+  onRetry?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  /** Discard a terminal run's retained managed worktree after explicit confirmation. */
+  onDiscardWorktree?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  /** Read a bounded, sanitized git diff for this run's managed worktree. */
+  onReadWorktreeDiff?: (run: SubagentRunSnapshot) => Promise<SubagentWorktreeDiffResult>;
   /** Put a retry request in the main chat's message box without sending it. */
   onAskRetry?: (text: string) => void;
   /** The chat fills the main pane in place of the main chat's messages. */
@@ -254,6 +284,11 @@ export function SubagentHelperChat({
   onStop,
   stopPending = false,
   stopError = null,
+  onSteer,
+  onDetach,
+  onRetry,
+  onDiscardWorktree,
+  onReadWorktreeDiff,
   onAskRetry,
   expanded = false,
   onExpand,
@@ -278,6 +313,15 @@ export function SubagentHelperChat({
     const previousRef = React.useRef<{ runId: string; revision: number } | null>(null);
     const [awayFromLatest, setAwayFromLatest] = React.useState(false);
     const [detailsOpen, setDetailsOpen] = React.useState(false);
+    const [steerText, setSteerText] = React.useState("");
+    const [steerBusy, setSteerBusy] = React.useState(false);
+    const [actionBusy, setActionBusy] = React.useState<"detach" | "retry" | "discard" | null>(null);
+    const [actionError, setActionError] = React.useState<string | null>(null);
+    const [confirmDiscardOpen, setConfirmDiscardOpen] = React.useState(false);
+    const [diffOpen, setDiffOpen] = React.useState(false);
+    const [diffLoading, setDiffLoading] = React.useState(false);
+    const [diffData, setDiffData] = React.useState<SubagentWorktreeDiffResult | null>(null);
+    const [diffError, setDiffError] = React.useState<string | null>(null);
     const state = shownState(run, approval !== null);
     const tone = subagentHelperTone(state);
     const active = subagentHelperIsActive(run.state);
@@ -291,10 +335,35 @@ export function SubagentHelperChat({
     const summary = React.useMemo(() => subagentHelperWorkSummary(transcript), [transcript]);
     const blocks = React.useMemo(() => subagentHelperBlocks(transcript), [transcript]);
     const problem = subagentHelperProblem(run, summary, { trimmed: transcript.trimmed });
-    const canStop = run.version === 2 && run.execution === "foreground" && active && onStop;
+    const canStop = run.version === 2 && active && onStop;
+    const canSteer = Boolean(onSteer && subagentSteerableSnapshot(run));
+    const canDetach = Boolean(onDetach && subagentDetachableSnapshot(run));
+    const canRetry = Boolean(onRetry && subagentRetryableSnapshot(run));
+    const worktreeSummary = run.version === 2 ? run.worktreeSummary : undefined;
+    const canDiscardWorktree = Boolean(
+      onDiscardWorktree && subagentDiscardableWorktreeSnapshot(run),
+    );
+    const canViewWorktreeDiff = Boolean(
+      onReadWorktreeDiff &&
+        worktreeSummary &&
+        worktreeSummary.disposition !== "cleaned" &&
+        worktreeSummary.disposition !== "discarded",
+    );
     const stopText = hasActiveHelpers ? "Stop all" : "Stop";
     const working = !approval && (run.state === "running" || run.state === "queued" || run.state === "starting");
     const growthRevision = transcript.revision * 1_000_000 + run.revision;
+
+    React.useEffect(() => {
+      setSteerText("");
+      setSteerBusy(false);
+      setActionBusy(null);
+      setActionError(null);
+      setConfirmDiscardOpen(false);
+      setDiffOpen(false);
+      setDiffLoading(false);
+      setDiffData(null);
+      setDiffError(null);
+    }, [run.runId]);
 
     const invokeStop = async () => {
       if (stopPending || !onStop) return;
@@ -302,6 +371,92 @@ export function SubagentHelperChat({
         await onStop(run);
       } catch {
         // The owner keeps and shows stop failures through stopError.
+      }
+    };
+
+    const invokeSteer = async (event: React.FormEvent) => {
+      event.preventDefault();
+      const trimmed = steerText.trim();
+      if (!onSteer || steerBusy || !trimmed) return;
+      setSteerBusy(true);
+      setActionError(null);
+      try {
+        await onSteer(run, trimmed);
+        setSteerText("");
+      } catch (error) {
+        setActionError(
+          error instanceof Error ? error.message : "Aiden could not send guidance to this helper.",
+        );
+      } finally {
+        setSteerBusy(false);
+      }
+    };
+
+    const invokeDetach = async () => {
+      if (!onDetach || actionBusy) return;
+      setActionBusy("detach");
+      setActionError(null);
+      try {
+        await onDetach(run);
+      } catch (error) {
+        setActionError(
+          error instanceof Error ? error.message : "Aiden could not detach this helper.",
+        );
+      } finally {
+        setActionBusy(null);
+      }
+    };
+
+    const invokeRetry = async () => {
+      if (!onRetry || actionBusy) return;
+      setActionBusy("retry");
+      setActionError(null);
+      try {
+        await onRetry(run);
+      } catch (error) {
+        setActionError(
+          error instanceof Error ? error.message : "Aiden could not run this helper again.",
+        );
+      } finally {
+        setActionBusy(null);
+      }
+    };
+
+    const invokeDiscardWorktree = async () => {
+      if (!onDiscardWorktree || actionBusy) return;
+      setActionBusy("discard");
+      setActionError(null);
+      try {
+        await onDiscardWorktree(run);
+        setConfirmDiscardOpen(false);
+        setDiffOpen(false);
+        setDiffData(null);
+      } catch (error) {
+        setActionError(
+          error instanceof Error ? error.message : "Aiden could not discard this worktree.",
+        );
+      } finally {
+        setActionBusy(null);
+      }
+    };
+
+    const toggleWorktreeDiff = async () => {
+      if (diffOpen) {
+        setDiffOpen(false);
+        return;
+      }
+      setDiffOpen(true);
+      if (diffData || !onReadWorktreeDiff || diffLoading) return;
+      setDiffLoading(true);
+      setDiffError(null);
+      try {
+        setDiffData(await onReadWorktreeDiff(run));
+      } catch (error) {
+        setDiffError(
+          error instanceof Error ? error.message : "Aiden could not load this worktree diff.",
+        );
+      } finally {
+        setDiffLoading(false);
       }
     };
 
@@ -666,10 +821,142 @@ export function SubagentHelperChat({
                 </Callout>
               ) : null}
 
+              {worktreeSummary ? (
+                <section
+                  aria-label="Isolated worktree"
+                  data-subagent-worktree-card="true"
+                  className="flex flex-col gap-2 rounded-card bg-well px-3 py-2.5 text-small"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <GitBranch aria-hidden="true" className="size-3.5 shrink-0 text-secondary" />
+                    <span className="min-w-0 truncate font-mono text-small text-primary">
+                      {worktreeSummary.branch}
+                    </span>
+                    <span className="shrink-0 rounded-full bg-control px-2 py-0.5 text-mini text-secondary">
+                      {worktreeSummary.disposition === "retained_dirty"
+                        ? "Uncommitted changes"
+                        : worktreeSummary.disposition === "retained_commits"
+                          ? "Committed changes"
+                          : worktreeSummary.disposition === "discarded"
+                            ? "Discarded"
+                            : worktreeSummary.disposition === "cleaned"
+                              ? "Cleaned up"
+                              : "Active"}
+                    </span>
+                  </div>
+                  {worktreeSummary.statLine ? (
+                    <Text as="p" variant="small" color="secondary" className="text-mini tabular-nums">
+                      {worktreeSummary.statLine}
+                    </Text>
+                  ) : null}
+                  {worktreeSummary.changedFiles.length > 0 ? (
+                    <ul className="m-0 list-none space-y-0.5 p-0 font-mono text-mini text-tertiary">
+                      {worktreeSummary.changedFiles.slice(0, 8).map((filePath) => (
+                        <li key={filePath} className="truncate">
+                          {filePath}
+                        </li>
+                      ))}
+                      {worktreeSummary.changedFileCount > 8 ? (
+                        <li>+{worktreeSummary.changedFileCount - 8} more files</li>
+                      ) : null}
+                    </ul>
+                  ) : null}
+                  {canViewWorktreeDiff || canDiscardWorktree ? (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {canViewWorktreeDiff ? (
+                        <Button
+                          variant="muted"
+                          size="small"
+                          onClick={() => void toggleWorktreeDiff()}
+                          className="motion-reduce:transition-none"
+                          data-subagent-worktree-diff-toggle="true"
+                        >
+                          {diffOpen ? "Hide diff" : "View diff"}
+                        </Button>
+                      ) : null}
+                      {canDiscardWorktree && !confirmDiscardOpen ? (
+                        <Button
+                          variant="muted"
+                          size="small"
+                          disabled={actionBusy !== null}
+                          onClick={() => setConfirmDiscardOpen(true)}
+                          className="motion-reduce:transition-none"
+                          data-subagent-worktree-discard="true"
+                        >
+                          <Trash2 aria-hidden="true" className="size-3.5" />
+                          Discard worktree
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {confirmDiscardOpen && canDiscardWorktree ? (
+                    <div
+                      className="flex flex-col gap-2 rounded-control bg-popover px-3 py-2"
+                      data-subagent-worktree-discard-confirm="true"
+                    >
+                      <Text as="p" variant="small" color="secondary">
+                        Discard this worktree and permanently delete its uncommitted changes?
+                      </Text>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button
+                          variant="muted"
+                          size="small"
+                          disabled={actionBusy === "discard"}
+                          aria-busy={actionBusy === "discard" ? true : undefined}
+                          onClick={() => void invokeDiscardWorktree()}
+                          className="text-red motion-reduce:transition-none"
+                          data-subagent-worktree-discard-confirm-action="true"
+                        >
+                          {actionBusy === "discard" ? "Discarding…" : "Confirm discard"}
+                        </Button>
+                        <Button
+                          variant="transparent"
+                          size="small"
+                          disabled={actionBusy === "discard"}
+                          onClick={() => setConfirmDiscardOpen(false)}
+                          className="motion-reduce:transition-none"
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                  {diffOpen ? (
+                    <div className="rounded-control bg-popover p-2.5" data-subagent-worktree-diff="true">
+                      {diffLoading ? (
+                        <Text as="p" variant="small" color="tertiary" className="text-mini">
+                          Loading diff…
+                        </Text>
+                      ) : diffError ? (
+                        <Text as="p" variant="small" className="text-mini text-red">
+                          {diffError}
+                        </Text>
+                      ) : diffData?.diff.trim() ? (
+                        <pre className="m-0 max-h-60 overflow-auto whitespace-pre font-mono text-mini text-secondary">
+                          {diffData.diff}
+                        </pre>
+                      ) : (
+                        <Text as="p" variant="small" color="tertiary" className="text-mini">
+                          No unstaged or committed diff lines to display.
+                        </Text>
+                      )}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
               {stopError ? (
                 <Callout color="red" role="note" data-subagent-control-error="true">
                   <Text as="p" variant="small" color="secondary">
                     Couldn't stop this helper. {stopError} Try again if it's still running.
+                  </Text>
+                </Callout>
+              ) : null}
+
+              {actionError ? (
+                <Callout color="red" role="note" data-subagent-action-error="true">
+                  <Text as="p" variant="small" color="secondary">
+                    {actionError}
                   </Text>
                 </Callout>
               ) : null}
@@ -690,8 +977,42 @@ export function SubagentHelperChat({
           ) : null}
         </div>
 
+        {canSteer ? (
+          <div className={cn("shrink-0 border-t border-separator", frame)} data-subagent-steer-bar="true">
+            <form
+              onSubmit={(event) => void invokeSteer(event)}
+              className={cn("flex min-w-0 items-center gap-2 py-2", column)}
+            >
+              <input
+                type="text"
+                value={steerText}
+                onChange={(event) => setSteerText(event.target.value)}
+                maxLength={MAX_SUBAGENT_MANAGEMENT_INSTRUCTION_CHARS}
+                disabled={steerBusy}
+                aria-label={`Steer ${run.label}`}
+                placeholder={`Steer ${run.label}…`}
+                data-subagent-steer-input="true"
+                className="h-8 min-w-0 flex-1 rounded-control bg-control px-2.5 text-small text-primary placeholder:text-tertiary focus:outline-none"
+              />
+              <Button
+                type="submit"
+                variant="muted"
+                size="small"
+                disabled={steerBusy || steerText.trim().length === 0}
+                aria-busy={steerBusy ? true : undefined}
+                aria-label={`Send guidance to ${run.label}`}
+                className="shrink-0 motion-reduce:transition-none"
+                data-subagent-steer-submit="true"
+              >
+                <Send aria-hidden="true" className="size-3" />
+                {steerBusy ? "Sending…" : "Steer"}
+              </Button>
+            </form>
+          </div>
+        ) : null}
+
         <footer className={cn("shrink-0 border-t border-separator", frame)} data-subagent-helper-bar="true">
-          <div className={cn("flex min-w-0 items-center gap-2 py-2", column)}>
+          <div className={cn("flex min-w-0 flex-wrap items-center gap-2 py-2", column)}>
             <Text
               as="p"
               variant="small"
@@ -702,6 +1023,36 @@ export function SubagentHelperChat({
             >
               {modelLine}
             </Text>
+            {canDetach ? (
+              <Button
+                variant="muted"
+                size="small"
+                disabled={actionBusy !== null || stopPending}
+                aria-busy={actionBusy === "detach" ? true : undefined}
+                aria-label={`Detach ${run.label} to background`}
+                onClick={() => void invokeDetach()}
+                className="shrink-0 motion-reduce:transition-none"
+                data-subagent-helper-detach="true"
+              >
+                <ArrowUpRight aria-hidden="true" className="size-3.5" />
+                {actionBusy === "detach" ? "Detaching…" : "Detach to background"}
+              </Button>
+            ) : null}
+            {canRetry ? (
+              <Button
+                variant="muted"
+                size="small"
+                disabled={actionBusy !== null}
+                aria-busy={actionBusy === "retry" ? true : undefined}
+                aria-label={`Run ${run.label} again`}
+                onClick={() => void invokeRetry()}
+                className="shrink-0 motion-reduce:transition-none"
+                data-subagent-helper-retry="true"
+              >
+                <RotateCcw aria-hidden="true" className="size-3.5" />
+                {actionBusy === "retry" ? "Starting…" : "Run again"}
+              </Button>
+            ) : null}
             {canStop ? (
               <Button
                 variant="muted"

@@ -7,6 +7,7 @@ import sbtbiswas.AidenOnTheGo.features.bots.*
 import sbtbiswas.AidenOnTheGo.protocol.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsBackgroundV1
+import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsControlV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorktrees
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotAllowed
 import okhttp3.OkHttpClient
@@ -195,6 +196,19 @@ class AidenBotAllowedTest {
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
             assertNull(aidenRequestAgentsBackgroundV1(client, agentMac(bgGranted), agentInstall.copy(deviceCapabilities=bgGranted, serverCapabilities=bgGranted)))
             assertNull(aidenRequestAgentsBackgroundV1(client, agentMac(bgGranted), agentInstall, stillCurrent={false}))
+            // Revision 73: agents:control-v1 negotiates alone only when offered in serverCapabilities.
+            val beforeCtrlRequests = server.requestCount
+            assertNull(aidenRequestAgentsControlV1(client, agentMac(agentBase), agentInstall))
+            assertEquals(beforeCtrlRequests, server.requestCount)
+            val ctrlGranted = agentBase + AidenRemoteCapability.AGENTS_CONTROL_V1
+            server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:control-v1\"]}"))
+            server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(ctrlGranted).copy(capabilities=ctrlGranted))))
+            val ctrlResult = aidenRequestAgentsControlV1(client, agentMac(ctrlGranted), agentInstall)
+            assertTrue(requireNotNull(ctrlResult).granted!!.contains(AidenRemoteCapability.AGENTS_CONTROL_V1))
+            assertEquals("{\"accepts\":[\"agents:control-v1\"]}", server.takeRequest().body.readUtf8())
+            assertEquals("/api/aiden/v1/server", server.takeRequest().path)
+            assertNull(aidenRequestAgentsControlV1(client, agentMac(ctrlGranted), agentInstall.copy(deviceCapabilities=ctrlGranted, serverCapabilities=ctrlGranted)))
+            assertNull(aidenRequestAgentsControlV1(client, agentMac(ctrlGranted), agentInstall, stillCurrent={false}))
         } finally { server.shutdown() }
     }
 }

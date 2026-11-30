@@ -116,6 +116,25 @@ export interface BackgroundSubagentRuntimeDependenciesV2 {
   readonly onTerminal?: (run: BackgroundSubagentRunV2) => void | Promise<void>;
   readonly onNeedsAttention?: (run: BackgroundSubagentRunV2) => void | Promise<void>;
   readonly onSnapshot?: (snapshot: SubagentRunSnapshotV2) => void;
+  readonly onStoppedByCaller?: (
+    scope: { readonly chatId: string; readonly workspaceId: string },
+    runId: string,
+  ) => void | Promise<void>;
+  readonly retryBackgroundRun?: (input: {
+    readonly scope: { readonly chatId: string; readonly workspaceId: string };
+    readonly prior: BackgroundSubagentRunV2;
+  }) => Promise<{
+    readonly sourceSnapshot: SubagentRunSnapshotV2;
+    readonly snapshot: SubagentRunSnapshotV2;
+  }>;
+  readonly resumeBackgroundRun?: (input: {
+    readonly scope: { readonly chatId: string; readonly workspaceId: string };
+    readonly prior: BackgroundSubagentRunV2;
+    readonly instruction: string;
+  }) => Promise<{
+    readonly sourceSnapshot: SubagentRunSnapshotV2;
+    readonly snapshot: SubagentRunSnapshotV2;
+  }>;
 }
 
 interface BackgroundLiveChildHandle {
@@ -512,6 +531,42 @@ export function createBackgroundSubagentRuntimeV2(
         );
     },
 
+    listActiveChatIds(): string[] {
+      const ids = new Set<string>();
+      for (const authority of activeAuthorities.values()) {
+        if (isSafeSubagentIdentifier(authority.chatId)) ids.add(authority.chatId);
+      }
+      if (coordinator) {
+        for (const run of coordinator.listActiveRuns()) {
+          if (!isSubagentRunStateTerminal(run.snapshot.state)) {
+            ids.add(run.snapshot.chatId);
+          }
+        }
+      }
+      return [...ids];
+    },
+
+    async listSnapshotsForChat(scope: {
+      chatId: string;
+      workspaceId: string;
+    }): Promise<SubagentRunSnapshotV2[]> {
+      if (
+        !backgroundStore ||
+        !isSafeSubagentIdentifier(scope.chatId) ||
+        !isSafeSubagentIdentifier(scope.workspaceId)
+      ) {
+        return [];
+      }
+      const runs = await backgroundStore.list();
+      return runs
+        .filter(
+          (run) =>
+            run.snapshot.chatId === scope.chatId &&
+            run.snapshot.workspaceId === scope.workspaceId,
+        )
+        .map((run) => structuredClone(run.snapshot));
+    },
+
     /**
      * Reload-resilient chat-scoped management for background runs.
      * Ownership is verified strictly against main-resolved `(chatId, workspaceId)`
@@ -526,14 +581,165 @@ export function createBackgroundSubagentRuntimeV2(
     ): Promise<SubagentManagementResultV2> {
       const runtime = requireAvailable();
       const request = parseSubagentManagementRequestV2(value);
-      if (request.action === "retry") {
-        throw new Error("Background subagent retry is unavailable.");
-      }
       if (
         !isSafeSubagentIdentifier(scope.chatId) ||
         !isSafeSubagentIdentifier(scope.workspaceId)
       ) {
         throw new Error("Invalid background subagent scope.");
+      }
+      if (request.action === "detach") {
+        throw new Error("Only active foreground subagent runs can be detached.");
+      }
+      if (request.action === "retry") {
+        if (!dependencies.retryBackgroundRun) {
+          throw new Error("Background subagent retry is unavailable.");
+        }
+        const existing = await runtime.store.get(request.runId);
+        if (
+          !existing ||
+          existing.manifest.authority.chatId !== scope.chatId ||
+          existing.manifest.authority.workspaceId !== scope.workspaceId
+        ) {
+          throw new Error("Subagent control authority does not match.");
+        }
+        if (!isSubagentRunStateTerminal(existing.snapshot.state)) {
+          throw new Error("Only terminal background subagent runs can be retried.");
+        }
+        const retried = await dependencies.retryBackgroundRun({
+          scope,
+          prior: structuredClone(existing),
+        });
+        return {
+          version: 2,
+          action: "retry",
+          sourceSnapshot: retried.sourceSnapshot,
+          snapshot: retried.snapshot,
+        };
+      }
+      if (request.action === "resume") {
+        if (!dependencies.resumeBackgroundRun) {
+          throw new Error("Background subagent resume is unavailable.");
+        }
+        const existing = await runtime.store.get(request.runId);
+        if (
+          !existing ||
+          existing.manifest.authority.chatId !== scope.chatId ||
+          existing.manifest.authority.workspaceId !== scope.workspaceId
+        ) {
+          throw new Error("Subagent control authority does not match.");
+        }
+        if (!isSubagentRunStateTerminal(existing.snapshot.state)) {
+          throw new Error("Only terminal background subagent runs can be resumed.");
+        }
+        const resumed = await dependencies.resumeBackgroundRun({
+          scope,
+          prior: structuredClone(existing),
+          instruction: request.instruction,
+        });
+        return {
+          version: 2,
+          action: "resume",
+          sourceSnapshot: resumed.sourceSnapshot,
+          snapshot: resumed.snapshot,
+        };
+      }
+      if (request.action === "discard_worktree") {
+        if (!dependencies.worktreeManager) {
+          throw new Error("Subagent worktree management is unavailable.");
+        }
+        const existing = await runtime.store.get(request.runId);
+        if (
+          !existing ||
+          existing.manifest.authority.chatId !== scope.chatId ||
+          existing.manifest.authority.workspaceId !== scope.workspaceId
+        ) {
+          throw new Error("Subagent control authority does not match.");
+        }
+        if (!isSubagentRunStateTerminal(existing.snapshot.state)) {
+          throw new Error("Cannot discard the worktree of an active subagent run.");
+        }
+        let worktreeOwnerRunId = request.runId;
+        let record = await dependencies.worktreeManager.getRecord(worktreeOwnerRunId);
+        const existingDisposition = existing.snapshot.worktreeSummary?.disposition;
+        if (
+          !record &&
+          existing.worktreeOwnerRunId &&
+          isSafeSubagentIdentifier(existing.worktreeOwnerRunId) &&
+          (existingDisposition === "retained_dirty" ||
+            existingDisposition === "retained_commits")
+        ) {
+          const detachedRecord = await dependencies.worktreeManager.getRecord(
+            existing.worktreeOwnerRunId,
+          );
+          if (
+            detachedRecord &&
+            detachedRecord.chatId === scope.chatId &&
+            detachedRecord.workspaceId === scope.workspaceId &&
+            detachedRecord.managedWorktree.branch === existing.snapshot.worktreeSummary?.branch
+          ) {
+            record = detachedRecord;
+            worktreeOwnerRunId = existing.worktreeOwnerRunId;
+          }
+        }
+        if (
+          !record ||
+          record.chatId !== scope.chatId ||
+          record.workspaceId !== scope.workspaceId
+        ) {
+          throw new Error("No managed worktree is owned by this subagent run.");
+        }
+        const discardedSummary = await dependencies.worktreeManager.discardWorktree({
+          runId: worktreeOwnerRunId,
+          chatId: scope.chatId,
+          workspaceId: scope.workspaceId,
+          confirmed: request.confirmed,
+        });
+        for (let attempt = 0; attempt < MAX_MANAGEMENT_CAS_ATTEMPTS; attempt += 1) {
+          const latest = await runtime.store.get(request.runId);
+          if (
+            !latest ||
+            latest.manifest.authority.chatId !== scope.chatId ||
+            latest.manifest.authority.workspaceId !== scope.workspaceId
+          ) {
+            throw new Error("Subagent control authority does not match.");
+          }
+          try {
+            const updated = await runtime.lifecycle.markWorktreeDiscarded(
+              {
+                version: 2 as const,
+                action: "status" as const,
+                runId: latest.snapshot.runId,
+                chatId: latest.manifest.authority.chatId,
+                workspaceId: latest.manifest.authority.workspaceId,
+                authorityRevision: latest.manifest.authority.authorityRevision,
+                expectedRevision: latest.snapshot.revision,
+              },
+              discardedSummary,
+            );
+            for (const listener of [...snapshotListeners]) {
+              try {
+                listener(structuredClone(updated.snapshot));
+              } catch {
+                // Observers cannot affect lifecycle settlement.
+              }
+            }
+            return {
+              version: 2,
+              action: "discard_worktree",
+              snapshot: updated.snapshot,
+              worktreeSummary: discardedSummary,
+            };
+          } catch (error) {
+            if (
+              isRevisionConflictError(error) &&
+              attempt + 1 < MAX_MANAGEMENT_CAS_ATTEMPTS
+            ) {
+              continue;
+            }
+            throw error;
+          }
+        }
+        throw new Error("Background subagent revision changed before persistence.");
       }
       for (let attempt = 0; attempt < MAX_MANAGEMENT_CAS_ATTEMPTS; attempt += 1) {
         const existing = await runtime.store.get(request.runId);
@@ -568,13 +774,20 @@ export function createBackgroundSubagentRuntimeV2(
                 snapshot: updated.snapshot,
                 timedOut: !isSubagentRunStateTerminal(updated.snapshot.state),
               };
-            case "stop":
+            case "stop": {
+              const changed = wasActive && updated.snapshot.state === "stopped";
+              if (changed) {
+                await Promise.resolve(
+                  dependencies.onStoppedByCaller?.(scope, request.runId),
+                ).catch(() => undefined);
+              }
               return {
                 version: 2,
                 action: "stop",
                 snapshot: updated.snapshot,
-                changed: wasActive && updated.snapshot.state === "stopped",
+                changed,
               };
+            }
             case "steer":
               return { version: 2, action: "steer", snapshot: updated.snapshot };
           }
@@ -688,6 +901,55 @@ export function createBackgroundSubagentRuntimeV2(
         throw new Error("Subagent worktree management is unavailable.");
       }
       return dependencies.worktreeManager.discardWorktree(input);
+    },
+
+    async readWorktreeDiff(scope: {
+      readonly chatId: string;
+      readonly workspaceId: string;
+    }, runId: string) {
+      if (!dependencies.worktreeManager) {
+        throw new Error("Subagent worktree management is unavailable.");
+      }
+      if (
+        !isSafeSubagentIdentifier(runId) ||
+        !isSafeSubagentIdentifier(scope.chatId) ||
+        !isSafeSubagentIdentifier(scope.workspaceId)
+      ) {
+        throw new Error("Invalid subagent worktree diff scope.");
+      }
+      let targetRunId = runId;
+      const direct = await dependencies.worktreeManager.getRecord(targetRunId);
+      if (!direct && backgroundStore) {
+        const bg = await backgroundStore.get(runId);
+        const bgDisposition = bg?.snapshot.worktreeSummary?.disposition;
+        if (
+          bg &&
+          bg.manifest.authority.chatId === scope.chatId &&
+          bg.manifest.authority.workspaceId === scope.workspaceId &&
+          bg.worktreeOwnerRunId &&
+          isSafeSubagentIdentifier(bg.worktreeOwnerRunId) &&
+          bgDisposition !== undefined &&
+          bgDisposition !== "discarded" &&
+          bgDisposition !== "cleaned"
+        ) {
+          const detachedRecord = await dependencies.worktreeManager.getRecord(
+            bg.worktreeOwnerRunId,
+          );
+          if (
+            detachedRecord &&
+            detachedRecord.chatId === scope.chatId &&
+            detachedRecord.workspaceId === scope.workspaceId &&
+            detachedRecord.managedWorktree.branch === bg.snapshot.worktreeSummary?.branch
+          ) {
+            targetRunId = bg.worktreeOwnerRunId;
+          }
+        }
+      }
+      return dependencies.worktreeManager.readWorktreeDiff({
+        runId: targetRunId,
+        chatId: scope.chatId,
+        workspaceId: scope.workspaceId,
+      });
     },
 
     async reconcileStartup(): Promise<number> {

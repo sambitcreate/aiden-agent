@@ -34,7 +34,7 @@ interface ProgressPorts {
   authorize(
     deviceId: string,
     chatId: string,
-    capability: "tasks:read" | "agents:read" | "app-controls:read",
+    capability: "tasks:read" | "agents:read" | "agents:control-v1" | "app-controls:read",
   ): Promise<ProgressChat>;
   appControlsEnabled?(): Promise<boolean>;
   readTodo(chatId: string): Promise<TodoSnapshotViewV1>;
@@ -52,6 +52,14 @@ interface ProgressPorts {
    * does not wire subagent control; the interrupt route is then unavailable.
    */
   stopAgent?(run: { chatId: string; runId: string }): Promise<boolean>;
+  /** Contract revision 73 (`agents:control-v1`): steer an active V2 agent run. */
+  steerAgent?(run: { chatId: string; runId: string; instruction: string }): Promise<boolean>;
+  /** Contract revision 73 (`agents:control-v1`): retry a terminal V2 agent run with fresh authority. */
+  retryAgent?(run: { chatId: string; runId: string }): Promise<boolean>;
+  /** Contract revision 73 (`agents:control-v1`): detach an active eligible foreground V2 agent run. */
+  detachAgent?(run: { chatId: string; runId: string }): Promise<boolean>;
+  /** Contract revision 73 (`agents:control-v1`): discard a terminal agent's retained worktree after confirmation. */
+  discardAgentWorktree?(run: { chatId: string; runId: string; confirmed: true }): Promise<boolean>;
   now?: () => number;
 }
 
@@ -388,6 +396,228 @@ export class AidenRemoteChatProgressService {
 
   get supportsAgentInterrupt(): boolean {
     return typeof this.ports.stopAgent === "function";
+  }
+
+  get supportsAgentControl(): boolean {
+    return (
+      typeof this.ports.steerAgent === "function" ||
+      typeof this.ports.retryAgent === "function" ||
+      typeof this.ports.detachAgent === "function" ||
+      typeof this.ports.discardAgentWorktree === "function"
+    );
+  }
+
+  private async resolveOwnedTargetAgent(
+    deviceId: string,
+    chatId: string,
+    agentId: string,
+    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+  ): Promise<SubagentRunSnapshot> {
+    await this.ports.authorize(deviceId, chatId, "agents:read");
+    const rawRuns = await this.ports.readAgents(chatId);
+    const runs: ReadonlyArray<SubagentRunSnapshot | undefined> =
+      consumeTrustedSubagentRunSnapshotList(rawRuns)
+        ? rawRuns
+        : rawRuns.map((value) => parseSubagentRunSnapshot(value));
+    const target = runs.find(
+      (run): run is SubagentRunSnapshot =>
+        run !== undefined &&
+        run.chatId === chatId &&
+        this.publicId("agent", chatId, run.runId) === agentId,
+    );
+    if (!target) {
+      throw new AidenRemoteServiceError("not_found", "This agent is unavailable.", 404);
+    }
+    const isBackgroundRun = target.version === 2 && target.execution === "background";
+    if (isBackgroundRun && options?.includeBackground !== true) {
+      throw new AidenRemoteServiceError("not_found", "This agent is unavailable.", 404);
+    }
+    return target;
+  }
+
+  async steerAgent(
+    deviceId: string,
+    chatId: string,
+    agentId: string,
+    instruction: string,
+    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+  ): Promise<AidenRemoteChatAgentRoster> {
+    const steerAgent = this.ports.steerAgent;
+    if (!steerAgent) {
+      throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    }
+    const target = await this.resolveOwnedTargetAgent(deviceId, chatId, agentId, options);
+    const isBackgroundRun = target.version === 2 && target.execution === "background";
+    const active = this.ports.events.current(chatId);
+    const live =
+      !AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(target.state) &&
+      (active?.generationId === target.generationId || isBackgroundRun);
+    if (!live || target.version !== 2) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "This agent is no longer active to steer. Refresh and try again.",
+        409,
+      );
+    }
+    await this.ports.authorize(deviceId, chatId, "agents:control-v1");
+    let handled = false;
+    try {
+      handled = await steerAgent({ chatId, runId: target.runId, instruction });
+    } catch {
+      handled = false;
+    }
+    if (!handled) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "This agent could not be steered. Refresh and try again.",
+        409,
+      );
+    }
+    return this.agentRoster(deviceId, chatId, undefined, options);
+  }
+
+  async retryAgent(
+    deviceId: string,
+    chatId: string,
+    agentId: string,
+    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+  ): Promise<AidenRemoteChatAgentRoster> {
+    const retryAgent = this.ports.retryAgent;
+    if (!retryAgent) {
+      throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    }
+    const target = await this.resolveOwnedTargetAgent(deviceId, chatId, agentId, options);
+    if (
+      target.version !== 2 ||
+      !AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(target.state)
+    ) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "Only finished agents can be run again. Refresh and try again.",
+        409,
+      );
+    }
+    await this.ports.authorize(deviceId, chatId, "agents:control-v1");
+    let handled = false;
+    try {
+      handled = await retryAgent({ chatId, runId: target.runId });
+    } catch {
+      handled = false;
+    }
+    if (!handled) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "This agent could not be run again. Refresh and try again.",
+        409,
+      );
+    }
+    return this.agentRoster(deviceId, chatId, undefined, options);
+  }
+
+  async detachAgent(
+    deviceId: string,
+    chatId: string,
+    agentId: string,
+    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+  ): Promise<AidenRemoteChatAgentRoster> {
+    const detachAgent = this.ports.detachAgent;
+    if (!detachAgent) {
+      throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    }
+    if (options?.includeBackground !== true) {
+      throw new AidenRemoteServiceError(
+        "capability_denied",
+        "Detaching an agent to the background requires agents:background-v1.",
+        403,
+      );
+    }
+    const target = await this.resolveOwnedTargetAgent(deviceId, chatId, agentId, options);
+    const active = this.ports.events.current(chatId);
+    const detachable =
+      target.version === 2 &&
+      target.execution === "foreground" &&
+      target.depth === 1 &&
+      target.parentRunId === undefined &&
+      target.context === "fresh" &&
+      !AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(target.state) &&
+      active?.generationId === target.generationId;
+    if (!detachable) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "Only active foreground helpers can be detached to the background.",
+        409,
+      );
+    }
+    await this.ports.authorize(deviceId, chatId, "agents:control-v1");
+    let handled = false;
+    try {
+      handled = await detachAgent({ chatId, runId: target.runId });
+    } catch {
+      handled = false;
+    }
+    if (!handled) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "This agent could not be detached to the background. Refresh and try again.",
+        409,
+      );
+    }
+    return this.agentRoster(deviceId, chatId, undefined, options);
+  }
+
+  async discardAgentWorktree(
+    deviceId: string,
+    chatId: string,
+    agentId: string,
+    confirmed: true,
+    options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+  ): Promise<AidenRemoteChatAgentRoster> {
+    const discardAgentWorktree = this.ports.discardAgentWorktree;
+    if (!discardAgentWorktree) {
+      throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+    }
+    if (options?.includeWorktrees !== true) {
+      throw new AidenRemoteServiceError(
+        "capability_denied",
+        "Discarding a worktree requires agents:worktrees.",
+        403,
+      );
+    }
+    if (confirmed !== true) {
+      throw new AidenRemoteServiceError(
+        "invalid_request",
+        "Discarding a worktree requires explicit confirmation.",
+        400,
+      );
+    }
+    const target = await this.resolveOwnedTargetAgent(deviceId, chatId, agentId, options);
+    const disposition = target.version === 2 ? target.worktreeSummary?.disposition : undefined;
+    if (
+      target.version !== 2 ||
+      !AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(target.state) ||
+      (disposition !== "retained_dirty" && disposition !== "retained_commits")
+    ) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "This agent does not have a retained worktree to discard.",
+        409,
+      );
+    }
+    await this.ports.authorize(deviceId, chatId, "agents:control-v1");
+    let handled = false;
+    try {
+      handled = await discardAgentWorktree({ chatId, runId: target.runId, confirmed: true });
+    } catch {
+      handled = false;
+    }
+    if (!handled) {
+      throw new AidenRemoteServiceError(
+        "operation_stale",
+        "This worktree could not be discarded. Refresh and try again.",
+        409,
+      );
+    }
+    return this.agentRoster(deviceId, chatId, undefined, options);
   }
 
   /**

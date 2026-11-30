@@ -401,7 +401,7 @@ test("high-fanout shared modules escalate pull-request E2E selection to all host
     assert.equal(selected.mode, "all", file);
     assert.equal(selected.reason, "high-fanout", file);
     assert.ok(!selected.specs.includes("keep-going-goals-computer-use.spec.ts"), file);
-    assert.equal(selected.specs.length, 85, file);
+    assert.equal(selected.specs.length, 86, file);
   }
 });
 

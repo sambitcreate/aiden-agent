@@ -232,7 +232,11 @@ import type { ToolApprovalDetails } from "../shared/assistant";
 import type { ToolApprovalScope } from "../shared/tool-approval-scope";
 import type { ToolApprovalPreview } from "../shared/tool-approval-preview";
 import type { CommandReading } from "../shared/command-reading";
-import type { SubagentRunSnapshot } from "../shared/subagent-runs";
+import {
+  parseSubagentRunSnapshot,
+  parseSubagentWorktreeSummary,
+  type SubagentRunSnapshot,
+} from "../shared/subagent-runs";
 import {
   parseSubagentManagementResultV2,
   type SubagentManagementRequestV2,
@@ -2289,9 +2293,27 @@ export const botsApi = {
     invoke<import("../shared/bots").TelegramBotBindingView>("bots:unbindTelegram", id),
 };
 
+export interface SubagentWorktreeDiffResult {
+  summary: import("../shared/subagent-runs").SubagentWorktreeSummary;
+  diff: string;
+  truncated: boolean;
+}
+
 export const subagentsApi = {
   get: async (chatId: string, runId: string): Promise<SubagentHistoryDetailWithTranscriptV1 | null> =>
     parseSubagentHistoryDetailWithTranscript(await invoke<unknown>("subagents:get", chatId, runId)) ?? null,
+  list: async (chatId: string): Promise<import("../shared/subagent-runs").SubagentRunSnapshotV2[]> => {
+    const raw = await invoke<unknown>("subagents:list", chatId);
+    if (!Array.isArray(raw)) return [];
+    const results: import("../shared/subagent-runs").SubagentRunSnapshotV2[] = [];
+    for (const item of raw) {
+      const parsed = parseSubagentRunSnapshot(item);
+      if (parsed && parsed.version === 2 && parsed.chatId === chatId) {
+        results.push(parsed);
+      }
+    }
+    return results;
+  },
   manage: async (
     chatId: string,
     request: SubagentManagementRequestV2,
@@ -2306,6 +2328,36 @@ export const subagentsApi = {
   },
   stop: (chatId: string, runId: string) =>
     subagentsApi.manage(chatId, { version: 2, action: "stop", runId }),
+  steer: (chatId: string, runId: string, instruction: string) =>
+    subagentsApi.manage(chatId, { version: 2, action: "steer", runId, instruction }),
+  retry: (chatId: string, runId: string) =>
+    subagentsApi.manage(chatId, { version: 2, action: "retry", runId }),
+  resume: (chatId: string, runId: string, instruction: string) =>
+    subagentsApi.manage(chatId, { version: 2, action: "resume", runId, instruction }),
+  detach: (chatId: string, runId: string) =>
+    subagentsApi.manage(chatId, { version: 2, action: "detach", runId }),
+  discardWorktree: (chatId: string, runId: string) =>
+    subagentsApi.manage(chatId, { version: 2, action: "discard_worktree", runId, confirmed: true }),
+  worktreeDiff: async (chatId: string, runId: string): Promise<SubagentWorktreeDiffResult> => {
+    const raw = await invoke<unknown>("subagents:worktreeDiff", chatId, runId);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("Aiden returned an invalid worktree diff.");
+    }
+    const candidate = raw as Record<string, unknown>;
+    const summary = parseSubagentWorktreeSummary(candidate.summary);
+    if (
+      !summary ||
+      typeof candidate.diff !== "string" ||
+      typeof candidate.truncated !== "boolean"
+    ) {
+      throw new Error("Aiden returned an invalid worktree diff.");
+    }
+    return {
+      summary,
+      diff: candidate.diff,
+      truncated: candidate.truncated,
+    };
+  },
 };
 
 // ── Streaming generation ──────────────────────────────────────────────

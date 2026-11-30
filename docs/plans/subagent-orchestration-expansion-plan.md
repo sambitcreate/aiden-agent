@@ -17,7 +17,14 @@ with `fenceAsData`, outside-content taint propagation, `noticeDelivered` CAS
 idempotency, startup `wake: false` recovery, management actions
 `status|wait|stop|steer|retry|resume|detach`, args-aware wakeup-loop refusal in
 `TURN_ARGS_REFUSAL_RULES`, analytics events, and Remote Contract Revision 72
-`agents:background-v1` across Desktop, `aiden serve`, iOS, and Android) are complete. The
+`agents:background-v1` across Desktop, `aiden serve`, iOS, and Android), and Slice A3
+(Desktop cross-turn `chat:subagents` hydration & live controls, latched composer pill
+**Hide background subagents** / **Stop all**, post-turn **Working in the background**
+transcript card, sidebar `backgroundSubagentChatIds` **Working** indicator, Helper Chat
+**Steer** / **Detach to background** / **Run again** / **View diff** / confirmed
+**Discard worktree**, unfocused sanitized OS notifications with validated deep-links,
+and Remote Contract Revision 73 `agents:control-v1` across Desktop, `aiden serve`,
+iOS, and Android) are complete. The
 2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
 mobile projection repairs are complete. The 2026-09-01 foreground failure

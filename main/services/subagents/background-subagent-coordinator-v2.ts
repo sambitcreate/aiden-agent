@@ -26,6 +26,8 @@ export interface PreparedBackgroundSubagentRunV2 {
   readonly task: string;
   readonly groupId?: string;
   readonly resumedFromRunId?: string;
+  /** Set ONLY by foreground-to-background detach when adopting the foreground run's worktree. */
+  readonly worktreeOwnerRunId?: string;
 }
 
 export interface BackgroundSubagentChildStartV2 {

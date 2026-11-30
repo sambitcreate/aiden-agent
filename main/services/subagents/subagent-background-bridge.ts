@@ -296,6 +296,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
     readonly tasks: readonly SubagentTaskRequest[];
     readonly requestCapabilities?: SubagentToolRequest["capabilities"];
     readonly identities: readonly SubagentRunIdentity[];
+    readonly retryOfRunId?: string;
     readonly resumedFromRunId?: string;
     readonly signal?: AbortSignal;
   }): Promise<{
@@ -303,6 +304,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
       readonly runId: string;
       readonly label: string;
       readonly role: SubagentTaskRequest["role"];
+      readonly snapshot: SubagentRunSnapshotV2;
       readonly worktreeSummary?: SubagentWorktreeSummary;
       readonly warning?: string;
     }>;
@@ -570,6 +572,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           version: 2,
           runId: identity.runId,
           groupId: params.groupId,
+          ...(params.retryOfRunId ? { retryOfRunId: params.retryOfRunId } : {}),
           generationId: input.generationId,
           chatId: input.chatId,
           workspaceId: liveWorkspace.id,
@@ -613,6 +616,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
         readonly runId: string;
         readonly label: string;
         readonly role: SubagentTaskRequest["role"];
+        readonly snapshot: SubagentRunSnapshotV2;
         readonly worktreeSummary?: SubagentWorktreeSummary;
         readonly warning?: string;
       }> = [];
@@ -806,6 +810,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           runId: entry.identity.runId,
           label: entry.snapshot.label,
           role: entry.task.role,
+          snapshot: entry.snapshot,
           ...(entry.allocated ? { worktreeSummary: entry.allocated.summary } : {}),
           ...(entry.warning ? { warning: entry.warning } : {}),
         });
@@ -828,7 +833,201 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
     return runs.filter((run) => run.snapshot.workspaceId === input.workspace.id);
   }
 
+  async function detachForegroundToBackground(runId: string): Promise<{
+    readonly sourceSnapshot: SubagentRunSnapshotV2;
+    readonly snapshot: SubagentRunSnapshotV2;
+    readonly groupId: string;
+  }> {
+    if (!isBackgroundEnabled()) {
+      throw new Error("Background subagent management is disabled.");
+    }
+    const target = input.detachForegroundRun?.(runId);
+    if (!target) {
+      throw new Error(
+        `No active foreground helper \`${runId}\` is eligible to detach in this chat.`,
+      );
+    }
+    const auth = target.authority;
+    if (
+      auth.chatId !== input.chatId ||
+      auth.workspaceId !== input.workspace.id ||
+      auth.depth !== 1 ||
+      auth.parentRunId !== undefined ||
+      auth.context !== "fresh" ||
+      auth.capabilities.delegation === true
+    ) {
+      throw new Error(
+        "Only depth-1, fresh-context, non-delegating foreground helpers in this chat can be detached.",
+      );
+    }
+    if (isAcpHarnessProvider(target.runtime.provider.id)) {
+      throw new Error("ACP harness providers cannot be detached to run in the background.");
+    }
+    const issuedAt = now();
+    if (auth.expiresAt <= issuedAt) {
+      throw new Error("Cannot detach a foreground helper whose authority has expired.");
+    }
+    const liveWorkspace = await ensureLiveWorkspaceAndChat();
+    const effectivePermission = resolveEffectivePermission(liveWorkspace);
+    const isWriter = auth.capabilities.workspaceWrite || auth.capabilities.shell;
+    if (effectivePermission === "none" && (isWriter || auth.capabilities.workspaceRead)) {
+      throw new Error("Cannot detach a helper after workspace access was revoked.");
+    }
+    if (isWriter) {
+      if (readOnlyGeneration) {
+        throw new Error("Cannot detach a writing helper under read-only or no-access permission.");
+      }
+      if (effectivePermission === "ask" && !target.hasUpfrontBackgroundGrants) {
+        throw new Error(
+          "Cannot detach a writing helper under Ask permission without active background grants.",
+        );
+      }
+      if (isWorktreeEnabled() && input.worktreeManager && liveWorkspace.folderPath) {
+        const isGit = await input.worktreeManager.isGitRepository(liveWorkspace.folderPath);
+        if (isGit && !target.hasAllocatedWorktree) {
+          throw new Error(
+            "Cannot detach a shared-checkout writing helper in a Git repository; start it in an isolated worktree instead.",
+          );
+        }
+      }
+    }
+
+    let transitionedLane = false;
+    if (input.detachRuntimeChild) {
+      const moved = input.detachRuntimeChild(scope, runId);
+      if (!moved) {
+        throw new Error("Could not transition the foreground helper into the background lane.");
+      }
+      transitionedLane = true;
+    }
+
+    const detachedRunId = safeId("run");
+    const detachedChildId = safeId("child");
+    const remainingMs = auth.expiresAt - issuedAt;
+    const detachedAuthority = createSubagentAuthorityV2({
+      grantId: safeId("grant"),
+      treeRootId: detachedRunId,
+      runId: detachedRunId,
+      authorityRevision: auth.authorityRevision,
+      generationId: auth.generationId,
+      chatId: auth.chatId,
+      workspaceId: auth.workspaceId,
+      workspaceRevision: auth.workspaceRevision,
+      ownerDocumentId: input.getOwnerDocumentId?.() ?? auth.ownerDocumentId,
+      providerFingerprint: auth.providerFingerprint,
+      modelFingerprint: auth.modelFingerprint,
+      execution: "background",
+      thinkingLevel: auth.thinkingLevel,
+      context: "fresh",
+      contextRevision: auth.contextRevision,
+      depth: 1,
+      capabilities: auth.capabilities,
+      budgets: {
+        ...auth.budgets,
+        deadlineMs: remainingMs,
+      },
+      expiresAt: auth.expiresAt,
+    });
+    const safeLabel = sanitizeSubagentSnapshotText(target.task.label).trim() || target.task.role;
+    const taskPreview = safeTaskPreview(target.task.task);
+    const sourceSnapshot: SubagentRunSnapshotV2 = {
+      version: 2,
+      runId,
+      groupId: target.groupId,
+      generationId: auth.generationId,
+      chatId: auth.chatId,
+      workspaceId: auth.workspaceId,
+      childId: runId,
+      depth: 1,
+      execution: "foreground",
+      context: "fresh",
+      authorityRevision: auth.authorityRevision,
+      role: target.task.role,
+      label: safeLabel,
+      taskPreview,
+      state: "running",
+      activity: "Detached to run in the background.",
+      revision: 1,
+      startedAt: issuedAt,
+      updatedAt: issuedAt,
+      modelId: target.runtime.model.id,
+      turns: 0,
+      tools: 0,
+      tokens: 0,
+      warnings: [],
+      ...(target.worktreeSummary ? { worktreeSummary: target.worktreeSummary } : {}),
+    };
+    const detachedSnapshot: SubagentRunSnapshotV2 = {
+      version: 2,
+      runId: detachedRunId,
+      groupId: target.groupId,
+      generationId: auth.generationId,
+      chatId: auth.chatId,
+      workspaceId: auth.workspaceId,
+      childId: detachedChildId,
+      depth: 1,
+      execution: "background",
+      context: "fresh",
+      authorityRevision: detachedAuthority.authorityRevision,
+      role: target.task.role,
+      label: safeLabel,
+      taskPreview,
+      state: "queued",
+      activity: "Detached to run in the background.",
+      revision: 1,
+      startedAt: issuedAt,
+      updatedAt: issuedAt,
+      modelId: target.runtime.model.id,
+      turns: 0,
+      tools: 0,
+      tokens: 0,
+      warnings: [],
+      ...(target.worktreeSummary ? { worktreeSummary: target.worktreeSummary } : {}),
+    };
+
+    try {
+      await input.backgroundRuntime.launch({
+        prepared: {
+          authority: detachedAuthority,
+          snapshot: detachedSnapshot,
+          task: target.task.task,
+          groupId: target.groupId,
+          resumedFromRunId: runId,
+          ...(target.hasAllocatedWorktree ? { worktreeOwnerRunId: runId } : {}),
+        },
+        execution: {
+          runtime: target.runtime,
+          thinkingLevel: target.thinkingLevel,
+          workspaceRoot: target.workspaceRoot,
+          permission: effectivePermission,
+          inheritedCeiling: input.inheritedCeiling,
+          request: target.task,
+          hasAllocatedWorktree: target.hasAllocatedWorktree,
+          detachedRunner: {
+            waitForResult: target.waitForResult,
+            steer: target.steer,
+            cancel: target.cancel,
+            worktreeOwnerRunId: runId,
+          },
+        },
+      });
+    } catch (error) {
+      if (transitionedLane) {
+        input.reattachRuntimeChild?.(scope, runId);
+      }
+      throw error;
+    }
+
+    target.markDetached(detachedRunId);
+    return {
+      sourceSnapshot,
+      snapshot: detachedSnapshot,
+      groupId: target.groupId,
+    };
+  }
+
   return {
+    detachRun: detachForegroundToBackground,
     async launchBackgroundBatch(params: {
       readonly groupId: string;
       readonly request: SubagentToolRequest;
@@ -1042,6 +1241,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             tasks: [retryTask],
             requestCapabilities: retryTask.capabilities,
             identities: [{ runId: newRunId, groupId: newGroupId, childId: newChildId }],
+            retryOfRunId: action.runId,
             signal,
           });
           return `Retried helper \`${action.runId}\` as fresh background run \`${newRunId}\` in group \`${newGroupId}\` (fresh authority resolved).`;
@@ -1121,155 +1321,8 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
         }
 
         case "detach": {
-          const target = input.detachForegroundRun?.(action.runId);
-          if (!target) {
-            throw new Error(
-              `No active foreground helper \`${action.runId}\` is eligible to detach in this chat.`,
-            );
-          }
-          const auth = target.authority;
-          if (
-            auth.chatId !== input.chatId ||
-            auth.workspaceId !== input.workspace.id ||
-            auth.depth !== 1 ||
-            auth.parentRunId !== undefined ||
-            auth.context !== "fresh" ||
-            auth.capabilities.delegation === true
-          ) {
-            throw new Error(
-              "Only depth-1, fresh-context, non-delegating foreground helpers in this chat can be detached.",
-            );
-          }
-          if (isAcpHarnessProvider(target.runtime.provider.id)) {
-            throw new Error("ACP harness providers cannot be detached to run in the background.");
-          }
-          const issuedAt = now();
-          if (auth.expiresAt <= issuedAt) {
-            throw new Error("Cannot detach a foreground helper whose authority has expired.");
-          }
-          const liveWorkspace = await ensureLiveWorkspaceAndChat();
-          const effectivePermission = resolveEffectivePermission(liveWorkspace);
-          const isWriter = auth.capabilities.workspaceWrite || auth.capabilities.shell;
-          if (effectivePermission === "none" && (isWriter || auth.capabilities.workspaceRead)) {
-            throw new Error("Cannot detach a helper after workspace access was revoked.");
-          }
-          if (isWriter) {
-            if (readOnlyGeneration) {
-              throw new Error("Cannot detach a writing helper under read-only or no-access permission.");
-            }
-            if (effectivePermission === "ask" && !target.hasUpfrontBackgroundGrants) {
-              throw new Error(
-                "Cannot detach a writing helper under Ask permission without active background grants.",
-              );
-            }
-            if (isWorktreeEnabled() && input.worktreeManager && liveWorkspace.folderPath) {
-              const isGit = await input.worktreeManager.isGitRepository(liveWorkspace.folderPath);
-              if (isGit && !target.hasAllocatedWorktree) {
-                throw new Error(
-                  "Cannot detach a shared-checkout writing helper in a Git repository; start it in an isolated worktree instead.",
-                );
-              }
-            }
-          }
-
-          let transitionedLane = false;
-          if (input.detachRuntimeChild) {
-            const moved = input.detachRuntimeChild(scope, action.runId);
-            if (!moved) {
-              throw new Error("Could not transition the foreground helper into the background lane.");
-            }
-            transitionedLane = true;
-          }
-
-          const detachedRunId = safeId("run");
-          const detachedChildId = safeId("child");
-          const remainingMs = auth.expiresAt - issuedAt;
-          const detachedAuthority = createSubagentAuthorityV2({
-            grantId: safeId("grant"),
-            treeRootId: detachedRunId,
-            runId: detachedRunId,
-            authorityRevision: auth.authorityRevision,
-            generationId: auth.generationId,
-            chatId: auth.chatId,
-            workspaceId: auth.workspaceId,
-            workspaceRevision: auth.workspaceRevision,
-            ownerDocumentId: input.getOwnerDocumentId?.() ?? auth.ownerDocumentId,
-            providerFingerprint: auth.providerFingerprint,
-            modelFingerprint: auth.modelFingerprint,
-            execution: "background",
-            thinkingLevel: auth.thinkingLevel,
-            context: "fresh",
-            contextRevision: auth.contextRevision,
-            depth: 1,
-            capabilities: auth.capabilities,
-            budgets: {
-              ...auth.budgets,
-              deadlineMs: remainingMs,
-            },
-            expiresAt: auth.expiresAt,
-          });
-          const detachedSnapshot: SubagentRunSnapshotV2 = {
-            version: 2,
-            runId: detachedRunId,
-            groupId: target.groupId,
-            generationId: auth.generationId,
-            chatId: auth.chatId,
-            workspaceId: auth.workspaceId,
-            childId: detachedChildId,
-            depth: 1,
-            execution: "background",
-            context: "fresh",
-            authorityRevision: detachedAuthority.authorityRevision,
-            role: target.task.role,
-            label: sanitizeSubagentSnapshotText(target.task.label).trim() || target.task.role,
-            taskPreview: safeTaskPreview(target.task.task),
-            state: "queued",
-            activity: "Detached to run in the background.",
-            revision: 1,
-            startedAt: issuedAt,
-            updatedAt: issuedAt,
-            modelId: target.runtime.model.id,
-            turns: 0,
-            tools: 0,
-            tokens: 0,
-            warnings: [],
-            ...(target.worktreeSummary ? { worktreeSummary: target.worktreeSummary } : {}),
-          };
-
-          try {
-            await input.backgroundRuntime.launch({
-              prepared: {
-                authority: detachedAuthority,
-                snapshot: detachedSnapshot,
-                task: target.task.task,
-                groupId: target.groupId,
-                resumedFromRunId: action.runId,
-              },
-              execution: {
-                runtime: target.runtime,
-                thinkingLevel: target.thinkingLevel,
-                workspaceRoot: target.workspaceRoot,
-                permission: effectivePermission,
-                inheritedCeiling: input.inheritedCeiling,
-                request: target.task,
-                hasAllocatedWorktree: target.hasAllocatedWorktree,
-                detachedRunner: {
-                  waitForResult: target.waitForResult,
-                  steer: target.steer,
-                  cancel: target.cancel,
-                  worktreeOwnerRunId: action.runId,
-                },
-              },
-            });
-          } catch (error) {
-            if (transitionedLane) {
-              input.reattachRuntimeChild?.(scope, action.runId);
-            }
-            throw error;
-          }
-
-          target.markDetached(detachedRunId);
-          return `Detached foreground helper \`${action.runId}\` into background run \`${detachedRunId}\` in group \`${target.groupId}\`. Its report will arrive as a notice when it finishes.`;
+          const detached = await detachForegroundToBackground(action.runId);
+          return `Detached foreground helper \`${action.runId}\` into background run \`${detached.snapshot.runId}\` in group \`${detached.groupId}\`. Its report will arrive as a notice when it finishes.`;
         }
       }
     },

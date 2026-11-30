@@ -1453,3 +1453,67 @@ test("foreground SubagentSupervisor auto-isolates 2+ concurrent writers, keeps s
     await rm(nonGitDir, { recursive: true, force: true });
   }
 });
+
+test("readWorktreeDiff enforces managed worktree admission, rejects discarded worktrees, and clips astral Unicode without splitting surrogate pairs", async () => {
+  const env = await createTempGitRepo();
+  try {
+    let allowAdmission = true;
+    const manager = createSubagentWorktreeManager({
+      resolveRegistryDirectory: async () => env.registryDir,
+      resolveWorktreeRoot: async () => env.worktreesRoot,
+      verifyAdmission: async () => allowAdmission,
+    });
+    const allocated = await manager.allocateForRun({
+      runId: "run-diff-sec-1",
+      chatId: "chat-diff-sec-1",
+      workspace: env.workspace,
+    });
+    // Write a tracked diff exceeding 64,000 Unicode scalars composed of astral emoji (surrogate pairs).
+    await writeFile(join(allocated.worktreeRoot, "README.md"), `${"🚀".repeat(65_000)}\n`, "utf8");
+    const summary = await manager.finalizeWorktree("run-diff-sec-1");
+    assert.equal(summary?.disposition, "retained_dirty");
+
+    // 1. Valid admission reads a truncated diff with NO lone surrogate code units.
+    const diffResult = await manager.readWorktreeDiff({
+      runId: "run-diff-sec-1",
+      chatId: "chat-diff-sec-1",
+      workspaceId: env.workspace.id,
+    });
+    assert.equal(diffResult.truncated, true);
+    assert.equal(/[\uD800-\uDFFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(diffResult.diff), false);
+    assert.equal(diffResult.diff.includes("\uFFFD"), false);
+
+    // 2. Failing canonical admission blocks diff reads before git diff runs.
+    allowAdmission = false;
+    await assert.rejects(
+      () =>
+        manager.readWorktreeDiff({
+          runId: "run-diff-sec-1",
+          chatId: "chat-diff-sec-1",
+          workspaceId: env.workspace.id,
+        }),
+      /managed worktree|unavailable|verify|admission|usable/iu,
+    );
+
+    // 3. Discarding the worktree blocks subsequent readWorktreeDiff calls.
+    allowAdmission = true;
+    const discarded = await manager.discardWorktree({
+      runId: "run-diff-sec-1",
+      chatId: "chat-diff-sec-1",
+      workspaceId: env.workspace.id,
+      confirmed: true,
+    });
+    assert.equal(discarded.disposition, "discarded");
+    await assert.rejects(
+      () =>
+        manager.readWorktreeDiff({
+          runId: "run-diff-sec-1",
+          chatId: "chat-diff-sec-1",
+          workspaceId: env.workspace.id,
+        }),
+      /unavailable/iu,
+    );
+  } finally {
+    await env.cleanup();
+  }
+});

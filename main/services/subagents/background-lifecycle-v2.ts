@@ -124,6 +124,12 @@ export interface BackgroundSubagentRunV2 {
   noticeDelivered?: boolean;
   groupId?: string;
   resumedFromRunId?: string;
+  /**
+   * Explicit worktree owner run ID, set ONLY when a foreground run owning an
+   * allocated managed worktree is detached to the background. Never set for
+   * `resume` or `retry` (which do not inherit ancestor worktree ownership).
+   */
+  worktreeOwnerRunId?: string;
 }
 
 export interface BackgroundSubagentCompleteOptionsV2 {
@@ -180,7 +186,14 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
     !exact(
       value,
       ["version", "manifest", "snapshot", "events", "steering", "waitCount", "waitedMs"],
-      ["terminalReport", "reportTruncated", "noticeDelivered", "groupId", "resumedFromRunId"],
+      [
+        "terminalReport",
+        "reportTruncated",
+        "noticeDelivered",
+        "groupId",
+        "resumedFromRunId",
+        "worktreeOwnerRunId",
+      ],
     ) ||
     value.version !== 2 ||
     !record(value.manifest) ||
@@ -216,7 +229,10 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
     (value.groupId !== undefined && !isSafeSubagentIdentifier(value.groupId)) ||
     (value.resumedFromRunId !== undefined &&
       (!isSafeSubagentIdentifier(value.resumedFromRunId) ||
-        value.resumedFromRunId === snapshot.runId))
+        value.resumedFromRunId === snapshot.runId)) ||
+    (value.worktreeOwnerRunId !== undefined &&
+      (!isSafeSubagentIdentifier(value.worktreeOwnerRunId) ||
+        value.worktreeOwnerRunId === snapshot.runId))
   ) {
     return undefined;
   }
@@ -255,6 +271,9 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
     ...(value.noticeDelivered === undefined ? {} : { noticeDelivered: value.noticeDelivered }),
     ...(value.groupId === undefined ? {} : { groupId: value.groupId }),
     ...(value.resumedFromRunId === undefined ? {} : { resumedFromRunId: value.resumedFromRunId }),
+    ...(value.worktreeOwnerRunId === undefined
+      ? {}
+      : { worktreeOwnerRunId: value.worktreeOwnerRunId }),
   };
 }
 
@@ -535,6 +554,7 @@ export class BackgroundSubagentLifecycleV2 {
     task: string;
     groupId?: string;
     resumedFromRunId?: string;
+    worktreeOwnerRunId?: string;
   }): Promise<{
     accepted: true;
     runId: string;
@@ -550,7 +570,10 @@ export class BackgroundSubagentLifecycleV2 {
       (input.groupId !== undefined && !isSafeSubagentIdentifier(input.groupId)) ||
       (input.resumedFromRunId !== undefined &&
         (!isSafeSubagentIdentifier(input.resumedFromRunId) ||
-          input.resumedFromRunId === authority.runId))
+          input.resumedFromRunId === authority.runId)) ||
+      (input.worktreeOwnerRunId !== undefined &&
+        (!isSafeSubagentIdentifier(input.worktreeOwnerRunId) ||
+          input.worktreeOwnerRunId === authority.runId))
     ) {
       throw new Error("Invalid background launch metadata.");
     }
@@ -598,6 +621,9 @@ export class BackgroundSubagentLifecycleV2 {
       ...(input.resumedFromRunId === undefined
         ? {}
         : { resumedFromRunId: input.resumedFromRunId }),
+      ...(input.worktreeOwnerRunId === undefined
+        ? {}
+        : { worktreeOwnerRunId: input.worktreeOwnerRunId }),
     };
     run.events = event(run, "accepted", acceptedAt);
     if (!(await this.store.put(copy(run), null)))
@@ -839,6 +865,39 @@ export class BackgroundSubagentLifecycleV2 {
       );
     }
     return { run, changed: true };
+  }
+
+  /**
+   * Monotonically record a terminal background run's worktree as `"discarded"`
+   * via a single CAS after the worktree manager completes removal.
+   */
+  async markWorktreeDiscarded(
+    value: unknown,
+    worktreeSummary: SubagentWorktreeSummary,
+  ): Promise<BackgroundSubagentRunV2> {
+    const request = parseBackgroundSubagentManagementRequestV2(value);
+    if (request.action !== "status") {
+      throw new Error("A status ownership proof is required to update worktree disposition.");
+    }
+    const parsedSummary = parseSubagentWorktreeSummary(worktreeSummary);
+    if (!parsedSummary || parsedSummary.disposition !== "discarded") {
+      throw new Error("Invalid discarded worktree summary.");
+    }
+    const run = await this.owned(request);
+    if (ACTIVE.has(run.snapshot.state)) {
+      throw new Error("Active background run cannot discard its worktree.");
+    }
+    run.snapshot = {
+      ...run.snapshot,
+      revision: run.snapshot.revision + 1,
+      worktreeSummary: parsedSummary,
+    };
+    if (!(await this.store.put(copy(run), request.expectedRevision))) {
+      throw new Error(
+        "Background subagent revision changed before persistence.",
+      );
+    }
+    return run;
   }
 
   private setState(

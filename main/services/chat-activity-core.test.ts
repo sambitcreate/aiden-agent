@@ -110,3 +110,27 @@ test("touch publishes a new revision with the same chats, so listeners reread", 
   assert.equal(snapshots[1]!.revision, snapshots[0]!.revision + 1);
   assert.deepEqual(snapshots[1]!.activeChatIds, ["chat-a"]);
 });
+
+test("background subagents report backgroundSubagentChatIds separately from activeChatIds and clear on settle or chat delete", () => {
+  const snapshots: ReturnType<ChatActivityRegistry["snapshot"]>[] = [];
+  const registry = new ChatActivityRegistry((snapshot) => snapshots.push(snapshot));
+
+  registry.beginBackgroundSubagent("run-1", "chat-bg");
+  registry.beginBackgroundSubagent("run-2", "chat-bg");
+  // Second background run in same chat does not emit a redundant snapshot.
+  assert.equal(snapshots.length, 1);
+  assert.deepEqual(registry.snapshot().activeChatIds, []);
+  assert.deepEqual(registry.snapshot().backgroundSubagentChatIds, ["chat-bg"]);
+
+  registry.settleBackgroundSubagent("run-1");
+  assert.equal(snapshots.length, 1);
+  assert.deepEqual(registry.snapshot().backgroundSubagentChatIds, ["chat-bg"]);
+
+  registry.settleBackgroundSubagent("run-2");
+  assert.equal(snapshots.length, 2);
+  assert.equal(registry.snapshot().backgroundSubagentChatIds, undefined);
+
+  registry.beginBackgroundSubagent("run-3", "chat-bg");
+  registry.settleBackgroundSubagentsForChat("chat-bg");
+  assert.equal(registry.snapshot().backgroundSubagentChatIds, undefined);
+});

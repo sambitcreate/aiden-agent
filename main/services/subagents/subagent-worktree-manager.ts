@@ -995,6 +995,94 @@ export function createSubagentWorktreeManager(
         .filter((record) => record.chatId === chatId && record.deletionTombstone !== true)
         .map((record) => structuredClone(record));
     },
+
+    async readWorktreeDiff(input: {
+      readonly runId: string;
+      readonly chatId: string;
+      readonly workspaceId: string;
+    }): Promise<{
+      readonly summary: SubagentWorktreeSummary;
+      readonly diff: string;
+      readonly truncated: boolean;
+    }> {
+      if (
+        !isSafeSubagentIdentifier(input.runId) ||
+        !isSafeSubagentIdentifier(input.chatId) ||
+        !isSafeSubagentIdentifier(input.workspaceId)
+      ) {
+        throw new Error("Invalid subagent worktree diff scope.");
+      }
+      const records = await loadRecords();
+      const record = records.get(input.runId);
+      if (
+        !record ||
+        record.deletionTombstone === true ||
+        record.disposition === "discarded" ||
+        record.disposition === "cleaned" ||
+        record.chatId !== input.chatId ||
+        record.workspaceId !== input.workspaceId
+      ) {
+        throw new Error("Subagent worktree is unavailable.");
+      }
+      const admissionWorkspace: Workspace = {
+        id: record.workspaceId,
+        name: record.managedWorktree.branch,
+        folderPath: record.managedWorktree.worktreePath,
+        permission: "full",
+        createdAt: record.createdAt,
+        updatedAt: record.createdAt,
+        managedWorktree: { ...record.managedWorktree },
+      };
+      await assertManagedWorktreeAdmission(
+        admissionWorkspace,
+        verifyAdmission,
+        deletionPending,
+      );
+      const inspected = await inspectWorktree(
+        record.managedWorktree.worktreePath,
+        record.baseCommitSha,
+      );
+      const summary = buildWorktreeSummary(
+        record.managedWorktree.branch,
+        record.disposition,
+        inspected,
+      );
+      const env = {
+        PATH: process.env.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin",
+        LANG: "C",
+        LC_ALL: "C",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_CONFIG_NOSYSTEM: "1",
+      };
+      let rawDiff = "";
+      try {
+        const { stdout } = await execFileAsync(
+          "git",
+          [
+            "-C",
+            record.managedWorktree.worktreePath,
+            ...SAFE_GIT_INSPECT_CONFIG,
+            "diff",
+            "--no-ext-diff",
+            "--no-color",
+            record.baseCommitSha,
+            "--",
+          ],
+          { timeout: GIT_SUMMARY_TIMEOUT_MS, maxBuffer: GIT_SUMMARY_MAX_BUFFER, env },
+        );
+        rawDiff = stdout;
+      } catch {
+        rawDiff = "";
+      }
+      const MAX_DIFF_CHARS = 64_000;
+      const cleaned = sanitizeSubagentSnapshotText(rawDiff.replace(/\0/gu, ""));
+      const scalars = Array.from(cleaned);
+      const truncated = scalars.length > MAX_DIFF_CHARS;
+      const diff = truncated
+        ? `${scalars.slice(0, MAX_DIFF_CHARS).join("")}\n... [diff truncated]`
+        : cleaned;
+      return { summary, diff, truncated };
+    },
   };
 }
 

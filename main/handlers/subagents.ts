@@ -1,5 +1,8 @@
+import { isSafeSubagentIdentifier } from "../../renderer/shared/subagent-runs.js";
 import { ipcMain, logger } from "../platform.js";
 import { chatStore } from "../services/chat-store.js";
+import { configStore } from "../services/config-store.js";
+import { persistedChatWorkspaceId } from "../services/chat-workspace-authority.js";
 import { llmClient } from "../services/llm-client.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import {
@@ -83,6 +86,60 @@ export function registerSubagentHandlers(): void {
       if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
       logger.error("subagents", "Could not manage private subagent control.", error);
       throw new Error("Aiden could not manage this subagent.");
+    }
+  });
+
+  ipcMain.handle("subagents:list", async (event, chatIdValue: unknown) => {
+    if (!subagentV2Enabled() || !backgroundSubagentMain.isAvailable()) return [];
+    const owner = rendererDocumentOwner(
+      event,
+      () => new Error("Subagent list requires the active application document."),
+    );
+    if (!isSafeSubagentIdentifier(chatIdValue)) {
+      throw new Error("Invalid subagent chat.");
+    }
+    try {
+      const chat = await chatStore.getWithImageReferences(chatIdValue);
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      if (!chat || chat.id !== chatIdValue) return [];
+      const workspaceId = persistedChatWorkspaceId(chat.workspaceId);
+      const snapshots = await backgroundSubagentMain.listSnapshotsForChat({
+        chatId: chat.id,
+        workspaceId,
+      });
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      return snapshots;
+    } catch (error) {
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      logger.error("subagents", "Could not list background subagents.", error);
+      throw new Error("Aiden could not load background subagents.");
+    }
+  });
+
+  ipcMain.handle("subagents:worktreeDiff", async (event, chatIdValue: unknown, runIdValue: unknown) => {
+    if (!subagentV2Enabled()) throw new Error("Subagent worktree diff is unavailable.");
+    const owner = rendererDocumentOwner(
+      event,
+      () => new Error("Subagent worktree diff requires the active application document."),
+    );
+    const { chatId, runId } = parseSubagentHistoryRequestIds(chatIdValue, runIdValue);
+    try {
+      const chat = await chatStore.getWithImageReferences(chatId);
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      if (!chat || chat.id !== chatId) throw new Error("Subagent chat is unavailable.");
+      const workspaceId = persistedChatWorkspaceId(chat.workspaceId);
+      const workspace = await configStore.getWorkspace(workspaceId);
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      if (!workspace || workspace.permission === "none") {
+        throw new Error("Subagent worktree diff is unavailable.");
+      }
+      const result = await backgroundSubagentMain.readWorktreeDiff({ chatId, workspaceId }, runId);
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      return result;
+    } catch (error) {
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      logger.error("subagents", "Could not read subagent worktree diff.", error);
+      throw new Error("Aiden could not load this worktree diff.");
     }
   });
 }

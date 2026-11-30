@@ -1642,4 +1642,19 @@ Contract revision 72 (`AIDEN_REMOTE_AGENT_BACKGROUND_CONTRACT_REVISION`) extends
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentBackground` (`capability: "agents:background-v1"` and a ready `agentRoster` carrying a live `execution: "background"` agent). Both iOS (`AidenRemoteChatAgentExecution`) and Android (`AidenChatAgentExecution`) decode the shared fixture strictly and reject unknown execution values.
 
+## Live delegated agent controls, revision 73 (`agents:control-v1`)
+
+Contract revision 73 (`AIDEN_REMOTE_AGENT_CONTROL_CONTRACT_REVISION`) lets paired devices steer active delegated agents, re-run finished agents with fresh authority, detach eligible active foreground helpers into the background, and discard retained dirty/committed managed worktrees with explicit confirmation.
+
+**Negotiation.** Desktop hosts and `aiden serve` hosts with wired subagent control list `agents:control-v1` in `serverCapabilities` for progress-capable devices and accept `POST /device/capabilities {accepts: ["agents:control-v1"]}` (returning `404 not_found` when agent controls are not wired). Pairing never issues it, and there is no `/server` feature token. Devices ask for it alone so hosts older than revision 73 do not reject other capabilities.
+
+**Routes & authorization.** Every endpoint requires `chat:write`, negotiated `agents:read`, and negotiated `agents:control-v1`, enforces chat write access (`runChatMutation`), resolves the target solely by its projection-minted public `agentId` against the chat's own roster, re-authorizes `agents:control-v1` (including `chat:write`, `agents:read`, and live device revocation) immediately before side effects, and returns the refreshed `ChatAgentRoster`. Desktop hosts expose all four routes below; headless `aiden serve` exposes `steer` and `discard-worktree` for background subagents (`retry` and `detach` return `404 not_found` on `aiden serve` where not wired):
+- `POST /chats/{chatId}/agents/{agentId}/steer` — body `{ "instruction": string }` (1–8,000 non-empty characters after `normalizeSubagentModelText` sanitization, no NUL bytes, exact keys, rejects forbidden wire keys). Requires an active V2 agent.
+- `POST /chats/{chatId}/agents/{agentId}/retry` — empty body or `{}`. Requires a terminal V2 agent; resolves fresh authority (`reusableAuthority: false`).
+- `POST /chats/{chatId}/agents/{agentId}/detach` — empty body or `{}`. Requires negotiated `agents:background-v1` and an active depth-1 fresh foreground V2 agent eligible for background detachment.
+- `POST /chats/{chatId}/agents/{agentId}/discard-worktree` — body `{ "confirmed": true }` (exact keys, literal `confirmed: true`). Requires negotiated `agents:worktrees` and a terminal V2 agent with a `retained_dirty` or `retained_commits` managed worktree owned by that run.
+
+**Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentControl` (`capability: "agents:control-v1"`, `steerRequest`, `discardWorktreeRequest`, and a ready `agentRoster`). Both iOS (`AidenRemoteClient.steerAgent`/`retryAgent`/`detachAgent`/`discardAgentWorktree`) and Android (`AidenRemoteClient.steerAgent`/`retryAgent`/`detachAgent`/`discardAgentWorktree`) negotiate `agents:control-v1` alone and validate request inputs before sending.
+
+
 

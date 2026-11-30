@@ -215,3 +215,53 @@ test("Bot-tagged chats in the Assistant workspace still report not found", async
   });
   await assert.rejects(assistantBot.authorize("device-1", "chat-1", "tasks:read"), notFound);
 });
+
+test("agents:control-v1 re-authorization enforces chat:write, agents:read, agents:control-v1, live revocation, and non-Bot chats", async () => {
+  const fullCaps = ["chat:read", "chat:write", "agents:read", "agents:control-v1"];
+  const allowed = fixture({
+    device: { capabilities: fullCaps, acceptsProgressCapabilities: true },
+  });
+  const ok = await allowed.authorize("device-1", "chat-1", "agents:control-v1");
+  assert.equal(ok.id, "chat-1");
+
+  // Missing chat:write -> 403 capability_denied
+  const noWrite = fixture({
+    device: {
+      capabilities: ["chat:read", "agents:read", "agents:control-v1"],
+      acceptsProgressCapabilities: true,
+    },
+  });
+  await assert.rejects(
+    noWrite.authorize("device-1", "chat-1", "agents:control-v1"),
+    /Progress access is unavailable/u,
+  );
+
+  // Missing agents:control-v1 -> 403 capability_denied
+  const noControl = fixture({
+    device: {
+      capabilities: ["chat:read", "chat:write", "agents:read"],
+      acceptsProgressCapabilities: true,
+    },
+  });
+  await assert.rejects(
+    noControl.authorize("device-1", "chat-1", "agents:control-v1"),
+    /Progress access is unavailable/u,
+  );
+
+  // Revoked device -> 403 credential_revoked
+  const revoked = fixture({
+    device: { capabilities: fullCaps, acceptsProgressCapabilities: true, revokedAt: 99 },
+  });
+  await assert.rejects(
+    revoked.authorize("device-1", "chat-1", "agents:control-v1"),
+    /no longer paired/u,
+  );
+
+  // Bot chat -> 404 not_found
+  const botChat = fixture({
+    device: { capabilities: [...fullCaps, "bot:read"], acceptsProgressCapabilities: true },
+    metadata: [{ ...meta, botId: "bot-1" }],
+    authorizeBot: async () => true,
+  });
+  await assert.rejects(botChat.authorize("device-1", "chat-1", "agents:control-v1"), notFound);
+});

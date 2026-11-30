@@ -48,6 +48,8 @@ export interface CliBackgroundSubagentsOptions {
   onNeedsAttention?: (run: BackgroundSubagentRunV2) => void | Promise<void>;
   onSnapshot?: (snapshot: SubagentRunSnapshotV2) => void;
   postNotice?: (post: AgentNoticePost) => Promise<AgentNoticeOutcome>;
+  retryBackgroundRun?: Parameters<typeof createBackgroundSubagentRuntimeV2>[0]["retryBackgroundRun"];
+  resumeBackgroundRun?: Parameters<typeof createBackgroundSubagentRuntimeV2>[0]["resumeBackgroundRun"];
 }
 
 function resolveCliNativeBinary(binaryName: string): string | undefined {
@@ -229,6 +231,7 @@ export function createCliBackgroundSubagents(
         }
       },
     });
+  let noticesRef: BackgroundSubagentNotices | undefined;
   const runtime = createBackgroundSubagentRuntimeV2({
     store,
     worktreeManager,
@@ -243,6 +246,9 @@ export function createCliBackgroundSubagents(
     onTerminal: options.onTerminal,
     onNeedsAttention: options.onNeedsAttention,
     onSnapshot: options.onSnapshot,
+    onStoppedByCaller: (scope, runId) => noticesRef?.markStoppedByCaller(scope, runId),
+    retryBackgroundRun: options.retryBackgroundRun,
+    resumeBackgroundRun: options.resumeBackgroundRun,
   });
 
   const notices = options.postNotice
@@ -269,6 +275,7 @@ export function createCliBackgroundSubagents(
         },
       })
     : undefined;
+  noticesRef = notices;
   if (notices) {
     runtime.onTerminal((run) => notices.onTerminal(run));
   }

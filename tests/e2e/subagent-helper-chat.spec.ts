@@ -16,6 +16,7 @@ test("a helper row in the chat card opens that helper's chat in the side panel",
       {
         name: "subagent",
         arguments: {
+          execution: "foreground",
           tasks: [{ role: "scout", label: "Read the notes", task: "E2E helper chat child task" }],
         },
       },

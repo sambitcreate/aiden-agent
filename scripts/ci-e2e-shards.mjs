@@ -96,6 +96,7 @@ export const FILE_SECONDS = Object.freeze({
   "settings-simulator-ssh-hosts.spec.ts": 16,
   "settings-unification.spec.ts": 156,
   "studio-foundation.spec.ts": 30,
+  "subagent-background.spec.ts": 18,
   "subagent-helper-chat.spec.ts": 14,
   "subagent-pill.spec.ts": 14,
   "svg-code-preview.spec.ts": 14,

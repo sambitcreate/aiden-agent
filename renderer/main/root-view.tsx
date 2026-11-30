@@ -17,6 +17,7 @@ import { aidenRemoteApi, appControlsApi } from "../lib/ipc";
 import * as React from "react";
 import { appApi, chatsApi, claimChatHandoff, localRunsApi, onNotification, quickChatApi, settingsApi, workspacesApi } from "../lib/ipc";
 import { parseSettingsSection, settingsLocation } from "../lib/settings-section";
+import { isSafeSubagentIdentifier } from "../shared/subagent-runs";
 import { consumePendingChatHandoff, notifyPendingChatHandoff } from "../lib/chat-handoff-bridge";
 import { seedComposerAttachments } from "../lib/composer-draft-store";
 import type { Attachment } from "../lib/types";
@@ -716,6 +717,7 @@ function RootContent() {
     navigate,
     navigationBlockedReason,
     openNewChatIn,
+    openSubagentForChat: environmentPanel.openSubagentForChat,
     queryClient,
   });
   latestNavRef.current = {
@@ -723,6 +725,7 @@ function RootContent() {
     navigate,
     navigationBlockedReason,
     openNewChatIn,
+    openSubagentForChat: environmentPanel.openSubagentForChat,
     queryClient,
   };
 
@@ -815,6 +818,32 @@ function RootContent() {
               consumePendingChatHandoff(targetChatId);
               acknowledge("blocked");
             },
+          );
+          return;
+        }
+        const subagentDeepLinkMatch = /^\/chat\/([^/?#]+)\?subagentRunId=([^&#]+)$/u.exec(
+          payload.path,
+        );
+        if (subagentDeepLinkMatch) {
+          let targetChatId = "";
+          let targetRunId = "";
+          try {
+            targetChatId = decodeURIComponent(subagentDeepLinkMatch[1]!);
+            targetRunId = decodeURIComponent(subagentDeepLinkMatch[2]!);
+          } catch {
+            acknowledge("blocked");
+            return;
+          }
+          if (!isSafeSubagentIdentifier(targetChatId) || !isSafeSubagentIdentifier(targetRunId)) {
+            acknowledge("blocked");
+            return;
+          }
+          void current.navigate({ to: "/chat/$chatId", params: { chatId: targetChatId } }).then(
+            () => {
+              latestNavRef.current.openSubagentForChat(targetChatId, targetRunId);
+              acknowledge("opened");
+            },
+            () => acknowledge("blocked"),
           );
           return;
         }

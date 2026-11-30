@@ -459,6 +459,20 @@
       "main/services/subagents/subagent-transcript",
       "renderer/shared/subagent-transcript"
     ],
+    "subagent-background.spec.ts": [
+      "main/handlers/subagents",
+      "main/services/chat-activity",
+      "main/services/subagents/",
+      "renderer/components/chat-sidebar",
+      "renderer/components/environment-panel",
+      "renderer/components/message-list",
+      "renderer/components/subagent-chips",
+      "renderer/components/subagent-composer-pill",
+      "renderer/components/subagent-helper-chat",
+      "renderer/components/subagents-panel",
+      "renderer/lib/subagent-view-state",
+      "renderer/shared/subagent-management-v2"
+    ],
     "subagent-pill.spec.ts": [
       "renderer/components/chat-top-bar",
       "renderer/components/message-list",

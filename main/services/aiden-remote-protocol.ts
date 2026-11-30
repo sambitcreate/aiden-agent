@@ -1,4 +1,6 @@
 import { parseChatInputSource } from "../../renderer/shared/chat-input-source.js";
+import { sanitizeSubagentSnapshotText } from "../../renderer/shared/subagent-safe-text.js";
+import { normalizeSubagentModelText } from "./subagents/model-text.js";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
 import { BOT_STARTER_INSTRUCTIONS } from "../../renderer/shared/bot-presets.js";
 import {
@@ -459,7 +461,17 @@ export const AIDEN_REMOTE_AGENT_WORKTREES_CONTRACT_REVISION = 71 as const;
  * never receive `execution`.
  */
 export const AIDEN_REMOTE_AGENT_BACKGROUND_CONTRACT_REVISION = 72 as const;
-export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_BACKGROUND_CONTRACT_REVISION;
+/**
+ * Contract revision 73 (`agents:control-v1`, an opt-in capability that pairs
+ * with `agents:read` and `chat:write`): paired devices can steer active
+ * delegated agents, retry terminal agents, detach eligible active foreground
+ * agents into the background, and discard retained dirty/committed worktrees
+ * with explicit `confirmed: true` confirmation through
+ * `POST /chats/{chatId}/agents/{agentId}/{steer,retry,detach,discard-worktree}`.
+ * All targets are addressed solely by projection-minted public `agentId`.
+ */
+export const AIDEN_REMOTE_AGENT_CONTROL_CONTRACT_REVISION = 73 as const;
+export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_AGENT_CONTROL_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
@@ -831,6 +843,16 @@ export const AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES = ["agents:worktrees"] as
 export const AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES = ["agents:background-v1"] as const;
 
 /**
+ * Contract revision 73: a device holding `agents:control-v1` (with
+ * `agents:read` and `chat:write`) may invoke live delegated agent control
+ * actions (`steer`, `retry`, `detach`, `discard-worktree`). Opt-in only;
+ * pairing never issues it.
+ */
+export const AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES = ["agents:control-v1"] as const;
+
+export const AIDEN_REMOTE_AGENT_STEER_MAX_CHARS = 8_000 as const;
+
+/**
  * Every opt-in a paired device may persist. Each changes what a device is
  * shown; `chat:jobs` also opens its two routes, which still need the chat
  * grant (`chat:read`, `chat:write`); `attachments:raw` opens a second body
@@ -854,6 +876,7 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -891,6 +914,7 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability =
@@ -932,6 +956,7 @@ export const AIDEN_REMOTE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteCapability = (typeof AIDEN_REMOTE_CAPABILITIES)[number];
@@ -2646,6 +2671,8 @@ export interface AidenRemoteContractFixture {
   agentWorktrees?: AidenRemoteAgentWorktreesFixture;
   /** Revision 72 (`agents:background-v1`): a roster with background execution and a completion notice projection. */
   agentBackground?: AidenRemoteAgentBackgroundFixture;
+  /** Revision 73 (`agents:control-v1`): steer & discard-worktree request bodies and resulting roster. */
+  agentControl?: AidenRemoteAgentControlFixture;
   taskProgress: AidenRemoteChatTaskProgress;
   agentRoster: AidenRemoteChatAgentRoster;
   agentInterrupt: AidenRemoteChatAgentInterruptFixture;
@@ -8972,6 +8999,15 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     }
     agentBackground = parseAgentBackgroundFixture(value.agentBackground);
   }
+  let agentControl: AidenRemoteAgentControlFixture | undefined;
+  if (value.agentControl !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_AGENT_CONTROL_CONTRACT_REVISION) {
+      throw new Error(
+        `Agent control fixtures require contract revision ${AIDEN_REMOTE_AGENT_CONTROL_CONTRACT_REVISION}.`,
+      );
+    }
+    agentControl = parseAgentControlFixture(value.agentControl);
+  }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {
     if (contractRevision < AIDEN_REMOTE_VOICE_INPUT_CONTRACT_REVISION) {
@@ -9127,6 +9163,7 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     ...(agentSlider ? { agentSlider } : {}),
     ...(agentWorktrees ? { agentWorktrees } : {}),
     ...(agentBackground ? { agentBackground } : {}),
+    ...(agentControl ? { agentControl } : {}),
   };
 }
 
@@ -9345,6 +9382,105 @@ function parseAgentBackgroundFixture(value: unknown): AidenRemoteAgentBackground
   }
   return {
     capability: AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES[0],
+    agentRoster,
+  };
+}
+
+export interface AidenRemoteAgentSteerRequest {
+  instruction: string;
+}
+
+export interface AidenRemoteAgentDiscardWorktreeRequest {
+  confirmed: true;
+}
+
+export function parseAidenRemoteAgentSteerRequest(
+  value: unknown,
+  label = "Agent steer request",
+): AidenRemoteAgentSteerRequest {
+  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
+  for (const key of Object.keys(value)) {
+    if (AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS.has(key)) {
+      throw new Error(`${label} contains a forbidden wire field.`);
+    }
+  }
+  assertExactKeys(value, ["instruction"], label);
+  const instruction = value.instruction;
+  if (
+    typeof instruction !== "string" ||
+    instruction.length > AIDEN_REMOTE_AGENT_STEER_MAX_CHARS ||
+    instruction.includes("\0")
+  ) {
+    throw new Error(
+      `${label} instruction must be 1..${AIDEN_REMOTE_AGENT_STEER_MAX_CHARS} non-empty characters.`,
+    );
+  }
+  const normalized = normalizeSubagentModelText(instruction);
+  if (
+    normalized.trim().length === 0 ||
+    sanitizeSubagentSnapshotText(normalized).trim().length === 0 ||
+    normalized.length > AIDEN_REMOTE_AGENT_STEER_MAX_CHARS
+  ) {
+    throw new Error(
+      `${label} instruction must be 1..${AIDEN_REMOTE_AGENT_STEER_MAX_CHARS} non-empty characters.`,
+    );
+  }
+  return { instruction: normalized };
+}
+
+export function parseAidenRemoteAgentDiscardWorktreeRequest(
+  value: unknown,
+  label = "Agent discard worktree request",
+): AidenRemoteAgentDiscardWorktreeRequest {
+  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
+  for (const key of Object.keys(value)) {
+    if (AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS.has(key)) {
+      throw new Error(`${label} contains a forbidden wire field.`);
+    }
+  }
+  assertExactKeys(value, ["confirmed"], label);
+  if (value.confirmed !== true) {
+    throw new Error(`${label} requires confirmed: true.`);
+  }
+  return { confirmed: true };
+}
+
+export interface AidenRemoteAgentControlFixture {
+  capability: (typeof AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES)[number];
+  steerRequest: AidenRemoteAgentSteerRequest;
+  discardWorktreeRequest: AidenRemoteAgentDiscardWorktreeRequest;
+  agentRoster: AidenRemoteChatAgentRoster;
+}
+
+function parseAgentControlFixture(value: unknown): AidenRemoteAgentControlFixture {
+  const section = requiredFixtureRecord(value, "Agent control fixture", [
+    "capability",
+    "steerRequest",
+    "discardWorktreeRequest",
+    "agentRoster",
+  ]);
+  if (section.capability !== AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES[0]) {
+    throw new Error("Agent control fixture must name agents:control-v1.");
+  }
+  const steerRequest = parseAidenRemoteAgentSteerRequest(
+    section.steerRequest,
+    "Agent control fixture steerRequest",
+  );
+  const discardWorktreeRequest = parseAidenRemoteAgentDiscardWorktreeRequest(
+    section.discardWorktreeRequest,
+    "Agent control fixture discardWorktreeRequest",
+  );
+  const agentRoster = parseAidenRemoteChatAgentRoster(
+    section.agentRoster,
+    "Agent control fixture roster",
+  );
+  if (agentRoster.availability !== "ready" || agentRoster.agents.length === 0) {
+    throw new Error("Agent control fixture roster must be ready with at least one agent.");
+  }
+  return {
+    capability: AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES[0],
+    steerRequest,
+    discardWorktreeRequest,
     agentRoster,
   };
 }

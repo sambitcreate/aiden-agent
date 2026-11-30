@@ -629,6 +629,65 @@ async function fixture(options: {
                     agents: [],
                   };
                 },
+                supportsAgentControl: true,
+                steerAgent: async (
+                  deviceId: string,
+                  chatId: string,
+                  agentId: string,
+                  instruction: string,
+                ) => {
+                  calls.push(`agent-steer:${deviceId}:${chatId}:${agentId}:${instruction}`);
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 6,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
+                retryAgent: async (deviceId: string, chatId: string, agentId: string) => {
+                  calls.push(`agent-retry:${deviceId}:${chatId}:${agentId}`);
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 7,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
+                detachAgent: async (deviceId: string, chatId: string, agentId: string) => {
+                  calls.push(`agent-detach:${deviceId}:${chatId}:${agentId}`);
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 8,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
+                discardAgentWorktree: async (
+                  deviceId: string,
+                  chatId: string,
+                  agentId: string,
+                  confirmed: true,
+                ) => {
+                  calls.push(`agent-discard:${deviceId}:${chatId}:${agentId}:${String(confirmed)}`);
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 9,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
               }),
           openEvents: async (_deviceId, chatId, grants, after, response) => {
             calls.push(`progress-events:${chatId}:${after}:${[...grants].join(",")}`);
@@ -7998,5 +8057,149 @@ test("revision 72: agents:background-v1 is offered only with agents:read and gat
     );
   } finally {
     await withAgents.close();
+  }
+});
+
+test("revision 73: agents:control-v1 gates steer, retry, detach, and confirmed discard-worktree routes", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+
+  // Without agents:control-v1 grant -> 403.
+  const withoutGrant = await fixture({
+    capabilities: ["server:read", "chat:read", "chat:write", "agents:read"],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const denied = await fetch(`${withoutGrant.base}/chats/chat-1/agents/agent-1/steer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ instruction: "Focus on tests" }),
+    });
+    assert.equal(denied.status, 403);
+  } finally {
+    await withoutGrant.close();
+  }
+
+  // With agents:control-v1 but missing display capabilities -> 403 on detach and discard-worktree.
+  const withoutDisplayCaps = await fixture({
+    capabilities: ["server:read", "chat:read", "chat:write", "agents:read", "agents:control-v1"],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const deniedDetach = await fetch(`${withoutDisplayCaps.base}/chats/chat-1/agents/agent-1/detach`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(deniedDetach.status, 403);
+    const deniedDiscard = await fetch(
+      `${withoutDisplayCaps.base}/chats/chat-1/agents/agent-1/discard-worktree`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ confirmed: true }),
+      },
+    );
+    assert.equal(deniedDiscard.status, 403);
+  } finally {
+    await withoutDisplayCaps.close();
+  }
+
+  // With agents:control-v1 grant -> strict body checks and 200 routing.
+  const withControl = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "chat:write",
+      "agents:read",
+      "agents:worktrees",
+      "agents:background-v1",
+      "agents:control-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withControl.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:control-v1"), true);
+
+    const badSteer = await fetch(`${withControl.base}/chats/chat-1/agents/agent-1/steer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ instruction: "hi", runId: "forbidden" }),
+    });
+    assert.equal(badSteer.status, 400);
+
+    // Bidi/control-only steer instruction fails at request parsing with 400 (never 409).
+    const bidiOnlySteer = await fetch(`${withControl.base}/chats/chat-1/agents/agent-1/steer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ instruction: "\u202e\u200b" }),
+    });
+    assert.equal(bidiOnlySteer.status, 400);
+
+    const okSteer = await fetch(`${withControl.base}/chats/chat-1/agents/agent-1/steer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ instruction: "Focus on tests" }),
+    });
+    assert.equal(okSteer.status, 200);
+
+    const okRetry = await fetch(`${withControl.base}/chats/chat-1/agents/agent-1/retry`, {
+      method: "POST",
+      headers: {
+        authorization: headers.authorization,
+        "aiden-protocol-version": "1",
+      },
+    });
+    assert.equal(okRetry.status, 200);
+
+    const okDetach = await fetch(`${withControl.base}/chats/chat-1/agents/agent-1/detach`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(okDetach.status, 200);
+
+    const unconfirmedDiscard = await fetch(
+      `${withControl.base}/chats/chat-1/agents/agent-1/discard-worktree`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ confirmed: false }),
+      },
+    );
+    assert.equal(unconfirmedDiscard.status, 400);
+
+    const okDiscard = await fetch(
+      `${withControl.base}/chats/chat-1/agents/agent-1/discard-worktree`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ confirmed: true }),
+      },
+    );
+    assert.equal(okDiscard.status, 200);
+
+    assert.equal(
+      withControl.calls.includes("agent-steer:device-authorized-12345678:chat-1:agent-1:Focus on tests"),
+      true,
+    );
+    assert.equal(
+      withControl.calls.includes("agent-retry:device-authorized-12345678:chat-1:agent-1"),
+      true,
+    );
+    assert.equal(
+      withControl.calls.includes("agent-detach:device-authorized-12345678:chat-1:agent-1"),
+      true,
+    );
+    assert.equal(
+      withControl.calls.includes("agent-discard:device-authorized-12345678:chat-1:agent-1:true"),
+      true,
+    );
+  } finally {
+    await withControl.close();
   }
 });

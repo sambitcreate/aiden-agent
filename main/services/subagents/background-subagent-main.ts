@@ -1,4 +1,8 @@
+import { BrowserWindow, Notification } from "electron";
+import { isSubagentRunStateTerminal } from "../../../renderer/shared/subagent-runs.js";
 import { ipcMain, logger } from "../../platform.js";
+import { requestAppPath } from "../app-navigation.js";
+import { chatActivityRegistry } from "../chat-activity.js";
 import { chatProgressEvents } from "../chat-progress-events.js";
 import { chatStore } from "../chat-store.js";
 import { configStore } from "../config-store.js";
@@ -6,17 +10,25 @@ import { ensureUserDataDir } from "../data-store.js";
 import { gitInvalidateWorktreeDisplayCache } from "../git.js";
 import { assertManagedWorktreeAdmission } from "../managed-worktree-admission.js";
 import { resolveModelRuntime } from "../model-runtime.js";
+import { createBackgroundRetryResumeAdapter } from "./background-retry-resume-v2.js";
 import { createBackgroundSubagentRuntimeV2 } from "./background-subagent-runtime-core.js";
 import { BackgroundSubagentNotices } from "./background-subagent-notices.js";
 import { subagentRuntimeRegistry } from "./child-agent-runtime.js";
-import { subagentChildWriteEnabled } from "./feature-flag.js";
+import {
+  subagentChildShellEnabled,
+  subagentChildWriteEnabled,
+  subagentWorktreeEnabled,
+} from "./feature-flag.js";
 import { runProductionSubagentChild } from "./subagent-child-runtime.js";
 import { subagentControlMainV2 } from "./subagent-control-main.js";
 import { resolveSubagentFileMutatorBinary } from "./subagent-file-mutator-io.js";
+import { resolveSubagentShellRunnerBinary } from "./subagent-shell-runner-io.js";
+import { createSubagentNotificationService } from "./subagent-notifications.js";
 import { createSubagentRetryPreparationAdapterV2 } from "./subagent-retry-v2.js";
 import { subagentRunStore, subagentTranscriptStore } from "./subagent-run-store.js";
 import { createSubagentTranscriptFactory } from "./subagent-transcript-store.js";
 import { createSubagentWorktreeManager } from "./subagent-worktree-manager.js";
+import { workspaceOperationRegistry } from "../workspace-operation-registry.js";
 
 export const subagentWorktreeManagerMain = createSubagentWorktreeManager({
   resolveWorktreeRoot: () => ensureUserDataDir("subagent-worktrees"),
@@ -38,6 +50,44 @@ export const subagentWorktreeManagerMain = createSubagentWorktreeManager({
   },
 });
 
+export const subagentNotificationsMain = createSubagentNotificationService({
+  isSupported: () => Notification.isSupported(),
+  isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
+  chatExists: async (chatId) => Boolean(await chatStore.getMeta(chatId)),
+  create: (options) => new Notification(options),
+  openPath: async (targetPath) => {
+    await requestAppPath(targetPath);
+  },
+  onError: (stage) => {
+    logger.warn("subagents", `Background subagent notification ${stage} failed.`);
+  },
+});
+
+const backgroundRetryResumeMain = createBackgroundRetryResumeAdapter({
+  getChat: (chatId) => chatStore.get(chatId),
+  getWorkspace: (workspaceId) => configStore.getWorkspace(workspaceId),
+  validateWorkspace: assertManagedWorktreeAdmission,
+  resolveRuntime: (providerId, modelId, chatId) =>
+    resolveModelRuntime(providerId, modelId, undefined, chatId),
+  readPriorTranscript: async (chatId, runId) => {
+    const transcript = await subagentTranscriptStore.read(chatId, runId);
+    if (!transcript) return undefined;
+    return transcript.entries
+      .map((entry) => (entry.kind === "task" ? `Task: ${entry.text}` : entry.text))
+      .filter(Boolean)
+      .join("\n\n");
+  },
+  worktreeManager: subagentWorktreeManagerMain,
+  launch: (input) => backgroundSubagentMain.launch(input),
+  fileMutatorBinary: resolveSubagentFileMutatorBinary(),
+  shellBinary: resolveSubagentShellRunnerBinary(),
+  store: subagentRunStore,
+  workspaceOperationRegistry,
+  writeEnabled: subagentChildWriteEnabled,
+  shellEnabled: subagentChildShellEnabled,
+  worktreeEnabled: subagentWorktreeEnabled,
+});
+
 /**
  * Production Electron main-process singleton for background subagent runs.
  * Owns app-lifetime reconciliation, live child execution, transcript capture,
@@ -54,17 +104,28 @@ export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
     },
   }),
   abortChatChildren: (chatId) => {
+    chatActivityRegistry.settleBackgroundSubagentsForChat(chatId);
     subagentRuntimeRegistry.abortChat(chatId);
   },
   abortWorkspaceChildren: (workspaceId) => {
     subagentRuntimeRegistry.abortWorkspace(workspaceId);
   },
+  onStoppedByCaller: (scope, runId) =>
+    backgroundSubagentNoticesMain.markStoppedByCaller(scope, runId),
+  retryBackgroundRun: (input) => backgroundRetryResumeMain.retry(input),
+  resumeBackgroundRun: (input) => backgroundRetryResumeMain.resume(input),
   onSnapshot: (snapshot) => {
+    if (isSubagentRunStateTerminal(snapshot.state)) {
+      chatActivityRegistry.settleBackgroundSubagent(snapshot.runId);
+    } else {
+      chatActivityRegistry.beginBackgroundSubagent(snapshot.runId, snapshot.chatId);
+    }
     ipcMain.broadcast("chat:subagents", {
       streamId: snapshot.generationId,
       snapshot,
     });
     chatProgressEvents.changed(snapshot.chatId);
+    subagentNotificationsMain.notify(snapshot);
   },
 });
 
@@ -112,6 +173,41 @@ export function installBackgroundSubagentMainControls(): void {
     trackedRun: (runId) => backgroundSubagentMain.trackedRun(runId),
     executeForChat: (scope, request) => backgroundSubagentMain.manageForChat(scope, request),
     stopForChat: (scope, runId) => backgroundSubagentMain.stopForChat(scope, runId),
+  });
+  subagentControlMainV2.installForegroundWorktreeDiscard(async ({ scope, runId, confirmed }) => {
+    const existing = (await subagentRunStore.getWithEffectActivity(runId, scope.chatId))?.snapshot;
+    if (
+      !existing ||
+      existing.version !== 2 ||
+      existing.execution !== "foreground" ||
+      existing.chatId !== scope.chatId ||
+      existing.workspaceId !== scope.workspaceId ||
+      !isSubagentRunStateTerminal(existing.state)
+    ) {
+      throw new Error("Only terminal foreground subagent runs in this chat can discard a worktree.");
+    }
+    const record = await subagentWorktreeManagerMain.getRecord(runId);
+    if (!record || record.chatId !== scope.chatId || record.workspaceId !== scope.workspaceId) {
+      throw new Error("No managed worktree is owned by this subagent run.");
+    }
+    const worktreeSummary = await subagentWorktreeManagerMain.discardWorktree({
+      runId,
+      chatId: scope.chatId,
+      workspaceId: scope.workspaceId,
+      confirmed,
+    });
+    const updated = {
+      ...existing,
+      revision: existing.revision + 1,
+      worktreeSummary,
+    };
+    await subagentRunStore.upsert(updated);
+    ipcMain.broadcast("chat:subagents", {
+      streamId: updated.generationId,
+      snapshot: updated,
+    });
+    chatProgressEvents.changed(updated.chatId);
+    return { snapshot: updated, worktreeSummary };
   });
   subagentControlMainV2.installRetryPreparation(
     createSubagentRetryPreparationAdapterV2({

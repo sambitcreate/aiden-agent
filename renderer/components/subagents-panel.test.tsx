@@ -2928,7 +2928,6 @@ test("detail and panel preserve bounded rendering and navigation contracts", () 
   assert.match(panelSource, /detailError\?: string \| null/u);
   assert.match(panelSource, /onRetryDetail\?: \(runId: string\) => void/u);
   assert.match(panelSource, /onStopRun\?: \(run: SubagentRunSnapshot\)/u);
-  assert.doesNotMatch(panelSource, /onRetryRun\?: \(run: SubagentRunSnapshot\)/u);
   assert.match(
     panelSource,
     /onDetailAnnouncement\?: \(ownerKey: string, message: string\) => void/u,

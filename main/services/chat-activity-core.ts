@@ -21,6 +21,8 @@ interface AttentionEntry {
 export class ChatActivityRegistry {
   private readonly streamChatIds = new Map<string, string>();
   private readonly activeStreamCounts = new Map<string, number>();
+  private readonly backgroundRunChatIds = new Map<string, string>();
+  private readonly activeBackgroundRunCounts = new Map<string, number>();
   private readonly attention = new Map<string, AttentionEntry>();
   private revision = 0;
 
@@ -56,6 +58,45 @@ export class ChatActivityRegistry {
     }
     this.activeStreamCounts.delete(chatId);
     this.publish();
+  }
+
+  /** Record a background subagent run working on an otherwise idle chat. */
+  beginBackgroundSubagent(runId: string, chatId: string): void {
+    const existingChatId = this.backgroundRunChatIds.get(runId);
+    if (existingChatId === chatId) return;
+    if (existingChatId !== undefined) this.settleBackgroundSubagent(runId);
+    this.backgroundRunChatIds.set(runId, chatId);
+    const count = this.activeBackgroundRunCounts.get(chatId) ?? 0;
+    this.activeBackgroundRunCounts.set(chatId, count + 1);
+    if (count === 0) this.publish();
+  }
+
+  /** Clear a background subagent run once it reaches a terminal state. */
+  settleBackgroundSubagent(runId: string): void {
+    const chatId = this.backgroundRunChatIds.get(runId);
+    if (chatId === undefined) return;
+    this.backgroundRunChatIds.delete(runId);
+    const count = this.activeBackgroundRunCounts.get(chatId) ?? 0;
+    if (count > 1) {
+      this.activeBackgroundRunCounts.set(chatId, count - 1);
+      return;
+    }
+    this.activeBackgroundRunCounts.delete(chatId);
+    this.publish();
+  }
+
+  /** Clear all background subagent activity for a deleted chat. */
+  settleBackgroundSubagentsForChat(chatId: string): void {
+    let removed = false;
+    for (const [runId, trackedChatId] of this.backgroundRunChatIds) {
+      if (trackedChatId === chatId) {
+        this.backgroundRunChatIds.delete(runId);
+        removed = true;
+      }
+    }
+    if (this.activeBackgroundRunCounts.delete(chatId) || removed) {
+      this.publish();
+    }
   }
 
   /** Record a prompt that is now waiting on the user. */
@@ -95,6 +136,9 @@ export class ChatActivityRegistry {
     return {
       revision: this.revision,
       activeChatIds: [...this.activeStreamCounts.keys()],
+      ...(this.activeBackgroundRunCounts.size > 0
+        ? { backgroundSubagentChatIds: [...this.activeBackgroundRunCounts.keys()] }
+        : {}),
       ...(approval.size > 0 ? { approvalChatIds: [...approval] } : {}),
       ...(input.size > 0 ? { inputChatIds: [...input] } : {}),
     };

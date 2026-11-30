@@ -13,6 +13,7 @@ import {
 import {
   type SubagentRunSnapshotV2,
   type SubagentRunStateV2,
+  type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
 
 const TERMINAL_STATES = new Set<SubagentRunStateV2>([
@@ -97,13 +98,37 @@ export interface SubagentControlMainOptionsV2 {
  * lifecycle registers document ownership once; IPC callers can only present a
  * run ID and chat ID, never an authority revision or owner tuple.
  */
+export type SubagentDetachHandlerV2 = (
+  runId: string,
+) => Promise<{
+  readonly sourceSnapshot: SubagentRunSnapshotV2;
+  readonly snapshot: SubagentRunSnapshotV2;
+}>;
+
+export type SubagentForegroundWorktreeDiscardHandlerV2 = (input: {
+  readonly scope: Omit<SubagentControlDocumentScopeV2, "ownerDocumentId">;
+  readonly runId: string;
+  readonly confirmed: true;
+}) => Promise<{
+  readonly snapshot: SubagentRunSnapshotV2;
+  readonly worktreeSummary: SubagentWorktreeSummary;
+}>;
+
+interface DetachRegistration {
+  readonly chatId: string;
+  readonly workspaceId: string;
+  readonly detach: SubagentDetachHandlerV2;
+}
+
 export class SubagentControlMainV2 {
   private readonly registry: SubagentControlRegistryV2;
   private readonly bindings = new Map<string, ControlBinding>();
   private readonly maxRecords: number;
   private readonly pendingRetrySettlements = new Map<string, PendingRetrySettlement>();
+  private readonly detachHandlers = new Set<DetachRegistration>();
   private retryPreparation?: SubagentRetryPreparationAdapterV2;
   private backgroundControl?: SubagentBackgroundControlDelegateV2;
+  private foregroundWorktreeDiscard?: SubagentForegroundWorktreeDiscardHandlerV2;
 
   constructor(options: SubagentControlMainOptionsV2 = {}) {
     this.maxRecords = options.maxRecords ?? MAX_SUBAGENT_CONTROL_RECORDS;
@@ -146,6 +171,35 @@ export class SubagentControlMainV2 {
     this.backgroundControl = delegate;
     return () => {
       if (this.backgroundControl === delegate) this.backgroundControl = undefined;
+    };
+  }
+
+  installForegroundWorktreeDiscard(
+    handler: SubagentForegroundWorktreeDiscardHandlerV2,
+  ): () => void {
+    if (this.foregroundWorktreeDiscard) {
+      throw new Error("Subagent foreground worktree discard is already installed.");
+    }
+    this.foregroundWorktreeDiscard = handler;
+    return () => {
+      if (this.foregroundWorktreeDiscard === handler) {
+        this.foregroundWorktreeDiscard = undefined;
+      }
+    };
+  }
+
+  registerDetachHandler(
+    scope: Omit<SubagentControlDocumentScopeV2, "ownerDocumentId">,
+    detach: SubagentDetachHandlerV2,
+  ): () => void {
+    const entry: DetachRegistration = {
+      chatId: scope.chatId,
+      workspaceId: scope.workspaceId,
+      detach,
+    };
+    this.detachHandlers.add(entry);
+    return () => {
+      this.detachHandlers.delete(entry);
     };
   }
 
@@ -281,6 +335,45 @@ export class SubagentControlMainV2 {
     return this.backgroundControl?.stopForChat(scope, runId);
   }
 
+  /**
+   * Trusted main-process management entry for callers that already authorized
+   * the chat through their own boundary (such as Aiden Remote `agents:control-v1`).
+   * Keeps `ownerDocumentId` and `authorityRevision` private to this registry.
+   */
+  async executeForChat(
+    scope: Omit<SubagentControlDocumentScopeV2, "ownerDocumentId">,
+    value: SubagentManagementRequestV2 | unknown,
+  ): Promise<SubagentManagementResultV2> {
+    const request = parseSubagentManagementRequestV2(value);
+    const binding = this.bindings.get(request.runId);
+    if (binding) {
+      if (binding.chatId !== scope.chatId || binding.workspaceId !== scope.workspaceId) {
+        throw new Error("Subagent control authority does not match.");
+      }
+      return this.executeForDocument(
+        { ...scope, ownerDocumentId: binding.ownerDocumentId },
+        request,
+      );
+    }
+    if (this.backgroundControl && (await this.backgroundControl.hasRun(request.runId))) {
+      return this.backgroundControl.executeForChat(scope, request);
+    }
+    if (request.action === "discard_worktree" && this.foregroundWorktreeDiscard) {
+      const discarded = await this.foregroundWorktreeDiscard({
+        scope,
+        runId: request.runId,
+        confirmed: request.confirmed,
+      });
+      return {
+        version: 2,
+        action: "discard_worktree",
+        snapshot: discarded.snapshot,
+        worktreeSummary: discarded.worktreeSummary,
+      };
+    }
+    throw new Error("Subagent control authority does not match.");
+  }
+
   async executeForDocument(
     scope: SubagentControlDocumentScopeV2,
     value: SubagentManagementRequestV2 | unknown,
@@ -297,6 +390,19 @@ export class SubagentControlMainV2 {
           request,
         );
       }
+      if (request.action === "discard_worktree" && this.foregroundWorktreeDiscard) {
+        const discarded = await this.foregroundWorktreeDiscard({
+          scope: { chatId: scope.chatId, workspaceId: scope.workspaceId },
+          runId: request.runId,
+          confirmed: request.confirmed,
+        });
+        return {
+          version: 2,
+          action: "discard_worktree",
+          snapshot: discarded.snapshot,
+          worktreeSummary: discarded.worktreeSummary,
+        };
+      }
       throw new Error("Subagent control authority does not match.");
     }
     if (
@@ -305,6 +411,82 @@ export class SubagentControlMainV2 {
       binding.ownerDocumentId !== scope.ownerDocumentId
     ) {
       throw new Error("Subagent control authority does not match.");
+    }
+    if (request.action === "detach") {
+      if (binding.terminal) {
+        throw new Error("Only an active foreground subagent can be detached.");
+      }
+      const handlers = [...this.detachHandlers].filter(
+        (entry) => entry.chatId === scope.chatId && entry.workspaceId === scope.workspaceId,
+      );
+      if (handlers.length === 0) {
+        throw new Error("No active foreground detach bridge is available for this chat.");
+      }
+      let lastError: unknown;
+      for (const handler of handlers) {
+        try {
+          const detached = await handler.detach(request.runId);
+          return {
+            version: 2,
+            action: "detach",
+            sourceSnapshot: detached.sourceSnapshot,
+            snapshot: detached.snapshot,
+          };
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      throw lastError instanceof Error
+        ? lastError
+        : new Error("Could not detach this foreground subagent.");
+    }
+    if (request.action === "discard_worktree") {
+      if (!binding.terminal) {
+        throw new Error("Cannot discard the worktree of an active subagent run.");
+      }
+      if (!this.foregroundWorktreeDiscard) {
+        throw new Error("Subagent worktree discard is unavailable.");
+      }
+      await binding.settle();
+      const owner = {
+        chatId: binding.chatId,
+        workspaceId: binding.workspaceId,
+        ownerDocumentId: binding.ownerDocumentId,
+        authorityRevision: binding.authorityRevision,
+      };
+      const live = binding.currentSnapshot?.();
+      const registered = this.registry.status(owner, request.runId);
+      if (live && live.revision > registered.revision) {
+        this.registry.update(owner, live);
+      }
+      const discarded = await this.foregroundWorktreeDiscard({
+        scope: { chatId: scope.chatId, workspaceId: scope.workspaceId },
+        runId: request.runId,
+        confirmed: request.confirmed,
+      });
+      const currentRegistered = this.registry.status(owner, request.runId);
+      const synchronizedSnapshot =
+        discarded.snapshot.revision > currentRegistered.revision
+          ? discarded.snapshot
+          : {
+              ...discarded.snapshot,
+              revision: currentRegistered.revision + 1,
+              updatedAt: currentRegistered.updatedAt,
+            };
+      const updated = this.registry.recordWorktreeDiscarded(owner, synchronizedSnapshot);
+      this.remember(
+        updated,
+        binding.ownerDocumentId,
+        binding.settle,
+        binding.currentSnapshot,
+      );
+      await binding.settle();
+      return {
+        version: 2,
+        action: "discard_worktree",
+        snapshot: updated,
+        worktreeSummary: discarded.worktreeSummary,
+      };
     }
     try {
       // Drain already-published child telemetry before deriving a control

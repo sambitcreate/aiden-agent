@@ -1591,7 +1591,7 @@ final class AidenRemoteClient: @unchecked Sendable {
             .botWatches, .botOpenWork, .botRoutineModels, .botPeers,
             .botMessaging, .botAccessRequests, .botPlans, .botAllowed,
             .appControlsRead, .appControlsRespond, .scheduleCards, .chatJobs, .attachmentsRaw, .chatNewWorktree,
-            .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider, .agentsWorktrees, .agentsBackgroundV1,
+            .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider, .agentsWorktrees, .agentsBackgroundV1, .agentsControlV1,
         ]).union(AidenRemoteCapability.botUX)
         guard !accepts.isEmpty,
               Set(accepts).count == accepts.count,
@@ -1663,6 +1663,86 @@ final class AidenRemoteClient: @unchecked Sendable {
         let value: AidenRemoteChatAgentRoster = try await send(
             method: "POST",
             path: ["chats", chatId, "agents", agentId, "interrupt"]
+        )
+        guard value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        return value
+    }
+
+    private struct AgentSteerRequest: Encodable {
+        let instruction: String
+    }
+
+    private struct AgentDiscardWorktreeRequest: Encodable {
+        let confirmed: Bool
+    }
+
+    /// Revision 73 (`agents:control-v1`): deliver steering guidance to an active delegated agent.
+    func steerAgent(
+        chatId: String,
+        agentId: String,
+        instruction: String
+    ) async throws -> AidenRemoteChatAgentRoster {
+        guard agentId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
+              !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              instruction.count <= 8_000,
+              !instruction.contains("\u{0}") else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let value: AidenRemoteChatAgentRoster = try await send(
+            method: "POST",
+            path: ["chats", chatId, "agents", agentId, "steer"],
+            body: AgentSteerRequest(instruction: instruction)
+        )
+        guard value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        return value
+    }
+
+    /// Revision 73 (`agents:control-v1`): re-run a finished delegated agent with freshly resolved authority.
+    func retryAgent(
+        chatId: String,
+        agentId: String
+    ) async throws -> AidenRemoteChatAgentRoster {
+        guard agentId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let value: AidenRemoteChatAgentRoster = try await send(
+            method: "POST",
+            path: ["chats", chatId, "agents", agentId, "retry"]
+        )
+        guard value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        return value
+    }
+
+    /// Revision 73 (`agents:control-v1`): detach an eligible active foreground agent into the background.
+    func detachAgent(
+        chatId: String,
+        agentId: String
+    ) async throws -> AidenRemoteChatAgentRoster {
+        guard agentId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let value: AidenRemoteChatAgentRoster = try await send(
+            method: "POST",
+            path: ["chats", chatId, "agents", agentId, "detach"]
+        )
+        guard value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        return value
+    }
+
+    /// Revision 73 (`agents:control-v1`): discard a terminal agent's retained managed worktree after confirmation.
+    func discardAgentWorktree(
+        chatId: String,
+        agentId: String,
+        confirmed: Bool
+    ) async throws -> AidenRemoteChatAgentRoster {
+        guard confirmed,
+              agentId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let value: AidenRemoteChatAgentRoster = try await send(
+            method: "POST",
+            path: ["chats", chatId, "agents", agentId, "discard-worktree"],
+            body: AgentDiscardWorktreeRequest(confirmed: true)
         )
         guard value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
         return value

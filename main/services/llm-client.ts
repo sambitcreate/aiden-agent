@@ -418,6 +418,7 @@ import {
 import { productionSubagentMcpMutationHost } from "./subagents/subagent-mcp-mutation-production.js";
 import { resolveSubagentShellRunnerBinary } from "./subagents/subagent-shell-runner-io.js";
 import {
+  adaptSubagentRunSnapshotV2ToV1,
   isSafeSubagentIdentifier,
   subagentMessageReference,
 } from "../../renderer/shared/subagent-runs.js";
@@ -3470,6 +3471,7 @@ async function prepareGeneration(
     /** The folder is the hidden one behind a No workspace chat. */
     noWorkspace: workspace?.noWorkspace === true,
     subagentSupervisor,
+    subagentBackgroundBridge,
     showLocalModelReasoning: settings.showLocalModelReasoning,
     compactionEngine: compactionEngineFrom(settings.compactionEngine),
     compactionModelOverrides: settings.compactionModelOverrides,
@@ -3885,6 +3887,7 @@ export const llmClient = {
       workspaceId,
       noWorkspace,
       subagentSupervisor,
+      subagentBackgroundBridge,
       showLocalModelReasoning,
       compactionEngine,
       compactionModelOverrides,
@@ -3907,6 +3910,13 @@ export const llmClient = {
       isConnectorTool: (name: string) => [...tools, ...lateMcpDiscovery.tools()]
         .some((tool) => tool.name === name && mcpAgentToolIdentity(tool) !== undefined),
     };
+    const unregisterSubagentDetach =
+      subagentBackgroundBridge && workspaceId
+        ? subagentControlMainV2.registerDetachHandler(
+            { chatId: params.chatId, workspaceId },
+            (runId) => subagentBackgroundBridge.detachRun(runId),
+          )
+        : undefined;
     const attendedAssistant = authoritativeMode === "assistant";
     initialization.computerUse = computerUse;
     const { model } = runtime;
@@ -4195,7 +4205,22 @@ export const llmClient = {
       finalTimeline: ReturnType<GenerationTimelineProjector["snapshot"]>,
       providerFailure?: ProviderFailureV1,
     ) => {
-      const subagents = subagentMessageReference(streamId, subagentSupervisor?.snapshots() ?? []);
+      const foregroundSnapshots = subagentSupervisor?.snapshots() ?? [];
+      const backgroundSnapshots =
+        workspaceId && backgroundSubagentMain.isAvailable()
+          ? (await backgroundSubagentMain.listRunsForChat(params.chatId))
+              .filter(
+                (run) =>
+                  run.snapshot.workspaceId === workspaceId &&
+                  run.snapshot.generationId === streamId,
+              )
+              .flatMap((run) => {
+                const adapted = adaptSubagentRunSnapshotV2ToV1(run.snapshot);
+                return adapted ? [adapted] : [];
+              })
+          : [];
+      const mergedSnapshots = [...foregroundSnapshots, ...backgroundSnapshots];
+      const subagents = subagentMessageReference(streamId, mergedSnapshots);
       const assistantAttachments = uniqueResponseImages(sharedImages, displayedImages);
       if (
         !content.trim() &&
@@ -7088,6 +7113,7 @@ export const llmClient = {
           // child work; nothing may keep acting for it after it settles.
           try {
             runEveryStep([
+              () => unregisterSubagentDetach?.(),
               () => subagentRuntimeRegistry.abortGeneration(streamId),
               () => unregisterAcpHost?.(),
               () => invalidateChatContextJournal(params.chatId),

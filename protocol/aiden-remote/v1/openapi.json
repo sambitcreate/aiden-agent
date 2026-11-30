@@ -1418,6 +1418,211 @@
         }
       }
     },
+    "/chats/{chatId}/agents/{agentId}/steer": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "steerChatAgent",
+        "description": "Contract revision 73 (agents:control-v1): deliver live steering guidance (1..8000 non-empty characters) to an active delegated agent addressed by its public agentId, then return the refreshed agent roster. Requires chat:write, agents:read, and negotiated agents:control-v1.",
+        "x-aiden-archived-access": "mutation_blocked",
+        "x-aiden-capability": "chat:write",
+        "x-aiden-capabilities": [
+          "chat:write",
+          "agents:read",
+          "agents:control-v1"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          },
+          {
+            "$ref": "#/components/parameters/AgentId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "instruction"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "instruction": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Refreshed chat agent roster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentRoster"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/agents/{agentId}/retry": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "retryChatAgent",
+        "description": "Contract revision 73 (agents:control-v1): re-run a finished delegated agent with freshly resolved authority, then return the refreshed agent roster. Requires chat:write, agents:read, and negotiated agents:control-v1.",
+        "x-aiden-archived-access": "mutation_blocked",
+        "x-aiden-capability": "chat:write",
+        "x-aiden-capabilities": [
+          "chat:write",
+          "agents:read",
+          "agents:control-v1"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          },
+          {
+            "$ref": "#/components/parameters/AgentId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refreshed chat agent roster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentRoster"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/agents/{agentId}/detach": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "detachChatAgent",
+        "description": "Contract revision 73 (agents:control-v1): detach an eligible active depth-1 fresh foreground delegated agent into the background lane, then return the refreshed agent roster. Requires chat:write, agents:read, and negotiated agents:control-v1.",
+        "x-aiden-archived-access": "mutation_blocked",
+        "x-aiden-capability": "chat:write",
+        "x-aiden-capabilities": [
+          "chat:write",
+          "agents:read",
+          "agents:control-v1"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          },
+          {
+            "$ref": "#/components/parameters/AgentId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refreshed chat agent roster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentRoster"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/agents/{agentId}/discard-worktree": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "discardChatAgentWorktree",
+        "description": "Contract revision 73 (agents:control-v1): permanently discard a finished delegated agent's retained dirty or committed managed worktree after explicit confirmation ({ confirmed: true }), then return the refreshed agent roster. Requires chat:write, agents:read, and negotiated agents:control-v1.",
+        "x-aiden-archived-access": "mutation_blocked",
+        "x-aiden-capability": "chat:write",
+        "x-aiden-capabilities": [
+          "chat:write",
+          "agents:read",
+          "agents:control-v1"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          },
+          {
+            "$ref": "#/components/parameters/AgentId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "confirmed"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "confirmed": {
+                    "type": "boolean",
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Refreshed chat agent roster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentRoster"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/chats/{chatId}/context": {
       "parameters": [
         {
@@ -10282,7 +10487,8 @@
                 "approval:plain-words",
                 "chat:agent-slider",
                 "agents:worktrees",
-                "agents:background-v1"
+                "agents:background-v1",
+                "agents:control-v1"
               ]
             },
             "uniqueItems": true
@@ -10348,7 +10554,8 @@
                 "approval:plain-words",
                 "chat:agent-slider",
                 "agents:worktrees",
-                "agents:background-v1"
+                "agents:background-v1",
+                "agents:control-v1"
               ]
             },
             "uniqueItems": true
@@ -10517,7 +10724,8 @@
                 "approval:plain-words",
                 "chat:agent-slider",
                 "agents:worktrees",
-                "agents:background-v1"
+                "agents:background-v1",
+                "agents:control-v1"
               ]
             },
             "uniqueItems": true
@@ -10592,7 +10800,8 @@
                 "approval:plain-words",
                 "chat:agent-slider",
                 "agents:worktrees",
-                "agents:background-v1"
+                "agents:background-v1",
+                "agents:control-v1"
               ]
             },
             "uniqueItems": true

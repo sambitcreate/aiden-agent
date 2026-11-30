@@ -880,6 +880,42 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               );
               return result !== undefined;
             },
+            steerAgent: async ({ chatId, runId, instruction }) => {
+              const chat = await chatStore.getWithImageReferences(chatId);
+              if (!chat || chat.id !== chatId) return false;
+              await subagentControlMainV2.executeForChat(
+                { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
+                { version: 2, action: "steer", runId, instruction },
+              );
+              return true;
+            },
+            retryAgent: async ({ chatId, runId }) => {
+              const chat = await chatStore.getWithImageReferences(chatId);
+              if (!chat || chat.id !== chatId) return false;
+              await subagentControlMainV2.executeForChat(
+                { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
+                { version: 2, action: "retry", runId },
+              );
+              return true;
+            },
+            detachAgent: async ({ chatId, runId }) => {
+              const chat = await chatStore.getWithImageReferences(chatId);
+              if (!chat || chat.id !== chatId) return false;
+              await subagentControlMainV2.executeForChat(
+                { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
+                { version: 2, action: "detach", runId },
+              );
+              return true;
+            },
+            discardAgentWorktree: async ({ chatId, runId, confirmed }) => {
+              const chat = await chatStore.getWithImageReferences(chatId);
+              if (!chat || chat.id !== chatId) return false;
+              await subagentControlMainV2.executeForChat(
+                { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
+                { version: 2, action: "discard_worktree", runId, confirmed },
+              );
+              return true;
+            },
             // Remote-created turns already have a public turn identity; the
             // roster must echo it so clients can correlate turnStart with agents.
             publicTurnId: (chatId, generationId) => streams.turnIdFor(chatId, generationId),

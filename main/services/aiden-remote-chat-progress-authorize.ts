@@ -44,7 +44,10 @@ export function createChatProgressAuthorizer(
 ): (
   deviceId: string,
   chatId: string,
-  capability: Extract<AidenRemoteCapability, "tasks:read" | "agents:read" | "app-controls:read">,
+  capability: Extract<
+    AidenRemoteCapability,
+    "tasks:read" | "agents:read" | "agents:control-v1" | "app-controls:read"
+  >,
 ) => Promise<ChatProgressAuthorizedChat> {
   const latestGenerations = new Map<
     string,
@@ -60,11 +63,15 @@ export function createChatProgressAuthorizer(
           "This device is no longer paired.",
           403,
         );
-      if (
-        !device.acceptsProgressCapabilities ||
-        !device.capabilities.includes("chat:read") ||
-        !device.capabilities.includes(capability)
-      ) {
+      const hasRequiredCaps =
+        capability === "agents:control-v1"
+          ? device.capabilities.includes("chat:read") &&
+            device.capabilities.includes("chat:write") &&
+            device.capabilities.includes("agents:read") &&
+            device.capabilities.includes("agents:control-v1")
+          : device.capabilities.includes("chat:read") &&
+            device.capabilities.includes(capability);
+      if (!device.acceptsProgressCapabilities || !hasRequiredCaps) {
         throw new AidenRemoteServiceError(
           "capability_denied",
           "Progress access is unavailable.",
@@ -87,7 +94,10 @@ export function createChatProgressAuthorizer(
           404,
         );
       }
-      if (capability === "app-controls:read" && metadata.botId)
+      if (
+        (capability === "app-controls:read" || capability === "agents:control-v1") &&
+        metadata.botId
+      )
         throw new AidenRemoteServiceError("not_found", "This chat is unavailable.", 404);
       if (
         metadata.botId &&

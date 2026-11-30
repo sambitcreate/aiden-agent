@@ -4690,6 +4690,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   onStop={environmentPanel.stopSubagent}
                   onShowInChat={showSubagentsInChat}
                   shortcut={subagentTrayShortcut}
+                  parentIdle={!isGenerating && !isStartingGeneration}
                   onDismiss={() => {
                     setSubagentTrayOpen(false);
                     subagentPill.dismiss();
@@ -5160,6 +5161,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 onStreamHandoffComplete={() => streamHandoffRef.current?.()}
                 timeline={displayedGenerationTimeline}
                 liveSubagents={shownLiveSubagents}
+                backgroundSubagents={
+                  environmentPanel.subagents.chatId === chatId
+                    ? environmentPanel.subagents.backgroundSnapshots
+                    : undefined
+                }
                 subagentsEnabled={environmentPanel.subagentsEnabled}
                 onOpenSubagent={environmentPanel.openSubagent}
                 agentActivity={visibleAgentActivity}

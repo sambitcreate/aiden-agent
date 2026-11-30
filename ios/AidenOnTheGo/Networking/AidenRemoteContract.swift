@@ -710,6 +710,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "approval:plain-words"),
         Self(rawValue: "agents:worktrees"),
         Self(rawValue: "agents:background-v1"),
+        Self(rawValue: "agents:control-v1"),
     ] + botUX
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
@@ -808,6 +809,8 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     static let agentsWorktrees = Self(rawValue: "agents:worktrees")
     /// Revision 72: live background delegated agents and optional `execution` on agent rosters.
     static let agentsBackgroundV1 = Self(rawValue: "agents:background-v1")
+    /// Revision 73: live delegated agent controls (`steer`, `retry`, `detach`, `discard-worktree`), negotiated alone.
+    static let agentsControlV1 = Self(rawValue: "agents:control-v1")
 
     /// Revision 42: the device receives the Bot session `issues` list and
     /// `issues` frames, a summary `issueCount`, and issue items in the routine

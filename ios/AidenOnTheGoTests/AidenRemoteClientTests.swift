@@ -1528,6 +1528,46 @@ final class AidenRemoteClientTests: XCTestCase {
         XCTAssertTrue(grants.contains(.agentsBackgroundV1))
     }
 
+    /// Revision 73: `agents:control-v1` is negotiated alone and powers steer, retry,
+    /// detach, and confirmed discard-worktree actions addressed by public `agentId`.
+    func testAgentsControlV1IsAnOptInNegotiatedAloneAndPostsLiveActions() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:control-v1"), .agentsControlV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsControlV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsControlV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsControlV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:control-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:control-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsControlV1])
+        XCTAssertTrue(grants.contains(.agentsControlV1))
+
+        let rosterJson = #"{"version":1,"chatId":"chat_fixture_01","turnId":"turn_fixture_01","availability":"ready","epoch":"epoch_fixture_01","revision":5,"updatedAt":"2026-11-30T12:02:10.000Z","agents":[]}"#
+        let client = makeClient()
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_01/steer")
+            XCTAssertEqual(try Self.jsonBody(request)["instruction"] as? String, "Focus on tests")
+            return Self.response(for: request, status: 200, json: rosterJson)
+        }
+        let steered = try await client.steerAgent(chatId: "chat_fixture_01", agentId: "agent_fixture_01", instruction: "Focus on tests")
+        XCTAssertEqual(steered.chatId, "chat_fixture_01")
+
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_01/discard-worktree")
+            XCTAssertEqual(try Self.jsonBody(request)["confirmed"] as? Bool, true)
+            return Self.response(for: request, status: 200, json: rosterJson)
+        }
+        let discarded = try await client.discardAgentWorktree(chatId: "chat_fixture_01", agentId: "agent_fixture_01", confirmed: true)
+        XCTAssertEqual(discarded.chatId, "chat_fixture_01")
+
+        do {
+            _ = try await client.discardAgentWorktree(chatId: "chat_fixture_01", agentId: "agent_fixture_01", confirmed: false)
+            XCTFail("Expected unconfirmed discard-worktree to fail")
+        } catch {}
+    }
+
     /// Revision 64: Continue in a new chat posts only the destination workspace
     /// to the fork route, with the chat's revision and a key, and accepts only a
     /// new chat in that workspace that records this chat as its source.

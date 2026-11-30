@@ -94,6 +94,13 @@ export interface SubagentsPanelProps {
   onSelectedRunChange?: (runId: string) => void;
   onRetryDetail?: (runId: string) => void;
   onStopRun?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  onSteerRun?: (run: SubagentRunSnapshot, instruction: string) => Promise<void> | void;
+  onDetachRun?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  onRetryRun?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  onDiscardWorktree?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  onReadWorktreeDiff?: (
+    run: SubagentRunSnapshot,
+  ) => Promise<import("../lib/ipc").SubagentWorktreeDiffResult>;
   stopPendingRunIds?: readonly string[];
   stopErrorsByRunId?: Readonly<Record<string, string>>;
   onDetailAnnouncement?: (ownerKey: string, message: string) => void;
@@ -205,6 +212,11 @@ function OwnedSubagentsPanel({
   onSelectedRunChange,
   onRetryDetail,
   onStopRun,
+  onSteerRun,
+  onDetachRun,
+  onRetryRun,
+  onDiscardWorktree,
+  onReadWorktreeDiff,
   stopPendingRunIds = [],
   stopErrorsByRunId = {},
   onDetailAnnouncement,
@@ -492,6 +504,11 @@ function OwnedSubagentsPanel({
           onStop={onStopRun}
           stopPending={selectedStopPending}
           stopError={selectedStopError}
+          onSteer={onSteerRun}
+          onDetach={onDetachRun}
+          onRetry={onRetryRun}
+          onDiscardWorktree={onDiscardWorktree}
+          onReadWorktreeDiff={onReadWorktreeDiff}
           onAskRetry={helperChat.onAskRetry}
           onExpand={
             helperChat.onExpand

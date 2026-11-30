@@ -94,6 +94,9 @@ import {
   AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
   AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
   AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
+  AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
+  parseAidenRemoteAgentSteerRequest,
+  parseAidenRemoteAgentDiscardWorktreeRequest,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_CURSOR_LENGTH,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_LIMIT,
   AIDEN_REMOTE_CHAT_TASKS_FEATURE,
@@ -296,6 +299,33 @@ export interface AidenRemoteRouterDependencies {
       options?: { includeWorktrees?: boolean; includeBackground?: boolean },
     ): Promise<AidenRemoteChatAgentRoster>;
     readonly supportsAgentInterrupt?: boolean;
+    steerAgent?(
+      deviceId: string,
+      chatId: string,
+      agentId: string,
+      instruction: string,
+      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+    ): Promise<AidenRemoteChatAgentRoster>;
+    retryAgent?(
+      deviceId: string,
+      chatId: string,
+      agentId: string,
+      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+    ): Promise<AidenRemoteChatAgentRoster>;
+    detachAgent?(
+      deviceId: string,
+      chatId: string,
+      agentId: string,
+      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+    ): Promise<AidenRemoteChatAgentRoster>;
+    discardAgentWorktree?(
+      deviceId: string,
+      chatId: string,
+      agentId: string,
+      confirmed: true,
+      options?: { includeWorktrees?: boolean; includeBackground?: boolean },
+    ): Promise<AidenRemoteChatAgentRoster>;
+    readonly supportsAgentControl?: boolean;
     /**
      * Opens the resumable chat-scoped progress journal whose `streamId` is
      * the chat ID. The implementation must emit `task_update` events only
@@ -574,6 +604,10 @@ export type AidenRemoteRouteLabel =
   | "chatTasks"
   | "chatAgents"
   | "chatAgentInterrupt"
+  | "chatAgentSteer"
+  | "chatAgentRetry"
+  | "chatAgentDetach"
+  | "chatAgentDiscardWorktree"
   | "chatSkills"
   | "chatContext"
   | "chatProgressEvents"
@@ -704,6 +738,10 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<Record<AidenRemoteRouteLabel
   chatTasks: ["/chats/:id/tasks"],
   chatAgents: ["/chats/:id/agents"],
   chatAgentInterrupt: ["/chats/:id/agents/:agentId/interrupt"],
+  chatAgentSteer: ["/chats/:id/agents/:agentId/steer"],
+  chatAgentRetry: ["/chats/:id/agents/:agentId/retry"],
+  chatAgentDetach: ["/chats/:id/agents/:agentId/detach"],
+  chatAgentDiscardWorktree: ["/chats/:id/agents/:agentId/discard-worktree"],
   chatSkills: ["/chats/:id/skills"],
   chatContext: ["/chats/:id/context"],
   chatProgressEvents: ["/chats/:id/progress/events"],
@@ -2093,6 +2131,17 @@ function agentInterruptSupported(dependencies: AidenRemoteRouterDependencies): b
   );
 }
 
+function agentControlSupported(dependencies: AidenRemoteRouterDependencies): boolean {
+  return (
+    progressCapabilitySupported(dependencies, "agents:read") &&
+    dependencies.chatProgress?.supportsAgentControl === true &&
+    (typeof dependencies.chatProgress.steerAgent === "function" ||
+      typeof dependencies.chatProgress.retryAgent === "function" ||
+      typeof dependencies.chatProgress.detachAgent === "function" ||
+      typeof dependencies.chatProgress.discardAgentWorktree === "function")
+  );
+}
+
 /** Revision 30: the activity frames and the Chat activity field ship together, or not at all. */
 function botActivityWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return dependencies.botSessions?.supportsActivity === true && dependencies.bots?.supportsChatActivity === true;
@@ -2491,6 +2540,11 @@ function advertisedServerCapabilities(
     ...(device.acceptsProgressCapabilities === true &&
     progressCapabilitySupported(dependencies, "agents:read")
       ? AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES
+      : []),
+    // Revision 73: live delegated agent controls (steer, retry, detach, discard-worktree); pairs with agents:read & chat:write.
+    ...(device.acceptsProgressCapabilities === true &&
+    agentControlSupported(dependencies)
+      ? AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES
       : []),
     // Desktop-only: phones and tablets are never told this vocabulary exists.
     ...((device.type === "mac" || device.type === "linux") &&
@@ -3018,6 +3072,11 @@ export function createAidenRemoteRequestHandler(
             // Revision 72: background subagent execution metadata; pairs with agents:read.
             if (!progressCapabilitySupported(dependencies, "agents:read")) {
               throw new AidenRemoteServiceError("not_found", "Background agent progress is unavailable on this Aiden installation.", 404);
+            }
+          } else if ((AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 73: live delegated agent controls; pairs with agents:read and chat:write.
+            if (!agentControlSupported(dependencies)) {
+              throw new AidenRemoteServiceError("not_found", "Delegated agent controls are unavailable on this Aiden installation.", 404);
             }
           } else if (capability === "simulators:control") {
             // Refuse non-desktops first so they never learn whether this Mac has simulators.
@@ -5126,6 +5185,139 @@ export function createAidenRemoteRequestHandler(
               agentId!,
               agentRosterOptions(device, dependencies),
             )),
+        );
+        return;
+      }
+      const chatAgentControlMatch =
+        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/agents\/([A-Za-z0-9._:-]{1,128})\/(steer|retry|detach|discard-worktree)$/u.exec(
+          path,
+        );
+      if (chatAgentControlMatch && request.method === "POST") {
+        requireNoQuery(query);
+        const [, chatId, agentId, action] = chatAgentControlMatch;
+        route =
+          action === "steer"
+            ? "chatAgentSteer"
+            : action === "retry"
+              ? "chatAgentRetry"
+              : action === "detach"
+                ? "chatAgentDetach"
+                : "chatAgentDiscardWorktree";
+        const device = await authenticate(request, dependencies.devices, "chat:write");
+        deviceIdSuffix = device.id.slice(-8);
+        const chatProgress = dependencies.chatProgress;
+        if (!dependencies.chats || !chatProgress || !agentControlSupported(dependencies)) {
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        }
+        requireNegotiatedProgressCapability(device, "agents:read");
+        if (!device.capabilities.has("agents:control-v1")) {
+          throw new AidenRemoteServiceError(
+            "capability_denied",
+            "This device does not have access to delegated agent controls.",
+            403,
+          );
+        }
+        const rosterOpts = agentRosterOptions(device, dependencies);
+        if (action === "steer") {
+          if (!chatProgress.steerAgent) {
+            throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+          }
+          const rawBody = await readJsonBody(request, 16_384);
+          let parsedSteer: { instruction: string };
+          try {
+            parsedSteer = parseAidenRemoteAgentSteerRequest(rawBody);
+          } catch (error) {
+            throw new AidenRemoteServiceError(
+              "invalid_request",
+              error instanceof Error ? error.message : "The agent steer request is invalid.",
+              400,
+            );
+          }
+          writeJson(
+            response,
+            200,
+            await runChatMutation(dependencies.chats, device, chatId!, "chat", () =>
+              chatProgress.steerAgent!(
+                device.id,
+                chatId!,
+                agentId!,
+                parsedSteer.instruction,
+                rosterOpts,
+              )),
+          );
+          return;
+        }
+        if (action === "discard-worktree") {
+          if (!chatProgress.discardAgentWorktree) {
+            throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+          }
+          if (!rosterOpts?.includeWorktrees) {
+            throw new AidenRemoteServiceError(
+              "capability_denied",
+              "Discarding a worktree requires agents:worktrees.",
+              403,
+            );
+          }
+          const rawBody = await readJsonBody(request, 256);
+          let parsedDiscard: { confirmed: true };
+          try {
+            parsedDiscard = parseAidenRemoteAgentDiscardWorktreeRequest(rawBody);
+          } catch (error) {
+            throw new AidenRemoteServiceError(
+              "invalid_request",
+              error instanceof Error ? error.message : "The discard-worktree request is invalid.",
+              400,
+            );
+          }
+          writeJson(
+            response,
+            200,
+            await runChatMutation(dependencies.chats, device, chatId!, "chat", () =>
+              chatProgress.discardAgentWorktree!(
+                device.id,
+                chatId!,
+                agentId!,
+                parsedDiscard.confirmed,
+                rosterOpts,
+              )),
+          );
+          return;
+        }
+        const hasBody =
+          request.headers["content-type"] !== undefined ||
+          (request.headers["content-length"] !== undefined &&
+            request.headers["content-length"] !== "0") ||
+          request.headers["transfer-encoding"] !== undefined;
+        if (hasBody) {
+          requireEmptyJsonObject(await readJsonBody(request, 64));
+        }
+        if (action === "retry") {
+          if (!chatProgress.retryAgent) {
+            throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+          }
+          writeJson(
+            response,
+            200,
+            await runChatMutation(dependencies.chats, device, chatId!, "chat", () =>
+              chatProgress.retryAgent!(device.id, chatId!, agentId!, rosterOpts)),
+          );
+          return;
+        }
+        if (!chatProgress.detachAgent) {
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        }
+        if (!rosterOpts?.includeBackground) {
+          throw new AidenRemoteServiceError(
+            "capability_denied",
+            "Detaching an agent to the background requires agents:background-v1.",
+            403,
+          );
+        }
+        writeJson(
+          response,
+          200,
+          await runChatMutation(dependencies.chats, device, chatId!, "chat", () =>
+            chatProgress.detachAgent!(device.id, chatId!, agentId!, rosterOpts)),
         );
         return;
       }

@@ -1,5 +1,5 @@
 {
-  "contractRevision": 72,
+  "contractRevision": 73,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -2299,7 +2299,7 @@
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 72,
+    "contractRevision": 73,
     "pairingRequests": true
   },
   "hostFeedEvents": [
@@ -7946,6 +7946,43 @@
           "turns": 2,
           "tools": 3,
           "tokens": 2400,
+          "execution": "background"
+        }
+      ]
+    }
+  },
+  "agentControl": {
+    "capability": "agents:control-v1",
+    "steerRequest": {
+      "instruction": "Focus on the migration tests first."
+    },
+    "discardWorktreeRequest": {
+      "confirmed": true
+    },
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 5,
+      "updatedAt": "2026-11-30T12:02:10.000Z",
+      "agents": [
+        {
+          "agentId": "agent_fixture_bg_01",
+          "depth": 1,
+          "revision": 4,
+          "role": "implementer",
+          "label": "Run background migration",
+          "taskPreview": "Implementer task",
+          "state": "running",
+          "activity": "Inspecting workspace",
+          "startedAt": "2026-11-30T12:01:30.000Z",
+          "updatedAt": "2026-11-30T12:02:10.000Z",
+          "modelId": "model_fixture",
+          "turns": 2,
+          "tools": 4,
+          "tokens": 2600,
           "execution": "background"
         }
       ]

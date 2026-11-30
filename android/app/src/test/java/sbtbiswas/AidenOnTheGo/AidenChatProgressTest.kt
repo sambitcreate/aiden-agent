@@ -321,6 +321,22 @@ class AidenChatProgressTest {
     }
 
     @Test
+    fun agentControlDecodesSharedFixture() {
+        val section = fixtureRoot().getValue("agentControl").jsonObject
+        assertEquals("agents:control-v1", section.getValue("capability").jsonPrimitive.content)
+        assertEquals(
+            "Focus on the migration tests first.",
+            section.getValue("steerRequest").jsonObject.getValue("instruction").jsonPrimitive.content
+        )
+        assertEquals(
+            true,
+            section.getValue("discardWorktreeRequest").jsonObject.getValue("confirmed").jsonPrimitive.content.toBooleanStrict()
+        )
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster").jsonObject)
+        assertEquals(AidenChatAgentExecution.BACKGROUND, roster.agents.single().execution)
+    }
+
+    @Test
     fun implementerAgentRoleDecodesFromMacRoster() {
         val base = fixtureRoot().getValue("agentRoster").jsonObject
         val agents = base.getValue("agents").jsonArray
