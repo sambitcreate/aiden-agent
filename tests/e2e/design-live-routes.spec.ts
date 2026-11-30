@@ -83,9 +83,10 @@ live.describe("with live apps on", () => {
     await expect.poll(() => appRoutesOn(userDataDir, pageId)).toEqual(["/"]);
     await expect(inside(page, "/").locator("#home-title")).toHaveText("Routes home", { timeout: 30_000 });
 
-    // A. The Add menu offers a page of the app.
+    // A. The Add menu offers a page of the app, once, beside the other kinds; with live design on, 5b's
+    // Styles frame is offered too.
     await addButton(page).click();
-    await expect(page.getByRole("menuitem")).toHaveCount(4);
+    await expect(page.getByRole("menuitem")).toHaveText(["Group", "File…", "Image…", "Page from app…", "Styles frame"]);
     await expect(page.getByRole("menuitem", { name: /^Page from app/u })).toBeEnabled();
     await waitForToastsToClear(page);
     await shoot(page, testInfo, "design-live-add-menu");
@@ -286,8 +287,8 @@ live.describe("with live apps off", () => {
     await expect(designCanvas(page)).toBeVisible();
 
     await addButton(page).click();
-    await expect(page.getByRole("menuitem")).toHaveCount(3);
-    await expect(page.getByRole("menuitem", { name: /^Page from app/u })).toHaveCount(0);
+    // With live design off, neither Page from app nor the Styles frame is offered.
+    await expect(page.getByRole("menuitem")).toHaveText(["Group", "File…", "Image…"]);
     await page.keyboard.press("Escape");
 
     await turn(aiden, "Routes test: write the about page with live apps off.", [
