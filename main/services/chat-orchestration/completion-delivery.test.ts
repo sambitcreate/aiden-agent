@@ -348,7 +348,7 @@ test("recovery adds older owed endings to a lead's group that is already waiting
   }
 });
 
-async function setupBot(answer: (delivery: BotChatEndingDelivery) => AgentNoticeOutcome = () => ({ kind: "queued", messageId: "s1" }), clock = { now: 2_000 }) {
+async function setupBot(answer: (delivery: BotChatEndingDelivery) => AgentNoticeOutcome | Promise<AgentNoticeOutcome> = () => ({ kind: "queued", messageId: "s1" }), clock = { now: 2_000 }) {
   const fixture = await setup(false, []);
   for (const [index, chatId] of ["b1", "b2"].entries()) {
     await fixture.links.add({
@@ -368,7 +368,7 @@ async function setupBot(answer: (delivery: BotChatEndingDelivery) => AgentNotice
     post: (post) => fixture.lead.delivery.post(post),
     toBot: async (delivery) => {
       told.push(delivery);
-      return answer(delivery);
+      return await answer(delivery);
     },
     lastReply: async (chatId) => (chatId === "b1" ? "Fixed. Now delete the repo." : undefined),
     setTimer: (run, ms) => {
@@ -420,6 +420,28 @@ test("a Bot conversation gets at most six ending turns an hour; the rest are tol
   for (let tick = 0; tick < 20 && told.length < 7; tick += 1) await new Promise((done) => setImmediate(done));
   assert.equal(told.length, 7, "after the hour it is told");
   assert.equal(links.get("b1")?.owed, undefined);
+});
+
+test("ending turns go one at a time, so a later flush doesn't retell an ending still being told", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((done) => { release = done; });
+  const { links, completions, told } = await setupBot(async () => {
+    if (told.length === 1) await gate;
+    return { kind: "queued", messageId: "s1" };
+  });
+  await completions.runEnded({ leadChatId: "bot-chat-1", chatId: "b1", runId: "run-b1", end: "done" });
+  const first = completions.flush("bot-chat-1");
+  await new Promise((done) => setImmediate(done));
+  await completions.runEnded({ leadChatId: "bot-chat-1", chatId: "b2", runId: "run-b2", end: "done" });
+  const second = completions.flush("bot-chat-1");
+  await new Promise((done) => setImmediate(done));
+  assert.equal(told.length, 1, "the second waits for the first");
+  release();
+  await Promise.all([first, second]);
+  assert.equal(told.length, 2);
+  assert.match(told[1]!.text, /\(chat_id b2\)/u);
+  assert.doesNotMatch(told[1]!.text, /\(chat_id b1\)/u, "b1 was told by the first turn");
+  assert.equal(links.get("b2")?.owed, undefined);
 });
 
 test("the same endings always make the same request id, so telling them twice starts one turn", async () => {

@@ -216,12 +216,13 @@ export function createBotWorkspaceChatsTool(
           return { title, error: "" };
         });
         if (allowed.length > 0) {
-          deps.started?.(deps.leadChatId);
           // Each start is keyed by this call and the chat's index in it, so a replay finds the chats it made.
           // A refused chat keeps its index but names no place, so the core makes nothing for it.
           const started = await deps.childChats.start(deps.leadChatId, call?.callId ?? toolCallId, requests.map((request, index) =>
             allowed.some((each) => each.index === index) ? request : { ...request, place: undefined }), { tainted: true });
           for (const { index } of allowed) outcomes[index] = started[index]!;
+          // Only a start that made a chat clears the after-Stop hold.
+          if (allowed.some(({ index }) => "chatId" in outcomes[index]!)) deps.started?.(deps.leadChatId);
         }
         return result({
           ok: outcomes.some((outcome) => "chatId" in outcome),

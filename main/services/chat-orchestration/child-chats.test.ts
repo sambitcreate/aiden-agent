@@ -306,6 +306,22 @@ test("once the person writes in a started chat, send and stop refuse and Stop al
   assert.equal(remote.runs.get(docs!.runId)!.state, "running");
 });
 
+test("a strict Stop all still tries every chat, then rejects if one couldn't be stopped", async () => {
+  const { remote, childChats } = setup();
+  const started = await childChats.start(LEAD, "call-1", [
+    { title: "Docs", task: "Update the docs" },
+    { title: "Tests", task: "Fix the tests" },
+  ]);
+  const [docs, tests] = started as Array<{ chatId: string; runId: string }>;
+  remote.failCancelOnce(new Error("host unreachable"));
+  await assert.rejects(childChats.stopAll(LEAD, { strict: true }), /host unreachable/u);
+  assert.equal(remote.runs.get(docs!.runId)!.state, "running", "the failed one may still run");
+  assert.deepEqual(remote.cancels, [tests!.runId], "the rest were still stopped");
+  remote.failCancelOnce(new Error("host unreachable"));
+  assert.deepEqual(await childChats.stopAll(LEAD), [], "without strict a failure is only left out");
+  assert.deepEqual(await childChats.stopAll(LEAD, { strict: true }), [docs!.chatId], "a retry stops it");
+});
+
 test("a lead reaches only the chats it started", async () => {
   const { childChats } = setup();
   const [outcome] = await childChats.start("other-lead", "call-1", [{ title: "Theirs", task: "x" }]);
