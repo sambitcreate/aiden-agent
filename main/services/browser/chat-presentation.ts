@@ -64,9 +64,11 @@ export function canAdmitRestoreSelection(params: {
 
 /**
  * Decide how activating a target page affects per-chat selection and any
- * currently visible native guest. Preserves a visible foreground guest —
- * including an ownerless page — when a different chat opens or reuses a page
- * in the background.
+ * currently visible native guest. Once a foreground presentation intent exists,
+ * its chat identity (including the no-chat state) is authoritative over stale
+ * ownership or presentation attribution on the currently active tab. Preserves
+ * the foreground guest and activeTabId whenever a different chat opens,
+ * selects, or reuses a page in the background.
  */
 export function planBrowserTabActivation(params: {
   target: { id: string; presentationChatId?: string };
@@ -84,15 +86,15 @@ export function planBrowserTabActivation(params: {
   const chatId = params.initiatingChatId ?? params.target.presentationChatId;
   const rememberChatSelection = chatId ? { chatId, tabId: params.target.id } : undefined;
   const previous = params.previous;
-  const foregroundChatId = previous
-    ? (previous.presentationChatId ??
-      (params.foregroundIntent ? params.foregroundIntent.chatId : previous.presentedByChatId))
-    : undefined;
+  const foregroundChatId = params.foregroundIntent
+    ? params.foregroundIntent.chatId
+    : (previous?.presentationChatId ?? previous?.presentedByChatId);
 
   if (
     chatId &&
     params.preserveForeground &&
-    previous?.visible &&
+    previous &&
+    (previous.visible || Boolean(params.foregroundIntent)) &&
     previous.id !== params.target.id &&
     foregroundChatId !== chatId
   ) {
@@ -105,8 +107,9 @@ export function planBrowserTabActivation(params: {
   }
 
   if (previous && previous.id !== params.target.id) {
+    const previousChatId = previous.presentationChatId ?? previous.presentedByChatId;
     const canTransferFloating =
-      previous.floating && (!foregroundChatId || !chatId || foregroundChatId === chatId);
+      previous.floating && (!previousChatId || !chatId || previousChatId === chatId);
     return {
       rememberChatSelection,
       preserveForeground: false,

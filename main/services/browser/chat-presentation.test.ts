@@ -159,3 +159,206 @@ test("reusing an ownerless page in the background preserves foreground guest and
   assert.equal(chatBrowserState(state, "chat-b").activeTabId, "shared-docs");
   assert.deepEqual(pruneRememberedBrowserTab(state.selectedTabIdByChat, "shared-docs"), undefined);
 });
+
+test("newer foreground intent overrides A-owned visible tab until B restores", () => {
+  type SimulatedTab = {
+    id: string;
+    url: string;
+    presentationChatId?: string;
+    presentedByChatId?: string;
+    visible: boolean;
+    floating: boolean;
+  };
+  const tabs: SimulatedTab[] = [
+    {
+      id: "tab-a1",
+      url: "http://localhost:3000/a1",
+      presentationChatId: "chat-a",
+      presentedByChatId: "chat-a",
+      visible: true,
+      floating: false,
+    },
+    {
+      id: "tab-a2",
+      url: "http://localhost:3000/a2",
+      presentationChatId: "chat-a",
+      visible: false,
+      floating: false,
+    },
+    {
+      id: "tab-a3",
+      url: "http://localhost:3000/a3",
+      presentationChatId: "chat-a",
+      visible: false,
+      floating: false,
+    },
+    {
+      id: "tab-b",
+      url: "http://localhost:3000/b",
+      presentationChatId: "chat-b",
+      visible: false,
+      floating: false,
+    },
+  ];
+  let activeTabId: string | null = "tab-a1";
+  const selectedTabIdByChat: Record<string, string> = { "chat-a": "tab-a1", "chat-b": "tab-b" };
+  let foregroundIntent = advanceBrowserPresentationIntent(undefined, 1, "chat-a");
+
+  const applyActivation = (
+    targetId: string,
+    preserveForeground: boolean,
+    initiatingChatId?: string,
+  ) => {
+    const target = tabs.find((entry) => entry.id === targetId)!;
+    const previous = activeTabId ? tabs.find((entry) => entry.id === activeTabId) : undefined;
+    const plan = planBrowserTabActivation({
+      target: { id: target.id, presentationChatId: target.presentationChatId },
+      previous: previous
+        ? {
+            id: previous.id,
+            visible: previous.visible,
+            floating: previous.floating,
+            presentationChatId: previous.presentationChatId,
+            presentedByChatId: previous.presentedByChatId,
+          }
+        : undefined,
+      initiatingChatId,
+      foregroundIntent,
+      preserveForeground,
+    });
+    if (plan.rememberChatSelection) {
+      selectedTabIdByChat[plan.rememberChatSelection.chatId] = plan.rememberChatSelection.tabId;
+    }
+    if (!plan.preserveForeground) {
+      if (previous && previous.id !== target.id && plan.hidePrevious) {
+        previous.visible = false;
+        previous.presentedByChatId = undefined;
+      }
+      activeTabId = target.id;
+    }
+    return plan;
+  };
+
+  // User switches to chat-b: its newer foreground intent lands while chat-a's owned tab
+  // is still visible and B's restore_selection(tab-b, previousTabId: tab-a1, intent: 2) is pending.
+  foregroundIntent = advanceBrowserPresentationIntent(foregroundIntent, 2, "chat-b");
+
+  // Background chat-a selects another A-owned tab (service.ts `select` path).
+  const selectPlan = applyActivation("tab-a2", true, "chat-a");
+  assert.equal(selectPlan.preserveForeground, true);
+  assert.equal(selectPlan.hidePrevious, false);
+  assert.equal(activeTabId, "tab-a1");
+  assert.equal(tabs[0].visible, true);
+  assert.equal(selectedTabIdByChat["chat-a"], "tab-a2");
+
+  // Background chat-a also reuses another A-owned tab via `open_link`.
+  const reused = findReusableBrowserTab(tabs, "http://localhost:3000/a3", "chat-a", sameBrowserPage);
+  assert.equal(reused?.id, "tab-a3");
+  const openLinkPlan = applyActivation(reused!.id, true, "chat-a");
+  assert.equal(openLinkPlan.preserveForeground, true);
+  assert.equal(openLinkPlan.hidePrevious, false);
+  assert.equal(activeTabId, "tab-a1");
+  assert.equal(tabs[0].visible, true);
+  assert.equal(selectedTabIdByChat["chat-a"], "tab-a3");
+  assert.equal(resolveBrowserShowChatId("chat-a", reused?.presentationChatId), "chat-a");
+
+  // Even if tab-a1 is already hidden during handoff while B's restore is still pending,
+  // background chat-a cannot advance activeTabId and invalidate B's pending restore.
+  tabs[0].visible = false;
+  const hiddenHandoffPlan = applyActivation("tab-a2", true, "chat-a");
+  assert.equal(hiddenHandoffPlan.preserveForeground, true);
+  assert.equal(activeTabId, "tab-a1");
+  tabs[0].visible = true;
+
+  // B's pending restore now lands: activeTabId is still tab-a1, so it is admitted and replaces tab-a1.
+  assert.equal(
+    canAdmitRestoreSelection({
+      activeTabId,
+      previousTabId: "tab-a1",
+      targetPresentationChatId: "chat-b",
+      contextPresentationChatId: "chat-b",
+      intent: 2,
+      currentIntent: foregroundIntent,
+    }),
+    true,
+  );
+  const restorePlan = applyActivation("tab-b", false, "chat-b");
+  assert.equal(restorePlan.preserveForeground, false);
+  assert.equal(restorePlan.hidePrevious, true);
+  assert.equal(restorePlan.transferFloating, false);
+  assert.equal(activeTabId, "tab-b");
+  assert.equal(tabs[0].visible, false);
+
+  // If A's visible tab was floating, foreground B taking over does not inherit A's floating state.
+  const floatingTakeover = planBrowserTabActivation({
+    target: { id: "tab-b", presentationChatId: "chat-b" },
+    previous: {
+      id: "tab-a1",
+      visible: true,
+      floating: true,
+      presentationChatId: "chat-a",
+      presentedByChatId: "chat-a",
+    },
+    initiatingChatId: "chat-b",
+    foregroundIntent,
+    preserveForeground: true,
+  });
+  assert.equal(floatingTakeover.preserveForeground, false);
+  assert.equal(floatingTakeover.transferFloating, false);
+  assert.equal(floatingTakeover.hidePrevious, true);
+});
+
+test("no-chat foreground intent overrides stale ownership and presentation attribution", () => {
+  const initialIntent = advanceBrowserPresentationIntent(undefined, 1, "chat-a");
+  const noChatIntent = advanceBrowserPresentationIntent(initialIntent, 2, undefined);
+  assert.deepEqual(noChatIntent, { sequence: 2, chatId: undefined });
+
+  // While A's owned tab remains visible under a newer no-chat foreground intent (e.g. draft),
+  // background chat-a selecting or reusing another A-owned tab preserves the foreground.
+  const ownedPrevious = {
+    id: "tab-a1",
+    visible: true,
+    floating: false,
+    presentationChatId: "chat-a",
+    presentedByChatId: "chat-a",
+  };
+  const backgroundSelect = planBrowserTabActivation({
+    target: { id: "tab-a2", presentationChatId: "chat-a" },
+    previous: ownedPrevious,
+    initiatingChatId: "chat-a",
+    foregroundIntent: noChatIntent,
+    preserveForeground: true,
+  });
+  assert.equal(backgroundSelect.preserveForeground, true);
+  assert.equal(backgroundSelect.hidePrevious, false);
+  assert.deepEqual(backgroundSelect.rememberChatSelection, { chatId: "chat-a", tabId: "tab-a2" });
+
+  // Same when the visible tab is ownerless with stale presentedByChatId from chat-a.
+  const ownerlessPrevious = {
+    id: "shared-1",
+    visible: true,
+    floating: false,
+    presentationChatId: undefined,
+    presentedByChatId: "chat-a",
+  };
+  const backgroundOverOwnerless = planBrowserTabActivation({
+    target: { id: "tab-a2", presentationChatId: "chat-a" },
+    previous: ownerlessPrevious,
+    initiatingChatId: "chat-a",
+    foregroundIntent: noChatIntent,
+    preserveForeground: true,
+  });
+  assert.equal(backgroundOverOwnerless.preserveForeground, true);
+  assert.equal(backgroundOverOwnerless.hidePrevious, false);
+
+  // An ownerless foreground activation from the no-chat state itself is allowed through.
+  const noChatOpen = planBrowserTabActivation({
+    target: { id: "shared-2", presentationChatId: undefined },
+    previous: ownedPrevious,
+    initiatingChatId: undefined,
+    foregroundIntent: noChatIntent,
+    preserveForeground: true,
+  });
+  assert.equal(noChatOpen.preserveForeground, false);
+  assert.equal(noChatOpen.hidePrevious, true);
+});
