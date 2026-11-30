@@ -3058,11 +3058,10 @@ if (!ownsSingleInstanceLock) {
         },
         removeWorkspaceRecord: async (workspaceId) => {
           await configStore.removeWorkspace(workspaceId);
-          const [{ removeWorkspaceArtifacts }, { removeDesignCanvasWorkspace }] = await Promise.all([
-            workspaceArtifactsModule.load(),
-            designCanvasModule.load(),
-          ]);
+          // Artifacts first, so a design-canvas load failure never leaves them behind.
+          const { removeWorkspaceArtifacts } = await workspaceArtifactsModule.load();
           await removeWorkspaceArtifacts(workspaceId);
+          const { removeDesignCanvasWorkspace } = await designCanvasModule.load();
           await removeDesignCanvasWorkspace(workspaceId);
         },
         finalizeDeletion: async (workspace) => {
