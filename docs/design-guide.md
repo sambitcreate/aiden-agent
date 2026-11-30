@@ -626,6 +626,12 @@ script can check and prints `file:line rule message` for each hit:
   `isPlainObject`, `exactKeys`, `hasExactKeys` or plain-record snapshot helpers
   in `main/` or `renderer/` outside `main/shared/guards.ts`,
   `main/shared/plain-record.ts` and `main/services/web-search-*`.
+- `shared-ipc-contracts`: shared IPC domain contract modules
+  (`renderer/shared/ipc-*-contracts.ts`) keep type-only relative `.js` imports
+  with no runtime, Electron, Node, or package imports, and
+  `renderer/lib/types.ts` re-exports unified IPC contracts without redeclaring
+  symbols from the unified `main/services/*` modules or exporting main-only
+  `StoredProvider`.
 
 Known gaps: the checker does not see focus styles on `focus-within` wrappers,
 CSS `:focus` outlines, a `className` passed in through a variable, or a
