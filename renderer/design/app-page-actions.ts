@@ -177,13 +177,19 @@ export function pageFileMessage(outcome: DesignPageFileOutcome): string {
             : `${outcome.file} couldn't be put back.`;
   // 5c (S248): what an adopt undo already put back, and what a redo's rollback couldn't.
   const left = outcome.left ?? [];
-  const inTrash = outcome.inTrash ?? [];
+  // Round 3 (n1): the file it stopped at is named once, in the failure sentence; "It" stands for it here.
+  const stoppedAt = (outcome.inTrash ?? []).includes(outcome.file);
+  const inTrash = (outcome.inTrash ?? []).filter((file) => file !== outcome.file);
   const extra = [
     left.length > 0 ? `${listed(left)} ${left.length === 1 ? "was" : "were"} put back.` : "",
     // Round 2 (n4, S377): an undo that stopped at a direction file says which are still in the Trash, as their frames come back.
-    inTrash.length > 0 ? `${listed(inTrash)} ${inTrash.length === 1 ? "is" : "are"} still in the Trash.` : "",
+    stoppedAt
+      ? `${inTrash.length > 0 ? `It and ${listed(inTrash)} are` : "It is"} still in the Trash.`
+      : inTrash.length > 0
+        ? `${listed(inTrash)} ${inTrash.length === 1 ? "is" : "are"} still in the Trash.`
+        : "",
     // Round 1 (m6): an undo that put nothing back left every direction's file in the Trash, while the canvas shows their frames again.
-    outcome.failed === "adopt-undo" && left.length === 0 && inTrash.length === 0 ? `${version}'s file and any other direction files are still in the Trash.` : "",
+    outcome.failed === "adopt-undo" && left.length === 0 && !stoppedAt && inTrash.length === 0 ? `${version}'s file and any other direction files are still in the Trash.` : "",
     adoptUnrestoredMessage(outcome.unrestored ?? []),
   ].filter((part) => part.length > 0);
   return [failed, ...extra].join(" ");

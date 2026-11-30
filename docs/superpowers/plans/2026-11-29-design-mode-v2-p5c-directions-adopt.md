@@ -1717,3 +1717,13 @@ Two Opus reviewers read `af569de11`. The renderer and UI reviewer resolved all 1
 - **Main r2-n2.** The `docs/plans/README.md` 5c row says S370–S374 came from code review round 1 and S375–S377 from round 2.
 - **Main r2-n3.** `docs/design-mode.md` "Where they land" now says a written route that's already shown stays in its frame. Only `canvas_place_frame` with `variantOf` reuses and joins a frame Aiden placed.
 - **Still deferred from round 1:** main m1 (the `lazy-main.ts` quit drain) and n3 (the ledger budget).
+
+### Code review round 3 (2026-11-30)
+
+The main-side reviewer found it clean, with 2 nits. The renderer and UI reviewer found 1 minor and 2 nits. All were fixed locally and left unpushed:
+
+- **UI mi1.** The two "one toast however many presses" tests now let Sonner's `setTimeout(0)` run before they count. Each fails when `toastAdoptLocked` loses its id, and passes with it.
+- **UI n1.** An undo that stops at a direction file names that file once: "… couldn't be put back. … was put back. It and src/routes/pricing-v4.tsx are still in the Trash."
+- **UI n2.** `.memory` records that the ledger's outcome toasts (Adopt's undo and redo, and the Trash's ⌘Z "Put back") aren't kept quiet. This is cosmetic, because they carry no action.
+- **Main nit 1.** The macOS real-path check is cited as "main r2-n1". It has no decision number.
+- **Main nit 2.** A macOS test covers a folder that can't be searched between open and write: `io`, `touched: false`, and the file unchanged. It fails when that error is mapped to `link`.
