@@ -1,8 +1,8 @@
 # Aiden design-rule lint (UI SDK lessons unit 10)
 
-Built 2026-11-19. `scripts/check-aiden-rules.mjs` (Node, TypeScript AST, no new deps) checks six rules across `git ls-files --cached --others --exclude-standard`. It skips `docs/`, `gui/`, `.memory`, `node_modules`, `dist`, `out` and `build` dirs, and `packages/cli/dist`. It takes about 2 s on the repo. Untracked, non-ignored files are scanned on purpose so new files are checked before they are added. A local scratch file can therefore fail a local run. Docs: `docs/design-guide.md` "Enforced rules".
+Built 2026-11-19. `scripts/check-aiden-rules.mjs` (Node, TypeScript AST, no new deps) checks seven rules across `git ls-files --cached --others --exclude-standard`. It skips `docs/`, `gui/`, `.memory`, `node_modules`, `dist`, `out` and `build` dirs, and `packages/cli/dist`. It takes about 2 s on the repo. Untracked, non-ignored files are scanned on purpose so new files are checked before they are added. A local scratch file can therefore fail a local run. Docs: `docs/design-guide.md` "Enforced rules".
 
-- Rules: `no-brain-icon`, `text-input-focus-ring`, `no-dialog-dom-sniff`, `network-allowlist`, `no-source-grep-test`, `literal-motion`. Each has a 1–2 line source quote in the script.
+- Rules: `no-brain-icon`, `text-input-focus-ring`, `no-dialog-dom-sniff`, `network-allowlist`, `no-source-grep-test`, `literal-motion`, `shared-ipc-contracts`. Each has a 1–2 line source quote in the script.
 - Allowlist `scripts/aiden-rules-allowlist.json`: one JSON object per line, so the reported line is index + 2. An entry with no `max` covers the whole file. With `max`, the file may have at most that many hits. A stale entry fails ("remove it", or "lower max to N"). There is no `--update`, on purpose.
 - Inline: `// check-aiden-rules: allow <rule> <why>` on the line or the line above. It fails without a reason.
 - `network-allowlist` matches endpoint forms only (`//models.dev`, `openrouter.ai/api/v1/models|benchmarks`, and so on), not prose like "models.dev data". The script's own regexes escape their dots, so they don't match themselves.

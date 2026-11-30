@@ -60,9 +60,12 @@ async function run(input: Start) {
   if (!found) throw new Error("The delegated provider/model is unavailable.");
   // Like daemon chats, a child sends its whole conversation each round, never a Pi message thread.
   const model = withoutMessageThreads(found);
+  const settingsManager = subagentWorkerSettingsManager(input.cwd, input.agentDir);
   const loader = new DefaultResourceLoader({
     cwd: input.cwd,
     agentDir: input.agentDir,
+    settingsManager,
+    noContextFiles: true,
     noExtensions: true,
     noSkills: true,
     noPromptTemplates: true,
@@ -103,7 +106,7 @@ async function run(input: Start) {
   const created = await createAgentSession({
     cwd: input.cwd,
     agentDir: input.agentDir,
-    settingsManager: subagentWorkerSettingsManager(input.cwd, input.agentDir),
+    settingsManager,
     modelRuntime: runtime,
     model,
     thinkingLevel: input.thinkingLevel,

@@ -188,11 +188,8 @@ export const geminiLiveService = new GeminiLiveService({
       return !signal.aborted && !owner.isDestroyed() && currentSettings.computerUseEnabled === true;
     };
     const bridge = new GeminiLiveComputerUseBridge({
-      sessionId,
-      actionPolicy: "session",
       controller,
       isAuthorized,
-      requestApproval: async () => false,
       onActivity: (active) =>
         owner.send("assistant-live:event", {
           type: "computer_use_state",
@@ -215,7 +212,6 @@ export const geminiLiveService = new GeminiLiveService({
           ],
         },
       ],
-      approve: () => false,
       bindSendResult: (send) => {
         sendToolResult = send;
       },

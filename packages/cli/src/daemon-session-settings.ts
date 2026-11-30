@@ -67,7 +67,7 @@ export function daemonSettingsManager(
   agentDir: string,
   warming: DaemonSessionWarming,
 ): SettingsManager {
-  const settings = SettingsManager.create(cwd, agentDir);
+  const settings = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
   // Read once per session, so a changed setting reaches the next turn.
   const mode =
     warming.attended && !warming.longRetention && profileWarmsCaches(agentDir)

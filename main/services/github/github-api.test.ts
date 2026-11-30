@@ -365,8 +365,9 @@ test("no more than eight requests are in flight at once", async () => {
       }),
   });
   const all: Array<Promise<GitHubApiResult<unknown>>> = [];
-  for (let index = 0; index < 12; index += 1)
-    all.push(client.rest({ ...read, host: "github.com", path: `/x/${index}` }));
+  for (let index = 0; index < 12; index += 1) {
+    all.push(client.rest({ ...read, interactive: true, host: "github.com", path: `/x/${index}` }));
+  }
   while (release.length < 8) await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(peak, 8);
@@ -377,4 +378,122 @@ test("no more than eight requests are in flight at once", async () => {
   const results = await Promise.all(all);
   assert.equal(results.filter((result) => result.kind === "ok").length, 12);
   assert.equal(peak, 8);
+});
+
+test("background requests keep interactive headroom and yield queued priority to interactive reads", async () => {
+  interface InFlight {
+    path: string;
+    finish: () => void;
+  }
+
+  let activeTotal = 0;
+  let activeBackground = 0;
+  let peakTotal = 0;
+  let peakBackground = 0;
+  const started: string[] = [];
+  const inFlight: InFlight[] = [];
+
+  const client = new GitHubApi({
+    credentials: fixedCredentials({ "github.com": "t" }),
+    fetch: (input, init) =>
+      new Promise<Response>((resolve, reject) => {
+        const path = new URL(input).pathname;
+        const background = path.startsWith("/bg/");
+        started.push(path);
+        activeTotal += 1;
+        if (background) activeBackground += 1;
+        peakTotal = Math.max(peakTotal, activeTotal);
+        peakBackground = Math.max(peakBackground, activeBackground);
+        const onAbort = () => {
+          activeTotal -= 1;
+          if (background) activeBackground -= 1;
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        };
+        init.signal.addEventListener("abort", onAbort, { once: true });
+        inFlight.push({
+          path,
+          finish: () => {
+            init.signal.removeEventListener("abort", onAbort);
+            activeTotal -= 1;
+            if (background) activeBackground -= 1;
+            resolve(jsonResponse({ path }));
+          },
+        });
+      }),
+  });
+
+  const settleTicks = async () => {
+    for (let tick = 0; tick < 6; tick += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  // Saturate background capacity with 10 requests: at most 6 start, reserving 2 slots.
+  const background = Array.from({ length: 10 }, (_, index) =>
+    client.rest({ ...read, host: "github.com", path: `/bg/${index}` }),
+  );
+  await settleTicks();
+  assert.equal(activeBackground, 6, "background reads stop at 6 to leave interactive headroom");
+  assert.equal(activeTotal, 6);
+
+  // Two interactive reads start immediately without waiting for any background read.
+  const interactive1 = client.rest({
+    ...read,
+    interactive: true,
+    host: "github.com",
+    path: "/ui/1",
+  });
+  const interactive2 = client.rest({
+    ...read,
+    interactive: true,
+    host: "github.com",
+    path: "/ui/2",
+  });
+  await settleTicks();
+  assert.equal(activeTotal, 8);
+  assert.ok(started.includes("/ui/1"));
+  assert.ok(started.includes("/ui/2"));
+
+  // A third interactive read (and an aborted fourth) queue behind the full 8 slots,
+  // but still jump ahead of the 4 earlier-queued background reads when a slot opens.
+  const abortedInteractive = new AbortController();
+  const interactiveAborted = client.rest({
+    ...read,
+    interactive: true,
+    host: "github.com",
+    path: "/ui/aborted",
+    signal: abortedInteractive.signal,
+  });
+  const interactive3 = client.rest({
+    ...read,
+    interactive: true,
+    host: "github.com",
+    path: "/ui/3",
+  });
+  await settleTicks();
+  abortedInteractive.abort();
+  await assert.rejects(() => interactiveAborted, /aborted/u);
+
+  const firstBgIndex = inFlight.findIndex((item) => item.path.startsWith("/bg/"));
+  assert.ok(firstBgIndex >= 0);
+  inFlight.splice(firstBgIndex, 1)[0]!.finish();
+  await settleTicks();
+  assert.ok(
+    started.includes("/ui/3"),
+    "queued interactive read starts ahead of queued background reads",
+  );
+  assert.equal(
+    started.filter((path) => path.startsWith("/bg/")).length,
+    6,
+    "no queued background read cut ahead of /ui/3",
+  );
+  assert.equal(activeTotal, 8);
+
+  // Finishing interactive reads restores headroom without letting background exceed 6.
+  while (inFlight.length > 0) {
+    inFlight.shift()!.finish();
+    await settleTicks();
+  }
+  const results = await Promise.all([...background, interactive1, interactive2, interactive3]);
+  assert.equal(results.filter((result) => result.kind === "ok").length, 13);
+  assert.equal(peakBackground, 6);
+  assert.equal(peakTotal, 8);
 });

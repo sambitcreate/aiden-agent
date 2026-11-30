@@ -76,9 +76,17 @@ import { createDaemonApprovals } from "./daemon-approvals.ts";
 import {
   workspaceStore,
   accessFor,
+  accessForWorkspace,
   assertCliWorkspaceFolderPresent,
   type CliWorkspace,
 } from "./workspaces.ts";
+import {
+  assertCanonicalDirectoryIdentity,
+  bindCliModelRuntimeAuthority,
+  bindCliSessionAuthority,
+  captureCanonicalDirectoryIdentity,
+  createCliChatSessionInstructions,
+} from "./cli-agents-instructions.ts";
 import { recordUsage } from "./usage-ledger.ts";
 import { messageText } from "./sessions.ts";
 import { GenerationTimelineProjector } from "../../../main/services/generation-timeline.js";
@@ -480,18 +488,33 @@ export function createDaemonChats(agentDir: string) {
       const unattended =
         !botAdmission &&
         (options.usageSource === "telegram" || options.usageSource === "scheduled");
+      const declaredAccess = botAdmission ? "full" : (workspace as CliWorkspace).access;
+      const pinnedWorkspaceRoot =
+        !botAdmission && declaredAccess !== "none" && workspace.folderPath
+          ? await captureCanonicalDirectoryIdentity(workspace.folderPath, {
+              requireCanonicalPath: true,
+            })
+          : undefined;
+      const initialAccess = botAdmission ? "full" : accessForWorkspace(agentDir, workspace.id);
       if (
         unattended &&
-        (!workspace.folderPath || accessFor(agentDir, workspace.folderPath) !== "full")
+        (!workspace.folderPath ||
+          initialAccess !== "full" ||
+          accessFor(agentDir, workspace.folderPath) !== "full")
       )
         throw new Error("Unattended generation requires explicitly granted full workspace access.");
-      const cwd = workspace.folderPath || root;
+      const hasWorkspaceAccess = Boolean(
+        botAdmission || (workspace.folderPath && initialAccess !== "none"),
+      );
+      const cwd = hasWorkspaceAccess && workspace.folderPath ? workspace.folderPath : root;
       // Hooks (docs/plans/aiden-hooks-plan.md §7): a workspace chat runs the
       // person's global, workspace and chat hooks; a legacy Bot chat runs
       // global and Bot hooks, for its tools only.
       const hookTarget = {
         chatId: chat.id,
-        ...(workspace.folderPath ? { workspaceRoot: workspace.folderPath } : {}),
+        ...(hasWorkspaceAccess && workspace.folderPath
+          ? { workspaceRoot: workspace.folderPath }
+          : {}),
       };
       // Hook messages reach the person as transcript status events, never the model.
       const reportHookLines = (messages: readonly string[]) => {
@@ -521,28 +544,42 @@ export function createDaemonChats(agentDir: string) {
         reportHookLines(hookNoticeLines(outcome));
         return outcome;
       };
-      const assertAuthority = async () => {
-        const assertNotStopped = () => {
-          if (entry.stopRequested || owner.isDestroyed())
-            throw new Error("Generation authority was revoked.");
-        };
-        assertNotStopped();
-        // A stop can land during this await, and the next step may be the provider request.
+      const assertWorkspaceAuthority = async (signal?: AbortSignal) => {
+        signal?.throwIfAborted();
         if (botAdmission) {
           await botAdmission.revalidateBeforeEffect();
-          assertNotStopped();
+          signal?.throwIfAborted();
           return;
         }
         const current = (await workspaceStore(agentDir).load()).find(
           (item) => item.id === workspace.id,
         );
-        if (
-          entry.stopRequested ||
-          owner.isDestroyed() ||
-          current?.folderPath !== workspace.folderPath ||
-          (unattended && accessFor(agentDir, cwd) !== "full")
-        )
+        signal?.throwIfAborted();
+        if (!current || current.folderPath !== workspace.folderPath)
           throw new Error("The unattended workspace authority was revoked.");
+        if (!hasWorkspaceAccess) {
+          if (current.access !== declaredAccess)
+            throw new Error("Workspace instruction access changed. Start a new response.");
+          return;
+        }
+        if (pinnedWorkspaceRoot) await assertCanonicalDirectoryIdentity(pinnedWorkspaceRoot);
+        const currentTier = accessForWorkspace(agentDir, workspace.id);
+        if (unattended && (currentTier !== "full" || accessFor(agentDir, cwd) !== "full"))
+          throw new Error("The unattended workspace authority was revoked.");
+        if (currentTier === "none" || accessFor(agentDir, cwd) === "none")
+          throw new Error("Workspace instruction access changed. Start a new response.");
+        signal?.throwIfAborted();
+      };
+      const assertAuthority = async (signal?: AbortSignal) => {
+        const assertNotStopped = () => {
+          signal?.throwIfAborted();
+          if (entry.stopRequested || owner.isDestroyed())
+            throw new Error("Generation authority was revoked.");
+        };
+        assertNotStopped();
+        // A stop can land during this await, and the next step may be the provider request.
+        await assertWorkspaceAuthority(signal);
+        assertNotStopped();
       };
       const runtime = await createCliModelRuntime(agentDir);
       const found = runtime.getModel(params.providerId, params.model);
@@ -615,6 +652,7 @@ export function createDaemonChats(agentDir: string) {
           isCurrent: () => idleWarmers.get(chat.id) === warmer,
           async resolveRuntime() {
             const fresh = await createCliModelRuntime(agentDir);
+            bindCliModelRuntimeAuthority(fresh, assertWorkspaceAuthority);
             const current = fresh.getModel(params.providerId, params.model);
             if (!current) throw new Error("The saved provider/model is unavailable.");
             const head = headAtRequest;
@@ -655,7 +693,7 @@ export function createDaemonChats(agentDir: string) {
       // A new turn on the chat ends the warmer its last reply left, even one that does not warm.
       adoptIdleWarmer(chat.id, idleWarmer);
       const botTools = botAdmission ? await bots!.tools(botAdmission) : [];
-      const codingTools = !botAdmission && workspace.folderPath ? cliWorkspaceCodingTools(cwd) : [];
+      const codingTools = !botAdmission && hasWorkspaceAccess ? cliWorkspaceCodingTools(cwd) : [];
       const additionalNames: string[] = [];
       const registeredTools: { readonly name: string; readonly label?: string }[] = [];
       // Activity shows MCP tools by their server label, not the generated name.
@@ -666,9 +704,9 @@ export function createDaemonChats(agentDir: string) {
       // no-memory, never brick the generation (desktop parity: llm-client
       // warns and continues without memory).
       const toldFacts = memoryFactsTold.get(chat.id) ?? new Set<string>();
-      if (!botAdmission) memoryFactsTold.set(chat.id, toldFacts);
+      if (!botAdmission && hasWorkspaceAccess) memoryFactsTold.set(chat.id, toldFacts);
       const memory =
-        botAdmission || !workspace.folderPath
+        botAdmission || !hasWorkspaceAccess
           ? undefined
           : await createMemoryInlineExtension({
               agentDir,
@@ -682,16 +720,33 @@ export function createDaemonChats(agentDir: string) {
               return { name: "aiden-memory", factory: () => undefined };
             });
       if (memory && "close" in memory && memory.close) closers.push(memory.close);
+      const agentsInstructions = botAdmission
+        ? undefined
+        : await createCliChatSessionInstructions(
+            {
+              globalRoot: agentDir,
+              workspaceRoot: hasWorkspaceAccess ? cwd : undefined,
+              userDataDir: agentDir,
+              chatId: chat.id,
+              revalidate: assertAuthority,
+              onNotices: (notices) =>
+                send("chat:status", { streamId, phase: "agents_instructions_limited", notices }),
+            },
+            entry.abort.signal,
+          );
+      const assertRequestAuthority = agentsInstructions
+        ? agentsInstructions.assertCurrent
+        : assertAuthority;
       const extensions: InlineExtension[] = !memory
         ? []
         : [
             memory,
             createTodoInlineExtension(),
             createMcpExtension(agentDir),
-            createAdvisorInlineExtension({ agentDir }),
+            createAdvisorInlineExtension({ agentDir, assertAuthority: assertRequestAuthority }),
             createArtifactsExtension(agentDir, { visuals }),
           ];
-      if (!botAdmission && workspace.folderPath) {
+      if (!botAdmission && hasWorkspaceAccess) {
         const web = await createWebSearchInlineExtension({ agentDir });
         if (web) extensions.push(web);
       }
@@ -732,11 +787,14 @@ export function createDaemonChats(agentDir: string) {
       const loader = new DefaultResourceLoader({
         cwd,
         agentDir,
+        settingsManager: sessionSettings,
+        noContextFiles: true,
         noExtensions: true,
         noSkills: true,
         noPromptTemplates: true,
         noThemes: true,
         extensionFactories: [
+          ...(agentsInstructions ? [agentsInstructions.extension] : []),
           ...additionalExtensions,
           createPromptCacheBreakpointsInlineExtension(stableHead),
           {
@@ -765,10 +823,10 @@ export function createDaemonChats(agentDir: string) {
                     };
                   const tier = botAdmission
                     ? "full"
-                    : workspace.folderPath
-                      ? accessFor(agentDir, cwd)
+                    : hasWorkspaceAccess
+                      ? accessForWorkspace(agentDir, workspace.id)
                       : "none";
-                  if (tier === "none")
+                  if (tier === "none" || (!botAdmission && accessFor(agentDir, cwd) === "none"))
                     return { block: true, reason: "Workspace tools are disabled." };
                   if (
                     !botAdmission &&
@@ -843,6 +901,7 @@ export function createDaemonChats(agentDir: string) {
                   if (
                     outcome !== "allowed" ||
                     JSON.stringify(event.input) !== original ||
+                    accessForWorkspace(agentDir, workspace.id) === "none" ||
                     accessFor(agentDir, cwd) === "none"
                   )
                     return {
@@ -913,6 +972,7 @@ export function createDaemonChats(agentDir: string) {
                   approvedFactLines:
                     memory && "approvedFactLines" in memory ? memory.approvedFactLines : undefined,
                   cachedPrefix: () => sessionPrefixes.latest(chat.id),
+                  assertAuthority: assertRequestAuthority,
                 });
               });
               pi.on("session_compact", () => {
@@ -968,7 +1028,7 @@ export function createDaemonChats(agentDir: string) {
         sessionManager: manager,
         tools: botAdmission
           ? botTools.map((tool) => tool.name)
-          : workspace.folderPath
+          : hasWorkspaceAccess
             ? [...codingTools.map((tool) => tool.name), ...additionalNames]
             : [],
       });
@@ -980,6 +1040,8 @@ export function createDaemonChats(agentDir: string) {
         return hookStop !== undefined ? { action: "end" } : (decision ?? undefined);
       };
       await session.bindExtensions({ mode: "rpc" });
+      if (agentsInstructions) agentsInstructions.bindSession(session);
+      else bindCliSessionAuthority(session, assertAuthority);
       await assertAuthority();
       unsubscribe = session.subscribe((event) => {
         watchdog.activity(event);

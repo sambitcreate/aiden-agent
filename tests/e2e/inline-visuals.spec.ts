@@ -474,7 +474,7 @@ test.describe("in a workspace", () => {
   test("a visual's Actions menu keeps a native visual in Artifacts and sends an HTML visual to the canvas", async ({
     aiden,
   }) => {
-    const { app, page, lmStudio } = aiden;
+    const { app, page, lmStudio, userDataDir } = aiden;
     await finishLmStudioOnboarding(page);
     await waitForToastsToClear(page);
     await setDisplayWidth(app, 1440);
@@ -512,8 +512,7 @@ test.describe("in a workspace", () => {
     await menu.getByRole("menuitem", { name: "Keep in Artifacts" }).click();
     await expect(page.getByText("Kept in Artifacts.", { exact: true })).toBeVisible();
     // The page is saved in the chat's workspace, and the Artifacts tab opens on it.
-    const userData = await app.evaluate(({ app: electronApp }) => electronApp.getPath("userData"));
-    await expect.poll(() => keptArtifactTitles(userData)).toEqual(["Plan options"]);
+    await expect.poll(() => keptArtifactTitles(userDataDir)).toEqual(["Plan options"]);
     await expect(
       page
         .getByRole("tabpanel", { name: "Artifacts" })

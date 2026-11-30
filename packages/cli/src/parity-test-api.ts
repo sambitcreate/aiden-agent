@@ -28,7 +28,7 @@ export { resolveTailscaleBinary } from "../../../main/services/aiden-remote-tail
 export * from "./usage-ledger.ts";
 export * from "./extensions/artifacts.ts";
 export { PI_DEFAULT_MODEL_PER_PROVIDER } from "../../../main/services/pi-default-models.js";
-export { SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+export { ModelRegistry, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 export { liveMessages, resolveRuntimeFromContext } from "./pi-bridge/model-runtime.ts";
 
 export {
@@ -135,3 +135,11 @@ export {
   createPromptCacheTelemetry,
   promptCacheWarmsSinceLastResponse,
 } from "../../../main/services/pi-cache-telemetry.js";
+export {
+  assertCanonicalDirectoryIdentity,
+  bindCliModelRuntimeAuthority,
+  bindCliSessionAuthority,
+  captureCanonicalDirectoryIdentity,
+  createCliChatSessionInstructions,
+} from "./cli-agents-instructions.ts";
+export { compactWithoutMemoryFacts } from "./daemon-compaction-memory.ts";

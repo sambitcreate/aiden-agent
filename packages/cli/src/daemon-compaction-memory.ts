@@ -46,6 +46,8 @@ export interface DaemonCompactionMemory {
   approvedFactLines?: () => Promise<string[]>;
   /** The chat's last completed session request, while its cache is live. */
   cachedPrefix?: () => Promise<SideCallPrefix | undefined>;
+  /** Revalidates session authority and pinned workspace identity before compaction requests. */
+  assertAuthority?: (signal?: AbortSignal) => Promise<void>;
 }
 
 /** Pi's virtual models route each request; a summary goes to the physical model the route picks. */
@@ -58,18 +60,20 @@ export async function compactWithoutMemoryFacts(
   try {
     const selected = memory.model;
     if (!selected) return { cancel: true };
+    const { preparation, signal } = event;
+    await memory.assertAuthority?.(signal);
     const approved = (await memory.approvedFactLines?.().catch(() => [])) ?? [];
     const facts = [
       ...memoryFactLinesInBranch(event.branchEntries),
       ...memory.toldFacts,
       ...approved,
     ];
-    const { preparation, signal } = event;
     const summaryPreparation = {
       ...preparation,
       messagesToSummarize: withoutMemoryFacts(preparation.messagesToSummarize),
       turnPrefixMessages: withoutMemoryFacts(preparation.turnPrefixMessages),
     };
+    await memory.assertAuthority?.(signal);
     const { model, thinkingLevel } =
       selected.api === VIRTUAL_MODEL_API
         ? await memory.session.modelRuntime.resolveModel(
@@ -79,10 +83,13 @@ export async function compactWithoutMemoryFacts(
           )
         : { model: selected, thinkingLevel: memory.session.thinkingLevel };
     const { agent } = memory.session;
-    const result =
-      (facts.length === 0 && event.reason !== "overflow"
+    const cached =
+      facts.length === 0 && event.reason !== "overflow"
         ? await cachedCompaction(event, memory, model)
-        : undefined) ??
+        : undefined;
+    if (!cached) await memory.assertAuthority?.(signal);
+    const result =
+      cached ??
       (await compact(
         summaryPreparation,
         model,

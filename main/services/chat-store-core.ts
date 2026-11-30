@@ -1051,16 +1051,17 @@ export function createChatStore(
       beforeRename();
       await fs.rename(staged, target);
       await syncDirectoryDurably(directory);
+      chat.messages = stored.messages;
     } finally {
       await removeStagedFileDurably(staged, directory);
     }
   }
 
   /**
-   * The chat as written to disk: each image's bytes go to the image store
-   * (before the chat file that names them) and the chat keeps only the hash.
-   * The caller's attachments keep their exact shape; their hash is remembered
-   * privately so the window can still be sent a link instead of the bytes.
+   * The chat as written to disk and returned from writes: each image's bytes go
+   * to the image store (before the chat file that names them) and the chat keeps
+   * only `sha256`, `width` and `height`. Caller-owned attachment objects are
+   * cloned before reaching here, so their shape is never mutated.
    */
   async function withStoredImages(chat: Chat): Promise<Chat> {
     let changed = false;
@@ -1597,75 +1598,71 @@ export function createChatStore(
       >;
       assertCurrent: () => void;
     }): Promise<Chat> {
-      return withImageData(
-        await shared([input.id], true, async () => {
-          input.assertCurrent();
-          // "pure": a corrupt payload at a colliding draft ID must stay in place
-          // so the guard below rejects the collision instead of quarantining it.
-          const existing = await readChat(input.id, "pure");
-          if (existing) {
-            if (
-              existing.firstMessageCommit?.turnId !== input.turnId ||
-              existing.firstMessageCommit.fingerprint !== input.fingerprint
-            ) {
-              throw new Error(
-                "This draft identifier has already been used for a different message.",
-              );
-            }
-            return existing;
-          }
-          // readChat returns null for malformed payloads as well as missing
-          // files. Never replace an unreadable existing conversation on an ID
-          // collision; only a genuinely absent path may receive a new draft.
-          try {
-            await fs.lstat(await chatPath(input.id));
-            throw new Error("This draft identifier belongs to an unreadable existing chat.");
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-          }
-          // The same holds once a read has quarantined that payload: its bytes
-          // still belong to the earlier conversation, not to a new draft.
-          if (await hasQuarantinedPayload(input.id)) {
-            throw new Error("This draft identifier belongs to an unreadable existing chat.");
-          }
-          const grabbedElements = parseGrabbedElements(input.message.grabbedElements, "stored");
+      return shared([input.id], true, async () => {
+        input.assertCurrent();
+        // "pure": a corrupt payload at a colliding draft ID must stay in place
+        // so the guard below rejects the collision instead of quarantining it.
+        const existing = await readChat(input.id, "pure");
+        if (existing) {
           if (
-            !input.message.content.trim() &&
-            !input.message.attachments?.length &&
-            !grabbedElements?.length
+            existing.firstMessageCommit?.turnId !== input.turnId ||
+            existing.firstMessageCommit.fingerprint !== input.fingerprint
           ) {
-            throw new Error("Add a message or attachment before sending.");
+            throw new Error("This draft identifier has already been used for a different message.");
           }
-          const now = Date.now();
-          const message: ChatMessage = {
-            id: input.message.id,
-            role: "user",
-            content: input.message.content,
-            model: input.message.model,
-            attachments: safeStoredAttachments(input.message.attachments),
-            ...(grabbedElements ? { grabbedElements } : {}),
-            skill: parseSkillProvenanceV1(input.message.skill),
-            inputSource: parseChatInputSource(input.message.inputSource),
-            createdAt: now,
-          };
-          const chat: Chat = {
-            id: input.id,
-            workspaceId: input.workspaceId,
-            ...(input.ephemeral === true ? { ephemeral: true as const } : {}),
-            providerId: await resolveProviderId(input.providerId),
-            model: input.model,
-            ...(input.model && isGenerationThinkingLevel(input.thinkingLevel)
-              ? { thinkingLevel: input.thinkingLevel }
-              : {}),
-            title: input.title?.trim() || deriveChatTitleSeed(message),
-            createdAt: now,
-            updatedAt: now,
-            messages: [message],
-            firstMessageCommit: { turnId: input.turnId, fingerprint: input.fingerprint },
-          };
-          return installNewChat(chat, input.assertCurrent);
-        }),
-      );
+          return existing;
+        }
+        // readChat returns null for malformed payloads as well as missing
+        // files. Never replace an unreadable existing conversation on an ID
+        // collision; only a genuinely absent path may receive a new draft.
+        try {
+          await fs.lstat(await chatPath(input.id));
+          throw new Error("This draft identifier belongs to an unreadable existing chat.");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        // The same holds once a read has quarantined that payload: its bytes
+        // still belong to the earlier conversation, not to a new draft.
+        if (await hasQuarantinedPayload(input.id)) {
+          throw new Error("This draft identifier belongs to an unreadable existing chat.");
+        }
+        const grabbedElements = parseGrabbedElements(input.message.grabbedElements, "stored");
+        if (
+          !input.message.content.trim() &&
+          !input.message.attachments?.length &&
+          !grabbedElements?.length
+        ) {
+          throw new Error("Add a message or attachment before sending.");
+        }
+        const now = Date.now();
+        const message: ChatMessage = {
+          id: input.message.id,
+          role: "user",
+          content: input.message.content,
+          model: input.message.model,
+          attachments: safeStoredAttachments(input.message.attachments),
+          ...(grabbedElements ? { grabbedElements } : {}),
+          skill: parseSkillProvenanceV1(input.message.skill),
+          inputSource: parseChatInputSource(input.message.inputSource),
+          createdAt: now,
+        };
+        const chat: Chat = {
+          id: input.id,
+          workspaceId: input.workspaceId,
+          ...(input.ephemeral === true ? { ephemeral: true as const } : {}),
+          providerId: await resolveProviderId(input.providerId),
+          model: input.model,
+          ...(input.model && isGenerationThinkingLevel(input.thinkingLevel)
+            ? { thinkingLevel: input.thinkingLevel }
+            : {}),
+          title: input.title?.trim() || deriveChatTitleSeed(message),
+          createdAt: now,
+          updatedAt: now,
+          messages: [message],
+          firstMessageCommit: { turnId: input.turnId, fingerprint: input.fingerprint },
+        };
+        return installNewChat(chat, input.assertCurrent);
+      });
     },
 
     async create(input: {
@@ -1682,39 +1679,37 @@ export function createChatStore(
       assertCurrent?: () => void;
     }): Promise<Chat> {
       const id = input.id ?? newId();
-      return withImageData(
-        await shared([id], true, async () => {
-          input.assertCurrent?.();
-          const owner = input.owner === undefined ? undefined : parseChatOwnerV1(input.owner);
-          if (input.owner !== undefined && (owner === undefined || input.botId !== undefined)) {
-            throw new Error("Invalid chat owner.");
-          }
-          const startedBy =
-            input.startedBy === undefined ? undefined : parseChatStartedByV1(input.startedBy);
-          if (
-            input.startedBy !== undefined &&
-            (startedBy === undefined || input.botId !== undefined || owner !== undefined)
-          ) {
-            throw new Error("Invalid chat lineage.");
-          }
-          const now = Date.now();
-          const chat: Chat = {
-            id,
-            title: input.title?.trim() || DEFAULT_CHAT_TITLE,
-            workspaceId: input.workspaceId ?? DEFAULT_WORKSPACE_ID,
-            ...(input.botId ? { botId: input.botId } : {}),
-            ...(owner ? { owner } : {}),
-            ...(startedBy ? { startedBy } : {}),
-            ...(input.ephemeral === true ? { ephemeral: true as const } : {}),
-            providerId: await resolveProviderId(input.providerId),
-            model: input.model,
-            createdAt: now,
-            updatedAt: now,
-            messages: [],
-          };
-          return installNewChat(chat, input.assertCurrent);
-        }),
-      );
+      return shared([id], true, async () => {
+        input.assertCurrent?.();
+        const owner = input.owner === undefined ? undefined : parseChatOwnerV1(input.owner);
+        if (input.owner !== undefined && (owner === undefined || input.botId !== undefined)) {
+          throw new Error("Invalid chat owner.");
+        }
+        const startedBy =
+          input.startedBy === undefined ? undefined : parseChatStartedByV1(input.startedBy);
+        if (
+          input.startedBy !== undefined &&
+          (startedBy === undefined || input.botId !== undefined || owner !== undefined)
+        ) {
+          throw new Error("Invalid chat lineage.");
+        }
+        const now = Date.now();
+        const chat: Chat = {
+          id,
+          title: input.title?.trim() || DEFAULT_CHAT_TITLE,
+          workspaceId: input.workspaceId ?? DEFAULT_WORKSPACE_ID,
+          ...(input.botId ? { botId: input.botId } : {}),
+          ...(owner ? { owner } : {}),
+          ...(startedBy ? { startedBy } : {}),
+          ...(input.ephemeral === true ? { ephemeral: true as const } : {}),
+          providerId: await resolveProviderId(input.providerId),
+          model: input.model,
+          createdAt: now,
+          updatedAt: now,
+          messages: [],
+        };
+        return installNewChat(chat, input.assertCurrent);
+      });
     },
 
     /** Copy only visible linear history; private runtime fields never enter the new payload. */
@@ -1741,262 +1736,254 @@ export function createChatStore(
       beforeInstall?: (chat: Chat, sourceMessageIds: readonly string[]) => void | Promise<void>;
     }): Promise<Chat> {
       const newChatId = input.targetChatId ?? newChatUuid(randomUUID);
-      return withImageData(
-        await shared([input.sourceChatId, newChatId], true, async () => {
-          input.assertCurrent?.();
-          const source = await readChat(input.sourceChatId, "owner");
-          if (!source) throw new ChatForkError("not_found", `Chat ${input.sourceChatId} not found`);
-          if (source.owner !== undefined) {
+      return shared([input.sourceChatId, newChatId], true, async () => {
+        input.assertCurrent?.();
+        const source = await readChat(input.sourceChatId, "owner");
+        if (!source) throw new ChatForkError("not_found", `Chat ${input.sourceChatId} not found`);
+        if (source.owner !== undefined) {
+          throw new ChatForkError(
+            "ineligible",
+            "This chat belongs to another Aiden feature and cannot be copied.",
+          );
+        }
+        input.assertSource?.(source);
+        if (
+          input.expectedWorkspaceId !== undefined &&
+          (source.workspaceId ?? DEFAULT_WORKSPACE_ID) !== input.expectedWorkspaceId
+        ) {
+          throw new Error("The chat workspace changed before it could be copied.");
+        }
+
+        const cut =
+          input.forkAt ??
+          (input.throughAssistantMessageId !== undefined
+            ? { messageId: input.throughAssistantMessageId, position: "after" as const }
+            : undefined);
+        // Inclusive index of the last copied message.
+        let throughIndex = source.messages.length - 1;
+        if (cut?.position === "after") {
+          throughIndex = source.messages.findIndex(
+            (message) => message.id === cut.messageId && message.role === "assistant",
+          );
+          if (throughIndex < 0) {
             throw new ChatForkError(
-              "ineligible",
-              "This chat belongs to another Aiden feature and cannot be copied.",
+              source.messages.some((message) => message.id === cut.messageId)
+                ? "ineligible"
+                : "message_not_found",
+              "Choose a completed assistant turn to fork from.",
             );
           }
-          input.assertSource?.(source);
-          if (
-            input.expectedWorkspaceId !== undefined &&
-            (source.workspaceId ?? DEFAULT_WORKSPACE_ID) !== input.expectedWorkspaceId
-          ) {
-            throw new Error("The chat workspace changed before it could be copied.");
-          }
-
-          const cut =
-            input.forkAt ??
-            (input.throughAssistantMessageId !== undefined
-              ? { messageId: input.throughAssistantMessageId, position: "after" as const }
-              : undefined);
-          // Inclusive index of the last copied message.
-          let throughIndex = source.messages.length - 1;
-          if (cut?.position === "after") {
-            throughIndex = source.messages.findIndex(
-              (message) => message.id === cut.messageId && message.role === "assistant",
-            );
-            if (throughIndex < 0) {
-              throw new ChatForkError(
-                source.messages.some((message) => message.id === cut.messageId)
-                  ? "ineligible"
-                  : "message_not_found",
-                "Choose a completed assistant turn to fork from.",
-              );
-            }
-          } else if (cut?.position === "before") {
-            const userIndex = source.messages.findIndex(
-              (message) => message.id === cut.messageId && message.role === "user",
-            );
-            if (userIndex < 0) {
-              throw new ChatForkError(
-                source.messages.some((message) => message.id === cut.messageId)
-                  ? "ineligible"
-                  : "message_not_found",
-                "Choose one of your messages to edit in a fork.",
-              );
-            }
-            throughIndex = userIndex - 1;
-          }
-          if (cut) {
-            let hasVisibleUser = false;
-            for (let index = 0; index <= throughIndex; index += 1) {
-              if (source.messages[index]?.role === "user") {
-                hasVisibleUser = true;
-                break;
-              }
-            }
-            if (!hasVisibleUser) {
-              throw new ChatForkError(
-                "ineligible",
-                cut.position === "before"
-                  ? "Nothing comes before the first message to fork."
-                  : "The selected turn has no user message to copy.",
-              );
-            }
-          }
-
-          if (input.forkSummary && (!input.forkAt || source.botId)) {
-            throw new ChatForkError("ineligible", "Only a fork can carry a summary.");
-          }
-          if (input.forkSummary && throughIndex >= source.messages.length - 1) {
+        } else if (cut?.position === "before") {
+          const userIndex = source.messages.findIndex(
+            (message) => message.id === cut.messageId && message.role === "user",
+          );
+          if (userIndex < 0) {
             throw new ChatForkError(
-              "ineligible",
-              "Nothing happened after this point to summarize.",
+              source.messages.some((message) => message.id === cut.messageId)
+                ? "ineligible"
+                : "message_not_found",
+              "Choose one of your messages to edit in a fork.",
             );
           }
-
-          const copiedMessages: ChatMessage[] = [];
-          const sourceMessageIds: string[] = [];
-          let chargedBytes = 0;
-          const charge = (value: string | undefined) => {
-            if (value === undefined) return;
-            const remaining = MAX_VISIBLE_COPY_BYTES - chargedBytes;
-            if (value.length > remaining) {
-              throw new ChatForkError("too_large", "This chat is too large to copy safely.");
-            }
-            chargedBytes += jsonStringBytesBounded(value, remaining);
-            if (chargedBytes > MAX_VISIBLE_COPY_BYTES) {
-              throw new ChatForkError("too_large", "This chat is too large to copy safely.");
-            }
-          };
-          const metadata = projectVisibleChatMetadata(source);
-          let title: string;
-          if (cut) {
-            const destinationWorkspaceId =
-              input.targetWorkspaceId ?? metadata.workspaceId ?? DEFAULT_WORKSPACE_ID;
-            const siblings = (await withIndexLock(() => loadIndex())).filter(
-              (entry) => (entry.workspaceId ?? DEFAULT_WORKSPACE_ID) === destinationWorkspaceId,
-            );
-            title = nextForkTitle(
-              metadata.title,
-              siblings.map((entry) => entry.title),
-            );
-          } else {
-            const suffix = " (copy)";
-            const maximumBaseLength = Math.max(1, 120 - suffix.length);
-            title = `${Array.from(metadata.title.slice(0, maximumBaseLength * 2))
-              .slice(0, maximumBaseLength)
-              .join("")}${suffix}`;
-          }
-          chargedBytes += 1_024;
-          charge(title);
-          charge(input.targetWorkspaceId ?? metadata.workspaceId);
-          charge(metadata.providerId);
-          charge(metadata.model);
+          throughIndex = userIndex - 1;
+        }
+        if (cut) {
+          let hasVisibleUser = false;
           for (let index = 0; index <= throughIndex; index += 1) {
-            const sourceMessage = source.messages[index];
-            const message = projectVisibleChatMessage(sourceMessage);
-            if (!message) continue;
-            if (copiedMessages.length >= MAX_VISIBLE_COPY_MESSAGES) {
-              throw new ChatForkError(
-                "too_large",
-                "This chat has too many messages to copy safely.",
-              );
+            if (source.messages[index]?.role === "user") {
+              hasVisibleUser = true;
+              break;
             }
-            chargedBytes += 512;
-            const content = [
-              message.content,
-              ...(message.appPanels ?? []).map((panel) => panel.fallback),
-            ]
-              .filter(Boolean)
-              .join("\n\n");
-            charge(content);
-            charge(message.model);
-            charge(message.skill?.name);
-            for (const attachment of message.attachments ?? []) {
-              chargedBytes += 256;
-              charge(attachment.id);
-              charge(attachment.name);
-              charge(attachment.mimeType);
-              // A stored image is shared by hash, so only its reference is copied.
-              charge(
-                attachment.kind === "image"
-                  ? (attachment.data ?? attachment.sha256)
-                  : attachment.text,
-              );
-            }
-            for (const artifact of message.htmlArtifacts ?? []) {
-              chargedBytes += 128;
-              charge(artifact.title);
-              charge(artifact.mediaId);
-            }
-            for (const visual of message.uiVisuals ?? []) charge(JSON.stringify(visual));
-            for (const element of message.grabbedElements ?? []) {
-              chargedBytes += 256;
-              charge(JSON.stringify(element));
-            }
-            if (chargedBytes > MAX_VISIBLE_COPY_BYTES) {
-              throw new ChatForkError("too_large", "This chat is too large to copy safely.");
-            }
-            const copiedGrabbedElements =
-              message.role === "user"
-                ? parseGrabbedElements(message.grabbedElements, "stored")
-                : undefined;
-            sourceMessageIds.push(message.id);
-            copiedMessages.push({
-              id: randomUUID(),
-              role: message.role,
-              content,
-              createdAt: message.createdAt,
-              model: message.model,
-              attachments: safeStoredAttachments(message.attachments),
-              ...(copiedGrabbedElements ? { grabbedElements: copiedGrabbedElements } : {}),
-              htmlArtifacts:
-                message.role === "assistant"
-                  ? (message.htmlArtifacts ?? []).map((artifact) => {
-                      const mediaId = remappedHtmlArtifactMediaId(newChatId, artifact.mediaId);
-                      return { ...artifact, mediaId };
-                    })
-                  : undefined,
-              htmlArtifactPlacements:
-                message.role === "assistant" && message.htmlArtifactPlacements?.length
-                  ? message.htmlArtifactPlacements.map((placement) => ({
-                      mediaId: remappedHtmlArtifactMediaId(newChatId, placement.mediaId),
-                      toolCallId: placement.toolCallId,
-                      ...(placement.layout === "wide" ? { layout: "wide" as const } : {}),
-                    }))
-                  : undefined,
-              imagePlacements:
-                message.role === "assistant"
-                  ? parseChatImagePlacements(message.imagePlacements)
-                  : undefined,
-              uiVisuals:
-                message.role === "assistant" ? parseChatUiVisuals(message.uiVisuals) : undefined,
-              visualSnapshots:
-                message.role === "assistant" && message.visualSnapshots?.length
-                  ? message.visualSnapshots.map((ref) => ({
-                      visualId: (message.htmlArtifacts ?? []).some(
-                        (artifact) => artifact.mediaId === ref.visualId,
-                      )
-                        ? remappedHtmlArtifactMediaId(newChatId, ref.visualId)
-                        : ref.visualId,
-                      attachmentId: ref.attachmentId,
-                    }))
-                  : undefined,
-              skill: message.role === "user" ? parseSkillProvenanceV1(message.skill) : undefined,
-              notice: message.role === "user" ? parseAgentNoticeV1(message.notice) : undefined,
-              inputSource:
-                message.role === "user" ? parseChatInputSource(message.inputSource) : undefined,
-              ...hookBlockedField(message),
-              providerFailure:
-                message.role === "assistant"
-                  ? parseProviderFailureV1(message.providerFailure)
-                  : undefined,
-            });
           }
-          const now = Date.now();
-          const copied: Chat = {
-            id: newChatId,
-            title,
-            workspaceId: input.targetWorkspaceId ?? metadata.workspaceId ?? DEFAULT_WORKSPACE_ID,
-            botId: source.botId,
-            providerId: metadata.providerId,
-            model: metadata.model,
-            ...(input.forkAt && !source.botId
-              ? {
-                  forkedFrom: {
-                    chatId: source.id,
-                    messageId: input.forkAt.messageId,
-                    position: input.forkAt.position,
-                    at: now,
-                    ...(input.forkSummary
-                      ? {
-                          summary: {
-                            state: "pending" as const,
-                            afterMessageId: copiedMessages[copiedMessages.length - 1]!.id,
-                            ...(input.forkSummary.instructions
-                              ? { instructions: input.forkSummary.instructions }
-                              : {}),
-                          },
-                        }
-                      : {}),
-                  },
-                }
-              : {}),
-            createdAt: now,
-            updatedAt: now,
-            messages: copiedMessages,
-          };
-          await input.beforeInstall?.(copied, sourceMessageIds);
-          return installNewChat(copied, input.assertCurrent);
-        }),
-      );
+          if (!hasVisibleUser) {
+            throw new ChatForkError(
+              "ineligible",
+              cut.position === "before"
+                ? "Nothing comes before the first message to fork."
+                : "The selected turn has no user message to copy.",
+            );
+          }
+        }
+
+        if (input.forkSummary && (!input.forkAt || source.botId)) {
+          throw new ChatForkError("ineligible", "Only a fork can carry a summary.");
+        }
+        if (input.forkSummary && throughIndex >= source.messages.length - 1) {
+          throw new ChatForkError("ineligible", "Nothing happened after this point to summarize.");
+        }
+
+        const copiedMessages: ChatMessage[] = [];
+        const sourceMessageIds: string[] = [];
+        let chargedBytes = 0;
+        const charge = (value: string | undefined) => {
+          if (value === undefined) return;
+          const remaining = MAX_VISIBLE_COPY_BYTES - chargedBytes;
+          if (value.length > remaining) {
+            throw new ChatForkError("too_large", "This chat is too large to copy safely.");
+          }
+          chargedBytes += jsonStringBytesBounded(value, remaining);
+          if (chargedBytes > MAX_VISIBLE_COPY_BYTES) {
+            throw new ChatForkError("too_large", "This chat is too large to copy safely.");
+          }
+        };
+        const metadata = projectVisibleChatMetadata(source);
+        let title: string;
+        if (cut) {
+          const destinationWorkspaceId =
+            input.targetWorkspaceId ?? metadata.workspaceId ?? DEFAULT_WORKSPACE_ID;
+          const siblings = (await withIndexLock(() => loadIndex())).filter(
+            (entry) => (entry.workspaceId ?? DEFAULT_WORKSPACE_ID) === destinationWorkspaceId,
+          );
+          title = nextForkTitle(
+            metadata.title,
+            siblings.map((entry) => entry.title),
+          );
+        } else {
+          const suffix = " (copy)";
+          const maximumBaseLength = Math.max(1, 120 - suffix.length);
+          title = `${Array.from(metadata.title.slice(0, maximumBaseLength * 2))
+            .slice(0, maximumBaseLength)
+            .join("")}${suffix}`;
+        }
+        chargedBytes += 1_024;
+        charge(title);
+        charge(input.targetWorkspaceId ?? metadata.workspaceId);
+        charge(metadata.providerId);
+        charge(metadata.model);
+        for (let index = 0; index <= throughIndex; index += 1) {
+          const sourceMessage = source.messages[index];
+          const message = projectVisibleChatMessage(sourceMessage);
+          if (!message) continue;
+          if (copiedMessages.length >= MAX_VISIBLE_COPY_MESSAGES) {
+            throw new ChatForkError("too_large", "This chat has too many messages to copy safely.");
+          }
+          chargedBytes += 512;
+          const content = [
+            message.content,
+            ...(message.appPanels ?? []).map((panel) => panel.fallback),
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+          charge(content);
+          charge(message.model);
+          charge(message.skill?.name);
+          for (const attachment of message.attachments ?? []) {
+            chargedBytes += 256;
+            charge(attachment.id);
+            charge(attachment.name);
+            charge(attachment.mimeType);
+            // A stored image is shared by hash, so only its reference is copied.
+            charge(
+              attachment.kind === "image"
+                ? (attachment.data ?? attachment.sha256)
+                : attachment.text,
+            );
+          }
+          for (const artifact of message.htmlArtifacts ?? []) {
+            chargedBytes += 128;
+            charge(artifact.title);
+            charge(artifact.mediaId);
+          }
+          for (const visual of message.uiVisuals ?? []) charge(JSON.stringify(visual));
+          for (const element of message.grabbedElements ?? []) {
+            chargedBytes += 256;
+            charge(JSON.stringify(element));
+          }
+          if (chargedBytes > MAX_VISIBLE_COPY_BYTES) {
+            throw new ChatForkError("too_large", "This chat is too large to copy safely.");
+          }
+          const copiedGrabbedElements =
+            message.role === "user"
+              ? parseGrabbedElements(message.grabbedElements, "stored")
+              : undefined;
+          sourceMessageIds.push(message.id);
+          copiedMessages.push({
+            id: randomUUID(),
+            role: message.role,
+            content,
+            createdAt: message.createdAt,
+            model: message.model,
+            attachments: safeStoredAttachments(message.attachments),
+            ...(copiedGrabbedElements ? { grabbedElements: copiedGrabbedElements } : {}),
+            htmlArtifacts:
+              message.role === "assistant"
+                ? (message.htmlArtifacts ?? []).map((artifact) => {
+                    const mediaId = remappedHtmlArtifactMediaId(newChatId, artifact.mediaId);
+                    return { ...artifact, mediaId };
+                  })
+                : undefined,
+            htmlArtifactPlacements:
+              message.role === "assistant" && message.htmlArtifactPlacements?.length
+                ? message.htmlArtifactPlacements.map((placement) => ({
+                    mediaId: remappedHtmlArtifactMediaId(newChatId, placement.mediaId),
+                    toolCallId: placement.toolCallId,
+                    ...(placement.layout === "wide" ? { layout: "wide" as const } : {}),
+                  }))
+                : undefined,
+            imagePlacements:
+              message.role === "assistant"
+                ? parseChatImagePlacements(message.imagePlacements)
+                : undefined,
+            uiVisuals:
+              message.role === "assistant" ? parseChatUiVisuals(message.uiVisuals) : undefined,
+            visualSnapshots:
+              message.role === "assistant" && message.visualSnapshots?.length
+                ? message.visualSnapshots.map((ref) => ({
+                    visualId: (message.htmlArtifacts ?? []).some(
+                      (artifact) => artifact.mediaId === ref.visualId,
+                    )
+                      ? remappedHtmlArtifactMediaId(newChatId, ref.visualId)
+                      : ref.visualId,
+                    attachmentId: ref.attachmentId,
+                  }))
+                : undefined,
+            skill: message.role === "user" ? parseSkillProvenanceV1(message.skill) : undefined,
+            notice: message.role === "user" ? parseAgentNoticeV1(message.notice) : undefined,
+            inputSource:
+              message.role === "user" ? parseChatInputSource(message.inputSource) : undefined,
+            ...hookBlockedField(message),
+            providerFailure:
+              message.role === "assistant"
+                ? parseProviderFailureV1(message.providerFailure)
+                : undefined,
+          });
+        }
+        const now = Date.now();
+        const copied: Chat = {
+          id: newChatId,
+          title,
+          workspaceId: input.targetWorkspaceId ?? metadata.workspaceId ?? DEFAULT_WORKSPACE_ID,
+          botId: source.botId,
+          providerId: metadata.providerId,
+          model: metadata.model,
+          ...(input.forkAt && !source.botId
+            ? {
+                forkedFrom: {
+                  chatId: source.id,
+                  messageId: input.forkAt.messageId,
+                  position: input.forkAt.position,
+                  at: now,
+                  ...(input.forkSummary
+                    ? {
+                        summary: {
+                          state: "pending" as const,
+                          afterMessageId: copiedMessages[copiedMessages.length - 1]!.id,
+                          ...(input.forkSummary.instructions
+                            ? { instructions: input.forkSummary.instructions }
+                            : {}),
+                        },
+                      }
+                    : {}),
+                },
+              }
+            : {}),
+          createdAt: now,
+          updatedAt: now,
+          messages: copiedMessages,
+        };
+        await input.beforeInstall?.(copied, sourceMessageIds);
+        return installNewChat(copied, input.assertCurrent);
+      });
     },
 
     async rename(
@@ -2004,17 +1991,15 @@ export function createChatStore(
       title: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return withImageData(
-        await shared([id], true, async () => {
-          const chat = await readChat(id, "owner");
-          if (!chat) throw new Error(`Chat ${id} not found`);
-          await assertCurrent(chat);
-          chat.title = title.trim() || chat.title;
-          chat.updatedAt = Date.now();
-          await writeChatAndMeta(chat);
-          return chat;
-        }),
-      );
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat) throw new Error(`Chat ${id} not found`);
+        await assertCurrent(chat);
+        chat.title = title.trim() || chat.title;
+        chat.updatedAt = Date.now();
+        await writeChatAndMeta(chat);
+        return chat;
+      });
     },
 
     /**
@@ -2030,18 +2015,16 @@ export function createChatStore(
         chat: Chat,
       ) => ChatForkSummaryV1 | undefined | null,
     ): Promise<Chat | null> {
-      return withImageData(
-        await shared([id], true, async () => {
-          const chat = await readChat(id, "owner");
-          if (!chat?.forkedFrom) return null;
-          const summary = next(chat.forkedFrom.summary, chat);
-          if (summary === null) return null;
-          const { summary: _previous, ...lineage } = chat.forkedFrom;
-          chat.forkedFrom = summary ? { ...lineage, summary } : lineage;
-          await writeChatAndMeta(chat);
-          return chat;
-        }),
-      );
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat?.forkedFrom) return null;
+        const summary = next(chat.forkedFrom.summary, chat);
+        if (summary === null) return null;
+        const { summary: _previous, ...lineage } = chat.forkedFrom;
+        chat.forkedFrom = summary ? { ...lineage, summary } : lineage;
+        await writeChatAndMeta(chat);
+        return chat;
+      });
     },
 
     /** Apply an asynchronous rename only when no newer rename won the race. */
@@ -2050,18 +2033,16 @@ export function createChatStore(
       expectedTitle: string,
       title: string,
     ): Promise<Chat | null> {
-      return withImageData(
-        await shared([id], true, async () => {
-          const chat = await readChat(id, "owner");
-          if (!chat || chat.title !== expectedTitle) return null;
-          const nextTitle = title.trim();
-          if (!nextTitle || nextTitle === chat.title) return null;
-          chat.title = nextTitle;
-          chat.updatedAt = Date.now();
-          await writeChatAndMeta(chat);
-          return chat;
-        }),
-      );
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat || chat.title !== expectedTitle) return null;
+        const nextTitle = title.trim();
+        if (!nextTitle || nextTitle === chat.title) return null;
+        chat.title = nextTitle;
+        chat.updatedAt = Date.now();
+        await writeChatAndMeta(chat);
+        return chat;
+      });
     },
 
     /** Move only an untouched new chat so its workspace can be chosen from the composer. */
@@ -2070,20 +2051,18 @@ export function createChatStore(
       workspaceId: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return withImageData(
-        await shared([id], true, async () => {
-          const chat = await readChat(id, "owner");
-          if (!chat) throw new Error(`Chat ${id} not found`);
-          await assertCurrent(chat);
-          if (chat.messages.length > 0) {
-            throw new Error("Only a new chat can change workspaces.");
-          }
-          chat.workspaceId = workspaceId;
-          chat.updatedAt = Date.now();
-          await writeChatAndMeta(chat);
-          return chat;
-        }),
-      );
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat) throw new Error(`Chat ${id} not found`);
+        await assertCurrent(chat);
+        if (chat.messages.length > 0) {
+          throw new Error("Only a new chat can change workspaces.");
+        }
+        chat.workspaceId = workspaceId;
+        chat.updatedAt = Date.now();
+        await writeChatAndMeta(chat);
+        return chat;
+      });
     },
 
     /** Clear the ephemeral marker so a temporary floating chat becomes a durable chat. */
@@ -2091,18 +2070,16 @@ export function createChatStore(
       id: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return withImageData(
-        await shared([id], true, async () => {
-          const chat = await readChat(id, "owner");
-          if (!chat) throw new Error(`Chat ${id} not found`);
-          await assertCurrent(chat);
-          if (chat.ephemeral !== true) return chat;
-          delete chat.ephemeral;
-          chat.updatedAt = Date.now();
-          await writeChatAndMeta(chat);
-          return chat;
-        }),
-      );
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat) throw new Error(`Chat ${id} not found`);
+        await assertCurrent(chat);
+        if (chat.ephemeral !== true) return chat;
+        delete chat.ephemeral;
+        chat.updatedAt = Date.now();
+        await writeChatAndMeta(chat);
+        return chat;
+      });
     },
 
     /**
@@ -2115,18 +2092,16 @@ export function createChatStore(
       workspaceId: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return withImageData(
-        await shared([id], true, async () => {
-          const chat = await readChat(id, "owner");
-          if (!chat) throw new Error(`Chat ${id} not found`);
-          await assertCurrent(chat);
-          chat.workspaceId = workspaceId;
-          delete chat.ephemeral;
-          chat.updatedAt = Date.now();
-          await writeChatAndMeta(chat);
-          return chat;
-        }),
-      );
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat) throw new Error(`Chat ${id} not found`);
+        await assertCurrent(chat);
+        chat.workspaceId = workspaceId;
+        delete chat.ephemeral;
+        chat.updatedAt = Date.now();
+        await writeChatAndMeta(chat);
+        return chat;
+      });
     },
 
     /**
@@ -2139,23 +2114,21 @@ export function createChatStore(
       model: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return withImageData(
-        await shared([id], true, async () => {
-          const chat = await readChat(id, "owner");
-          if (!chat) throw new Error(`Chat ${id} not found`);
-          await assertCurrent(chat);
-          if (!chat.botId) throw new Error("Only a Bot chat can change its Bot model authority.");
-          const resolvedProviderId = await resolveProviderId(providerId);
-          if (!resolvedProviderId || !model.trim()) {
-            throw new Error("A Bot model selection requires a provider and model.");
-          }
-          if (chat.providerId === resolvedProviderId && chat.model === model) return chat;
-          chat.providerId = resolvedProviderId;
-          chat.model = model;
-          await writeChatAndMeta(chat);
-          return chat;
-        }),
-      );
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat) throw new Error(`Chat ${id} not found`);
+        await assertCurrent(chat);
+        if (!chat.botId) throw new Error("Only a Bot chat can change its Bot model authority.");
+        const resolvedProviderId = await resolveProviderId(providerId);
+        if (!resolvedProviderId || !model.trim()) {
+          throw new Error("A Bot model selection requires a provider and model.");
+        }
+        if (chat.providerId === resolvedProviderId && chat.model === model) return chat;
+        chat.providerId = resolvedProviderId;
+        chat.model = model;
+        await writeChatAndMeta(chat);
+        return chat;
+      });
     },
 
     /**
@@ -2174,41 +2147,39 @@ export function createChatStore(
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
       thinkingLevel?: GenerationThinkingLevel | null,
     ): Promise<Chat> {
-      return withImageData(
-        await shared([id], true, async () => {
-          const chat = await readChat(id, "owner");
-          if (!chat) throw new Error(`Chat ${id} not found`);
-          await assertCurrent(chat);
-          if (chat.botId) {
-            throw new Error("A Bot chat's model changes in the Bot's settings.");
-          }
-          const resolvedProviderId = await resolveProviderId(providerId);
-          if (!resolvedProviderId || !model.trim()) {
-            throw new Error("A chat model selection requires a provider and model.");
-          }
-          if (
-            thinkingLevel !== undefined &&
-            thinkingLevel !== null &&
-            !isGenerationThinkingLevel(thinkingLevel)
-          ) {
-            throw new Error("Invalid thinking level.");
-          }
-          const sameModel = chat.providerId === resolvedProviderId && chat.model === model;
-          const nextLevel =
-            thinkingLevel === undefined
-              ? sameModel
-                ? chat.thinkingLevel
-                : undefined
-              : (thinkingLevel ?? undefined);
-          if (sameModel && chat.thinkingLevel === nextLevel) return chat;
-          chat.providerId = resolvedProviderId;
-          chat.model = model;
-          if (nextLevel) chat.thinkingLevel = nextLevel;
-          else delete chat.thinkingLevel;
-          await writeChatAndMeta(chat);
-          return chat;
-        }),
-      );
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat) throw new Error(`Chat ${id} not found`);
+        await assertCurrent(chat);
+        if (chat.botId) {
+          throw new Error("A Bot chat's model changes in the Bot's settings.");
+        }
+        const resolvedProviderId = await resolveProviderId(providerId);
+        if (!resolvedProviderId || !model.trim()) {
+          throw new Error("A chat model selection requires a provider and model.");
+        }
+        if (
+          thinkingLevel !== undefined &&
+          thinkingLevel !== null &&
+          !isGenerationThinkingLevel(thinkingLevel)
+        ) {
+          throw new Error("Invalid thinking level.");
+        }
+        const sameModel = chat.providerId === resolvedProviderId && chat.model === model;
+        const nextLevel =
+          thinkingLevel === undefined
+            ? sameModel
+              ? chat.thinkingLevel
+              : undefined
+            : (thinkingLevel ?? undefined);
+        if (sameModel && chat.thinkingLevel === nextLevel) return chat;
+        chat.providerId = resolvedProviderId;
+        chat.model = model;
+        if (nextLevel) chat.thinkingLevel = nextLevel;
+        else delete chat.thinkingLevel;
+        await writeChatAndMeta(chat);
+        return chat;
+      });
     },
 
     /**
@@ -2268,12 +2239,10 @@ export function createChatStore(
 
     /** Persist the user's per-chat Computer Use grant without reordering history. */
     async setComputerUseAllowed(id: string, allowed: boolean): Promise<Chat> {
-      return withImageData(
-        await updateComputerUseAccess(id, (chat) => {
-          if (allowed) chat.computerUseAllowed = true;
-          else delete chat.computerUseAllowed;
-        }),
-      );
+      return updateComputerUseAccess(id, (chat) => {
+        if (allowed) chat.computerUseAllowed = true;
+        else delete chat.computerUseAllowed;
+      });
     },
 
     /**
@@ -2291,7 +2260,7 @@ export function createChatStore(
             cleared += 1;
           });
         } catch (error) {
-          if (await this.get(meta.id).catch(() => null)) throw error;
+          if (await this.getWithImageReferences(meta.id).catch(() => null)) throw error;
         }
       }
       return cleared;
@@ -2302,12 +2271,10 @@ export function createChatStore(
      * setup, so the chat can offer Continue after a restart.
      */
     async setComputerUsePendingContinue(id: string, pending: boolean): Promise<Chat> {
-      return withImageData(
-        await updateComputerUseAccess(id, (chat) => {
-          if (pending) chat.computerUsePendingContinue = true;
-          else delete chat.computerUsePendingContinue;
-        }),
-      );
+      return updateComputerUseAccess(id, (chat) => {
+        if (pending) chat.computerUsePendingContinue = true;
+        else delete chat.computerUsePendingContinue;
+      });
     },
 
     /**
@@ -2515,139 +2482,132 @@ export function createChatStore(
       ) {
         throw new Error("Invalid thinking level.");
       }
-      return withImageData(
-        await shared([id], true, async () => {
-          const chat = await readChat(id, "owner");
-          if (!chat) throw new Error(`Chat ${id} not found`);
-          if (meta?.rejectFeatureOwned && chat.owner !== undefined) {
-            throw new Error(
-              "This conversation belongs to another Aiden feature and cannot be written from chat.",
-            );
-          }
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat) throw new Error(`Chat ${id} not found`);
+        if (meta?.rejectFeatureOwned && chat.owner !== undefined) {
+          throw new Error(
+            "This conversation belongs to another Aiden feature and cannot be written from chat.",
+          );
+        }
+        if (meta?.isCurrent && !meta.isCurrent()) {
+          throw new Error("The renderer document is no longer active.");
+        }
+        if (
+          meta?.expectedWorkspaceId !== undefined &&
+          (chat.workspaceId ?? DEFAULT_WORKSPACE_ID) !== meta.expectedWorkspaceId
+        ) {
+          throw new Error("The chat workspace changed before the message could be saved.");
+        }
+        if (message.role === "user" && forkSummaryHoldsSend(chat.forkedFrom)) {
+          throw new Error(FORK_SUMMARY_HOLD_MESSAGE);
+        }
+        const grabbedElements =
+          message.role === "user"
+            ? parseGrabbedElements(message.grabbedElements, "stored")
+            : undefined;
+        const full: ChatMessage = {
+          id: message.id ?? newId(),
+          role: message.role,
+          content: message.content,
+          model: message.model,
+          reasoning:
+            message.role === "assistant" &&
+            typeof message.reasoning === "string" &&
+            message.reasoning.trim()
+              ? message.reasoning
+              : undefined,
+          pi: message.role === "assistant" ? parseStoredPiAssistantMessage(message.pi) : undefined,
+          providerFailure:
+            message.role === "assistant"
+              ? parseProviderFailureV1(message.providerFailure)
+              : undefined,
+          attachments: safeStoredAttachments(message.attachments),
+          ...(grabbedElements ? { grabbedElements } : {}),
+          appPanels:
+            message.role === "assistant" ? parseAppControlPanels(message.appPanels) : undefined,
+          htmlArtifacts:
+            message.role === "assistant"
+              ? parseChatHtmlArtifacts(message.htmlArtifacts)
+              : undefined,
+          htmlArtifactPlacements:
+            message.role === "assistant" && message.htmlArtifacts
+              ? parseHtmlArtifactPlacements(message.htmlArtifactPlacements)
+              : undefined,
+          imagePlacements:
+            message.role === "assistant"
+              ? parseChatImagePlacements(message.imagePlacements)
+              : undefined,
+          uiVisuals:
+            message.role === "assistant" ? parseChatUiVisuals(message.uiVisuals) : undefined,
+          visualSnapshots:
+            message.role === "assistant"
+              ? parseVisualSnapshots(message.visualSnapshots)
+              : undefined,
+          skill: message.role === "user" ? parseSkillProvenanceV1(message.skill) : undefined,
+          notice: message.role === "user" ? parseAgentNoticeV1(message.notice) : undefined,
+          inputSource:
+            message.role === "user" ? parseChatInputSource(message.inputSource) : undefined,
+          fromLeadChat:
+            message.role === "user" && message.fromLeadChat === true && !message.notice
+              ? true
+              : undefined,
+          timeline:
+            message.role === "assistant"
+              ? parseGenerationTimeline(message.timeline, message.content.length)
+              : undefined,
+          turnStats:
+            message.role === "assistant" ? parseAssistantTurnStatsV1(message.turnStats) : undefined,
+          subagents:
+            message.role === "assistant"
+              ? parseSubagentMessageReferenceV1(message.subagents)
+              : undefined,
+          createdAt: message.createdAt ?? Date.now(),
+          ...(message.role === "user" && meta?.hookBlockedReason !== undefined
+            ? { hookBlocked: { reason: boundedHookBlockedReason(meta.hookBlockedReason) } }
+            : {}),
+        };
+        const isFirstUserMessage =
+          full.role === "user" && !chat.messages.some((entry) => entry.role === "user");
+        chat.messages.push(full);
+        chat.updatedAt = Date.now();
+        if (
+          (meta?.providerId && meta.providerId !== chat.providerId) ||
+          (meta?.model && meta.model !== chat.model)
+        ) {
+          // A chat's own effort belongs to the model it was chosen for.
+          delete chat.thinkingLevel;
+        }
+        if (meta?.providerId) chat.providerId = meta.providerId;
+        if (meta?.model) chat.model = meta.model;
+        if (meta?.thinkingLevel !== undefined && !chat.botId && chat.providerId && chat.model) {
+          if (meta.thinkingLevel) chat.thinkingLevel = meta.thinkingLevel;
+          else delete chat.thinkingLevel;
+        }
+        if (meta?.autoTitle && isFirstUserMessage && isDefaultChatTitle(chat.title)) {
+          chat.title = deriveChatTitleSeed(full);
+        }
+        await writeChatAndMeta(chat, () => {
           if (meta?.isCurrent && !meta.isCurrent()) {
             throw new Error("The renderer document is no longer active.");
           }
-          if (
-            meta?.expectedWorkspaceId !== undefined &&
-            (chat.workspaceId ?? DEFAULT_WORKSPACE_ID) !== meta.expectedWorkspaceId
-          ) {
-            throw new Error("The chat workspace changed before the message could be saved.");
-          }
-          if (message.role === "user" && forkSummaryHoldsSend(chat.forkedFrom)) {
-            throw new Error(FORK_SUMMARY_HOLD_MESSAGE);
-          }
-          const grabbedElements =
-            message.role === "user"
-              ? parseGrabbedElements(message.grabbedElements, "stored")
-              : undefined;
-          const full: ChatMessage = {
-            id: message.id ?? newId(),
-            role: message.role,
-            content: message.content,
-            model: message.model,
-            reasoning:
-              message.role === "assistant" &&
-              typeof message.reasoning === "string" &&
-              message.reasoning.trim()
-                ? message.reasoning
-                : undefined,
-            pi:
-              message.role === "assistant" ? parseStoredPiAssistantMessage(message.pi) : undefined,
-            providerFailure:
-              message.role === "assistant"
-                ? parseProviderFailureV1(message.providerFailure)
-                : undefined,
-            attachments: safeStoredAttachments(message.attachments),
-            ...(grabbedElements ? { grabbedElements } : {}),
-            appPanels:
-              message.role === "assistant" ? parseAppControlPanels(message.appPanels) : undefined,
-            htmlArtifacts:
-              message.role === "assistant"
-                ? parseChatHtmlArtifacts(message.htmlArtifacts)
-                : undefined,
-            htmlArtifactPlacements:
-              message.role === "assistant" && message.htmlArtifacts
-                ? parseHtmlArtifactPlacements(message.htmlArtifactPlacements)
-                : undefined,
-            imagePlacements:
-              message.role === "assistant"
-                ? parseChatImagePlacements(message.imagePlacements)
-                : undefined,
-            uiVisuals:
-              message.role === "assistant" ? parseChatUiVisuals(message.uiVisuals) : undefined,
-            visualSnapshots:
-              message.role === "assistant"
-                ? parseVisualSnapshots(message.visualSnapshots)
-                : undefined,
-            skill: message.role === "user" ? parseSkillProvenanceV1(message.skill) : undefined,
-            notice: message.role === "user" ? parseAgentNoticeV1(message.notice) : undefined,
-            inputSource:
-              message.role === "user" ? parseChatInputSource(message.inputSource) : undefined,
-            fromLeadChat:
-              message.role === "user" && message.fromLeadChat === true && !message.notice
-                ? true
-                : undefined,
-            timeline:
-              message.role === "assistant"
-                ? parseGenerationTimeline(message.timeline, message.content.length)
-                : undefined,
-            turnStats:
-              message.role === "assistant"
-                ? parseAssistantTurnStatsV1(message.turnStats)
-                : undefined,
-            subagents:
-              message.role === "assistant"
-                ? parseSubagentMessageReferenceV1(message.subagents)
-                : undefined,
-            createdAt: message.createdAt ?? Date.now(),
-            ...(message.role === "user" && meta?.hookBlockedReason !== undefined
-              ? { hookBlocked: { reason: boundedHookBlockedReason(meta.hookBlockedReason) } }
-              : {}),
-          };
-          const isFirstUserMessage =
-            full.role === "user" && !chat.messages.some((entry) => entry.role === "user");
-          chat.messages.push(full);
-          chat.updatedAt = Date.now();
-          if (
-            (meta?.providerId && meta.providerId !== chat.providerId) ||
-            (meta?.model && meta.model !== chat.model)
-          ) {
-            // A chat's own effort belongs to the model it was chosen for.
-            delete chat.thinkingLevel;
-          }
-          if (meta?.providerId) chat.providerId = meta.providerId;
-          if (meta?.model) chat.model = meta.model;
-          if (meta?.thinkingLevel !== undefined && !chat.botId && chat.providerId && chat.model) {
-            if (meta.thinkingLevel) chat.thinkingLevel = meta.thinkingLevel;
-            else delete chat.thinkingLevel;
-          }
-          if (meta?.autoTitle && isFirstUserMessage && isDefaultChatTitle(chat.title)) {
-            chat.title = deriveChatTitleSeed(full);
-          }
-          await writeChatAndMeta(chat, () => {
-            if (meta?.isCurrent && !meta.isCurrent()) {
-              throw new Error("The renderer document is no longer active.");
-            }
-          });
-          return chat;
-        }),
-      );
+        });
+        return chat;
+      });
     },
 
     /** Replace only the untouched first-message seed, preserving any manual rename. */
     async replaceAutoTitle(id: string, expectedSeed: string, title: string): Promise<Chat | null> {
-      return withImageData(
-        await shared([id], true, async () => {
-          const chat = await readChat(id, "owner");
-          if (!chat || !canReplaceGeneratedChatTitle(chat.title, expectedSeed)) return null;
-          const nextTitle = title.trim();
-          if (!nextTitle || nextTitle === chat.title) return null;
-          chat.title = nextTitle;
-          chat.updatedAt = Date.now();
-          await writeChatAndMeta(chat);
-          return chat;
-        }),
-      );
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat || !canReplaceGeneratedChatTitle(chat.title, expectedSeed)) return null;
+        const nextTitle = title.trim();
+        if (!nextTitle || nextTitle === chat.title) return null;
+        chat.title = nextTitle;
+        chat.updatedAt = Date.now();
+        await writeChatAndMeta(chat);
+        return chat;
+      });
     },
   };
 }

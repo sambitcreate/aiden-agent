@@ -29,6 +29,11 @@ import {
   resolveRuntimeFromContext,
   type ModelRuntimeContext,
 } from "../pi-bridge/model-runtime.ts";
+import {
+  composeCliAuthorityChecks,
+  getCliModelRuntimeAuthority,
+  type CliAuthorityCheck,
+} from "../cli-agents-instructions.ts";
 
 const DEFAULT_EFFORTS = GENERATION_THINKING_LEVELS.filter((level) => level !== "off");
 
@@ -59,14 +64,19 @@ interface VendorAdvisorRuntime {
   } | null>;
 }
 
-export function createAdvisorInlineExtension(context: { agentDir: string }): {
-  name: string;
-  factory: ExtensionFactory;
-} {
+export function createAdvisorInlineExtension(context: {
+  agentDir: string;
+  assertAuthority?: CliAuthorityCheck;
+}): { name: string; factory: ExtensionFactory } {
   const attempts = new AdvisorAttemptStore({ root: () => join(context.agentDir, "advisor") });
   let runtime: VendorAdvisorRuntime | undefined;
   // Each turn's before_agent_start ctx is the resolution source.
   let turnContext: ModelRuntimeContext | undefined;
+  const effectiveAuthority = () =>
+    composeCliAuthorityChecks(
+      getCliModelRuntimeAuthority(turnContext?.modelRegistry),
+      context.assertAuthority,
+    );
   const ensureRuntime = async (): Promise<VendorAdvisorRuntime> => {
     if (runtime) return runtime;
     // Loaded on first use so sessions that never consult the advisor skip
@@ -79,9 +89,12 @@ export function createAdvisorInlineExtension(context: { agentDir: string }): {
       listCandidates: async () => {
         return turnContext ? candidatesFromContext(turnContext) : [];
       },
-      resolveRuntime: async (providerId: string, modelId: string) => {
+      resolveRuntime: async (providerId: string, modelId: string, signal?: AbortSignal) => {
         if (!turnContext) throw new Error("The session context is unavailable.");
-        return resolveRuntimeFromContext(turnContext, providerId, modelId);
+        return resolveRuntimeFromContext(turnContext, providerId, modelId, {
+          assertAuthority: context.assertAuthority,
+          signal,
+        });
       },
       recordUsage: async (
         message: AssistantMessage,
@@ -168,6 +181,8 @@ export function createAdvisorInlineExtension(context: { agentDir: string }): {
       }),
       executionMode: "sequential" as const,
       execute: async (toolCallId, params, signal) => {
+        const assertAuthority = effectiveAuthority();
+        await assertAuthority?.(signal);
         const turn = currentTurn;
         if (!turn) {
           return {
@@ -177,10 +192,12 @@ export function createAdvisorInlineExtension(context: { agentDir: string }): {
             details: { status: "blocked" },
           };
         }
-        return turn.tool.execute(toolCallId, params, signal) as Promise<{
+        const result = (await turn.tool.execute(toolCallId, params, signal)) as {
           content: Array<{ type: "text"; text: string }>;
           details: unknown;
-        }>;
+        };
+        await assertAuthority?.(signal);
+        return result;
       },
     });
   };

@@ -10,6 +10,11 @@ import type { ScheduledTask } from "../../../main/services/types.js";
 import { assertScheduledMcpServerBindings } from "../../../main/services/schedule-mcp-binding.js";
 import { withoutMessageThreads } from "../../../main/services/pi-message-threads.js";
 import { daemonSettingsManager } from "./daemon-session-settings.ts";
+import {
+  assertCanonicalDirectoryIdentity,
+  captureCanonicalDirectoryIdentity,
+  createCliScheduledSessionInstructions,
+} from "./cli-agents-instructions.ts";
 import { createPromptCacheBreakpointsInlineExtension } from "./extensions/prompt-cache-breakpoints.ts";
 import { createCliModelRuntime } from "./providers.ts";
 import { createCliMcpPool } from "./mcp.ts";
@@ -112,9 +117,14 @@ export async function runScheduledInference(
       ),
     ),
   );
-  const check = async () => {
+  let pinnedWorkspaceRoot:
+    | Awaited<ReturnType<typeof captureCanonicalDirectoryIdentity>>
+    | undefined;
+  const check = async (requestSignal?: AbortSignal) => {
     combined.throwIfAborted();
+    requestSignal?.throwIfAborted();
     await assertAuthority();
+    if (pinnedWorkspaceRoot) await assertCanonicalDirectoryIdentity(pinnedWorkspaceRoot);
     const servers = await pool.listServers();
     const selected = (task.mcpServerIds ?? []).map((id) => {
       // A server switched off for the model fails the run instead of running without it.
@@ -126,9 +136,11 @@ export async function runScheduledInference(
     });
     assertScheduledMcpServerBindings(selected, task.mcpServerBindings ?? []);
     combined.throwIfAborted();
+    requestSignal?.throwIfAborted();
     return selected;
   };
   try {
+    pinnedWorkspaceRoot = await captureCanonicalDirectoryIdentity(cwd);
     const runtime = await createCliModelRuntime(agentDir),
       found = runtime.getModel(task.providerId!, task.model!);
     if (!found) throw new Error("Scheduled provider/model is unavailable.");
@@ -143,14 +155,30 @@ export async function runScheduledInference(
       if (!tool) throw new Error("Scheduled Web Search is unavailable.");
       tools.push(tool);
     }
+    const agentsInstructions = await createCliScheduledSessionInstructions(
+      {
+        agentDir,
+        scheduleKey: task.id || cwd,
+        globalRoot: agentDir,
+        workspaceRoot: (task.permission as string) === "none" ? undefined : cwd,
+        revalidate: async (requestSignal) => {
+          await check(requestSignal);
+        },
+      },
+      combined,
+    );
+    const settingsManager = daemonSettingsManager(cwd, agentDir, { attended: false });
     const loader = new DefaultResourceLoader({
       cwd,
       agentDir,
+      settingsManager,
+      noContextFiles: true,
       noExtensions: true,
       noSkills: true,
       noPromptTemplates: true,
       noThemes: true,
       extensionFactories: [
+        agentsInstructions.extension,
         createPromptCacheBreakpointsInlineExtension(() => undefined),
         {
           name: "aiden-schedule-authority",
@@ -172,7 +200,7 @@ export async function runScheduledInference(
     const created = await createAgentSession({
       cwd,
       agentDir,
-      settingsManager: daemonSettingsManager(cwd, agentDir, { attended: false }),
+      settingsManager,
       modelRuntime: runtime,
       model,
       sessionManager: SessionManager.inMemory(cwd),
@@ -180,6 +208,7 @@ export async function runScheduledInference(
       tools: tools.map(({ name }) => name),
     });
     session = created.session;
+    agentsInstructions.bindSession(session);
     removeEvents = session.subscribe((event) => {
       watchdog.activity(event);
       if (event.type === "turn_start" && ++turns > 24)

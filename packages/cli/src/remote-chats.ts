@@ -159,7 +159,11 @@ export async function createCliRemoteChats(
   });
   const chats = new AidenRemoteChatService({
     application,
-    chatStore: daemon.chatStore,
+    chatStore: {
+      get: (id) => daemon.chatStore.getWithImageReferences(id),
+      readImage: (sha256, size) => daemon.chatStore.readImage(sha256, size),
+      appendMessage: (id, message, meta) => daemon.chatStore.appendMessage(id, message, meta),
+    },
     generation: daemon.llmClient,
     streams,
     models: modelService,
@@ -204,7 +208,11 @@ export async function createCliRemoteChats(
     readMarkers: {
       snapshot: () => readMarkers.snapshot(),
       markRead: async (chatId, throughMessageId) =>
-        markChatReadThrough(readMarkers, await daemon.chatStore.get(chatId), throughMessageId),
+        markChatReadThrough(
+          readMarkers,
+          await daemon.chatStore.getWithImageReferences(chatId),
+          throughMessageId,
+        ),
     },
     triage,
     runTimes: (chatId) => liveRunAttention(chatId, daemon.runs),
