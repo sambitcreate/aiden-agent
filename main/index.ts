@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  handleIpc,
   ipcMain,
   logger,
   powerMonitor,
@@ -104,7 +105,7 @@ import {
 } from "../renderer/shared/keybindings.js";
 import { applicationMenuTemplate, parseMenuCommandIds } from "./services/application-menu-core.js";
 import type { NotificationChannel } from "../renderer/preload-channels.js";
-import type { AppSettings, Chat } from "./services/types.js";
+import type { AppSettings } from "./services/types.js";
 import { ONBOARDING_COMPLETE_STORAGE_KEY } from "../renderer/shared/onboarding.js";
 import { createRendererReadinessGate } from "./services/renderer-readiness-core.js";
 import { createSupersedingTaskGate } from "./services/superseding-task-core.js";
@@ -149,6 +150,7 @@ import { chatStore } from "./services/chat-store.js";
 import { EmptyChatMigrationSnapshotError } from "./services/empty-chat-migration.js";
 import { ensureUserDataDir } from "./services/data-store.js";
 import { persistedChatWorkspaceId } from "../renderer/shared/chat-workspace.js";
+import { recoverStagedArtifactsAtStartup } from "./services/staged-artifact-startup-recovery.js";
 import { cleanUpRetiredModelScoring } from "./services/retired-model-scoring-cleanup.js";
 import { initializeAidenLiveService } from "./services/aiden-live-thread-recovery.js";
 import { decideRendererRecovery } from "./services/renderer-crash-recovery.js";
@@ -2442,7 +2444,7 @@ let applicationMenuInputs: { settings: AppSettings; acceleratorsEnabled: boolean
 let applicationMenuAvailable: ReadonlySet<string> | null = null;
 
 registerWindowControlHandlers<BrowserWindow>({
-  handle: (channel, handler) => ipcMain.handle(channel, handler),
+  handle: handleIpc,
   mainWindow: () => mainWindow,
   popupMenu: (window, point) => {
     const menu = Menu.getApplicationMenu();
@@ -2745,40 +2747,50 @@ if (!ownsSingleInstanceLock) {
       initialMainWindow = createMainWindow({ startupAdmissionHeld: true });
       // Observed below after reconciliation; never an unhandled rejection.
       initialMainWindow.catch(() => undefined);
-      try {
-        const [{ terminalService }, { TerminalHistoryStore }] = await Promise.all([
-          terminalModule.load(),
-          terminalHistoryModule.load(),
-        ]);
-        terminalService.installHistoryStore(
-          await TerminalHistoryStore.create(),
-        );
-      } catch (error) {
-        logger.warn(
-          "terminal",
-          "Persisted terminal history is unavailable; terminals will remain session-only.",
-          error,
-        );
-      }
-      try {
-        await initializeAidenLiveService();
-      } catch (error) {
-        logger.warn(
-          "aiden-live",
-          "Aiden Live thread recovery is unavailable; Live starts will retry before writing session metadata.",
-          error,
-        );
-      }
-      try {
-        const { initializeHookService } = await hookServiceModule.load();
-        await initializeHookService();
-      } catch (error) {
-        logger.warn(
-          "hooks",
-          "Hook settings could not be loaded; tool calls are blocked until they load, and each event tries again.",
-          error,
-        );
-      }
+      // Independent: each owns its own userData folder (terminal-history,
+      // aiden-live, hooks) and module state, and each failure only warns.
+      await Promise.all([
+        (async () => {
+          try {
+            const [{ terminalService }, { TerminalHistoryStore }] = await Promise.all([
+              terminalModule.load(),
+              terminalHistoryModule.load(),
+            ]);
+            terminalService.installHistoryStore(
+              await TerminalHistoryStore.create(),
+            );
+          } catch (error) {
+            logger.warn(
+              "terminal",
+              "Persisted terminal history is unavailable; terminals will remain session-only.",
+              error,
+            );
+          }
+        })(),
+        (async () => {
+          try {
+            await initializeAidenLiveService();
+          } catch (error) {
+            logger.warn(
+              "aiden-live",
+              "Aiden Live thread recovery is unavailable; Live starts will retry before writing session metadata.",
+              error,
+            );
+          }
+        })(),
+        (async () => {
+          try {
+            const { initializeHookService } = await hookServiceModule.load();
+            await initializeHookService();
+          } catch (error) {
+            logger.warn(
+              "hooks",
+              "Hook settings could not be loaded; tool calls are blocked until they load, and each event tries again.",
+              error,
+            );
+          }
+        })(),
+      ]);
       // Reconcile every persisted active child at the actual restart boundary,
       // before a renderer can read or append run history.
       await piRuntimeEffectStore.initialize();
@@ -2923,76 +2935,36 @@ if (!ownsSingleInstanceLock) {
       await workspaceApplicationService.prepareNoWorkspaceChats().catch((error: unknown) => {
         logger.warn("workspace", "No workspace chats could not be prepared; they keep their current folders.", error);
       });
-      if (displayImageArtifactAvailability.available) {
-        try {
-          const startupChats = (
-            await Promise.all(
-              (await displayImageArtifactStore.pendingChatIds()).map((chatId) =>
-                chatStore.get(chatId),
-              ),
-            )
-          ).filter((chat): chat is Chat => chat !== null);
-          await displayImageArtifactStore.recover(
-            startupChats,
-            async ({ chatId, attachments, createdAt, model }) => {
-              await chatStore.appendMessage(chatId, {
-                role: "assistant",
-                content: "",
-                attachments,
-                createdAt,
-                model,
-                providerFailure: {
-                  version: 1,
-                  category: "interrupted",
-                  attempts: 1,
-                  retryExhausted: false,
-                },
-              });
-            },
-          );
-        } catch (error) {
+      await recoverStagedArtifactsAtStartup({
+        available: displayImageArtifactAvailability.available,
+        store: displayImageArtifactStore,
+        payloadKey: "attachments",
+        loadChat: (chatId) => chatStore.get(chatId),
+        appendMessage: async (chatId, message) => {
+          await chatStore.appendMessage(chatId, message);
+        },
+        onError: (error) =>
           logger.warn(
             "pi",
             "Could not recover staged image artifacts; affected chats remain blocked.",
             error,
-          );
-        }
-      }
-      if (generativeUiArtifactAvailability.available) {
-        try {
-          const startupHtmlChats = (
-            await Promise.all(
-              (await generativeUiArtifactStore.pendingChatIds()).map((chatId) =>
-                chatStore.get(chatId),
-              ),
-            )
-          ).filter((chat): chat is Chat => chat !== null);
-          await generativeUiArtifactStore.recover(
-            startupHtmlChats,
-            async ({ chatId, htmlArtifacts, createdAt, model }) => {
-              await chatStore.appendMessage(chatId, {
-                role: "assistant",
-                content: "",
-                htmlArtifacts,
-                createdAt,
-                model,
-                providerFailure: {
-                  version: 1,
-                  category: "interrupted",
-                  attempts: 1,
-                  retryExhausted: false,
-                },
-              });
-            },
-          );
-        } catch (error) {
+          ),
+      });
+      await recoverStagedArtifactsAtStartup({
+        available: generativeUiArtifactAvailability.available,
+        store: generativeUiArtifactStore,
+        payloadKey: "htmlArtifacts",
+        loadChat: (chatId) => chatStore.get(chatId),
+        appendMessage: async (chatId, message) => {
+          await chatStore.appendMessage(chatId, message);
+        },
+        onError: (error) =>
           logger.warn(
             "pi",
             "Could not recover staged HTML artifacts; affected chats remain blocked.",
             error,
-          );
-        }
-      }
+          ),
+      });
       if (hostPlatformCapabilities().bots) {
         const [{ installElectronConnectorWatchTransport }, {
           startBotApplication,
@@ -3111,29 +3083,37 @@ if (!ownsSingleInstanceLock) {
         providerCredentialRotationModule.load(),
         mcpCredentialCleanupModule.load(),
       ]);
-      try {
-        await reconcilePendingProviderCredentialRotation();
-      } catch (error) {
-        logger.error(
-          "providers",
-          "Could not reconcile an interrupted provider credential rotation.",
-          error,
-        );
-      }
-      try {
-        await reconcilePendingMcpCredentialCleanup();
-      } catch (error) {
-        logger.error(
-          "mcp",
-          "Could not reconcile an interrupted MCP credential cleanup.",
-          error,
-        );
-      }
-      try {
-        await cleanupRetiredMcpServerCredentials();
-      } catch (error) {
-        logger.error("mcp", "Could not remove credentials of retired SSE MCP servers.", error);
-      }
+      // Provider rotation and the MCP steps use separate queues and disjoint
+      // credential ids, so they run together; the two MCP steps stay in order.
+      await Promise.all([
+        (async () => {
+          try {
+            await reconcilePendingProviderCredentialRotation();
+          } catch (error) {
+            logger.error(
+              "providers",
+              "Could not reconcile an interrupted provider credential rotation.",
+              error,
+            );
+          }
+        })(),
+        (async () => {
+          try {
+            await reconcilePendingMcpCredentialCleanup();
+          } catch (error) {
+            logger.error(
+              "mcp",
+              "Could not reconcile an interrupted MCP credential cleanup.",
+              error,
+            );
+          }
+          try {
+            await cleanupRetiredMcpServerCredentials();
+          } catch (error) {
+            logger.error("mcp", "Could not remove credentials of retired SSE MCP servers.", error);
+          }
+        })(),
+      ]);
       let configuredMcpServers = await configStore.listMcpServers();
       if (configuredMcpServers.some(hasPlaintextMcpFields)) {
         // Env and header values still written in config.json move into the keychain.

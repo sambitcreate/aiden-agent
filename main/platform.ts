@@ -154,6 +154,9 @@ export const ipcMain = {
   broadcast,
 };
 
+/** Registers an invoke handler; the shared `handle` registrar for register functions. */
+export const handleIpc: IpcMain["handle"] = (channel, listener) => ipcMain.handle(channel, listener);
+
 let nativeHandlersRegistered = false;
 const ACCESSIBILITY_SETTINGS_URL =
   "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
