@@ -141,6 +141,9 @@ function countWords(summary: { errors: number; warnings: number; infos: number }
  * (the app stopped) they're forgotten, so a restarted app never shows the
  * last run's values while its page answers.
  */
+/** S316: after a page load, a read that finds no variables is tried again at these delays. */
+const LIVE_VARS_FOLLOW_UP_MS = [1000, 3000] as const;
+
 function useLiveVars(frameId: string | null, read: (frameId: string) => Promise<LiveVars | null>): CssVarSnapshot | "loading" | null {
   const [state, setState] = React.useState<{ frameId: string | null; snapshot: CssVarSnapshot | "loading" | null }>({ frameId, snapshot: "loading" });
   const readRef = React.useRef(read);
@@ -155,7 +158,12 @@ function useLiveVars(frameId: string | null, read: (frameId: string) => Promise<
     }
     let active = true;
     let generation = 0;
-    const once = () => {
+    let followUps = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const once = (fromEvent: boolean) => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      if (fromEvent) followUps = 0;
       const mine = (generation += 1);
       void Promise.resolve()
         .then(() => readRef.current(frameId))
@@ -164,15 +172,23 @@ function useLiveVars(frameId: string | null, read: (frameId: string) => Promise<
           // A late answer for another frame, an older read or an unmounted frame is dropped.
           if (!active || mine !== generation) return;
           setState({ frameId, snapshot: vars ? cssVarSnapshot(vars.vars, vars.rootFontSize) : null });
+          // S316: no event says a lazily loaded stylesheet has landed, so a read that finds nothing is
+          // tried again a bounded number of times after the load.
+          const delay = LIVE_VARS_FOLLOW_UP_MS[followUps];
+          if ((!vars || vars.vars.length === 0) && delay !== undefined) {
+            followUps += 1;
+            timer = setTimeout(() => once(false), delay);
+          }
         });
     };
     setState((current) => (current.frameId === frameId ? current : { frameId, snapshot: "loading" }));
     const stop = onFrameEvent(frameId, (event) => {
-      if (event.type === "ready" || event.type === "hmr" || event.type === "scheme") once();
+      if (event.type === "ready" || event.type === "hmr" || event.type === "scheme") once(true);
     });
-    once();
+    once(true);
     return () => {
       active = false;
+      if (timer !== null) clearTimeout(timer);
       stop();
     };
   }, [frameId]);

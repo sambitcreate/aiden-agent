@@ -268,7 +268,9 @@ components:
 `;
 
 async function lintText(content: string): Promise<DesignMdLintResult> {
-  const outcome = await runDesignMdWorker({ op: "lint", content });
+  // These tests are about what the worker reports, not its 2 s deadline: about 3 MB of YAML can take
+  // the real worker past that deadline on a busy machine, which answers "timed-out" before any components.
+  const outcome = await runDesignMdWorker({ op: "lint", content }, { deadlineMs: 60_000 });
   assert.equal(outcome.ok, true, JSON.stringify(outcome));
   return (outcome as { ok: true; result: DesignMdLintResult }).result;
 }

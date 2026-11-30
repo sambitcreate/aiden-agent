@@ -608,6 +608,38 @@ test("an event while the app root is still opening re-locates after the open, no
   assert.deepEqual(h.folders(), [], "every handle closes with the app root");
 });
 
+test("a re-locate started straight after the open disarms a debounce armed meanwhile: one re-locate and one report, not a second at the timer", async (t) => {
+  const ws = await workspace(t, { "apps/web/DESIGN.md": DOC, ".aiden": { dir: true } });
+  let pins = 0;
+  let release = () => undefined as void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const h = harness(t, ws, {
+    pinFolder: async (folder) => {
+      pins += 1;
+      if (pins === 2) await gate;
+      return process.platform === "linux" ? linuxPin(folder) : macPinFolder(folder);
+    },
+  });
+  const opening = h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]);
+  await until(() => pins === 2 && h.fake.open().length === 1);
+  const first = h.fake.open()[0]!;
+  // One burst's timer fires while the open runs (it waits for the open), then a second event arms a new one.
+  first.listener("rename", null);
+  h.tick(DESIGN_MD_WATCH_LIMITS.debounceMs);
+  first.listener("rename", null);
+  release();
+  assert.deepEqual(await opening, { failed: [] });
+  await until(() => h.events.length > 0);
+  await settle();
+  const pinsAfterRelocate = pins;
+  h.tick(DESIGN_MD_WATCH_LIMITS.debounceMs);
+  await settle();
+  assert.deepEqual(h.events, [{ workspaceId: "ws-1", appRoot: "apps/web" }], "the re-locate after the open covered the second event");
+  assert.equal(pins, pinsAfterRelocate, "no second re-locate at the old timer");
+});
+
 test("confinedFolder's ENOENT on a waiting folder is the missing state (no failure); a link refusal refuses that folder; EACCES fails the app root's watch with its code", async (t) => {
   const ws = await workspace(t, { "apps/web/DESIGN.md": DOC, ".aiden": { dir: true } });
   const answers: Record<string, { refused: string; config: boolean }> = {};

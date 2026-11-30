@@ -431,6 +431,36 @@ test("a running page with no CSS variables says so", async () => {
   assert.ok(await screen.findByText("No CSS variables on this page."));
 });
 
+test("a page whose variables arrive after it's ready (a lazily loaded stylesheet) is read again at 1 s and 3 s, and a page with variables isn't", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const flush = () => act(async () => {
+    for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+  });
+  let asked = 0;
+  let answer: { vars: { name: string; value: string }[]; rootFontSize: number } = { vars: [], rootFontSize: 16 };
+  const readVars = async () => {
+    asked += 1;
+    return answer;
+  };
+  render(<Frame read={ready(missingReply())} liveFrame={{ frameId: "app-1", title: "/tokens" }} readVars={readVars} />);
+  await flush();
+  assert.equal(asked, 1);
+  assert.ok(screen.getByText("No CSS variables on this page."));
+  // The stylesheet lands after the first read; no frame event says so.
+  answer = { vars: [{ name: "--color-primary", value: "#1b1c1e" }], rootFontSize: 16 };
+  act(() => t.mock.timers.tick(999));
+  await flush();
+  assert.equal(asked, 1, "not before 1 s");
+  act(() => t.mock.timers.tick(1));
+  await flush();
+  assert.equal(asked, 2);
+  assert.ok(screen.getByText("--color-primary"));
+  // Variables found: nothing more is read.
+  act(() => t.mock.timers.tick(10_000));
+  await flush();
+  assert.equal(asked, 2);
+});
+
 test("the page's variables: a stopped app's are never shown again when it restarts, and the frame's Light/Dark switch reads them again", async () => {
   const answers: Array<(value: { vars: { name: string; value: string }[]; rootFontSize: number }) => void> = [];
   let asked = 0;

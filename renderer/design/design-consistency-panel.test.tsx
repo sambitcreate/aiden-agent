@@ -130,6 +130,61 @@ test("5a (S285): rows whose values share 70 characters name where they differ", 
   for (const name of names) assert.ok(name.length < 140, `a short name: ${name}`);
 });
 
+/** A seeded generator of values built to collide once rendered (S286): separators, brackets, ellipses, long shared prefixes, control characters. */
+function adversarial(seed: number) {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pieces = ["a", "b", ", ", " · ", "(", ")", "…", "DESIGN.md ", "app ", "in ", "nearest ", "1 of 2", "\u200b", "\u0007", "x".repeat(70)];
+  const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)]!;
+  const text = () => Array.from({ length: 1 + Math.floor(next() * 4) }, () => pick(pieces)).join("");
+  return { next, pick, text };
+}
+
+test("5a (S286): whatever the values, every action in the Checks tab has its own accessible name", () => {
+  // A known collision first: two suffixes that render alike once joined with ", ".
+  const known: ConsistencyDrift[] = [
+    { ...drift, liveValue: "a, DESIGN.md b", designValue: "c" },
+    { ...drift, liveValue: "a", designValue: "b, DESIGN.md c" },
+  ];
+  const cases: ConsistencyResults[] = [results({ drifts: known, groups: [] })];
+  for (let seed = 1; seed <= 40; seed += 1) {
+    const { next, pick, text } = adversarial(seed);
+    const drifts = Array.from({ length: 2 + Math.floor(next() * 4) }, () => ({
+      ...drift,
+      token: pick(["colors.primary", "colors.primary (app a)", "typography.body.fontFamily"]),
+      cssVar: pick(["--color-primary", text()]),
+      liveValue: text(),
+      designValue: text(),
+      appRoot: pick(["web", "docs", text()]),
+    }));
+    const groups = Array.from({ length: 2 + Math.floor(next() * 4) }, () =>
+      group({
+        value: pick(["13px", "13px padding (nearest a)"]),
+        source: pick(["design-md", "css-vars", "frequency"] as const),
+        appRoot: pick(["web", text()]),
+        ...(next() < 0.8 ? { nearest: { name: text(), text: text() } } : { nearest: undefined }),
+        examples: [example({ frameId: pick(["app-1", "app-2"]) })],
+      }),
+    );
+    cases.push(results({ drifts, groups }));
+  }
+  for (const [index, found] of cases.entries()) {
+    const { panel } = mount({ results: found, titleOf: (frameId) => (frameId === "app-1" ? "Pricing" : "Pricing on Home") });
+    const names = within(panel)
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label") ?? button.textContent ?? "");
+    const twice = names.filter((name, at) => names.indexOf(name) !== at);
+    assert.deepEqual(twice, [], `case ${index}: ${twice.join(" | ")}`);
+    cleanup();
+  }
+});
+
 test("off-scale groups are grouped by property with Show and Add to chat", () => {
   const { panel, calls } = mount();
   const offScale = within(panel).getByRole("region", { name: "Off scale" });

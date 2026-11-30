@@ -1,9 +1,9 @@
 // Names for split Checks rows and chips (design mode v2 Phase 5a, S280,
-// S281, S283–S285). Rows of one token or one value are split by every field
+// S281, S283–S286). Rows of one token or one value are split by every field
 // of their key, so when several share a name, each gets a suffix of exactly
 // the key's fields that differ between them, and no two read alike. Fields
-// are compared in full; a long one is shown around where it first differs,
-// and names that still match are numbered.
+// are compared in full; a long one is shown around where it first differs.
+// Last, `uniqueNames` numbers any rendered names that still match (S286).
 
 import type { CodeDrift } from "./code-drift.js";
 import type { TokenSource } from "./design-tokens.js";
@@ -48,34 +48,45 @@ const SOURCE_WORDS: Record<TokenSource, string> = {
 };
 
 /**
- * Each item's suffix: empty when no other item has its name; otherwise the
- * words of each field whose full value differs among the items sharing that
- * name, shown around the difference. Items whose name and suffix still match
- * (a difference a name can't show) end with "n of m", in list order.
+ * Each item's suffix, for reading: empty when no other item has its name;
+ * otherwise the words of each field whose full value differs among the items
+ * sharing that name, shown around the difference. Values can contain the
+ * separators a name joins these with, so this never promises uniqueness:
+ * `uniqueNames` on the rendered strings does (S286).
  */
-/** What sets an item apart: the differing fields' words, and "n of m" when those aren't enough. */
-export type SplitSuffix = { words: string[]; count?: string };
-
-export function splitSuffixes<T>(items: readonly T[], nameOf: (item: T) => string, fields: readonly Field<NoInfer<T>>[]): SplitSuffix[] {
+export function splitSuffixes<T>(items: readonly T[], nameOf: (item: T) => string, fields: readonly Field<NoInfer<T>>[]): string[][] {
   const byName = new Map<string, T[]>();
   for (const item of items) byName.set(nameOf(item), [...(byName.get(nameOf(item)) ?? []), item]);
-  const suffixes = items.map((item) => {
+  return items.map((item) => {
     const siblings = byName.get(nameOf(item))!;
     if (siblings.length < 2) return [];
     return fields
       .filter((field) => new Set(siblings.map(field.of)).size > 1)
       .map((field) => field.words(item, excerpt(field.of(item), siblings.map(field.of))));
   });
-  const full = items.map((item, index) => [nameOf(item), ...suffixes[index]!].join("\u0000"));
+}
+
+/**
+ * The rendered names made unique (S286), the guarantee behind every split
+ * row's and chip's name: each set of identical strings becomes "name (1 of
+ * n)" … "name (n of n)" in list order, whatever made them alike. A numbered
+ * name that would match another name, or one of `reserved` (fixed button
+ * names), is numbered again until it doesn't.
+ */
+export function uniqueNames(names: readonly string[], reserved: readonly string[] = []): string[] {
   const total = new Map<string, number>();
-  for (const name of full) total.set(name, (total.get(name) ?? 0) + 1);
+  for (const name of names) total.set(name, (total.get(name) ?? 0) + 1);
+  const taken = new Set([...reserved, ...names.filter((name) => total.get(name) === 1)]);
   const seen = new Map<string, number>();
-  return suffixes.map((words, index) => {
-    const count = total.get(full[index]!)!;
-    if (count < 2) return { words };
-    const position = (seen.get(full[index]!) ?? 0) + 1;
-    seen.set(full[index]!, position);
-    return { words, count: `${position} of ${count}` };
+  return names.map((name) => {
+    const count = total.get(name)!;
+    if (count === 1 && !reserved.includes(name)) return name;
+    const position = (seen.get(name) ?? 0) + 1;
+    seen.set(name, position);
+    let unique = `${name} (${position} of ${count})`;
+    while (taken.has(unique)) unique = `${unique} (${position} of ${count})`;
+    taken.add(unique);
+    return unique;
   });
 }
 

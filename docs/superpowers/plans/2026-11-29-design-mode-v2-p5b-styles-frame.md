@@ -1126,7 +1126,7 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-Built 2026-11-29 on `t3/design-mode-v2-p5b`, no PR yet. Task 15 (docs, memory and spec amendments) follows these commits.
+Built 2026-11-29 on `t3/design-mode-v2-p5b`. In review as [PR #1019](https://github.com/sambitcreate/aiden-agent/pull/1019). Task 15 (docs, memory and spec amendments) follows these commits.
 
 **Commits.**
 - `c9f0d83cc`: round 4's two minors applied to this plan.
@@ -1245,3 +1245,13 @@ Gemini round 1 on `52202050f`: main 0/3/5, renderer 0/5/5; all 18 findings fixed
 Gemini round 2 on `c02e3e85f` (0/1/1) verified all of round 1's fixes and the 5a merge. Both findings are fixed, each with a test that failed on the old code, and 5a is merged again at `aee6f45fe` (S283–S284).
 - The watcher's `open` takes the app root's one-apply slot (`running`): an event on a folder the open already watches waits for it, then re-locates once. Before, a second `apply` beside it replaced `folders` and leaked a handle on `.` (`watcher.test.ts`: "an event while the app root is still opening re-locates after the open, not beside it").
 - Properties' W and H take `designMinBox(frame.kind)` as their minimum, so a Styles frame's fields stop at 480 × 360 and show the size the frame keeps (`design-side-panel-layers.test.tsx`).
+
+### Code review round 3 (2026-11-29)
+
+Gemini round 3 on `01c85a857` came back clean, with one minor finding: `flush()` dropped `app.timer` without clearing it. A flush run straight after the open or a re-locate (through `again`) therefore left a burst's armed debounce behind, and that later ran a second re-locate and a second report. `flush()` now clears the timer first. Test: `watcher.test.ts`, "a re-locate started straight after the open disarms a debounce armed meanwhile". On the old code it gave two reports.
+
+**5a's S286 merged in (`647d22ef5`).** 5a's `uniqueNames` numbers chip labels that are still alike. A token changed in two apps gives two "Change colors.primary" chips, so they now read "(1 of 2)" and "(2 of 2)", and their tooltips name each file. Draft chips are one per app root, so their labels differ unless two roots share their first 512 characters. `design-element-chips.test.tsx` gains the two-app token case.
+
+**The final Space run on `89139de31` found a race (S316).** Case C failed on both attempts with "No CSS variables on this page." for `/tokens`. The mount read ran before the page was ready, and the `ready` read ran before `/tokens`' lazily loaded stylesheet applied. No frame event says a stylesheet has landed. `useLiveVars` now reads again at 1 s and 3 s after a load when a read finds nothing or fails. Test: `styles-node.test.tsx` "a page whose variables arrive after it's ready…" (mocked `setTimeout`). On the old code there was no second read. In the same run, H + I failed once with Playwright's "electronApplication.evaluate: Resulting promise was garbage collected" in `setWindowWidth` after the reload, and passed on retry.
+
+**A flaky unit test, fixed at its cause.** `lint-client.test.ts`'s "41 components and 21 properties are cut to 40 and 20, and a 1 MB name to 200 characters" sends about 3 MB of YAML. At a host load average of 285–383 the real worker went over its shipped 2 s deadline and answered `timed-out` before any components. The component tests aren't about the deadline, so, like p4c's `696492945` for `tool.test.ts`, their `lintText` helper passes `runDesignMdWorker` an injected `deadlineMs: 60_000`. The shipped deadline is unchanged.

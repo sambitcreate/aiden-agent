@@ -10,7 +10,7 @@
 import * as React from "react";
 import { Button } from "../components/ui";
 import { driftKey } from "../shared/design-canvas/code-drift";
-import { DRIFT_FIELDS, GROUP_FIELDS, splitSuffixes, type SplitSuffix } from "../shared/design-canvas/split-names";
+import { DRIFT_FIELDS, GROUP_FIELDS, splitSuffixes, uniqueNames } from "../shared/design-canvas/split-names";
 import { offScaleKey, type ConsistencyDrift, type ConsistencyResults, type OffScaleExample, type OffScaleGroup, type SkippedReason } from "../shared/design-canvas/consistency";
 import { tokenColorToHex, type ScanProperty } from "../shared/design-canvas/design-tokens";
 
@@ -60,20 +60,34 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 
 const groupWords = (group: OffScaleGroup) => `${group.value} ${PROPERTY_WORDS[group.property]}`;
 
+/** The tab's fixed button names, which no row's action may take. */
+const FIXED_ACTIONS = ["Check again", "Check this page", "Checking…", "Fix all with Aiden"];
+
 export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onShow, onDrift, onFixAll, onAddGroup }: DesignConsistencyPanelProps) {
   const found = results ? results.groups.length + results.drifts.length : 0;
   const offScaleId = React.useId();
-  // Split rows (S280, S281, S284) add the fields of their key that differ from the rows sharing their name.
+  // Split rows (S280, S281, S284) add the fields of their key that differ
+  // from the rows sharing their name; then every action's rendered name is
+  // made unique (S286), in the order the rows show.
   const drifts = results?.drifts ?? [];
-  const groups = results?.groups ?? [];
+  const groups = PROPERTY_GROUPS.flatMap(({ properties }) => (results?.groups ?? []).filter((group) => properties.includes(group.property)));
   const driftSuffixes = splitSuffixes(drifts, (drift) => drift.token, DRIFT_FIELDS);
   const groupSuffixes = splitSuffixes(groups, groupWords, GROUP_FIELDS);
-  const named = (name: string, suffix: SplitSuffix | undefined) => {
-    const words = [...(suffix?.words ?? []), ...(suffix?.count ? [suffix.count] : [])];
-    return words.length > 0 ? `${name} (${words.join(", ")})` : name;
-  };
-  const driftName = (drift: ConsistencyDrift) => named(drift.token, driftSuffixes[drifts.indexOf(drift)]);
-  const groupName = (group: OffScaleGroup) => named(groupWords(group), groupSuffixes[groups.indexOf(group)]);
+  const named = (name: string, words: readonly string[]) => (words.length > 0 ? `${name} (${words.join(", ")})` : name);
+  const actions: string[] = [];
+  const at = (name: string) => actions.push(name) - 1;
+  const driftActions = drifts.map((drift, index) => {
+    const name = named(drift.token, driftSuffixes[index]!);
+    return { code: at(`Update code: ${name}`), designMd: at(`Update DESIGN.md: ${name}`) };
+  });
+  const groupActions = new Map(
+    groups.map((group, index) => {
+      const what = named(groupWords(group), groupSuffixes[index]!);
+      const show = group.examples[0] ? at(`Show ${what} on ${titleOf(group.examples[0].frameId)}`) : undefined;
+      return [group, { show, add: at(`Add to chat: ${what}`) }] as const;
+    }),
+  );
+  const actionNames = uniqueNames(actions, FIXED_ACTIONS);
   return (
     <section aria-label="Consistency checks" aria-busy={running || undefined} className="flex flex-col gap-4 py-1">
       {results ? (
@@ -106,7 +120,7 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
       )}
       {results && results.drifts.length > 0 ? (
         <Group title="Code drift">
-          {results.drifts.map((drift) => (
+          {results.drifts.map((drift, index) => (
             <Row key={`${drift.appRoot}\u0000${driftKey(drift)}`}>
               <span className="flex min-w-0 items-baseline gap-1.5">
                 <span className="min-w-0 break-all font-mono text-small text-primary">{drift.token}</span>
@@ -120,10 +134,10 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
                 <span className="min-w-0 break-all text-tertiary">{drift.cssVar}</span>
               </span>
               <Actions>
-                <Button variant="muted" size="small" aria-label={`Update code: ${driftName(drift)}`} onClick={() => onDrift(drift, "code")}>
+                <Button variant="muted" size="small" aria-label={actionNames[driftActions[index]!.code]} onClick={() => onDrift(drift, "code")}>
                   Update code
                 </Button>
-                <Button variant="muted" size="small" aria-label={`Update DESIGN.md: ${driftName(drift)}`} onClick={() => onDrift(drift, "design-md")}>
+                <Button variant="muted" size="small" aria-label={actionNames[driftActions[index]!.designMd]} onClick={() => onDrift(drift, "design-md")}>
                   Update DESIGN.md
                 </Button>
               </Actions>
@@ -142,8 +156,6 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
             return (
               <Group key={title} title={title} level={4}>
                 {groups.map((group) => {
-                  const where = group.examples[0] ? titleOf(group.examples[0].frameId) : "";
-                  const what = groupName(group);
                   return (
                     <Row key={offScaleKey(group)}>
                       <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 font-mono text-small text-primary">
@@ -156,11 +168,11 @@ export function DesignConsistencyPanel({ results, running, titleOf, onCheck, onS
                       ) : null}
                       <Actions>
                         {group.examples[0] ? (
-                          <Button variant="muted" size="small" aria-label={`Show ${what} on ${where}`} onClick={() => onShow(group.examples[0]!, group)}>
+                          <Button variant="muted" size="small" aria-label={actionNames[groupActions.get(group)!.show!]} onClick={() => onShow(group.examples[0]!, group)}>
                             Show
                           </Button>
                         ) : null}
-                        <Button variant="muted" size="small" aria-label={`Add to chat: ${what}`} onClick={() => onAddGroup(group)}>
+                        <Button variant="muted" size="small" aria-label={actionNames[groupActions.get(group)!.add]} onClick={() => onAddGroup(group)}>
                           Add to chat
                         </Button>
                       </Actions>

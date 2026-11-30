@@ -478,6 +478,8 @@ export class DesignMdWatcher {
 
   /** After a burst: re-locate (a created or removed file or folder may move the watch), then tell the windows. */
   private flush(app: AppWatch): void {
+    // A flush run straight after the open or a re-locate covers any burst still waiting on its timer.
+    if (app.timer) clearTimeout(app.timer);
     app.timer = null;
     if (app.closed) return;
     if (app.running) {
