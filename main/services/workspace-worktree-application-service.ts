@@ -544,7 +544,7 @@ export function createWorkspaceWorktreeApplicationService(
       rollbackOwnedWorktree(resolved.folderPath, attempt.branch, attempt.ownershipToken, attempt.baseCommit));
   };
 
-  const remove = (
+  const remove = async (
     owner: WorkspaceOperationDocumentOwner,
     workspaceId: string,
     validateWorkspace: (workspace: Workspace) => void = () => undefined,

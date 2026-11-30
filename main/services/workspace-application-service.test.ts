@@ -229,6 +229,40 @@ test("shared workspace removal never unregisters a managed worktree", async () =
   await assert.rejects(application.service.remove("workspace-1"), /Delete worktree/u);
 });
 
+test("shared workspace removal cancels and restores schedules only after passing the managed-worktree guard", async () => {
+  const application = fixture({ existing: workspace({ permission: "ask" }) });
+  const tracked: string[] = [];
+  const service = createWorkspaceApplicationService({
+    ...application.deps,
+    trackDesignOperation: async (work) => {
+      tracked.push("enter");
+      try {
+        return await work();
+      } finally {
+        tracked.push("exit");
+      }
+    },
+    configStore: {
+      ...application.deps.configStore,
+      removeWorkspace: async () => {
+        application.events.push("remove-record-fail");
+        throw new Error("disk error");
+      },
+    },
+  });
+
+  await assert.rejects(service.remove("workspace-1"), /disk error/u);
+  assert.deepEqual(application.events, [
+    "close-terminal",
+    "close-browser",
+    "cancel-generations",
+    "cancel-schedules",
+    "remove-record-fail",
+    "resume-schedules",
+  ]);
+  assert.deepEqual(tracked, ["enter", "exit"]);
+});
+
 test("scratch creation marks the workspace as scratch, and folder or named workspaces are not", async () => {
   const application = fixture({ existing: null });
   const scratch = await application.service.createScratch();

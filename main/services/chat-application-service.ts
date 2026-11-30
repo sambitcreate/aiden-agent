@@ -406,7 +406,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
      * folder. Turning it off is always allowed. A running reply is not
      * affected, because design mode only changes the layout.
      */
-    setDesignMode(chatId: string, enabled: boolean, options: ChatApplicationMutationOptions = {}) {
+    async setDesignMode(chatId: string, enabled: boolean, options: ChatApplicationMutationOptions = {}) {
       return trackDesignOperation(async () => {
         let turnedOn = false;
         let workspaceRoot: string | undefined;
@@ -432,7 +432,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
       });
     },
 
-    moveEmptyToWorkspace(
+    async moveEmptyToWorkspace(
       chatId: string,
       workspaceId: string,
       options: ChatApplicationMutationOptions = {},
@@ -533,7 +533,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
      * context boundary, invalidating workspace-bound caches, and releasing the
      * old hidden No workspace folder.
      */
-    attachToWorkspace(
+    async attachToWorkspace(
       chatId: string,
       targetWorkspaceId: string,
       options: ChatApplicationMutationOptions & {
@@ -766,7 +766,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
       return swept;
     },
 
-    remove(
+    async remove(
       chatId: string,
       options: ChatApplicationMutationOptions = {},
     ): Promise<void> {

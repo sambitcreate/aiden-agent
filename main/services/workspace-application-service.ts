@@ -509,7 +509,7 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
       throw new Error("The workspace kept changing; its Mac permission was not saved.");
     },
 
-    remove(
+    async remove(
       workspaceId: string,
       options: WorkspaceApplicationMutationOptions = {},
     ): Promise<void> {
