@@ -1,5 +1,5 @@
-// Compaction on the chat's cached prefix (docs/plans/prompt-cache-hit-rate.md,
-// phase 5). Real chat turns run through the prompt prefix harness with the
+// Compaction on the chat's cached prefix (.memory/pi-runtime-and-prompt-cache.md).
+// Real chat turns run through the prompt prefix harness with the
 // side-call ledger on their stream, and the real coordinator writes the
 // summary through a scripted summarizer: the summary request must extend the
 // parent's last request byte for byte, a chat with memory facts sends the

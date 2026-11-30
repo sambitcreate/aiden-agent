@@ -31,7 +31,7 @@ Last refreshed 2026-11-28 against `main` (`v0.70.0`, Remote API revision 70, Pi 
 | [Long-thread payload upgrade](long-thread-payload-upgrade-plan.md) | No-op timeline skip, compact chat JSON, content-addressed chat images, stream-journal coalescing, Remote HTTP gzip, phone 50-message window | Text-attachment externalization, consecutive timeline coalescing, desktop transcript windowing, bounded Pi blobs, `chats:get` projection. |
 | [Managed worktree lifecycle](managed-worktree-lifecycle-plan.md) | P0 (`#185`), admission hardening (`#221`), process-before-files delete (`#500`), deleted-folder restore | Owner kinds, opt-in retention policy, automatic GC, worktree setup scripts, lifecycle UI. |
 | [Subagent orchestration expansion](subagent-orchestration-expansion-plan.md) | Phases 0–6, 7A lifecycle core, 7B1 storage seam, implementer role, helper chat (`#885`) | Activating `BackgroundSubagentCoordinatorV2` in production (blocks Proactive Aiden Phase 3), P1 child-model Settings UI & mobile display. |
-| [Durable jobs & leases](durable-jobs-leases-plan.md) | PR 1 SQLite ledger (`main/services/durable-jobs/store.ts`, unwired); Bot slice superseded by Pi Durable | Decision / wiring for workspace-chat durable jobs. |
+| [Durable jobs & leases](durable-jobs-leases-plan.md) | PR 1 SQLite ledger (`main/services/durable-jobs/`, unwired); Bot slice superseded by Pi Durable | Decision on wiring for ordinary workspace chats (or retiring the unwired ledger). |
 
 ### Narrow Follow-Ups From Shipped Features
 

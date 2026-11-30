@@ -15,7 +15,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenBotSessionState
 import sbtbiswas.AidenOnTheGo.models.AidenStreamState
 
 /**
- * The Hi-bit sprite Bot avatar (docs/plans/hibit-sprite-avatars-plan.md). Bodies and tones are
+ * The Hi-bit sprite Bot avatar. Bodies and tones are
  * copies of `botAvatarSprite` in the shared contract fixture, checked against it by tests.
  */
 enum class AidenBotAvatarState {

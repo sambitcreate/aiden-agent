@@ -1,5 +1,5 @@
 /**
- * Aiden hooks for desktop workspace chats (docs/plans/aiden-hooks-plan.md §7).
+ * Aiden hooks for desktop workspace chats (docs/hooks.md).
  *
  * llm-client wires these into one ordinary chat generation: PreToolUse in the
  * host `beforeToolCall`, PostToolUse and per-turn context through the

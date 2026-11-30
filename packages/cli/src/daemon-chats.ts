@@ -279,7 +279,7 @@ export function createDaemonChats(agentDir: string) {
         const unattended = !botAdmission && (options.usageSource === "telegram" || options.usageSource === "scheduled");
         if (unattended && (!workspace.folderPath || accessFor(agentDir, workspace.folderPath) !== "full")) throw new Error("Unattended generation requires explicitly granted full workspace access.");
         const cwd = workspace.folderPath || root;
-        // Hooks (docs/plans/aiden-hooks-plan.md §7): a workspace chat runs the
+        // Hooks (docs/hooks.md): a workspace chat runs the
         // person's global, workspace and chat hooks; a legacy Bot chat runs
         // global and Bot hooks, for its tools only.
         const hookTarget = { chatId: chat.id, ...(workspace.folderPath ? { workspaceRoot: workspace.folderPath } : {}) };

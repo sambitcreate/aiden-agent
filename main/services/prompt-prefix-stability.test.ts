@@ -1,7 +1,7 @@
 // Prefix stability across turns of one chat, measured on the rendered
-// provider payload. Cases a later phase of docs/plans/prompt-cache-hit-rate.md
-// fixes are marked `todo` (they run and report, but do not fail the suite);
-// the phase that fixes a cause removes its `todo`.
+// provider payload (see .memory/pi-runtime-and-prompt-cache.md). Cases still
+// awaiting a fix are marked `todo` (they run and report, but do not fail the
+// suite); remove a case's `todo` when fixing its cause.
 //
 // Each changing case builds its heads through the builders the product uses
 // (`buildWorkspaceChatBasePrompt` and `assembleChatPrompt` as llm-client calls

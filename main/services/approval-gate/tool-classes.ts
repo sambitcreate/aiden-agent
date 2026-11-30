@@ -1,5 +1,4 @@
-// The gate's tool classes (docs/plans/bot-ux-simplification.md §3.2): fixed
-// sets in code, never settings.
+// The gate's tool classes: fixed sets in code, never settings.
 //
 //   Exempt         a Bot's own things: never asks
 //   Mac            shell, file changes, Computer Use: first use asks in every mode

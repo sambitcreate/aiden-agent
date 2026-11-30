@@ -1,4 +1,4 @@
-// Taint tracking for one run (docs/plans/bot-ux-simplification.md §3.2).
+// Taint tracking for one run.
 //
 // Once outside content enters a run (a web page, search results, a connector's
 // data), text the person never wrote could steer the model. From then on two

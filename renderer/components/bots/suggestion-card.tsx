@@ -1,4 +1,4 @@
-// The suggestion card (docs/plans/bot-ux-simplification.md §4.7): something
+// The suggestion card: something
 // the Bot offers to add for the person, a routine, a skill or a lesson, with
 // Not now and Add. Once answered it settles to a receipt line. Only one
 // suggestion is shown in full per chat; an earlier one still waiting folds to
