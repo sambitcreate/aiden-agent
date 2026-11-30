@@ -325,11 +325,14 @@ export class ChatLinkStore {
    * A deleted chat: its own link goes, and so do the links of chats it
    * started. Those chats keep `startedBy`, so they run under the lost-link
    * ceiling (Ask, no Mac grants) and never get `child_chats` themselves.
+   * Chats a Bot started keep their links when its conversation goes (as it
+   * does when the Bot is deleted): they keep the ceiling they started with,
+   * and only the Bot, never the deleted chat, could lead them.
    */
   deleteChat(chatId: string): Promise<void> {
     let changed = this.links.delete(chatId);
     for (const [child, link] of this.links) {
-      if (link.leadChatId !== chatId) continue;
+      if (link.leadChatId !== chatId || link.leadBotId !== undefined) continue;
       this.links.delete(child);
       changed = true;
     }
