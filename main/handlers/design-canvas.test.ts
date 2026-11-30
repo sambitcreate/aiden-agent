@@ -3122,14 +3122,15 @@ test("5b: a window that resets while stylesWatch reads the snapshot keeps no wat
   };
   const resets = createSenderResets();
   let hold: Promise<void> | null = null;
-  const { invokeFrom } = await pickerFixture(t, {
+  const options: NonNullable<Parameters<typeof pickerFixture>[1]> = {
     onSnapshot: () => hold ?? undefined,
     extraDeps: {
       stylesWatch: watch,
       senderOf: (event) => (event as { sender?: object }).sender ?? null,
       whenSenderResets: (event, key, reset) => resets((event as { sender: EventEmitter }).sender, key, reset),
     },
-  });
+  };
+  const { invokeFrom } = await pickerFixture(t, options);
 
   for (const reset of ["destroyed", "did-navigate", "render-process-gone"]) {
     watching.clear();
@@ -3155,6 +3156,27 @@ test("5b: a window that resets while stylesWatch reads the snapshot keeps no wat
     }
     assert.deepEqual([...watching], [], reset);
   }
+
+  // The old page's ask finds the app unavailable only after the reloaded page's watch is open: it answers
+  // unavailable but clears nothing, since that chat's watch is now the new page's.
+  watching.clear();
+  const window = { sender: new EventEmitter() };
+  let release = () => undefined as void;
+  hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const late = invokeFrom(window, "designCanvas:stylesWatch", "chat-1", { seq: 3, appRoots: ["."] });
+  await new Promise((resolve) => setImmediate(resolve));
+  window.sender.emit("did-navigate");
+  hold = null;
+  assert.deepEqual(await invokeFrom(window, "designCanvas:stylesWatch", "chat-1", { seq: 4, appRoots: ["."] }), { failed: [] });
+  options.target = "unavailable";
+  release();
+  assert.deepEqual(await late, { error: "unavailable" });
+  assert.deepEqual([...watching], [["chat-1", 4]], "the reloaded page's watch stays");
+  // The current page's own ask that finds the app unavailable still clears it.
+  assert.deepEqual(await invokeFrom(window, "designCanvas:stylesWatch", "chat-1", { seq: 5, appRoots: ["."] }), { error: "unavailable" });
+  assert.deepEqual([...watching], []);
 });
 
 test("5b: 200 designCanvas:view reports from one sender leave one views callback: a reset unmounts once", async (t) => {

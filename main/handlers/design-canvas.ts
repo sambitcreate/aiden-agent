@@ -1009,27 +1009,24 @@ export function registerDesignCanvasHandlers<Event>(deps: {
         held.chats.clear();
       });
     }
-    const asked = await liveChat(chatId).catch(() => null);
-    if (!asked) {
-      watch.clearChat(chatId);
+    // A window that reset while this waited has already cleared the chat, and its reloaded page may have
+    // opened a watch since: only an ask from the window as it is now may clear the chat's watch.
+    const unavailable = (id: string): DesignCanvasStylesWatchResult => {
+      if (sameWindow()) watch.clearChat(id);
       return { error: "unavailable" };
-    }
+    };
+    const asked = await liveChat(chatId).catch(() => null);
+    if (!asked) return unavailable(chatId);
     const { chat, workspaceId, live } = asked;
     let roots: string[] = [];
     if (parsed.appRoots.length > 0) {
       // Which app roots may be watched comes from main's snapshot, never from the page; the rest are dropped.
       const snapshot = await live.apps.snapshot(workspaceId);
-      if (snapshot.target === "unavailable") {
-        watch.clearChat(chat.id);
-        return { error: "unavailable" };
-      }
+      if (snapshot.target === "unavailable") return unavailable(chat.id);
       const known = new Set(pickerApps(snapshot).map((app) => app.appRoot));
       roots = parsed.appRoots.filter((root) => isAppRoot(root) && known.has(root));
     }
-    if (!(await stillFraming(chat.id, workspaceId))) {
-      watch.clearChat(chat.id);
-      return { error: "unavailable" };
-    }
+    if (!(await stillFraming(chat.id, workspaceId))) return unavailable(chat.id);
     // A window that reset while this waited has already cleared the chat, and nothing would clear a watch
     // opened now. Nothing is cleared here either: the reloaded window may have asked again since.
     if (!sameWindow()) return { error: "unavailable" };
@@ -1037,10 +1034,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     const answer = await watch.set(chat.id, workspaceId, parsed.seq, roots);
     if (!sameWindow()) return { error: "unavailable" };
     // A chat that left design mode or its workspace while the watch opened keeps none.
-    if (!(await stillFraming(chat.id, workspaceId))) {
-      watch.clearChat(chat.id);
-      return { error: "unavailable" };
-    }
+    if (!(await stillFraming(chat.id, workspaceId))) return unavailable(chat.id);
     return answer;
   });
 

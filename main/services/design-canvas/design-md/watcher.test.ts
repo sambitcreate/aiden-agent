@@ -640,6 +640,31 @@ test("a re-locate started straight after the open disarms a debounce armed meanw
   assert.equal(pins, pinsAfterRelocate, "no second re-locate at the old timer");
 });
 
+test("a workspace root reached through a link is located and confined from one canonical root", async (t) => {
+  const ws = await workspace(t, { "apps/web/DESIGN.md": DOC, ".aiden": { dir: true } });
+  const link = `${ws}-link`;
+  await fs.symlink(ws, link);
+  t.after(() => fs.rm(link, { force: true }));
+  const located: string[] = [];
+  const confinedFrom = new Set<string>();
+  const h = harness(t, ws, {
+    workspaceRoot: async (workspaceId) => (workspaceId === "ws-1" ? link : null),
+    locate: async (workspaceRoot, appRoot) => {
+      located.push(workspaceRoot);
+      return designMdWatchLocation(workspaceRoot, appRoot);
+    },
+    confine: async (workspaceReal, relative) => {
+      confinedFrom.add(workspaceReal);
+      return { absolute: relative === "." ? workspaceReal : path.join(workspaceReal, relative), relative };
+    },
+  });
+  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]), { failed: [] });
+  const canonical = await fs.realpath(link);
+  assert.deepEqual([...confinedFrom], [canonical]);
+  // Lookup reads canvas.json and DESIGN.md under the very root the watched folders are confined to.
+  assert.deepEqual(located, [canonical]);
+});
+
 test("confinedFolder's ENOENT on a waiting folder is the missing state (no failure); a link refusal refuses that folder; EACCES fails the app root's watch with its code", async (t) => {
   const ws = await workspace(t, { "apps/web/DESIGN.md": DOC, ".aiden": { dir: true } });
   const answers: Record<string, { refused: string; config: boolean }> = {};
