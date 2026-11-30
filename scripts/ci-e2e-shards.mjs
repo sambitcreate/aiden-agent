@@ -22,15 +22,20 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const E2E_SHARD_COUNT = 5;
 export const FILE_SECONDS = Object.freeze({
   "accessibility.spec.ts": 15,
+  "agent-slider-settings.spec.ts": 14,
+  "aiden-mcp-settings.spec.ts": 15,
   "app-controls.spec.ts": 59,
   "assistant-scheduled-profile.spec.ts": 67,
+  "bot-access-requests.spec.ts": 30,
   "bot-browser.spec.ts": 21,
   "bot-computer-tab.spec.ts": 14,
   "bot-connect-card.spec.ts": 8,
   "bot-connector-watches.spec.ts": 30,
   "bot-handoff-own-screen.spec.ts": 10,
+  "bot-messaging.spec.ts": 16,
   "bot-open-work.spec.ts": 30,
   "bot-peers.spec.ts": 30,
+  "bot-plans.spec.ts": 28,
   "bot-routine-models.spec.ts": 30,
   "bot-sign-in.spec.ts": 5,
   "bots-persistence.spec.ts": 45,
@@ -42,15 +47,21 @@ export const FILE_SECONDS = Object.freeze({
   "browser-initial-crash.spec.ts": 3,
   "browser-lifecycle.spec.ts": 237,
   "browser-throttling.spec.ts": 29,
+  "browser-trust.spec.ts": 55,
   "browser.spec.ts": 166,
   "chat-follow-bottom.spec.ts": 61,
   "chat-fork.spec.ts": 13,
   "chat-message-queue.spec.ts": 263,
   "chat-shell-interactions.spec.ts": 310,
   "chat-top-bar.spec.ts": 166,
+  "chats-that-run-chats.spec.ts": 18,
+  "crash-reporting.spec.ts": 30,
   "create-images.spec.ts": 166,
   "custom-model-options.spec.ts": 54,
   "cut-off-reply.spec.ts": 21,
+  "design-canvas.spec.ts": 180,
+  "design-containment.spec.ts": 32,
+  "design-mode.spec.ts": 65,
   "draft-agent-chats.spec.ts": 112,
   "environment-devices-agent.spec.ts": 21,
   "environment-devices-android.spec.ts": 19,
@@ -58,6 +69,7 @@ export const FILE_SECONDS = Object.freeze({
   "environment-devices-stream.spec.ts": 22,
   "environment-devices-tab.spec.ts": 23,
   "environment-focus.spec.ts": 76,
+  "floating-chat.spec.ts": 28,
   "follow-through-lifecycle.spec.ts": 48,
   "guided-setup.spec.ts": 94,
   "inbox-sidebar.spec.ts": 59,
@@ -67,6 +79,7 @@ export const FILE_SECONDS = Object.freeze({
   "interrupted-question-resume.spec.ts": 75,
   "interrupted-reply-resume.spec.ts": 64,
   "linux-window-controls.spec.ts": 1,
+  "live-app-control.spec.ts": 15,
   "lmstudio-chat-attachments.spec.ts": 22,
   "memory-list.spec.ts": 16,
   "model-call-retry.spec.ts": 26,
@@ -83,6 +96,9 @@ export const FILE_SECONDS = Object.freeze({
   "settings-simulator-ssh-hosts.spec.ts": 16,
   "settings-unification.spec.ts": 156,
   "studio-foundation.spec.ts": 30,
+  "subagent-helper-chat.spec.ts": 14,
+  "subagent-pill.spec.ts": 14,
+  "svg-code-preview.spec.ts": 14,
   "terminal.spec.ts": 11,
   "transcript-image-consent.spec.ts": 30,
   "usage-data.spec.ts": 11,
@@ -156,6 +172,22 @@ export function specsForRunner(discovered, selection, runner) {
   return discovered.filter((file) => plan.specs.includes(file));
 }
 
+function isValidPlannedWeights(specs, plan) {
+  if (!plan || plan.scope !== "macos" || !Array.isArray(plan.specs) || plan.specs.length === 0) return false;
+  if (!plan.weights || typeof plan.weights !== "object" || Array.isArray(plan.weights)) return false;
+  if (specs.length !== plan.specs.length) return false;
+  const planned = new Set(plan.specs);
+  return specs.every((file) => planned.has(file) && Number.isFinite(plan.weights[file]) && plan.weights[file] > 0);
+}
+
+// Keep pull-request macOS shard assignment on the exact effective Darwin
+// weights that sized the macOS matrix in the changes job, even if the timing
+// cache changes or fails to restore between jobs.
+export function recordedWeightsForRunner(specs, selection, runner, fallbackRecorded = {}) {
+  if (runner !== "macos" || !isValidPlannedWeights(specs, selection?.macE2E)) return fallbackRecorded;
+  return Object.fromEntries(specs.map((file) => [file, selection.macE2E.weights[file]]));
+}
+
 export function readTestSelection(filePath = process.env.AIDEN_CI_TEST_SELECTION) {
   if (!filePath) return null;
   try {
@@ -176,10 +208,11 @@ function writeShardTimings(reportPath, outputPath) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const selection = readTestSelection();
-  const specs = specsForRunner(discoverSpecs(), selection, process.env.AIDEN_E2E_RUNNER);
+  const runner = process.env.AIDEN_E2E_RUNNER;
+  const specs = specsForRunner(discoverSpecs(), selection, runner);
   const { shard, args, empty } = shardArguments(specs, process.argv[2], {
-    recorded: loadRecordedWeights(),
-    allowEmpty: selection?.e2e?.mode === "related",
+    recorded: recordedWeightsForRunner(specs, selection, runner, loadRecordedWeights()),
+    allowEmpty: selection?.e2e?.mode === "related" || (runner === "macos" && selection?.macE2E?.scope === "macos"),
   });
   if (process.argv[3] === "--list") {
     process.stdout.write(`${JSON.stringify(shard, null, 2)}\n`);
