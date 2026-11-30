@@ -34,7 +34,10 @@
     "tests/e2e/browser-initial-crash-native.ts",
     "tests/e2e/browser-throttling-native.ts",
     "tests/e2e/design-mode-helpers.ts",
-    "tests/e2e/axe-gate.ts"
+    "tests/e2e/axe-gate.ts",
+    "main/services/studio/feature-flags.ts",
+    "main/services/design-canvas/app-frames/app-network-main.ts",
+    "main/services/design-canvas/app-frames/app-frame-switches.ts"
   ],
   "specs": {
     "accessibility.spec.ts": [
@@ -598,7 +601,8 @@
     ],
     "guided-setup.spec.ts": [
       "renderer/components/onboarding",
-      "renderer/components/guided-provider-chooser"
+      "renderer/components/guided-provider-chooser",
+      "renderer/lib/onboarding-provider"
     ],
     "inbox-sidebar.spec.ts": [
       "renderer/components/sidebar/inbox",

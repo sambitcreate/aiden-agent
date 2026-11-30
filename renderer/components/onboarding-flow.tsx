@@ -128,11 +128,12 @@ export function OnboardingFlow({
         botComputers: capabilities.botComputers,
         computerUse: capabilities.computerUse,
         designMode: capabilities.designMode,
+        designLive: capabilities.designLive,
         mcpServer: capabilities.mcpServer,
         childChats: capabilities.childChats,
         platform: capabilities.platform,
       }),
-    [capabilities.bots, capabilities.botComputers, capabilities.computerUse, capabilities.designMode, capabilities.mcpServer, capabilities.childChats, capabilities.platform],
+    [capabilities.bots, capabilities.botComputers, capabilities.computerUse, capabilities.designMode, capabilities.designLive, capabilities.mcpServer, capabilities.childChats, capabilities.platform],
   );
   const providers = useProviders();
   const settings = useSettings();

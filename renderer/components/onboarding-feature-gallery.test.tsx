@@ -6,6 +6,7 @@ import { OnboardingFeatureGallery, onboardingFeatures } from "./onboarding-featu
 import { visibleOnboardingFeatures } from "../lib/onboarding-provider.js";
 import { hostPlatformCapabilities } from "../../main/services/host-platform-capabilities.js";
 import { BotsArt, KeepGoingArt, ScheduledAutomationsArt } from "./onboarding-art/control-art.js";
+import { DesignModeArt } from "./onboarding-art/create-art.js";
 import { ChatsThatRunChatsArt } from "./onboarding-art/chats-that-run-chats-art.js";
 
 /** A stand-in for the browser's IntersectionObserver that the test scrolls by hand. */
@@ -131,24 +132,64 @@ test("a feature tile scrolled out of the gallery is marked off-screen so its loo
   cleanup();
 });
 
-test("the Design Mode tile shows a canvas with a page, a comment pin and Send, and leaves the tour when design mode is off", () => {
-  const host = hostPlatformCapabilities("linux", "x64");
-  const features = visibleOnboardingFeatures(onboardingFeatures, { ...host, designMode: true });
-  const { container, unmount } = render(<OnboardingFeatureGallery features={features} platform={host.platform} />);
-  const tile = container.querySelector<HTMLElement>('[data-onboarding-feature="designMode"]');
-  assert.ok(tile, "design mode is part of the tour");
-  assert.match(tile.getAttribute("aria-label") ?? "", /^Design Mode\. Turn a chat into a design canvas/u);
-  const art = within(tile);
-  assert.ok(art.getByText("hero.html"), "a live page sits on the canvas");
-  assert.ok(art.getByText("1 comment"), "the tray holds the comment for Aiden");
-  assert.ok(art.getByText("Send"));
-  assert.equal(tile.querySelectorAll("img").length, 0, "the canvas is code-drawn");
-  unmount();
+test("the Design Mode tile shows live route frames and inspector art, adapts when live apps are off or unsupported, and leaves the tour when design mode is off", () => {
+  for (const osPlatform of ["darwin", "linux"] as const) {
+    const host = hostPlatformCapabilities(osPlatform, "x64");
+    const features = visibleOnboardingFeatures(onboardingFeatures, { ...host, designMode: true, designLive: true });
+    const { container, unmount } = render(<OnboardingFeatureGallery features={features} platform={host.platform} />);
+    const tile = container.querySelector<HTMLElement>('[data-onboarding-feature="designMode"]');
+    assert.ok(tile, `design mode is part of the ${osPlatform} tour`);
+    const label = tile.getAttribute("aria-label") ?? "";
+    assert.match(label, /^Design Mode\. Turn a chat into a design canvas/u);
+    assert.match(label, /routes live.*localhost only.*approval/u);
+    assert.match(label, /inspect real values and tokens/u);
+    assert.match(label, /compare directions.*adopt one/u);
+    assert.equal(tile.querySelectorAll("img").length, 0, "the canvas is code-drawn");
+    unmount();
+  }
+
+  // Render DesignModeArt directly and verify its live-canvas structure and motion hygiene.
+  const { container: artContainer, unmount: unmountArt } = render(<DesignModeArt platform="darwin" />);
+  const art = within(artContainer);
+  assert.ok(within(art.getByRole("group", { name: "Running app status" })).getByText("Vite · :5173"));
+  assert.ok(within(art.getByRole("group", { name: "Live route frame /pricing" })).getByText("/pricing"));
+  assert.ok(within(art.getByRole("group", { name: "Live direction frame /pricing-v2" })).getByText("/pricing-v2"));
+  const inspector = within(art.getByRole("group", { name: "Element inspector popover" }));
+  assert.ok(inspector.getByText("PlanCard"));
+  assert.ok(inspector.getByText("Ask Aiden"));
+  assert.equal(art.queryByText("hero.html"), null, "retired v1 html page is gone");
+  assert.equal(art.queryByText("1 comment"), null, "retired v1 comment tray is gone");
+  assert.equal(artContainer.querySelectorAll("img").length, 0, "code-drawn only");
+  assert.equal(art.queryAllByRole("button").length, 0, "no fake keyboard actions in art");
+  const animClasses = [...artContainer.querySelectorAll("*")].flatMap((el) =>
+    [...el.classList].filter((cls) => cls.includes("anim")),
+  );
+  assert.ok(animClasses.length > 0, "art uses shared oa-anim-* classes");
+  for (const cls of animClasses) {
+    assert.match(cls, /^oa-anim-[a-z]+$/u, `only shared oa-anim-* classes allowed: ${cls}`);
+  }
+  unmountArt();
+
+  // AIDEN_DESIGN_MODE=0 hides the tile entirely.
+  const linux = hostPlatformCapabilities("linux", "x64");
   assert.equal(
-    visibleOnboardingFeatures(onboardingFeatures, { ...host, designMode: false }).some((feature) => feature.id === "designMode"),
+    visibleOnboardingFeatures(onboardingFeatures, { ...linux, designMode: false, designLive: false }).some(
+      (feature) => feature.id === "designMode",
+    ),
     false,
     "AIDEN_DESIGN_MODE=0 keeps the tile out",
   );
+
+  // AIDEN_DESIGN_LIVE=0 or unsupported platform ("other") keeps the tile with non-live copy.
+  for (const capabilities of [
+    { ...linux, designMode: true, designLive: false },
+    { ...hostPlatformCapabilities("win32", "x64"), designMode: true, designLive: true },
+  ]) {
+    const feature = visibleOnboardingFeatures(onboardingFeatures, capabilities).find((entry) => entry.id === "designMode");
+    assert.ok(feature, "tile remains visible with fallback description");
+    assert.match(feature.description, /notes, shapes, flows, images, and static files/u);
+    assert.doesNotMatch(feature.description, /routes live|localhost only/u);
+  }
 });
 
 test("Mac and Linux tours introduce Apps using Aiden with its local-only switch and access levels; other hosts leave it out", () => {
