@@ -1390,6 +1390,8 @@ test("5c: with the original locked, or the set's group locked, the header button
     assert.ok(await screen.findByText(reason));
     fireEvent.click(button);
     await act(async () => {});
+    // Sonner adds a toast on a setTimeout(0), so let that run before counting.
+    await act(() => new Promise<void>((done) => setTimeout(done, 0)));
     assert.equal(screen.getAllByText(reason).length, 1, "one toast however many presses");
     assert.equal(calledWith(calls, "designCanvas:appAdoptPlan").length, 0);
     cleanup();

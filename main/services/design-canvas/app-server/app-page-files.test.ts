@@ -551,7 +551,7 @@ test("a folder renamed away and linked back between open and write answers touch
   const handle = await opened(root, "src/routes/pricing.tsx", {
     race: {
       beforeWrite: async () => {
-        // Round 2 (S378): the same inode is still reached at the old path, but only through a link.
+        // Round 2 (main r2-n1): the same inode is still reached at the old path, but only through a link.
         await rename(path.join(root, "src/routes"), path.join(root, "src/routes-aside"));
         await symlink("routes-aside", path.join(root, "src/routes"));
       },
@@ -566,6 +566,25 @@ test("a folder renamed away and linked back between open and write answers touch
   }
   // check-aiden-rules: allow no-source-grep-test reads a page file in a temp workspace, not Aiden source
   assert.equal(await readFile(path.join(root, "src/routes-aside/pricing.tsx"), "utf8"), "held");
+});
+
+test("on macOS, a folder that can't be searched between open and write answers io, not link, with touched: false", {
+  skip: (process.platform !== "darwin" && "the by-path check runs only on macOS") || (process.getuid?.() === 0 && "root ignores folder permissions"),
+}, async (t) => {
+  const root = await workspace(t, { "src/routes/pricing.tsx": "held" });
+  const routes = path.join(root, "src/routes");
+  const handle = await opened(root, "src/routes/pricing.tsx", {
+    // Round 3 (main nit 2): EACCES on the path check is the disk refusing, not the file having moved.
+    race: { beforeWrite: () => chmod(routes, 0o600) },
+  });
+  try {
+    assert.deepEqual(await handle.write(Buffer.from("adopted")), { ok: false, reason: "io", touched: false });
+  } finally {
+    await handle.close();
+    await chmod(routes, 0o755);
+  }
+  // check-aiden-rules: allow no-source-grep-test reads a page file in a temp workspace, not Aiden source
+  assert.equal(await readFile(path.join(routes, "pricing.tsx"), "utf8"), "held");
 });
 
 test("a platform other than darwin and linux is unavailable", async (t) => {

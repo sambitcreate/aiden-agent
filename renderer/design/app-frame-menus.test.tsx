@@ -671,6 +671,8 @@ test("round 1 (m4): a locked direction's Adopt item stays reachable by the arrow
     fireEvent.keyDown(item, { key: "Enter", code: "Enter" });
   });
   await settle();
+  // Sonner adds a toast on a setTimeout(0), so let that run before counting.
+  await act(() => new Promise<void>((done) => setTimeout(done, 0)));
   assert.equal(screen.getAllByText(adoptMessage("locked")).length, 1, "one toast however many presses");
   await settle();
   assert.equal(screen.queryByRole("alertdialog") === null, true, "nothing opens");

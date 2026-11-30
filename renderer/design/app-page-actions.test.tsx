@@ -291,7 +291,7 @@ test("5c: adopt-undo and adopt-redo outcomes toast in their own chat only, with 
   });
   assert.ok(
     await screen.findByText(
-      "src/routes/pricing-v3.tsx couldn't be put back. src/routes/pricing-v2.tsx was put back. src/routes/pricing-v3.tsx and src/routes/pricing-v4.tsx are still in the Trash.",
+      "src/routes/pricing-v3.tsx couldn't be put back. src/routes/pricing-v2.tsx was put back. It and src/routes/pricing-v4.tsx are still in the Trash.",
     ),
   );
   outcome({ chatId: "chat-1", file: "src/routes/pricing-v2.tsx", n: 2, failed: "adopt-redo", reason: "changed" });
