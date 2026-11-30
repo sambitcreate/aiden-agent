@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { URL } from "node:url";
+import ts from "typescript";
 import { parse } from "yaml";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { AREA_NAMES } from "./ci-changes.mjs";
 import { PLAN_DECISIONS, REQUIRED_JOB_RULES } from "./ci-required.mjs";
-import { readRegistry } from "./ci-test-registry.mjs";
+import { readPackageManifest, readRegistry, validateRegistry } from "./ci-test-registry.mjs";
 
 const workflowUrl = new URL("../.github/workflows/ci.yml", import.meta.url);
 const releaseWorkflowUrl = new URL("../.github/workflows/release.yml", import.meta.url);
@@ -109,6 +111,298 @@ test("Linux managed-payload contracts install the native SELinux build dependenc
   assert.match(rpmJob, /dnf install --assumeyes[^\n]*\blibselinux-devel\b/u);
   assert.match(rpmJob, /dnf install --assumeyes[^\n]*\bcargo\b/u);
   assert.match(rpmJob, /dnf install --assumeyes[^\n]*\brust\b/u);
+  assert.match(rpmJob, /dnf install --assumeyes[^\n]*\bclippy\b/u);
+  assert.match(rpmJob, /dnf install --assumeyes[^\n]*\brustfmt\b/u);
+});
+
+function extractShellCargoInvocations(scriptCommand) {
+  const invocations = [];
+  for (const rawSegment of scriptCommand.split("&&")) {
+    const tokens = rawSegment.trim().split(/\s+/u).filter(Boolean);
+    let index = 0;
+    while (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index] ?? "")) index += 1;
+    if (tokens[index] === "cargo") {
+      invocations.push(tokens.slice(index + 1));
+    }
+  }
+  return invocations;
+}
+
+function arrayLiteralTokens(node) {
+  if (!ts.isArrayLiteralExpression(node)) return null;
+  return node.elements.map((element) =>
+    ts.isStringLiteralLike(element) ? element.text : "<expr>",
+  );
+}
+
+function extractJsCargoSurface(filePath, sourceText) {
+  const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const stringLiterals = [];
+  const arrayBindings = new Map();
+  const invocations = [];
+
+  const visit = (node) => {
+    if (ts.isStringLiteralLike(node)) {
+      stringLiterals.push(node.text);
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      if (ts.isArrayLiteralExpression(node.initializer)) {
+        const direct = arrayLiteralTokens(node.initializer);
+        const nested = node.initializer.elements.map(arrayLiteralTokens).filter(Boolean);
+        arrayBindings.set(
+          node.name.text,
+          nested.length === node.initializer.elements.length && nested.length > 0 ? nested : [direct],
+        );
+      }
+    }
+    if (ts.isForOfStatement(node) && ts.isVariableDeclarationList(node.initializer)) {
+      const decl = node.initializer.declarations[0];
+      if (decl && ts.isIdentifier(decl.name)) {
+        if (ts.isArrayLiteralExpression(node.expression)) {
+          const nested = node.expression.elements.map(arrayLiteralTokens).filter(Boolean);
+          if (nested.length > 0) arrayBindings.set(decl.name.text, nested);
+        } else if (ts.isIdentifier(node.expression) && arrayBindings.has(node.expression.text)) {
+          arrayBindings.set(decl.name.text, arrayBindings.get(node.expression.text));
+        }
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = ts.isIdentifier(node.expression)
+        ? node.expression.text
+        : ts.isPropertyAccessExpression(node.expression)
+          ? node.expression.name.text
+          : "";
+      const [cmdArg, argsArg] = node.arguments;
+      if (
+        (callee === "spawnSync" || callee === "execFileSync") &&
+        cmdArg &&
+        ts.isStringLiteralLike(cmdArg) &&
+        cmdArg.text === "cargo" &&
+        argsArg
+      ) {
+        const direct = arrayLiteralTokens(argsArg);
+        if (direct) {
+          invocations.push(direct);
+        } else if (ts.isIdentifier(argsArg) && arrayBindings.has(argsArg.text)) {
+          invocations.push(...arrayBindings.get(argsArg.text));
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return { stringLiterals, invocations };
+}
+
+function hasCargoFmtCheck(args) {
+  const separator = args.indexOf("--");
+  return args[0] === "fmt" && separator > 0 && args.slice(separator + 1).includes("--check");
+}
+
+function hasCargoTestLocked(args) {
+  const separator = args.indexOf("--");
+  const cargoFlags = separator === -1 ? args.slice(1) : args.slice(1, separator);
+  return args[0] === "test" && cargoFlags.includes("--locked");
+}
+
+function hasCargoClippyDenyWarnings(args) {
+  const separator = args.indexOf("--");
+  if (args[0] !== "clippy" || separator <= 0) return false;
+  const cargoFlags = args.slice(1, separator);
+  if (!cargoFlags.includes("--locked") || !cargoFlags.includes("--all-targets")) return false;
+  const lintFlags = args.slice(separator + 1);
+  if (lintFlags.includes("-Dwarnings")) return true;
+  return lintFlags.some((flag, index) => flag === "-D" && lintFlags[index + 1] === "warnings");
+}
+
+function assertRustCrateGuardrails({ crates, surfaces }) {
+  assert.ok(crates.length > 0, "Expected at least one native/*/Cargo.toml crate");
+  for (const crate of crates) {
+    const marker = `native/${crate}`;
+    const matching = surfaces.filter((surface) => surface.references.some((ref) => ref.includes(marker)));
+    assert.ok(matching.length > 0, `${marker}/Cargo.toml is not covered by any CI-executed script or test`);
+    const invocations = matching.flatMap((surface) => surface.invocations);
+    assert.ok(
+      invocations.some(hasCargoFmtCheck),
+      `${marker}/Cargo.toml must enforce 'cargo fmt -- --check' in CI`,
+    );
+    assert.ok(
+      invocations.some(hasCargoTestLocked),
+      `${marker}/Cargo.toml must enforce 'cargo test --locked' in CI`,
+    );
+    assert.ok(
+      invocations.some(hasCargoClippyDenyWarnings),
+      `${marker}/Cargo.toml must enforce 'cargo clippy --locked --all-targets -- -D warnings' in CI`,
+    );
+  }
+}
+
+test("every native Rust crate enforces cargo fmt -- --check and cargo clippy --locked --all-targets with -D warnings in CI", async () => {
+  const nativeDir = new URL("../native/", import.meta.url);
+  const nativeEntries = await readdir(nativeDir, { withFileTypes: true });
+  const crates = nativeEntries
+    .filter((entry) => entry.isDirectory() && existsSync(new URL(`${entry.name}/Cargo.toml`, nativeDir)))
+    .map((entry) => entry.name)
+    .sort();
+  assert.deepEqual(crates, ["computer-use-broker", "linux-managed-payload"]);
+
+  const registry = readRegistry();
+  const packageManifest = readPackageManifest();
+  const validation = validateRegistry({ registry, packageManifest });
+  const ciScripts = new Set([
+    ...validation.visitedScripts,
+    ...(registry.workflowScripts ?? []).map((entry) => entry.script),
+  ]);
+  const ciScriptFiles = [...new Set([...validation.sourceFiles, ...validation.workflowFiles])]
+    .filter((file) => file.startsWith("scripts/"))
+    .sort();
+
+  const surfaces = [];
+  for (const scriptName of [...ciScripts].sort()) {
+    const command = packageManifest.scripts?.[scriptName];
+    if (typeof command !== "string" || !command.includes("cargo")) continue;
+    surfaces.push({
+      id: `package.json#${scriptName}`,
+      references: [command],
+      invocations: extractShellCargoInvocations(command),
+    });
+  }
+  const fileTexts = new Map();
+  for (const file of ciScriptFiles) {
+    const text = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
+    if (!text.includes("cargo")) continue;
+    fileTexts.set(file, text);
+    const parsed = extractJsCargoSurface(file, text);
+    surfaces.push({
+      id: file,
+      references: parsed.stringLiterals,
+      invocations: parsed.invocations,
+    });
+  }
+
+  assertRustCrateGuardrails({ crates, surfaces });
+
+  const replaceOnce = (source, before, after) => {
+    assert.ok(source.includes(before), `Expected mutation target ${JSON.stringify(before)}`);
+    return source.replace(before, after);
+  };
+
+  const payloadFile = "scripts/linux-managed-payload.test.mjs";
+  const payloadSource = fileTexts.get(payloadFile);
+  assert.ok(payloadSource, `${payloadFile} must be part of the CI-executed test inventory`);
+  const rebuildPayloadSurface = (mutatedSource) => {
+    const parsed = extractJsCargoSurface(payloadFile, mutatedSource);
+    return surfaces.map((surface) =>
+      surface.id === payloadFile
+        ? { id: payloadFile, references: parsed.stringLiterals, invocations: parsed.invocations }
+        : surface,
+    );
+  };
+
+  const brokerSurfaceId = "package.json#test:computer-use:native";
+  const brokerCommand = packageManifest.scripts?.["test:computer-use:native"];
+  assert.equal(typeof brokerCommand, "string", `${brokerSurfaceId} must exist`);
+  const rebuildBrokerSurface = (mutatedCommand) =>
+    surfaces.map((surface) =>
+      surface.id === brokerSurfaceId
+        ? {
+            id: brokerSurfaceId,
+            references: [mutatedCommand],
+            invocations: extractShellCargoInvocations(mutatedCommand),
+          }
+        : surface,
+    );
+
+  assert.throws(
+    () => assertRustCrateGuardrails({ crates: [...crates, "unguarded-crate"], surfaces }),
+    /native\/unguarded-crate\/Cargo\.toml is not covered/u,
+  );
+  assert.throws(
+    () =>
+      assertRustCrateGuardrails({
+        crates,
+        surfaces: rebuildPayloadSurface(replaceOnce(payloadSource, '"fmt",', '"check",')),
+      }),
+    /linux-managed-payload\/Cargo\.toml must enforce 'cargo fmt -- --check'/u,
+  );
+  assert.throws(
+    () =>
+      assertRustCrateGuardrails({
+        crates,
+        surfaces: rebuildPayloadSurface(replaceOnce(payloadSource, '"--check"', '"--version"')),
+      }),
+    /linux-managed-payload\/Cargo\.toml must enforce 'cargo fmt -- --check'/u,
+  );
+  for (const [label, mutatedSource] of [
+    ["dropped clippy", replaceOnce(payloadSource, '"clippy",', '"check",')],
+    [
+      "dropped --locked on clippy",
+      replaceOnce(payloadSource, '"clippy", "--locked", "--all-targets",', '"clippy", "--all-targets",'),
+    ],
+    [
+      "dropped --all-targets on clippy",
+      replaceOnce(payloadSource, '"clippy", "--locked", "--all-targets",', '"clippy", "--locked",'),
+    ],
+    [
+      "reduced to bare clippy -D warnings",
+      replaceOnce(payloadSource, '"clippy", "--locked", "--all-targets",', '"clippy",'),
+    ],
+    [
+      "placed clippy cargo flags after --",
+      replaceOnce(
+        payloadSource,
+        '"clippy", "--locked", "--all-targets", "--manifest-path", manifest, "--", "-D", "warnings"',
+        '"clippy", "--manifest-path", manifest, "--", "--locked", "--all-targets", "-D", "warnings"',
+      ),
+    ],
+    ["weakened -D warnings", replaceOnce(payloadSource, '"-D", "warnings"', '"-W", "warnings"')],
+  ]) {
+    assert.throws(
+      () =>
+        assertRustCrateGuardrails({
+          crates,
+          surfaces: rebuildPayloadSurface(mutatedSource),
+        }),
+      /linux-managed-payload\/Cargo\.toml must enforce 'cargo clippy --locked --all-targets -- -D warnings'/u,
+      label,
+    );
+  }
+  for (const [label, mutatedCommand] of [
+    [
+      "broker dropped --locked on clippy",
+      replaceOnce(
+        brokerCommand,
+        "cargo clippy --locked --all-targets -- -D warnings",
+        "cargo clippy --all-targets -- -D warnings",
+      ),
+    ],
+    [
+      "broker dropped --all-targets on clippy",
+      replaceOnce(
+        brokerCommand,
+        "cargo clippy --locked --all-targets -- -D warnings",
+        "cargo clippy --locked -- -D warnings",
+      ),
+    ],
+    [
+      "broker reduced to bare clippy -D warnings",
+      replaceOnce(
+        brokerCommand,
+        "cargo clippy --locked --all-targets -- -D warnings",
+        "cargo clippy -- -D warnings",
+      ),
+    ],
+  ]) {
+    assert.throws(
+      () =>
+        assertRustCrateGuardrails({
+          crates,
+          surfaces: rebuildBrokerSurface(mutatedCommand),
+        }),
+      /computer-use-broker\/Cargo\.toml must enforce 'cargo clippy --locked --all-targets -- -D warnings'/u,
+      label,
+    );
+  }
 });
 
 test("Fedora installs the baseline-verified RPM instead of rebuilding native modules", async () => {
@@ -236,7 +530,29 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     const download = jobs[name].steps.find((step) => step.uses?.startsWith("actions/download-artifact@") && String(step.with?.path ?? "").includes("ci-test-selection"));
     assert.equal(download?.with.name, "${{ needs.changes.outputs.selection-artifact }}", name);
   }
-  assert.ok(jobs.e2e.steps.some((step) => step.uses?.startsWith("actions/cache/restore@")));
+  const timingCacheKey = "e2e-spec-timings-v1-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}";
+  const timingRestoreKeys = ["e2e-spec-timings-v1-${{ github.sha }}-", "e2e-spec-timings-v1-"];
+  for (const name of ["e2e", "linux-e2e", "e2e-spec-timings"]) {
+    const restore = jobs[name].steps.find((step) => step.uses?.startsWith("actions/cache/restore@"));
+    assert.ok(restore, `${name}: missing timing cache restore step`);
+    assert.equal(restore.uses, "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", name);
+    assert.equal(restore["continue-on-error"], true, name);
+    assert.equal(restore.with.path, "test-results/e2e-spec-timings.json", name);
+    assert.equal(restore.with.key, timingCacheKey, name);
+    assert.deepEqual(
+      String(restore.with["restore-keys"] ?? "").trim().split("\n").map((entry) => entry.trim()),
+      timingRestoreKeys,
+      name,
+    );
+    assert.equal(restore.with.enableCrossOsArchive, true, `${name}: restore must share the cross-OS archive scope`);
+  }
+  const timingSave = jobs["e2e-spec-timings"].steps.find((step) => step.uses?.startsWith("actions/cache/save@"));
+  assert.ok(timingSave, "e2e-spec-timings: missing timing cache save step");
+  assert.equal(timingSave.uses, "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
+  assert.equal(timingSave["continue-on-error"], true);
+  assert.equal(timingSave.with.path, "test-results/e2e-spec-timings.json");
+  assert.equal(timingSave.with.key, timingCacheKey);
+  assert.equal(timingSave.with.enableCrossOsArchive, true, "e2e-spec-timings: save must share the cross-OS archive scope");
   assert.equal(jobs["e2e-spec-timings"]["runs-on"], "ubuntu-24.04");
   assert.ok(!jobs.required.needs.includes("e2e-spec-timings"));
   for (const lane of jobs.unit.strategy.matrix.lane) {

@@ -925,3 +925,68 @@ test("runVerifyStatic overlaps independent gates concurrently and reports failur
   assert.match(failErrors.join("\n"), /FAIL gate-fail/u);
   assert.match(failErrors.join("\n"), /boom-from-gate-fail/u);
 });
+
+test("pre-commit enforces cross-file shared-ipc-contracts against Git index blobs in both directions", (t) => {
+  const workspace = createTempWorkspace(t);
+  const repoDir = path.join(workspace, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  seedHookedRepo(repoDir);
+  assert.equal(installGitHooks({ cwd: repoDir, env: sanitizedEnv() }).status, 0);
+
+  mkdirSync(path.join(repoDir, "main/services"), { recursive: true });
+  mkdirSync(path.join(repoDir, "renderer/shared"), { recursive: true });
+  mkdirSync(path.join(repoDir, "renderer/lib"), { recursive: true });
+
+  writeFileSync(
+    path.join(repoDir, "renderer/shared/ipc-provider-contracts.ts"),
+    "export interface Provider { id: string; }\nexport interface StoredProvider extends Provider { apiKey: string; }\n",
+    "utf8",
+  );
+  writeFileSync(
+    path.join(repoDir, "main/services/types.ts"),
+    'export type { Provider, StoredProvider } from "../../renderer/shared/ipc-provider-contracts.js";\n',
+    "utf8",
+  );
+  writeFileSync(
+    path.join(repoDir, "renderer/lib/types.ts"),
+    'export type { Provider } from "../shared/ipc-provider-contracts.js";\nexport interface RendererLocalType { ok: boolean; }\n',
+    "utf8",
+  );
+  assert.equal(
+    runGit(repoDir, [
+      "add",
+      "renderer/shared/ipc-provider-contracts.ts",
+      "main/services/types.ts",
+      "renderer/lib/types.ts",
+    ]).status,
+    0,
+  );
+  assert.equal(runGit(repoDir, ["commit", "-m", "seed shared ipc baseline"]).status, 0);
+
+  // Direction 1: Staging ONLY renderer/lib/types.ts redeclaring Provider must fail against index IPC contracts.
+  writeFileSync(
+    path.join(repoDir, "renderer/lib/types.ts"),
+    "export interface Provider { id: string; }\nexport interface RendererLocalType { ok: boolean; }\n",
+    "utf8",
+  );
+  assert.equal(runGit(repoDir, ["add", "renderer/lib/types.ts"]).status, 0);
+  const dupRendererCommit = runGit(repoDir, ["commit", "-m", "redeclare Provider in renderer/lib/types.ts"]);
+  assert.equal(dupRendererCommit.status, 1);
+  assert.match(dupRendererCommit.stderr, /renderer\/lib\/types\.ts:1 shared-ipc-contracts/u);
+  assert.equal(runGit(repoDir, ["reset", "--hard", "HEAD"]).status, 0);
+
+  // Direction 2: Staging ONLY main/services/types.ts declaring RendererLocalType must fail against index renderer/lib/types.ts.
+  writeFileSync(
+    path.join(repoDir, "main/services/types.ts"),
+    [
+      'export type { Provider, StoredProvider } from "../../renderer/shared/ipc-provider-contracts.js";',
+      "export interface RendererLocalType { ok: boolean; }",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  assert.equal(runGit(repoDir, ["add", "main/services/types.ts"]).status, 0);
+  const dupMainCommit = runGit(repoDir, ["commit", "-m", "collide with renderer/lib/types.ts from main/services/types.ts"]);
+  assert.equal(dupMainCommit.status, 1);
+  assert.match(dupMainCommit.stderr, /renderer\/lib\/types\.ts:2 shared-ipc-contracts/u);
+});

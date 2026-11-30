@@ -387,6 +387,7 @@
         "scripts/run-ci-tests.test.mjs",
         "scripts/ci-timings.test.mjs",
         "scripts/check-aiden-rules.test.mjs",
+        "scripts/eslint-config.test.mjs",
         "scripts/git-hooks.test.mjs",
         "tests/e2e/axe-gate.test.ts",
         "main/services/generation-delta-coalescer.test.ts",
@@ -1966,6 +1967,10 @@
     {
       "file": "main/services/create-images/run-ledger.perf.test.ts",
       "reason": "Timing budget; run on demand with npm run test:create-images:perf."
+    },
+    {
+      "file": "main/services/memory-store.perf.test.ts",
+      "reason": "Timing budget; run on demand with npm run test:memory:perf."
     },
     {
       "file": "scripts/stt-smoke.test.ts",
