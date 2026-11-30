@@ -62,15 +62,38 @@ test("fill dimensions and region crops ignore hostile page viewport globals", as
     const { tabId } = await command(aiden.page, { action: "create" });
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
     await command(aiden.page, { action: "navigate", tabId: tabId!, url, readiness: "load" });
-    // Let the panel own its slot and wait for Chromium to commit that resize.
-    await expect.poll(() => aiden.app.evaluate(async ({ BrowserWindow }, url) => {
-      const view = BrowserWindow.getAllWindows().flatMap(window => window.contentView.children)
-        .find(child => "webContents" in child && (child as Electron.WebContentsView).webContents.getURL() === url) as Electron.WebContentsView | undefined;
-      if (!view) return false;
-      const measured = await view.webContents.executeJavaScript("({width:innerWidth,height:innerHeight})");
-      const bounds = view.getBounds();
-      return bounds.width > 80 && bounds.height > 60 && bounds.width === measured.width && bounds.height === measured.height;
-    }, url)).toBe(true);
+    // Let the lazy BrowserPanel finish opening, present the native slot at its
+    // settled bounds, and wait for Chromium to commit that resize.
+    await expect.poll(async () => {
+      const slot = await aiden.page.evaluate(() => {
+        const panel = document.getElementById("environment-panel");
+        if (!panel || panel.getAttribute("data-state") !== "open") return null;
+        if (panel.getAnimations().some(animation => animation.playState === "running")) return null;
+        const host = panel.querySelector<HTMLElement>(".browser-native-slot");
+        if (!host) return null;
+        const rect = host.getBoundingClientRect();
+        if (rect.width <= 80 || rect.height <= 60) return null;
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      });
+      if (!slot) return false;
+      return aiden.app.evaluate(async ({ BrowserWindow }, { url, slot }) => {
+        for (const window of BrowserWindow.getAllWindows()) {
+          const view = window.contentView.children.find(
+            child => "webContents" in child && (child as Electron.WebContentsView).webContents.getURL() === url,
+          ) as Electron.WebContentsView | undefined;
+          if (!view || !view.getVisible()) continue;
+          const scale = window.webContents.getZoomFactor();
+          const bounds = view.getBounds();
+          const matchesSlot = (["x", "y", "width", "height"] as const).every(
+            key => Math.abs(bounds[key] - Math.round(slot[key] * scale)) <= 1,
+          );
+          if (!matchesSlot) return false;
+          const measured = await view.webContents.executeJavaScript("({width:innerWidth,height:innerHeight})");
+          return bounds.width > 80 && bounds.height > 60 && bounds.width === measured.width && bounds.height === measured.height;
+        }
+        return false;
+      }, { url, slot });
+    }).toBe(true);
     const control = await command(aiden.page, { action: "screenshot", tabId: tabId!, bounds: { x: 20, y: 20, width: 60, height: 40 } });
     expect(control.image).toMatchObject({width:60,height:40});
     expect(await aiden.app.evaluate(({ nativeImage }, data) => {

@@ -12,7 +12,7 @@ import { createDesignCanvasCarry } from "./carry.js";
 import { createDesignChatCleanup, createDesignWorkspaceCleanup } from "./cleanup.js";
 import { DesignModeConsent } from "./design-mode-tool.js";
 import { DesignSystemOffers } from "./design-system-offers.js";
-import { DesignGrantRegistry } from "./grants.js";
+import { designGrants } from "./grants-main.js";
 import { DESIGN_CANVAS_UPDATED_CHANNEL, DesignCanvasStore, DesignChatCanvases, type DesignCanvasUpdated } from "./store.js";
 import { DesignCanvasViews } from "./views.js";
 import { DESIGN_FILES_CHANGED_CHANNEL, DesignFileWatcher } from "./watch.js";
@@ -88,8 +88,7 @@ export async function removeDesignCanvasWorkspace(workspaceId: string): Promise<
   });
 }
 
-/** Live `aiden-design://` grants. Memory only: a restart ends every grant. */
-export const designGrants = new DesignGrantRegistry();
+export { designGrants };
 
 /**
  * Reloads frames when their workspace files change. A chat is watched only
@@ -114,4 +113,16 @@ export const recentWrittenPages = new RecentWrittenPages();
 export const designSystemOffers = new DesignSystemOffers({
   file: () => path.join(app.getPath("userData"), "design-system-offers.json"),
   onSaveError: (error) => logger.warn("design", "Could not record the design-system offer.", error),
+});
+
+import * as loadedSubsystems from "../../loaded-subsystems.js";
+loadedSubsystems.registerLoadedSubsystem?.("designCanvas", {
+  designCanvasCarry,
+  designCanvasChatCleanup,
+  designCanvasStore,
+  designCanvasViews,
+  designCanvasWorkspaceCleanup,
+  designFileWatcher,
+  designModeConsent,
+  recentWrittenPages,
 });
