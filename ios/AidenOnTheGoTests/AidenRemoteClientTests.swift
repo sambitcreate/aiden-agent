@@ -1494,6 +1494,23 @@ final class AidenRemoteClientTests: XCTestCase {
         XCTAssertTrue(grants.contains(.botNeedsYou))
     }
 
+    /// Revision 71: `agents:worktrees` is negotiated alone so delegated agent
+    /// rosters include sanitized worktree summaries without breaking older hosts.
+    func testAgentsWorktreesIsAnOptInNegotiatedAlone() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:worktrees"), .agentsWorktrees)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsWorktrees))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsWorktrees))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsWorktrees]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:worktrees"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:worktrees"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsWorktrees])
+        XCTAssertTrue(grants.contains(.agentsWorktrees))
+    }
+
     /// Revision 64: Continue in a new chat posts only the destination workspace
     /// to the fork route, with the chat's revision and a key, and accepts only a
     /// new chat in that workspace that records this chat as its source.

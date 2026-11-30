@@ -156,6 +156,7 @@ import { subagentRunStore } from "./services/subagents/subagent-run-store.js";
 import {
   backgroundSubagentMain,
   installBackgroundSubagentMainControls,
+  subagentWorktreeManagerMain,
 } from "./services/subagents/background-subagent-main.js";
 import { flushSubagentRuntimeDiagnostics } from "./services/subagents/subagent-runtime-diagnostics.js";
 import { flushPendingSubagentTranscripts } from "./services/subagents/subagent-supervisor-core.js";
@@ -2611,6 +2612,7 @@ if (!ownsSingleInstanceLock) {
         return false;
       });
       await reconcilePendingChatDeletions(subagentRunStore, async (chatId) => {
+        await subagentWorktreeManagerMain.tombstoneChatWorktrees(chatId);
         await toolOutputStore.deleteByChat(chatId);
         if (displayImageArtifactAvailability.available) {
           await displayImageArtifactStore.deleteChat(chatId);

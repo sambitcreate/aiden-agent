@@ -1,11 +1,18 @@
 # Subagent Orchestration Expansion
 
 Status: In progress. Phases 0–6, the Phase 7A durable background lifecycle core,
-the Phase 7B1 storage seam, and Slice A1 (background runtime core, V2 store/control
+the Phase 7B1 storage seam, Slice A1 (background runtime core, V2 store/control
 wiring, dual-lane concurrency with shared `local: 1`, live child steer/retry
-preparation, and the Electron-free `aiden serve` background seam) are complete;
-foreground remains the default execution mode until worktree isolation and Hybrid
-approvals land in Slice A2a/A2b. The 2026-08-18 worker-startup diagnostic hardening
+preparation, and the Electron-free `aiden serve` background seam), and Slice A2a
+(per-subagent managed Git worktrees with D4 auto-isolation, `.worktreeinclude`
+provisioning, `(dev, ino)` pinning, leaf `.git` pointer protection, clean
+auto-remove / dirty+committed retention / confirmed Discard / chat-deletion
+tombstones, D3 Hybrid background approvals with 30-minute `needs_attention`
+deadline pause + inference lease yield, Desktop detail badge, and Remote
+Contract Revision 71 `agents:worktrees` parity across Desktop, `aiden serve`,
+iOS, and Android) are complete; foreground remains the default execution mode
+until Slice A2b flips the default to background and adds completion notices. The
+2026-08-18 worker-startup diagnostic hardening
 and the 2026-08-25 Pi semantic, foreground presentation/recovery, and parent-only
 mobile projection repairs are complete. The 2026-09-01 foreground failure
 remediation is also complete. The 2026-09-01 V1-to-V2 checkpoint repair makes

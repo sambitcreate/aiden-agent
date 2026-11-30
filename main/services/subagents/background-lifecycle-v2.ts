@@ -1,9 +1,11 @@
 import {
   isSafeSubagentIdentifier,
   parseSubagentRunSnapshotV2,
+  parseSubagentWorktreeSummary,
   subagentPendingQuestionActivity,
   type SubagentRunSnapshotV2,
   type SubagentRunStateV2,
+  type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
 import {
   collapseSubagentTextToSingleLine,
@@ -129,6 +131,7 @@ export interface BackgroundSubagentCompleteOptionsV2 {
   report?: string;
   reportTruncated?: boolean;
   noticeDelivered?: boolean;
+  worktreeSummary?: SubagentWorktreeSummary;
 }
 
 export interface BackgroundSubagentStoreV2 {
@@ -342,15 +345,10 @@ function assertBackgroundAuthority(authority: SubagentAuthorityV2): void {
     authority.depth !== 1 ||
     authority.parentRunId !== undefined ||
     authority.treeRootId !== authority.runId ||
-    capabilities.workspaceRead !== true ||
-    capabilities.workspaceWrite ||
-    capabilities.shell ||
-    capabilities.web ||
-    capabilities.delegation ||
-    capabilities.mcp.length !== 0
+    capabilities.delegation
   ) {
     throw new Error(
-      "Background Phase 7A authority must be fresh, depth-1, and read-only without outbound capabilities.",
+      "Background subagent authority must be fresh, depth-1, and non-delegating.",
     );
   }
 }
@@ -787,6 +785,16 @@ export class BackgroundSubagentLifecycleV2 {
       delete run.reportTruncated;
     }
     run.noticeDelivered = options.noticeDelivered === true;
+    if (options.worktreeSummary !== undefined) {
+      const parsedSummary = parseSubagentWorktreeSummary(options.worktreeSummary);
+      if (!parsedSummary) {
+        throw new Error("Invalid background worktree summary.");
+      }
+      run.snapshot = {
+        ...run.snapshot,
+        worktreeSummary: parsedSummary,
+      };
+    }
     this.setState(
       run,
       outcome,

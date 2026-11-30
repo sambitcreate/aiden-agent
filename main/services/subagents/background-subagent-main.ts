@@ -1,6 +1,8 @@
 import { ipcMain, logger } from "../../platform.js";
 import { chatStore } from "../chat-store.js";
 import { configStore } from "../config-store.js";
+import { ensureUserDataDir } from "../data-store.js";
+import { gitInvalidateWorktreeDisplayCache } from "../git.js";
 import { assertManagedWorktreeAdmission } from "../managed-worktree-admission.js";
 import { resolveModelRuntime } from "../model-runtime.js";
 import { createBackgroundSubagentRuntimeV2 } from "./background-subagent-runtime-core.js";
@@ -12,14 +14,37 @@ import { resolveSubagentFileMutatorBinary } from "./subagent-file-mutator-io.js"
 import { createSubagentRetryPreparationAdapterV2 } from "./subagent-retry-v2.js";
 import { subagentRunStore, subagentTranscriptStore } from "./subagent-run-store.js";
 import { createSubagentTranscriptFactory } from "./subagent-transcript-store.js";
+import { createSubagentWorktreeManager } from "./subagent-worktree-manager.js";
+
+export const subagentWorktreeManagerMain = createSubagentWorktreeManager({
+  resolveWorktreeRoot: () => ensureUserDataDir("subagent-worktrees"),
+  resolveRegistryDirectory: () => ensureUserDataDir("subagent-worktrees-meta"),
+  runWorktreeSetupHooks: async (event) => {
+    const { runWorktreeSetupHooksWithResult } = await import("../agent-surface-hooks.js");
+    const { notices, ranHooks } = await runWorktreeSetupHooksWithResult({
+      sourceFolderPath: event.sourceFolderPath,
+      sourceRoot: event.sourceRoot,
+      worktreePath: event.worktreePath,
+      workspacePath: event.workspacePath,
+      workspaceId: event.workspace.id,
+      branch: event.branch,
+    });
+    if (ranHooks.length > 0) {
+      await gitInvalidateWorktreeDisplayCache(event.worktreePath);
+    }
+    for (const notice of notices) logger.warn("hooks", notice);
+  },
+});
 
 /**
  * Production Electron main-process singleton for background subagent runs.
  * Owns app-lifetime reconciliation, live child execution, transcript capture,
- * chat deletion / workspace revocation invalidation, and bounded quit shutdown.
+ * managed subagent worktrees, chat deletion / workspace revocation invalidation,
+ * and bounded quit shutdown.
  */
 export const backgroundSubagentMain = createBackgroundSubagentRuntimeV2({
   store: subagentRunStore,
+  worktreeManager: subagentWorktreeManagerMain,
   runChild: runProductionSubagentChild,
   createTranscript: createSubagentTranscriptFactory(subagentTranscriptStore, {
     onError: (error) => {

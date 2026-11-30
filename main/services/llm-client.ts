@@ -392,6 +392,7 @@ import {
   subagentChildShellEnabled,
   subagentChildWriteEnabled,
   subagentChildWebEnabled,
+  subagentWorktreeEnabled,
 } from "./subagents/feature-flag.js";
 import { inheritedSubagentReadToolCeiling } from "./subagents/capability-profile.js";
 import { SubagentEventProjector } from "./subagents/subagent-event-projector.js";
@@ -402,7 +403,10 @@ import { createForegroundSubagentPersistenceV2 } from "./subagents/subagent-fore
 import { subagentHealthMetrics } from "./subagents/subagent-health-metrics.js";
 import { subagentRuntimeRegistry } from "./subagents/child-agent-runtime.js";
 import { subagentControlMainV2 } from "./subagents/subagent-control-main.js";
-import { backgroundSubagentMain } from "./subagents/background-subagent-main.js";
+import {
+  backgroundSubagentMain,
+  subagentWorktreeManagerMain,
+} from "./subagents/background-subagent-main.js";
 import { resolveProductionSubagentMcpInventory } from "./subagents/subagent-mcp-inventory-production.js";
 import {
   projectRequestableSubagentMcpInventoryV2,
@@ -1873,6 +1877,8 @@ async function prepareGeneration(
           shellEnabled: subagentShellEnabled,
           shellBinary: subagentShellEnabled ? subagentShellBinary : undefined,
           delegationEnabled: subagentDelegationEnabled,
+          worktreeManager: !botContext ? subagentWorktreeManagerMain : undefined,
+          worktreeEnabled: !botContext && subagentWorktreeEnabled(),
           requestApproval: (descriptor, approvalSignal, approvalOwnerDocumentId) => {
             notifySubagentApproval?.();
             return approvals
@@ -2410,6 +2416,7 @@ async function prepareGeneration(
               {
                 mcpMutationsDeclared: childMcpMutationsRollout,
                 modelChoiceDeclared: subagentModelPolicy?.overridesAllowed === true,
+                worktreeDeclared: !botContext && subagentWorktreeEnabled(),
               },
             )
         : undefined,

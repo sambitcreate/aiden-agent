@@ -860,15 +860,18 @@ test("background tool assembly allows read-only depth-1 and fails closed on writ
     /Current subagent authority/u,
   );
 
-  // Privileged capabilities on background fail closed in Slice A1
-  const badCapabilities: Array<Partial<SubagentAuthorityV2["capabilities"]>> = [
-    { workspaceWrite: true },
-    { shell: true },
-    { web: true },
-    { delegation: true },
+  // Delegation and nested/forked background runs still fail closed in Slice A2a
+  const badAuthorities: SubagentAuthorityV2[] = [
+    makeAuthority({ capabilities: { ...readOnlyAuth.capabilities, delegation: true } }),
+    makeAuthority({ context: "fork" }),
+    makeAuthority({
+      depth: 2,
+      parentRunId: "parent-run",
+      treeRootId: "parent-run",
+      budgets: { ...readOnlyAuth.budgets, maxDepth: 2 },
+    }),
   ];
-  for (const cap of badCapabilities) {
-    const bad = makeAuthority({ capabilities: { ...readOnlyAuth.capabilities, ...cap } });
+  for (const bad of badAuthorities) {
     await assert.rejects(
       buildProductionSubagentChildTools(
         {
@@ -885,7 +888,7 @@ test("background tool assembly allows read-only depth-1 and fails closed on writ
           mcpHost: {} as never,
         },
       ),
-      /restricted to read-only depth-1/u,
+      /depth-1 non-delegating|nested|fork/iu,
     );
   }
 });

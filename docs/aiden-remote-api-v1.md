@@ -70,6 +70,7 @@ Initial capability IDs:
 | `bot:needs-you` | Opt-in, no authority of its own (contract revision 68). Delivers `needsYou: true` on `GET /bots` summaries for a Bot the person owes an answer (an approval, a question, a hand-off, an access request, a pending plan or an open issue); nonholders receive the summary without the key. Negotiable post-pairing by any device type through `POST /device/capabilities` while the host lists it in `serverCapabilities` (`404 not_found` on a host that cannot tell), never issued by pairing. There is no `/server` feature token for it. A host before revision 68 refuses the name, so devices ask for it in a call of their own. See "Bots that need you on phones, revision 68". |
 | `approval:plain-words` | Opt-in, no authority of its own, contract revision 69. Adds the command's plain words (`explanation`) and Aiden's own tags (`tags`) to a typed shell `card`, so it needs `approval:cards` too: the host sends them only to a device holding both. Offered wherever `approval:cards` is (desktop and `aiden serve`), negotiated through `POST /device/capabilities` in a call of its own (`404 not_found` where approval cards are not wired), never issued at pairing, no `/server` feature token. See "Plain-words command approvals, revision 69". |
 | `chat:agent-slider` | Opt-in, no authority of its own (contract revision 70). A holder's turn that sends `saveSelection: true` with both `providerId` and `modelId`, in a non-Bot chat on a host with a readable slider, saves its provider, model and fitted `thinkingLevel` (or no level) as the chat's own, in the same write as its user message. A holder's level is fitted to the model instead of refused. Nonholders' turns leave the chat's level alone. Negotiable post-pairing by any device type through `POST /device/capabilities` while the host lists it in `serverCapabilities` (the desktop only; `aiden serve` doesn't offer it), never issued by pairing. There is no `/server` feature token for it. A host before revision 69 refuses the name, so devices ask for it in a call of their own. See "Agent Slider, revision 69". |
+| `agents:worktrees` | Opt-in, display-only (contract revision 71). A holder that also holds `agents:read` receives an optional sanitized, host-path-free `worktree` summary (`branch`, `disposition`, `changedFileCount`, `aheadCommitCount`, bounded relative `changedFiles`, `truncated`, optional `statLine`) on delegated agent entries in `GET /chats/{chatId}/agents`, `POST /chats/{chatId}/agents/{agentId}/interrupt`, and `agents_update` SSE events. Negotiable post-pairing through `POST /device/capabilities` while the host supports `agents:read` and lists it in `serverCapabilities`, never issued by pairing. Grants no authority of its own. See "Agent worktrees, revision 71". |
 | `chat:new-worktree` | Opt-in (contract revision 53, provisional). Opens `POST /chats/{chatId}/worktree`, which also needs `chat:write` and `git:write`. The opt-in only says the device can show the step; making the worktree is a Git write. Negotiable post-pairing by any device type through `POST /device/capabilities` while the host lists it in `serverCapabilities` (the host lists it only where it can make worktrees), never issued by pairing. There is no `/server` feature token for it. A host before revision 53 refuses the name, so devices ask for it in a call of their own. See "New worktree from a phone, revision 53". |
 | `tasks:read` | Read the bounded chat task-progress projection and receive `task_update` events. Granted only after explicit client negotiation at pairing or post-pairing. |
 | `agents:read` | Read the bounded delegated-agent roster projection and receive `agents_update` events. Granted only after explicit client negotiation at pairing or post-pairing. |
@@ -1611,4 +1612,23 @@ Android decodes the slider, the chat's level and the fixture. It does not ask fo
 - `models`: a catalog with `defaults.thinkingLevel` and a six-stop slider. The stops cover a stop with no level, the home stop, a fitted level, a `not-signed-in` stop with its provider and model names, a `computer-only` stop and an `unassigned` stop;
 - `turnRequest`, with `saveSelection`;
 - `chat`.
+
+## Agent worktrees, revision 71 (`agents:worktrees`)
+
+Contract revision 71 (`AIDEN_REMOTE_AGENT_WORKTREES_CONTRACT_REVISION`) lets delegated agent entries carry a sanitized, host-path-free `worktree` summary when a subagent ran in an isolated managed Git worktree.
+
+**Negotiation.** Any host serving `agents:read` (desktop and `aiden serve`) lists `agents:worktrees` in `serverCapabilities` for progress-capable devices and accepts `POST /device/capabilities {accepts: ["agents:worktrees"]}` (returning `404 not_found` when `agents:read` is not wired). Pairing never issues it, and there is no `/server` feature token. Devices ask for it in a call of their own so hosts older than revision 71 do not reject other capabilities.
+
+**Projection & privacy.** `GET /chats/{chatId}/agents`, `POST /chats/{chatId}/agents/{agentId}/interrupt`, and `agents_update` SSE frames include `worktree` on an agent entry **only** when the authenticated device holds both `agents:read` and `agents:worktrees` (devices without `agents:worktrees` never receive the key, keeping closed revision-<=70 decoders valid). `worktree` carries only:
+- `branch` (1–120 chars, flag-safe, no leading `-`, `..`, `@{`, or whitespace);
+- `disposition`: `"active" | "cleaned" | "retained_dirty" | "retained_commits" | "discarded"`;
+- `changedFileCount` and `aheadCommitCount` (non-negative integers);
+- `changedFiles` (at most 50 unique workspace-relative paths, 1–240 chars each, no leading `/`, `~`, `\`, drive prefixes, or `..` segments);
+- `truncated` (boolean; must be `true` whenever `changedFileCount > changedFiles.length`);
+- optional `statLine` (1–160 chars).
+
+Host paths, worktree Git dirs, `(dev, ino)` pairs, and ownership tokens never cross the wire.
+
+**Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentWorktrees` (`capability: "agents:worktrees"` and a ready `agentRoster` carrying a `retained_dirty` worktree summary). Both iOS (`AidenRemoteChatAgentWorktree`) and Android (`AidenChatAgentWorktree`) decode the shared fixture strictly and reject unsafe branches, absolute/parent-traversing paths, untruncated overflows, and unknown keys.
+
 

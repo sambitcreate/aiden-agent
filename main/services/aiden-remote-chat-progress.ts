@@ -204,7 +204,12 @@ export class AidenRemoteChatProgressService {
     deviceId: string,
     chatId: string,
     turnId?: string,
+    options?: { includeWorktrees?: boolean },
   ): Promise<AidenRemoteChatAgentRoster> {
+    const includeWorktrees = options?.includeWorktrees === true;
+    const versionKey = includeWorktrees
+      ? `agents:${chatId}:${turnId ?? "current"}:worktrees`
+      : `agents:${chatId}:${turnId ?? "current"}`;
     const ticket = this.ports.events.revision(chatId);
     const chat = await this.ports.authorize(deviceId, chatId, "agents:read");
     const rawRuns = await this.ports.readAgents(chatId);
@@ -222,10 +227,10 @@ export class AidenRemoteChatProgressService {
       };
       await this.ports.authorize(deviceId, chatId, "agents:read");
       if (ticket !== this.ports.events.revision(chatId))
-        return this.agentRoster(deviceId, chatId, turnId);
+        return this.agentRoster(deviceId, chatId, turnId, options);
       return parseAidenRemoteChatAgentRoster({
         ...value,
-        ...this.version(`agents:${chatId}:${turnId ?? "current"}`, value),
+        ...this.version(versionKey, value),
       });
     }
     const snapshots = (runs as SubagentRunSnapshot[]).filter(
@@ -306,11 +311,29 @@ export class AidenRemoteChatProgressService {
         ...(run.projectionNotices?.length
           ? { notices: [...new Set(run.projectionNotices)] }
           : {}),
+        // Revision 71 (`agents:worktrees`): sanitized, host-path-free worktree metadata.
+        ...(includeWorktrees && run.version === 2 && run.worktreeSummary
+          ? {
+              worktree: {
+                branch: run.worktreeSummary.branch,
+                disposition: run.worktreeSummary.disposition,
+                changedFileCount: run.worktreeSummary.changedFileCount,
+                aheadCommitCount: run.worktreeSummary.aheadCommitCount,
+                changedFiles: [...run.worktreeSummary.changedFiles],
+                truncated:
+                  run.worktreeSummary.truncated === true ||
+                  run.worktreeSummary.changedFileCount > run.worktreeSummary.changedFiles.length,
+                ...(run.worktreeSummary.statLine !== undefined
+                  ? { statLine: run.worktreeSummary.statLine }
+                  : {}),
+              },
+            }
+          : {}),
       };
     });
     await this.ports.authorize(deviceId, chatId, "agents:read");
     if (ticket !== this.ports.events.revision(chatId))
-      return this.agentRoster(deviceId, chatId, turnId);
+      return this.agentRoster(deviceId, chatId, turnId, options);
     const prior = new Map<string, number>();
     for (const run of snapshots) {
       if (run.generationId === generationId) continue;
@@ -340,7 +363,7 @@ export class AidenRemoteChatProgressService {
     };
     return parseAidenRemoteChatAgentRoster({
       ...value,
-      ...this.version(`agents:${chatId}:${turnId ?? "current"}`, value),
+      ...this.version(versionKey, value),
     });
   }
 
@@ -359,6 +382,7 @@ export class AidenRemoteChatProgressService {
     deviceId: string,
     chatId: string,
     agentId: string,
+    options?: { includeWorktrees?: boolean },
   ): Promise<AidenRemoteChatAgentRoster> {
     const stopAgent = this.ports.stopAgent;
     if (!stopAgent) {
@@ -411,7 +435,7 @@ export class AidenRemoteChatProgressService {
         );
       }
     }
-    return this.agentRoster(deviceId, chatId);
+    return this.agentRoster(deviceId, chatId, undefined, options);
   }
 
   async openEvents(
@@ -530,7 +554,12 @@ export class AidenRemoteChatProgressService {
           if (grants.has("tasks:read"))
             offer("task_update", await this.taskSnapshot(deviceId, chatId));
           if (grants.has("agents:read"))
-            offer("agents_update", await this.agentRoster(deviceId, chatId));
+            offer(
+              "agents_update",
+              await this.agentRoster(deviceId, chatId, undefined, {
+                includeWorktrees: grants.has("agents:worktrees"),
+              }),
+            );
           if (observesControls) await this.authorizeControls(deviceId, chatId);
           if (observesControls)
             offer("app_controls_changed", { revision: this.ports.events.appControlsRevision() });

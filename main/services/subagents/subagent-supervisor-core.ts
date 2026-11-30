@@ -131,6 +131,10 @@ export interface SubagentSupervisorPolicy {
 export interface PreparedSubagentRun {
   /** Exact main-owned V2 ceiling passed only to positive child tool assembly. */
   authority?: SubagentAuthorityV2;
+  /** Isolated managed Git worktree root when allocated for this run; absent for shared checkout. */
+  workspaceRoot?: string;
+  /** Non-fatal worktree fallback warning (e.g., non-Git folder with concurrent writers). */
+  worktreeWarning?: string;
   revalidateAuthority?: () => Promise<SubagentAuthorityV2>;
   currentAuthority?: () => SubagentAuthorityV2 | undefined;
   consumeNetworkOperation?: (authority: SubagentAuthorityV2) => boolean;
@@ -300,6 +304,8 @@ export interface SubagentSupervisorInput {
     parentAuthority?: SubagentAuthorityV2;
     /** Host-resolved child runtime and effort; absent when the child inherits the parent. */
     childModel?: SubagentChildModelBinding;
+    /** Count of concurrent writer tasks in this depth-1 batch for D4 worktree auto-isolation. */
+    batchConcurrentWriters?: number;
   }) => Promise<PreparedSubagentRun>;
   /**
    * Host-owned per-child model resolver. Absent means every child runs on the
@@ -978,7 +984,10 @@ export class SubagentSupervisor {
                   thinkingLevel: authority.thinkingLevel,
                   compactionEngine: this.input.compactionEngine,
                   compactionModelOverrides: this.input.compactionModelOverrides,
-                  workspaceRoot: this.input.workspaceRoot,
+                  workspaceRoot:
+                    preparedRun.workspaceRoot ??
+                    input.parentPrepared.workspaceRoot ??
+                    this.input.workspaceRoot,
                   permission: this.input.permission,
                   inheritedCeiling: this.input.inheritedCeiling,
                   v2Authority: authority,
@@ -1476,6 +1485,17 @@ export class SubagentSupervisor {
       });
 
       if (this.input.prepareRun) {
+        const batchConcurrentWriters = request.tasks.reduce((count, task) => {
+          const capabilities = effectiveSubagentTaskCapabilities(request, task);
+          return (
+            count +
+            (task.role === "implementer" ||
+            capabilities.workspaceWrite === true ||
+            capabilities.shell === true
+              ? 1
+              : 0)
+          );
+        }, 0);
         const preparations = await Promise.allSettled(
           request.tasks.map((task, index) =>
             this.input.prepareRun!({
@@ -1489,6 +1509,7 @@ export class SubagentSupervisor {
               contextRevision: contextCapture.revisionHash,
               deadlineMs,
               signal: childSignals[index]!,
+              batchConcurrentWriters,
               ...childModelBinding(childModels[index]),
               stop: (reason = new Error("Subagent run stopped.")) => {
                 const controller = childControllers[index]!;
@@ -1620,7 +1641,8 @@ export class SubagentSupervisor {
                 childModels[index]?.selection.effort ?? this.input.thinkingLevel,
               compactionEngine: this.input.compactionEngine,
                   compactionModelOverrides: this.input.compactionModelOverrides,
-              workspaceRoot: this.input.workspaceRoot,
+              workspaceRoot:
+                preparedRun?.workspaceRoot ?? this.input.workspaceRoot,
               permission: this.input.permission,
               inheritedCeiling: this.input.inheritedCeiling,
               v2Authority: preparedRun?.authority,
@@ -1898,11 +1920,25 @@ export class SubagentSupervisor {
                   : childResult!;
         // A sealed child's runner may never return, so its conversation is
         // closed from this outcome; a recording already closed ignores it.
+        const finalResult =
+          preparedRun?.worktreeWarning &&
+          !result.warning?.includes(preparedRun.worktreeWarning)
+            ? {
+                ...result,
+                warning: result.warning
+                  ? `${result.warning} ${preparedRun.worktreeWarning}`
+                  : preparedRun.worktreeWarning,
+              }
+            : result;
         this.liveChildren.delete(identity.runId);
-        this.recordings?.settle(identity.runId, transcriptStatus(result.status));
-        const disposition = await preparedRun?.complete(result);
-        if (disposition !== "stopped") this.finishRun(identity.runId, result);
-        return result;
+        this.recordings?.settle(
+          identity.runId,
+          transcriptStatus(finalResult.status),
+        );
+        const disposition = await preparedRun?.complete(finalResult);
+        if (disposition !== "stopped")
+          this.finishRun(identity.runId, finalResult);
+        return finalResult;
       };
 
       const authorities = identities.map(
@@ -1915,19 +1951,28 @@ export class SubagentSupervisor {
         )
       ) {
         const first = authorities[0]!;
+        const firstSharedWorkspaceRevision = authorities.find(
+          (authority) =>
+            preparedRuns.get(authority.runId)?.workspaceRoot === undefined,
+        )?.workspaceRevision;
         if (
-          authorities.some(
-            (authority) =>
+          authorities.some((authority) => {
+            const isolated =
+              preparedRuns.get(authority.runId)?.workspaceRoot !== undefined;
+            return (
               authority.treeRootId !== first.treeRootId ||
               authority.generationId !== first.generationId ||
               authority.chatId !== first.chatId ||
               authority.workspaceId !== first.workspaceId ||
-              authority.workspaceRevision !== first.workspaceRevision ||
+              (!isolated &&
+                firstSharedWorkspaceRevision !== undefined &&
+                authority.workspaceRevision !== firstSharedWorkspaceRevision) ||
               authority.ownerDocumentId !== first.ownerDocumentId ||
               authority.contextRevision !== first.contextRevision ||
               authority.execution !== "foreground" ||
-              authority.depth !== 1,
-          )
+              authority.depth !== 1
+            );
+          })
         ) {
           throw new Error(
             "Prepared subagent tree ceilings do not share one exact root.",

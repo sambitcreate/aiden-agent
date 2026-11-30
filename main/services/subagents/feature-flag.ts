@@ -16,6 +16,8 @@ export const SUBAGENT_CHILD_DELEGATION_FEATURE_FLAG =
   "AIDEN_SUBAGENT_CHILD_DELEGATION_ENABLED";
 export const SUBAGENT_BACKGROUND_FEATURE_FLAG =
   "AIDEN_SUBAGENT_BACKGROUND_ENABLED";
+export const SUBAGENT_WORKTREE_FEATURE_FLAG =
+  "AIDEN_SUBAGENT_WORKTREE_ENABLED";
 export const SUBAGENT_HISTORY_DISABLED_ERROR =
   "Subagent history is unavailable while subagents are disabled.";
 
@@ -113,6 +115,16 @@ export function subagentBackgroundEnabled(
   return (
     subagentV2Enabled(environment) &&
     environment[SUBAGENT_BACKGROUND_FEATURE_FLAG]?.trim() !== "0"
+  );
+}
+
+/** Independent default-on rollback for per-subagent managed Git worktree isolation. */
+export function subagentWorktreeEnabled(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return (
+    subagentV2Enabled(environment) &&
+    environment[SUBAGENT_WORKTREE_FEATURE_FLAG]?.trim() !== "0"
   );
 }
 

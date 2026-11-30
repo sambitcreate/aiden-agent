@@ -43,6 +43,7 @@ import {
   transcriptStatus,
   type SubagentTranscriptFactory,
 } from "./subagent-supervisor-core.js";
+import type { SubagentWorktreeManager } from "./subagent-worktree-manager.js";
 
 const DEFAULT_BACKGROUND_SHUTDOWN_GRACE_MS = 3_500;
 const MAX_MANAGEMENT_CAS_ATTEMPTS = 6;
@@ -53,6 +54,14 @@ function isRevisionConflictError(error: unknown): boolean {
     error.message === "Background subagent ownership or revision changed." ||
     error.message === "Background subagent revision changed before persistence."
   );
+}
+
+export interface BackgroundSubagentNeedsAttentionHooksV2 {
+  readonly markNeedsAttention: (activity: string) => Promise<void>;
+  readonly resumeFromNeedsAttention: () => Promise<void>;
+  readonly pauseDeadline: () => void;
+  readonly resumeDeadline: () => void;
+  readonly withoutInferenceLease: <T>(operation: () => Promise<T>) => Promise<T>;
 }
 
 export interface BackgroundSubagentExecutionContextV2 {
@@ -66,6 +75,15 @@ export interface BackgroundSubagentExecutionContextV2 {
   readonly compactionModelOverrides?: CompactionModelOverrides;
   readonly transformRuntime?: SubagentRuntimeTransform;
   readonly policy?: SubagentChildRunnerPolicy;
+  readonly consumeNetworkOperation?: RunSubagentChildInput["consumeNetworkOperation"];
+  readonly prepareOutboundApproval?: RunSubagentChildInput["prepareOutboundApproval"];
+  readonly prepareWorkspaceWriteApproval?: RunSubagentChildInput["prepareWorkspaceWriteApproval"];
+  readonly prepareMcpMutationApproval?: RunSubagentChildInput["prepareMcpMutationApproval"];
+  readonly prepareShellApproval?: RunSubagentChildInput["prepareShellApproval"];
+  /** Called once runtime deadline & lease-yield hooks are ready for mid-run `needs_attention` approvals. */
+  readonly bindNeedsAttentionHooks?: (hooks: BackgroundSubagentNeedsAttentionHooksV2) => void;
+  /** True when this run owns an isolated worktree registered in `worktreeManager`. */
+  readonly hasAllocatedWorktree?: boolean;
 }
 
 export interface BackgroundSubagentLaunchInputV2 {
@@ -80,6 +98,7 @@ export interface BackgroundSubagentRuntimeDependenciesV2 {
   };
   readonly runChild: (input: RunSubagentChildInput) => Promise<SubagentTaskResult>;
   readonly createTranscript?: SubagentTranscriptFactory;
+  readonly worktreeManager?: SubagentWorktreeManager;
   readonly abortChatChildren?: (chatId: string) => void;
   readonly abortWorkspaceChildren?: (workspaceId: string) => void;
   readonly isEnabled?: () => boolean;
@@ -181,6 +200,29 @@ export function createBackgroundSubagentRuntimeV2(
           } catch {
             recorder = undefined;
           }
+          let deadlineControl: { pause(): void; resume(): void } | undefined;
+          execution.bindNeedsAttentionHooks?.({
+            markNeedsAttention: async (activity) => {
+              if (!coordinator) return;
+              await coordinator.markNeedsAttention(handle.runId, activity);
+            },
+            resumeFromNeedsAttention: async () => {
+              if (!coordinator) return;
+              await coordinator.resumeFromNeedsAttention(handle.runId);
+            },
+            pauseDeadline: () => {
+              deadlineControl?.pause();
+            },
+            resumeDeadline: () => {
+              deadlineControl?.resume();
+            },
+            withoutInferenceLease: async <T>(operation: () => Promise<T>): Promise<T> => {
+              if (handle.liveChild?.withoutInferenceLease) {
+                return handle.liveChild.withoutInferenceLease(operation);
+              }
+              return operation();
+            },
+          });
           try {
             const result = await dependencies.runChild({
               authority: {
@@ -202,6 +244,11 @@ export function createBackgroundSubagentRuntimeV2(
               inheritedCeiling: execution.inheritedCeiling,
               v2Authority: authority,
               currentV2Authority: () => activeAuthorities.get(handle.runId),
+              consumeNetworkOperation: execution.consumeNetworkOperation,
+              prepareOutboundApproval: execution.prepareOutboundApproval,
+              prepareWorkspaceWriteApproval: execution.prepareWorkspaceWriteApproval,
+              prepareMcpMutationApproval: execution.prepareMcpMutationApproval,
+              prepareShellApproval: execution.prepareShellApproval,
               context: (() => {
                 const fresh = createFreshSubagentContext({
                   chatId: authority.chatId,
@@ -237,19 +284,41 @@ export function createBackgroundSubagentRuntimeV2(
                   );
                 }
               },
+              onDeadlineControl: (control) => {
+                deadlineControl = control;
+              },
               onSafeBoundary: safeBoundary,
             });
             if (recorder) {
               await recorder.finish(transcriptStatus(result.status)).catch(() => undefined);
             }
-            return outcomeFromTaskResult(result);
-          } catch (error) {
+            const worktreeSummary =
+              execution.hasAllocatedWorktree && dependencies.worktreeManager
+                ? await dependencies.worktreeManager
+                    .finalizeWorktree(handle.runId)
+                    .catch(() => undefined)
+                : undefined;
+            return {
+              ...outcomeFromTaskResult(result),
+              ...(worktreeSummary ? { worktreeSummary } : {}),
+            };
+          } catch {
             if (recorder) {
               await recorder
                 .finish(signal.aborted ? "cancelled" : "failed")
                 .catch(() => undefined);
             }
-            throw error;
+            const worktreeSummary =
+              execution.hasAllocatedWorktree && dependencies.worktreeManager
+                ? await dependencies.worktreeManager
+                    .finalizeWorktree(handle.runId)
+                    .catch(() => undefined)
+                : undefined;
+            return {
+              outcome: signal.aborted ? "interrupted" : "failed",
+              activity: signal.aborted ? "Background work interrupted." : "Background work failed.",
+              ...(worktreeSummary ? { worktreeSummary } : {}),
+            };
           } finally {
             activeAuthorities.delete(handle.runId);
             handles.delete(handle.runId);
@@ -350,6 +419,15 @@ export function createBackgroundSubagentRuntimeV2(
       pendingExecution.set(runId, input.execution);
       try {
         return await runtime.coordinator.launch(input.prepared);
+      } catch (error) {
+        if (
+          input.execution.hasAllocatedWorktree &&
+          dependencies.worktreeManager &&
+          !runtime.coordinator.activeRun(runId)
+        ) {
+          await dependencies.worktreeManager.rollbackPreLaunch(runId).catch(() => undefined);
+        }
+        throw error;
       } finally {
         pendingExecution.delete(runId);
       }
@@ -573,9 +651,23 @@ export function createBackgroundSubagentRuntimeV2(
       throw new Error("Background subagent revision changed before persistence.");
     },
 
+    async discardWorktree(input: {
+      readonly runId: string;
+      readonly chatId: string;
+      readonly workspaceId: string;
+      readonly confirmed: boolean;
+      readonly signal?: AbortSignal;
+    }) {
+      if (!dependencies.worktreeManager) {
+        throw new Error("Subagent worktree management is unavailable.");
+      }
+      return dependencies.worktreeManager.discardWorktree(input);
+    },
+
     async reconcileStartup(): Promise<number> {
-      if (!coordinator) return 0;
-      return coordinator.reconcileStartup();
+      const reconciled = coordinator ? await coordinator.reconcileStartup() : 0;
+      await dependencies.worktreeManager?.reconcileStartup().catch(() => undefined);
+      return reconciled;
     },
 
     async chatDeleted(chatId: string): Promise<number> {
@@ -585,6 +677,9 @@ export function createBackgroundSubagentRuntimeV2(
       }
       const count = coordinator ? await coordinator.chatDeleted(chatId) : 0;
       dependencies.abortChatChildren?.(chatId);
+      if (dependencies.worktreeManager) {
+        await dependencies.worktreeManager.tombstoneChatWorktrees(chatId);
+      }
       return count;
     },
 

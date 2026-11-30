@@ -189,6 +189,8 @@ export interface RunSubagentChildInput {
   onChildCreated?: (child: SubagentRuntimeChild) => void;
   /** Called between model turns / tool executions so queued background steering can be delivered. */
   onSafeBoundary?: () => Promise<void> | void;
+  /** Exposes pausable child deadline control for `needs_attention` waits (D3/D5). */
+  onDeadlineControl?: (control: { pause(): void; resume(): void }) => void;
   now?: () => number;
   policy?: SubagentChildRunnerPolicy;
   dependencies?: SubagentChildRunnerDependencies;
@@ -410,7 +412,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
   if (!Number.isFinite(startedAt)) {
     throw new Error("Invalid subagent child clock.");
   }
-  const deadlineAt = startedAt + policy.deadlineMs;
+  let deadlineAt = startedAt + policy.deadlineMs;
   if (!Number.isFinite(deadlineAt)) {
     throw new Error("Invalid subagent child deadline.");
   }
@@ -427,14 +429,54 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
   let workspaceWriteApproval: SubagentWorkspaceWriteApprovalGateV2 | undefined;
   let mcpMutationApproval: SubagentMcpMutationGateV2 | undefined;
   let shellApproval: SubagentShellGateV2 | undefined;
-  const deadline = new Promise<{ kind: "timed_out" }>((resolve) => {
+  let deadlinePauseDepth = 0;
+  let deadlinePausedAt: number | undefined;
+  let deadlineSettled = false;
+  let resolveDeadline!: (value: { kind: "timed_out" }) => void;
+  const armDeadlineTimer = () => {
+    if (deadlineTimer) {
+      clearTimeout(deadlineTimer);
+      deadlineTimer = undefined;
+    }
+    if (deadlineSettled || deadlinePauseDepth > 0) return;
     deadlineTimer = setTimeout(
       () => {
+        if (deadlineSettled || deadlinePauseDepth > 0) return;
+        deadlineSettled = true;
         constructionCancellation.abort(new Error("Subagent child construction deadline exceeded."));
-        resolve({ kind: "timed_out" });
+        resolveDeadline({ kind: "timed_out" });
       },
       Math.max(0, deadlineAt - now()),
     );
+  };
+  const deadline = new Promise<{ kind: "timed_out" }>((resolve) => {
+    resolveDeadline = resolve;
+    armDeadlineTimer();
+  });
+  input.onDeadlineControl?.({
+    pause: () => {
+      if (deadlineSettled) return;
+      if (deadlinePauseDepth === 0) {
+        deadlinePausedAt = now();
+        if (deadlineTimer) {
+          clearTimeout(deadlineTimer);
+          deadlineTimer = undefined;
+        }
+      }
+      deadlinePauseDepth += 1;
+    },
+    resume: () => {
+      if (deadlineSettled || deadlinePauseDepth === 0) return;
+      deadlinePauseDepth -= 1;
+      if (deadlinePauseDepth === 0) {
+        const resumedAt = now();
+        if (deadlinePausedAt !== undefined && Number.isFinite(resumedAt) && resumedAt > deadlinePausedAt) {
+          deadlineAt += resumedAt - deadlinePausedAt;
+        }
+        deadlinePausedAt = undefined;
+        armDeadlineTimer();
+      }
+    },
   });
   const parentAbort = new Promise<{ kind: "parent_aborted" }>((resolve) => {
     if (!input.signal) return;
@@ -452,6 +494,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     }
   });
   const deadlineElapsed = () => {
+    if (deadlinePauseDepth > 0) return false;
     const current = now();
     return !Number.isFinite(current) || current >= deadlineAt;
   };

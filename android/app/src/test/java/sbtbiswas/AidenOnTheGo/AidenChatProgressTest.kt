@@ -15,8 +15,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -24,6 +26,7 @@ import org.junit.Test
 import sbtbiswas.AidenOnTheGo.features.chat.AidenTaskStepBar
 import sbtbiswas.AidenOnTheGo.features.chat.AidenTaskStepTone
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentRole
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentWorktreeDisposition
 import sbtbiswas.AidenOnTheGo.models.AidenChatProgressCodec
 import sbtbiswas.AidenOnTheGo.models.AidenChatTaskStatus
 import sbtbiswas.AidenOnTheGo.models.AidenProgressFencing
@@ -249,6 +252,46 @@ class AidenChatProgressTest {
         assertEquals(AidenChatAgentRole.IMPLEMENTER, agents.agents.first().role)
         assertEquals(2, agents.agents[1].depth)
         assertEquals(2, agents.previousTurns.size)
+        assertNull(agents.agents.first().worktree)
+    }
+
+    @Test
+    fun agentWorktreesDecodeSharedFixtureAndRejectUnsafeFields() {
+        val section = fixtureRoot().getValue("agentWorktrees").jsonObject
+        assertEquals("agents:worktrees", section.getValue("capability").jsonPrimitive.content)
+        val rosterJson = section.getValue("agentRoster").jsonObject
+        val roster = AidenChatProgressCodec.parseAgentRoster(rosterJson)
+        val worktree = requireNotNull(roster.agents.single().worktree)
+        assertEquals("aiden/subagent-wt-01", worktree.branch)
+        assertEquals(AidenChatAgentWorktreeDisposition.RETAINED_DIRTY, worktree.disposition)
+        assertEquals(2L, worktree.changedFileCount)
+        assertEquals(1L, worktree.aheadCommitCount)
+        assertEquals(listOf("src/alpha.ts", "src/beta.ts"), worktree.changedFiles)
+        assertFalse(worktree.truncated)
+
+        val agentObj = rosterJson.getValue("agents").jsonArray.single().jsonObject
+        val wtObj = agentObj.getValue("worktree").jsonObject
+        val badWorktrees = listOf(
+            buildJsonObject { wtObj.forEach { (k, v) -> put(k, v) }; put("branch", "-flag") },
+            buildJsonObject { wtObj.forEach { (k, v) -> put(k, v) }; put("changedFiles", buildJsonArray { add(JsonPrimitive("/etc/passwd")) }) },
+            buildJsonObject { wtObj.forEach { (k, v) -> put(k, v) }; put("changedFiles", buildJsonArray { add(JsonPrimitive("../escape.ts")) }) },
+            buildJsonObject { wtObj.forEach { (k, v) -> put(k, v) }; put("worktreePath", "/tmp/host") },
+            buildJsonObject { wtObj.forEach { (k, v) -> put(k, v) }; put("changedFileCount", 5); put("truncated", false) },
+        )
+        for (bad in badWorktrees) {
+            val mutated = buildJsonObject {
+                rosterJson.forEach { (k, v) -> put(k, v) }
+                put("agents", buildJsonArray {
+                    add(buildJsonObject {
+                        agentObj.forEach { (k, v) -> put(k, v) }
+                        put("worktree", bad)
+                    })
+                })
+            }
+            assertThrows(AidenRemoteContractException::class.java) {
+                AidenChatProgressCodec.parseAgentRoster(mutated)
+            }
+        }
     }
 
     @Test

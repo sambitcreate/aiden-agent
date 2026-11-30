@@ -930,3 +930,63 @@ test("trusted store projections skip redundant snapshot re-parsing once while en
   assert.equal(mismatchedRoster.availability, "unavailable");
   assert.deepEqual(mismatchedRoster.agents, []);
 });
+
+test("revision 71: worktree summary is projected only for agents:worktrees holders and never thrashes legacy revisions", async () => {
+  const withWorktree: SubagentRunSnapshot = {
+    version: 2,
+    runId: "run-wt-1",
+    groupId: "group-wt-1",
+    generationId: "generation-1",
+    childId: "child-wt-1",
+    chatId: "chat-1",
+    workspaceId: "ws-1",
+    revision: 4,
+    role: "implementer",
+    label: "Isolated writer",
+    taskPreview: "Edit files",
+    state: "completed",
+    startedAt: 1000,
+    updatedAt: 2000,
+    finishedAt: 2000,
+    modelId: "model-1",
+    turns: 2,
+    tools: 3,
+    tokens: 900,
+    warnings: [],
+    depth: 1,
+    execution: "foreground",
+    context: "fresh",
+    authorityRevision: 1,
+    worktreeSummary: {
+      branch: "aiden/subagent-wt-1",
+      disposition: "retained_dirty",
+      changedFileCount: 2,
+      aheadCommitCount: 0,
+      changedFiles: ["src/a.ts", "src/b.ts"],
+      statLine: "2 files changed, 8 insertions(+)",
+    },
+  };
+  const { service } = fixture({
+    readAgents: async () => [withWorktree],
+  });
+
+  const legacyFirst = await service.agentRoster("device-1", "chat-1");
+  assert.equal(legacyFirst.agents[0]?.worktree, undefined);
+  assert.equal("worktree" in legacyFirst.agents[0]!, false);
+
+  const modern = await service.agentRoster("device-1", "chat-1", undefined, {
+    includeWorktrees: true,
+  });
+  assert.deepEqual(modern.agents[0]?.worktree, {
+    branch: "aiden/subagent-wt-1",
+    disposition: "retained_dirty",
+    changedFileCount: 2,
+    aheadCommitCount: 0,
+    changedFiles: ["src/a.ts", "src/b.ts"],
+    truncated: false,
+    statLine: "2 files changed, 8 insertions(+)",
+  });
+
+  const legacySecond = await service.agentRoster("device-1", "chat-1");
+  assert.equal(legacySecond.revision, legacyFirst.revision, "modern reads must not thrash legacy roster revision");
+});

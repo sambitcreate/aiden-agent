@@ -1,6 +1,12 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runWorktreeSetupHooksWithResult } from "../../../main/services/agent-surface-hooks.js";
+import { GitService } from "../../../main/services/git.js";
+import {
+  finalizeManagedWorktreeRemovalManifest,
+  removeManagedWorktreeDirectory,
+} from "../../../main/services/managed-worktree-remover.js";
 import type { SubagentAuthorityV2 } from "../../../main/services/subagents/authority-v2.js";
 import { createBackgroundSubagentRuntimeV2 } from "../../../main/services/subagents/background-subagent-runtime-core.js";
 import type { BackgroundSubagentRunV2 } from "../../../main/services/subagents/background-lifecycle-v2.js";
@@ -19,12 +25,17 @@ import {
   createSubagentTranscriptFactory,
   createSubagentTranscriptStore,
 } from "../../../main/services/subagents/subagent-transcript-store.js";
+import {
+  createSubagentWorktreeManager,
+  type SubagentWorktreeManager,
+} from "../../../main/services/subagents/subagent-worktree-manager.js";
 import type { SubagentRunSnapshotV2 } from "../../../renderer/shared/subagent-runs.js";
 import { runCliSubagent } from "./subagent-process.ts";
 
 export interface CliBackgroundSubagentsOptions {
   environment?: Readonly<Record<string, string | undefined>>;
   storageFactory?: (directory: string) => SubagentRunStoreStorage;
+  worktreeManager?: SubagentWorktreeManager;
   runChild?: (input: RunSubagentChildInput) => Promise<SubagentTaskResult>;
   isEnabled?: () => boolean;
   now?: () => number;
@@ -33,17 +44,30 @@ export interface CliBackgroundSubagentsOptions {
   onSnapshot?: (snapshot: SubagentRunSnapshotV2) => void;
 }
 
-function resolveCliRunStoreBinary(): string | undefined {
+function resolveCliNativeBinary(binaryName: string): string | undefined {
   const here = dirname(fileURLToPath(import.meta.url));
   const entry = process.env.AIDEN_CLI_ENTRY?.trim();
   const candidates = [
-    ...(entry ? [join(dirname(entry), "native", "aiden-subagent-run-store")] : []),
-    join(here, "native", "aiden-subagent-run-store"),
-    resolve(here, "../native/aiden-subagent-run-store"),
-    join(here, "app", "native", "aiden-subagent-run-store"),
-    resolve(here, "../../../build/native/aiden-subagent-run-store"),
+    ...(entry ? [join(dirname(entry), "native", binaryName)] : []),
+    join(here, "native", binaryName),
+    resolve(here, "../native", binaryName),
+    join(here, "app", "native", binaryName),
+    resolve(here, "../../../build/native", binaryName),
   ];
   return candidates.find((candidate) => existsSync(candidate));
+}
+
+function createCliSubagentGitService(): GitService {
+  const binary = resolveCliNativeBinary("aiden-worktree-remover");
+  return new GitService(
+    binary
+      ? {
+          worktreeDirectoryRemover: (identity) => removeManagedWorktreeDirectory(identity, binary),
+          worktreeRemovalManifestFinalizer: (manifestPath, digest) =>
+            finalizeManagedWorktreeRemovalManifest(manifestPath, digest, binary),
+        }
+      : {},
+  );
 }
 
 export function assertCliBackgroundToolAuthority(
@@ -123,7 +147,7 @@ export function createCliBackgroundSubagents(
   const storageFactory =
     options.storageFactory ??
     ((directory: string) =>
-      createNativeSubagentRunStoreStorage(directory, resolveCliRunStoreBinary()));
+      createNativeSubagentRunStoreStorage(directory, resolveCliNativeBinary("aiden-subagent-run-store")));
   const transcriptStore = createSubagentTranscriptStore(async () =>
     join(agentDir, SUBAGENT_RUNS_V2_DIRECTORY),
   );
@@ -138,8 +162,70 @@ export function createCliBackgroundSubagents(
     deleteChatTranscripts: (chatId) => transcriptStore.deleteChat(chatId),
   });
   const now = options.now ?? Date.now;
+  const git = createCliSubagentGitService();
+  const worktreeManager =
+    options.worktreeManager ??
+    createSubagentWorktreeManager({
+      resolveWorktreeRoot: async () => join(agentDir, "subagent-worktrees"),
+      resolveRegistryDirectory: async () => join(agentDir, "subagent-worktrees-meta"),
+      now,
+      repositoryPaths: (folderPath) => git.repositoryPaths(folderPath),
+      checkoutBytes: (folderPath, commit) => git.managedWorktreeCheckoutBytes(folderPath, commit),
+      createWorktree: (folderPath, root, branch, signal, opts) =>
+        git.createWorktree(folderPath, root, branch, signal, opts),
+      rollbackWorktree: (folderPath, created, opts) =>
+        git.rollbackWorktree(folderPath, created, opts),
+      deleteManagedWorktree: async (managed, opts) => {
+        await git.deleteManagedWorktree(
+          managed.repositoryPath,
+          managed.worktreePath,
+          managed.branch,
+          managed.createdFromHead,
+          opts.signal ?? new AbortController().signal,
+          managed.worktreeGitDir,
+          managed.ownershipToken,
+          managed.worktreeDevice,
+          managed.worktreeInode,
+          true,
+          {
+            force: opts.force,
+            ...(opts.provisionedIgnored?.length
+              ? { provisionedIgnored: opts.provisionedIgnored }
+              : {}),
+          },
+        );
+      },
+      finalizeManagedWorktreeDeletion: async (managed) => {
+        if (managed.worktreeGitDir && managed.ownershipToken) {
+          await git.finalizeManagedWorktreeDeletion(
+            managed.worktreePath,
+            managed.worktreeGitDir,
+            managed.ownershipToken,
+          );
+        }
+      },
+      verifyAdmission: (...args) => git.managedWorktreeUsable(...args),
+      deletionPending: (...args) => git.managedWorktreeDeletionPending(...args),
+      runWorktreeSetupHooks: async (event) => {
+        const { notices, ranHooks } = await runWorktreeSetupHooksWithResult({
+          sourceFolderPath: event.sourceFolderPath,
+          sourceRoot: event.sourceRoot,
+          worktreePath: event.worktreePath,
+          workspacePath: event.workspacePath,
+          workspaceId: event.workspace.id,
+          branch: event.branch,
+        });
+        if (ranHooks.length > 0) {
+          await git.invalidateWorktreeDisplayCache(event.worktreePath);
+        }
+        for (const notice of notices) {
+          process.stderr.write(`aiden: hooks: ${notice}\n`);
+        }
+      },
+    });
   const runtime = createBackgroundSubagentRuntimeV2({
     store,
+    worktreeManager,
     runChild: options.runChild ?? defaultCliBackgroundChildRunner(agentDir, now),
     createTranscript: createSubagentTranscriptFactory(transcriptStore, {
       onError: () => {
@@ -237,6 +323,8 @@ export function createCliBackgroundSubagents(
     },
 
     trackedRun: runtime.trackedRun,
+    worktreeManager,
+    discardWorktree: runtime.discardWorktree,
 
     hasActiveRunsForChat(chatId: string): boolean {
       return runtime.hasActiveRunsForChat(chatId);
@@ -264,7 +352,8 @@ export function createCliBackgroundSubagents(
       if (
         !initialized &&
         !existsSync(join(agentDir, SUBAGENT_RUNS_V2_DIRECTORY)) &&
-        !existsSync(join(agentDir, "subagent-runs"))
+        !existsSync(join(agentDir, "subagent-runs")) &&
+        !existsSync(join(agentDir, "subagent-worktrees-meta"))
       ) {
         return;
       }

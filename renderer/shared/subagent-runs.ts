@@ -607,6 +607,111 @@ export function subagentPendingQuestion(
 }
 
 export const SUBAGENT_RUN_SNAPSHOT_VERSION_V2 = 2 as const;
+export const MAX_SUBAGENT_WORKTREE_SUMMARY_FILES = 50;
+export const MAX_SUBAGENT_WORKTREE_BRANCH_CHARS = 120;
+export const MAX_SUBAGENT_WORKTREE_STAT_LINE_CHARS = 160;
+export const MAX_SUBAGENT_WORKTREE_PATH_CHARS = 240;
+
+export const SUBAGENT_WORKTREE_DISPOSITIONS = [
+  "active",
+  "cleaned",
+  "retained_dirty",
+  "retained_commits",
+  "discarded",
+] as const;
+export type SubagentWorktreeDisposition = (typeof SUBAGENT_WORKTREE_DISPOSITIONS)[number];
+const WORKTREE_DISPOSITIONS = new Set<string>(SUBAGENT_WORKTREE_DISPOSITIONS);
+
+/**
+ * Renderer- and Remote-safe summary of a subagent's managed Git worktree.
+ * Never carries host filesystem paths (`worktreePath`, `worktreeGitDir`,
+ * `repositoryPath`, `folderPath`), ownership tokens, or device/inode numbers.
+ */
+export interface SubagentWorktreeSummary {
+  branch: string;
+  disposition: SubagentWorktreeDisposition;
+  changedFileCount: number;
+  aheadCommitCount: number;
+  changedFiles: string[];
+  truncated?: true;
+  statLine?: string;
+}
+
+const WORKTREE_SUMMARY_REQUIRED_KEYS = new Set([
+  "branch",
+  "disposition",
+  "changedFileCount",
+  "aheadCommitCount",
+  "changedFiles",
+]);
+const WORKTREE_SUMMARY_OPTIONAL_KEYS = new Set(["truncated", "statLine"]);
+
+function isSafeRelativeWorktreePath(value: unknown): value is string {
+  if (!safeText(value, MAX_SUBAGENT_WORKTREE_PATH_CHARS)) return false;
+  if (
+    value.startsWith("/") ||
+    value.startsWith("~") ||
+    value.startsWith("\\") ||
+    /^[A-Za-z]:/u.test(value) ||
+    value.includes("\\")
+  ) {
+    return false;
+  }
+  const segments = value.split("/");
+  return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+}
+
+export function parseSubagentWorktreeSummary(
+  value: unknown,
+): SubagentWorktreeSummary | undefined {
+  const record = snapshotPlainDataRecord(value);
+  if (
+    !record ||
+    !hasExactKeys(record, WORKTREE_SUMMARY_REQUIRED_KEYS, WORKTREE_SUMMARY_OPTIONAL_KEYS)
+  ) {
+    return undefined;
+  }
+  const {
+    branch,
+    disposition,
+    changedFileCount,
+    aheadCommitCount,
+    changedFiles,
+    truncated,
+    statLine,
+  } = record;
+  if (
+    !safeText(branch, MAX_SUBAGENT_WORKTREE_BRANCH_CHARS) ||
+    branch.startsWith("-") ||
+    branch.includes("..") ||
+    branch.includes("@{") ||
+    /\s/u.test(branch) ||
+    typeof disposition !== "string" ||
+    !WORKTREE_DISPOSITIONS.has(disposition) ||
+    !nonNegativeInteger(changedFileCount) ||
+    !nonNegativeInteger(aheadCommitCount) ||
+    !Array.isArray(changedFiles) ||
+    changedFiles.length > MAX_SUBAGENT_WORKTREE_SUMMARY_FILES ||
+    changedFiles.length > changedFileCount ||
+    changedFiles.some((entry) => !isSafeRelativeWorktreePath(entry)) ||
+    new Set(changedFiles).size !== changedFiles.length ||
+    (truncated !== undefined && truncated !== true) ||
+    (changedFileCount > changedFiles.length && truncated !== true) ||
+    (statLine !== undefined && !safeText(statLine, MAX_SUBAGENT_WORKTREE_STAT_LINE_CHARS))
+  ) {
+    return undefined;
+  }
+  return {
+    branch,
+    disposition: disposition as SubagentWorktreeDisposition,
+    changedFileCount,
+    aheadCommitCount,
+    changedFiles: [...(changedFiles as string[])],
+    ...(truncated === true ? { truncated: true as const } : {}),
+    ...(statLine !== undefined ? { statLine } : {}),
+  };
+}
+
 export type SubagentRunStateV2 = SubagentRunState | "needs_attention" | "stopped" | "unknown";
 export type SubagentExecutionModeV2 = "foreground" | "background";
 export type SubagentContextModeV2 = "fresh" | "fork";
@@ -620,6 +725,7 @@ export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "vers
   execution: SubagentExecutionModeV2;
   context: SubagentContextModeV2;
   authorityRevision: number;
+  worktreeSummary?: SubagentWorktreeSummary;
 }
 
 export type SubagentRunSnapshot = SubagentRunSnapshotV1 | SubagentRunSnapshotV2;
@@ -635,6 +741,7 @@ const V2_OPTIONAL_SNAPSHOT_KEYS = new Set([
   ...OPTIONAL_SNAPSHOT_KEYS,
   "parentRunId",
   "retryOfRunId",
+  "worktreeSummary",
 ]);
 export const SUBAGENT_V2_ACTIVE_STATES: ReadonlySet<SubagentRunStateV2> = new Set([
   ...SUBAGENT_ACTIVE_STATES,
@@ -719,8 +826,14 @@ function parseSubagentRunSnapshotV2Parts(
     authorityRevision,
     parentRunId,
     retryOfRunId,
+    worktreeSummary: rawWorktreeSummary,
   } = value;
+  const worktreeSummary =
+    rawWorktreeSummary === undefined
+      ? undefined
+      : parseSubagentWorktreeSummary(rawWorktreeSummary);
   if (
+    (rawWorktreeSummary !== undefined && !worktreeSummary) ||
     version !== SUBAGENT_RUN_SNAPSHOT_VERSION_V2 ||
     typeof rawState !== "string" ||
     !V2_STATES.has(rawState as SubagentRunStateV2) ||
@@ -766,6 +879,7 @@ function parseSubagentRunSnapshotV2Parts(
       execution: execution as SubagentExecutionModeV2,
       context: context as SubagentContextModeV2,
       authorityRevision,
+      ...(worktreeSummary === undefined ? {} : { worktreeSummary }),
     },
   };
 }
@@ -889,6 +1003,23 @@ function sameParsedSnapshotArrays<T>(
   return left.every((item, index) => item === right[index]);
 }
 
+function sameParsedWorktreeSummary(
+  left: SubagentWorktreeSummary | undefined,
+  right: SubagentWorktreeSummary | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.branch === right.branch &&
+    left.disposition === right.disposition &&
+    left.changedFileCount === right.changedFileCount &&
+    left.aheadCommitCount === right.aheadCommitCount &&
+    left.truncated === right.truncated &&
+    left.statLine === right.statLine &&
+    sameParsedSnapshotArrays(left.changedFiles, right.changedFiles)
+  );
+}
+
 function sameParsedSubagentRunSnapshot(
   current: SubagentRunSnapshot,
   next: SubagentRunSnapshot,
@@ -908,7 +1039,10 @@ function sameParsedSubagentRunSnapshot(
     current.error === next.error &&
     sameParsedSnapshotArrays(current.milestones, next.milestones) &&
     sameParsedSnapshotArrays(current.projectionNotices, next.projectionNotices) &&
-    sameParsedSnapshotArrays(current.warnings, next.warnings)
+    sameParsedSnapshotArrays(current.warnings, next.warnings) &&
+    (current.version !== 2 ||
+      (next.version === 2 &&
+        sameParsedWorktreeSummary(current.worktreeSummary, next.worktreeSummary)))
   );
 }
 

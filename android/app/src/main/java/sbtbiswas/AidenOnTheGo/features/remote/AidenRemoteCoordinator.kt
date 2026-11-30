@@ -178,6 +178,20 @@ internal suspend fun aidenRequestApprovalPlainWords(
     client, stillCurrent
 )
 
+/**
+ * Revision 71: `agents:worktrees`, asked for alone when the host offers it so delegated agent
+ * roster entries carry sanitized, host-path-free worktree summaries beside `agents:read`.
+ */
+internal suspend fun aidenRequestAgentsWorktrees(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_WORKTREES, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_WORKTREES)
+    } else emptyList(),
+    client, stillCurrent
+)
+
 internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
 
@@ -903,6 +917,8 @@ class AidenRemoteCoordinator(
                 }
                 // Revision 69: the command's plain words, alone, after the card itself.
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestApprovalPlainWords)
+                // Revision 71: sanitized subagent worktree summaries on delegated agent rosters.
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWorktrees)
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 installationStore.updateServerCapabilities(
                     instanceId = installation.instanceId,

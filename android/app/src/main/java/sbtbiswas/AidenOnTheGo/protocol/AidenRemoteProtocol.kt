@@ -112,6 +112,10 @@ object AidenRemoteProtocol {
     const val MAX_CHAT_AGENT_WARNING_LENGTH = 240
     const val MAX_CHAT_AGENT_MILESTONES = 12
     const val MAX_CHAT_AGENT_NOTICES = 3
+    const val MAX_CHAT_AGENT_WORKTREE_BRANCH_LENGTH = 120
+    const val MAX_CHAT_AGENT_WORKTREE_CHANGED_FILES = 50
+    const val MAX_CHAT_AGENT_WORKTREE_FILE_PATH_LENGTH = 240
+    const val MAX_CHAT_AGENT_WORKTREE_STAT_LINE_LENGTH = 160
 
     val FORBIDDEN_WIRE_KEYS = setOf(
         "authorization", "credentialDigest", "providerFingerprint", "mcpServerBindings",
@@ -718,6 +722,13 @@ data class AidenRemoteCapability(val rawValue: String) {
          */
         val CHAT_AGENT_SLIDER = AidenRemoteCapability("chat:agent-slider")
 
+        /**
+         * Revision 71: delegated agent roster entries carry sanitized, host-path-free `worktree`
+         * metadata (`branch`, `disposition`, counts, relative `changedFiles`). Display-only,
+         * pairs with `agents:read`, and asked for alone so older hosts do not reject negotiation.
+         */
+        val AGENTS_WORKTREES = AidenRemoteCapability("agents:worktrees")
+
         val V1_KNOWN = listOf(
             SERVER_READ, CHAT_READ, CHAT_WRITE, APPROVAL_RESPOND,
             WORKSPACE_READ, WORKSPACE_BROWSE, WORKSPACE_MANAGE,
@@ -775,13 +786,16 @@ data class AidenRemoteCapability(val rawValue: String) {
         /** Revision 69: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_APPROVAL_PLAIN_WORDS = listOf(APPROVAL_PLAIN_WORDS)
 
+        /** Revision 71: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_WORKTREES = listOf(AGENTS_WORKTREES)
+
         /** Every grant `POST /device/capabilities` may add. */
         val NEGOTIABLE = PROGRESS + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
             PHONE_BOT_HANDOFFS + PHONE_SCHEDULE_CARDS + PHONE_BOT_IMAGES + PHONE_BOT_ISSUES + PHONE_CHAT_JOBS +
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES
 
         /** The pairing vocabulary plus the negotiable phone-scoped subsets. */
         val PHONE_KNOWN = V1_KNOWN + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
@@ -789,7 +803,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_AGENTS_WORKTREES
     }
 }
 

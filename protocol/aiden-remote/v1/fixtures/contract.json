@@ -1,5 +1,5 @@
 {
-  "contractRevision": 70,
+  "contractRevision": 71,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -2299,7 +2299,7 @@
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 70,
+    "contractRevision": 71,
     "pairingRequests": true
   },
   "hostFeedEvents": [
@@ -7876,6 +7876,48 @@
       "createdAt": "2026-11-24T12:00:00.000Z",
       "updatedAt": "2026-11-24T12:00:00.000Z",
       "revision": "chat_revision_slider_1"
+    }
+  },
+  "agentWorktrees": {
+    "capability": "agents:worktrees",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 3,
+      "updatedAt": "2026-11-30T12:01:09.000Z",
+      "agents": [
+        {
+          "agentId": "agent_fixture_wt_01",
+          "depth": 1,
+          "revision": 5,
+          "role": "implementer",
+          "label": "Apply isolated refactor",
+          "taskPreview": "Implementer task",
+          "state": "completed",
+          "startedAt": "2026-11-30T12:00:01.000Z",
+          "updatedAt": "2026-11-30T12:01:08.000Z",
+          "finishedAt": "2026-11-30T12:01:08.000Z",
+          "modelId": "model_fixture",
+          "turns": 4,
+          "tools": 6,
+          "tokens": 5100,
+          "worktree": {
+            "branch": "aiden/subagent-wt-01",
+            "disposition": "retained_dirty",
+            "changedFileCount": 2,
+            "aheadCommitCount": 1,
+            "changedFiles": [
+              "src/alpha.ts",
+              "src/beta.ts"
+            ],
+            "truncated": false,
+            "statLine": "2 files changed, 14 insertions(+), 3 deletions(-)"
+          }
+        }
+      ]
     }
   }
 }

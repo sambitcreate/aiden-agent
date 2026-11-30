@@ -396,6 +396,30 @@ export function SubagentDetail({
               </Text>
             </section>
 
+            {run.version === 2 && run.worktreeSummary ? (
+              <Callout role="note" data-subagent-worktree-summary="true">
+                <Text variant="small-strong">
+                  Isolated worktree · {run.worktreeSummary.branch}
+                </Text>
+                <Text as="p" variant="small" color="secondary" className="mt-1">
+                  {run.worktreeSummary.disposition === "cleaned"
+                    ? "No changes remained; the isolated worktree was cleaned up."
+                    : run.worktreeSummary.disposition === "discarded"
+                      ? "This isolated worktree was discarded."
+                      : run.worktreeSummary.disposition === "retained_dirty"
+                        ? `Retained with ${run.worktreeSummary.changedFileCount} changed ${run.worktreeSummary.changedFileCount === 1 ? "file" : "files"}${run.worktreeSummary.aheadCommitCount > 0 ? ` and ${run.worktreeSummary.aheadCommitCount} commit${run.worktreeSummary.aheadCommitCount === 1 ? "" : "s"}` : ""}.`
+                        : run.worktreeSummary.disposition === "retained_commits"
+                          ? `Retained with ${run.worktreeSummary.aheadCommitCount} commit${run.worktreeSummary.aheadCommitCount === 1 ? "" : "s"}.`
+                          : "Working in an isolated Git worktree."}
+                </Text>
+                {run.worktreeSummary.statLine ? (
+                  <Text as="p" variant="small" color="tertiary" className="mt-1">
+                    {run.worktreeSummary.statLine}
+                  </Text>
+                ) : null}
+              </Callout>
+            ) : null}
+
             {active || pendingQuestion ? (
               <section aria-labelledby={`subagent-activity-${run.runId}`}>
                 <Text

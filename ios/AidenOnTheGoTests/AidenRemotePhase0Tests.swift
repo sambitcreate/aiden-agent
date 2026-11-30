@@ -171,7 +171,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
             from: data
         )
 
-        XCTAssertEqual(fixture.contractRevision, 70)
+        XCTAssertEqual(fixture.contractRevision, 71)
         XCTAssertEqual(fixture.streamRecovery?.capability, .streamSnapshotReasons)
         XCTAssertEqual(fixture.streamRecovery?.gapEvents.first?.payload?.reason, .gap)
         XCTAssertNil(fixture.streamRecovery?.legacyGapSnapshot.payload?.reason)
@@ -2017,7 +2017,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
         let url = try XCTUnwrap(sharedContractFixtureURL)
         let data = try Data(contentsOf: url)
         let fixture = try AidenRemoteJSONDecoder.decode(AidenRemoteContractFixture.self, from: data)
-        XCTAssertEqual(fixture.contractRevision, 70)
+        XCTAssertEqual(fixture.contractRevision, 71)
         let recovery = try XCTUnwrap(fixture.streamRecovery)
         XCTAssertEqual(recovery.capability, .streamSnapshotReasons)
         XCTAssertEqual(recovery.gapEvents.map(\.sequence), [4097, 4098, 4099])
@@ -2048,6 +2048,42 @@ final class AidenRemotePhase0Tests: XCTestCase {
         extraEvent["payload"] = extraPayload
         let extraData = try JSONSerialization.data(withJSONObject: extraEvent)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteStreamEvent.self, from: extraData))
+    }
+
+    func testAgentWorktreesDecodeSharedFixtureAndRejectUnsafeFields() throws {
+        let url = try XCTUnwrap(sharedContractFixtureURL)
+        let data = try Data(contentsOf: url)
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let section = try XCTUnwrap(raw["agentWorktrees"] as? [String: Any])
+        XCTAssertEqual(section["capability"] as? String, "agents:worktrees")
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsWorktrees))
+
+        let rosterData = try JSONSerialization.data(withJSONObject: try XCTUnwrap(section["agentRoster"]))
+        let roster = try AidenRemoteJSONDecoder.decode(AidenRemoteChatAgentRoster.self, from: rosterData)
+        let worktree = try XCTUnwrap(roster.agents.first?.worktree)
+        XCTAssertEqual(worktree.branch, "aiden/subagent-wt-01")
+        XCTAssertEqual(worktree.disposition, .retainedDirty)
+        XCTAssertEqual(worktree.changedFileCount, 2)
+        XCTAssertEqual(worktree.aheadCommitCount, 1)
+        XCTAssertEqual(worktree.changedFiles, ["src/alpha.ts", "src/beta.ts"])
+        XCTAssertFalse(worktree.truncated)
+
+        var badRoster = try XCTUnwrap(section["agentRoster"] as? [String: Any])
+        var badAgents = try XCTUnwrap(badRoster["agents"] as? [[String: Any]])
+        let baseWorktree = try XCTUnwrap(badAgents[0]["worktree"] as? [String: Any])
+        let badPayloads: [[String: Any]] = [
+            baseWorktree.merging(["branch": "-flag"]) { _, new in new },
+            baseWorktree.merging(["changedFiles": ["/etc/passwd"]]) { _, new in new },
+            baseWorktree.merging(["changedFiles": ["../escape.ts"]]) { _, new in new },
+            baseWorktree.merging(["worktreePath": "/tmp/host"]) { _, new in new },
+            baseWorktree.merging(["changedFileCount": 5, "truncated": false]) { _, new in new },
+        ]
+        for badWorktree in badPayloads {
+            badAgents[0]["worktree"] = badWorktree
+            badRoster["agents"] = badAgents
+            let encoded = try JSONSerialization.data(withJSONObject: badRoster)
+            XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteChatAgentRoster.self, from: encoded))
+        }
     }
 }
 

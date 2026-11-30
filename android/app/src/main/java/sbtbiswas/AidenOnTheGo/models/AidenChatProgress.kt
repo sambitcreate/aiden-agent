@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 import sbtbiswas.AidenOnTheGo.protocol.AidenBotPrivateResponseScope
 import sbtbiswas.AidenOnTheGo.protocol.AidenBotPrivateResponseValidator
@@ -98,6 +99,30 @@ enum class AidenChatAgentNotice {
     @SerialName("display_filtered") DISPLAY_FILTERED
 }
 
+@Serializable
+enum class AidenChatAgentWorktreeDisposition {
+    @SerialName("active") ACTIVE,
+    @SerialName("cleaned") CLEANED,
+    @SerialName("retained_dirty") RETAINED_DIRTY,
+    @SerialName("retained_commits") RETAINED_COMMITS,
+    @SerialName("discarded") DISCARDED
+}
+
+/**
+ * Contract revision 71 (`agents:worktrees`): sanitized, host-path-free summary
+ * of a delegated agent's isolated Git worktree.
+ */
+@Serializable
+data class AidenChatAgentWorktree(
+    val branch: String,
+    val disposition: AidenChatAgentWorktreeDisposition,
+    val changedFileCount: Long,
+    val aheadCommitCount: Long,
+    val changedFiles: List<String>,
+    val truncated: Boolean,
+    val statLine: String? = null
+)
+
 /**
  * Public agent metadata only. `taskPreview`, `error`, and `warnings` are wire
  * contract fields retained for strict decoding, but the Android UI deliberately
@@ -124,7 +149,8 @@ data class AidenChatAgent(
     val milestones: List<AidenChatAgentMilestone>? = null,
     val notices: List<AidenChatAgentNotice>? = null,
     val error: String? = null,
-    val warnings: List<String>? = null
+    val warnings: List<String>? = null,
+    val worktree: AidenChatAgentWorktree? = null
 ) {
     val isTerminal: Boolean
         get() = state in setOf(
@@ -262,6 +288,7 @@ object AidenChatProgressCodec {
     )
     private val milestones = setOf("reading", "listing", "matching", "searching", "inspecting", "composing")
     private val notices = setOf("task_truncated", "report_truncated", "display_filtered")
+    private val worktreeDispositions = setOf("active", "cleaned", "retained_dirty", "retained_commits", "discarded")
     private val terminalStates = setOf("completed", "failed", "timed_out", "interrupted", "stopped", "unknown")
 
     fun decodeTaskProgress(bytes: ByteArray): AidenChatTaskProgress {
@@ -407,9 +434,67 @@ object AidenChatProgressCodec {
         )
     }
 
+    private fun parseAgentWorktree(element: JsonElement, label: String): AidenChatAgentWorktree {
+        val obj = element.asObject(label)
+        assertExactKeys(
+            obj,
+            setOf("branch", "disposition", "changedFileCount", "aheadCommitCount", "changedFiles", "truncated", "statLine"),
+            label
+        )
+        val branch = obj.requiredString("branch", label, AidenRemoteProtocol.MAX_CHAT_AGENT_WORKTREE_BRANCH_LENGTH)
+        if (branch.startsWith("-") || branch.contains("..") || branch.contains("@{") || branch.any { it.isWhitespace() }) {
+            invalid("$label branch")
+        }
+        val dispositionRaw = obj.requiredString("disposition", label, 32)
+        if (dispositionRaw !in worktreeDispositions) invalid("$label disposition")
+        val changedFileCount = obj.requiredNonNegativeLong("changedFileCount", label)
+        val aheadCommitCount = obj.requiredNonNegativeLong("aheadCommitCount", label)
+        val filesRaw = obj.requiredArray("changedFiles", label)
+        if (filesRaw.size > AidenRemoteProtocol.MAX_CHAT_AGENT_WORKTREE_CHANGED_FILES) invalid("$label changedFiles")
+        val changedFiles = filesRaw.map { entry ->
+            val primitive = entry as? JsonPrimitive ?: invalid("$label changedFiles")
+            if (!primitive.isString) invalid("$label changedFiles")
+            val path = primitive.content
+            if (path.isEmpty() ||
+                path.codePointCount(0, path.length) > AidenRemoteProtocol.MAX_CHAT_AGENT_WORKTREE_FILE_PATH_LENGTH ||
+                path.startsWith("/") ||
+                path.startsWith("~") ||
+                path.contains("\\") ||
+                (path.length >= 2 && path[0].isLetter() && path[1] == ':') ||
+                path.split("/").any { it.isEmpty() || it == "." || it == ".." }
+            ) {
+                invalid("$label changedFiles")
+            }
+            path
+        }
+        if (changedFiles.toSet().size != changedFiles.size || changedFiles.size.toLong() > changedFileCount) {
+            invalid("$label changedFiles")
+        }
+        val truncatedElement = requireField(obj, "truncated", label) as? JsonPrimitive ?: invalid("$label truncated")
+        if (truncatedElement.isString) invalid("$label truncated")
+        val truncated = truncatedElement.booleanOrNull ?: invalid("$label truncated")
+        if (changedFileCount > changedFiles.size.toLong() && !truncated) invalid("$label truncated")
+        val statLine = obj.optionalString("statLine", label, AidenRemoteProtocol.MAX_CHAT_AGENT_WORKTREE_STAT_LINE_LENGTH)
+        return AidenChatAgentWorktree(
+            branch = branch,
+            disposition = when (dispositionRaw) {
+                "active" -> AidenChatAgentWorktreeDisposition.ACTIVE
+                "cleaned" -> AidenChatAgentWorktreeDisposition.CLEANED
+                "retained_dirty" -> AidenChatAgentWorktreeDisposition.RETAINED_DIRTY
+                "retained_commits" -> AidenChatAgentWorktreeDisposition.RETAINED_COMMITS
+                else -> AidenChatAgentWorktreeDisposition.DISCARDED
+            },
+            changedFileCount = changedFileCount,
+            aheadCommitCount = aheadCommitCount,
+            changedFiles = changedFiles,
+            truncated = truncated,
+            statLine = statLine
+        )
+    }
+
     private fun parseAgent(element: JsonElement, label: String): AidenChatAgent {
         val obj = element.asObject(label)
-        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings"), label)
+        assertExactKeys(obj, setOf("agentId", "parentAgentId", "depth", "revision", "role", "label", "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt", "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings", "worktree"), label)
         val agentId = obj.requiredIdentifier("agentId", label, identifierPattern, AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
         val parentAgentId = obj.optionalIdentifier("parentAgentId", label)
         val depth = obj.requiredInt("depth", label)
@@ -455,6 +540,7 @@ object AidenChatProgressCodec {
         if (terminal != (finishedAt != null)) invalid("$label finishedAt")
         if (!terminal && (error != null || !warnings.isNullOrEmpty())) invalid("$label terminal fields")
         if (!terminal && parsedNotices?.contains(AidenChatAgentNotice.REPORT_TRUNCATED) == true) invalid("$label notices")
+        val worktree = obj["worktree"]?.let { parseAgentWorktree(it, "$label.worktree") }
         return AidenChatAgent(
             agentId = agentId,
             parentAgentId = parentAgentId,
@@ -491,7 +577,8 @@ object AidenChatProgressCodec {
             milestones = parsedMilestones,
             notices = parsedNotices,
             error = error,
-            warnings = warnings
+            warnings = warnings,
+            worktree = worktree
         )
     }
 

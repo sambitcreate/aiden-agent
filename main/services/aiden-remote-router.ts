@@ -92,6 +92,7 @@ import {
   AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES,
   AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
   AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
+  AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_CURSOR_LENGTH,
   AIDEN_REMOTE_CHAT_SUMMARY_MAX_LIMIT,
   AIDEN_REMOTE_CHAT_TASKS_FEATURE,
@@ -278,6 +279,7 @@ export interface AidenRemoteRouterDependencies {
       deviceId: string,
       chatId: string,
       turnId?: string,
+      options?: { includeWorktrees?: boolean },
     ): Promise<AidenRemoteChatAgentRoster>;
     /**
      * Stop one running delegated agent addressed by its public `agentId`
@@ -290,6 +292,7 @@ export interface AidenRemoteRouterDependencies {
       deviceId: string,
       chatId: string,
       agentId: string,
+      options?: { includeWorktrees?: boolean },
     ): Promise<AidenRemoteChatAgentRoster>;
     readonly supportsAgentInterrupt?: boolean;
     /**
@@ -2118,6 +2121,18 @@ function holdsApprovalCards(device: Pick<AidenRemoteRouterAuthenticatedDevice, "
 function holdsApprovalPlainWords(device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities">): boolean {
   return holdsApprovalCards(device) && device.capabilities.has("approval:plain-words");
 }
+/** Revision 71: a roster reader that also accepts sanitized agent worktree summaries. */
+function holdsAgentWorktrees(
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
+  dependencies: AidenRemoteRouterDependencies,
+): boolean {
+  return (
+    device.acceptsProgressCapabilities === true &&
+    device.capabilities.has("agents:read") &&
+    device.capabilities.has("agents:worktrees") &&
+    progressCapabilitySupported(dependencies, "agents:read")
+  );
+}
 /** Revision 61: the Mac's approval mode and rules page. */
 function approvalSettingsWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return dependencies.approvalSettings !== undefined;
@@ -2441,6 +2456,11 @@ function advertisedServerCapabilities(
       ? AIDEN_REMOTE_PROGRESS_CAPABILITIES.filter((capability) =>
           progressCapabilitySupported(dependencies, capability),
         )
+      : []),
+    // Revision 71: display-only worktree metadata on agent roster entries; pairs with agents:read.
+    ...(device.acceptsProgressCapabilities === true &&
+    progressCapabilitySupported(dependencies, "agents:read")
+      ? AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES
       : []),
     // Desktop-only: phones and tablets are never told this vocabulary exists.
     ...((device.type === "mac" || device.type === "linux") &&
@@ -2958,6 +2978,11 @@ export function createAidenRemoteRequestHandler(
             // Revision 70: offered while turns can save the chat's own model selection.
             if (!agentSliderWired(dependencies)) {
               throw new AidenRemoteServiceError("not_found", "The Agent Slider is unavailable on this Aiden installation.", 404);
+            }
+          } else if ((AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 71: display-only worktree metadata on agent roster entries; pairs with agents:read.
+            if (!progressCapabilitySupported(dependencies, "agents:read")) {
+              throw new AidenRemoteServiceError("not_found", "Agent worktree metadata is unavailable on this Aiden installation.", 404);
             }
           } else if (capability === "simulators:control") {
             // Refuse non-desktops first so they never learn whether this Mac has simulators.
@@ -5036,6 +5061,7 @@ export function createAidenRemoteRequestHandler(
             device.id,
             chatAgentsMatch[1]!,
             agentsQuery.turnId,
+            holdsAgentWorktrees(device, dependencies) ? { includeWorktrees: true } : undefined,
           ),
         );
         return;
@@ -5059,7 +5085,12 @@ export function createAidenRemoteRequestHandler(
           response,
           200,
           await runChatMutation(dependencies.chats, device, chatId!, "chat", () =>
-            chatProgress.interruptAgent!(device.id, chatId!, agentId!)),
+            chatProgress.interruptAgent!(
+              device.id,
+              chatId!,
+              agentId!,
+              holdsAgentWorktrees(device, dependencies) ? { includeWorktrees: true } : undefined,
+            )),
         );
         return;
       }
@@ -5133,6 +5164,9 @@ export function createAidenRemoteRequestHandler(
         const progressGrants = new Set<AidenRemoteCapability>();
         if (canReadTasks) progressGrants.add("tasks:read");
         if (canReadAgents) progressGrants.add("agents:read");
+        if (canReadAgents && device.capabilities.has("agents:worktrees")) {
+          progressGrants.add("agents:worktrees");
+        }
         if (canReadControls) progressGrants.add("app-controls:read");
         const progressEpoch = request.headers["aiden-progress-epoch"];
         if (progressEpoch !== undefined && (typeof progressEpoch !== "string" || !/^[A-Za-z0-9._:-]{1,64}$/u.test(progressEpoch))) {

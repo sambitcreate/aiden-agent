@@ -320,7 +320,8 @@ async function fixture(options: {
               capability !== "chat:continue-in-new-chat" &&
               capability !== "stream:snapshot-reasons" &&
               capability !== "bot:needs-you" &&
-              capability !== "chat:agent-slider",
+              capability !== "chat:agent-slider" &&
+              capability !== "agents:worktrees",
           )
         ) {
           return null;
@@ -7906,5 +7907,50 @@ test("revision 68: only a device holding bot:needs-you reads needsYou on its Bot
     assert.equal((await response.json()).bots[0].needsYou, undefined);
   } finally {
     await app.close();
+  }
+});
+
+test("revision 71: agents:worktrees is offered only with agents:read and gates worktree metadata on roster and progress streams", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const negotiate = {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ accepts: ["agents:worktrees"] }),
+  };
+
+  const unsupported = await fixture({
+    capabilities: ["server:read", "chat:read", "agents:read"],
+    acceptsProgressCapabilities: true,
+    progressAvailable: false,
+  });
+  try {
+    const server = await (await fetch(`${unsupported.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:worktrees"), false);
+    assert.equal((await fetch(`${unsupported.base}/device/capabilities`, negotiate)).status, 404);
+  } finally {
+    await unsupported.close();
+  }
+
+  const withAgents = await fixture({
+    capabilities: ["server:read", "chat:read", "agents:read", "agents:worktrees"],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withAgents.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:worktrees"), true);
+    assert.equal((await fetch(`${withAgents.base}/device/capabilities`, negotiate)).status, 200);
+    const events = await fetch(`${withAgents.base}/chats/chat-1/progress/events`, { headers });
+    assert.equal(events.status, 200);
+    await events.text();
+    assert.equal(
+      withAgents.calls.includes("progress-events:chat-1:0:agents:read,agents:worktrees"),
+      true,
+    );
+  } finally {
+    await withAgents.close();
   }
 });

@@ -10280,7 +10280,8 @@
                 "chat:continue-in-new-chat",
                 "stream:snapshot-reasons",
                 "approval:plain-words",
-                "chat:agent-slider"
+                "chat:agent-slider",
+                "agents:worktrees"
               ]
             },
             "uniqueItems": true
@@ -10344,7 +10345,8 @@
                 "chat:continue-in-new-chat",
                 "stream:snapshot-reasons",
                 "approval:plain-words",
-                "chat:agent-slider"
+                "chat:agent-slider",
+                "agents:worktrees"
               ]
             },
             "uniqueItems": true
@@ -10511,7 +10513,8 @@
                 "chat:continue-in-new-chat",
                 "stream:snapshot-reasons",
                 "approval:plain-words",
-                "chat:agent-slider"
+                "chat:agent-slider",
+                "agents:worktrees"
               ]
             },
             "uniqueItems": true
@@ -10584,7 +10587,8 @@
                 "chat:continue-in-new-chat",
                 "stream:snapshot-reasons",
                 "approval:plain-words",
-                "chat:agent-slider"
+                "chat:agent-slider",
+                "agents:worktrees"
               ]
             },
             "uniqueItems": true
@@ -14429,6 +14433,63 @@
         ],
         "additionalProperties": false
       },
+      "ChatAgentWorktree": {
+        "type": "object",
+        "description": "Contract revision 71 (agents:worktrees): sanitized, host-path-free summary of a delegated agent's isolated Git worktree. Emitted only when the device holds both agents:read and agents:worktrees.",
+        "required": [
+          "branch",
+          "disposition",
+          "changedFileCount",
+          "aheadCommitCount",
+          "changedFiles",
+          "truncated"
+        ],
+        "properties": {
+          "branch": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "disposition": {
+            "enum": [
+              "active",
+              "cleaned",
+              "retained_dirty",
+              "retained_commits",
+              "discarded"
+            ]
+          },
+          "changedFileCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "aheadCommitCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "changedFiles": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "uniqueItems": true
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "statLine": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          }
+        },
+        "additionalProperties": false
+      },
       "ChatAgent": {
         "type": "object",
         "description": "One delegated-agent record in the public roster. agentId is a projection-minted public identifier; private run/session/group/generation/child/workspace identifiers never cross this boundary. parentAgentId is required exactly when depth is at least 2, and finishedAt exactly for terminal states.",
@@ -14579,6 +14640,9 @@
               "minLength": 1,
               "maxLength": 240
             }
+          },
+          "worktree": {
+            "$ref": "#/components/schemas/ChatAgentWorktree"
           }
         },
         "allOf": [

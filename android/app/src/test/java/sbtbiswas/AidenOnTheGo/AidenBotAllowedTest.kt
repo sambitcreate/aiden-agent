@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.*
 import sbtbiswas.AidenOnTheGo.features.bots.*
 import sbtbiswas.AidenOnTheGo.protocol.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
+import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorktrees
 import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotAllowed
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.*
@@ -164,6 +165,22 @@ class AidenBotAllowedTest {
             assertFalse(aidenBotAllowedSupported(installation.copy(serverCapabilities=granted)))
             assertThrows(AidenRemoteContractException.InvalidJson::class.java) { installation.copy(deviceCapabilities=granted,serverCapabilities=base) }
             assertNull(aidenRequestBotAllowed(client,mac(granted),installation,stillCurrent={false}))
+            // Revision 71: agents:worktrees negotiates alone only when offered in serverCapabilities.
+            val agentBase = listOf(AidenRemoteCapability.SERVER_READ, AidenRemoteCapability.AGENTS_READ)
+            fun agentMac(offered: List<AidenRemoteCapability>) = AidenServer(protocolVersion=1,instanceId="fixture-mac",name="Mac",capabilities=agentBase,serverCapabilities=offered,features=emptyList(),connectionMode=AidenConnectionMode.LAN,serverTime=Instant.parse("2026-11-04T12:00:00Z"))
+            val agentInstall = installation.copy(deviceCapabilities=agentBase, serverCapabilities=agentBase)
+            val beforeWorktreeRequests = server.requestCount
+            assertNull(aidenRequestAgentsWorktrees(client, agentMac(agentBase), agentInstall))
+            assertEquals(beforeWorktreeRequests, server.requestCount)
+            val agentGranted = agentBase + AidenRemoteCapability.AGENTS_WORKTREES
+            server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:worktrees\"]}"))
+            server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(agentGranted).copy(capabilities=agentGranted))))
+            val wtResult = aidenRequestAgentsWorktrees(client, agentMac(agentGranted), agentInstall)
+            assertTrue(requireNotNull(wtResult).granted!!.contains(AidenRemoteCapability.AGENTS_WORKTREES))
+            assertEquals("{\"accepts\":[\"agents:worktrees\"]}", server.takeRequest().body.readUtf8())
+            assertEquals("/api/aiden/v1/server", server.takeRequest().path)
+            assertNull(aidenRequestAgentsWorktrees(client, agentMac(agentGranted), agentInstall.copy(deviceCapabilities=agentGranted, serverCapabilities=agentGranted)))
+            assertNull(aidenRequestAgentsWorktrees(client, agentMac(agentGranted), agentInstall, stillCurrent={false}))
         } finally { server.shutdown() }
     }
 }

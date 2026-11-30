@@ -109,6 +109,9 @@ export function isProtectedAgentConfigPath(candidate: string): boolean {
   if (typeof candidate !== "string") return false;
   if (underProtectedRoot(candidate)) return true;
   const segments = foldedSegments(candidate);
+  // In a Git worktree, `.git` at the root is a regular pointer file (`gitdir: ...`).
+  // Blocking leaf `.git` prevents redirecting `gitdir` to attacker-controlled hooks/config.
+  if (segments.length > 0 && segments[segments.length - 1] === ".git") return true;
   for (let index = 0; index < segments.length - 1; index += 1) {
     const children = PROTECTED_CONFIG_CHILDREN.get(segments[index]!);
     if (children?.has(segments[index + 1]!)) return true;

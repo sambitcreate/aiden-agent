@@ -40,6 +40,12 @@ export interface SubagentRequestedCapabilities {
   mcpMutations?: SubagentRequestedMcpScope[];
 }
 
+export type SubagentWorktreeModeRequest = "auto" | "isolated" | "none";
+
+export interface SubagentWorktreeRequest {
+  mode: SubagentWorktreeModeRequest;
+}
+
 export interface SubagentTaskRequest {
   role: SubagentRole;
   label: string;
@@ -52,6 +58,8 @@ export interface SubagentTaskRequest {
   model?: string;
   /** Optional reasoning effort; the host validates it against the chosen model. */
   effort?: GenerationThinkingLevel;
+  /** Optional managed Git worktree isolation hint (`auto` default per D4). */
+  worktree?: SubagentWorktreeRequest;
 }
 
 export interface SubagentToolRequest {
@@ -312,6 +320,17 @@ function inferRootCapabilities(
   };
 }
 
+function parseSubagentWorktreeRequest(value: unknown): SubagentWorktreeRequest {
+  const input = snapshotExactPlainRecord(value, ["mode"]);
+  if (
+    !input ||
+    (input.mode !== "auto" && input.mode !== "isolated" && input.mode !== "none")
+  ) {
+    throw new Error('Invalid subagent worktree request. Use mode "auto", "isolated", or "none".');
+  }
+  return { mode: input.mode };
+}
+
 /** Revalidate model arguments independently of TypeBox/provider schema enforcement. */
 export function parseSubagentToolRequest(input: unknown): SubagentToolRequest {
   // `action: "run"` is the declared default; "list" never reaches here.
@@ -332,7 +351,11 @@ export function parseSubagentToolRequest(input: unknown): SubagentToolRequest {
       ? undefined
       : parseRequestedCapabilities(request.capabilities);
   const parsedTasks = request.tasks.map((entry) => {
-    const task = snapshotExactPlainRecord(entry, ["role", "label", "task"], ["capabilities", "maxTurns", "model", "effort"]);
+    const task = snapshotExactPlainRecord(
+      entry,
+      ["role", "label", "task"],
+      ["capabilities", "maxTurns", "model", "effort", "worktree"],
+    );
     if (!task) throw new Error("Invalid subagent task fields.");
     if (typeof task.role !== "string" || !isSubagentRole(task.role)) {
       throw new Error("Unknown subagent role.");
@@ -357,6 +380,8 @@ export function parseSubagentToolRequest(input: unknown): SubagentToolRequest {
         task.capabilities === undefined ? undefined : parseRequestedCapabilities(task.capabilities),
       model: task.model as string | undefined,
       effort: task.effort as GenerationThinkingLevel | undefined,
+      worktree:
+        task.worktree === undefined ? undefined : parseSubagentWorktreeRequest(task.worktree),
     };
   });
   const inferredCapabilities = suppliedCapabilities
@@ -393,6 +418,7 @@ export function parseSubagentToolRequest(input: unknown): SubagentToolRequest {
         ...(taskCapabilities ? { capabilities: taskCapabilities } : {}),
         ...(task.model === undefined ? {} : { model: task.model }),
         ...(task.effort === undefined ? {} : { effort: task.effort }),
+        ...(task.worktree === undefined ? {} : { worktree: task.worktree }),
       };
     }),
   };

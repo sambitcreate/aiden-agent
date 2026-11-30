@@ -120,6 +120,8 @@ export interface SubagentToolDeclarationOptions {
   mcpMutationsDeclared?: boolean;
   /** Declare per-task `model` and `effort`. Defaults to whether a model choice exists. */
   modelChoiceDeclared?: boolean;
+  /** Declare per-task `worktree` isolation option when `AIDEN_SUBAGENT_WORKTREE_ENABLED` is on. */
+  worktreeDeclared?: boolean;
 }
 
 /** What the `list` action returns: the live inventories the description no longer carries. */
@@ -155,6 +157,7 @@ export function createSubagentTool(
 ): AgentTool {
   const mutationsDeclared = declaration.mcpMutationsDeclared ?? mcpMutationInventory.length > 0;
   const modelChoiceDeclared = declaration.modelChoiceDeclared ?? modelOptions !== undefined;
+  const worktreeDeclared = declaration.worktreeDeclared === true;
   const capabilities = capabilitySchema(
     writeEnabled,
     mutationsDeclared,
@@ -249,6 +252,22 @@ export function createSubagentTool(
                       enum: [...GENERATION_THINKING_LEVELS],
                       description: 'Only when the user asks for a reasoning effort, within the efforts action "list" returns. Omit to use the chosen model\'s default.',
                     })),
+                  }
+                : {}),
+              ...(worktreeDeclared
+                ? {
+                    worktree: Type.Optional(
+                      Type.Object(
+                        {
+                          mode: Type.String({
+                            enum: ["auto", "isolated", "none"],
+                            description:
+                              '"auto" (default) isolates background writers and concurrent writers in a managed Git worktree; "isolated" forces a dedicated worktree; "none" stays in the shared checkout.',
+                          }),
+                        },
+                        { additionalProperties: false },
+                      ),
+                    ),
                   }
                 : {}),
             },

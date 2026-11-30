@@ -40,6 +40,7 @@ export interface BackgroundSubagentChildOutcomeV2 {
   readonly report?: string;
   readonly reportTruncated?: boolean;
   readonly activity?: string;
+  readonly worktreeSummary?: BackgroundSubagentRunV2["snapshot"]["worktreeSummary"];
 }
 
 export interface BackgroundSubagentCoordinatorDependenciesV2<Child> {
@@ -551,6 +552,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
                 activity: childOutcome?.activity,
                 report: childOutcome?.report,
                 reportTruncated: childOutcome?.reportTruncated,
+                worktreeSummary: childOutcome?.worktreeSummary,
               },
             );
             this.emitTerminal(entry, entry.run);

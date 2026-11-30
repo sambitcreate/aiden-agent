@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import * as api from "../dist/parity-test-api.js";
+
+const execFileAsync = promisify(execFile);
 
 function temporary(t) {
   const dir = mkdtempSync(join(tmpdir(), "aiden-cli-bg-subagents-"));
@@ -468,5 +473,91 @@ test("aiden serve background subagents refuse expired/mismatched authority befor
     await new Promise((r) => setTimeout(r, 5));
   }
   assert.equal(service.hasActiveRunsForChat("chat-busy-1"), false);
+  await service.shutdown();
+});
+
+test("aiden serve background subagents manage isolated Git worktrees, enforce confirmed discard, and tombstone on chat deletion", async (t) => {
+  const dir = await realpath(temporary(t));
+  const repoDir = join(dir, "repo");
+  await mkdir(repoDir, { recursive: true });
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "Aiden CLI Test",
+    GIT_AUTHOR_EMAIL: "cli@aiden.local",
+    GIT_COMMITTER_NAME: "Aiden CLI Test",
+    GIT_COMMITTER_EMAIL: "cli@aiden.local",
+  };
+  await execFileAsync("git", ["init", "-b", "main"], { cwd: repoDir, env: gitEnv });
+  await writeFile(join(repoDir, "README.md"), "cli-base\n", "utf8");
+  await execFileAsync("git", ["add", "README.md"], { cwd: repoDir, env: gitEnv });
+  await execFileAsync("git", ["commit", "-m", "initial"], { cwd: repoDir, env: gitEnv });
+
+  const service = api.createCliBackgroundSubagents(dir, {
+    storageFactory: createMemoryStorageFactory(),
+    now: () => 2_000,
+    runChild: async () => ({
+      status: "completed",
+      role: "implementer",
+      label: "CLI writer",
+      summary: "done",
+      truncated: false,
+      turns: 1,
+      toolCalls: 1,
+      contextMode: "fresh",
+    }),
+  });
+  await service.initialize();
+
+  const workspace = {
+    id: "ws-cli-wt-1",
+    name: "CLI Repo",
+    folderPath: repoDir,
+    permission: "full",
+    createdAt: 1_000,
+    updatedAt: 1_000,
+  };
+
+  // Dirty worktree is retained after finalize and requires confirmed discard
+  const dirty = await service.worktreeManager.allocateForRun({
+    runId: "run-cli-wt-dirty",
+    chatId: "chat-cli-wt-1",
+    workspace,
+  });
+  await writeFile(join(dirty.worktreeRoot, "README.md"), "cli-dirty\n", "utf8");
+  const dirtySummary = await service.worktreeManager.finalizeWorktree("run-cli-wt-dirty");
+  assert.equal(dirtySummary?.disposition, "retained_dirty");
+  assert.equal(dirtySummary?.changedFileCount, 1);
+  assert.equal(await readFile(join(repoDir, "README.md"), "utf8"), "cli-base\n");
+
+  await assert.rejects(
+    service.discardWorktree({
+      runId: "run-cli-wt-dirty",
+      chatId: "chat-cli-wt-1",
+      workspaceId: workspace.id,
+      confirmed: false,
+    }),
+    /confirmation/i,
+  );
+  const discarded = await service.discardWorktree({
+    runId: "run-cli-wt-dirty",
+    chatId: "chat-cli-wt-1",
+    workspaceId: workspace.id,
+    confirmed: true,
+  });
+  assert.equal(discarded.disposition, "discarded");
+  await assert.rejects(access(dirty.worktreeRoot));
+
+  // Chat deletion tombstones & removes retained worktrees for that chat
+  const retained = await service.worktreeManager.allocateForRun({
+    runId: "run-cli-wt-del",
+    chatId: "chat-cli-wt-del",
+    workspace,
+  });
+  await writeFile(join(retained.worktreeRoot, "README.md"), "to-delete\n", "utf8");
+  await service.worktreeManager.finalizeWorktree("run-cli-wt-del");
+  await access(retained.worktreeRoot);
+
+  await service.deleteChat("chat-cli-wt-del");
+  await assert.rejects(access(retained.worktreeRoot));
   await service.shutdown();
 });

@@ -58,6 +58,12 @@ import {
   createSubagentShellBrokerV2,
   type SubagentShellToolBindingV2,
 } from "./subagent-shell.js";
+import {
+  decideSubagentWorktreeIsolation,
+  type SubagentWorktreeAllocationResult,
+  type SubagentWorktreeManager,
+} from "./subagent-worktree-manager.js";
+import type { SubagentWorktreeSummary } from "../../../renderer/shared/subagent-runs.js";
 
 const READ_ONLY_CAPABILITIES: SubagentCapabilitySetV2 = {
   workspaceRead: true,
@@ -116,6 +122,8 @@ export interface ForegroundSubagentPersistenceV2Input {
   shellEnabled?: boolean;
   shellBinary?: string;
   delegationEnabled?: boolean;
+  worktreeManager?: SubagentWorktreeManager;
+  worktreeEnabled?: boolean;
   requestApproval?: (
     descriptor: Omit<ToolApprovalPrompt, "approvalId">,
     signal: AbortSignal | undefined,
@@ -175,6 +183,8 @@ export function createForegroundSubagentPersistenceV2(
     throw new Error("Could not allocate a safe subagent tree identity.");
   };
   const authorities = new Map<string, SubagentAuthorityV2>();
+  const allocatedWorktrees = new Map<string, SubagentWorktreeAllocationResult>();
+  const worktreeSummaries = new Map<string, SubagentWorktreeSummary>();
   const approvals = new SubagentApprovalLedgerV2(now);
   const revokedRuns = new Set<string>();
   const networkBudgets = new SubagentNetworkBudgetV2();
@@ -205,6 +215,7 @@ export function createForegroundSubagentPersistenceV2(
     requestedCapabilities: SubagentRequestedCapabilities,
     parentAuthority?: SubagentAuthorityV2,
     childModel?: SubagentChildModelBinding,
+    overrideWorkspaceRevision?: string,
   ): SubagentAuthorityV2 {
     const existing = authorities.get(identity.runId);
     if (existing) return existing;
@@ -311,7 +322,8 @@ export function createForegroundSubagentPersistenceV2(
       generationId: parentAuthority?.generationId ?? input.generationId,
       chatId: parentAuthority?.chatId ?? input.chatId,
       workspaceId: parentAuthority?.workspaceId ?? input.workspace.id,
-      workspaceRevision: parentAuthority?.workspaceRevision ?? workspaceBinding,
+      workspaceRevision:
+        parentAuthority?.workspaceRevision ?? overrideWorkspaceRevision ?? workspaceBinding,
       ownerDocumentId:
         parentAuthority?.ownerDocumentId ?? input.getOwnerDocumentId?.() ?? input.ownerDocumentId,
       // Model selection binds only runtime identity and effort. Capabilities
@@ -391,6 +403,7 @@ export function createForegroundSubagentPersistenceV2(
         "Foreground subagent authority was not resolved before launch.",
       );
     }
+    const worktreeSummary = worktreeSummaries.get(snapshot.runId);
     const canonical = parseSubagentRunSnapshotV2({
       ...snapshot,
       version: 2,
@@ -399,6 +412,7 @@ export function createForegroundSubagentPersistenceV2(
       execution: authority.execution,
       context: authority.context,
       authorityRevision: authority.authorityRevision,
+      ...(worktreeSummary ? { worktreeSummary } : {}),
     });
     if (!canonical) {
       throw new Error(
@@ -434,6 +448,8 @@ export function createForegroundSubagentPersistenceV2(
       requestedCapabilities?: SubagentRequestedCapabilities;
       parentAuthority?: SubagentAuthorityV2;
       childModel?: SubagentChildModelBinding;
+      batchConcurrentWriters?: number;
+      signal?: AbortSignal;
       stop(reason?: Error): void;
       steer?(instruction: string): Promise<void> | void;
     }) {
@@ -524,6 +540,11 @@ export function createForegroundSubagentPersistenceV2(
           "Requested subagent MCP mutation capability is unavailable.",
         );
       }
+      let allocatedWorktree: SubagentWorktreeAllocationResult | undefined;
+      const inheritedWorktree = value.parentAuthority
+        ? allocatedWorktrees.get(value.parentAuthority.runId)
+        : undefined;
+      let worktreeWarning: string | undefined;
       if (input.store.selection === "v2") {
         if (value.parentAuthority) {
           if (!input.currentWorkspace || !input.validateWorkspace) {
@@ -534,18 +555,96 @@ export function createForegroundSubagentPersistenceV2(
           const currentWorkspace = await input.currentWorkspace(
             value.parentAuthority.workspaceId,
           );
-          if (
-            !currentWorkspace ||
-            subagentWorkspaceRevisionV2(currentWorkspace) !==
+          if (inheritedWorktree) {
+            if (
+              !currentWorkspace ||
+              subagentWorkspaceRevisionV2(currentWorkspace) !== workspaceBinding
+            ) {
+              throw new Error(
+                "Nested subagent workspace authority changed before preparation.",
+              );
+            }
+            await input.validateWorkspace(currentWorkspace);
+            const effectiveParentWorkspace: Workspace = {
+              ...currentWorkspace,
+              folderPath: inheritedWorktree.worktreeRoot,
+              managedWorktree: { ...inheritedWorktree.record.managedWorktree },
+            };
+            if (
+              subagentWorkspaceRevisionV2(effectiveParentWorkspace) !==
               value.parentAuthority.workspaceRevision
-          ) {
-            throw new Error(
-              "Nested subagent workspace authority changed before preparation.",
+            ) {
+              throw new Error(
+                "Nested subagent workspace authority changed before preparation.",
+              );
+            }
+            await input.worktreeManager?.validateAllocatedWorktree(
+              effectiveParentWorkspace,
             );
+          } else {
+            if (
+              !currentWorkspace ||
+              subagentWorkspaceRevisionV2(currentWorkspace) !==
+                value.parentAuthority.workspaceRevision
+            ) {
+              throw new Error(
+                "Nested subagent workspace authority changed before preparation.",
+              );
+            }
+            await input.validateWorkspace(currentWorkspace);
           }
-          await input.validateWorkspace(currentWorkspace);
         }
-        await input.store.reserveRun(value.identity.runId);
+        if (!value.parentAuthority && input.worktreeManager) {
+          const isWriter =
+            requestedCapabilities.workspaceWrite === true ||
+            requestedCapabilities.shell === true ||
+            value.task.role === "implementer";
+          const batchConcurrentWriters = value.batchConcurrentWriters ?? 1;
+          const needsGitProbe =
+            Boolean(input.workspace.folderPath) &&
+            (value.task.worktree?.mode === "isolated" ||
+              (isWriter && batchConcurrentWriters >= 2 && value.task.worktree?.mode !== "none"));
+          const isGitRepo =
+            needsGitProbe && input.workspace.folderPath
+              ? await input.worktreeManager.isGitRepository(input.workspace.folderPath)
+              : false;
+          const isolation = decideSubagentWorktreeIsolation({
+            execution: "foreground",
+            role: value.task.role,
+            capabilities: {
+              workspaceWrite: requestedCapabilities.workspaceWrite,
+              shell: requestedCapabilities.shell,
+            },
+            batchConcurrentWriters,
+            requestedMode: value.task.worktree?.mode,
+            isGitRepo,
+            worktreeEnabled: input.worktreeEnabled,
+          });
+          worktreeWarning = isolation.warning;
+          if (isolation.mode === "isolated") {
+            allocatedWorktree = await input.worktreeManager.allocateForRun({
+              runId: value.identity.runId,
+              chatId: input.chatId,
+              workspace: input.workspace,
+              signal: value.signal,
+            });
+            allocatedWorktrees.set(value.identity.runId, allocatedWorktree);
+            worktreeSummaries.set(value.identity.runId, allocatedWorktree.summary);
+          }
+        }
+        const activeWorktreeForAuthority = allocatedWorktree ?? inheritedWorktree;
+        try {
+          await input.store.reserveRun(value.identity.runId);
+        } catch (error) {
+          if (allocatedWorktree && input.worktreeManager) {
+            allocatedWorktrees.delete(value.identity.runId);
+            worktreeSummaries.delete(value.identity.runId);
+            await input.worktreeManager
+              .rollbackPreLaunch(value.identity.runId)
+              .catch(() => undefined);
+          }
+          throw error;
+        }
         try {
           prepareAuthority(
             value.identity,
@@ -556,12 +655,54 @@ export function createForegroundSubagentPersistenceV2(
             requestedCapabilities,
             value.parentAuthority,
             value.childModel,
+            activeWorktreeForAuthority
+              ? subagentWorkspaceRevisionV2(
+                  activeWorktreeForAuthority.effectiveWorkspace,
+                )
+              : undefined,
           );
         } catch (error) {
           input.store.releaseRunReservation(value.identity.runId);
+          if (allocatedWorktree && input.worktreeManager) {
+            allocatedWorktrees.delete(value.identity.runId);
+            worktreeSummaries.delete(value.identity.runId);
+            await input.worktreeManager
+              .rollbackPreLaunch(value.identity.runId)
+              .catch(() => undefined);
+          }
           throw error;
         }
       }
+      const activeWorktree = allocatedWorktree ?? inheritedWorktree;
+      const effectiveWorkspace = activeWorktree?.effectiveWorkspace ?? input.workspace;
+      const effectiveWorkspaceRoot = activeWorktree?.worktreeRoot ?? input.workspace.folderPath;
+      const liveWorkspaceForRun = async (workspaceId: string): Promise<Workspace | undefined> => {
+        if (!input.currentWorkspace) return undefined;
+        const currentParent = await input.currentWorkspace(workspaceId);
+        if (!currentParent) return undefined;
+        if (!activeWorktree) return currentParent;
+        return {
+          ...currentParent,
+          folderPath: activeWorktree.worktreeRoot,
+          managedWorktree: { ...activeWorktree.record.managedWorktree },
+        };
+      };
+      const validateWorkspaceForRun = async (candidate: Workspace): Promise<void> => {
+        if (activeWorktree && input.worktreeManager) {
+          await input.worktreeManager.validateAllocatedWorktree(candidate);
+          if (input.validateWorkspace && input.currentWorkspace) {
+            const currentParent = await input.currentWorkspace(candidate.id);
+            if (!currentParent) {
+              throw new Error("Subagent parent workspace is no longer available.");
+            }
+            await input.validateWorkspace(currentParent);
+          }
+          return;
+        }
+        if (input.validateWorkspace) {
+          await input.validateWorkspace(candidate);
+        }
+      };
       preparedRuns.set(value.identity.runId, {
         stop: value.stop,
         ...(value.steer ? { steer: value.steer } : {}),
@@ -569,6 +710,8 @@ export function createForegroundSubagentPersistenceV2(
       });
       return {
         authority: authorities.get(value.identity.runId),
+        ...(activeWorktree ? { workspaceRoot: activeWorktree.worktreeRoot } : {}),
+        ...(worktreeWarning ? { worktreeWarning } : {}),
         revalidateAuthority: async () => {
           const authority = authorities.get(value.identity.runId);
           if (
@@ -596,16 +739,44 @@ export function createForegroundSubagentPersistenceV2(
               );
             }
             const workspace = await input.currentWorkspace(parent.workspaceId);
-            if (
-              !workspace ||
-              subagentWorkspaceRevisionV2(workspace) !==
+            if (inheritedWorktree) {
+              if (
+                !workspace ||
+                subagentWorkspaceRevisionV2(workspace) !== workspaceBinding
+              ) {
+                throw new Error(
+                  "Nested subagent workspace authority changed before dispatch.",
+                );
+              }
+              await input.validateWorkspace(workspace);
+              const effectiveParentWorkspace: Workspace = {
+                ...workspace,
+                folderPath: inheritedWorktree.worktreeRoot,
+                managedWorktree: { ...inheritedWorktree.record.managedWorktree },
+              };
+              if (
+                subagentWorkspaceRevisionV2(effectiveParentWorkspace) !==
                 parent.workspaceRevision
-            ) {
-              throw new Error(
-                "Nested subagent workspace authority changed before dispatch.",
+              ) {
+                throw new Error(
+                  "Nested subagent workspace authority changed before dispatch.",
+                );
+              }
+              await input.worktreeManager?.validateAllocatedWorktree(
+                effectiveParentWorkspace,
               );
+            } else {
+              if (
+                !workspace ||
+                subagentWorkspaceRevisionV2(workspace) !==
+                  parent.workspaceRevision
+              ) {
+                throw new Error(
+                  "Nested subagent workspace authority changed before dispatch.",
+                );
+              }
+              await input.validateWorkspace(workspace);
             }
-            await input.validateWorkspace(workspace);
           }
           return authority;
         },
@@ -653,24 +824,24 @@ export function createForegroundSubagentPersistenceV2(
               "Subagent workspace-write approval is unavailable.",
             );
           }
-          if (!input.workspace.folderPath) {
+          if (!effectiveWorkspaceRoot) {
             throw new Error("Subagent workspace root is unavailable.");
           }
           return createSubagentWorkspaceWriteApprovalBrokerV2({
             authority,
             childId: value.identity.childId,
             childLabel: value.task.label,
-            workspace: input.workspace,
+            workspace: effectiveWorkspace,
             parentPermission: input.generationPermission === "full" ? "full" :
               input.generationPermission === undefined ? input.permission : "ask",
-            workspaceRoot: input.workspace.folderPath,
+            workspaceRoot: effectiveWorkspaceRoot,
             bindings,
             binary: input.fileMutatorBinary,
             ledger: approvals,
             currentAuthority: (runId) =>
               revokedRuns.has(runId) ? undefined : authorities.get(runId),
-            currentWorkspace: input.currentWorkspace,
-            validateWorkspace: input.validateWorkspace,
+            currentWorkspace: liveWorkspaceForRun,
+            validateWorkspace: validateWorkspaceForRun,
             requestApproval: input.requestApproval,
             runSignal,
             implementerRunGrant: value.task.role === "implementer",
@@ -741,7 +912,7 @@ export function createForegroundSubagentPersistenceV2(
             input.store.selection !== "v2" ||
             bindings.length !== 1 ||
             bindings[0]?.toolName !== "run_command" ||
-            !input.workspace.folderPath
+            !effectiveWorkspaceRoot
           ) {
             throw new Error("Subagent shell approval is unavailable.");
           }
@@ -749,16 +920,16 @@ export function createForegroundSubagentPersistenceV2(
             authority,
             childId: value.identity.childId,
             childLabel: value.task.label,
-            workspace: input.workspace,
+            workspace: effectiveWorkspace,
             parentPermission: input.generationPermission === "full" ? "full" :
               input.generationPermission === undefined ? input.permission : "ask",
-            workspaceRoot: input.workspace.folderPath,
+            workspaceRoot: effectiveWorkspaceRoot,
             ledger: approvals,
             journal: input.store,
             currentAuthority: (runId) =>
               revokedRuns.has(runId) ? undefined : authorities.get(runId),
-            currentWorkspace: input.currentWorkspace,
-            validateWorkspace: input.validateWorkspace,
+            currentWorkspace: liveWorkspaceForRun,
+            validateWorkspace: validateWorkspaceForRun,
             requestApproval: input.requestApproval,
             binary: input.shellBinary,
             runSignal,
@@ -768,7 +939,7 @@ export function createForegroundSubagentPersistenceV2(
             randomUUID: allocateUuid,
           });
         },
-        abortPreparation: () => {
+        abortPreparation: async () => {
           revokeAuthority(value.identity.runId);
           approvals.cancelRun(value.identity.runId);
           const prepared = preparedRuns.get(value.identity.runId);
@@ -780,11 +951,25 @@ export function createForegroundSubagentPersistenceV2(
           }
           preparedRuns.delete(value.identity.runId);
           authorities.delete(value.identity.runId);
+          if (allocatedWorktrees.delete(value.identity.runId) && input.worktreeManager) {
+            worktreeSummaries.delete(value.identity.runId);
+            await input.worktreeManager
+              .rollbackPreLaunch(value.identity.runId)
+              .catch(() => undefined);
+          }
           input.store.releaseRunReservation(value.identity.runId);
         },
-        complete: () => {
+        complete: async () => {
           revokeAuthority(value.identity.runId);
           approvals.cancelRun(value.identity.runId);
+          if (allocatedWorktrees.delete(value.identity.runId) && input.worktreeManager) {
+            const finalized = await input.worktreeManager
+              .finalizeWorktree(value.identity.runId)
+              .catch(() => undefined);
+            if (finalized) {
+              worktreeSummaries.set(value.identity.runId, finalized);
+            }
+          }
           return input.control?.stateForRun(
             value.identity.runId,
             input.getOwnerDocumentId?.() ?? input.ownerDocumentId,
