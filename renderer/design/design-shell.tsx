@@ -175,11 +175,14 @@ export function hasSavedDesignSidebarCollapse(): boolean {
  * allowing the active design workbench surface to load lazily as a sibling.
  */
 export function DesignShell({
+  chatId,
   design,
   suppressed,
   renderActiveWorkbench,
   children,
 }: React.PropsWithChildren<{
+  /** Active local chat ID so design-mode suspension preserves per-chat tabs. */
+  chatId?: string;
   design: DesignChatState;
   suppressed: boolean;
   renderActiveWorkbench?: (props: {
@@ -200,7 +203,7 @@ export function DesignShell({
 
   return (
     <DesignModeControlsContext.Provider value={controls}>
-      <EnvironmentWorkbench suppressed={suppressed} design={design.state}>
+      <EnvironmentWorkbench suppressed={suppressed} design={design.state} chatId={chatId}>
         <DesignPaneContext.Provider value={snapshot?.paneState ?? DEFAULT_DESIGN_PANE_STATE}>
           <DesignExpandContext.Provider value={snapshot?.expand ?? DEFAULT_DESIGN_EXPAND_STATE}>
             <DesignBannerContext.Provider
