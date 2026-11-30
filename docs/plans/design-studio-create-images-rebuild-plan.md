@@ -111,7 +111,7 @@ These apply to every task in every track.
   - No onboarding tile until a flag defaults on.
 - **Routes and code splitting:**
   - All feature routes use `lazyRouteComponent`; feature CSS is imported only by the lazy route.
-  - `npm run check:bundle-budget` must stay green (entry + modulepreloads ≤ 3,520,000 B raw / 1,075,000 B gzip).
+  - `npm run check:bundle-budget` must stay green (traversed initial JS closure ≤ 2,735,000 B raw / 880,000 B gzip).
 - **IPC:**
   - Each feature owns its own handler files under `main/handlers/<feature>/` and its own client module on `renderer/lib/ipc-bridge.ts` (not in the 1,705-line `renderer/lib/ipc.ts`).
   - Budget: **≤ 25 invoke channels per feature** at MVP; the orchestrator must approve going over.
