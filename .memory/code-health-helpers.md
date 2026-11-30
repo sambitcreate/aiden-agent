@@ -4,11 +4,13 @@ Branch `refactor/code-health-helpers` (2026-10). Audit findings MAIN-39 (dead co
 
 ## Shared helpers in `main/shared/`
 
-- `guards.ts`: `isRecord`, `hasExactKeys(record, required, optional)` (own keys only, no unknown keys).
+- `guards.ts` (Node-free, shared across `main/`, `renderer/` and CLI via relative `.js` imports): `isRecord`, `isPlainObject`, `snapshotPlainDataRecord` (enumerable own string data properties only, preserving `"__proto__"` via `Object.defineProperty`), `hasExactKeys(record, required, optional)` (own keys only, no unknown keys; accepts `Iterable<string>`).
+- `plain-record.ts` (Node-only): `isUnproxiedPlainObject`, `snapshotPlainRecord`, `snapshotExactPlainRecord` — pairs `node:util` `types.isProxy` rejection with `guards.ts` for durable/IPC boundaries. Enforced across `main/` and `renderer/` by `no-local-structural-guard` in `scripts/check-aiden-rules.mjs`.
 - `path-containment.ts`: `isPathInside(root, candidate, { allowRoot, pathApi })`, `assertPathInside`, async `resolveRealPathInside` (realpaths both sides, so symlink escapes are caught). Uses `path.relative`; rejects `..`, `../x` and absolute (cross-drive) results but accepts in-root names like `..cache`. Use `allowRoot: false` where the root itself must not be a target.
 - `redaction.ts`: `CREDENTIAL_TOKEN_PATTERNS` (one table), `redactCredentialTokens(text, placeholder)`, `redactUrlCredentials(text)` (userinfo and token-like query params). Callers keep their own placeholder and any local path or keyword rules.
 - `bounded-body.ts`: `readBoundedBody(response, { maxBytes, signal?, errors })`. Rejects a declared oversize and cancels; counts streamed bytes; rejects non-byte chunks; cancels on any error; releases the lock; optional abort race. Callers keep their own error types and messages; omit `errors.missingBody` to read a missing body as empty.
 - `process-group.ts` (2026-10, branch `claude/audit-fix-shell-git`): `processGroupExists`, `signalProcessGroup`, `createProcessGroupTerminator(child, { killGraceMs })` (SIGTERM to the group, SIGKILL after the grace period to anything left; `finished()` waits for the group, not just the leader), `waitForChildExit(child, { drainMs, onPipesHeld })` (settles `drainMs` after exit when a descendant still holds stdout) and `decodeCappedUtf8`. Used by `bounded-shell-command.ts` (run_command), `schedule-script.ts`, `git.ts`, `git-clone-runner.ts` and `github-pull-request.ts`.
+- `strict-json.ts`: `scanStrictJson(serialized, { maxDepth, maxObjectKeys, rejectLoneSurrogates, rejectNonFiniteNumbers, onInvalid })` and `isValidJsonString(value)`. Shared RFC 8259 scanner rejecting duplicate object keys (including escaped-equivalent spellings), enforcing nesting and cumulative object-key bounds, and optionally rejecting unpaired UTF-16 surrogates and non-finite numbers. Used by `aiden-remote-protocol.ts` (`parseAidenRemoteJson`) and `subagents/subagent-run-store-core.ts` (`assertUniqueJsonObjectKeys`).
 - Tests: `test:main-shared` script and the `core-git` CI lane.
 
 ## Web search
@@ -25,7 +27,6 @@ Branch `refactor/code-health-helpers` (2026-10). Audit findings MAIN-39 (dead co
 - `git.ts` path-containment sites and `managed-worktree-admission.ts` / `browser/files.ts` (they return relative paths with custom errors).
 - `advisor-context.ts` `redactAdvisorText`: vendored into the CLI with a drift test; the CLI bundle branch removes the vendor copy.
 - `web-search-response.ts` and `models-dev-cache-core.ts` bounded readers (provider-specific errors and abort semantics).
-- The remaining local `isRecord` copies outside web search.
 
 ## Dead code (MAIN-39)
 
