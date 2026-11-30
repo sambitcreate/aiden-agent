@@ -1,5 +1,5 @@
+import { isRecord } from "../../main/shared/guards.js";
 import { isLinuxTitleBarPreference, type LinuxTitleBarPreference } from "./window-chrome.js";
-import { isRecord } from "./guards.js";
 
 export type AppearanceMode = "system" | "light" | "dark";
 export type AppearanceScheme = "light" | "dark";

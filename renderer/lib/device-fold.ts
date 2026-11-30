@@ -12,9 +12,9 @@
  * result, including the hinge angle the 3D viewer can render.
  */
 import * as React from "react";
+import { isRecord } from "../../main/shared/guards.js";
 import type { DeviceStreamGrant } from "../shared/devices";
 import { deviceHubUrl } from "./device-stream";
-import { isRecord } from "../shared/guards";
 
 export type AndroidFoldPosture = "closed" | "opened";
 export type AndroidFoldReportedPosture = "closed" | "half_opened" | "opened" | "flipped" | "tent";

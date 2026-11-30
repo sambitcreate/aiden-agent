@@ -3,6 +3,7 @@
 // (settings normalization, provider remap, the settings patch), the renderer
 // and the CLI bundle, so it stays pure: no DOM, no Node APIs.
 
+import { isRecord } from "../../main/shared/guards.js";
 import { BOT_THINKING_LEVEL_LABELS } from "./bot-routine-models.js";
 import { MAX_MODEL_ID_CHARS, MAX_PROVIDER_ID_CHARS } from "./chat-message-contract.js";
 import {
@@ -10,7 +11,6 @@ import {
   type GenerationThinkingLevel,
 } from "./generation-thinking.js";
 import { isModelHidden, type HiddenModelsByProvider } from "./model-visibility.js";
-import { isRecord } from "./guards.js";
 
 export const AGENT_SLIDER_MIN_STOPS = 3;
 export const AGENT_SLIDER_MAX_STOPS = 7;

@@ -4,9 +4,9 @@
 // answer, and a check-back the agent promised waits for its minute. Main owns
 // all four; the renderer lists them and can stop or cancel each one.
 
+import { isRecord } from "../../main/shared/guards.js";
 import type { BackgroundJobView } from "./background-jobs.js";
 import { parseCheckBackView, type CheckBackView } from "./check-backs.js";
-import { isRecord } from "./guards.js";
 
 export const FOLLOW_THROUGH_VERSION = 1;
 

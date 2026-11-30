@@ -8,6 +8,7 @@
 // credentials, other Bots, Bot messaging, the computer, approvals or hooks:
 // a Bot never widens its own powers from chat.
 
+import { isRecord } from "../../main/shared/guards.js";
 import {
   BOT_AVATAR_COLOR_LABELS,
   BOT_AVATAR_COLORS,
@@ -19,7 +20,6 @@ import {
   type BotAvatarShape,
   type BotInterruptions,
 } from "./bots.js";
-import { isRecord } from "./guards.js";
 
 export const UPDATE_BOT_TOOL_NAME = "update_bot";
 export const BOT_SETTINGS_CHANGE_ENTRY_KIND = "aiden.bot-settings-change";

@@ -9,10 +9,10 @@
  * grows the drawer without limit. Android emulators show logcat in the same
  * buffer, from serve-emu's `/api/logcat` stream.
  */
+import { isRecord } from "../../main/shared/guards.js";
 import type { DeviceStreamGrant } from "../shared/devices";
 import { createSseParser } from "./device-foreground";
 import { deviceHubUrl } from "./device-stream";
-import { isRecord } from "../shared/guards";
 
 export interface DeviceEventLogEntry {
   id: number;

@@ -8,9 +8,9 @@
 // (`source: "rule"`); a sign-in (`kind: "sign_in"`) is the same card asking
 // the person to sign in to one site in the Bot's own browser or computer.
 
+import { isRecord } from "../../main/shared/guards.js";
 import { isBoundedBotText } from "./bot-capabilities.js";
 import { BOT_LOCKED_RULES } from "./bot-rules.js";
-import { isRecord } from "./guards.js";
 
 export const BOT_HANDOFF_TOOL_NAME = "hand_off";
 export const BOT_SIGN_IN_TOOL_NAME = "sign_in";

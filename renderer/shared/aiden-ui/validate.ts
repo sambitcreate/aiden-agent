@@ -1,3 +1,4 @@
+import { isRecord } from "../../../main/shared/guards.js";
 import { AIDEN_UI_CATALOG, isAidenUiIcon, type CatalogEntry, type PropKind } from "./catalog.js";
 import { INLINE_ELEMENTS, MAX_RUN_ARGUMENTS, MAX_TEXT_CHARS, RESERVED_DATA_NAMES, RUN_ACTION_NAME } from "./compile.js";
 import { AIDEN_UI_BINARY_OPERATORS, AIDEN_UI_FUNCTIONS, AIDEN_UI_NAME } from "./expression.js";
@@ -10,7 +11,6 @@ import {
   type AidenUiPropValueV1,
 } from "./types.js";
 import { isWireSafeKey, parseAidenUiState } from "./visual.js";
-import { isRecord } from "../guards.js";
 
 /**
  * Checks an already-compiled page from outside Aiden (an imported file)

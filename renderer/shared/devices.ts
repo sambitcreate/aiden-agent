@@ -1,11 +1,11 @@
 /** Simulator devices cross the renderer ↔ main boundary only through these fail-closed shapes. */
+import { isRecord } from "../../main/shared/guards.js";
 import {
   parseDeviceToolVersions,
   parseSshDeviceHostConfigs,
   type DeviceToolVersions,
   type SshDeviceHostConfig,
 } from "./device-ssh-hosts.js";
-import { isRecord } from "./guards.js";
 export const DEVICE_PLATFORMS = ["ios", "android"] as const;
 /** iOS Simulators (serve-sim) and Android Emulators (serve-emu), both streamed by expo-device-hub. */
 export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number];

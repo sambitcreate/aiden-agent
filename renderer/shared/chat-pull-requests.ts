@@ -3,7 +3,7 @@
 // linked to a chat; the link is never the identity of a chat, workspace,
 // branch, or worktree.
 
-import { isRecord } from "./guards.js";
+import { isRecord } from "../../main/shared/guards.js";
 
 export const CHAT_PULL_REQUEST_SCHEMA_VERSION = 1;
 export const MAX_CHAT_PULL_REQUEST_LINKS = 64;

@@ -1,3 +1,4 @@
+import { isRecord } from "../../../main/shared/guards.js";
 import { isHtmlArtifactTitle } from "../generative-ui.js";
 import {
   AIDEN_UI_CATALOG_VERSION,
@@ -5,7 +6,6 @@ import {
   type AidenUiNodeV1,
   type ChatUiVisualV1,
 } from "./types.js";
-import { isRecord } from "../guards.js";
 
 /**
  * Keys the shipped Aiden Remote clients treat as private anywhere in a chat

@@ -1,3 +1,4 @@
+import { isRecord } from "../../main/shared/guards.js";
 import { isHtmlArtifactTitle } from "./generative-ui.js";
 import { AIDEN_UI_LIMITS, type ChatUiVisualV1 } from "./aiden-ui/types.js";
 import { isWireSafeKey, parseAidenUiState, parseChatUiVisualV1 } from "./aiden-ui/visual.js";
@@ -11,7 +12,6 @@ import {
   workspaceArtifactTemplateHasParams,
   type WorkspaceArtifactArgvStep,
 } from "./workspace-artifact-template.js";
-import { isRecord } from "./guards.js";
 
 export type { WorkspaceArtifactArgvCommand, WorkspaceArtifactArgvStep, WorkspaceArtifactRedirect } from "./workspace-artifact-template.js";
 

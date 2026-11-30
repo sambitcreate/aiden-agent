@@ -7,8 +7,8 @@
  * configuration.
  */
 
+import { isRecord } from "../../main/shared/guards.js";
 import type { WebExtractKeyPoolId } from "./web-search-key-pool.js";
-import { isRecord } from "./guards.js";
 
 export const WEB_FETCH_SETTINGS_VERSION = 1 as const;
 

@@ -6,6 +6,7 @@
 // It also reads version 1 documents (one page, no page ids) and returns them
 // as version 2, so the next save writes the new shape.
 
+import { isRecord } from "../../../main/shared/guards.js";
 import { syncConnectors } from "./connectors.js";
 import {
   parseDesignTweakValues,
@@ -14,7 +15,6 @@ import {
   type DesignTweakVersion,
 } from "./tweaks.js";
 import { clippedUnicode } from "../unicode-prefix.js";
-import { isRecord } from "../guards.js";
 
 export type DesignFrameKind =
   | "file"

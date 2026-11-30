@@ -1,8 +1,8 @@
 // Shared contracts and strict runtime parsers for the Floating Chat Starter
 // (Quick Chat) window and IPC bridge.
 
+import { isRecord } from "../../main/shared/guards.js";
 import type { HandoffQueuedMessage } from "./chat-handoff.js";
-import { isRecord } from "./guards.js";
 
 export type QuickChatWindowMode = "starter" | "starter-popover" | "modal";
 

@@ -6,7 +6,7 @@
  * surfaces (MIT, see THIRD_PARTY_NOTICES.md).
  */
 
-import { isRecord } from "../shared/guards";
+import { isRecord } from "../../main/shared/guards.js";
 
 export interface DeviceTarget {
   hostId: string;

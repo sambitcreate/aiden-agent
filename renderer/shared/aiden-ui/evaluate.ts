@@ -1,6 +1,6 @@
+import { isRecord } from "../../../main/shared/guards.js";
 import { hasOwn } from "./own.js";
 import type { AidenUiExprV1 } from "./types.js";
-import { isRecord } from "../guards.js";
 
 /**
  * Pure interpreter for the Aiden UI expression AST. It never throws, never

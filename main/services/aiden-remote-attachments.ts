@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import {
   attachmentInlineBytes,
   attachmentRepresentationBytes,
@@ -11,7 +12,6 @@ import {
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import type { Attachment } from "./types.js";
 import { MAX_ATTACHMENT_INLINE_BYTES } from "../../renderer/shared/attachment-contract.js";
-import { ownRecord } from "../shared/guards.js";
 
 export const MAX_AIDEN_REMOTE_ATTACHMENTS_PER_TURN = 10;
 export const MAX_AIDEN_REMOTE_ATTACHMENT_REQUEST_BYTES = 12 * 1_048_576;
@@ -53,17 +53,6 @@ interface PendingAttachmentRecord {
   representationBytes: number;
   /** Held by an in-flight send that may still give it back; it keeps its quota. */
   reserved?: boolean;
-}
-
-
-function exactKeys(record: Record<string, unknown>, expected: ReadonlySet<string>): boolean {
-  let count = 0;
-  for (const key in record) {
-    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
-    count += 1;
-    if (count > expected.size || !expected.has(key)) return false;
-  }
-  return count === expected.size;
 }
 
 function validDisplayName(value: unknown): value is string {
@@ -151,7 +140,7 @@ function validateDimensions(bytes: Buffer, mimeType: string): void {
 }
 
 function parseUpload(input: unknown, id: string): Attachment {
-  const record = ownRecord(input);
+  const record = isRecord(input) ? input : null;
   if (!record || !validDisplayName(record.name) || typeof record.kind !== "string") {
     throw new AidenRemoteServiceError("invalid_request", "The attachment upload is invalid.", 400);
   }
@@ -159,7 +148,7 @@ function parseUpload(input: unknown, id: string): Attachment {
   try {
     if (record.kind === "image") {
       if (
-        !exactKeys(record, new Set(["name", "mimeType", "kind", "data"])) ||
+        !hasExactKeys(record, new Set(["name", "mimeType", "kind", "data"])) ||
         (record.mimeType !== "image/png" && record.mimeType !== "image/jpeg") ||
         typeof record.data !== "string" ||
         record.data.length === 0 ||
@@ -183,7 +172,7 @@ function parseUpload(input: unknown, id: string): Attachment {
 
     if (
       record.kind !== "text" ||
-      !exactKeys(record, new Set(["name", "mimeType", "kind", "text"])) ||
+      !hasExactKeys(record, new Set(["name", "mimeType", "kind", "text"])) ||
       typeof record.mimeType !== "string" ||
       !TEXT_MIME_TYPES.has(record.mimeType.toLowerCase()) ||
       typeof record.text !== "string" ||

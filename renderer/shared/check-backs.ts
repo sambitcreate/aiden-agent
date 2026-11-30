@@ -5,8 +5,8 @@
 // chat like any other follow-up. This file is the contract main and the
 // renderer share: the tool name, the bounds and how a time reads.
 
+import { isRecord } from "../../main/shared/guards.js";
 import { botWakeUpWhen } from "./bot-wake-ups.js";
-import { isRecord } from "./guards.js";
 
 export const CHECK_BACK_TOOL_NAME = "check_back";
 
