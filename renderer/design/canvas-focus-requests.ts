@@ -50,6 +50,22 @@ export function focusYieldsToPerson(
   return request.own !== true && (person.gesture || person.sinceInteractionMs < person.quietMs);
 }
 
+/**
+ * Whether focus is the canvas's to take back after a change it made
+ * (`focusCanvas({unlessMoved})`): focus went nowhere, is already in the
+ * canvas `host`, or is still inside a popover that is closing (S363). A
+ * popover's content stays mounted through its closing animation, so the
+ * button pressed in it (Adopt's Cancel, which held focus while Adopt ran) is
+ * still focused for a frame or two and then drops to the page; that is lost
+ * focus, not focus the person moved. A closed trigger outside the canvas
+ * (`data-state="closed"` on a button) is somewhere the person put it.
+ */
+export function canvasFocusLost(active: Element | null, host: Element | null): boolean {
+  if (!active || !active.isConnected || active === active.ownerDocument.body) return true;
+  if (host?.contains(active)) return true;
+  return active.closest('[data-slot="popover-content"][data-state="closed"]') !== null;
+}
+
 /** Mounted once with the chat area, so a request is kept even while the canvas is still loading. */
 export function useCanvasFocusRequests(enabled: boolean): void {
   React.useEffect(() => {

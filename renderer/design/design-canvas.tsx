@@ -36,7 +36,7 @@ import {
 import { APP_FRAME_ID_ATTRIBUTE } from "./app-frame-focus-guard";
 import { readDesignArtifactTheme } from "./artifact-theme";
 import { resolveDesignCanvasKey } from "./canvas-keymap-core";
-import { canvasFocusFrom, focusYieldsToPerson, forgetCanvasFocus, takeCanvasFocus, type CanvasFocusRequest } from "./canvas-focus-requests";
+import { canvasFocusFrom, canvasFocusLost, focusYieldsToPerson, forgetCanvasFocus, takeCanvasFocus, type CanvasFocusRequest } from "./canvas-focus-requests";
 import { DesignCanvasEmpty } from "./design-canvas-empty";
 import { frameIframe, useDesignComments } from "./design-comments";
 import { useDesignInspect } from "./design-inspect";
@@ -532,10 +532,9 @@ function LoadedDesignCanvas({
     requestAnimationFrame(() => {
       const host = wrapper.current;
       if (options?.unlessMoved) {
-        // Focus the person moved out of the canvas meanwhile (into the composer, say) stays there.
-        const active = document.activeElement;
-        const lost = !active || active === document.body || !active.isConnected || host?.contains(active) === true;
-        if (!lost) return;
+        // Focus the person moved out of the canvas meanwhile (into the composer, say) stays there;
+        // focus still in a closing popover (Adopt's Cancel) is lost, and comes to the canvas (S363).
+        if (!canvasFocusLost(document.activeElement, host ?? null)) return;
       }
       if (options?.onlyIfLost) {
         // 4a (S148): only focus that went nowhere, or stayed in the closing

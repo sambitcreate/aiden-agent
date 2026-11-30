@@ -1,8 +1,9 @@
 // Aiden's focus requests as the canvas receives them over IPC.
 
+import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canvasFocusFrom, focusYieldsToPerson, type CanvasFocusRequest } from "./canvas-focus-requests.js";
+import { canvasFocusFrom, canvasFocusLost, focusYieldsToPerson, type CanvasFocusRequest } from "./canvas-focus-requests.js";
 
 test("canvasFocusFrom keeps a string pageId and a focusId, and drops anything else", () => {
   const full = canvasFocusFrom({ chatId: "chat-1", pageId: "p2", frameIds: ["a", 7, "b"], focusId: 3 });
@@ -42,4 +43,42 @@ test("Aiden's focus waits out the person's recent canvas work; the person's own 
       [true, false],
     ],
   );
+});
+
+test("canvasFocusLost: focus left in a closing popover comes back to the canvas, focus the person moved elsewhere stays (S363)", () => {
+  document.body.replaceChildren();
+  const host = document.createElement("div");
+  const onCanvas = document.createElement("button");
+  host.append(onCanvas);
+  // A popover's content stays mounted through its closing animation, marked closed.
+  const popover = document.createElement("div");
+  popover.dataset.slot = "popover-content";
+  popover.dataset.state = "open";
+  const cancel = document.createElement("button");
+  popover.append(cancel);
+  // A menu trigger outside the canvas, closed: somewhere the person can put focus.
+  const trigger = document.createElement("button");
+  trigger.dataset.state = "closed";
+  const composer = document.createElement("textarea");
+  document.body.append(host, popover, trigger, composer);
+  const lostWith = (element: HTMLElement) => {
+    element.focus();
+    assert.equal(document.activeElement, element);
+    return canvasFocusLost(document.activeElement, host);
+  };
+
+  assert.equal(canvasFocusLost(document.body, host), true, "focus on the page went nowhere");
+  assert.equal(canvasFocusLost(null, host), true);
+  assert.equal(lostWith(onCanvas), true, "focus already in the canvas");
+  assert.equal(lostWith(cancel), false, "an open popover's button is focus the person has");
+  popover.dataset.state = "closed";
+  assert.equal(lostWith(cancel), true, "the same button while its popover closes");
+  assert.equal(lostWith(trigger), false, "a closed trigger the person focused");
+  assert.equal(lostWith(composer), false, "the composer");
+  const gone = document.createElement("button");
+  document.body.append(gone);
+  gone.focus();
+  const active = document.activeElement;
+  gone.remove();
+  assert.equal(canvasFocusLost(active, host), true, "a removed element");
 });
