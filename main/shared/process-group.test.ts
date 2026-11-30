@@ -143,7 +143,9 @@ test("a probe that never answers cannot stretch the wait after SIGKILL", { skip:
 });
 
 test("termination finishes as soon as the group exits instead of waiting out the grace period", { skip: !posix, timeout: 30_000 }, async (t) => {
-  const child = spawnGroup("sleep 30");
+  // `exec` keeps the group to the one process Node itself reaps, so the group
+  // disappears on exit even under a PID 1 that never reaps orphaned zombies.
+  const child = spawnGroup("exec sleep 30");
   t.after(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
   const graceToken = Symbol("grace");
   let graceScheduleCount = 0;
