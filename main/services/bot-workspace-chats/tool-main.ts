@@ -10,8 +10,17 @@ import { botChatPlaces, botWorkspaceChatsEnabled, isProjectWorkspace } from "./p
 import { botWorkspaceChatsApproval, botWorkspaceChatsCandidate } from "./candidate.js";
 import { BotChatStartCards, type BotWorkspaceChatsDeps, type BotWorkspaceChatsPlace } from "./tool.js";
 
-/** Shared by every Bot's card and start: call ids are unique per tool call. */
-const cards = new BotChatStartCards();
+/**
+ * Each Bot's own record of what its cards named: a provider's call id is
+ * only unique within one conversation, so another Bot's call reusing it can
+ * never satisfy this Bot's start.
+ */
+const cardsByBot = new Map<string, BotChatStartCards>();
+function cardsFor(botId: string): BotChatStartCards {
+  let cards = cardsByBot.get(botId);
+  if (!cards) cardsByBot.set(botId, (cards = new BotChatStartCards()));
+  return cards;
+}
 
 /** The approval this Bot's list gives a project workspace id now, or undefined. */
 async function approvalOf(botId: string, workspaceId: string, workspaces?: readonly Workspace[]) {
@@ -60,7 +69,7 @@ export async function botWorkspaceChatsOffer(botId: string, leadChatId: string):
       return workspaceId ? approvalOf(botId, workspaceId) : undefined;
     },
     started: (chatId) => void import("../chat-orchestration/child-chats-main.js").then(({ leadChatResumed }) => leadChatResumed(chatId)),
-    cards,
+    cards: cardsFor(botId),
   };
   return botWorkspaceChatsCandidate(deps);
 }
@@ -71,6 +80,6 @@ export async function botWorkspaceChatsApprovalFor(botId: string, call: BotToolC
   return botWorkspaceChatsApproval(call, {
     approvalOf: (workspaceId) => approvalOf(botId, workspaceId, workspaces),
     nameOf: async (workspaceId) => workspaces.find((workspace) => workspace.id === workspaceId)?.name,
-    cards,
+    cards: cardsFor(botId),
   });
 }
