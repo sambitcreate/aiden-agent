@@ -209,6 +209,15 @@ test("a workspace switched to Ask each time after the card was decided refuses t
   assert.ok(starts.every((each) => each.requests.every((request) => request.place === undefined)), "nothing started in it");
 });
 
+test("a card covers one start: a later call reusing the call id needs its own card", async () => {
+  const { run, cards } = fixture();
+  cards.record("call-1", ["ws-ask"]);
+  assert.equal((await run({ action: "start", chats: [chat("ws-ask")] })).value.ok, true);
+  const again = await run({ action: "start", chats: [chat("ws-ask")] });
+  assert.equal(again.value.ok, false);
+  assert.match(again.value.started[0].error, /wasn't asked about this chat/u);
+});
+
 test("send follows the list: no more work into a workspace taken off it, nor into an Ask one when nobody is here", async () => {
   const views: ChildChatView[] = [
     { chatId: "c-ask", title: "a", state: "done" },
