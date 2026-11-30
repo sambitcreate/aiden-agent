@@ -321,10 +321,12 @@ test("workflow-owned scripts count only while a workflow still invokes them", ()
     "continue-on-error: true",
     "continue-on-error: ${{ vars.ALLOW_FAIL }}",
   ]) {
-    const skippedJobWorkflows = readWorkflows().replace(
-      "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, build]\n    if: ${{ needs.changes.outputs.desktop == 'true' }}",
-      `  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, build]\n    ${nonBlockingJobGuard}`,
+    const baseWorkflows = readWorkflows();
+    const skippedJobWorkflows = baseWorkflows.replace(
+      "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, linux-build]\n    if: ${{ needs.changes.outputs.desktop == 'true' }}",
+      `  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, linux-build]\n    ${nonBlockingJobGuard}`,
     );
+    assert.notEqual(skippedJobWorkflows, baseWorkflows);
     assert.throws(
       () => validateRegistry({ workflows: skippedJobWorkflows }),
       /not invoked by any workflow: test:foreground-file-tools:electron/u,
