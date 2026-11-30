@@ -1126,7 +1126,7 @@ Each has the answer this plan uses. The owner may override.
 
 ## As built
 
-Built 2026-11-29 on `t3/design-mode-v2-p5b`, no PR yet. Task 15 (docs, memory and spec amendments) follows these commits.
+Built 2026-11-29 on `t3/design-mode-v2-p5b`. In review as [PR #1019](https://github.com/sambitcreate/aiden-agent/pull/1019). Task 15 (docs, memory and spec amendments) follows these commits.
 
 **Commits.**
 - `c9f0d83cc`: round 4's two minors applied to this plan.

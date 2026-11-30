@@ -640,7 +640,7 @@ Code review round 1 (S269–S278):
 - `CanvasFocusRequest.keepFocus` lets a caller show a frame without moving focus (Checks' Show).
 
 
-## v2 Phase 5b: the Styles frame (2026-11-29, built)
+## v2 Phase 5b: the Styles frame (2026-11-29, in review as PR #1019)
 
 Branch `t3/design-mode-v2-p5b`, stacked on 5a (`origin/t3/design-mode-v2-p5`, merged at `810d44d2a`) with 4b's `6b90020a9` merged in (`6f681675d`), behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE`. Plan: `docs/superpowers/plans/2026-11-29-design-mode-v2-p5b-styles-frame.md`; decisions S235–S243, S315, S316, S319 and S322–S324 are in the spec's Phase 5b amendments, deviations in the plan's As built. Where things live:
 - Kind and rules: `renderer/shared/design-canvas/schema.ts` (`styles`, `STYLES_FRAME_BOX`, `designMinBox`, `stylesFrameOn`, the parse dedupe), `placement.ts` (`clampSize` axis, `copyFrames` skips styles → `existing`), `pages.ts` (`moveFramesToPage` → `kept`).
