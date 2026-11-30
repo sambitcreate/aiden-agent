@@ -1580,7 +1580,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const chatLineage = chat.data?.startedBy;
   const allChats = useAllRegularChats(Boolean(forkLineage) || chatLineage?.kind === "chat");
   // A Bot's lead is its own conversation, which isn't a regular chat: it is named by the Bot list (docs/bots-start-chats.md).
-  const leadBots = useBots(false, chatLineage?.kind === "bot");
+  const leadBots = useBots(true, chatLineage?.kind === "bot");
   const leadChat = chatLineage?.kind === "chat" ? allChats.data?.find((candidate) => candidate.id === chatLineage.chatId) : undefined;
   const leadBot = chatLineage?.kind === "bot" ? leadBots.data?.find((bot) => bot.id === chatLineage.botId) : undefined;
   const leadChatLoading = chatLineage?.kind === "bot" ? leadBots.isPending : Boolean(chatLineage) && allChats.isPending;

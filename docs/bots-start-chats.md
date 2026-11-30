@@ -80,13 +80,16 @@ The chat's first message says which Bot started it and that it will read the
 chat's last reply. On the desktop its header reads "Started by COS" (a button
 that opens the Bot's chat), its sidebar row carries the started-chat glyph
 with that line as its description, and each message the Bot sends there is
-labelled "From COS". A deleted Bot reads "Started by a deleted Bot".
+labelled "From COS". A deleted Bot reads "Started by a deleted Bot". The chat
+records its lineage (`startedBy` with `kind: "bot"`, the Bot's id and its
+conversation's chat id). Once you write in it, it is yours: the Bot's `send`
+refuses.
 
 The Bot's Start chats in workspaces dialog also lists **Chats it started**,
 newest first, each with its state ("Working · bot/footer", "Needs your
-approval", "Done", "Yours now"), **Open**, and **Stop** while it works. It records its lineage (`startedBy` with `kind: "bot"`, the Bot's id and
-its conversation's chat id). Once you write in it, it is yours: the Bot's
-`send` refuses.
+approval", "Done", "Yours now"), **Open**, and **Stop** while it works. The
+list refreshes while any of them works, and offers **Try again** if it can't
+load.
 
 ## Hearing back
 

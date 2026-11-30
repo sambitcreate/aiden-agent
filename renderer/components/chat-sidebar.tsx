@@ -516,7 +516,7 @@ function WorkspaceChatSidebar({
   );
   // A Bot that started a chat is named by the Bot list (docs/bots-start-chats.md).
   const botStartedChats = (chats.data ?? []).some((chat) => chat.startedBy?.kind === "bot");
-  const bots = useBots(false, botStartedChats);
+  const bots = useBots(true, botStartedChats);
   const leadNames = React.useMemo<ChatLeadNames>(() => {
     const botNames = new Map((bots.data ?? []).map((bot) => [bot.id, bot.name]));
     return { chatTitle: (id) => chatTitlesById.get(id), botName: (id) => botNames.get(id) };
