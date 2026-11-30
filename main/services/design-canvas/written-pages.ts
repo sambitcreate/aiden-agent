@@ -22,6 +22,8 @@ import type { DesignAppsSnapshot, FrameworkId } from "../../../renderer/shared/d
 import { APP_DEFAULT_VIEWPORT, appFrameBox, fitAppScale } from "../../../renderer/shared/design-canvas/app-frame.js";
 import { fillRoute, isConcreteRoute, patternParams } from "../../../renderer/shared/design-canvas/app-routes.js";
 import { canvasView } from "../../../renderer/shared/design-canvas/canvas-summary.js";
+import { directionPathOf, isOriginalPath, pagePath } from "../../../renderer/shared/design-canvas/app-directions.js";
+import { placeAppVariant, variantRootOf } from "../../../renderer/shared/design-canvas/app-variants.js";
 import { placeFrame } from "../../../renderer/shared/design-canvas/placement.js";
 import { parseProducedFile } from "../../../renderer/shared/produced-file.js";
 import { deletePage } from "../../../renderer/shared/design-canvas/pages.js";
@@ -44,6 +46,7 @@ import {
   framesOnPage,
   isDesignRelativePath,
   type DesignCanvas,
+  type DesignFrame,
   type DesignWidth,
 } from "../../../renderer/shared/design-canvas/schema.js";
 import { DESIGN_FRESH_VIEWPORT, type DesignChatView } from "../../../renderer/shared/design-canvas/view.js";
@@ -493,22 +496,33 @@ export function placeWrittenAppRoutes(
     if (shown || (takenOff.has(key) && !evenIfRemoved)) continue;
     const viewport = { ...APP_DEFAULT_VIEWPORT };
     const scale = fitAppScale(viewport, 0.5, DESIGN_CANVAS_LIMITS.maxSize);
-    const placed = placeFrame(
-      next,
-      {
-        kind: "app",
-        title: route.slice(0, DESIGN_CANVAS_LIMITS.titleChars),
-        appRoot,
-        route,
-        viewport,
-        scale,
-        pageId: view.pageId,
-        createdBy: "aiden",
-        ...appFrameBox(viewport, scale),
-      },
-      canvasView(next, view),
-      newId,
-    );
+    const title = route.slice(0, DESIGN_CANVAS_LIMITS.titleChars);
+    // 5c (S332): a direction route joins its original's set when the original is here and unlocked; anything else lands plainly.
+    const set = directionSetOf(next, appRoot, route, view.pageId);
+    const id = set ? newId() : undefined;
+    const variant =
+      set && id !== undefined
+        ? placeAppVariant(next, set.root, { id, groupId: newId(), title, route, viewport, scale, label: `v${set.n}`, createdBy: "aiden" })
+        : undefined;
+    const placed =
+      variant && !("error" in variant)
+        ? variant
+        : placeFrame(
+            next,
+            {
+              kind: "app",
+              title,
+              appRoot,
+              route,
+              viewport,
+              scale,
+              pageId: view.pageId,
+              createdBy: "aiden",
+              ...appFrameBox(viewport, scale),
+            },
+            canvasView(next, view),
+            id !== undefined ? () => id : newId,
+          );
     if ("error" in placed) break;
     next = placed.doc;
     // A route a frame shows again is no longer taken off.
@@ -517,10 +531,34 @@ export function placeWrittenAppRoutes(
       const { removedAppRoutes: _gone, ...rest } = next;
       next = kept.length > 0 ? { ...rest, removedAppRoutes: kept } : rest;
     }
-    placedIds.push(placed.id);
+    placedIds.push("frameId" in placed ? placed.frameId : placed.id);
     added.push(viewport.width);
   }
   return { doc: next, placedIds, added };
+}
+
+/**
+ * The set a written route joins (5c, S332): when its page path is direction
+ * `n` of a page path `p` that is itself an original's (S245), and an
+ * unlocked app frame of `p` and the same app root is on `pageId`, the root of
+ * that frame's set. So a written `/pricing-v3` never hangs off a `/pricing-v2`
+ * frame. Null for any other route.
+ */
+function directionSetOf(doc: DesignCanvas, appRoot: string, route: string, pageId: string): { root: DesignFrame; n: number } | null {
+  const page = pagePath(route).path;
+  const match = /-v([2-9])$/u.exec(page);
+  if (!match) return null;
+  const n = Number(match[1]);
+  for (const frame of doc.frames) {
+    if (frame.kind !== "app" || frame.pageId !== pageId || frame.locked || frame.route === undefined || (frame.appRoot ?? ".") !== appRoot) continue;
+    const original = pagePath(frame.route).path;
+    if (!isOriginalPath(original) || directionPathOf(original, n) !== page) continue;
+    const root = variantRootOf(doc, frame);
+    // The set's root must show the same original page; a frame hung off another page's set doesn't count.
+    if (root.locked || root.route === undefined || pagePath(root.route).path !== original) continue;
+    return { root, n };
+  }
+  return null;
 }
 
 /**

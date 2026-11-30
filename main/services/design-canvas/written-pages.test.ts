@@ -16,6 +16,7 @@ import {
   RecentWrittenPages,
   pagesWrittenInChat,
   routeWrittenFile,
+  placeWrittenAppRoutes,
   placeWrittenPageFrames,
   placeWrittenPagesOnCanvas,
   writtenAppRoute,
@@ -1519,4 +1520,93 @@ test("3d: flag on, editing a design/ page a file frame shows attaches a check re
   assert.deepEqual(reports.map((report) => [report.path, report.frameId]), [["design/home.html", "f-home"]]);
   assert.deepEqual(placed, [], "nothing lands");
   assert.deepEqual(doc.frames.map((frame) => frame.id), ["f-home"]);
+});
+
+// ── 5c (S332): a written direction route joins its original's set ──
+
+const liveFrame = (id: string, route: string, extra: Partial<DesignFrame> = {}): DesignFrame => ({
+  id,
+  kind: "app",
+  title: route,
+  appRoot: ".",
+  route,
+  viewport: { width: 1280, height: 800 },
+  scale: 0.5,
+  x: 100,
+  y: 200,
+  w: 640,
+  h: 436,
+  pageId: "page-1",
+  createdBy: "aiden",
+  ...extra,
+});
+
+const writtenOn = (doc: DesignCanvas, routes: { appRoot: string; route: string }[]) =>
+  placeWrittenAppRoutes(doc, routes, ids(), onPage("page-1"));
+
+const placedRoute = (doc: DesignCanvas, route: string) => doc.frames.find((frame) => frame.kind === "app" && frame.route === route)!;
+
+test("5c: a written src/routes/pricing-v2.tsx with /pricing on the turn's page lands right of it in its set, labelled v2", async (t) => {
+  const { workspaceRoot, canvases } = await workspaceWith(t, []);
+  await canvases.store.update("chat-1", (doc) => ({ ...doc, frames: [liveFrame("original", "/pricing", { appRoot: "design-app" })] }));
+  const mock = { appRoot: "design-app", framework: "vite" as const, frameworkLabel: "Vite", mock: true as const };
+  const data = writtenRouteData({ apps: [], candidates: [mock] }, null);
+  assert.deepEqual(await writeRoutes(canvases, workspaceRoot, ["design-app/src/routes/pricing-v2.tsx"], { data }), [[1280]]);
+  const doc = await canvases.workspaceStore.get("ws-1");
+  const original = doc.frames.find((frame) => frame.id === "original")!;
+  const v2 = placedRoute(doc, "/pricing-v2");
+  assert.equal(v2.variantOf, "original");
+  assert.equal(v2.label, "v2");
+  assert.equal(v2.createdBy, "aiden");
+  assert.deepEqual({ x: v2.x, y: v2.y }, { x: original.x + original.w + 64, y: original.y });
+  assert.ok(original.groupId, "the original is grouped now");
+  assert.equal(v2.groupId, original.groupId);
+});
+
+test("5c: with /pricing locked, or on another page only, a written /pricing-v2 lands as a plain frame", () => {
+  for (const original of [liveFrame("o", "/pricing", { locked: true }), liveFrame("o", "/pricing", { pageId: "page-2" })]) {
+    const doc: DesignCanvas = { ...canvas([original]), pages: [...emptyDesignCanvas().pages, { id: "page-2", name: "Two" }] };
+    const { doc: next, placedIds } = writtenOn(doc, [{ appRoot: ".", route: "/pricing-v2" }]);
+    assert.equal(placedIds.length, 1, "the route is never lost");
+    const v2 = placedRoute(next, "/pricing-v2");
+    assert.equal(v2.pageId, "page-1");
+    assert.equal(v2.variantOf, undefined);
+    assert.equal(v2.groupId, undefined);
+    assert.equal(v2.label, undefined);
+    assert.equal(next.frames.filter((frame) => frame.kind === "group").length, 0);
+  }
+});
+
+test("5c: a written /pricing-v2 for another app root isn't joined", () => {
+  const { doc } = writtenOn(canvas([liveFrame("o", "/pricing")]), [{ appRoot: "apps/admin", route: "/pricing-v2" }]);
+  const v2 = placedRoute(doc, "/pricing-v2");
+  assert.equal(v2.appRoot, "apps/admin");
+  assert.equal(v2.variantOf, undefined);
+  assert.equal(v2.groupId, undefined);
+});
+
+test("5c: three written directions in one turn land v2, v3, v4 in order in one group", () => {
+  const { doc, placedIds } = writtenOn(canvas([liveFrame("o", "/pricing")]), [
+    { appRoot: ".", route: "/pricing-v2" },
+    { appRoot: ".", route: "/pricing-v3" },
+    { appRoot: ".", route: "/pricing-v4" },
+  ]);
+  assert.equal(placedIds.length, 3);
+  const directions = ["/pricing-v2", "/pricing-v3", "/pricing-v4"].map((route) => placedRoute(doc, route));
+  assert.deepEqual(directions.map((frame) => frame.label), ["v2", "v3", "v4"]);
+  assert.ok(directions.every((frame) => frame.variantOf === "o"));
+  for (let index = 1; index < directions.length; index += 1) {
+    assert.equal(directions[index]!.x, directions[index - 1]!.x + directions[index - 1]!.w + 64, `v${index + 2} is right of v${index + 1}`);
+  }
+  const groups = doc.frames.filter((frame) => frame.kind === "group");
+  assert.equal(groups.length, 1);
+  assert.ok([doc.frames.find((frame) => frame.id === "o")!, ...directions].every((frame) => frame.groupId === groups[0]!.id));
+});
+
+test("5c: a written /pricing-v3 with only /pricing-v2 on the page lands as a plain frame, not under the copy", () => {
+  const { doc } = writtenOn(canvas([liveFrame("copy", "/pricing-v2")]), [{ appRoot: ".", route: "/pricing-v3" }]);
+  const v3 = placedRoute(doc, "/pricing-v3");
+  assert.equal(v3.variantOf, undefined);
+  assert.equal(v3.groupId, undefined);
+  assert.equal(v3.label, undefined);
 });

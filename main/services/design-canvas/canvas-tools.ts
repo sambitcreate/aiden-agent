@@ -131,7 +131,7 @@ import {
 import type { DesignAppCandidate, DesignAppStatus } from "../../../renderer/shared/design-app.js";
 import { DESIGN_APP_ERRORS_DATA_NOTE, serverStoppedSentence } from "../../../renderer/shared/design-canvas/app-frame-errors.js";
 import { APP_DEVICE_NAMES, APP_DEVICES, isAppDevice } from "../../../renderer/shared/design-canvas/app-devices.js";
-import { placeAppVariant } from "../../../renderer/shared/design-canvas/app-variants.js";
+import { joinAppVariant, placeAppVariant, variantRootOf, type AppVariantRefusal } from "../../../renderer/shared/design-canvas/app-variants.js";
 import { isConcreteRoute } from "../../../renderer/shared/design-canvas/app-routes.js";
 import { designPageTweakNames } from "./inspect.js";
 import { claimWithRoom } from "./lazy-claim.js";
@@ -321,7 +321,7 @@ function flagOnSection(htmlPages: readonly string[]): string {
 export const LIVE_DESIGN_MODE_PROMPT_SECTION = flagOnSection([
   LIVE_APP_PROMPT_MARKER,
   "- A route file you write or edit lands on this chat's page by itself, once, and updates live as you save. Component and style edits update every open frame. Use canvas_place_frame with kind app to show another route, or a device size with device (phone, tablet, laptop or desktop).",
-  "- For a variant of a page, write a route copy such as /pricing-v2 next to the original and place it with variantOf. Keep at most three directions, then ask which to keep.",
+  "- For a variant of a page, write a route copy such as /pricing-v2 next to the original and place it with variantOf. Keep at most three directions; the person adopts one with Adopt.",
   "- With no web app, ask for a design app with design_app scaffold; its pages are routes like any app's.",
   '- A comment on an app frame points at an element: when you edit it, add data-aiden-comment="<commentId>" to its JSX and keep it on later edits.',
   "- To check an app frame's real values (spacing, font, colors, its source file), use design_inspect with a selector or a point; canvas_inspect is for design pages.",
@@ -831,6 +831,15 @@ function pageOf(doc: DesignCanvas, value: unknown, onScreen: string): string {
 
 const LOCKED_MESSAGE =
   "That frame is locked, so it stays as it is. Unlock it (canvas_update_frame with locked: false) only if the person asked you to.";
+
+/** 5c (S332): why a reused frame couldn't join its original's set. */
+const JOIN_REFUSALS: Record<AppVariantRefusal | "not-found", string> = {
+  locked: "the original is locked, so this frame stays where it was.",
+  "locked-group": "a group it would join or leave is locked, so it stays where it was.",
+  "page-full": `the page is full (${DESIGN_CANVAS_LIMITS.framesPerPage} frames), so there's no room for the set's group.`,
+  "canvas-full": `the canvas is full (${DESIGN_CANVAS_LIMITS.frames} frames), so there's no room for the set's group.`,
+  "not-found": "it isn't an app frame on the original's page.",
+};
 
 /**
  * A page frame's box after its design width changes from `before` to
@@ -1344,14 +1353,27 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
           resize = withAppViewport({ ...adopted, scale: given(p.scale) ? appScale(p.scale) : adopted.scale }, merged, DESIGN_CANVAS_LIMITS.maxSize);
         }
         const frames = doc.frames.map((entry) => (entry.id === adopted.id ? applyStyle({ ...entry, title, ...resize, ...(label ? { label } : {}) }, style) : entry));
-        const next = refitGroups(syncConnectors({ ...doc, frames }), [adopted.groupId]);
+        let next = refitGroups(syncConnectors({ ...doc, frames }), [adopted.groupId]);
+        // 5c (S332): with variantOf, the reused frame joins the original's set,
+        // after its own changes so the placement and the fit use its new size.
+        // A refused join keeps the reuse where it was, and the note says why.
+        let joinNote = "";
+        if (original) {
+          const root = variantRootOf(next, next.frames.find((entry) => entry.id === original.id)!);
+          const join = joinAppVariant(next, root, adopted.id, { groupId: variantGroupId!, createdBy: "aiden" });
+          if ("error" in join) joinNote = ` It couldn't join the set of "${root.id}": ${JOIN_REFUSALS[join.error]}`;
+          else if (join.joined) {
+            next = join.doc;
+            joinNote = ` It joined the set of "${root.id}", right of it.`;
+          }
+        }
         const frame = next.frames.find((entry) => entry.id === adopted.id)!;
         return {
           doc: next,
           value: {
             status: "placed",
             placed: "reused",
-            note: `${route} of ${appRoot} was already on this page, so its frame "${adopted.id}" was reused. Pass duplicate: true for a second frame.`,
+            note: `${route} of ${appRoot} was already on this page, so its frame "${adopted.id}" was reused.${joinNote} Pass duplicate: true for a second frame.`,
             units: "canvas",
             frame: summarizeFrame(frame),
           },

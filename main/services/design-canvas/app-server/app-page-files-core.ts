@@ -5,6 +5,7 @@
 // disk side, and the route rules themselves are 3b's (`app-routes-core.ts`).
 
 import path from "node:path";
+import { pagePath, stripVariant, variantBase } from "../../../../renderer/shared/design-canvas/app-directions.js";
 import { scanTsTokens, type RouteConvention, type TsToken } from "./app-routes-core.js";
 
 /** Why a page can't be copied or trashed (S95's table). */
@@ -33,31 +34,11 @@ export function workspaceRelPath(appRoot: string, appRelPath: string): string {
   return appRoot === "." ? appRelPath : `${appRoot}/${appRelPath}`;
 }
 
-/** A frame's route split into the page's path (no trailing `/`, except `/` itself) and its query and hash, kept for the copy. */
-export function pagePath(route: string): { path: string; query: string } {
-  const cut = route.search(/[?#]/u);
-  let page = cut < 0 ? route : route.slice(0, cut);
-  while (page.length > 1 && page.endsWith("/")) page = page.slice(0, -1);
-  return { path: page, query: cut < 0 ? "" : route.slice(cut) };
-}
-
-const VARIANT_SUFFIX = /-v[2-9]$/u;
-
-/** A name without its trailing `-v2`…`-v9`; unchanged when stripping would leave nothing. */
-function stripVariant(name: string): string {
-  const stripped = name.replace(VARIANT_SUFFIX, "");
-  return stripped.length > 0 ? stripped : name;
-}
+// 5c (S245): `pagePath` and `variantBase` live in the shared directions module, so the renderer and main share one rule.
+export { pagePath, variantBase };
 
 function withVariant(name: string, n: number): string {
   return `${stripVariant(name)}-v${n}`;
-}
-
-/** The path a page's variants are named from: the last segment without `-v2`…`-v9`, and `/` as `/index`. */
-export function variantBase(page: string): string {
-  if (page === "/") return "/index";
-  const slash = page.lastIndexOf("/");
-  return page.slice(0, slash + 1) + stripVariant(page.slice(slash + 1));
 }
 
 /** Whether a concrete path is one a bracket pattern serves. */

@@ -5,7 +5,16 @@
 // variant, so both place a variant the same way.
 
 import { appFrameBox } from "./app-frame.js";
-import { DESIGN_FRAME_GAP, fitGroupToMembers, placeFrame, refitGroups, type PlaceFrameInput } from "./placement.js";
+import { syncConnectors } from "./connectors.js";
+import {
+  clampCoord,
+  DESIGN_FRAME_GAP,
+  fitGroupToMembers,
+  growGroupToHold,
+  placeFrame,
+  refitGroups,
+  type PlaceFrameInput,
+} from "./placement.js";
 import { DESIGN_CANVAS_LIMITS, isDesignContainer, type DesignCanvas, type DesignFrame } from "./schema.js";
 
 /** A group made around an original and its first variant starts at the canvas's default group box, then fits them. */
@@ -103,4 +112,83 @@ export function placeAppVariant(
     );
   }
   return { doc: next, frameId: input.id };
+}
+
+/**
+ * Moves an existing app frame into `original`'s set (5c, S332): sets its
+ * `variantOf`, puts it right of the set at the original's top, and moves it
+ * into the set's group or artboard, or into a new group of `groupId` around
+ * both. A group the frame leaves is refitted. Joining the original to itself,
+ * or a frame already in the set, is a no-op (`joined: false`). A locked
+ * frame or original is refused `locked`; a locked set group, or a locked
+ * group the frame would leave, `locked-group`; a page or canvas without room
+ * for a new group, `page-full` or `canvas-full`. A refusal leaves the
+ * document as it was. The caller applies the frame's own changes (title,
+ * size, label, look) first, so the placement and the fit use its new size.
+ */
+export function joinAppVariant(
+  doc: DesignCanvas,
+  original: DesignFrame,
+  frameId: string,
+  input: { groupId: string; createdBy: "aiden" | "person" },
+): { doc: DesignCanvas; joined: boolean } | { error: AppVariantRefusal | "not-found" } {
+  const frame = doc.frames.find((entry) => entry.id === frameId);
+  if (!frame || frame.kind !== "app" || frame.pageId !== original.pageId) return { error: "not-found" };
+  if (frame.id === original.id || frame.variantOf === original.id) return { doc, joined: false };
+  if (original.locked || frame.locked) return { error: "locked" };
+  const pageId = original.pageId;
+  const group = original.groupId
+    ? doc.frames.find((entry) => entry.id === original.groupId && isDesignContainer(entry.kind) && entry.pageId === pageId)
+    : undefined;
+  if (group?.locked) return { error: "locked-group" };
+  const left =
+    frame.groupId !== undefined && frame.groupId !== group?.id ? doc.frames.find((entry) => entry.id === frame.groupId) : undefined;
+  if (left?.locked) return { error: "locked-group" };
+  // The frame exists already; only a new group needs room.
+  const adding = group ? 0 : 1;
+  if (doc.frames.filter((entry) => entry.pageId === pageId).length + adding > DESIGN_CANVAS_LIMITS.framesPerPage) return { error: "page-full" };
+  if (doc.frames.length + adding > DESIGN_CANVAS_LIMITS.frames) return { error: "canvas-full" };
+
+  const set = doc.frames.filter(
+    (entry) => entry.id !== frame.id && entry.pageId === pageId && (entry.id === original.id || entry.variantOf === original.id),
+  );
+  const x = clampCoord(Math.max(...set.map((entry) => entry.x + entry.w)) + DESIGN_FRAME_GAP);
+  const y = clampCoord(original.y);
+  const groupId = group ? group.id : input.groupId;
+  const { groupId: _old, ...rest } = frame;
+  const moved: DesignFrame = { ...rest, variantOf: original.id, x, y, groupId };
+  let next: DesignCanvas = {
+    ...doc,
+    frames: doc.frames.map((entry) => {
+      if (entry.id === frame.id) return moved;
+      // A set's group grows to hold the frame as placeFrame grows it; an artboard grows only down.
+      if (group && entry.id === group.id) {
+        const grown = growGroupToHold(entry, moved);
+        return group.kind === "group" || grown.h === entry.h ? grown : { ...entry, h: grown.h };
+      }
+      return entry;
+    }),
+  };
+  if (!group) {
+    next = {
+      ...next,
+      frames: [
+        ...next.frames.map((entry) => (entry.id === original.id ? { ...entry, groupId: input.groupId } : entry)),
+        {
+          id: input.groupId,
+          kind: "group",
+          title: (original.route ?? "/").slice(0, DESIGN_CANVAS_LIMITS.titleChars),
+          pageId,
+          x: original.x,
+          y: original.y,
+          w: VARIANT_GROUP_BOX.w,
+          h: VARIANT_GROUP_BOX.h,
+          createdBy: input.createdBy,
+        },
+      ],
+    };
+    next = fitGroupToMembers(next, input.groupId);
+  }
+  next = refitGroups(syncConnectors(next), [group?.id, left?.id]);
+  return { doc: next, joined: true };
 }

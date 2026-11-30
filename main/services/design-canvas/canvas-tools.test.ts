@@ -29,6 +29,7 @@ import {
   LIMITED_APP_PROMPT_MARKER,
   LIVE_APP_PROMPT_MARKER as LIVE_MARKER,
   LIVE_DESIGN_MD_PROMPT_BULLET,
+  LIVE_DESIGN_MODE_PROMPT_SECTION,
 } from "./canvas-tools.js";
 import { buildTokenSet } from "../../../renderer/shared/design-canvas/design-tokens.js";
 
@@ -3025,4 +3026,107 @@ test("5b: canvas_place_frame kind styles with w 300 and h 200 places 480 × 360"
   const { call } = await setup(t, { designLive: true, apps: twoApps() });
   const placed = await call("canvas_place_frame", { kind: "styles", title: "Web", appRoot: "apps/web", w: 300, h: 200 });
   assert.deepEqual([placed.frame.box.w, placed.frame.box.h], [480, 360]);
+});
+
+// ── 5c (S332): a reused direction joins its original's set ──
+
+const boxInside = (outer: { x: number; y: number; w: number; h: number }, inner: { x: number; y: number; w: number; h: number }) =>
+  outer.x <= inner.x && inner.x + inner.w <= outer.x + outer.w && outer.y <= inner.y && inner.y + inner.h <= outer.y + outer.h;
+
+test("5c: canvas_place_frame with variantOf reusing an outside /pricing-v2 frame moves it into /pricing's set and says so", async (t) => {
+  const { call, store } = await setup(t, { designLive: true, apps: liveApps() });
+  const original = await call("canvas_place_frame", { kind: "app", title: "Pricing", route: "/pricing", x: 100, y: 200 });
+  const outside = await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", x: 4000, y: 3000 });
+  const reused = await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", variantOf: original.frame.id, label: "v2" });
+  assert.equal(reused.placed, "reused");
+  assert.equal(reused.frame.id, outside.frame.id);
+  assert.equal(reused.frame.variantOf, original.frame.id);
+  assert.deepEqual(
+    { x: reused.frame.box.x, y: reused.frame.box.y },
+    { x: original.frame.box.x + original.frame.box.w + 64, y: original.frame.box.y },
+  );
+  assert.match(String(reused.note), /joined/u);
+  const doc = await store.get("chat-1");
+  const groups = doc.frames.filter((frame) => frame.kind === "group");
+  assert.equal(groups.length, 1);
+  assert.deepEqual(
+    doc.frames.filter((frame) => frame.groupId === groups[0]!.id).map((frame) => frame.id).sort(),
+    [original.frame.id, outside.frame.id].sort(),
+  );
+});
+
+test("5c: reusing a /pricing-v2 frame already in the set leaves its place", async (t) => {
+  const { call, store } = await setup(t, { designLive: true, apps: liveApps() });
+  const original = await call("canvas_place_frame", { kind: "app", title: "Pricing", route: "/pricing", x: 100, y: 200 });
+  const v2 = await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", variantOf: original.frame.id });
+  const before = (await store.get("chat-1")).frames;
+  const again = await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", variantOf: original.frame.id });
+  assert.equal(again.placed, "reused");
+  assert.equal(again.frame.id, v2.frame.id);
+  assert.deepEqual(again.frame.box, v2.frame.box);
+  assert.doesNotMatch(String(again.note), /joined|couldn't join/u);
+  assert.deepEqual((await store.get("chat-1")).frames, before, "nothing moved");
+});
+
+test("5c: reusing an unlocked /pricing-v2 while /pricing (or its group) is locked keeps the reused frame where it was, and the note says it couldn't join", async (t) => {
+  const { call, store } = await setup(t, { designLive: true, apps: liveApps() });
+  const original = await call("canvas_place_frame", { kind: "app", title: "Pricing", route: "/pricing", x: 100, y: 200 });
+  const outside = await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", x: 4000, y: 3000 });
+  await call("canvas_update_frame", { id: original.frame.id, locked: true });
+  const lockedOriginal = await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", variantOf: original.frame.id });
+  assert.equal(lockedOriginal.placed, "reused");
+  assert.deepEqual({ x: lockedOriginal.frame.box.x, y: lockedOriginal.frame.box.y }, { x: 4000, y: 3000 });
+  assert.equal(lockedOriginal.frame.variantOf, undefined);
+  assert.match(String(lockedOriginal.note), /couldn't join/u);
+  assert.match(String(lockedOriginal.note), /locked/u);
+
+  await call("canvas_update_frame", { id: original.frame.id, locked: false });
+  const group = await call("canvas_place_frame", { kind: "group", title: "Held", x: -100, y: -100 });
+  await call("canvas_update_frame", { id: original.frame.id, groupId: group.frame.id });
+  await call("canvas_update_frame", { id: group.frame.id, locked: true });
+  const lockedGroup = await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", variantOf: original.frame.id });
+  assert.equal(lockedGroup.placed, "reused");
+  assert.match(String(lockedGroup.note), /couldn't join/u);
+  const kept = (await store.get("chat-1")).frames.find((frame) => frame.id === outside.frame.id)!;
+  assert.deepEqual({ x: kept.x, y: kept.y, groupId: kept.groupId, variantOf: kept.variantOf }, { x: 4000, y: 3000, groupId: undefined, variantOf: undefined });
+});
+
+test("5c: a resize passed with the reuse is applied before the join, so the set's group fits the new size", async (t) => {
+  const { call, store } = await setup(t, { designLive: true, apps: liveApps() });
+  const original = await call("canvas_place_frame", { kind: "app", title: "Pricing", route: "/pricing", x: 100, y: 200 });
+  const outside = await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", x: 4000, y: 3000 });
+  const reused = await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", variantOf: original.frame.id, device: "phone" });
+  assert.deepEqual(reused.frame.viewport, { width: 390, height: 844 });
+  assert.notDeepEqual({ w: reused.frame.box.w, h: reused.frame.box.h }, { w: outside.frame.box.w, h: outside.frame.box.h }, "the box changed");
+  const doc = await store.get("chat-1");
+  const group = doc.frames.find((frame) => frame.kind === "group")!;
+  const frame = doc.frames.find((entry) => entry.id === outside.frame.id)!;
+  assert.deepEqual({ w: frame.w, h: frame.h }, { w: reused.frame.box.w, h: reused.frame.box.h });
+  assert.ok(boxInside(group, frame), "the group holds the resized frame");
+  // Fitted, not left at the old size: 32 past the phone's right edge.
+  assert.equal(group.x + group.w, frame.x + frame.w + 32);
+});
+
+test("5c: flag off, the tool's schema and answers are byte-identical", async (t) => {
+  const today = await setup(t);
+  const off = await setup(t, { designLive: false, apps: liveApps() });
+  const answers = async (call: typeof today.call) => [
+    await call("canvas_place_frame", { kind: "file", title: "Home", path: "design/home.html" }),
+    await call("canvas_place_frame", { kind: "file", title: "Home again", path: "design/home.html" }),
+    await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", variantOf: "frame-1" }),
+  ];
+  assert.deepEqual(await answers(off.call), await answers(today.call));
+  const base = { chatId: "chat-1", workspaceRoot: today.workspace, store: { get: async () => { throw new Error("unused"); }, update: async () => { throw new Error("unused"); }, workspaceIdOf: async () => "ws-1" }, broadcast: () => undefined } as unknown as ToolDeps;
+  assert.deepEqual(definition(createDesignCanvasTools({ ...base, designLive: false, apps: liveApps() }), "canvas_place_frame"), definition(createDesignCanvasTools(base), "canvas_place_frame"));
+});
+
+test("5c: the live prompt section says the person adopts one with Adopt and no longer asks which to keep", () => {
+  const live = LIVE_DESIGN_MODE_PROMPT_SECTION;
+  assert.equal(promptSection(false, "live"), live);
+  const line = live.split("\n").find((entry) => entry.includes("at most three directions"));
+  assert.ok(line, "the live section caps directions");
+  assert.match(line, /the person adopts one with Adopt/u);
+  assert.doesNotMatch(live, /ask which to keep/u);
+  assert.doesNotMatch(V1_SECTION, /with Adopt/u, "the flag-off section is unchanged");
+  assert.doesNotMatch(promptSection(true, "limited"), /with Adopt/u, "no live apps, no Adopt");
 });

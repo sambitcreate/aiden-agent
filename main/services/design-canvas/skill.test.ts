@@ -251,3 +251,37 @@ test("5b: the flag-off skill is unchanged and names no Styles frame or token chi
   assert.doesNotMatch(AIDEN_DESIGN_SKILL.instructions, /`token` entry|`draft` entry|kind: "styles"/u);
   assert.doesNotMatch(DESIGN_MODE_PROMPT_SECTION, /`token` entry|`draft` entry|kind: "styles"/u);
 });
+
+test("5c: the live skill tells Aiden to name directions -v2 to -v4, place them with variantOf and let the person Adopt, and names directions and adopt entries", () => {
+  const lines = aidenDesignSkill(true).instructions.split("\n");
+  const directions = lines.find((line) => line.includes("at most three directions"));
+  assert.ok(directions, "the live skill says how many directions to make");
+  assert.match(directions, /`<route>-v2` to `-v4`/u);
+  assert.match(directions, /canvas_place_frame and variantOf/u);
+  assert.match(directions, /press Adopt on the one they choose/u);
+  assert.match(directions, /config router/u);
+  assert.match(directions, /canvas_remove_frame/u);
+  assert.ok(!lines.some((line) => /ask the person which to keep/u.test(line)), "S86's ask-which-to-keep is gone");
+  // It sits under the variants section that opens with the design_app rule.
+  const section = lines.indexOf("Variants and directions:");
+  assert.ok(section >= 0 && lines.indexOf(directions) > section);
+  assert.ok(lines[section + 1]!.startsWith("- When design_app is among your tools"));
+  const explore = lines.find((line) => line.includes("`directions` entry"));
+  assert.ok(explore, "the live skill says what a directions entry is");
+  assert.match(explore, /up to three directions/u);
+  assert.match(explore, /message says what should differ/u);
+  const adopt = lines.find((line) => line.includes("`adopt` entry"));
+  assert.ok(adopt, "the live skill says what an adopt entry is");
+  assert.match(adopt, /`reason` says why/u);
+  assert.match(adopt, /original route's file/u);
+  // Both entry lines follow 5b's chip lines.
+  const draft = lines.findIndex((line) => line.includes("`draft` entry"));
+  assert.ok(draft >= 0 && lines.indexOf(explore) > draft && lines.indexOf(adopt) > draft);
+});
+
+test("5c: the flag-off skill is unchanged and names no directions or adopt entry", () => {
+  assert.equal(aidenDesignSkill(false), AIDEN_DESIGN_SKILL);
+  for (const text of [AIDEN_DESIGN_SKILL.instructions, DESIGN_MODE_PROMPT_SECTION]) {
+    assert.doesNotMatch(text, /`directions` entry|`adopt` entry|press Adopt|with Adopt/u);
+  }
+});
