@@ -12,33 +12,38 @@ P0 (phases 1–9) merged in PR #185. Release acceptance and the explicit product
 
 - Managed `worktree add` runs with hooks disabled via a per-command
   `core.hooksPath=/dev/null` config override; no persistent repo config changes.
-- `ManagedWorktreeSnapshot` records persist under
+- `ManagedWorktreeSnapshot` archival records persist under
   `userData/worktree-snapshots/<id>/` (`manifest.json` + `files/` blob store,
-  restrictive permissions).
+  restrictive permissions). They are retained locally on disk with no automatic
+  expiry or in-app restore UI.
 - Git snapshots land as synthetic commits at `refs/aiden/snapshots/<id>`,
   parented on the worktree HEAD but never placed on a user branch. The capture
   index is isolated; it includes staged/unstaged/deleted/non-ignored-untracked
   state and the current commit ancestry.
 - Ignored files provisioned by Aiden (recorded in
   `managedWorktree.provisionedFiles`) are captured as content-addressed sha256
-  blobs outside Git and restored byte-exact from the snapshot — never re-read
-  from the source checkout.
-- Deletion classification: dirty content requires a durable snapshot before
-  quarantine; unknown ignored files block safe removal; `force` bypasses only
-  the recoverability requirement (ownership/identity/journal checks stay
-  authoritative, and force still snapshots best-effort). A safe deletion
-  re-verifies the captured tree at the authorization boundary — content changed
-  after the snapshot ends in `needs_review`, never silently discarded.
+  blobs outside Git alongside `manifest.json` for local archival and manual
+  inspection or recovery.
+- Deletion classification: dirty content requires a durable archival snapshot
+  before quarantine; unknown ignored files block safe removal; `force` bypasses
+  only the dirty/archival-snapshot requirement (ownership/identity/journal
+  checks stay authoritative, and force still snapshots best-effort). A safe
+  deletion re-verifies the captured tree and Git snapshot anchor at the
+  authorization boundary — content changed after the snapshot ends in
+  `needs_review`, never silently discarded.
 - The removal journal is now `version: 4`, recording `deletionMode`,
   `snapshotId`/`snapshotRef`/`snapshotTree`, and `provisionedIgnored` before any
   quarantine rename; version-3 journals remain fully recoverable.
-- `git:restoreManagedWorktree` recreates the managed checkout at the recorded
-  base commit (attaching the branch only when it still points there), applies
-  the snapshot delta as unstaged/untracked dirt (`read-tree --reset -u` +
-  `read-tree <head>`), and writes back provisioned blobs. A per-snapshot
-  restore journal makes crash-retries converge; restore fails closed on branch
-  conflicts, existing destinations, repo-identity changes, and missing/corrupt
-  snapshot data.
+- **Archival snapshot retention & manual recovery (no in-app restore)**: the
+  unreachable in-app snapshot restore stack (`git:restoreManagedWorktree`,
+  `managed-worktree-restore.ts`, and the native `restore` file-IO operation) was
+  removed. Retained deletion-time snapshots are local archival artifacts only —
+  there is no in-app restore flow and no automatic GC/expiry. Manual recovery is
+  possible via Git (`git show` / `git checkout` / `git worktree add` from
+  `refs/aiden/snapshots/<id>`) and by inspecting `manifest.json` and
+  `files/<sha256>` under `userData/worktree-snapshots/<id>/`. (This is separate
+  from `workspaces:restoreDeletedWorktree` below, which recreates a checkout
+  whose folder was deleted outside Aiden while its Git branch still exists.)
 - Free-space admission: `checkCreateCapacity` (strict reserve) before
   `mkdir`+`worktree add`, `checkSnapshotCapacity` (small reserve) before blob
   capture — a nearly-full disk can never block the snapshot that deletion needs.
@@ -46,7 +51,7 @@ P0 (phases 1–9) merged in PR #185. Release acceptance and the explicit product
 - `.worktreeinclude` at the repository root copies only files Git reports as
   ignored AND untracked, with symlink refusal, escape/overwrite rejection, mode
   preservation, and count/byte limits; copied paths are recorded into
-  `provisionedFiles` as the authoritative snapshot/restore set.
+  `provisionedFiles` as the authoritative deletion-time snapshot set.
 
 ## Process-before-files deletion phase (PR pending)
 
@@ -129,5 +134,5 @@ telling the person to restore it from the chat on the Mac.
   and skip visibility; bb [#4905](https://github.com/get-bb/bb/pull/4905)
   informs process ordering. Aiden does not adopt T3's policy allowing
   ignored/untracked files to be silently removed by a sweep.
-- Snapshot-retention GC, Settings/restore UI, `aiden/<name>` branches, base-ref
+- Snapshot-retention GC, any future snapshot restore backend/UI, `aiden/<name>` branches, base-ref
   picker, and filesystem CoW remain separate work.
