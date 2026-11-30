@@ -16,7 +16,7 @@ The scan measures every top-level entry of Aiden's device-local user-data profil
 | Browser data | `Partitions/` (the built-in browser's and Bots' browser profiles), `browser/` (recordings), and the app's own Chromium caches (`Cache/`, `Code Cache/`, `GPUCache/`). | **Clear cache…** |
 | Voice and helper models | `voice-models/`, `parakeet-models/`, `form-fill-model/`. | **Manage ›** opens Settings → Voice. |
 | Bot computers | `bot-computers/`. | **Manage ›** opens Settings → Bot computers. |
-| Saved work from removed worktrees | `worktree-snapshots/`. | None. |
+| Removed worktree snapshots | `worktree-snapshots/` (local deletion-time manifests and provisioned-file blobs, paired with Git `refs/aiden/snapshots/<id>`, kept on disk for manual recovery only; no in-app restore or automatic expiry). | None. |
 | Other app data | Everything else: settings, paired devices, agent runtimes, and Chromium's other top-level files. | None. |
 | Worktrees | `worktrees/`, the managed checkouts Aiden creates per branch. | **Review…** |
 

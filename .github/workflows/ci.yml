@@ -52,12 +52,24 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           FORCE_FULL: ${{ (github.event_name == 'push' || github.event_name == 'merge_group') && 'true' || 'false' }}
         run: node scripts/ci-changes.mjs
+      - name: Restore recorded E2E spec timings
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: test-results/e2e-spec-timings.json
+          key: e2e-spec-timings-v1-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            e2e-spec-timings-v1-${{ github.sha }}-
+            e2e-spec-timings-v1-
+          enableCrossOsArchive: true
       - name: Select reachable tests
         id: selection
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           FORCE_FULL: ${{ (github.event_name == 'push' || github.event_name == 'merge_group') && 'true' || 'false' }}
+          AIDEN_E2E_TIMINGS: test-results/e2e-spec-timings.json
+          AIDEN_E2E_TIMINGS_PLATFORM: darwin
         run: |
           node scripts/ci-select-tests.mjs
           echo "artifact=ci-test-selection-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
@@ -184,8 +196,9 @@ jobs:
           retention-days: 1
 
   # macOS slots are the scarce runner. Pull requests run here only the selected
-  # specs from the spec map's `macos` list, on one runner (skipped when none is
-  # selected); linux-e2e runs every selected spec. Main runs the full suite here.
+  # specs from the spec map's `macos` list, scaling past one runner when their
+  # planned Darwin runtime exceeds 900s (skipped when none is selected);
+  # linux-e2e runs every selected spec. Main runs the full suite here.
   e2e:
     name: Electron E2E (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, build]
@@ -591,6 +604,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
+          set -euo pipefail
           # Parallel test runs print only test names; the failure messages
           # live in the result bundles. A bundle is missing when its step never
           # ran, so each one is optional.
@@ -601,7 +615,7 @@ jobs:
           import json, sys
           for failure in json.load(sys.stdin).get("testFailures", []):
               print("::error title=" + failure.get("testName", "test") + "::" + failure.get("failureText", "").replace("\n", " "))
-          ' || true
+          '
           done
 
       - name: Preserve failed iOS simulator test results
@@ -718,6 +732,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
+          set -euo pipefail
           # Parallel test runs print only test names; the failure messages
           # live in the result bundles. A bundle is missing when its step never
           # ran, so each one is optional.
@@ -728,7 +743,7 @@ jobs:
           import json, sys
           for failure in json.load(sys.stdin).get("testFailures", []):
               print("::error title=" + failure.get("testName", "test") + "::" + failure.get("failureText", "").replace("\n", " "))
-          ' || true
+          '
           done
 
       - name: Preserve failed iOS simulator test results
@@ -1054,7 +1069,25 @@ jobs:
           node scripts/prepare-linux-update-feed.mjs release/linux-distribution "${{ matrix.arch }}" "$(node -p 'require("./package.json").version')"
           sudo apt-get install --yes ./release/linux-distribution/*.deb
           dpkg --verify aiden-agent
-          ! ldd "/opt/Aiden Agent/aiden-agent" | grep -q "not found"
+          for binary in \
+            "/opt/Aiden Agent/aiden-agent" \
+            "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
+            "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
+            "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
+            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
+            "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            ldd_output="$(ldd "$binary")" || {
+              printf '%s\n' "$binary" "$ldd_output" >&2
+              exit 1
+            }
+            if printf '%s\n' "$ldd_output" | grep -q "not found"; then
+              printf '%s\n' "$binary" "$ldd_output" >&2
+              exit 1
+            fi
+          done
           test -f /usr/share/applications/com.sambitcreate.aiden-agent.desktop
           grep -F 'StartupWMClass=com.sambitcreate.aiden-agent' /usr/share/applications/com.sambitcreate.aiden-agent.desktop
           expected_version="$(node -p 'require("./package.json").version')"
@@ -1356,5 +1389,23 @@ jobs:
             test "$rpm_verify_output" = '.M.......    /opt/Aiden Agent/chrome-sandbox'
             test "$(stat -c '%a:%U:%G' '/opt/Aiden Agent/chrome-sandbox')" = '4755:root:root'
           fi
-          ! ldd "/opt/Aiden Agent/aiden-agent" | grep -q "not found"
+          for binary in \
+            "/opt/Aiden Agent/aiden-agent" \
+            "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
+            "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
+            "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
+            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
+            "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            ldd_output="$(ldd "$binary")" || {
+              printf '%s\n' "$binary" "$ldd_output" >&2
+              exit 1
+            }
+            if printf '%s\n' "$ldd_output" | grep -q "not found"; then
+              printf '%s\n' "$binary" "$ldd_output" >&2
+              exit 1
+            fi
+          done
           test "$(aiden-agent --no-sandbox --version)" = "$expected_version"
