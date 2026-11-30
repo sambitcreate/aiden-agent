@@ -67,17 +67,36 @@ test("the store replaces, reads and forgets one Bot's list without touching anot
   assert.equal((await store.list("ada")).length, 1);
 });
 
-test("a store that can't read or save logs it and keeps working from memory", async () => {
+test("a store that can't read starts empty; a change that can't be saved rejects and changes nothing", async () => {
   const logged: string[] = [];
   const store = new BotChatPlaceStore(
     { load: async () => { throw new Error("disk"); }, save: async () => { throw new Error("disk"); } },
     (message) => logged.push(message),
   );
   assert.deepEqual(await store.list("cos"), []);
-  await store.set("cos", [{ workspaceId: "ws-repo", approval: "ask" }]);
+  await assert.rejects(store.set("cos", [{ workspaceId: "ws-repo", approval: "ask" }]), /disk/u);
   await store.flush();
-  assert.deepEqual(await store.list("cos"), [{ workspaceId: "ws-repo", approval: "ask" }]);
+  assert.deepEqual(await store.list("cos"), []);
   assert.equal(logged.length, 2);
+});
+
+test("a removal that couldn't be saved is refused, so a restart can't bring the workspace back unannounced", async () => {
+  let failSave = false;
+  let disk: unknown = { version: 1, bots: { cos: [{ workspaceId: "ws-repo", approval: "always" }] } };
+  const storage = {
+    load: async () => structuredClone(disk),
+    save: async (document: BotChatPlacesDocument) => {
+      if (failSave) throw new Error("disk full");
+      disk = structuredClone(document);
+    },
+  };
+  const store = new BotChatPlaceStore(storage);
+  failSave = true;
+  await assert.rejects(store.set("cos", []), /disk full/u);
+  assert.deepEqual(await store.list("cos"), [{ workspaceId: "ws-repo", approval: "always" }], "the list still shows what is saved");
+  failSave = false;
+  await store.set("cos", []);
+  assert.deepEqual(await new BotChatPlaceStore(storage).list("cos"), [], "after a restart the removal holds");
 });
 
 test("the Profile's view keeps only listed rows that carry an approval", () => {
