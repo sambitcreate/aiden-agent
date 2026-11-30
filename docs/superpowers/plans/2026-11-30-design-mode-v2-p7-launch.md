@@ -2,28 +2,42 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-> **Revision 1 (2026-11-30).** First draft. It plans Phase 7 (launch) of the [design mode v2 spec](../specs/2026-11-23-design-mode-live-app-design.md) (§5.4, §6.10, §6.11, §7, §8, S6, S114). Written against `origin/t3/design-mode-v2-p5c` at `d68d9c161` (local `t3/design-mode-v2-p5c` matches origin at the same commit), which holds Phases 1a–5c as built. Decisions continue from Phase 5c's maximum (`S369`) as `S370`–`S377`.
+> **Revision 1 (2026-11-30).** First draft. Planned Phase 7 (launch) of the [design mode v2 spec](../specs/2026-11-23-design-mode-live-app-design.md) (§5.4, §6.10, §6.11, §7, §8, S6, S114) against `origin/t3/design-mode-v2-p5c` at `d68d9c161` (local `t3/design-mode-v2-p5c` matched origin).
+>
+> **Revision 2 (2026-11-30), after Opus plan review round 1** (`review-p7-plan-r1.md`: 0 blocker, 2 major, 8 minor, 5 nits). Changes:
+> - **M1 (renumbering):** renumbered all Phase 7 decisions to **S380–S387** (leaving S370–S379 for Phase 5c fixes; S370 is already taken on 5c).
+> - **M2 (regression coverage):** widened Task 6 to run the **full** Electron E2E suite in a Cua Space under default env, a kill-switch (`AIDEN_DESIGN_LIVE=0`) pass of the design specs, and the full `macos` spec list plus darwin Meta-modifier shortcut and This Mac checks on the macOS host; added `feature-flags.ts`, `app-network-main.ts`, and `app-frame-switches.ts` to `scripts/ci-e2e-spec-map.json`'s `full` list; corrected Risk 1's claim about `AIDEN_E2E_DESIGN_LIVE_ALL=1`.
+> - **m1 (packaged acceptance):** added a macOS host step building `npm run package` and running `npm run test:design-md:packaged` (default env) and `npm run test:e2e:diagnostics:packaged`.
+> - **m2 (startup timing):** added an N ≥ 5 startup-milestone comparison (`electron-ready` → `renderer-ready` and `startup-reconciled`, live on vs `AIDEN_DESIGN_LIVE=0`) with a stated tolerance, recorded in `As built`.
+> - **m3 (ACP test):** picked option (b) cleanly for `main/services/acp/runtime.test.ts:581` (add a `src/routes/home.tsx` write and assert routes return while `design/*.html` stays excluded).
+> - **m4 (`removedPagePaths`):** deleted `removedPagePaths` (and `shownPagePaths`, `withRemovedPagePaths`, and the `undone` HTML-path save option) under the pre-1.0 rule while verifying tolerant parsing of stored v3 files containing the retired field (S382).
+> - **m5 (no hedges in Task 3):** stated plainly that `workspaceRoot`, `limit`, `paths`, `onRemoved`, `removed`, and `reportRemoved` are dropped from `placeWrittenPagesOnCanvas` and all remaining callers (`entry.ts`, `mock-home.ts`, `llm-client.ts`), and `WrittenPageInspector.removed` / `WrittenPageReport.removed` are deleted from `inspect-note.ts` and `inspect.test.ts`.
+> - **m6 (prompt-cache stability):** added a one-off byte-equality check comparing rebuilt `LIVE_DESIGN_MODE_PROMPT_SECTION` and `LIMITED_DESIGN_MODE_PROMPT_SECTION` against `d68d9c161`, and expanded Risk 2 to note the one-time system-prompt miss on pre-launch design chats.
+> - **m7 (onboarding art):** cut real-word labels in `DesignModeArt` to `/pricing`, `/pricing-v2`, `PlanCard`, `Ask Aiden`, and `Vite · :5173` (token rows drawn as borderless swatch + skeleton bars; `v2` tag removed), dropped the 1px accent outline (soft fill only), and placed the inspector popover so the highlighted element stays uncovered.
+> - **m8 (docs & comment sweep):** added `docs/plans/README.md:70` (the spec's own index row), added the "`AIDEN_EXPERIMENTAL_DESIGN_LIVE` no longer does anything" line to `docs/design-mode.md`, and added a production comment sweep in Task 7.8.
+> - **n1–n5 (nits):** dropped the wrong char counts, kept `guided-setup.spec.ts` to focus/fit/Reduce Motion/no-`<img>`/screenshots, had `onboarding-flow.test.tsx` render `<OnboardingFlow />` with `designLive: false`, documented the two `S383` edge cases (`platform === "other"` and kill-switch art), and fixed Verification ordering (`npm run test` independent of CI hold, `npm run build` before host Playwright, optional darwin `design-live-frames` spot check).
 
 **Goal:** launch design mode v2 (the live app canvas) on by default:
 - **Flag flip to kill switch (`AIDEN_DESIGN_LIVE=0`).** Live apps, `DESIGN.md`, Inspect, save feedback, board tools, tokens & drift, Styles frames, and directions & Adopt are on by default whenever design mode is on. `AIDEN_DESIGN_LIVE=0` (or `false`, `off`, `no`) turns them off as an operational kill switch, mirroring v1's `AIDEN_DESIGN_MODE=0`. The pre-launch `AIDEN_EXPERIMENTAL_DESIGN_LIVE` flag is retired and no longer turns anything on or off.
-- **Remove v1's HTML mockup path.** Delete the v1 `design/*.html` skill method, the v1 prompt bullets (`"v1"` prompt mode), and automatic placement of written/command-created `design/*.html` pages in both flag states (§5.4, S114). Static `file` frames (`Add ▸ File…`, `canvas_place_frame kind: "file"`, file watcher reload, edit-time check reports on placed `file` frames, Tweaks, plain word edits) keep working.
-- **Redraw onboarding.** Update the Design Mode feature-tour bento tile and code-drawn `DesignModeArt` in `renderer/components/onboarding-art/` to show live route frames (`/pricing`, `/pricing-v2`), the live status chip (`Vite · :5173`), and an element inspector popover (`PlanCard`, tokens, `Ask Aiden`), built from the art kit, theme tokens, `mint` tint, skeleton bars, and shared `oa-anim-*` classes only. Adapt the tile copy when `designLive` is off or on platforms without live dev servers; leave onboarding steps 1–2 unchanged (no first-run setup or network calls).
-- **Default-on E2E and packaged acceptance.** Drop `AIDEN_E2E_DESIGN_LIVE_ALL` and `LIVE_ON` so all 12 live E2E specs and `scripts/design-md-packaged-acceptance.mjs` exercise the default-on configuration; convert all kill-switch E2E tests to `LIVE_OFF` (`AIDEN_DESIGN_LIVE=0`); delete the retired v1 HTML auto-placement E2E test; cover the redrawn onboarding tile in `guided-setup.spec.ts`.
-- **Final docs pass.** Remove experimental flags and build-phase scaffolding from `docs/design-mode.md`, `README.md`, `PRODUCT.md`, `docs/keyboard.md`, `docs/analytics.md`, `docs/linux.md`, `docs/README.md`, `docs/plans/README.md`, the spec, and `.memory/design-mode.md`, matching `hostPlatformCapabilities().backgroundJobs` (`darwin || linux`) and `studioCapabilities()`.
+- **Remove v1's HTML mockup path.** Delete the v1 `design/*.html` skill method, the v1 prompt bullets (`"v1"` prompt mode), automatic placement of written/command-created `design/*.html` pages, `WrittenPageInspector.removed`, and the now-write-only `removedPagePaths` / `undone` HTML-path bookkeeping in both flag states (§5.4, S114). Static `file` frames (`Add ▸ File…`, `canvas_place_frame kind: "file"`, file watcher reload, edit-time check reports on placed `file` frames, Tweaks, plain word edits) keep working.
+- **Redraw onboarding.** Update the Design Mode feature-tour bento tile and code-drawn `DesignModeArt` in `renderer/components/onboarding-art/` to show live route frames (`/pricing`, `/pricing-v2`), the live status chip (`Vite · :5173`), and an element inspector popover (`PlanCard`, borderless colour swatch + skeleton bars, `Ask Aiden`) positioned so it never covers the inspected element, built from the art kit, theme tokens, `mint` tint, skeleton bars, no coloured outlines, and shared `oa-anim-*` classes only. Adapt the tile copy when `designLive` is off or on platforms without live dev servers; leave onboarding steps 1–2 unchanged (no first-run setup or network calls).
+- **Default-on E2E, full regression, startup timing, and packaged acceptance.** Drop `AIDEN_E2E_DESIGN_LIVE_ALL` and `LIVE_ON` so all 12 live E2E specs and `scripts/design-md-packaged-acceptance.mjs` exercise the default-on configuration; convert all kill-switch E2E tests to `LIVE_OFF` (`AIDEN_DESIGN_LIVE=0`); delete the retired v1 HTML auto-placement E2E test; run the full Electron E2E suite in a Cua Space, a kill-switch design pass, the darwin host specs, packaged acceptance (`test:design-md:packaged` and `test:e2e:diagnostics:packaged`), and an N ≥ 5 startup-timing comparison.
+- **Final docs and comment pass.** Remove experimental flags and build-phase scaffolding from `docs/design-mode.md`, `README.md`, `PRODUCT.md`, `docs/keyboard.md`, `docs/analytics.md`, `docs/linux.md`, `docs/README.md`, `docs/plans/README.md` (both the Phase 7 row and the spec row at line 70), the spec, `.memory/design-mode.md`, and stale production code comments, matching `hostPlatformCapabilities().backgroundJobs` (`darwin || linux`) and `studioCapabilities()`.
 
 **Architecture:**
 - **Feature flags:** `main/services/studio/feature-flags.ts` replaces `DESIGN_LIVE_FEATURE_FLAG` / `designFlagOn` with `DESIGN_LIVE_KILL_SWITCH = "AIDEN_DESIGN_LIVE"` (`designModeEnabled(env) && !flagOff(env, DESIGN_LIVE_KILL_SWITCH)`). `renderer/lib/app-capabilities.tsx` updates its comment only (`AppCapabilities.designLive` stays).
-- **Skill, prompt, and written-file routing (main):**
+- **Skill, prompt, written-file routing, and retired `removedPagePaths` cleanup (main + shared + renderer):**
   - `main/services/design-canvas/skill.ts`: collapses to one `AIDEN_DESIGN_SKILL` (v2 text); deletes `HTML_METHOD`, `COMMENTS_ARRIVE`, `AIDEN_DESIGN_SKILL_LIVE`, `aidenDesignSkill`, and the `GENERATIVE_UI_HOST_LIBS` import; `designCanvasSkills({ designMode })`.
-  - `main/services/design-canvas/canvas-tools.ts`: deletes v1 `DESIGN_MODE_PROMPT_SECTION`, `flagOnSection`, and `"v1"` from `DesignPromptMode` (`"live" | "limited"`, default `"limited"`).
-  - `main/services/design-canvas/design-md/turn.ts`: simplifies `withDesignModeSection(messages, text, now)` to `latest === text` check so stored pre-launch v1 sections upgrade once and subsequent matching turns keep the prompt cache byte-identical.
-  - `main/services/design-canvas/written-pages.ts`, `entry.ts`, `mock-home.ts`, `main/services/llm-client.ts`: removes HTML page auto-placement (`placeWrittenPageFrames`, `createDesignPageScanner`, `scanDesignPages`, `changedDesignPages`, `readDesignWidthHint`, `inferDesignWidth`, `isShowablePage`, `placeWrittenPage`, `commandPages`, `DESIGN_PAGE_COMMAND_TOOLS`, `paths`/`onRemoved` on `placeWrittenPagesOnCanvas`, rule 2 in `entryPlacement`); keeps `writtenPagePath`, `isDesignHtmlPath` (renamed from `isAutoPlacedPagePath`), `routeWrittenFile({ inspectPage?, placeRoute? })`, `writtenPageInspector`, and route auto-placement.
+  - `main/services/design-canvas/canvas-tools.ts`: deletes v1 `DESIGN_MODE_PROMPT_SECTION`, `flagOnSection`, `DESIGN_MD_BULLET_PREFIX`, and `"v1"` from `DesignPromptMode` (`"live" | "limited"`, default `"limited"`), keeping the rebuilt live and limited sections byte-identical to `d68d9c161`.
+  - `main/services/design-canvas/design-md/turn.ts`: simplifies `withDesignModeSection(messages, text, now)` to `latest === text` so stored pre-launch v1 sections upgrade once and subsequent matching turns keep the prompt cache byte-identical.
+  - `main/services/design-canvas/written-pages.ts`, `entry.ts`, `mock-home.ts`, `inspect-note.ts`, `main/services/llm-client.ts`: removes HTML page auto-placement (`placeWrittenPageFrames`, `createDesignPageScanner`, `scanDesignPages`, `changedDesignPages`, `readDesignWidthHint`, `inferDesignWidth`, `isShowablePage`, `placeWrittenPage`, `commandPages`, `DESIGN_PAGE_COMMAND_TOOLS`, `paths`/`workspaceRoot`/`limit`/`onRemoved` on `placeWrittenPagesOnCanvas`, rule 2 in `entryPlacement`, `WrittenPageInspector.removed` / `WrittenPageReport.removed`); keeps `writtenPagePath`, `isDesignHtmlPath` (renamed from `isAutoPlacedPagePath`), `routeWrittenFile({ inspectPage?, placeRoute? })`, `writtenPageInspector`, and route auto-placement.
+  - `renderer/shared/design-canvas/schema.ts`, `main/services/design-canvas/store.ts`, `main/handlers/design-canvas.ts`, `renderer/design/use-design-canvas.ts`: deletes dead `removedPagePaths`, `shownPagePaths`, `withRemovedPagePaths`, and the `undone` HTML-path save option while keeping `parseDesignCanvas` tolerant of stored v3 files that still contain `removedPagePaths` (dropping the field on next save, no schema version bump).
 - **Onboarding (renderer):**
-  - `renderer/components/onboarding-art/create-art.tsx` & `create-art.css`: redraws `DesignModeArt` with live route frames and inspector popover.
+  - `renderer/components/onboarding-art/create-art.tsx` & `create-art.css`: redraws `DesignModeArt` with live route frames and an unobstructed inspector popover.
   - `renderer/components/onboarding-feature-gallery.tsx`, `renderer/lib/onboarding-provider.ts`, `renderer/components/onboarding-flow.tsx`: updates the Design Mode tile description and threads `capabilities.designLive` into `visibleOnboardingFeatures` for the non-live fallback copy.
-- **E2E, acceptance, and docs:** updates the 12 live E2E specs, `design-canvas.spec.ts`, `guided-setup.spec.ts`, `fixtures.ts`, `design-live-helpers.ts`, `scripts/design-md-packaged-acceptance.mjs`, `scripts/ci-e2e-spec-map.json`, and all user-facing docs.
+- **E2E, acceptance, CI map, and docs:** updates the 12 live E2E specs, `design-canvas.spec.ts`, `guided-setup.spec.ts`, `fixtures.ts`, `design-live-helpers.ts`, `scripts/design-md-packaged-acceptance.mjs`, `scripts/ci-e2e-spec-map.json`, production code comments, and all user-facing docs.
 
-**Tech Stack:** Electron 43.8.4, React 19.2.7, TypeScript, `tsx --test`, `@testing-library/react`, happy-dom, Playwright Electron in a Cua Space (`npm run test:e2e:space`) and macOS host for darwin paths.
+**Tech Stack:** Electron 43.8.4, React 19.2.7, TypeScript, `tsx --test`, `@testing-library/react`, happy-dom, Playwright Electron in a Cua Space (`npm run test:e2e:space`) and macOS host for darwin paths and packaged acceptance.
 
 **Spec:** [`docs/superpowers/specs/2026-11-23-design-mode-live-app-design.md`](../specs/2026-11-23-design-mode-live-app-design.md). This plan uses:
 - §5.4 (removing the v1 mockup path while keeping `file` frames);
@@ -36,32 +50,32 @@
 **Earlier plans:** [1a](2026-11-23-design-mode-v2-p1a-workspace-canvas.md) through [5c](2026-11-29-design-mode-v2-p5c-directions-adopt.md). Precedent for v1 launch: commit `56c067cb7` ("Design mode: launch, on by default").
 
 **Stacking:**
-- The branch is `t3/design-mode-v2-p7`, created from `origin/t3/design-mode-v2-p5c` (`d68d9c161`; local `t3/design-mode-v2-p5c` is at the same commit).
-- If `origin/t3/design-mode-v2-p5c` moves during review, merge it into `t3/design-mode-v2-p7` before each build wave (never rebase); resolve conflicts in `package.json`, `scripts/ci-test-registry.json`, `scripts/ci-e2e-spec-map.json`, and `docs/plans/README.md` by union.
-- **Operational constraint during planning:** do not `git push`, open PRs, or trigger CI while shared CI runners are running a release; commit locally only until cleared to publish.
+- The branch is `t3/design-mode-v2-p7`, created from `origin/t3/design-mode-v2-p5c` (`d68d9c161`; local `t3/design-mode-v2-p5c` matched origin at branch creation).
+- Phase 5c is still taking review fixes (S370 is already taken there, and S370–S379 are reserved for 5c). Merge `origin/t3/design-mode-v2-p5c` into `t3/design-mode-v2-p7` before each build wave (never rebase); resolve conflicts in `package.json`, `scripts/ci-test-registry.json`, `scripts/ci-e2e-spec-map.json`, and `docs/plans/README.md` by union.
+- **Operational constraint during the release hold:** do not `git push`, open PRs, or trigger/rerun hosted CI while the shared CI runners are running a release; commit locally only until cleared to publish.
 
 ---
 
 ## Scope
 
 **In (Phase 7):**
-- Flip `designLiveEnabled()` to on by default with kill switch `AIDEN_DESIGN_LIVE=0` (`0`, `false`, `off`, `no`), retiring `AIDEN_EXPERIMENTAL_DESIGN_LIVE` as a no-op (S370).
-- Delete the v1 HTML mockup skill (`HTML_METHOD`, `AIDEN_DESIGN_SKILL_LIVE`, `aidenDesignSkill`), v1 prompt bullets (`DESIGN_MODE_PROMPT_SECTION`, `"v1"` mode), and simplify `withDesignModeSection` (S371).
-- Delete v1 HTML page auto-placement (`placeWrittenPageFrames`, `createDesignPageScanner`, `scanDesignPages`, `changedDesignPages`, `readDesignWidthHint`, `inferDesignWidth`, `isShowablePage`, `placeWrittenPage`, `commandPages`, `DESIGN_PAGE_COMMAND_TOOLS`), while keeping manually placed `file` frames and their edit-time `writtenPageInspector` checks (S372).
-- Redraw the onboarding feature-tour Design Mode tile and `DesignModeArt` for live route frames + inspector popover, with `designLive` / platform-aware description fallback (S373).
-- Remove experimental annotations from `docs/analytics.md` (no new analytics event; S374).
-- Update E2E specs, `fixtures.ts`, `design-live-helpers.ts`, `scripts/design-md-packaged-acceptance.mjs`, and `scripts/ci-e2e-spec-map.json` for default-on live apps and `AIDEN_DESIGN_LIVE=0` kill-switch verification (S375).
-- Final user-facing docs pass (`docs/design-mode.md`, `README.md`, `PRODUCT.md`, `docs/keyboard.md`, `docs/linux.md`, `docs/README.md`, `docs/plans/README.md`), spec Phase 7 amendments, and `.memory/design-mode.md` (S376).
-- Verification that desktop-only boundaries, CLI, non-design E2E, and darwin guided-setup remain green with live apps on by default (S377).
+- Flip `designLiveEnabled()` to on by default with kill switch `AIDEN_DESIGN_LIVE=0` (`0`, `false`, `off`, `no`), retiring `AIDEN_EXPERIMENTAL_DESIGN_LIVE` as a no-op (S380).
+- Delete the v1 HTML mockup skill (`HTML_METHOD`, `AIDEN_DESIGN_SKILL_LIVE`, `aidenDesignSkill`), v1 prompt bullets (`DESIGN_MODE_PROMPT_SECTION`, `"v1"` mode), and simplify `withDesignModeSection` while preserving byte equality of the rebuilt live and limited sections (S381).
+- Delete v1 HTML page auto-placement (`placeWrittenPageFrames`, `createDesignPageScanner`, `scanDesignPages`, `changedDesignPages`, `readDesignWidthHint`, `inferDesignWidth`, `isShowablePage`, `placeWrittenPage`, `commandPages`, `DESIGN_PAGE_COMMAND_TOOLS`), `WrittenPageInspector.removed` / `WrittenPageReport.removed`, and write-only `removedPagePaths` / `shownPagePaths` / `withRemovedPagePaths` / `undone` HTML-path save option (with tolerant v3 parsing), while keeping manually placed `file` frames and their edit-time `writtenPageInspector` checks (S382).
+- Redraw the onboarding feature-tour Design Mode tile and `DesignModeArt` for live route frames + unobstructed inspector popover, with `designLive` / platform-aware description fallback (S383).
+- Remove experimental annotations from `docs/analytics.md` (no new analytics event; S384).
+- Update E2E specs, `fixtures.ts`, `design-live-helpers.ts`, `scripts/design-md-packaged-acceptance.mjs`, and `scripts/ci-e2e-spec-map.json` (including `full` triggers for launch-wide gates) for default-on live apps and `AIDEN_DESIGN_LIVE=0` kill-switch verification (S385).
+- Full Electron E2E regression in a Cua Space under default env, kill-switch design pass, darwin host specs, packaged acceptance (`test:design-md:packaged` and `test:e2e:diagnostics:packaged`), and N ≥ 5 startup-timing measurement (S385, S387).
+- Final user-facing docs pass (`docs/design-mode.md`, `README.md`, `PRODUCT.md`, `docs/keyboard.md`, `docs/linux.md`, `docs/README.md`, `docs/plans/README.md` including line 70's spec row), stale production comment sweep, spec Phase 7 amendments, and `.memory/design-mode.md` (S386).
 
 **Not in Phase 7:**
-- **Removing the `designLive` capability/plumbing across all 40+ files.** Keeping `AIDEN_DESIGN_LIVE=0` preserves emergency rollback, graceful degradation for stored `app`/`styles` frames, and bounded PR size (M per §8) (S370).
-- **Schema v4 or dropping `removedPagePaths` from `schema.ts`.** Existing v3 canvas files stay readable and untouched without schema churn (S372).
+- **Removing the `designLive` capability/plumbing across all 40+ files.** Keeping `AIDEN_DESIGN_LIVE=0` preserves emergency rollback for process-wide startup effects (Blink switch, default-session subscribers, fail-closed frameless cancel), graceful degradation for stored `app`/`styles` frames, and bounded PR size (M per §8) (S380).
+- **Schema v4 bump.** Deleting `removedPagePaths` needs no schema version bump because `parseDesignCanvas` already ignores unknown top-level keys (S382).
 - **Removing static `file` frames, `aiden-design:`, `DesignFileWatcher`, `Tweaks`, or `canvas_inspect`.** Explicitly kept by §5.4.
-- **Changes to onboarding steps 1–2 (`profile`, `provider`).** Design mode v2 adds no first-run setup and makes zero network calls during onboarding (S373).
-- **New analytics events.** All eight v2 events shipped in their respective phases per §6.10 (S374).
+- **Changes to onboarding steps 1–2 (`profile`, `provider`).** Design mode v2 adds no first-run setup and makes zero network calls during onboarding (S383).
+- **New analytics events.** All eight v2 events shipped in their respective phases per §6.10 (S384).
 - **Phase 6 (Component cards `*.canvas.tsx`).** Independent spike and spec, last in §8.
-- **Remote protocol, iOS, Android, or `aiden serve` CLI changes.** Design mode remains desktop-only and out of the Remote projection (S377).
+- **Remote protocol, iOS, Android, or `aiden serve` CLI changes.** Design mode remains desktop-only and out of the Remote projection (S387).
 - **Fixing 5c's non-blocking toast-stacking follow-up** (4b save toast stacking on Adopt/Trash/⌘D toasts). Separate follow-up outside launch scope.
 
 ---
@@ -89,33 +103,36 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
 | Flag tests | `feature-flags.test.ts` tests `OLD_DESIGN_MODE_FLAG` as a retired no-op and `DESIGN_LIVE_FEATURE_FLAG` as opt-in | `main/services/studio/feature-flags.test.ts:14-120` |
 | Renderer capabilities | `AppCapabilities.designLive` JSDoc cites `AIDEN_EXPERIMENTAL_DESIGN_LIVE` | `renderer/lib/app-capabilities.tsx:34-37` |
 | Host platform | `hostPlatformCapabilities()` has `backgroundJobs: darwin \|\| platform === "linux"`; `DesignAppServers.available()` checks `platform !== "win32" && enabled()` | `main/services/host-platform-capabilities.ts:55-81`; `main/services/design-canvas/app-server/app-server-main.ts:1080-1082` |
-| Startup wiring | `main/index.ts` reads `designLiveEnabled()` for `applyDesignLiveSwitches`, `setUnavailableCommandCapabilities`, `installMainWindowConsole`, `installMainWindowNavigation`, `installAppBridge`, `installAppNetwork` | `main/index.ts:285-292,1985-2009,2484-2503` |
+| Startup wiring & milestones | `main/index.ts` reads `designLiveEnabled()` for `applyDesignLiveSwitches`, `setUnavailableCommandCapabilities`, `installMainWindowConsole`, `installMainWindowNavigation`, `installAppBridge`, `installAppNetwork`; writes `electron-ready` (`:2509`), `renderer-ready` (`:1915`), and `startup-reconciled` (`:3071`) to `<userData>/logs/aiden.log` | `main/index.ts:285-292,1915,1985-2009,2484-2509,3071` |
 | Design skill | `skill.ts` defines `HTML_METHOD` (`COMMENTS_ARRIVE`, `GENERATIVE_UI_HOST_LIBS`), `AIDEN_DESIGN_SKILL` (v1), `AIDEN_DESIGN_SKILL_LIVE` (v2), `aidenDesignSkill(live)`, `designCanvasSkills({ designMode, designLive })`. Only caller: `skill-registry-main.ts:22` | `main/services/design-canvas/skill.ts:1-165`; `main/services/skill-registry-main.ts:11-23` |
-| Design prompt | `canvas-tools.ts` defines v1 `DESIGN_MODE_PROMPT_SECTION`, `flagOnSection`, `LIVE_DESIGN_MODE_PROMPT_SECTION`, `LIMITED_DESIGN_MODE_PROMPT_SECTION`, `DesignPromptMode = "v1" \| "live" \| "limited"`, `designModePromptSection(designMd, mode = "v1")` | `main/services/design-canvas/canvas-tools.ts:261-346` |
+| Design prompt | `canvas-tools.ts` defines v1 `DESIGN_MODE_PROMPT_SECTION`, `flagOnSection`, `DESIGN_MD_BULLET_PREFIX`, `LIVE_DESIGN_MODE_PROMPT_SECTION`, `LIMITED_DESIGN_MODE_PROMPT_SECTION`, `DesignPromptMode = "v1" \| "live" \| "limited"`, `designModePromptSection(designMd, mode = "v1")` | `main/services/design-canvas/canvas-tools.ts:261-346` |
 | Section patching | `withDesignModeSection(messages, text, now, { live })` keeps an arbitrary older non-flag-on section when `live: false`, checking `DESIGN_MD_BULLET_PREFIX` / `LIVE_APP_PROMPT_MARKER` / `LIMITED_APP_PROMPT_MARKER` | `main/services/design-canvas/design-md/turn.ts:192-215` |
-| Written pages & entry | `written-pages.ts` still exports v1 HTML auto-placement (`placeWrittenPageFrames`, `createDesignPageScanner`, `scanDesignPages`, `changedDesignPages`, `inferDesignWidth`, `readDesignWidthHint`, `isShowablePage`, `DESIGN_WIDTH_HINT_BYTES`, `DESIGN_PAGE_SCAN_LIMITS`, `DESIGN_PAGE_CLOCK_SLACK_MS`) alongside route placement (`createWrittenRouteTurn`, `placeWrittenAppRoutes`, `placeWrittenPagesOnCanvas`). `entry.ts:62` returns HTML `paths` when `!live`. `mock-home.ts:54` passes `paths: []` | `main/services/design-canvas/written-pages.ts:60-360,568-951`; `main/services/design-canvas/entry.ts:55-95`; `main/services/design-canvas/mock-home.ts:51-64` |
-| Turn wiring | `llm-client.ts` wires `designPromptMode` (`"v1"` when `!designLive`), `placeWrittenPage` + `pageScanner` + `commandPages` + `DESIGN_PAGE_COMMAND_TOOLS` when `!designLive`, and `inspectWrittenPage` only when `designLive` | `main/services/llm-client.ts:668,3110-3116,3360-3512,3571-3574,6487,6548-6556,7033-7039` |
-| ACP tests | `acp/runtime.test.ts:581` calls `pagesWrittenInChat([{ timeline }])` (default `includeHtmlPages: true`); `acp/generation-host.test.ts:256` calls `writtenPagePath` | `main/services/acp/runtime.test.ts:570-585`; `main/services/acp/generation-host.test.ts:252-258` |
+| Written pages, entry & inspect note | `written-pages.ts` exports v1 HTML auto-placement (`placeWrittenPageFrames`, `createDesignPageScanner`, `scanDesignPages`, `changedDesignPages`, `inferDesignWidth`, `readDesignWidthHint`, `isShowablePage`, `DESIGN_WIDTH_HINT_BYTES`, `DESIGN_PAGE_SCAN_LIMITS`, `DESIGN_PAGE_CLOCK_SLACK_MS`) alongside route placement (`createWrittenRouteTurn`, `placeWrittenAppRoutes`, `placeWrittenPagesOnCanvas`). `workspaceRoot` and `limit` inside `placeWrittenPagesOnCanvas` feed only HTML resolution; `onRemoved` feeds only `WrittenPageInspector.removed` (`inspect-note.ts:38,43-52,96,137-141`). `entry.ts:62` returns HTML `paths` when `!live`. `mock-home.ts:54` passes `paths: []` | `main/services/design-canvas/written-pages.ts:60-360,568-951`; `main/services/design-canvas/entry.ts:55-95`; `main/services/design-canvas/mock-home.ts:51-64`; `main/services/design-canvas/inspect-note.ts:30-141` |
+| `removedPagePaths` | `schema.ts:284,313,533-535,550,558-581` parses/maintains `removedPagePaths`; `store.ts:191,236,547` runs `withRemovedPagePaths`; `handlers/design-canvas.ts:461-477` parses `saveOptions.undone`; `use-design-canvas.ts:38,460,1159` tracks `shownPagePaths` and sends `undone`. Only readers are `written-pages.ts:325,700` | `renderer/shared/design-canvas/schema.ts`; `main/services/design-canvas/store.ts`; `main/handlers/design-canvas.ts`; `renderer/design/use-design-canvas.ts` |
+| Turn wiring | `llm-client.ts` wires `designPromptMode` (`"v1"` when `!designLive`), `placeWrittenPage` + `pageScanner` + `commandPages` + `DESIGN_PAGE_COMMAND_TOOLS` when `!designLive`, and `inspectWrittenPage` only when `designLive` | `main/services/llm-client.ts:668,3110-3116,3346,3360-3512,3571-3574,6487,6548-6556,7033-7039` |
+| ACP tests | `acp/runtime.test.ts:570-585` writes `design/home.html` and `design/about.html` and calls `pagesWrittenInChat([{ timeline }])`; `acp/generation-host.test.ts:256` calls `writtenPagePath` | `main/services/acp/runtime.test.ts:570-585`; `main/services/acp/generation-host.test.ts:252-258` |
 | Prefix stability test | `prompt-prefix-stability.test.ts:1425-1444` mutates `process.env[DESIGN_LIVE_FEATURE_FLAG] = "1"` and calls `designModePromptSection(designLiveEnabled(), ...)` | `main/services/prompt-prefix-stability.test.ts:54,1412-1474` |
 | Onboarding tile & art | `onboarding-feature-gallery.tsx:127-134` describes v1 pages & comments; `DesignModeArt` in `create-art.tsx:607-641` + `create-art.css:267-342` draws `hero.html` with a comment pin and tray (`mint` tint in `feature-art.tsx:71`). `onboarding-provider.ts:69-74` checks `designMode` only; `onboarding-flow.tsx:126-135` passes `designMode` | `renderer/components/onboarding-feature-gallery.tsx:127-134`; `renderer/components/onboarding-art/create-art.tsx:605-641`; `renderer/components/onboarding-art/create-art.css:267-342`; `renderer/lib/onboarding-provider.ts:65-96` |
 | Analytics | All 8 v2 events exist in `analytics-events.ts` and `analytics-feature-reports.test.ts`. `docs/analytics.md:57-61` still mark 5 of them `Experimental (AIDEN_EXPERIMENTAL_DESIGN_LIVE).` | `main/services/analytics/analytics-events.ts:90-127`; `docs/analytics.md:50-61` |
-| E2E & acceptance | `fixtures.ts:1207` handles `AIDEN_E2E_DESIGN_LIVE_ALL`; `design-live-helpers.ts:26` exports `LIVE_ON`; 12 live specs pass `LIVE_ON` or `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1"`; 8 flag-off tests pass `{}` or `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "0"`; `design-mock-app.spec.ts:379` tests v1 HTML auto-placement when off; `design-canvas.spec.ts:1527` tests v1 HTML auto-placement; `scripts/design-md-packaged-acceptance.mjs:87` sets `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1"` | `tests/e2e/fixtures.ts:1207`; `tests/e2e/design-live-helpers.ts:26`; `tests/e2e/design-*.spec.ts`; `scripts/design-md-packaged-acceptance.mjs:87` |
-| Docs | `docs/design-mode.md`, `PRODUCT.md:71`, `README.md:55`, `docs/keyboard.md:89-129`, `docs/linux.md:80-84`, `docs/README.md:20-21` describe v1 HTML auto-placement as default and v2 as experimental behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE` | Verified in all 6 files |
+| E2E, CI map & packaged scripts | `fixtures.ts:1207` handles `AIDEN_E2E_DESIGN_LIVE_ALL`; `design-live-helpers.ts:26` exports `LIVE_ON`; 12 live specs pass `LIVE_ON` or `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1"`; 8 flag-off tests pass `{}` or `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "0"`; `design-mock-app.spec.ts:379` tests v1 HTML auto-placement when off; `design-canvas.spec.ts:1527` tests v1 HTML auto-placement; `scripts/design-md-packaged-acceptance.mjs:87` sets `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1"`; both packaged acceptance scripts accept an `.app` path arg (from `npm run package` → `release/development/mac-arm64/Aiden Agent.app`); `ci-e2e-spec-map.json` has `macos` list (`:3-13`) and `full` list (`:14-38`) | `tests/e2e/fixtures.ts:1207`; `tests/e2e/design-live-helpers.ts:26`; `tests/e2e/design-*.spec.ts`; `scripts/design-md-packaged-acceptance.mjs:62,87`; `scripts/run-packaged-diagnostics-acceptance.mjs:99`; `scripts/ci-e2e-spec-map.json:1-38` |
+| Docs | `docs/design-mode.md`, `PRODUCT.md:71`, `README.md:55`, `docs/keyboard.md:89-129`, `docs/linux.md:80-84`, `docs/README.md:20-21`, `docs/plans/README.md:70` describe v1 HTML auto-placement as default and v2 as experimental behind `AIDEN_EXPERIMENTAL_DESIGN_LIVE` | Verified in all 7 files |
 
 ---
 
-## Decisions (S370–S377)
+## Decisions (S380–S387)
+
+Numbers S370–S379 are left free for Phase 5c fixes (S370 is already taken there). Phase 7 decisions start at **S380**.
 
 | # | Decision | Spec ref |
 |---|---|---|
-| **S370** | **Launch flag becomes kill switch `AIDEN_DESIGN_LIVE=0`; `AIDEN_EXPERIMENTAL_DESIGN_LIVE` is retired.** `main/services/studio/feature-flags.ts` replaces `DESIGN_LIVE_FEATURE_FLAG` and `designFlagOn` with `DESIGN_LIVE_KILL_SWITCH = "AIDEN_DESIGN_LIVE"`. `designLiveEnabled(env = process.env)` returns `designModeEnabled(env) && !flagOff(env, DESIGN_LIVE_KILL_SWITCH)` (mirroring `AIDEN_DESIGN_MODE=0`). `AIDEN_EXPERIMENTAL_DESIGN_LIVE` is ignored (`0` and `1` both have no effect). Keeping `designLive` behind an emergency kill switch preserves graceful degradation (`"Live apps are off"`, stored `app`/`styles` frames intact, `unavailable` IPCs, no startup Chromium switch or default-session hooks) and keeps Phase 7 size M. | §8, S6 |
-| **S371** | **Remove v1 HTML mockup skill and prompt paths in both flag states.** Delete `HTML_METHOD`, `COMMENTS_ARRIVE`, the unused `GENERATIVE_UI_HOST_LIBS` import, `AIDEN_DESIGN_SKILL_LIVE`, and `aidenDesignSkill` from `skill.ts`, promoting the v2 text to `AIDEN_DESIGN_SKILL` (`designCanvasSkills({ designMode })`). Delete v1 `DESIGN_MODE_PROMPT_SECTION`, `flagOnSection`, `DESIGN_MD_BULLET_PREFIX`, and `"v1"` from `DesignPromptMode` (`"live" \| "limited"`, default `"limited"`). Simplify `withDesignModeSection(messages, text, now)` to compare `latest === text` so pre-launch chats with stored v1 sections upgrade once while unchanged turns keep the prompt cache byte-identical. Under `AIDEN_DESIGN_LIVE=0` or without `design_app`, turns get `LIMITED_DESIGN_MODE_PROMPT_SECTION`. | §5.4, S114 |
-| **S372** | **Remove v1 HTML page auto-placement; keep static `file` frames and their edit checks.** Delete `placeWrittenPageFrames`, `createDesignPageScanner`, `scanDesignPages`, `changedDesignPages`, `readDesignWidthHint`, `inferDesignWidth`, `isShowablePage`, `DESIGN_WIDTH_HINT_BYTES`, `DESIGN_PAGE_SCAN_LIMITS`, `DESIGN_PAGE_CLOCK_SLACK_MS`, `DesignPageStamps`, `paths`/`onRemoved` on `placeWrittenPagesOnCanvas`, rule 2 in `entryPlacement`, `placeWrittenPage`, `pageScanner`, `commandPages`, and `DESIGN_PAGE_COMMAND_TOOLS`. Rename `isAutoPlacedPagePath` → `isDesignHtmlPath` (kept alongside `writtenPagePath` so `routeWrittenFile({ inspectPage, placeRoute })` still inspects manually placed `file` frames on edit in both flag states and never mistakes `design/*.html` for an app route). Simplify `pagesWrittenInChat(messages, isRouteFile)` to routes only; `createDesignEntry` without `live` claims and focuses the chat's page without placing files. Leave `removedPagePaths` in `schema.ts` untouched (no v4 migration or stored-canvas break). | §5.4, S114 |
-| **S373** | **Redraw the onboarding Design Mode tile and `DesignModeArt` for live route frames and the inspector popover.** `DesignModeArt` keeps the `mint` Bot avatar tint and `ArtProps` signature, and draws a dot-grid canvas with a toolbar (`ScanSearch` Inspect selected), live status chip (`Vite · :5173` with `--status-green` dot), two live route frames (`/pricing` with a highlighted target element and `/pricing-v2` with `v2` label and distinct skeleton layout), and a raised floating inspector popover (`PlanCard`, `16px · spacing.md`, borderless colour swatch + `colors.primary`, `Ask Aiden` `ArtButton`). Zero `<img>`, zero `<button>`, zero brain icons, zero decorative borders, `oa-anim-*` classes only (`oa-anim-pop`, `oa-anim-press`) so Reduce Motion holds a complete still pose. Update the tile description (≤ 210 chars for narrow-width fit); pass `designLive` through `visibleOnboardingFeatures` so `AIDEN_DESIGN_LIVE=0` or `platform === "other"` shows a non-live description while `designMode === false` hides the tile. Onboarding steps 1–2 need no changes (no first-run setup, no network calls). | §6.11, AGENTS.md |
-| **S374** | **No new analytics event in Phase 7; remove experimental tags from `docs/analytics.md`.** All eight v2 events (`design_md_linted`, `design_md_drafted`, `design_app_started`, `design_app_frame_added`, `design_app_scaffolded`, `design_point_used`, `design_drift_checked`, `design_direction_adopted`) already live in `analytics-events.ts` with tests. Strip `Experimental (AIDEN_EXPERIMENTAL_DESIGN_LIVE).` from lines 57–61 of `docs/analytics.md`. | §6.10 |
-| **S375** | **Default-on E2E and packaged acceptance; kill-switch tests use `LIVE_OFF`.** Remove `AIDEN_E2E_DESIGN_LIVE_ALL` from `tests/e2e/fixtures.ts`, replace `LIVE_ON` with `LIVE_OFF = { AIDEN_DESIGN_LIVE: "0" }` in `tests/e2e/design-live-helpers.ts`, remove `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1"` from all 12 live E2E specs and `scripts/design-md-packaged-acceptance.mjs`, switch all 8 kill-switch E2E checks to `LIVE_OFF` (and `design-live-styles.spec.ts:820` to default `{}`), update `design-mock-app.spec.ts` Test F to assert no `design/` auto-placement under `LIVE_OFF`, delete the retired v1 auto-placement test in `design-canvas.spec.ts:1527–1598`, and extend `guided-setup.spec.ts` to verify the redrawn Design Mode tile at 1000/600/390 px under Reduce Motion. Add `renderer/lib/onboarding-provider` to `guided-setup.spec.ts` in `scripts/ci-e2e-spec-map.json`. | §7 |
-| **S376** | **Final user-facing docs pass aligned with host capabilities.** Rewrite `docs/design-mode.md` lead and headings (`## DESIGN.md`, `## Live apps`, `#designmd` / `#live-apps` anchors), remove experimental/phase-history framing, keep `.aiden/canvas.json`, localhost-only rules and known limits clear; update `README.md`, `PRODUCT.md`, `docs/keyboard.md`, `docs/linux.md` (remove "experimental", add Adopt to `gio`), `docs/README.md`, `docs/plans/README.md`, the spec header + Phase 7 amendments, and `.memory/design-mode.md`. Platform claims match `hostPlatformCapabilities().backgroundJobs` (`darwin \|\| linux`) and `studioCapabilities()`. | §6.11, AGENTS.md |
-| **S377** | **Desktop-only boundary, no new network calls, no new test files.** Zero edits to `protocol/`, `main/services/aiden-remote*`, `visible-chat-projection.ts`, `ios/`, `android/`, or `packages/cli/src`. All new coverage extends existing test files already registered in `package.json` and `scripts/ci-test-registry.json`. Verify non-design E2E (`accessibility`, `studio-foundation`, `browser`, `design-mode`, `design-canvas`, `design-containment`) under default-on live apps so startup switches and default-session network/permission hooks cause zero regressions. | §3, §4, S5 |
+| **S380** | **Launch flag becomes kill switch `AIDEN_DESIGN_LIVE=0`; `AIDEN_EXPERIMENTAL_DESIGN_LIVE` is retired.** `main/services/studio/feature-flags.ts` replaces `DESIGN_LIVE_FEATURE_FLAG` and `designFlagOn` with `DESIGN_LIVE_KILL_SWITCH = "AIDEN_DESIGN_LIVE"`. `designLiveEnabled(env = process.env)` returns `designModeEnabled(env) && !flagOff(env, DESIGN_LIVE_KILL_SWITCH)` (mirroring `AIDEN_DESIGN_MODE=0`). `AIDEN_EXPERIMENTAL_DESIGN_LIVE` is ignored (`0` and `1` both have no effect). Keeping `designLive` behind an emergency kill switch preserves rollback for process-wide startup effects (Blink switch, default-session subscribers, fail-closed frameless cancel), graceful degradation (`"Live apps are off"`, stored `app`/`styles` frames intact, `unavailable` IPCs), and Phase 7's size-M scope. | §8, S6 |
+| **S381** | **Remove v1 HTML mockup skill and prompt paths in both flag states; preserve byte equality of rebuilt live/limited sections.** Delete `HTML_METHOD`, `COMMENTS_ARRIVE`, the unused `GENERATIVE_UI_HOST_LIBS` import, `AIDEN_DESIGN_SKILL_LIVE`, and `aidenDesignSkill` from `skill.ts`, promoting the v2 text to `AIDEN_DESIGN_SKILL` (`designCanvasSkills({ designMode })`). Delete v1 `DESIGN_MODE_PROMPT_SECTION`, `flagOnSection`, `DESIGN_MD_BULLET_PREFIX`, and `"v1"` from `DesignPromptMode` (`"live" \| "limited"`, default `"limited"`), verifying byte-for-byte equality of `LIVE_DESIGN_MODE_PROMPT_SECTION` and `LIMITED_DESIGN_MODE_PROMPT_SECTION` against `d68d9c161`. Simplify `withDesignModeSection(messages, text, now)` to compare `latest === text` so pre-launch chats with stored v1 sections upgrade once while unchanged turns keep the prompt cache byte-identical. Under `AIDEN_DESIGN_LIVE=0` or without `design_app`, turns get `LIMITED_DESIGN_MODE_PROMPT_SECTION`. | §5.4, S114 |
+| **S382** | **Remove v1 HTML page auto-placement, `WrittenPageInspector.removed`, and write-only `removedPagePaths`; keep static `file` frames and their edit checks.** Delete `placeWrittenPageFrames`, `createDesignPageScanner`, `scanDesignPages`, `changedDesignPages`, `readDesignWidthHint`, `inferDesignWidth`, `isShowablePage`, `DESIGN_WIDTH_HINT_BYTES`, `DESIGN_PAGE_SCAN_LIMITS`, `DESIGN_PAGE_CLOCK_SLACK_MS`, `DesignPageStamps`, `paths`/`workspaceRoot`/`limit`/`onRemoved`/`removed`/`reportRemoved` on `placeWrittenPagesOnCanvas` (updating all remaining callers: `entry.ts`, `mock-home.ts`, `llm-client.ts`), rule 2 in `entryPlacement`, `placeWrittenPage`, `pageScanner`, `commandPages`, `DESIGN_PAGE_COMMAND_TOOLS`, and `WrittenPageInspector.removed` / `WrittenPageReport.removed` (`inspect-note.ts`). Rename `isAutoPlacedPagePath` → `isDesignHtmlPath` (kept alongside `writtenPagePath` so `routeWrittenFile({ inspectPage, placeRoute })` still inspects manually placed `file` frames on edit in both flag states and never mistakes `design/*.html` for an app route). Simplify `pagesWrittenInChat(messages, isRouteFile)` to routes only; `createDesignEntry` without `live` claims and focuses the chat's page without placing files. Under the pre-1.0 rule (delete old shapes), delete `removedPagePaths`, `shownPagePaths`, `withRemovedPagePaths`, and the `undone` HTML-path save option across `schema.ts`, `store.ts`, `handlers/design-canvas.ts`, and `use-design-canvas.ts`; `parseDesignCanvas` already ignores unknown top-level keys, so stored v3 canvas files with `removedPagePaths` load cleanly and drop the field on next save (no schema version bump). | §5.4, S114 |
+| **S383** | **Redraw the onboarding Design Mode tile and `DesignModeArt` for live route frames and an unobstructed inspector popover.** `DesignModeArt` keeps the `mint` Bot avatar tint and `ArtProps` signature, and draws a dot-grid canvas with a toolbar (`ScanSearch` Inspect selected), live status chip (`Vite · :5173` with `--status-green` dot), two live route frames (`/pricing` with a soft-fill inspected element — zero coloured borders or outlines — and `/pricing-v2` with a distinct skeleton layout), and a raised floating inspector popover positioned so the inspected element stays visible, carrying only the meaningful labels (`PlanCard`, a borderless colour swatch + skeleton `Bar`s for token values, and `Ask Aiden` `ArtButton`). Zero `<img>`, zero `<button>`, zero brain icons, zero coloured outlines, `oa-anim-*` classes only (`oa-anim-pop`, `oa-anim-press`) so Reduce Motion holds a complete still pose. Update the tile description concisely (validated by `guided-setup.spec.ts`'s narrow-width bounds check); pass `designLive` through `visibleOnboardingFeatures` so `AIDEN_DESIGN_LIVE=0` or `platform === "other"` shows a non-live description while `designMode === false` hides the tile. Accepted edge cases: (a) on `platform === "other"`, `designLive` remains true (so `DESIGN.md` and Inspect on static files still work) even though the fallback copy omits them because live dev servers don't run there; (b) under `AIDEN_DESIGN_LIVE=0`, `DesignModeArt` still renders the live-canvas illustration (only the tile copy adapts) to avoid widening `ArtProps` across all 40 tiles. Onboarding steps 1–2 need no changes (no first-run setup, no network calls). | §6.11, AGENTS.md |
+| **S384** | **No new analytics event in Phase 7; remove experimental tags from `docs/analytics.md`.** All eight v2 events (`design_md_linted`, `design_md_drafted`, `design_app_started`, `design_app_frame_added`, `design_app_scaffolded`, `design_point_used`, `design_drift_checked`, `design_direction_adopted`) already live in `analytics-events.ts` with tests. Strip `Experimental (AIDEN_EXPERIMENTAL_DESIGN_LIVE).` from lines 57–61 of `docs/analytics.md`. | §6.10 |
+| **S385** | **Default-on E2E, full regression, packaged acceptance, and `LIVE_OFF` kill-switch coverage.** Remove `AIDEN_E2E_DESIGN_LIVE_ALL` from `tests/e2e/fixtures.ts`, replace `LIVE_ON` with `LIVE_OFF = { AIDEN_DESIGN_LIVE: "0" }` in `tests/e2e/design-live-helpers.ts`, remove `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1"` from all 12 live E2E specs and `scripts/design-md-packaged-acceptance.mjs`, switch all 8 kill-switch E2E checks to `LIVE_OFF` (and `design-live-styles.spec.ts:820` to default `{}`), update `design-mock-app.spec.ts` Test F to assert no `design/` auto-placement under `LIVE_OFF`, delete the retired v1 auto-placement test in `design-canvas.spec.ts:1527–1598`, and extend `guided-setup.spec.ts` to verify keyboard focus, narrow-width bounds fit under Reduce Motion, zero `<img>`, and screenshots on the Design Mode tile. Add `renderer/lib/onboarding-provider` to `guided-setup.spec.ts` and add `main/services/studio/feature-flags.ts`, `main/services/design-canvas/app-frames/app-network-main.ts`, and `main/services/design-canvas/app-frames/app-frame-switches.ts` to `full` in `scripts/ci-e2e-spec-map.json`. Because hosted CI is on release hold, run the full Electron E2E suite in a Cua Space under default env, a kill-switch (`AIDEN_DESIGN_LIVE=0`) design pass, the full `macos` spec list plus darwin shortcut/This Mac checks on the host, and packaged acceptance (`test:design-md:packaged` + `test:e2e:diagnostics:packaged`) against `npm run package`. | §7 |
+| **S386** | **Final user-facing docs and production comment sweep aligned with host capabilities.** Rewrite `docs/design-mode.md` lead and headings (`## DESIGN.md`, `## Live apps`, `#designmd` / `#live-apps` anchors), remove experimental/phase-history framing, state plainly that `AIDEN_EXPERIMENTAL_DESIGN_LIVE` no longer does anything, and keep `.aiden/canvas.json`, localhost-only rules and known limits clear; update `README.md`, `PRODUCT.md`, `docs/keyboard.md`, `docs/linux.md` (remove "experimental", add Adopt to `gio`), `docs/README.md`, `docs/plans/README.md` (both the Phase 7 row and line 70's spec row), the spec header + Phase 7 amendments (S380–S387), `.memory/design-mode.md`, and stale production code comments describing the live flag as default-off. Platform claims match `hostPlatformCapabilities().backgroundJobs` (`darwin \|\| linux`) and `studioCapabilities()`. | §6.11, AGENTS.md |
+| **S387** | **Desktop-only boundary, no new network calls, startup timing evidence, no new test files.** Zero edits to `protocol/`, `main/services/aiden-remote*`, `visible-chat-projection.ts`, `ios/`, `android/`, or `packages/cli/src`. All new coverage extends existing test files already registered in `package.json` and `scripts/ci-test-registry.json`. Record an N ≥ 5 startup-timing comparison (`electron-ready` → `renderer-ready` and `startup-reconciled`, default vs `AIDEN_DESIGN_LIVE=0`, tolerance median ≤ +50 ms or ≤ +10%) and confirm zero launch-time network calls in `As built`. | §3, §4, S5 |
 
 ---
 
@@ -123,14 +140,14 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
 
 ### Task 0: Recheck anchors and baseline
 
-- [ ] **0.1** Confirm the branch is `t3/design-mode-v2-p7` on top of `origin/t3/design-mode-v2-p5c` (`git status`, `git log --oneline -n 3`). If `origin/t3/design-mode-v2-p5c` moved, merge it in before editing.
+- [ ] **0.1** Confirm the branch is `t3/design-mode-v2-p7` on top of `origin/t3/design-mode-v2-p5c` (`git status`, `git log --oneline -n 3`). If `origin/t3/design-mode-v2-p5c` moved (e.g. with 5c review fixes S370+), merge it in before editing (never rebase).
 - [ ] **0.2** Recheck the symbols in "What exists today" with `rg -n` to confirm no drift from `d68d9c161`.
 - [ ] **0.3** Run the fast unit baseline on the host:
   `npx tsx --test main/services/studio/feature-flags.test.ts main/services/design-canvas/skill.test.ts main/services/design-canvas/written-pages.test.ts main/services/design-canvas/design-md/turn.test.ts renderer/components/onboarding-feature-gallery.test.tsx`
 
 ---
 
-### Task 1: Flip `designLive` on by default with kill switch `AIDEN_DESIGN_LIVE=0` (S370)
+### Task 1: Flip `designLive` on by default with kill switch `AIDEN_DESIGN_LIVE=0` (S380)
 
 **Files:**
 - Modify: `main/services/studio/feature-flags.ts`
@@ -146,7 +163,7 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
     - `designLiveEnabled({ [DESIGN_LIVE_KILL_SWITCH]: value }) === false` for `["0", " false ", "OFF", "no"]`;
     - `designLiveEnabled({ [DESIGN_LIVE_KILL_SWITCH]: value }) === true` for `["1", "", "true", "yes", "maybe"]`;
     - `designLiveEnabled({ [OLD_DESIGN_LIVE_FLAG]: "0" }) === true` and `designLiveEnabled({ [DESIGN_LIVE_KILL_SWITCH]: "0", [OLD_DESIGN_LIVE_FLAG]: "1" }) === false` (retired flag has no effect);
-    - `designLiveEnabled({ ...DESIGN_OFF }) === false` and `designLiveEnabled({ ...DESIGN_OFF, [DESIGN_LIVE_KILL_SWITCH]: "1" }) === false` and `designLiveEnabled({ ...DESIGN_OFF, [OLD_DESIGN_LIVE_FLAG]: "1" }) === false`;
+    - `designLiveEnabled({ ...DESIGN_OFF }) === false`, `designLiveEnabled({ ...DESIGN_OFF, [DESIGN_LIVE_KILL_SWITCH]: "1" }) === false`, and `designLiveEnabled({ ...DESIGN_OFF, [OLD_DESIGN_LIVE_FLAG]: "1" }) === false`;
     - `studioCapabilities({})` reports `{ createImages: false, designMode: true, designLive: true }`;
     - `studioCapabilities({ [DESIGN_LIVE_KILL_SWITCH]: "0" })` reports `{ createImages: false, designMode: true, designLive: false }`;
     - `studioCapabilities({ ...DESIGN_OFF })` reports `{ createImages: false, designMode: false, designLive: false }`.
@@ -166,14 +183,14 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
 - [ ] **1.3** Update `renderer/lib/app-capabilities.tsx:36` comment to `/** Design mode v2's DESIGN.md and live apps (on with design mode unless \`AIDEN_DESIGN_LIVE=0\`). */`.
 - [ ] **1.4** Update `main/services/prompt-prefix-stability.test.ts` (lines 54, 1412–1444):
   - Replace `DESIGN_LIVE_FEATURE_FLAG` import with `DESIGN_LIVE_KILL_SWITCH`.
-  - Ensure the test deletes `process.env[DESIGN_LIVE_KILL_SWITCH]` (restoring in `t.after`) so it tests the default-on behavior (`assert.equal(designLiveEnabled(), true)` with no experimental flag set).
+  - Delete `process.env[DESIGN_LIVE_KILL_SWITCH]` during the test (restoring in `t.after`) so it verifies default-on behavior (`assert.equal(designLiveEnabled(), true)` with no flag set).
 - [ ] **1.5 (Verify)** Run:
   `npx tsx --test main/services/studio/feature-flags.test.ts main/services/prompt-prefix-stability.test.ts`
   and verify `rg -n 'DESIGN_LIVE_FEATURE_FLAG|designFlagOn' main/ renderer/` returns zero matches.
 
 ---
 
-### Task 2: Remove the v1 HTML mockup skill and prompt paths (S371)
+### Task 2: Remove the v1 HTML mockup skill and prompt paths (S381)
 
 **Files:**
 - Modify: `main/services/design-canvas/skill.ts`
@@ -196,7 +213,7 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
   - `main/services/design-canvas/canvas-tools.test.ts`:
     - Update the prompt-section tests around line 2619–2635 to drop `V1_SECTION` (`DESIGN_MODE_PROMPT_SECTION`) and assert that `designModePromptSection(false)` equals `LIMITED_DESIGN_MODE_PROMPT_SECTION`, `designModePromptSection(true, "limited")` appends `LIVE_DESIGN_MD_PROMPT_BULLET`, and neither mode teaches `design/` HTML mockups.
   - `main/services/design-canvas/design-md/turn.test.ts`:
-    - Update the `withDesignModeSection` tests (lines 355–435) to drop `{ live }` option and assert:
+    - Update the `withDesignModeSection` tests (lines 355–435) to drop the `{ live }` option and assert:
       - appends when absent;
       - returns the exact same array reference when `latest === text` (prompt cache preserved);
       - replaces a stored pre-launch v1 section (containing `"workspace HTML files under design/"`) once with `LIMITED_DESIGN_MODE_PROMPT_SECTION` or `LIVE_DESIGN_MODE_PROMPT_SECTION`, and then stays unchanged on the following turn;
@@ -208,7 +225,7 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
   - Simplify `designCanvasSkills(flags: { designMode: boolean })` to return `[]` when `!flags.designMode`, else `[{ ...AIDEN_DESIGN_SKILL, stableId: AIDEN_DESIGN_SKILL_ID, source: "builtin", enabled: true }]`.
 - [ ] **2.3 (Green) `main/services/design-canvas/canvas-tools.ts`:**
   - Delete v1 `DESIGN_MODE_PROMPT_SECTION`, `DESIGN_MD_BULLET_PREFIX`, `isHtmlPagesBullet`, `isDesignWidthBullet`, `isInspectBullet`, and `flagOnSection`.
-  - Inline `LIVE_DESIGN_MD_PROMPT_BULLET` directly and construct `LIVE_DESIGN_MODE_PROMPT_SECTION` and `LIMITED_DESIGN_MODE_PROMPT_SECTION` from a single non-v1 `designModeBaseSection(modeLines: readonly string[])` helper (preserving the exact wording of today's flag-on live and limited sections).
+  - Inline `LIVE_DESIGN_MD_PROMPT_BULLET` directly and construct `LIVE_DESIGN_MODE_PROMPT_SECTION` and `LIMITED_DESIGN_MODE_PROMPT_SECTION` from a single non-v1 `designModeBaseSection(modeLines: readonly string[])` helper, preserving **exact byte-for-byte equality** with today's flag-on live and limited strings so no existing v2 chat suffers a prompt-cache miss.
   - Narrow `export type DesignPromptMode = "live" | "limited";` and default `designModePromptSection(designMd: boolean, mode: DesignPromptMode = "limited"): string`.
 - [ ] **2.4 (Green) `main/services/design-canvas/design-md/turn.ts`:**
   - Remove the unused `DESIGN_MD_BULLET_PREFIX`, `LIMITED_APP_PROMPT_MARKER`, `LIVE_APP_PROMPT_MARKER` imports.
@@ -223,49 +240,72 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
     - Line 3116: `const designPromptMode = (): DesignPromptMode => (liveAppsOn ? "live" : "limited");`
     - Line 3571: `const messages = withDesignModeSection(context.messages, designModePromptSection(designMdOn, designPromptMode()), Date.now());`
   - `main/services/prompt-prefix-stability.test.ts:1443`: `systemPrompt: designModePromptSection(designLiveEnabled(), "limited")`.
-- [ ] **2.6 (Verify)** Run:
-  `npx tsx --test main/services/design-canvas/skill.test.ts main/services/design-canvas/canvas-tools.test.ts main/services/design-canvas/design-md/turn.test.ts main/services/design-canvas/design-md/turn-wiring.test.ts main/services/on-demand-tools.test.ts main/services/prompt-prefix-stability.test.ts`
+- [ ] **2.6 (Verify)**
+  - Run a one-off byte-equality check (not a committed golden test) comparing `LIVE_DESIGN_MODE_PROMPT_SECTION` and `LIMITED_DESIGN_MODE_PROMPT_SECTION` in the working tree against `d68d9c161` (`assert.equal` for both strings, plus `designModePromptSection(true, "live")` and `designModePromptSection(true, "limited")`), and record the result in `As built`.
+  - Run:
+    `npx tsx --test main/services/design-canvas/skill.test.ts main/services/design-canvas/canvas-tools.test.ts main/services/design-canvas/design-md/turn.test.ts main/services/design-canvas/design-md/turn-wiring.test.ts main/services/on-demand-tools.test.ts main/services/prompt-prefix-stability.test.ts`
 
 ---
 
-### Task 3: Remove v1 HTML page auto-placement while keeping static `file` frames and edit checks (S372)
+### Task 3: Remove v1 HTML auto-placement, `WrittenPageInspector.removed`, and `removedPagePaths` (S382)
 
 **Files:**
 - Modify: `main/services/design-canvas/written-pages.ts`
 - Modify: `main/services/design-canvas/entry.ts`
 - Modify: `main/services/design-canvas/mock-home.ts`
+- Modify: `main/services/design-canvas/inspect-note.ts`
 - Modify: `main/services/llm-client.ts`
+- Modify: `renderer/shared/design-canvas/schema.ts`
+- Modify: `main/services/design-canvas/store.ts`
+- Modify: `main/handlers/design-canvas.ts`
+- Modify: `renderer/design/use-design-canvas.ts`
 - Modify: `main/services/design-canvas/written-pages.test.ts`
+- Modify: `main/services/design-canvas/inspect.test.ts`
 - Modify: `main/services/acp/runtime.test.ts`
+- Modify: `renderer/shared/design-canvas/schema.test.ts`
+- Modify: `main/services/design-canvas/store.test.ts`
+- Modify: `main/handlers/design-canvas.test.ts`
+- Modify: `renderer/design/use-design-canvas.test.tsx`
 
 - [ ] **3.1 (Red)** Update tests first:
   - `main/services/design-canvas/written-pages.test.ts`:
-    - Remove imports and tests for deleted v1 HTML auto-placement helpers (`placeWrittenPageFrames`, `createDesignPageScanner`, `scanDesignPages`, `changedDesignPages`, `inferDesignWidth`, `readDesignWidthHint`, `isShowablePage`, `DESIGN_WIDTH_HINT_BYTES`, `DESIGN_PAGE_SCAN_LIMITS`, `DESIGN_PAGE_CLOCK_SLACK_MS`, rule 2 HTML-frame matching in `entryPlacement`, and `3d: flag off: today's placement, a design/ page placed and never routed`).
-    - Migrate the invariants-covering `placeWrittenPagesOnCanvas` tests (lines 324–475, 576–1043: `shouldSave` guard, retraction on design-mode exit before/after save, lazy claim, message page > kept page, Page 1 claim, chat B new page + numbering, other-chat view guard, gone-chat claim/mark cleanup, page-limit fallback, concurrent entry, workspace-move races, `pendingEntry` ordering, `titleFollow`) from `paths: ["design/home.html"]` to `routes: [{ appRoot: ".", route: "/pricing" }]` (and empty `routes: []` for pure entry tests) so zero concurrency, claiming, or retraction coverage is lost.
+    - Remove imports and tests for deleted v1 HTML auto-placement helpers (`placeWrittenPageFrames`, `createDesignPageScanner`, `scanDesignPages`, `changedDesignPages`, `inferDesignWidth`, `readDesignWidthHint`, `isShowablePage`, `DESIGN_WIDTH_HINT_BYTES`, `DESIGN_PAGE_SCAN_LIMITS`, `DESIGN_PAGE_CLOCK_SLACK_MS`, rule 2 HTML-frame matching in `entryPlacement`, HTML `removedPagePaths` auto-placement, and `3d: flag off: today's placement, a design/ page placed and never routed`).
+    - Migrate the invariants-covering `placeWrittenPagesOnCanvas` tests (lines 324–475, 576–1043: `shouldSave` guard, retraction on design-mode exit before/after save, lazy claim, message page > kept page, Page 1 claim, chat B new page + numbering, other-chat view guard, gone-chat claim/mark cleanup, page-limit fallback, concurrent entry, workspace-move races, `pendingEntry` ordering, `titleFollow`) from `paths: ["design/home.html"]` to `routes: [{ appRoot: ".", route: "/pricing" }]` (and `routes: []` for pure entry tests), dropping `workspaceRoot` and `limit` from those calls, so zero concurrency, claiming, or retraction coverage is lost.
     - Update `routeWrittenFile` tests: assert `write_file`/`edit_file` on `design/home.html` calls `inspectPage` ONLY (never `placeRoute`), and a route file calls `placeRoute` ONLY (never `inspectPage`).
-    - Update `pagesWrittenInChat` tests: assert `pagesWrittenInChat(messages, isRouteFile)` returns only matching route files (never `design/*.html` pages, even if `isRouteFile` returns true — or when `isRouteFile` filters to route patterns).
+    - Update `pagesWrittenInChat` tests: assert `pagesWrittenInChat(messages, isRouteFile)` returns only matching non-`design/*.html` route files.
     - Update `createDesignEntry` tests: assert that without `live` (i.e. `AIDEN_DESIGN_LIVE=0`), entry still claims and focuses the chat's page and places **no** `design/*.html` pages even when the chat's history wrote `design/home.html`.
-  - `main/services/acp/runtime.test.ts:581`: update the `pagesWrittenInChat` call to verify ACP's `producedFile` timeline entries are recognized by `pagesWrittenInChat([{ timeline: finishedTimeline }], (p) => p.endsWith(".html"))` (or update the test fixture to a route file `src/routes/home.tsx` and pass `(p) => p.startsWith("src/routes/")`) — keeping the test focused on ACP's `producedFile` → `pagesWrittenInChat` contract! (Note: `main/services/acp/generation-host.test.ts:256` calls `writtenPagePath`, which is kept for `inspectPage`, so it passes unchanged.)
-  - Run `npx tsx --test main/services/design-canvas/written-pages.test.ts main/services/acp/runtime.test.ts` and confirm failures on old code.
+  - `main/services/design-canvas/inspect.test.ts`: delete the dead `inspector.removed(...)` test (lines 530–555).
+  - `main/services/acp/runtime.test.ts` (lines 570–585): add one `src/routes/home.tsx` write to the fixture alongside the existing `design/home.html` / `design/about.html` edits, assert `pagesWrittenInChat([{ timeline: finishedTimeline }], (p) => p.startsWith("src/routes/"))` returns `["src/routes/home.tsx"]`, and assert `pagesWrittenInChat([{ timeline: finishedTimeline }], () => true)` returns only `["src/routes/home.tsx"]` (proving both ACP `producedFile` route provenance and `isDesignHtmlPath` exclusion). (`main/services/acp/generation-host.test.ts:256` calls `writtenPagePath`, which stays for `inspectPage`, so it passes unchanged.)
+  - `renderer/shared/design-canvas/schema.test.ts`, `main/services/design-canvas/store.test.ts`, `main/handlers/design-canvas.test.ts`, `renderer/design/use-design-canvas.test.tsx`:
+    - Add a behavioral test in `schema.test.ts` proving a stored v3 JSON document holding a legacy `removedPagePaths: ["design/old.html"]` parses with `ok: true` and omits `removedPagePaths` from the returned document (no error, no dropped frames).
+    - Remove the `removedPagePaths` and HTML-path `undone` assertions in `store.test.ts` (`:238–252, 464`), `main/handlers/design-canvas.test.ts` (`:282, 431–434, 484–490`), and `renderer/design/use-design-canvas.test.tsx` (`:323–378`), keeping all `removedAppRoutes` / `undoneRoutes` / `redoneRoutes` coverage intact.
+  - Run `npx tsx --test main/services/design-canvas/written-pages.test.ts main/services/design-canvas/inspect.test.ts main/services/acp/runtime.test.ts renderer/shared/design-canvas/schema.test.ts` and confirm failures on old code.
 - [ ] **3.2 (Green) `main/services/design-canvas/written-pages.ts`:**
   - Delete `DESIGN_WIDTH_HINT_BYTES`, `DESIGN_PAGE_SCAN_LIMITS`, `DESIGN_PAGE_CLOCK_SLACK_MS`, `DesignPageStamps`, `widthFromPixels`, `metaContent`, `inferDesignWidth`, `readDesignWidthHint`, `scanDesignPages`, `changedDesignPages`, `createDesignPageScanner`, `basename`, `placeWrittenPageFrames`, `isShowablePage`, and unused imports (`fs`, `fsConstants`, `Dirent`, `path`, `DESIGN_DEFAULT_FILE_WIDTH`, `defaultFileBox`, `DesignWidth`, `resolveDesignFile`).
-  - Rename `isAutoPlacedPagePath` → `isDesignHtmlPath` (keep `writtenPagePath` calling it for edit-time `writtenPageInspector` checks on manually placed `file` frames, and keep `createWrittenRouteTurn` skipping `isDesignHtmlPath` files).
+  - Rename `isAutoPlacedPagePath` → `isDesignHtmlPath` (kept alongside `writtenPagePath` for edit-time `writtenPageInspector` checks on manually placed `file` frames and so `createWrittenRouteTurn` never mistakes `design/*.html` for an app route).
   - Simplify `routeWrittenFile(toolName, details, sinks: { inspectPage?: (relativePath: string) => void; placeRoute?: (relativePath: string) => void })` (drop `placePage`).
   - Simplify `pagesWrittenInChat(messages, isRouteFile: (relativePath: string) => boolean)`: keeps only completed `write_file`/`edit_file` paths where `!isDesignHtmlPath(p) && isRouteFile(p)`, newest last, deduplicated.
   - Simplify `entryPlacement(doc, view, rules, newId)`: drop `paths`, `holding`, and `missing` (rules become: keep own live claim → take free resolved page via `takeAsItIs` → add new page named after chat, falling back to sharing at the page limit).
-  - Simplify `placeWrittenPagesOnCanvas`: drop `paths`, `workspaceRoot` (if no longer read inside it — check callers!), `limit` (if only used for HTML paths — verify!), and `onRemoved`; keep `routes`, `fallbackRoute`, `workspaceId`, `shouldSave`, `store`, `pages`, `broadcast`, `newId`, `entry`, `pendingEntry`, `isLive`, and `retractPlacedFrames`.
-- [ ] **3.3 (Green) `main/services/design-canvas/entry.ts` and `mock-home.ts`:**
-  - `entry.ts`: import `isDesignHtmlPath`; when `!live || workspaceId === null`, return `{}` (no HTML `paths`); when `live` is present, call `pagesWrittenInChat(chat.messages, (relativePath) => writtenRoutePattern(relativePath, data) !== null)` and filter out `isDesignHtmlPath` from `recent.merged(...)`; drop `paths` from `placeWrittenPagesOnCanvas`.
-  - `mock-home.ts`: drop `paths: []` (and `workspaceRoot` if removed from `placeWrittenPagesOnCanvas` input).
+  - Simplify `placeWrittenPagesOnCanvas`: drop `paths`, `workspaceRoot`, `limit`, `onRemoved`, `removed`, and `reportRemoved` from the input type and implementation (routes are already capped by `entry.ts`'s `EARLIER_PAGES_LIMIT` loop and `routeTurn.room()` in `llm-client.ts`). Keep `routes`, `fallbackRoute`, `workspaceId`, `shouldSave`, `store`, `pages`, `broadcast`, `newId`, `entry`, `pendingEntry`, `isLive`, and `retractPlacedFrames`.
+- [ ] **3.3 (Green) `main/services/design-canvas/entry.ts`, `mock-home.ts`, and `inspect-note.ts`:**
+  - `entry.ts`: import `isDesignHtmlPath`; when `!live || workspaceId === null`, return `{}` (no HTML `paths`); when `live` is present, call `pagesWrittenInChat(chat.messages, (relativePath) => writtenRoutePattern(relativePath, data) !== null)` and filter out `isDesignHtmlPath` from `recent.merged(...)`; drop `workspaceRoot`, `paths`, and `limit` from `placeWrittenPagesOnCanvas`.
+  - `mock-home.ts`: drop `workspaceRoot` and `paths: []` from `placeWrittenPagesOnCanvas`.
+  - `inspect-note.ts`: delete `removed?: true` from `WrittenPageReport`, the `removed` branch in `designInspectNoteText`, and `removed(path)` from `WrittenPageInspector` and `createWrittenPageInspector`.
 - [ ] **3.4 (Green) `main/services/llm-client.ts`:**
-  - Remove `createDesignPageScanner` import, `DESIGN_PAGE_COMMAND_TOOLS` constant (line 668), `placeWrittenPage`, `pageScanner`, `commandPages` declarations, wiring (lines 3360, 3376, 3415–3445, 3498–3511, 3618, 4039, 6487, 6556), and `placePage` sink at lines 6550 and 7035.
-  - Always wire `inspectWrittenPage = (relativePath) => inspector.written(relativePath)` when `writtenPageInspector` is created (so manually placed `file` frames of `design/*.html` still get inspected after edits whether `designLive` is on or off).
-- [ ] **3.5 (Verify)** Run:
-  `npx tsx --test main/services/design-canvas/written-pages.test.ts main/services/design-canvas/mock-home.test.ts main/services/acp/runtime.test.ts main/services/acp/generation-host.test.ts main/services/design-canvas/store.test.ts main/handlers/design-canvas.test.ts`
+  - Remove `createDesignPageScanner` import, `DESIGN_PAGE_COMMAND_TOOLS` constant (line 668), `placeWrittenPage`, `pageScanner`, `commandPages` declarations and wiring (lines 3360, 3376, 3415–3445, 3498–3511, 3618, 4039, 6487, 6556), and the `placePage` sink at lines 6550 and 7035.
+  - Drop `workspaceRoot` and `paths: []` from the remaining `placeWrittenPagesOnCanvas` call in `placeWrittenRoute` (lines 3466–3480).
+  - Always wire `inspectWrittenPage = (relativePath) => inspector.written(relativePath)` when `writtenPageInspector` is created, so manually placed `file` frames of `design/*.html` still get inspected after edits in both flag states.
+- [ ] **3.5 (Green) Delete write-only `removedPagePaths` and HTML `undone` bookkeeping:**
+  - `renderer/shared/design-canvas/schema.ts`: delete `removedPagePaths?: string[]` from `DesignCanvas`, `removedPagePaths: 200` from `DESIGN_CANVAS_LIMITS`, parse lines 533–535/550, `shownPagePaths`, and `withRemovedPagePaths`.
+  - `main/services/design-canvas/store.ts`: remove `withRemovedPagePaths` import/calls (lines 26, 191, 236) and `undone` from `save` options (keeping `withRemovedAppRoutes`, `undoneRoutes`, `redoneRoutes`).
+  - `main/handlers/design-canvas.ts`: remove `undone` from `saveOptions` (keeping `undoneRoutes`, `redoneRoutes`, `workspaceId`).
+  - `renderer/design/use-design-canvas.ts`: drop `shownPagePaths` import, simplify `shownUndoKeys` to `shownAppRoutes(doc)`, and send only `undoneRoutes` / `redoneRoutes` in `startSave`.
+- [ ] **3.6 (Verify)** Run:
+  `npx tsx --test renderer/shared/design-canvas/schema.test.ts main/services/design-canvas/store.test.ts main/services/design-canvas/written-pages.test.ts main/services/design-canvas/mock-home.test.ts main/services/design-canvas/inspect.test.ts main/services/acp/runtime.test.ts main/services/acp/generation-host.test.ts main/handlers/design-canvas.test.ts renderer/design/use-design-canvas.test.tsx`
 
 ---
 
-### Task 4: Redraw onboarding Design Mode tile and `DesignModeArt` (S373)
+### Task 4: Redraw onboarding Design Mode tile and `DesignModeArt` (S383)
 
 **Files:**
 - Modify: `renderer/components/onboarding-art/create-art.tsx`
@@ -282,51 +322,52 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
     - Assert the Design Mode tile renders with `designMode: true, designLive: true` on `darwin` and `linux`, with accessible label mentioning live routes, localhost-only approval, inspect/tokens, directions, and Adopt.
     - Render `<DesignModeArt platform="darwin" />` directly (mirroring `BotsArt` / `ScheduledAutomationsArt` tests) and assert:
       - status chip group shows `Vite · :5173`;
-      - two live route frame groups show `/pricing` and `/pricing-v2` (with `v2`);
-      - inspector popover group shows `PlanCard`, `16px`, `spacing.md`, `colors.primary`, and `Ask Aiden`;
+      - two live route frame groups show `/pricing` and `/pricing-v2`;
+      - inspector popover group shows `PlanCard` and `Ask Aiden`;
       - `hero.html` and `1 comment` are gone;
       - zero `<img>` elements (code-drawn only);
       - zero elements with role `"button"` (no fake keyboard actions);
       - every element with an `anim` class matches `/^oa-anim-[a-z]+$/u` (only shared motion classes, so Reduce Motion leaves a complete still pose).
     - Assert `visibleOnboardingFeatures` with `designMode: false` omits `designMode` (`AIDEN_DESIGN_MODE=0`).
     - Assert `visibleOnboardingFeatures` with `{ ...hostPlatformCapabilities("linux"), designMode: true, designLive: false }` AND with `hostPlatformCapabilities("win32", "x64")` keeps the `designMode` tile with the non-live description (notes, shapes, flows, images, static files — not promising live dev servers).
-  - In `onboarding-flow.test.tsx`: verify `visibleOnboardingFeatures` handles `designLive: false` alongside platform filtering.
+  - In `onboarding-flow.test.tsx`: render `<OnboardingFlow />` inside `AppCapabilitiesProvider` with `{ ...capabilities, designMode: true, designLive: false }` and assert the rendered Design Mode tile displays the non-live description (testing that `OnboardingFlow` threads `capabilities.designLive` through, rather than duplicating the pure `visibleOnboardingFeatures` test).
   - Run `npx tsx --test renderer/components/onboarding-feature-gallery.test.tsx renderer/components/onboarding-flow.test.tsx` and confirm failures on old code.
 - [ ] **4.2 (Green) `renderer/components/onboarding-art/create-art.tsx` & `create-art.css`:**
   - Import `ScanSearch` from `lucide-react` in `create-art.tsx` (remove unused `Frame`, `PenLine`, `Type` if no other vignette in `create-art.tsx` uses them — verify with `tsc` / `lint`).
-  - Redraw `DesignModeArt` (keeping `mint` tint in `FEATURE_ART.designMode` — distinct from neighbours `workspaceArtifacts` lilac, `filesEditor` sun, `inlineVisuals` rose):
+  - Redraw `DesignModeArt` (keeping `mint` tint in `FEATURE_ART.designMode` — distinct from neighbours `workspaceArtifacts` lilac, `filesEditor` sun, `inlineVisuals` rose; keeping `ArtProps` signature):
     - Outer `<ArtWindow className="oa-design-canvas" style={{ left: 10, top: 8, width: 204, height: 112 }}>`:
       - Top bar:
         - `.oa-design-toolbar` (`left: 8, top: 6`): `[MousePointer2, ScanSearch (oa-selected), MessageCircle, Square]`.
         - `.oa-design-status` (`right: 8, top: 6`, `role="group" aria-label="Running app status"`): status dot (`background: var(--status-green)`) + `Vite · :5173`.
-      - Route frame 1 (`role="group" aria-label="Live route frame /pricing"`, `left: 8, top: 30, width: 96, height: 56`):
+      - Route frame 1 (`role="group" aria-label="Live route frame /pricing"`, `left: 8, top: 28, width: 86, height: 60`):
         - Title row: `/pricing`.
-        - `.oa-design-page`: heading `<Bar width="58%" tone="ink" />`, inspected element box `.oa-design-inspected` (soft accent fill + `1px` `--accent` highlight, no native border) holding `<Bar width="74%" tone="soft" />` and `<span className="oa-design-cta" />`.
-      - Route frame 2 (`role="group" aria-label="Live direction frame /pricing-v2"`, `left: 112, top: 30, width: 84, height: 56`):
-        - Title row: `/pricing-v2` + quiet `.oa-design-tag` `v2`.
+        - `.oa-design-page`: heading `<Bar width="58%" tone="ink" />`, inspected element box `.oa-design-inspected` (soft accent fill `color-mix(in srgb, var(--accent) 16%, var(--surface-popover))` with **zero border and zero outline**, obeying the no-coloured-outlines rule) positioned in the upper/left body holding `<Bar width="74%" tone="soft" />` and `<span className="oa-design-cta" />`.
+      - Route frame 2 (`role="group" aria-label="Live direction frame /pricing-v2"`, `left: 102, top: 28, width: 94, height: 50`):
+        - Title row: `/pricing-v2` (no `v2` tag — minimal real words).
         - `.oa-design-page`: two-column skeleton bars showing a distinct visual direction.
-      - Floating inspector popover (`<ArtWindow raised className="oa-design-inspector oa-anim-pop" style={{ left: 74, top: 44, width: 118 }}>` with `role="group" aria-label="Element inspector popover"`):
+      - Floating inspector popover (`<ArtWindow raised className="oa-design-inspector oa-anim-pop" style={{ left: 98, top: 48, width: 98 }}>` with `role="group" aria-label="Element inspector popover"` — sits right of Frame 1 so Frame 1's highlighted inspected element stays clearly visible!):
         - Header: `<span className="oa-mono oa-strong">PlanCard</span>`.
-        - Token row 1: `16px` + muted `spacing.md`.
-        - Token row 2: borderless swatch (`background: var(--fill-accent)`, zero border/outline) + muted `colors.primary`.
+        - Token rows (no noisy extra words): one row with a borderless colour swatch (`background: var(--fill-accent)`, zero border/outline) + `<Bar width="54%" tone="soft" />`, and one spacing row with `<Bar width="22%" tone="ink" />` + `<Bar width="46%" tone="soft" />`.
         - Footer: `<ArtButton variant="primary" className="oa-anim-press">Ask Aiden</ArtButton>`.
   - Update the `/* Design mode */` block in `renderer/components/onboarding-art/create-art.css`:
     - Use ONLY theme tokens (`--surface-popover`, `--elevation-control`, `--elevation-popover`, `--text-primary`, `--text-secondary`, `--text-tertiary`, `--status-green`, `--fill-accent`, `--accent`, `--oa-surface`, `--oa-fill`, `--oa-bar-soft`).
-    - Zero literal `cubic-bezier(`, zero custom `@keyframes`, zero decorative colored borders on cards, badges, or swatches.
-- [ ] **4.3 (Green) `onboarding-feature-gallery.tsx`, `onboarding-provider.ts`, `onboarding-flow.tsx`:**
-  - `renderer/components/onboarding-feature-gallery.tsx`: update `designMode.description` (194 chars, fits comfortably at 1000/600/390 px):
+    - Zero literal `cubic-bezier(`, zero custom `@keyframes`, zero decorative coloured borders or outlines on cards, badges, inspected elements, or swatches.
+- [ ] **4.3 (Green) `onboarding-feature-gallery.tsx`, `onboarding-provider.ts`, `onboarding-flow.tsx`, `ci-e2e-spec-map.json`:**
+  - `renderer/components/onboarding-feature-gallery.tsx`: update `designMode.description`:
     `"Turn a chat into a design canvas with the Design button or /design. Run your web app's routes live (localhost only, after approval), inspect real values and tokens, compare directions, and adopt one."`
   - `renderer/lib/onboarding-provider.ts`:
     - Add `designLive?: boolean` to `visibleOnboardingFeatures`'s `capabilities` parameter.
     - When `feature.id === "designMode"` and `(capabilities.designLive === false || capabilities.platform === "other")`, replace `description` with `"Turn a chat into a design canvas with the Design button or /design. Arrange notes, shapes, flows, images, and static files beside your chat, and send comments back to Aiden."`.
   - `renderer/components/onboarding-flow.tsx`: pass `designLive: capabilities.designLive` to `visibleOnboardingFeatures` and include `capabilities.designLive` in the `useMemo` deps.
-  - `scripts/ci-e2e-spec-map.json`: add `"renderer/lib/onboarding-provider"` to `"guided-setup.spec.ts"`.
+  - `scripts/ci-e2e-spec-map.json`:
+    - Add `"renderer/lib/onboarding-provider"` under `"guided-setup.spec.ts"`.
+    - Add `"main/services/studio/feature-flags.ts"`, `"main/services/design-canvas/app-frames/app-network-main.ts"`, and `"main/services/design-canvas/app-frames/app-frame-switches.ts"` to `"full"` so future launch-wide flag or startup-hook changes automatically trigger the full E2E suite.
 - [ ] **4.4 (Verify)** Run:
   `npm run test:onboarding && npm run check:aiden-rules && npm run test:ci-policy`
 
 ---
 
-### Task 5: Update E2E suites and packaged acceptance for default-on live apps (S375)
+### Task 5: Update E2E suites and packaged acceptance for default-on live apps (S385)
 
 **Files:**
 - Modify: `tests/e2e/fixtures.ts`
@@ -350,7 +391,7 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
 - [ ] **5.1** Update shared E2E helpers and packaged acceptance:
   - `tests/e2e/fixtures.ts:1207`: remove the `AIDEN_E2E_DESIGN_LIVE_ALL` line.
   - `tests/e2e/design-live-helpers.ts:26`: replace `export const LIVE_ON = { AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1" };` with `export const LIVE_OFF = { AIDEN_DESIGN_LIVE: "0" } as const;`.
-  - `scripts/design-md-packaged-acceptance.mjs:87`: remove `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1",` so packaged acceptance runs DESIGN.md with default production flags.
+  - `scripts/design-md-packaged-acceptance.mjs:87`: remove `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1",` so packaged acceptance verifies DESIGN.md under default production flags.
 - [ ] **5.2** Switch all 12 live E2E specs to run with default env (no `LIVE_ON` / `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1"`):
   - `design-app-server.spec.ts` (lines 107, 170): keep only `AIDEN_E2E_DESIGN_APP_GRACE_MS`.
   - `design-app-status.spec.ts` (lines 173, 403): keep only `AIDEN_E2E_DESIGN_APP_GRACE_MS`.
@@ -366,33 +407,55 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
   - `design-mock-app.spec.ts`:
     - Line 38: `const LINKED = { AIDEN_E2E_DESIGN_APP_NODE_MODULES: path.join(REPOSITORY_ROOT, "node_modules") };`.
     - Line 343: `mock.use({ workspaceSeed: true })`.
-    - Lines 379–396 (Test F, `"with live apps off"`): set `mock.use({ workspaceSeed: true, appEnvironment: LIVE_OFF })`, rename to `"F: with AIDEN_DESIGN_LIVE=0, no chip, no design_app, and a design/ page Aiden writes does not auto-place"`, and assert `frameGroup(page, "home.html")` has count `0` after the turn (proving S372 holds even under the kill switch).
+    - Lines 379–396 (Test F, `"with live apps off"`): set `mock.use({ workspaceSeed: true, appEnvironment: LIVE_OFF })`, rename to `"F: with AIDEN_DESIGN_LIVE=0, no chip, no design_app, and a design/ page Aiden writes does not auto-place"`, and assert `frameGroup(page, "home.html")` has count `0` after the turn (proving S382 holds even under the kill switch).
 - [ ] **5.3** Update `tests/e2e/design-canvas.spec.ts`:
   - Delete the retired v1 HTML auto-placement test at lines 1527–1598 (`"pages Aiden writes land on the canvas by themselves and follow its edits, including pages it wrote before design mode opened"`).
 - [ ] **5.4** Update `tests/e2e/guided-setup.spec.ts`:
-  - Add `/^Design Mode\./u` to the narrow-width focus/fit/reduced-motion loop in `"feature gallery reveals complete descriptions through keyboard focus at narrow widths"` (line 208).
-  - Assert inside the same test (or a dedicated step) that `[data-onboarding-feature="designMode"]` contains `/pricing`, `/pricing-v2`, `PlanCard`, and `0` `<img>` elements.
-  - Capture light and dark screenshots of the Design Mode onboarding tile for review.
-- [ ] **5.5 (Verify)** Type-check E2E (`npx tsc --noEmit -p tests/e2e/tsconfig.json`), confirm `rg -n 'AIDEN_EXPERIMENTAL_DESIGN_LIVE|AIDEN_E2E_DESIGN_LIVE_ALL|LIVE_ON' tests/ scripts/` returns zero matches, then run the E2E suites in a dedicated Cua Space:
+  - Add `/^Design Mode\./u` to the narrow-width focus/fit/reduced-motion loop in `"feature gallery reveals complete descriptions through keyboard focus at narrow widths"` (line 208), and assert `[data-onboarding-feature="designMode"] img` has count `0` (leaving exact art-label assertions to the unit test in `onboarding-feature-gallery.test.tsx`).
+  - Capture light, dark, and preset screenshots of the Design Mode onboarding tile for visual inspection (verifying the popover does not cover the inspected element and contrast holds across modes).
+- [ ] **5.5 (Verify)** Type-check E2E (`npx tsc --noEmit -p tests/e2e/tsconfig.json`), confirm `rg -n 'AIDEN_EXPERIMENTAL_DESIGN_LIVE|AIDEN_E2E_DESIGN_LIVE_ALL|LIVE_ON' tests/ scripts/` returns zero matches, run `npm run build`, then run the 12 live design specs in a dedicated Cua Space:
   - `CUA_SPACE=aiden-p7-e2e npm run test:e2e:space -- tests/e2e/design-app-server.spec.ts tests/e2e/design-app-status.spec.ts tests/e2e/design-live-frames.spec.ts tests/e2e/design-live-routes.spec.ts tests/e2e/design-live-viewports.spec.ts tests/e2e/design-mock-app.spec.ts`
   - `CUA_SPACE=aiden-p7-e2e npm run test:e2e:space -- tests/e2e/design-live-inspect.spec.ts tests/e2e/design-live-feedback.spec.ts tests/e2e/design-live-board-tools.spec.ts tests/e2e/design-live-consistency.spec.ts tests/e2e/design-live-styles.spec.ts tests/e2e/design-live-directions.spec.ts`
-  - On macOS host (darwin guided-setup path): `npx playwright test tests/e2e/guided-setup.spec.ts`
 
 ---
 
-### Task 6: Verify desktop-only boundary, CLI, and non-design E2E regressions (S377)
+### Task 6: Full default-on regression, kill-switch pass, darwin host specs, packaged acceptance, and startup timing (S385, S387)
 
-- [ ] **6.1** Verify zero edits outside desktop scope:
-  `git diff origin/t3/design-mode-v2-p5c -- protocol/ main/services/aiden-remote* renderer/shared/visible-chat-projection.ts ios/ android/ packages/cli/src/` must be empty.
-- [ ] **6.2** Verify CLI still builds and passes:
-  `npm run cli:build && npm --prefix packages/cli test`
-- [ ] **6.3** Run non-design and shared design E2E specs in the Cua Space under default env (now with `designLive` on by default, `BlockingFocusWithoutUserActivation` enabled, and default-session `webRequest`/permission dispatchers active):
-  `CUA_SPACE=aiden-p7-e2e npm run test:e2e:space -- tests/e2e/accessibility.spec.ts tests/e2e/studio-foundation.spec.ts tests/e2e/design-mode.spec.ts tests/e2e/design-canvas.spec.ts tests/e2e/design-containment.spec.ts tests/e2e/browser.spec.ts`
-- [ ] **6.4** On macOS host (darwin-specific default-session/window/path check): run a focused default-on live frame + Adopt spot check (`npx playwright test tests/e2e/design-live-frames.spec.ts -g "two routes run live"`).
+Because hosted CI is unavailable during the release hold and flipping `designLive` on by default activates `BlockingFocusWithoutUserActivation`, default-session `webRequest`/permission subscribers, and five `designLive` keybindings on every launch, Task 6 runs full local verification:
+
+- [ ] **6.1 Desktop-only boundary & CLI check:**
+  - Confirm `git diff origin/t3/design-mode-v2-p5c -- protocol/ main/services/aiden-remote* renderer/shared/visible-chat-projection.ts ios/ android/ packages/cli/src/` is empty.
+  - Run `npm run cli:build && npm --prefix packages/cli test`.
+- [ ] **6.2 Fast first E2E gate in Cua Space (default env):**
+  - Run the highest-exposure non-design and shared specs first (iframes, focus, permissions, `webRequest`, shortcuts):
+    `CUA_SPACE=aiden-p7-e2e npm run test:e2e:space -- tests/e2e/accessibility.spec.ts tests/e2e/studio-foundation.spec.ts tests/e2e/design-mode.spec.ts tests/e2e/design-canvas.spec.ts tests/e2e/design-containment.spec.ts tests/e2e/inline-visuals.spec.ts tests/e2e/live-app-control.spec.ts tests/e2e/browser.spec.ts tests/e2e/browser-grab.spec.ts tests/e2e/browser-lifecycle.spec.ts`
+- [ ] **6.3 Full Electron E2E suite in Cua Space (default env):**
+  - Run the full non-live Playwright suite (`CUA_SPACE=aiden-p7-e2e npm run test:e2e:space -- --grep-invert '\.live\.spec\.ts'`, or sharded in batches across distinct `CUA_SPACE` names such as `aiden-p7-e2e-1`, `aiden-p7-e2e-2`, skipping `lmstudio-chat-attachments.live.spec.ts` which requires a live LM Studio daemon). Record pass/skip/fail counts and any flake in `As built`.
+- [ ] **6.4 Kill-switch pass (`AIDEN_DESIGN_LIVE=0`) of the design specs in Cua Space:**
+  - Verify the shared design specs stay green when the kill switch is active:
+    `CUA_SPACE=aiden-p7-e2e npm run test:e2e:space -- --run sh -c 'AIDEN_DESIGN_LIVE=0 xvfb-run --auto-servernum npx playwright test tests/e2e/design-mode.spec.ts tests/e2e/design-canvas.spec.ts tests/e2e/design-containment.spec.ts'`
+    (The 9 per-feature `LIVE_OFF` tests inside the live specs are already verified by Task 5.5.)
+- [ ] **6.5 macOS host darwin specs (after `npm run build`):**
+  - Run the full `macos` list from `scripts/ci-e2e-spec-map.json`:
+    `npx playwright test tests/e2e/bots-persistence.spec.ts tests/e2e/environment-devices-agent.spec.ts tests/e2e/environment-devices-android.spec.ts tests/e2e/environment-devices-features.spec.ts tests/e2e/environment-devices-stream.spec.ts tests/e2e/environment-devices-tab.spec.ts tests/e2e/guided-setup.spec.ts tests/e2e/keep-going-goals-computer-use.spec.ts tests/e2e/settings-simulator-ssh-hosts.spec.ts`
+  - Run darwin Meta-modifier shortcut and This Mac settings checks on the host:
+    `npx playwright test tests/e2e/design-live-board-tools.spec.ts tests/e2e/design-live-viewports.spec.ts tests/e2e/settings-unification.spec.ts`
+  - *(Optional spot check)* `npx playwright test tests/e2e/design-live-frames.spec.ts -g "two routes run live"`.
+- [ ] **6.6 Packaged acceptance on macOS host (default env):**
+  - Build the local development macOS `.app`: `npm run package` (outputs `release/development/mac-arm64/Aiden Agent.app` on Apple silicon, or `release/development/mac/Aiden Agent.app` on x64).
+  - Run DESIGN.md packaged acceptance with NO experimental env var:
+    `npm run test:design-md:packaged -- "release/development/mac-arm64/Aiden Agent.app"`
+  - Run packaged startup diagnostics acceptance (exercises default-on Blink switch and default-session hooks in a fused production-profile app):
+    `npm run test:e2e:diagnostics:packaged -- "release/development/mac-arm64/Aiden Agent.app"`
+- [ ] **6.7 Startup-timing comparison (N ≥ 5 each, default vs `AIDEN_DESIGN_LIVE=0`):**
+  - Using the same built app (the packaged `.app` from 6.6 on the host, or an isolated profile run in the Space), launch **N ≥ 5** clean cold-profile runs with default env (live on) and **N ≥ 5** runs with `AIDEN_DESIGN_LIVE=0` (always with `AIDEN_ANALYTICS=0`).
+  - Read `<userData>/logs/aiden.log` after each run reaches `startup-reconciled` and compute `electron-ready` → `renderer-ready` and `electron-ready` → `startup-reconciled` deltas.
+  - **Tolerance:** median `electron-ready` → `renderer-ready` regression with live on vs `AIDEN_DESIGN_LIVE=0` must be **≤ +50 ms or ≤ +10%** (whichever is larger), and logs must show zero launch-time dev-server starts or network calls.
+  - Record all N sample deltas and medians for both modes in `As built`.
 
 ---
 
-### Task 7: Final docs pass, analytics docs, spec amendments, plan index, and project memory (S374, S376)
+### Task 7: Final docs pass, comment sweep, analytics docs, spec amendments, plan index, and memory (S384, S386)
 
 **Files:**
 - Modify: `docs/design-mode.md`
@@ -406,17 +469,18 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
 - Modify: `docs/superpowers/specs/2026-11-23-design-mode-live-app-design.md`
 - Modify: `.memory/design-mode.md`
 - Modify: `docs/superpowers/plans/2026-11-30-design-mode-v2-p7-launch.md` (fill in `## As built`)
+- Modify: production code comments surfaced by the Task 7.8 sweep (e.g., `main/services/design-canvas/app-frames/app-frame-switches.ts`, `main/services/llm-client.ts`, `main/services/design-canvas/entry.ts`, `main/services/design-canvas/written-pages.ts`, `main/services/design-canvas/main.ts`)
 
 - [ ] **7.1 `docs/design-mode.md`:**
   - Rewrite lines 1–35: lead with what Design mode does today (live running web apps on macOS and Linux, or a small Vite + React design app for non-web folders, on one shared workspace canvas beside the chat, with `DESIGN.md`, Inspect, save feedback, board tools, tokens & drift, Styles frames, and directions & Adopt; static HTML/images remain supported via `Add ▸ File…` / `Image…`).
-  - Document the kill switches clearly once (`AIDEN_DESIGN_MODE=0` turns design mode off; `AIDEN_DESIGN_LIVE=0` turns live apps and `DESIGN.md` off while keeping notes, shapes, flows, images and static file frames).
+  - Document the kill switches clearly once (`AIDEN_DESIGN_MODE=0` turns design mode off; `AIDEN_DESIGN_LIVE=0` turns live apps and `DESIGN.md` off while keeping notes, shapes, flows, images and static file frames) and state plainly that `AIDEN_EXPERIMENTAL_DESIGN_LIVE` no longer does anything.
   - Rename `## DESIGN.md (experimental)` → `## DESIGN.md` (update internal anchor `#designmd-experimental` → `#designmd`) and `## Live apps (experimental)` → `## Live apps`.
-  - Remove `"Start Aiden with AIDEN_EXPERIMENTAL_DESIGN_LIVE=1"`, remove the Phase 2b–5c changelog paragraph on line 31, and trim redundant `"With live apps on,"` prefixes throughout while keeping `"With AIDEN_DESIGN_LIVE=0,"` where explaining degraded/hidden state.
+  - Remove `"Start Aiden with AIDEN_EXPERIMENTAL_DESIGN_LIVE=1"`, remove the Phase 2b–5c build-history paragraph on line 31, and trim redundant `"With live apps on,"` prefixes throughout while keeping `"With AIDEN_DESIGN_LIVE=0,"` where explaining degraded/hidden state.
   - Confirm `.aiden/canvas.json`, the localhost-only rule, and all known limits (WebTransport/QUIC, WebRTC TURN over TCP, dev-server server-side requests, IPv6 `[::1]`) are clear and complete.
 - [ ] **7.2 `README.md`:**
   - Update the **Design mode & Artifacts** bullet (line 55) to describe live web-app routes on the canvas (macOS and Linux, localhost-only after approval), Inspect & tokens, `DESIGN.md` & Styles frames, live directions & Adopt, design apps for non-web workspaces, static files/notes/shapes/flows, and live [workspace artifacts](docs/workspace-artifacts.md), linking [Design mode](docs/design-mode.md).
 - [ ] **7.3 `PRODUCT.md`:**
-  - Rewrite line 71 cleanly for shipped v2 design mode: remove the stale v1 `design/` HTML auto-placement claim, remove the 11 `"With AIDEN_EXPERIMENTAL_DESIGN_LIVE"` / `"With the same flag"` clauses, update the anchor link from `#live-apps-experimental` to `#live-apps`, state `AIDEN_DESIGN_MODE=0` and `AIDEN_DESIGN_LIVE=0`, note macOS and Linux for live dev servers / design apps / `design_inspect` / page-file actions, and confirm static `file` frames, tweaks, and plain word edits remain supported.
+  - Rewrite line 71 cleanly for shipped v2 design mode: remove the stale v1 `design/` HTML auto-placement claim, remove the repeated `"With AIDEN_EXPERIMENTAL_DESIGN_LIVE"` / `"With the same flag"` clauses, update the anchor link from `#live-apps-experimental` to `#live-apps`, state `AIDEN_DESIGN_MODE=0` and `AIDEN_DESIGN_LIVE=0`, note macOS and Linux for live dev servers / design apps / `design_inspect` / page-file actions, and confirm static `file` frames, tweaks, and plain word edits remain supported.
 - [ ] **7.4 `docs/keyboard.md`:**
   - Remove `"With live apps on,"` qualifiers on lines 89, 104–105, 112, 125 (add one concise note that `X`, `⌥`/`⌥S`, `⌘F` Find a frame, `⇧T`, `⇧⌘C`/`⌥⇧⌘C`, and live-page `⌘D` are off when `AIDEN_DESIGN_LIVE=0`). Verify every shortcut from §6.11 is accurately listed.
 - [ ] **7.5 `docs/analytics.md`:**
@@ -425,28 +489,49 @@ Task 0 rechecks each row with `rg -n`; named symbols win over line numbers.
   - `docs/linux.md:80–84`: remove `"experimental"` from the `gio` bullet and include Adopt alongside Move page file to Trash and undoing Duplicate page as variant.
   - `docs/README.md:20–21`: update to `[Design mode guide](design-mode.md)` and link both the v2 live-app spec and v1 spec.
 - [ ] **7.7 `docs/superpowers/specs/2026-11-23-design-mode-live-app-design.md`, `docs/plans/README.md`, `.memory/design-mode.md`, and this plan's `As built`:**
-  - Update the spec's status paragraph (line 3) for Phase 7 launch and append a `### Phase 7 amendments` section recording S370–S377 (plus any build deviations).
-  - Update Phase 7's row in `docs/plans/README.md` from `Planned` to `Built, PR pending` (or `In review` once published).
+  - Update the spec's status paragraph (line 3) for Phase 7 launch and append a `### Phase 7 amendments` section recording S380–S387 (plus any build deviations).
+  - Update `docs/plans/README.md:70` (the spec's own index row, currently `"Approved 2026-11-23"`) to mark Design mode v2 launched on `t3/design-mode-v2-p7` (Phases 1a–5c + Phase 7, on by default unless `AIDEN_DESIGN_LIVE=0`).
+  - Update Phase 7's table row in `docs/plans/README.md` from `Planned` to `Built, PR pending` (or `In review` once published).
   - Append a `## v2 Phase 7: launch` section to `.memory/design-mode.md`.
-  - Fill in `## As built` below with final commits, deviations, test counts, and Space/host E2E runs.
-- [ ] **7.8 (Doc-hygiene check)** Run `rg -n 'AIDEN_EXPERIMENTAL_DESIGN_LIVE' docs/ README.md PRODUCT.md` and confirm remaining hits exist only in historical/dated records (`docs/superpowers/plans/`, `docs/superpowers/specs/` historical text, `docs/plans/README.md` completed/earlier phase rows, release notes).
+  - Fill in `## As built` below with final commits, prompt-section byte-equality check, deviations, unit/CLI counts, full Space/host E2E runs, packaged acceptance results, startup-timing table, and onboarding screenshots.
+- [ ] **7.8 (Docs & production comment sweep):**
+  - Run `rg -n 'AIDEN_EXPERIMENTAL_DESIGN_LIVE' docs/ README.md PRODUCT.md` and confirm remaining hits exist only in historical/dated records (`docs/superpowers/plans/`, `docs/superpowers/specs/` historical text, `docs/plans/README.md` earlier phase descriptions, release notes).
+  - Run `rg -n 'only with the flag|flag (on|off)|AIDEN_EXPERIMENTAL_DESIGN_LIVE' main/ renderer/` and update production code comments (skipping tests) that still misstate the default as flag-off (e.g. `app-frame-switches.ts:10`, `llm-client.ts`, `entry.ts`, `written-pages.ts`, `design-canvas/main.ts`).
 
 ---
 
 ## Verification
 
-Run, in order, each expected to pass:
-1. `npx tsx --test main/services/studio/feature-flags.test.ts main/services/design-canvas/skill.test.ts main/services/design-canvas/canvas-tools.test.ts main/services/design-canvas/written-pages.test.ts main/services/design-canvas/mock-home.test.ts main/services/design-canvas/design-md/turn.test.ts main/services/design-canvas/design-md/turn-wiring.test.ts main/services/design-canvas/store.test.ts main/handlers/design-canvas.test.ts`
-2. `npx tsx --test main/services/acp/runtime.test.ts main/services/acp/generation-host.test.ts main/services/on-demand-tools.test.ts main/services/prompt-prefix-stability.test.ts main/services/analytics/analytics-feature-reports.test.ts main/services/analytics/analytics-core.test.ts`
-3. `npm run test:onboarding`
-4. `npm run test:design-mode`
-5. `NODE_OPTIONS=--max-old-space-size=8192 npx tsc --noEmit -p .` and `npx tsc --noEmit -p tests/e2e/tsconfig.json` and `npx tsc --noEmit -p main/tsconfig.json`
-6. `npm run lint` and `npm run check:aiden-rules`
-7. `npm run test:ci-policy`
-8. `npm run build` and `npm run cli:build` and `npm --prefix packages/cli test`
-9. Cua Space E2E (`CUA_SPACE=aiden-p7-e2e npm run test:e2e:space -- ...`): all 12 live design specs + `design-mode`, `design-canvas`, `design-containment`, `accessibility`, `studio-foundation`, `browser`.
-10. macOS host E2E: `npx playwright test tests/e2e/guided-setup.spec.ts` and `npx playwright test tests/e2e/design-live-frames.spec.ts -g "two routes run live"`.
-11. Full `npm run test` once before opening the PR (after shared CI release lock clears).
+Run in this order (every build step before any Playwright host run; full local `npm run test` runs locally before the build is called done, independent of the CI release hold):
+
+1. **Focused unit suites:**
+   - `npx tsx --test main/services/studio/feature-flags.test.ts main/services/design-canvas/skill.test.ts main/services/design-canvas/canvas-tools.test.ts renderer/shared/design-canvas/schema.test.ts main/services/design-canvas/store.test.ts main/services/design-canvas/written-pages.test.ts main/services/design-canvas/mock-home.test.ts main/services/design-canvas/inspect.test.ts main/services/design-canvas/design-md/turn.test.ts main/services/design-canvas/design-md/turn-wiring.test.ts main/handlers/design-canvas.test.ts renderer/design/use-design-canvas.test.tsx`
+   - `npx tsx --test main/services/acp/runtime.test.ts main/services/acp/generation-host.test.ts main/services/on-demand-tools.test.ts main/services/prompt-prefix-stability.test.ts main/services/analytics/analytics-feature-reports.test.ts main/services/analytics/analytics-core.test.ts`
+2. **Onboarding & design-mode suites:**
+   - `npm run test:onboarding`
+   - `npm run test:design-mode`
+3. **Type-checks, lint, rules, and CI policy:**
+   - `NODE_OPTIONS=--max-old-space-size=8192 npx tsc --noEmit -p .`
+   - `npx tsc --noEmit -p tests/e2e/tsconfig.json`
+   - `npx tsc --noEmit -p main/tsconfig.json`
+   - `npm run lint && npm run check:aiden-rules && npm run test:ci-policy`
+4. **Full local test suite:**
+   - `npm run test`
+5. **Production builds & CLI:**
+   - `npm run build`
+   - `npm run cli:build && npm --prefix packages/cli test`
+6. **Electron E2E in Cua Space (`CUA_SPACE=aiden-p7-e2e`, sharded if needed):**
+   - Fast gate (Task 6.2) + all 12 live design specs (Task 5.5).
+   - Full non-live Electron E2E suite under default env (Task 6.3).
+   - Kill-switch (`AIDEN_DESIGN_LIVE=0`) pass of `design-mode`, `design-canvas`, `design-containment` (Task 6.4).
+7. **macOS host darwin E2E (uses fresh `npm run build` from step 5):**
+   - Full `macos` spec list from `scripts/ci-e2e-spec-map.json` + `design-live-board-tools`, `design-live-viewports`, `settings-unification` (Task 6.5).
+   - *(Optional)* `npx playwright test tests/e2e/design-live-frames.spec.ts -g "two routes run live"`.
+8. **Packaged acceptance & startup timing on macOS host (Tasks 6.6–6.7):**
+   - `npm run package`
+   - `npm run test:design-md:packaged -- "release/development/mac-arm64/Aiden Agent.app"`
+   - `npm run test:e2e:diagnostics:packaged -- "release/development/mac-arm64/Aiden Agent.app"`
+   - N ≥ 5 startup-timing comparison (default vs `AIDEN_DESIGN_LIVE=0`).
 
 ---
 
@@ -454,12 +539,12 @@ Run, in order, each expected to pass:
 
 | # | Risk | Mitigation |
 |---|---|---|
-| 1 | **Startup side effects when `designLive` defaults to `true`.** `BlockingFocusWithoutUserActivation` and the default-session `webRequest`/permission dispatchers now run on every launch, including non-design chats and E2E suites. | S57 leaves Aiden's renderer initiator and non-network schemes untouched, S9/S60 preserves Gemini Live's permission slot, and `AIDEN_E2E_DESIGN_LIVE_ALL=1` already validated v1 specs during Phases 3a–5c. Task 6 explicitly runs `accessibility`, `studio-foundation`, `browser`, `design-mode`, `design-canvas`, and `design-containment` with default env, and `AIDEN_DESIGN_LIVE=0` provides an immediate kill switch (S370). |
-| 2 | **Stored chats from before Phase 7 holding a v1 `DESIGN_MODE_SECTION` in their transcript.** | `withDesignModeSection` (S371) now compares `latest === text`, so the first post-launch turn in a pre-launch design chat appends the v2 (`live` or `limited`) section once, and every following turn keeps the prompt cache byte-identical. Covered by a dedicated unit test in `turn.test.ts`. |
-| 3 | **Silent breakage of `AIDEN_EXPERIMENTAL_DESIGN_LIVE=0` in developers' shells or scripts.** | Retiring the experimental flag matches v1's launch (`AIDEN_EXPERIMENTAL_DESIGN_MODE` → `AIDEN_DESIGN_MODE`). `feature-flags.test.ts` pins the contract, `scripts/design-md-packaged-acceptance.mjs` and all E2E specs drop the old var, and `docs/design-mode.md` documents `AIDEN_DESIGN_LIVE=0`. |
-| 4 | **Loss of page-claiming/retraction test coverage when trimming `written-pages.test.ts`.** | Task 3.1 explicitly migrates all claiming, lazy-claim, retraction, move-race, `pendingEntry`, and `titleFollow` tests in `written-pages.test.ts` to routes rather than deleting them; only HTML-auto-placement-specific tests are deleted. |
-| 5 | **Onboarding tile overflow at narrow widths (600 px / 390 px) or Reduce Motion failure.** | Description is capped at 194 chars (shorter than v1's 219 chars), art uses only `oa-anim-*` classes, and Task 5.4 adds `/^Design Mode\./u` directly into `guided-setup.spec.ts`'s narrow-width Reduce Motion bounds check. |
-| 6 | **Packaged-build DESIGN.md acceptance regression.** | Removing `AIDEN_EXPERIMENTAL_DESIGN_LIVE: "1"` from `scripts/design-md-packaged-acceptance.mjs` guarantees release builds verify DESIGN.md works under default production flags without needing any env var. |
+| 1 | **Startup side effects and overhead when `designLive` defaults to `true`.** `BlockingFocusWithoutUserActivation`, default-session `onBeforeRequest`/`onHeadersReceived` (including `frameless-unknown` → cancel), the shared permission dispatcher, and five `designLive` keybindings now run on every launch, including non-design chats and every E2E spec. (`AIDEN_E2E_DESIGN_LIVE_ALL=1` previously covered only the design suites and a `chat-message-queue` smoke, not the other ~85 specs.) | S57 leaves Aiden's renderer initiator and non-network schemes untouched; S9/S60 preserves Gemini Live's permission slot; dev servers never start without consent and `DesignMdWatcher` opens nothing until asked (zero launch-time network calls). Task 6.3 runs the **full** E2E suite in a Cua Space under default env, Task 6.5 runs all darwin host specs including Meta shortcuts, Task 6.7 measures N ≥ 5 startup timings vs `AIDEN_DESIGN_LIVE=0`, and `AIDEN_DESIGN_LIVE=0` provides an immediate kill switch (S380). |
+| 2 | **One-time prompt-cache miss on pre-launch design chats.** Every pre-launch design chat whose earlier turns ran under v1 gets a new `aiden.design-canvas` extension `systemPrompt` (`llm-client.ts:3346`, v1 → live/limited) and, if it entered design mode mid-reply, one appended `DESIGN_MODE_SECTION` via `withDesignModeSection` (S381). | One miss per pre-launch design chat is expected and unavoidable when v1 prompt text is retired. To ensure existing v2 chats suffer zero misses, Task 2.6 runs a byte-equality check comparing rebuilt `LIVE_DESIGN_MODE_PROMPT_SECTION` and `LIMITED_DESIGN_MODE_PROMPT_SECTION` against `d68d9c161`, and `withDesignModeSection` returns `messages` unchanged on every subsequent matching turn (`turn.test.ts` + `prompt-prefix-stability.test.ts`). |
+| 3 | **Silent breakage of `AIDEN_EXPERIMENTAL_DESIGN_LIVE=0` in developers' shells or scripts.** | Retiring the experimental flag matches v1's launch (`AIDEN_EXPERIMENTAL_DESIGN_MODE` → `AIDEN_DESIGN_MODE`). `feature-flags.test.ts` pins the contract, `scripts/design-md-packaged-acceptance.mjs` and all E2E specs drop the old var, and `docs/design-mode.md` states plainly that `AIDEN_EXPERIMENTAL_DESIGN_LIVE` no longer does anything. |
+| 4 | **Loss of page-claiming/retraction test coverage when trimming `written-pages.test.ts`, or regressions loading older v3 canvases with `removedPagePaths`.** | Task 3.1 migrates all claiming, lazy-claim, retraction, move-race, `pendingEntry`, and `titleFollow` tests in `written-pages.test.ts` to routes rather than deleting them, and adds a `schema.test.ts` test verifying stored v3 files carrying legacy `removedPagePaths` parse cleanly and drop the field on save. |
+| 5 | **Onboarding tile overflow at narrow widths (600 px / 390 px), popover overlapping the inspected element, or Reduce Motion failure.** | Description is concise and validated by `guided-setup.spec.ts`'s narrow-width bounds check under Reduce Motion (Task 5.4); art uses only `oa-anim-*` classes, soft fill with zero coloured outlines, and an offset popover checked with light, dark, and theme-preset screenshots. |
+| 6 | **Packaged-build DESIGN.md or startup regression under production runtime profile.** | Task 6.6 builds `npm run package` on the macOS host and runs both `npm run test:design-md:packaged` (with default env, no experimental flag) and `npm run test:e2e:diagnostics:packaged` against the built `.app`. |
 | 7 | **Non-macOS/Linux (`win32` / `other`) capability claims.** | `DesignAppServers.available()` and `hostPlatformCapabilities().backgroundJobs` gate dev servers, `design_app`, `design_inspect`, and page-file actions to macOS and Linux; `visibleOnboardingFeatures` switches the Design Mode tile to its non-live description when `platform === "other"` or `designLive === false`. |
 
 ---
@@ -468,13 +553,13 @@ Run, in order, each expected to pass:
 
 Each has the answer this plan uses; the owner or reviewer may override before build:
 
-1. **Keep `AIDEN_DESIGN_LIVE=0` as a kill switch, or remove `designLive` completely?** *Keep `AIDEN_DESIGN_LIVE=0` and retire `AIDEN_EXPERIMENTAL_DESIGN_LIVE` (S370).* Mirrors v1's `AIDEN_DESIGN_MODE=0`, preserves emergency rollback for startup Chromium/default-session hooks, keeps stored-frame degradation working, and keeps Phase 7 size M.
-2. **Keep v1 `design/*.html` auto-placement under `AIDEN_DESIGN_LIVE=0`, or delete it in both states?** *Delete it in both states (S371, S372).* Matches §5.4 and S114 ("flag off keeps v1's HTML method until Phase 7 deletes it"); manually placed `file` frames (`Add ▸ File…`) remain supported.
-3. **Should `DesignModeArt` swap to a different drawing under `AIDEN_DESIGN_LIVE=0`?** *No (S373).* Only the tile description adapts via `visibleOnboardingFeatures`; `DesignModeArt` stays on the standard `ArtProps` interface used by all 40 tiles.
-4. **Should `removedPagePaths` be stripped from `schema.ts` in Phase 7?** *No (S372).* Leaving it in v3's parser/store avoids unnecessary schema/test churn and preserves round-trip compatibility with existing canvas files.
+1. **Keep `AIDEN_DESIGN_LIVE=0` as a kill switch, or remove `designLive` completely?** *Keep `AIDEN_DESIGN_LIVE=0` and retire `AIDEN_EXPERIMENTAL_DESIGN_LIVE` (S380).* Mirrors v1's `AIDEN_DESIGN_MODE=0`, preserves emergency rollback for startup Chromium/default-session hooks, keeps stored-frame degradation working, and keeps Phase 7 size M.
+2. **Delete v1 `design/*.html` auto-placement in both flag states?** *Yes (S381, S382).* Matches §5.4 and S114 ("flag off keeps v1's HTML method until Phase 7 deletes it"); manually placed `file` frames (`Add ▸ File…`) remain supported.
+3. **Delete `removedPagePaths` or keep it as dead bookkeeping?** *Delete it with tolerant parsing (S382).* Follows the owner's standing pre-1.0 rule (delete old shapes, no migrations); `parseDesignCanvas` already ignores unknown top-level keys so old v3 files load cleanly and drop the field on save.
+4. **Swap `DesignModeArt` illustration when `designLive` is off?** *No (S383).* Only the tile description adapts via `visibleOnboardingFeatures`; `DesignModeArt` stays on the standard `ArtProps` interface used by all 40 tiles.
 
 ---
 
 ## As built
 
-*(Left blank for the builder to fill in once Phase 7 is implemented: commit list, deviations by task, E2E Space/host runs, screenshots, and final test counts.)*
+*(Left blank for the builder to fill in once Phase 7 is implemented: commit list, prompt-section byte-equality check result, deviations by task, unit/CLI test counts, full Space E2E + kill-switch + macOS host E2E runs, packaged acceptance results, N ≥ 5 startup-timing table, and onboarding screenshots.)*
