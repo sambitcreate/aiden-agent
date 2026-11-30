@@ -110,14 +110,23 @@ export class BotChatPlaceStore {
     return this.writes;
   }
 
-  private async mutate<T>(change: (document: BotChatPlacesDocument) => T): Promise<T> {
-    const document = await this.load();
-    const value = change(document);
-    const snapshot = structuredClone(document);
-    this.writes = this.writes.then(() =>
-      this.storage.save(snapshot).catch((error: unknown) => this.log("Could not save the workspaces Bots may start chats in.", error)),
+  /**
+   * A change counts only once it is saved: a save that fails leaves the list
+   * as it was, in memory too, and rejects, so a removal the person saw fail
+   * can't come back after a restart as a still-allowed workspace.
+   */
+  private mutate<T>(change: (document: BotChatPlacesDocument) => T): Promise<T> {
+    const run = this.writes.then(async () => {
+      const next = structuredClone(await this.load());
+      const value = change(next);
+      await this.storage.save(next);
+      this.document = next;
+      return value;
+    });
+    this.writes = run.then(
+      () => undefined,
+      (error: unknown) => this.log("Could not save the workspaces Bots may start chats in.", error),
     );
-    await this.writes;
-    return value;
+    return run;
   }
 }

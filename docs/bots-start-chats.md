@@ -22,14 +22,17 @@ in workspaces**, choose **Add a workspace**, and set each row to:
 - **Ask each time**: the Bot shows you a card before every start there, in
   every approval mode (Never ask and Auto included), with no Always on it.
   Only a turn you are part of can start chats there; a routine or wake-up is
-  told to ask you instead.
+  told to ask you instead. A start runs there only if its own card named
+  that workspace, so switching a row to Ask each time mid-call refuses the
+  start rather than letting it through unasked.
 - **Always allow**: the Bot starts chats there without a card, and its
   routines and wake-ups may too.
 
 Only project workspaces are offered (never a scratch chat's or a No workspace
 chat's folder). Allowing a workspace also allows its managed worktrees, with
 the same setting; worktrees aren't listed on their own. **Remove** takes
-a workspace off at once; chats already started keep running. The list lives
+a workspace off at once (a change that can't be saved is refused and the list
+stays as it was); chats already started keep running. The list lives
 in `bot-chat-places.json` in Aiden's user data (mode 0600), apart from the
 Bot's record, so a Bot can't change it with `update_bot`, and it goes when
 the Bot is deleted.

@@ -8,7 +8,10 @@ import type { Workspace } from "../types.js";
 import { botChatPlaceApproval } from "./places.js";
 import { botChatPlaces, botWorkspaceChatsEnabled, isProjectWorkspace } from "./places-main.js";
 import { botWorkspaceChatsApproval, botWorkspaceChatsCandidate } from "./candidate.js";
-import type { BotWorkspaceChatsDeps, BotWorkspaceChatsPlace } from "./tool.js";
+import { BotChatStartCards, type BotWorkspaceChatsDeps, type BotWorkspaceChatsPlace } from "./tool.js";
+
+/** Shared by every Bot's card and start: call ids are unique per tool call. */
+const cards = new BotChatStartCards();
 
 /** The approval this Bot's list gives a project workspace id now, or undefined. */
 async function approvalOf(botId: string, workspaceId: string, workspaces?: readonly Workspace[]) {
@@ -56,6 +59,7 @@ export async function botWorkspaceChatsOffer(botId: string, leadChatId: string):
       const workspaceId = (await chatStore.getMeta(chatId))?.workspaceId;
       return workspaceId ? approvalOf(botId, workspaceId) : undefined;
     },
+    cards,
   };
   return botWorkspaceChatsCandidate(deps);
 }
@@ -66,5 +70,6 @@ export async function botWorkspaceChatsApprovalFor(botId: string, call: BotToolC
   return botWorkspaceChatsApproval(call, {
     approvalOf: (workspaceId) => approvalOf(botId, workspaceId, workspaces),
     nameOf: async (workspaceId) => workspaces.find((workspace) => workspace.id === workspaceId)?.name,
+    cards,
   });
 }

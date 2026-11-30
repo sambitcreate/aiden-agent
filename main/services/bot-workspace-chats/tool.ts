@@ -49,6 +49,28 @@ export interface BotWorkspaceChatsDeps {
    * `start`: what it sends is new work there.
    */
   approvalOfChat(chatId: string): Promise<BotChatPlaceApproval | undefined>;
+  /** The Ask each time workspaces each call's card named, shared with the card. */
+  cards: BotChatStartCards;
+}
+
+/**
+ * Which Ask each time workspaces a call's card named. A start runs in such a
+ * workspace only if this same call's card named it, so a row switched from
+ * Always allow to Ask each time after the card was decided (with no card)
+ * refuses instead of starting unasked.
+ */
+export class BotChatStartCards {
+  private readonly byCall = new Map<string, ReadonlySet<string>>();
+
+  record(callId: string, places: readonly string[]): void {
+    this.byCall.delete(callId);
+    this.byCall.set(callId, new Set(places));
+    while (this.byCall.size > 64) this.byCall.delete(this.byCall.keys().next().value!);
+  }
+
+  covers(callId: string, place: string): boolean {
+    return this.byCall.get(callId)?.has(place) === true;
+  }
 }
 
 /** A workspace id exactly as `places` lists it: the card and the start must read the same one. */
@@ -191,6 +213,9 @@ export function createBotWorkspaceChatsTool(
           const approval = await deps.approvalOf(request.place!);
           if (approval === "ask" && !attended) {
             return "Starting a chat there asks the person first, and nobody is here to answer. Tell the person instead, or ask them to set that workspace to Always allow.";
+          }
+          if (approval === "ask" && !deps.cards.covers(call?.callId ?? toolCallId, request.place!)) {
+            return "That workspace was just set to Ask each time, so the person wasn't asked about this chat. Start it again to ask them.";
           }
           return undefined;
         }));
