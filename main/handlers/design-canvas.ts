@@ -221,7 +221,10 @@ export type DesignCanvasAdoptPlan = {
 };
 
 /** `designCanvas:appAdoptPlan` reply (5c, S331, S355). */
-export type DesignCanvasAppAdoptPlanResult = { plan: DesignCanvasAdoptPlan } | { error: AdoptRefusal };
+/** 5c round 1 (UI m5): the page path (`route`) or workspace file (`file`) a refusal is about, when main knows; display-only. */
+export type AdoptRefusalAt = { route?: string; file?: string };
+
+export type DesignCanvasAppAdoptPlanResult = { plan: DesignCanvasAdoptPlan } | ({ error: AdoptRefusal } & AdoptRefusalAt);
 
 /**
  * `designCanvas:appAdopt` reply (5c, S247). `changed` always carries the plan
@@ -231,7 +234,7 @@ export type DesignCanvasAppAdoptPlanResult = { plan: DesignCanvasAdoptPlan } | {
  */
 export type DesignCanvasAppAdoptResult =
   | { adopted: { original: string; trashed: string[] }; originalFrameId: string; removed: string[]; revision: number; n: number }
-  | { error: AdoptRefusal | "moved"; plan?: DesignCanvasAdoptPlan; unrestored?: string[] };
+  | ({ error: AdoptRefusal | "moved"; plan?: DesignCanvasAdoptPlan; unrestored?: string[] } & AdoptRefusalAt);
 
 /** 3c (S97): the ledger's outcomes, broadcast to every window; each shows only its own chat's. */
 export const DESIGN_PAGE_FILE_CHANNEL = "designCanvas:pageFile";
@@ -1691,7 +1694,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     chatId: unknown,
     frameId: string,
     options: { expectedWorkspaceId?: string } = {},
-  ): Promise<AdoptContext | { error: AdoptRefusal | "moved" }> => {
+  ): Promise<AdoptContext | ({ error: AdoptRefusal | "moved" } & AdoptRefusalAt)> => {
     const asked = await liveChat(chatId);
     const trash = asked?.live.trash;
     if (!asked || !trash || !pageLedger || !adoptPlatform()) return { error: "unavailable" };
@@ -1729,7 +1732,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
       // setDirections' paths all end in -v2…-v9.
       directionPaths: set.paths.map((page) => ({ path: page, n: Number(page.slice(page.lastIndexOf("-v") + 2)) })),
     });
-    if ("refused" in owners) return { error: owners.refused };
+    if ("refused" in owners) return { error: owners.refused, ...(owners.at !== undefined ? { route: owners.at } : {}) };
     if (walk && adoptSpecialFilesLost(owners.original, owners.adopted.owner, await walk.siblings(owners.adopted.owner.appRelPath))) {
       return { error: "special-files" };
     }
@@ -1750,13 +1753,14 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     const originalFile = workspaceRelPath(appRoot, owners.original.appRelPath);
     const directionFiles = owners.directions.map((entry) => ({ route: routeOf(entry.path), file: workspaceRelPath(appRoot, entry.owner.appRelPath) }));
     const absolutes = [originalFile, ...directionFiles.map((entry) => entry.file)].map((file) => path.resolve(folder.real, file));
-    const reads = await lockAll(absolutes, async () => {
+    type Reads = { original: Buffer; directions: Buffer[] } | { error: AdoptRefusal; file: string };
+    const reads = await lockAll(absolutes, async (): Promise<Reads> => {
       const first = await ownerBytes(folder.real, originalFile, { singleLink: true });
-      if ("error" in first) return first;
+      if ("error" in first) return { error: first.error, file: originalFile };
       const each: Buffer[] = [];
       for (const entry of directionFiles) {
         const read = await ownerBytes(folder.real, entry.file, { singleLink: true });
-        if ("error" in read) return read;
+        if ("error" in read) return { error: read.error, file: entry.file };
         each.push(read.bytes);
       }
       return { original: first.bytes, directions: each };
@@ -1767,7 +1771,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
         const { doc: now } = await deps.store.get(chat.id, { workspaceId });
         if (!now.frames.some((entry) => entry.id === frameId)) return { error: "not-found" };
       }
-      return { error: reads.error };
+      return { error: reads.error, file: reads.file };
     }
 
     // The bytes (S249's 9th and 10th steps).
@@ -1776,7 +1780,8 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     if ("refused" in adopted) return { error: adopted.refused };
     const after = adopted.bytes;
     const kept = reads.original.length + after.length + reads.directions.reduce((sum, bytes) => sum + bytes.length, 0);
-    if (after.length > DESIGN_SOURCE_MAX_BYTES || kept > ADOPT_LIMITS.keptBytes) return { error: "too-large" };
+    if (after.length > DESIGN_SOURCE_MAX_BYTES) return { error: "too-large", file: directionFiles[0].file };
+    if (kept > ADOPT_LIMITS.keptBytes) return { error: "too-large" };
 
     return {
       chat,
@@ -1808,7 +1813,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     const { frameId } = parseAdoptPlanRequest(request);
     const context = await planAdopt(chatId, frameId);
     // Without an expected workspace the plan never answers moved.
-    if ("error" in context) return { error: context.error === "moved" ? "unavailable" : context.error };
+    if ("error" in context) return { ...context, error: context.error === "moved" ? "unavailable" : context.error };
     return { plan: context.plan };
   });
 
@@ -1816,7 +1821,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     if (!deps.enabled()) throw new Error(UNAVAILABLE);
     const { frameId, workspaceId: expectedWorkspaceId, expect } = parseAdoptRequest(request);
     const context = await planAdopt(chatId, frameId, { expectedWorkspaceId });
-    if ("error" in context) return { error: context.error };
+    if ("error" in context) return context;
     const { chat, workspaceId, live, trash, real, plan, appRoot, after } = context;
     // What the person read is what happens, or nothing does (S331, S344).
     if (expect.original !== plan.original.file || !sameList(expect.trashed, plan.trashed.map((entry) => entry.file))) {
@@ -1965,7 +1970,7 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     if (replan) {
       // Outside the store's chain and every lock (S352): the latest canvas and a new walk decide the answer.
       const again = await planAdopt(chatId, frameId, { expectedWorkspaceId });
-      return "error" in again ? { error: again.error } : { error: "changed", plan: again.plan };
+      return "error" in again ? again : { error: "changed", plan: again.plan };
     }
     if (!saved || !found) return outcome ?? { error: "io" };
 

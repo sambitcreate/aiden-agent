@@ -3091,6 +3091,25 @@ test("5c: reusing an unlocked /pricing-v2 while /pricing (or its group) is locke
   assert.deepEqual({ x: kept.x, y: kept.y, groupId: kept.groupId, variantOf: kept.variantOf }, { x: 4000, y: 3000, groupId: undefined, variantOf: undefined });
 });
 
+test("5c (S370): reusing a /pricing-v2 frame the person placed leaves it where they put it, and the note says why", async (t) => {
+  const { call, store } = await setup(t, { designLive: true, apps: liveApps() });
+  const original = await call("canvas_place_frame", { kind: "app", title: "Pricing", route: "/pricing", x: 100, y: 200 });
+  const outside = await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", x: 4000, y: 3000 });
+  // The person's own frame, as Add ▸ Page from app makes it.
+  await store.update("chat-1", (doc) => ({
+    ...doc,
+    frames: doc.frames.map((frame) => (frame.id === outside.frame.id ? { ...frame, createdBy: "person" as const } : frame)),
+  }));
+  const reused = await call("canvas_place_frame", { kind: "app", title: "Pricing v2", route: "/pricing-v2", variantOf: original.frame.id });
+  assert.equal(reused.placed, "reused");
+  assert.equal(reused.frame.id, outside.frame.id);
+  assert.match(String(reused.note), /couldn't join/u);
+  assert.match(String(reused.note), /stays where they put it/u);
+  const kept = (await store.get("chat-1")).frames.find((frame) => frame.id === outside.frame.id)!;
+  assert.deepEqual({ x: kept.x, y: kept.y, groupId: kept.groupId, variantOf: kept.variantOf }, { x: 4000, y: 3000, groupId: undefined, variantOf: undefined });
+  assert.equal((await store.get("chat-1")).frames.filter((frame) => frame.kind === "group").length, 0, "no set group made around it");
+});
+
 test("5c: a resize passed with the reuse is applied before the join, so the set's group fits the new size", async (t) => {
   const { call, store } = await setup(t, { designLive: true, apps: liveApps() });
   const original = await call("canvas_place_frame", { kind: "app", title: "Pricing", route: "/pricing", x: 100, y: 200 });

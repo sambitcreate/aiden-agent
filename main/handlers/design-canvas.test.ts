@@ -2788,14 +2788,16 @@ test("5c: each S249 refusal, in order, writes and trashes nothing", async (t) =>
     framework?: DesignAppsSnapshot["candidates"][number]["framework"] | null;
     setup?: (workspace: string) => Promise<void>;
     want: string;
+    /** UI m5: the page path or file the refusal names. */
+    at?: { route?: string; file?: string };
   }> = [
     { name: "locked: a locked direction frame on another page", frames: (frames) => frames.map((frame) => (frame.id === "v2b" ? { ...frame, locked: true } : frame)), want: "locked" },
     { name: "locked: the original", frames: (frames) => frames.map((frame) => (frame.id === "app-1" ? { ...frame, locked: true } : frame)), want: "locked" },
     { name: "locked: the set's group", frames: (frames) => frames.map((frame) => (frame.id === "g" ? { ...frame, locked: true } : frame)), want: "locked" },
     { name: "locked comes before a missing file", files: { [ORIGINAL_FILE]: PRICING, [V2_FILE]: PRICING_V2 }, frames: (frames) => frames.map((frame) => (frame.id === "v3" ? { ...frame, locked: true } : frame)), want: "locked" },
     { name: "config-router", framework: null, want: "config-router" },
-    { name: "no-file: a direction page with no owner", files: { [ORIGINAL_FILE]: PRICING, [V2_FILE]: PRICING_V2 }, want: "no-file" },
-    { name: "several-files: a direction page with two owners", files: { ...ADOPT_FILES, "src/routes/pricing-v3/route.tsx": PRICING_V3 }, want: "several-files" },
+    { name: "no-file: a direction page with no owner", files: { [ORIGINAL_FILE]: PRICING, [V2_FILE]: PRICING_V2 }, want: "no-file", at: { route: "/pricing-v3" } },
+    { name: "several-files: a direction page with two owners", files: { ...ADOPT_FILES, "src/routes/pricing-v3/route.tsx": PRICING_V3 }, want: "several-files", at: { route: "/pricing-v3" } },
     {
       name: "convention: the adopted direction in another kind of route file",
       framework: "next",
@@ -2810,8 +2812,8 @@ test("5c: each S249 refusal, in order, writes and trashes nothing", async (t) =>
       frames: nextSet,
       want: "special-files",
     },
-    { name: "not-regular: a hard-linked direction that isn't adopted", setup: (workspace) => fs.link(path.join(workspace, V3_FILE), path.join(workspace, "linked.tsx")), want: "not-regular" },
-    { name: "too-large: a direction over the cap", files: { ...ADOPT_FILES, [V3_FILE]: big }, want: "too-large" },
+    { name: "not-regular: a hard-linked direction that isn't adopted", setup: (workspace) => fs.link(path.join(workspace, V3_FILE), path.join(workspace, "linked.tsx")), want: "not-regular", at: { file: V3_FILE } },
+    { name: "too-large: a direction over the cap", files: { ...ADOPT_FILES, [V3_FILE]: big }, want: "too-large", at: { file: V3_FILE } },
     {
       name: "relative-imports: a folder direction importing its own sibling",
       files: { [ORIGINAL_FILE]: PRICING, "src/routes/pricing-v2/route.tsx": `import Card from "./-card";\n${PRICING_V2}`, "src/routes/pricing-v2/-card.tsx": "", [V3_FILE]: PRICING_V3 },
@@ -2822,6 +2824,7 @@ test("5c: each S249 refusal, in order, writes and trashes nothing", async (t) =>
       files: { [ORIGINAL_FILE]: PRICING, "src/routes/pricing-v2/route.tsx": `import Card from "./-card";\n${PRICING_V2}`, "src/routes/pricing-v2/-card.tsx": "", [V3_FILE]: PRICING_V3 },
       setup: (workspace) => fs.link(path.join(workspace, "src/routes/pricing-v2/route.tsx"), path.join(workspace, "linked.tsx")),
       want: "not-regular",
+      at: { file: "src/routes/pricing-v2/route.tsx" },
     },
     { name: "route-literal: a direction naming another route", files: { ...ADOPT_FILES, [V2_FILE]: PRICING_V2.replace("'/pricing-v2'", "'/blog'") }, want: "route-literal" },
     { name: "too-large: the total kept past 4 MiB", files: { [ORIGINAL_FILE]: PRICING, ...eightBig }, frames: eightFrames, want: "too-large" },
@@ -2835,9 +2838,9 @@ test("5c: each S249 refusal, in order, writes and trashes nothing", async (t) =>
       ...(entry.frames ? { frames: entry.frames(adoptSet()) } : {}),
     });
     await entry.setup?.(fx.workspace);
-    assert.deepEqual(await fx.plan(), { error: entry.want }, `${entry.name}: the plan`);
+    assert.deepEqual(await fx.plan(), { error: entry.want, ...entry.at }, `${entry.name}: the plan`);
     const expect = { original: ORIGINAL_FILE, trashed: [V2_FILE] };
-    assert.deepEqual(await fx.adopt({ expect }), { error: entry.want }, `${entry.name}: Adopt`);
+    assert.deepEqual(await fx.adopt({ expect }), { error: entry.want, ...entry.at }, `${entry.name}: Adopt`);
     assert.deepEqual([spy.touched, fx.trashed, fx.adoptedEvents], [[], [], []], `${entry.name}: nothing written or trashed`);
     for (const [file, bytes] of Object.entries(entry.files ?? ADOPT_FILES)) {
       assert.ok((await fs.readFile(path.join(fx.workspace, file))).equals(Buffer.from(bytes)), `${entry.name}: ${file} unchanged`);
@@ -3220,7 +3223,7 @@ test("5c: a plan whose direction file vanished under the locks answers not-found
     });
     state.fx = fx;
     state.armed = true;
-    assert.deepEqual(await fx.plan(), { error: frameGone ? "not-found" : "no-file" }, `frame gone: ${frameGone}`);
+    assert.deepEqual(await fx.plan(), frameGone ? { error: "not-found" } : { error: "no-file", file: V2_FILE }, `frame gone: ${frameGone}`);
   }
 });
 

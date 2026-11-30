@@ -124,7 +124,7 @@ export type DesignNodeContextValue = {
    */
   exploreDirections?(id: string): boolean;
   /** 5c (S246): opens Adopt for a direction, from More or the header's Adopt button; left out with live design off. */
-  adoptDirection?(id: string, opener: AdoptOpener): void;
+  adoptDirection?(id: string, opener: AdoptOpener): boolean;
   /**
    * 5c (S345): the frame as a direction of a page on this canvas, from the
    * latest document; null when it isn't one. Left out (with the two below)

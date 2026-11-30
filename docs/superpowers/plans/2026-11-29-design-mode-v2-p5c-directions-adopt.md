@@ -1638,7 +1638,7 @@ After the merge, the two duplicate-name chip tests that needed S286 pass.
     - `app-page-files` and `app-page-ledger` tests on Linux: 72 pass, 1 skipped. The case-insensitive `checkAbsent` case skips because the volume is case-sensitive.
   - **macOS host:** `-g "C:"` passed once (15.2 s).
   - **Screenshots:** 1440 wide, light and dark: More, the set with the header button, the dialog, the refusal, the toast and the Explore chip.
-  - **Follow-up, not fixed:** 4b's save feedback treats Adopt's own write, like ⌘D's and the Trash's, as a save. About 600 ms later it stacks "Updated 1 frame / Show" on the Adopt toast, which hides Undo until the stack is hovered; ⌘Z still works. Changing it means changing 4b's save-watcher contract for every page action.
+  - **Follow-up (fixed in code review 1 by S371):** 4b's save feedback treated Adopt's own write, like ⌘D's and the Trash's, as a save. About 600 ms later it stacks "Updated 1 frame / Show" on the Adopt toast, which hides Undo until the stack is hovered; ⌘Z still works. Changing it means changing 4b's save-watcher contract for every page action.
   - **Also seen, from before 5c:** the fixture's pages draw dark text on the dark frame. The Adopt and Trash dialogs are named by `aria-label` with no visible title.
 - **Task 13.** As planned:
   - `git diff origin/t3/design-mode-v2-p5b` over `packages/cli/src`, `ios`, `android`, `protocol`, `main/services/aiden-remote*` and `visible-chat-projection.ts` is empty;
@@ -1647,7 +1647,7 @@ After the merge, the two duplicate-name chip tests that needed S286 pass.
   - `packages/cli` tests: 376 pass, 3 skipped.
   
   The chips ride in "Design elements.txt", an ordinary text attachment phones already show by name, so no mobile suite changes.
-- **Task 14.** Besides the planned docs, `PRODUCT.md` gained a 5c sentence. Round 5's m3 wording fixes (S331, S336, Interfaces) are applied. The spec's Phase 5c amendments record S244–S252, S330–S369 (S358, S359 and S364 unused).
+- **Task 14.** Besides the planned docs, `PRODUCT.md` gained a 5c sentence. Round 5's m3 wording fixes (S331, S336, Interfaces) are applied. The spec's Phase 5c amendments record S244–S252 and S330–S374 (S358, S359 and S364 unused).
 
 ### Final counts
 
@@ -1666,3 +1666,40 @@ On the macOS host, after merging `origin/t3/design-mode-v2-p5b` at `74d33f012` (
   - `use-design-canvas` 69, `direction-chips` 6;
   - `app-adopt` 30, `app-frame-menus` 23, `app-page-actions` 9, `design-canvas` (renderer) 103.
 - The E2E runs are above.
+
+### Code review round 1 (2026-11-30)
+
+Two Opus reviewers read `d68d9c161`: the renderer and UI reviewer found 0 blockers, 1 major, 7 minors and 8 nits; the main-side reviewer found 0 blockers, 0 majors, 2 minors and 3 nits. Fixed locally, unpushed (a release held the shared runners):
+
+- **UI M1 → S371.**
+  - What changed: a page action's own write no longer toasts as a save. `notePageActionWrite`/`pageActionWrote` live in `app-frame-feedback.ts`. `confirmAdopt` opens the window at the click and ends it on the reply or an error. `useAppSaveFeedback` skips the toast but keeps the frames' dots.
+  - Tests: a unit test, plus E2E C, which now clicks the toast's own Undo without hovering.
+- **UI m1–m4 → S372:**
+  - the dialog's visible title, with `aria-labelledby`;
+  - one persistent `aria-live` region;
+  - `aria-disabled` locked Adopt in the header (no span wrapper) and in More, reachable by keyboard;
+  - `openAdopt` answers whether it opened or focused a dialog, and says "Adopt is still finishing for this page." otherwise;
+  - Explore focuses the composer only when it's mounted.
+  - Duplicate's 3c `disabled={locked}` keeps the same keyboard gap, which is out of 5c's scope.
+- **UI m5, m6 and n1 → S373:**
+  - main's plan and Adopt refusals carry `route` or `file`: `adoptOwners` names the page in `at`, and a read names its file;
+  - the renderer's Adopt sentences name it;
+  - a failed undo that put nothing back adds "v<n>'s file and any other direction files are still in the Trash.";
+  - every success form says "Moved <k> files to the Trash.".
+  
+  This supersedes the older wording in S336, S339, S368 and Task 12's F sentence, which stay above as history.
+- **UI m7 and n7 → S374:** the E2E's fixed sleeps are replaced with positive sync points, and so are the unit tests' 20–30 ms waits.
+- **UI nits.**
+  - n2: "Views of" falls back to the original's route.
+  - n3: an unknown n reads "Adopt this direction?".
+  - n4: a `changed` reply for a frame that's gone says not-found or not-direction.
+  - n5: `directionInfo` is one `Map` per `doc.frames`.
+  - n6: the header button only focuses its open dialog.
+  - n8: the scope reset sets no state on mount. It has no test, because counting renders would only lock the implementation.
+- **Main m2 → S370 (owner decision):** `joinAppVariant` refuses `person`, so a frame the person placed is never moved into a set, and `canvas_place_frame`'s note says it stays where they put it. There are tests in `app-variants` and `canvas-tools`.
+- **Main n1:** `docs/design-mode.md` now says only frames Aiden placed join a set, and a direction route that Adopt or the Trash took off lands again only through `canvas_place_frame`.
+- **Main n2, fixed:** on macOS, `rewriteConfinedFile`'s `intact()` also compares the path's `lstat` with the descriptor's `fstat`. A file renamed away between open and write is refused untouched. A new `app-page-files` race test fails without the fix.
+- **Main m1, deferred:** a forward-merge item for when `lazy-main.ts` (`designCanvasLoader`) reaches this stack. Add `designCanvas:appAdopt` (and 3c's `appPageTrash` and `appPageVariant`) to its tracked channels, and drain the ledger's reconcile on quit. Until then, a quit in the middle of Adopt or a ledger undo is the same accepted risk as a crash.
+- **Main n3, accepted:** the ledger may keep up to 16 adopt records of 4 MiB per workspace, with no budget across workspaces (S334).
+- **Docs updated:** `docs/design-mode.md` covers the dialog title, locked Adopt, still finishing, the absent "Updated" toast after Adopt, refusals naming the file, and the failed-undo Trash sentence. The spec has S370–S374.
+

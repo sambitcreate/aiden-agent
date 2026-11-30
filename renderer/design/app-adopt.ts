@@ -20,6 +20,7 @@ import {
   designCanvasApi,
   type DesignAdoptPlan,
   type DesignAdoptRefusal,
+  type DesignAdoptRefusalAt,
   type DesignAdoptResult,
 } from "../lib/ipc";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
@@ -27,7 +28,9 @@ import { focusRegionEntry } from "../lib/focus-regions";
 import { directionOf, setDirections } from "../shared/design-canvas/app-directions";
 import type { DesignCanvas } from "../shared/design-canvas/schema";
 import { addAdoptChip } from "./direction-chips";
+import { notePageActionWrite } from "./app-frame-feedback";
 import { adoptUnrestoredMessage, pageActionMessage, TRASH_UNDO_WAIT_MS, UNSAVED, type PageActionError } from "./app-page-actions";
+import { APP_SAVE_WINDOW_MS } from "./use-app-save-feedback";
 
 /** One Adopt gesture's ticket (S350). */
 export type AdoptTicket = {
@@ -50,12 +53,17 @@ export type AdoptState =
   | (Opened & { status: "checking" })
   | (Opened & { status: "ready"; plan: DesignAdoptPlan; changed?: boolean })
   | (Opened & { status: "adopting"; plan: DesignAdoptPlan })
-  | (Opened & { status: "refused"; error: DesignAdoptRefusal })
+  | (Opened & { status: "refused"; error: DesignAdoptRefusal; /** Where main says the refusal is (round 1, m5). */ at?: DesignAdoptRefusalAt })
   | null;
 
 export type AppAdopt = {
-  /** Takes the ticket, flushes the pending save, then asks main for the plan (S343). */
-  openAdopt(frameId: string, opener: AdoptOpener): void;
+  /**
+   * Takes the ticket, flushes the pending save, then asks main for the plan
+   * (S343). Answers whether a dialog opened, or the open one was asked to
+   * take focus; false when nothing did (round 1, m1), as while the set's
+   * Adopt is still finishing with its dialog closed, which a toast says.
+   */
+  openAdopt(frameId: string, opener: AdoptOpener): boolean;
   adoptState: AdoptState;
   /** Ticket at the click; `onConfirmed` runs only on a dialog-current success, just before the dialog closes (S351). */
   confirmAdopt(onConfirmed?: () => void): void;
@@ -67,8 +75,14 @@ export type AppAdopt = {
   dimming: ReadonlySet<string>;
 };
 
-/** Why Adopt can't run, or why it stopped, in one plain line (S249). */
-export function adoptMessage(error: DesignAdoptRefusal | "moved"): string {
+/** Said when Adopt is opened on a set whose Adopt is still running with its dialog closed (round 1, m1). */
+export const ADOPT_STILL_FINISHING = "Adopt is still finishing for this page.";
+
+/**
+ * Why Adopt can't run, or why it stopped, in one plain line (S249). `at` names
+ * the route or file main found the refusal at, when it knows (round 1, m5).
+ */
+export function adoptMessage(error: DesignAdoptRefusal | "moved", at: DesignAdoptRefusalAt = {}): string {
   switch (error) {
     case "not-direction":
       return "This frame isn't a direction of a page on this canvas.";
@@ -79,7 +93,7 @@ export function adoptMessage(error: DesignAdoptRefusal | "moved"): string {
     case "moved":
       return "This chat moved to another workspace, so nothing was changed.";
     default:
-      return pageActionMessage(error satisfies PageActionError, "adopt");
+      return pageActionMessage(error satisfies PageActionError, "adopt", at);
   }
 }
 
@@ -105,6 +119,18 @@ export function adoptAsksAiden(error: DesignAdoptRefusal): boolean {
 }
 
 const NONE: ReadonlySet<string> = new Set();
+/**
+ * How long Adopt's writes are kept out of 4b's save toast before main answers
+ * (round 1, M1); the reply then sets the end to its own time plus 4b's window.
+ */
+const ADOPT_REPLY_ALLOWANCE_MS = 60_000;
+
+/** Only what main says about where a refusal is, so a state or toast never carries the rest of a reply. */
+function refusalAt(reply: object): DesignAdoptRefusalAt | undefined {
+  const { route, file } = reply as DesignAdoptRefusalAt;
+  const at: DesignAdoptRefusalAt = { ...(typeof route === "string" ? { route } : {}), ...(typeof file === "string" ? { file } : {}) };
+  return at.route === undefined && at.file === undefined ? undefined : at;
+}
 
 type Dialog = { openSeq: number; setId: string; frameId: string; appRoot: string; route: string };
 /** A success's toast in its three forms: with Undo, with the ⌘Z hint, and after its scope ended. */
@@ -208,7 +234,8 @@ export function useAppAdopt(input: {
     scope.current = { chatId, workspaceId };
     openSeq.current += 1;
     dialog.current = null;
-    setAdoptState(null);
+    // Round 1 (n8): nothing to reset on a first mount (or with design live off), so no extra render.
+    if (stateRef.current !== null) setAdoptState(null);
     setDimming((current) => (current.size === 0 ? current : NONE));
     busy.current.clear();
     return () => {
@@ -261,13 +288,24 @@ export function useAppAdopt(input: {
   const openAdopt = React.useCallback(
     (frameId: string, opener: AdoptOpener) => {
       const found = directionOf(latest.current.latestDoc.current, frameId);
-      if (!found || found.direction.route === undefined) return;
+      if (!found || found.direction.route === undefined) return false;
       const setId = found.original.id;
+      const current = stateRef.current;
+      const askFocus = (shown: NonNullable<AdoptState>) => setAdoptState({ ...shown, focus: (shown.focus ?? 0) + 1 });
+      // Round 1 (n6): this frame's dialog is open already: it only takes focus, with no new flush or plan.
+      if (current && dialog.current?.frameId === frameId) {
+        askFocus(current);
+        return true;
+      }
       if (busy.current.has(`${scopeSeq.current}:${setId}`)) {
         // One Adopt per set at a time: only the dialog already open for it takes focus.
-        const current = stateRef.current;
-        if (current && dialog.current?.setId === setId) setAdoptState({ ...current, focus: (current.focus ?? 0) + 1 });
-        return;
+        if (current && dialog.current?.setId === setId) {
+          askFocus(current);
+          return true;
+        }
+        // Round 1 (m1): its dialog was closed while Adopt runs; say so rather than nothing.
+        toast(ADOPT_STILL_FINISHING);
+        return false;
       }
       openSeq.current += 1;
       const appRoot = found.direction.appRoot ?? ".";
@@ -288,8 +326,14 @@ export function useAppAdopt(input: {
         const reply = await designCanvasApi.planDesignAppAdopt(ticket.chatId, { frameId }).catch(() => ({ error: "io" as const }));
         // A reply that fills the dialog needs its dialog and its frame (S346).
         if (!dialogCurrent(ticket) || !stillDirection(ticket)) return;
-        setAdoptState("plan" in reply ? { frameId, opener, status: "ready", plan: reply.plan } : { frameId, opener, status: "refused", error: reply.error });
+        if ("plan" in reply) {
+          setAdoptState({ frameId, opener, status: "ready", plan: reply.plan });
+          return;
+        }
+        const at = refusalAt(reply);
+        setAdoptState({ frameId, opener, status: "refused", error: reply.error, ...(at ? { at } : {}) });
       })();
+      return true;
     },
     [close, dialogCurrent, setAdoptState, stillDirection, takeTicket],
   );
@@ -309,10 +353,14 @@ export function useAppAdopt(input: {
       const dimmed = original ? setDirections(doc, original).frameIds : [ticket.frameId];
       setDimming((now) => new Set([...now, ...dimmed]));
       setAdoptState({ frameId: current.frameId, opener: current.opener, status: "adopting", plan });
+      // Round 1 (M1): from the click, this app's saves are Adopt's own and don't toast (4b); the reply sets the end.
+      const clicked = performance.now();
+      const write = notePageActionWrite(ticket.workspaceId, ticket.appRoot, clicked, clicked + ADOPT_REPLY_ALLOWANCE_MS + APP_SAVE_WINDOW_MS);
+      let wrote = false;
       const texts = (result: Extract<DesignAdoptResult, { adopted: unknown }>): AdoptToastText => {
-        const head = `Adopted v${result.n} into ${result.adopted.original}.`;
-        const moved = `${head} Moved ${filesCount(result.adopted.trashed.length)} to the Trash.`;
-        return { undo: moved, hint: `${moved} Press ${undoKey()} to undo.`, dead: `${head} The other directions are in the Trash.` };
+        // Round 1 (n1): the same count of files in every form, the adopted direction's own file included.
+        const moved = `Adopted v${result.n} into ${result.adopted.original}. Moved ${filesCount(result.adopted.trashed.length)} to the Trash.`;
+        return { undo: moved, hint: `${moved} Press ${undoKey()} to undo.`, dead: moved };
       };
       void (async () => {
         try {
@@ -334,6 +382,8 @@ export function useAppAdopt(input: {
             })
             .catch(() => ({ error: "io" as const }));
           if ("adopted" in reply) {
+            write.setUntil(performance.now() + APP_SAVE_WINDOW_MS);
+            wrote = true;
             const text = texts(reply);
             // The frame's existence isn't checked: main's step removed it before the invoke answered (S346).
             if (!dialogCurrent(ticket)) {
@@ -359,9 +409,18 @@ export function useAppAdopt(input: {
             return;
           }
           if (dialogCurrent(ticket)) close();
+          // Round 1 (n4): `changed` for a frame that's no longer this direction has nothing left to check again.
+          const error =
+            reply.error === "changed" && !stillDirection(ticket)
+              ? latest.current.latestDoc.current.frames.some((frame) => frame.id === ticket.frameId)
+                ? "not-direction"
+                : "not-found"
+              : reply.error;
+          const message = adoptMessage(error, refusalAt(reply));
           const unrestored = adoptUnrestoredMessage(reply.unrestored ?? [], plan.original.file);
-          toast.error(unrestored ? `${adoptMessage(reply.error)} ${unrestored}` : adoptMessage(reply.error));
+          toast.error(unrestored ? `${message} ${unrestored}` : message);
         } finally {
+          if (!wrote) write.clear();
           // A scope change already cleared these, and the new scope's are its own.
           if (scopeCurrent(ticket)) {
             busy.current.delete(key);

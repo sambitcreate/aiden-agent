@@ -15,6 +15,11 @@
 // 600 ms after the first frame counts, one toast per workspace says how many
 // frames updated; **Show** fits them. A counted frame gets a dot, which
 // `AppFrame` clears once it has been seen. Nothing here is stored.
+//
+// 5c round 1 (M1): a save broadcast inside a page action's write window for
+// that app (`notePageActionWrite`, as Adopt notes it) still counts its frames
+// and gives them their dots, but shows no toast. The action's own toast says
+// what changed, and this one would stack over it and hide its Undo.
 
 import * as React from "react";
 import { toast } from "../components/ui";
@@ -31,6 +36,7 @@ import {
   markFrameUpdated,
   noteFrameSignal,
   onFrameSignal,
+  pageActionWrote,
 } from "./app-frame-feedback";
 import { useDesignAppsSnapshot } from "./design-app-chip";
 import { frameProbe, requestFromFrame } from "./frame-probe";
@@ -45,6 +51,8 @@ const EXPECT_TIMEOUT_MS = 5500;
 
 type Save = {
   frames: ReadonlySet<string>;
+  /** When the broadcast came, on this hook's clock. */
+  at: number;
   from: number;
   until: number;
   counted: string[];
@@ -138,6 +146,8 @@ export function useAppSaveFeedback(input: {
         return !failed;
       });
       if (counted.length === 0) return;
+      // M1: a page action's own write keeps its dots, not the toast.
+      if (pageActionWrote(save.saved.workspaceId, save.saved.appRoot, save.at)) return;
       toast(<SavedToast saved={save.saved} frames={counted.length} />, {
         id: `design-app-saved:${save.saved.workspaceId}`,
         action: { label: "Show", onClick: () => latest.current.fit(counted) },
@@ -173,7 +183,7 @@ export function useAppSaveFeedback(input: {
           .map((frame) => frame.id),
       );
       if (frames.size === 0) return;
-      const save: Save = { frames, from: at - lookBack, until: at + APP_SAVE_WINDOW_MS, counted: [], saved, toast: null, done: null };
+      const save: Save = { frames, at, from: at - lookBack, until: at + APP_SAVE_WINDOW_MS, counted: [], saved, toast: null, done: null };
       saves.add(save);
       // The save stays until its frames' replies are in, and its toast, if one is waiting, has shown.
       save.done = setTimeout(() => {

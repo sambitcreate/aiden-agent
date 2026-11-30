@@ -488,7 +488,7 @@ export async function rewriteConfinedFile(
   }
   const handle = file;
   const held = folder;
-  /** Whether the descriptor is still a lone regular file, in the held folder at its own path (Linux). */
+  /** Whether the descriptor is still a lone regular file at its own path (through the held folder on Linux). */
   const intact = async (): Promise<"ok" | "not-regular" | "link" | "io"> => {
     let info: Stats;
     try {
@@ -498,6 +498,15 @@ export async function rewriteConfinedFile(
     }
     if (!info.isFile() || info.nlink !== 1) return "not-regular";
     if (held && (!(await holds(held, absolute, info, byHandle)) || !(await stillAt(held, dir)))) return "link";
+    // macOS has no held folder: the file must still be at its own path (5c round 1, main n2), so a rename away is refused.
+    if (!held) {
+      try {
+        const entry = await lstat(absolute);
+        if (entry.dev !== info.dev || entry.ino !== info.ino) return "link";
+      } catch {
+        return "link";
+      }
+    }
     return "ok";
   };
   let before: Buffer;

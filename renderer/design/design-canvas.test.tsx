@@ -1354,7 +1354,7 @@ test("5c: the header's Adopt button on a direction is named Adopt v2 into /prici
   assert.equal(button.textContent, "Adopt", "the name starts with the visible word");
   act(() => button.focus());
   fireEvent.click(button);
-  const dialog = await screen.findByRole("alertdialog", { name: "Adopt v2" });
+  const dialog = await screen.findByRole("alertdialog", { name: "Adopt v2 into /pricing?" });
   await waitFor(() => assert.ok(document.activeElement === within(dialog).getByRole("button", { name: "Cancel" })));
   await waitFor(() => assert.match(dialog.textContent ?? "", /src\/routes\/pricing\.tsx gets v2's code\./u), SAVE_WAIT);
   assert.deepEqual(calledWith(calls, "designCanvas:appAdoptPlan")[0]?.args, ["chat-1", { frameId: "app-2" }]);
@@ -1365,21 +1365,26 @@ test("5c: the header's Adopt button on a direction is named Adopt v2 into /prici
   await waitFor(() => assert.ok(document.activeElement === screen.getByRole("button", { name: "Adopt v2 into /pricing" })));
 });
 
-test("5c: with the original locked, or the set's group locked, the header button is disabled with the same tooltip", async () => {
+test("5c: with the original locked, or the set's group locked, the header button stays focusable, named and described, shows the tooltip and opens nothing", async () => {
   const group: DesignFrame = { id: "g", kind: "group", title: "Set", pageId: "page-1", x: -32, y: -48, w: 1404, h: 516, createdBy: "person" };
   for (const doc of [
     canvasWith(liveAppFrame({ locked: true }), pricingV2()),
     canvasWith({ ...group, locked: true }, liveAppFrame({ groupId: "g" }), pricingV2({ groupId: "g" })),
   ]) {
-    await mountLiveApp(doc);
+    const { calls } = await mountLiveApp(doc);
+    // Round 1 (m4): the button itself, not a wrapper, takes focus and carries the name and the reason.
     const button = screen.getByRole("button", { name: "Adopt v2 into /pricing" }) as HTMLButtonElement;
-    assert.equal(button.disabled, true);
-    const wrapper = button.parentElement!;
-    assert.equal(wrapper.tabIndex, 0, "its wrapper takes focus instead");
-    act(() => wrapper.focus());
-    fireEvent.focus(wrapper);
+    assert.equal(button.getAttribute("aria-disabled"), "true");
+    assert.equal(button.disabled, false, "still in the tab order");
+    act(() => button.focus());
+    assert.ok(document.activeElement === button, "the keyboard reaches it");
+    assert.equal(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent, "Unlock the frames first");
+    fireEvent.focus(button);
     await waitFor(() => assert.ok(screen.getAllByText("Unlock the frames first").some((node) => node.closest("[role='tooltip'], [data-radix-popper-content-wrapper]"))), SAVE_WAIT);
-    assert.equal(document.getElementById(wrapper.getAttribute("aria-describedby") ?? "")?.textContent, "Unlock the frames first");
+    fireEvent.click(button);
+    await act(async () => {});
+    assert.equal(screen.queryByRole("alertdialog") === null, true, "a click opens nothing");
+    assert.equal(calledWith(calls, "designCanvas:appAdoptPlan").length, 0);
     cleanup();
   }
 });

@@ -8,11 +8,11 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import * as React from "react";
-import { Button } from "../components/ui";
+import { Button, Toaster } from "../components/ui";
 import type { DesignAdoptPlan } from "../lib/ipc";
 import { adoptLockedFrames, directionOf, setDirections } from "../shared/design-canvas/app-directions";
 import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
-import { useAppAdopt } from "./app-adopt";
+import { ADOPT_STILL_FINISHING, adoptMessage, useAppAdopt } from "./app-adopt";
 import { AppDeviceMenu, AppMoreMenu, type AppViewSize, type AppViewportSize } from "./app-frame-menus";
 import { addDesignElementChip, clearDesignElementChips } from "./element-chip-store";
 
@@ -331,6 +331,8 @@ function adoptIpc(plans: Array<() => unknown>, adopts: Array<() => unknown> = []
   });
 }
 
+/** Round 1 (m3): the dialog is named by its visible title. */
+const DIALOG_NAME = "Adopt v2 into /pricing?";
 const more = (name = "Pricing v2") => screen.getByRole("button", { name: `More actions for ${name}` });
 const headerButton = () => screen.getByRole("button", { name: "Adopt v2 into /pricing" });
 const cancelButton = () => screen.getByRole("button", { name: "Cancel" });
@@ -339,7 +341,7 @@ const dialogGone = () => waitFor(() => assert.equal(screen.queryByRole("alertdia
 async function openFromMore() {
   openMenu(more());
   fireEvent.click(await screen.findByRole("menuitem", { name: "Adopt v2…" }));
-  const dialog = await screen.findByRole("alertdialog", { name: "Adopt v2" });
+  const dialog = await screen.findByRole("alertdialog", { name: DIALOG_NAME });
   await waitFor(() => assert.ok(document.activeElement === cancelButton(), "Cancel has focus"));
   return dialog;
 }
@@ -347,7 +349,7 @@ async function openFromMore() {
 async function openFromHeader() {
   act(() => headerButton().focus());
   fireEvent.click(headerButton());
-  const dialog = await screen.findByRole("alertdialog", { name: "Adopt v2" });
+  const dialog = await screen.findByRole("alertdialog", { name: DIALOG_NAME });
   await waitFor(() => assert.ok(document.activeElement === cancelButton(), "Cancel has focus"));
   return dialog;
 }
@@ -371,14 +373,19 @@ test("a direction's More menu has Explore 3 directions and Adopt v2…; the orig
   assert.equal(screen.queryByRole("menuitem", { name: /^Adopt/u }) === null, true);
 });
 
-test("Adopt v2… opens an alertdialog named Adopt v2 with Cancel focused, the checking status, then the file list as text", async () => {
+test("Adopt v2… opens an alertdialog titled Adopt v2 into /pricing? with Cancel focused, the checking line, then the file list as text", async () => {
   const plan = deferred<unknown>();
   adoptIpc([() => plan.promise]);
   render(<AdoptHarness doc={DIRECTIONS} />);
   const dialog = await openFromMore();
-  assert.equal(within(dialog).getByRole("status").textContent, "Checking the page files…");
+  // Round 1 (m3): the name is the visible title.
+  assert.equal(within(dialog).getByRole("heading", { name: DIALOG_NAME }).id, dialog.getAttribute("aria-labelledby"));
+  assert.equal(dialog.hasAttribute("aria-label"), false);
+  const region = document.getElementById(dialog.getAttribute("aria-describedby") ?? "")!;
+  assert.equal(region.textContent, "Checking the page files…");
   await act(async () => plan.resolve({ plan: PLAN }));
   await settle();
+  assert.equal(document.getElementById(dialog.getAttribute("aria-describedby") ?? ""), region, "the same text region, so the plan is said where the checking line was");
   const text = dialog.textContent ?? "";
   assert.match(text, /src\/routes\/pricing\.tsx gets v2's code\./u);
   assert.match(text, /To the Trash:src\/routes\/pricing-v2\.tsxsrc\/routes\/pricing-v3\.tsx/u);
@@ -388,6 +395,36 @@ test("Adopt v2… opens an alertdialog named Adopt v2 with Cancel focused, the c
   // Described by its list.
   const described = document.getElementById(dialog.getAttribute("aria-describedby") ?? "");
   assert.match(described?.textContent ?? "", /gets v2's code/u);
+});
+
+test("round 1 (m3): one polite live region holds the text from checking to the plan, a changed plan, or a refusal, and no other region announces", async () => {
+  const plan = deferred<unknown>();
+  const refusal = deferred<unknown>();
+  adoptIpc([() => plan.promise, () => refusal.promise], [() => ({ error: "changed", plan: { ...PLAN, trashed: PLAN.trashed.slice(0, 1), frames: 1 } })]);
+  render(<AdoptHarness doc={DIRECTIONS} />);
+  const live = (dialog: HTMLElement) => [...dialog.querySelectorAll("[aria-live], [role='status'], [role='alert'], [role='log']")];
+  let dialog = await openFromHeader();
+  const region = live(dialog);
+  assert.equal(region.length, 1);
+  assert.equal(region[0]!.getAttribute("aria-live"), "polite");
+  await act(async () => plan.resolve({ plan: PLAN }));
+  await settle();
+  assert.deepEqual(live(dialog), region, "ready: the same region");
+  assert.match(region[0]!.textContent ?? "", /gets v2's code/u);
+  fireEvent.click(screen.getByRole("button", { name: "Adopt v2" }));
+  await settle();
+  assert.deepEqual(live(dialog), region, "changed: the same region");
+  assert.match(region[0]!.textContent ?? "", /^The page's files changed\. Check the list again\./u);
+  escape(cancelButton());
+  await dialogGone();
+
+  dialog = await openFromHeader();
+  const second = live(dialog);
+  assert.equal(second.length, 1);
+  await act(async () => refusal.resolve({ error: "no-file", route: "/pricing-v3" }));
+  await settle();
+  assert.deepEqual(live(dialog), second, "refused: the same region");
+  assert.equal(second[0]!.textContent, "No single file in the app makes /pricing-v3.");
 });
 
 test("Cancel has focus while checking, and still has it when the plan arrives", async () => {
@@ -406,10 +443,9 @@ test("opened from More, the dialog keeps focus on Cancel after the menu closes",
   adoptIpc([]);
   render(<AdoptHarness doc={DIRECTIONS} />);
   await openFromMore();
-  // The menu's own close auto-focus has run by now; it must not have pulled focus back to More.
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30));
-  });
+  // The menu's own close auto-focus ran before the dialog mounted (S348); the plan landing must not move focus either.
+  await settle();
+  assert.ok(screen.getByRole("button", { name: "Adopt v2" }), "the plan is in");
   assert.ok(document.activeElement === cancelButton());
 });
 
@@ -482,11 +518,9 @@ test("after a programmatic close (success or error), a second More ▸ Adopt v2�
   await dialogGone();
   // The layer was reset, so the second open waits for the menu's close again.
   await openFromMore();
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30));
-  });
-  assert.ok(document.activeElement === cancelButton());
   await settle();
+  assert.ok(screen.getByRole("button", { name: "Adopt v2" }), "the plan is in");
+  assert.ok(document.activeElement === cancelButton());
   fireEvent.click(screen.getByRole("button", { name: "Adopt v2" }));
   await dialogGone();
   await openFromMore();
@@ -607,20 +641,87 @@ test("a second open after Ask Aiden or a confirm doesn't reuse a dirty opener or
   await waitFor(() => assert.ok(document.activeElement === more(), "the confirmed flag was used up"));
 });
 
-test("a locked direction's menu item is a disabled menuitem whose text includes Unlock the frames first; the menu has no other focus targets", async () => {
-  adoptIpc([]);
+test("round 1 (m4): a locked direction's Adopt item stays reachable by the arrow keys, says why, and opens nothing", async () => {
+  const ipc = adoptIpc([]);
+  render(<Toaster />);
   const locked = { ...DIRECTIONS, frames: DIRECTIONS.frames.map((frame) => (frame.id === "v3" ? { ...frame, locked: true as const } : frame)) };
   render(<AdoptHarness doc={locked} />);
   openMenu(more());
   const item = await screen.findByRole("menuitem", { name: /^Adopt v2…/u });
-  assert.match(item.textContent ?? "", /Unlock the frames first/u);
-  assert.equal(item.getAttribute("aria-disabled") === "true" || item.hasAttribute("data-disabled"), true);
+  assert.match(item.textContent ?? "", /Unlock the frames first/u, "the muted line is kept");
+  assert.equal(item.getAttribute("aria-disabled"), "true");
+  // The arrow keys reach it, as they do any item.
   const menu = screen.getByRole("menu");
-  const focusable = [...menu.querySelectorAll("button, a[href], input, textarea, select, [tabindex]")];
-  assert.ok(
-    focusable.every((element) => /^menuitem/u.test(element.getAttribute("role") ?? "")),
-    "only menu items",
+  for (let step = 0; step < 6 && document.activeElement !== item; step += 1) {
+    const from = document.activeElement;
+    act(() => {
+      fireEvent.keyDown(from ?? menu, { key: "ArrowDown", code: "ArrowDown" });
+    });
+    // Radix moves roving focus on its next task.
+    await waitFor(() => assert.ok(document.activeElement !== from));
+  }
+  assert.ok(document.activeElement === item, "focus reaches the Adopt item");
+  act(() => {
+    fireEvent.keyDown(item, { key: "Enter", code: "Enter" });
+  });
+  assert.ok(await screen.findByText(adoptMessage("locked")), "choosing it says why");
+  assert.ok(screen.getByRole("menu"), "the menu stays open");
+  await settle();
+  assert.equal(screen.queryByRole("alertdialog") === null, true, "nothing opens");
+  assert.equal(ipc.filter((call) => call.channel === "designCanvas:appAdoptPlan").length, 0);
+});
+
+test("round 1 (m1): Esc while adopting, then More ▸ Adopt v2… again: no dialog, focus back on More, and a toast says Adopt is still finishing", async () => {
+  const running = deferred<unknown>();
+  adoptIpc([], [() => running.promise]);
+  render(<Toaster />);
+  render(<AdoptHarness doc={DIRECTIONS} />);
+  await openFromMore();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Adopt v2" }));
+  await settle();
+  escape(cancelButton());
+  await dialogGone();
+  await waitFor(() => assert.ok(document.activeElement === more()));
+  openMenu(more());
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Adopt v2…" }));
+  assert.ok(await screen.findByText(ADOPT_STILL_FINISHING));
+  await waitFor(() => assert.ok(document.activeElement === more(), "focus is back on More"));
+  assert.equal(screen.queryByRole("alertdialog") === null, true);
+  await act(async () => running.resolve({ adopted: { original: "f", trashed: ["a"] }, originalFrameId: "o", removed: ["v2"], revision: 5, n: 2 }));
+  await settle();
+});
+
+test("round 1 (m2): Explore with no composer on screen leaves focus on More", async () => {
+  render(
+    <AppMoreMenu
+      frame={appFrame()}
+      onAddView={() => undefined}
+      onDuplicate={() => undefined}
+      onTrash={() => undefined}
+      onRemove={() => undefined}
+      onExplore={() => true}
+    />,
   );
-  fireEvent.click(item);
-  assert.equal(screen.queryByRole("alertdialog") === null, true, "a disabled item opens nothing");
+  const button = screen.getByRole("button", { name: "More actions for Pricing" });
+  act(() => button.focus());
+  openMenu(button);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Explore 3 directions" }));
+  await waitFor(() => assert.equal(screen.queryByRole("menu"), null));
+  await waitFor(() => assert.ok(document.activeElement === button, "Radix returns focus to More"));
+});
+
+test("round 1 (n6): pressing the header Adopt button while its dialog is open keeps that dialog, its plan and focus on Cancel", async () => {
+  const ipc = adoptIpc([]);
+  render(<AdoptHarness doc={DIRECTIONS} />);
+  const dialog = await openFromHeader();
+  await settle();
+  fireEvent.pointerDown(headerButton(), { button: 0, pointerType: "mouse" });
+  act(() => headerButton().focus());
+  fireEvent.click(headerButton());
+  await settle();
+  assert.ok(dialog.isConnected, "the same dialog");
+  assert.ok(screen.getByRole("button", { name: "Adopt v2" }), "with its plan");
+  assert.equal(ipc.filter((call) => call.channel === "designCanvas:appAdoptPlan").length, 1, "no second plan");
+  await waitFor(() => assert.ok(document.activeElement === cancelButton()));
 });
