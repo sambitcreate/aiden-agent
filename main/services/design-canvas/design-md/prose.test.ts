@@ -79,10 +79,10 @@ test("design_system and brand_primary keep their underscores; _word_ loses them"
   assert.deepEqual(prose.overview, [{ type: "p", text: "Call design_system on brand_primary, then word and strong (paren)." }]);
 });
 
-/** The fastest of three parses, in ms: the run least slowed by other work on the machine. */
+/** The fastest of five parses, in ms: the run least slowed by other work on the machine or a collection. */
 function fastest(text: string): number {
   let best = Infinity;
-  for (let run = 0; run < 3; run += 1) {
+  for (let run = 0; run < 5; run += 1) {
     const started = performance.now();
     proseSections(text);
     best = Math.min(best, performance.now() - started);
@@ -91,20 +91,29 @@ function fastest(text: string): number {
 }
 
 /**
- * How much longer an 8× longer input takes: about 8 when the parse is linear and about 64 when it
- * backtracks quadratically. A ratio, not a time, so a busy machine slows both sides alike.
+ * How much longer a 64× longer input takes: about 64 when the parse is linear and about 4 096 when it
+ * backtracks quadratically. A ratio, not a time, so a busy machine slows both sides alike; both sizes are
+ * parsed once first, so neither side pays for the first compile.
  */
 function growth(make: (size: number) => string): number {
-  return fastest(make(65_536)) / Math.max(fastest(make(8_192)), 0.05);
+  const small = make(1_024);
+  const large = make(65_536);
+  proseSections(small);
+  proseSections(large);
+  return fastest(large) / Math.max(fastest(small), 0.05);
 }
 
-const LINEAR = 24;
+/**
+ * Well clear of both: these parses measured 3–141× (string building and allocation make a linear pass
+ * grow a little faster than its input in a container), a quadratic loop over the same sizes 4 184×.
+ */
+const LINEAR = 1_000;
 
 test("a 64 KiB line of unclosed [ and ( parses in linear time and stays text", () => {
   for (const unit of ["[(", "[a](", "[", "](", "_*`"]) {
     const lineOf = (size: number) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
     const ratio = growth((size) => `## Overview\n\n${lineOf(size)}\n`);
-    assert.ok(ratio < LINEAR, `${JSON.stringify(unit)}: 8× the input took ${ratio.toFixed(1)}× as long`);
+    assert.ok(ratio < LINEAR, `${JSON.stringify(unit)}: 64× the input took ${ratio.toFixed(1)}× as long`);
     const prose = proseSections(`## Overview\n\n${lineOf(65_536)}\n`);
     assert.equal(prose.overview?.length, 1, JSON.stringify(unit));
     assert.ok(prose.overview![0]!.text.endsWith("…"), JSON.stringify(unit));
@@ -117,7 +126,7 @@ test("a 64 KiB line of unclosed [ and ( parses in linear time and stays text", (
   ];
   for (const [index, heading] of headings.entries()) {
     const ratio = growth((size) => `${heading(size)}\n\nBody.\n`);
-    assert.ok(ratio < LINEAR, `heading ${index}: 8× the input took ${ratio.toFixed(1)}× as long`);
+    assert.ok(ratio < LINEAR, `heading ${index}: 64× the input took ${ratio.toFixed(1)}× as long`);
   }
   assert.deepEqual(proseSections(`## Overview${" ".repeat(1_000)}##\n\nBody.\n`).overview, [{ type: "p", text: "Body." }]);
   const brackets = proseSections(`## Overview\n\n${"[(".repeat(32_768)}\n`).overview![0]!.text;
