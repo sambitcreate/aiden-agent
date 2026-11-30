@@ -13,7 +13,13 @@ export interface DesignCanvasFlushableModule {
  * headroom guarantees already-pending views reach disk even if one operation
  * outlives the shutdown step.
  */
-const DEFAULT_SHUTDOWN_DRAIN_BUDGET_MS = 600;
+export const DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS = 600;
+
+/** IPC channels whose handlers mutate `DesignCanvasViews` and must be tracked across shutdown. */
+export const DESIGN_CANVAS_VIEW_MUTATING_CHANNELS: ReadonlySet<string> = new Set([
+  "designCanvas:view",
+  "designCanvas:placeArtifact",
+]);
 
 export interface DesignCanvasLoader<
   TModule extends DesignCanvasFlushableModule = DesignCanvasMainModule,
@@ -46,11 +52,11 @@ export interface DesignCanvasLoader<
   flushForShutdown(options?: { drainBudgetMs?: number }): Promise<boolean>;
 }
 
-function waitWithinMs(promise: Promise<unknown>, ms: number): Promise<boolean> {
+/** Resolves `true` if `promise` settles within `ms`, or `false` once `ms` elapses. */
+export function waitWithinMs(promise: Promise<unknown>, ms: number): Promise<boolean> {
   if (ms <= 0) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => resolve(false), ms);
-    timer.unref?.();
     const settled = () => {
       clearTimeout(timer);
       resolve(true);
@@ -62,14 +68,25 @@ function waitWithinMs(promise: Promise<unknown>, ms: number): Promise<boolean> {
 export function createDesignCanvasLoader<TModule extends DesignCanvasFlushableModule>(deps: {
   loadModule: () => Promise<TModule>;
   peekRegistered?: () => DesignCanvasFlushableModule | undefined;
+  onFlushError?: (error: unknown) => void;
 }): DesignCanvasLoader<TModule> {
   const lazyModule = createLazyModule(deps.loadModule);
   const peekRegistered = deps.peekRegistered ?? (() => undefined);
+  const onFlushError = deps.onFlushError ?? (() => undefined);
   const activeOperations = new Set<Promise<unknown>>();
   let shuttingDown = false;
 
   const peekTarget = (): DesignCanvasFlushableModule | undefined =>
     peekRegistered() ?? lazyModule.peek();
+
+  const selfFlush = async (target: DesignCanvasFlushableModule | undefined): Promise<void> => {
+    if (!shuttingDown || !target) return;
+    try {
+      await target.designCanvasViews.flush({ drainBudgetMs: 0 });
+    } catch (error) {
+      onFlushError(error);
+    }
+  };
 
   const trackPromise = <TResult>(task: Promise<TResult>): Promise<TResult> => {
     activeOperations.add(task);
@@ -93,29 +110,28 @@ export function createDesignCanvasLoader<TModule extends DesignCanvasFlushableMo
       return trackPromise(
         (async () => {
           const mod = await lazyModule.load();
-          const result = await work(mod);
-          if (shuttingDown) {
-            await mod.designCanvasViews.flush({ drainBudgetMs: 0 });
+          try {
+            return await work(mod);
+          } finally {
+            await selfFlush(mod);
           }
-          return result;
         })(),
       );
     },
     track<TResult>(work: () => Promise<TResult>): Promise<TResult> {
       return trackPromise(
         (async () => {
-          const result = await work();
-          if (shuttingDown) {
-            const target = peekTarget();
-            if (target) await target.designCanvasViews.flush({ drainBudgetMs: 0 });
+          try {
+            return await work();
+          } finally {
+            await selfFlush(peekTarget());
           }
-          return result;
         })(),
       );
     },
     async flushForShutdown(options?: { drainBudgetMs?: number }): Promise<boolean> {
       shuttingDown = true;
-      const drainBudgetMs = options?.drainBudgetMs ?? DEFAULT_SHUTDOWN_DRAIN_BUDGET_MS;
+      const drainBudgetMs = options?.drainBudgetMs ?? DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS;
       const drainDeadline = Date.now() + Math.max(0, drainBudgetMs);
       let flushed = false;
 
@@ -171,8 +187,37 @@ export function createDesignCanvasLoader<TModule extends DesignCanvasFlushableMo
  *   and turn `showPage` calls in `main/services/llm-client.ts` (whose generations also
  *   settle in `llmClient.shutdown()` before the design shutdown step) run through `track(...)`.
  * - Untouched sessions never import `design-canvas/main.js` at startup or quit.
+ * - Because enclosing chat/workspace operations are tracked from admission, slow
+ *   non-design work (such as git or file copying) in flight at quit can add up to
+ *   `DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS` (~600 ms) to shutdown, even in sessions
+ *   that never loaded the design canvas.
  */
 export const designCanvasLoader = createDesignCanvasLoader<DesignCanvasMainModule>({
   loadModule: () => import("./main.js"),
   peekRegistered: () => peekLoadedSubsystem("designCanvas"),
+  onFlushError: (error) => {
+    void import("../../platform.js")
+      .then(({ logger }) =>
+        logger.warn("design", "Could not flush design canvas views during shutdown.", error),
+      )
+      .catch(() => undefined);
+  },
 });
+
+/**
+ * Wraps a Design Canvas IPC `handle` registrar so channels that mutate
+ * `DesignCanvasViews` run inside `loader.track(...)`, ensuring shutdown drains
+ * active view handlers before flushing.
+ */
+export function trackDesignCanvasViewHandlers<TEvent>(
+  handle: (channel: string, handler: (event: TEvent, ...args: unknown[]) => unknown) => void,
+  loader: Pick<DesignCanvasLoader, "track"> = designCanvasLoader,
+): (channel: string, handler: (event: TEvent, ...args: unknown[]) => unknown) => void {
+  return (channel, handler) =>
+    handle(
+      channel,
+      DESIGN_CANVAS_VIEW_MUTATING_CHANNELS.has(channel)
+        ? (event, ...args) => loader.track(() => Promise.resolve(handler(event, ...args)))
+        : handler,
+    );
+}

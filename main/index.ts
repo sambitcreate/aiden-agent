@@ -136,7 +136,10 @@ import {
   type CloseGuardSources,
 } from "./services/close-guard-prompt.js";
 import { startDesignProtocol } from "./services/design-canvas/protocol-main.js";
-import { designCanvasLoader } from "./services/design-canvas/lazy-main.js";
+import {
+  DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS,
+  designCanvasLoader,
+} from "./services/design-canvas/lazy-main.js";
 import { ImageQuitCoverage, imageRunsAllowQuit } from "./services/create-images/quit-confirm-core.js";
 import { registerStudioAssetProtocol } from "./services/studio-assets/protocol.js";
 import { installStudioAssetProtocol, startStudioAssets } from "./services/studio-assets/startup-core.js";
@@ -731,7 +734,7 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     // Each chat's canvas page and viewports, written at most once a second while running.
     await settleShutdownStep("design", "Design canvas views", SHUTDOWN_BUDGET_MS.designViews, () =>
       designCanvasLoader.flushForShutdown({
-        drainBudgetMs: Math.floor(SHUTDOWN_BUDGET_MS.designViews * 0.6),
+        drainBudgetMs: DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS,
       }),
     );
   }

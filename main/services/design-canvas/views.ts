@@ -28,6 +28,7 @@ import { writeJsonAtomic } from "../durable-fs.js";
 import type { DesignViewState } from "../../../renderer/shared/design-canvas/canvas-summary.js";
 import { DESIGN_CANVAS_LIMITS, isDesignChatId, type DesignCanvas, type DesignViewport } from "../../../renderer/shared/design-canvas/schema.js";
 import { DESIGN_FRESH_VIEWPORT, parseDesignViewport, type DesignChatView } from "../../../renderer/shared/design-canvas/view.js";
+import { waitWithinMs } from "./lazy-main.js";
 import { assertDesignCanvasWorkspaceId } from "./store.js";
 
 /** What a mounting canvas reads back: the page, where it looked there, and the latest Aiden page change. */
@@ -423,19 +424,6 @@ export function designTurnPages(options: {
       return options.views?.showPage(options.chatId, workspaceId, pageId);
     },
   };
-}
-
-function waitWithinMs(promise: Promise<unknown>, ms: number): Promise<boolean> {
-  if (ms <= 0) return Promise.resolve(false);
-  return new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => resolve(false), ms);
-    timer.unref?.();
-    const settled = () => {
-      clearTimeout(timer);
-      resolve(true);
-    };
-    promise.then(settled, settled);
-  });
 }
 
 function remember(entry: Entry, pageId: string, viewport: DesignViewport): void {
