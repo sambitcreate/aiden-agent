@@ -26,7 +26,7 @@ Core technologies include Electron 43, React 19, TypeScript, Vite, Tailwind CSS,
 - macOS or a glibc 2.34+ x64/arm64 Linux desktop
 - Node.js 22.22 or newer and npm (CI pins `22.23.4`; use the newest release of your Node line)
 - A C17 compiler (`clang`/`gcc` or Xcode Command Line Tools), plus `pkg-config`, `libsecret-1` headers (`libsecret-1-dev`), and `gio-unix-2.0` headers (`libglib2.0-dev`) on Linux (`rpm` and `libselinux1-dev` for Linux packaging checks)
-- Rust and Cargo (`rustup`, in `~/.cargo/bin` or on `PATH`, or set `CARGO`) for macOS Computer Use helper tests, packaged macOS builds, and Linux `native/linux-managed-payload` contract tests (`npm run test:linux-contracts`)
+- Rust and Cargo with the `rustfmt` and `clippy` components (`rustup`, in `~/.cargo/bin` or on `PATH`, or set `CARGO`; `cargo`, `rust`, `rustfmt`, and `clippy` on Fedora) for macOS Computer Use helper tests, packaged macOS builds, and Linux `native/linux-managed-payload` contract tests (`npm run test:linux-contracts`)
 - A full Xcode installation for macOS native helpers (`npm run build:native` / `npm run package`), with Xcode 26 or newer required for Apple Foundation Models builds
 - An Apple signing identity only for packaged macOS distribution builds
 
@@ -46,7 +46,7 @@ Native builds discover the newest compatible full Xcode without changing the mac
 ## Companion clients and headless server
 
 - **iOS and iPadOS (`ios/`)** — Aiden On The Go is distributed through TestFlight only (GitHub Releases do not publish an IPA). Open `ios/AidenOnTheGo.xcodeproj` or follow [`ios/README.md`](../ios/README.md).
-- **Android (`android/`)** — Validation runs separately from the desktop release; relevant merges to `main` upload `aiden-on-the-go-debug-apk` (`app-debug.apk` and its SHA-256 checksum) as a 14-day GitHub Actions workflow artifact. See [`android/README.md`](../android/README.md).
+- **Android (`android/`)** — Validation runs separately from the desktop release; relevant merges to `main` upload `aiden-on-the-go-debug-apk-<sha>-<run_id>-<run_attempt>` (`app-debug.apk` and its SHA-256 checksum) as a 14-day GitHub Actions workflow artifact. See [`android/README.md`](../android/README.md).
 - **Headless server (`packages/cli/`)** — `aiden serve` is a serve-only daemon for paired phones and Macs with no interactive terminal UI. Build it from a clone following [`packages/cli/README.md`](../packages/cli/README.md).
 
 ## Verify changes
