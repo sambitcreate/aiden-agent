@@ -11,6 +11,7 @@
 // "not-found", so a chip always fits an app route key.
 
 import { toast } from "../components/ui";
+import type { DesignAdoptRefusal } from "../lib/ipc";
 import { directionOf } from "../shared/design-canvas/app-directions";
 import { appRouteFrom, isAppRoot } from "../shared/design-canvas/app-frame";
 import { variantRootOf } from "../shared/design-canvas/app-variants";
@@ -89,7 +90,7 @@ export function addExploreChip(target: Target): "added" | "already" | "full" | "
  * direction by the document (S245), carrying main's refusal code. Another
  * direction of the same original replaces the earlier adopt chip.
  */
-export function addAdoptChip(target: Target & { reason: string }): "added" | "replaced" | "full" | "stale" | "not-found" {
+export function addAdoptChip(target: Target & { reason: DesignAdoptRefusal }): "added" | "replaced" | "full" | "stale" | "not-found" {
   const ticket = designElementChipTicket(target.chatId);
   const found = directionOf(target.doc, target.frameId);
   if (!found) return "not-found";

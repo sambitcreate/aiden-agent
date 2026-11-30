@@ -384,7 +384,7 @@ The ask set (S250) is every refusal in 5–10 except `io`.
 
 ### S331 — The plan and `expect` (new)
 
-- **`designCanvas:appAdoptPlan (chatId, {frameId})`** answers `{plan}` or `{error}`. It runs S247's steps 1–3 with no lock and writes nothing:
+- **`designCanvas:appAdoptPlan (chatId, {frameId})`** answers `{plan}` or `{error}`. It runs S247's steps 1–3 through S355's `planAdopt` (its reads under `lockAll`) and writes nothing:
 
   ```ts
   plan: {
@@ -505,7 +505,7 @@ The ask set (S250) is every refusal in 5–10 except `io`.
   The direction frames dim through Adopt's own `dimming` set until the reply (S345).
 - **A frame removed by another writer** (Aiden, another window, another chat's Adopt). If the dialog is `checking`, `ready` or `refused` and `latestDoc` no longer has its `frameId` as a direction with the same app root and route, a layout effect sets the state to `null` and bumps `openSeq`. So a later ⌘Z that brings the frame back can't pop a stale dialog open. An `adopting` dialog waits for its reply.
 - **Listeners.** These become layout effects, as every mount-bound listener is (4b round 2, S302):
-  - the adopt toast's pending-revision watch;
+  - the adopt toast's pending-Undo watch;
   - `useAppPageActions`' existing pending-Trash watch and `onDesignPageFile` subscription (`app-page-actions.ts:287` and `:306`), which Task 10 moves to `useLayoutEffect`.
 - **Chips** use `designElementChipTicket(chatId)` at the click, and `addDesignElementChip(…, ticket)`'s `stale` answer is shown as nothing added.
 
@@ -832,7 +832,7 @@ export type AdoptState =
   | { frameId: string; opener: AdoptOpener; status: "refused"; error: AdoptRefusal }
   | null;
 export function useAppAdopt(input: { chatId: string; workspaceId: string; latestDoc: React.RefObject<DesignCanvas>;
-  revision: number;                                        // doc.revision; keys the pending-revision layout effect (S336)
+  revision: number;                                        // doc.revision; keys the pending-Undo layout effect (S336, S353)
   announce(text: string): void;                            // passed to addAdoptChip by askAidenToAdopt
   historyTop: object | null;                               // the session's history.past top entry; keys the pending watch (S353)
   stepEntry(step: string): object | null; undoIfTop(entry: object): boolean;   // from the current session (S353)
