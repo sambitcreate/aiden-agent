@@ -36,6 +36,7 @@ import {
   parseBotWatchUrl,
   type BotRoutineTrigger,
 } from "../../shared/bot-routine-trigger";
+import { isPrivateWatchAddress } from "../../shared/scheduled-task-trigger";
 import type { BotDefinition } from "../../shared/bots";
 
 import { useAppCapabilities } from "../../lib/app-capabilities";
@@ -51,6 +52,10 @@ type Draft = {
   url: string;
   script: string;
   everyMinutes: number;
+  /** Existing saved URL when editing an unapproved (`agentProposed`) URL watch. */
+  unapprovedUrl?: string;
+  /** Explicit owner opt-in to approve `unapprovedUrl` for local/private network checks. */
+  approveOwnerUrl?: boolean;
 };
 const EMPTY: Draft = { name: "", prompt: "", kind: "file_change", folder: "", watchType: "url", url: "", script: "", everyMinutes: 60 };
 const WATCH_INTERVALS: readonly number[] = [5, 15, 30, 60, 360, 1_440];
@@ -58,7 +63,7 @@ const WATCH_INTERVALS: readonly number[] = [5, 15, 30, 60, 360, 1_440];
 export interface BotEventRoutinesApi {
   list(botId: string): Promise<BotEventRoutineView[]>;
   create(input: { botId: string; name: string; prompt: string; trigger: BotRoutineTrigger }): Promise<{ routine: BotEventRoutineView; link?: string | null }>;
-  update(input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: BotRoutineTrigger }): Promise<BotEventRoutineView>;
+  update(input: { botId: string; id: string; enabled?: boolean; name?: string; prompt?: string; trigger?: BotRoutineTrigger; approveOwnerUrl?: true }): Promise<BotEventRoutineView>;
   remove(input: { botId: string; id: string }): Promise<{ removed: boolean }>;
   rotateLink(input: { botId: string; id: string }): Promise<{ link: string | null }>;
   /** Subscribes to changes made elsewhere (a watch's check, a Bot's own pause); returns the unsubscribe. */
@@ -72,7 +77,13 @@ function draftOf(routine: BotEventRoutineView): Draft {
   const { source, everyMinutes } = routine.trigger;
   if (source.type === "connector") return draft;
   return source.type === "url"
-    ? { ...draft, watchType: "url", url: source.url, everyMinutes }
+    ? {
+        ...draft,
+        watchType: "url",
+        url: source.url,
+        everyMinutes,
+        ...(routine.trigger.agentProposed === true ? { unapprovedUrl: source.url, approveOwnerUrl: false } : {}),
+      }
     : { ...draft, watchType: "script", script: source.script, everyMinutes };
 }
 
@@ -157,13 +168,27 @@ export function BotEventRoutines({
     });
   }, [api, bot.id, reload]);
 
+  const canApproveUnchangedUrl =
+    Boolean(draft?.id) &&
+    draft?.kind === "watch" &&
+    draft.watchType === "url" &&
+    draft.unapprovedUrl !== undefined &&
+    parseBotWatchUrl(draft.url.trim()) === draft.unapprovedUrl;
+
   const save = async () => {
     if (!draft) return;
     const trigger = triggerOf(draft);
     setSaving(true);
     try {
       if (draft.id) {
-        await api.update({ botId: bot.id, id: draft.id, name: draft.name, prompt: draft.prompt, trigger });
+        await api.update({
+          botId: bot.id,
+          id: draft.id,
+          name: draft.name,
+          prompt: draft.prompt,
+          trigger,
+          ...(canApproveUnchangedUrl && draft.approveOwnerUrl === true ? { approveOwnerUrl: true as const } : {}),
+        });
       } else {
         const created = await api.create({ botId: bot.id, name: draft.name, prompt: draft.prompt, trigger });
         if (created.link !== undefined) setLink({ name: created.routine.name, link: created.link });
@@ -185,7 +210,18 @@ export function BotEventRoutines({
   return (
     <FieldSet title="When something happens">
       {(routines ?? []).map((routine) => {
-        const status = routine.trigger.kind === "watch" ? botWatchStatusLine(routine.watch, routine.enabled, bot.name, now) : null;
+        const needsPrivateApproval =
+          routine.trigger.kind === "watch" &&
+          routine.trigger.source.type === "url" &&
+          routine.trigger.agentProposed === true &&
+          isPrivateWatchAddress(routine.trigger.source.url);
+        const status = routine.trigger.kind === "watch"
+          ? needsPrivateApproval &&
+            routine.watch?.lastResult !== "error" &&
+            !(!routine.enabled && (routine.watch?.failures ?? 0) >= BOT_WATCH_LIMITS.failuresBeforePause)
+            ? { text: "Needs your approval to check a local or private address. Edit to approve.", tone: "error" as const }
+            : botWatchStatusLine(routine.watch, routine.enabled, bot.name, now)
+          : null;
         return (
           <Field
             key={routine.id}
@@ -305,7 +341,7 @@ export function BotEventRoutines({
                   aria-label="What to check"
                   className="flex flex-wrap gap-x-5 gap-y-2"
                   value={draft.watchType}
-                  onValueChange={(watchType) => setDraft({ ...draft, watchType: watchType as Draft["watchType"] })}
+                  onValueChange={(watchType) => setDraft({ ...draft, watchType: watchType as Draft["watchType"], approveOwnerUrl: false })}
                 >
                   <div className="flex items-center gap-2">
                     <RadioGroupItem id={`${formId}-watch-url`} value="url" />
@@ -317,18 +353,35 @@ export function BotEventRoutines({
                   </div>
                 </RadioGroup>
                 {draft.watchType === "url" ? (
-                  <div className="flex flex-col gap-1">
-                    <Input
-                      aria-label="Address to check"
-                      aria-describedby={`${formId}-watch-hint`}
-                      inputMode="url"
-                      placeholder="https://status.example.com/api"
-                      value={draft.url}
-                      onChange={(event) => setDraft({ ...draft, url: event.target.value })}
-                    />
-                    <Text id={`${formId}-watch-hint`} variant="small" color={problem?.hint ? "red" : "tertiary"}>
-                      {problem?.hint ?? "Read with no sign-in or cookies, and never redirected: use the address the page ends up at."}
-                    </Text>
+                  <div className="flex flex-col gap-3">
+                    <div className="flex flex-col gap-1">
+                      <Input
+                        aria-label="Address to check"
+                        aria-describedby={`${formId}-watch-hint`}
+                        inputMode="url"
+                        placeholder="https://status.example.com/api"
+                        value={draft.url}
+                        onChange={(event) => setDraft({ ...draft, url: event.target.value, approveOwnerUrl: false })}
+                      />
+                      <Text id={`${formId}-watch-hint`} variant="small" color={problem?.hint ? "red" : "tertiary"}>
+                        {problem?.hint ?? "Read with no sign-in or cookies, and never redirected: use the address the page ends up at."}
+                      </Text>
+                    </div>
+                    {canApproveUnchangedUrl ? (
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex flex-col gap-0.5">
+                          <Text id={`${formId}-approve-url`} variant="small-strong">Allow local or private network</Text>
+                          <Text variant="small" color="tertiary">
+                            Approve this address if you chose it yourself. Otherwise it only checks public web addresses.
+                          </Text>
+                        </div>
+                        <Switch
+                          aria-labelledby={`${formId}-approve-url`}
+                          checked={Boolean(draft.approveOwnerUrl)}
+                          onCheckedChange={(checked) => setDraft({ ...draft, approveOwnerUrl: checked })}
+                        />
+                      </div>
+                    ) : null}
                   </div>
                 ) : (
                   <div className="flex flex-col gap-1">
