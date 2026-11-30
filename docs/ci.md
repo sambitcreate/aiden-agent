@@ -58,7 +58,13 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
 
 ## Execution and coverage
 
-- TypeScript (including the e2e project) and lint run on Ubuntu. One Ubuntu
+- TypeScript (`npm run type-check`, which chains the root project and
+  `scripts/tsconfig.json` for `scripts/` and `docs/`; `npm run type-check:e2e`,
+  covering `tests/e2e` and `tests/generative-ui`; and
+  `npm --prefix packages/cli run type-check` after `npm --prefix packages/cli ci`
+  when `cli` is selected) and lint (covering `.ts`, `.tsx`, `.mts`, and `.cts`)
+  run on Ubuntu in `static`. The always-run `policy` job verifies that every
+  git-tracked TypeScript file belongs to a CI-checked `tsconfig.json`. One Ubuntu
   `linux-build` job (selected when `desktop` or `linux` is `true`) runs
   `npm run build`, checks `npm run check:bundle-budget`, and uploads `build/` as
   a tarred, one-day `linux-desktop-build.tar` artifact. All three `linux-e2e`
