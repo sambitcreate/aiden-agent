@@ -352,82 +352,43 @@ test("a reader failure leaves the sentence empty and is logged", async (t) => {
   assert.equal(logged.length, 2);
 });
 
-test("with the live flag on, withDesignModeSection appends when absent, keeps a match and patches a change", () => {
+const sectionOf = (messages: AgentMessage[]) =>
+  (messages[messages.length - 1] as { sections?: Record<string, string> }).sections?.[DESIGN_MODE_SECTION];
+
+test("withDesignModeSection appends when absent, keeps the exact array on match, and patches a change", () => {
   const user: AgentMessage = { role: "user", content: "hi", timestamp: 1 };
-  const added = withDesignModeSection([user], "flag off text", 2, { live: true });
+  const added = withDesignModeSection([user], "limited text", 2);
   assert.equal(added.length, 2);
-  assert.deepEqual((added[1] as { sections?: Record<string, string> }).sections, { [DESIGN_MODE_SECTION]: "flag off text" });
-  assert.equal(withDesignModeSection(added, "flag off text", 3, { live: true }), added, "an unchanged section leaves the messages as they are");
-  const patched = withDesignModeSection(added, "flag on text", 4, { live: true });
-  assert.equal(patched.length, 3, "a flag flipped since the chat's last turn appends the new text");
-  assert.deepEqual((patched[2] as { sections?: Record<string, string> }).sections, { [DESIGN_MODE_SECTION]: "flag on text" });
-  assert.equal(withDesignModeSection(patched, "flag on text", 5, { live: true }), patched, "the latest one counts");
+  assert.equal(sectionOf(added), "limited text");
+  assert.equal(withDesignModeSection(added, "limited text", 3), added, "an unchanged section preserves the prompt cache");
+  const patched = withDesignModeSection(added, "live text", 4);
+  assert.equal(patched.length, 3, "a changed section appends the new text");
+  assert.equal(sectionOf(patched), "live text");
+  assert.equal(withDesignModeSection(patched, "live text", 5), patched, "the latest section counts");
 });
 
-test("with the live flag off, any copy of the section already there is kept, as before the flag", () => {
+test("a stored pre-launch v1 section upgrades once to limited or live, then stays unchanged", () => {
+  const v1Text = "## Design mode is on\n- Screens and pages you design are workspace HTML files under design/.";
   const user: AgentMessage = { role: "user", content: "hi", timestamp: 1 };
-  const older = withDesignModeSection([user], "an older section text", 2, { live: false });
-  assert.equal(older.length, 2, "absent, it's appended");
-  assert.equal(withDesignModeSection(older, "today's section text", 3, { live: false }), older, "an older copy isn't replaced");
-});
-
-test("without DESIGN.md this turn, a journaled section naming design_system is replaced by the flag-off text", () => {
-  // A chat whose earlier turn had DESIGN.md, now with the flag off or design_system excluded.
-  const user: AgentMessage = { role: "user", content: "hi", timestamp: 1 };
-  const withBullet = withDesignModeSection([user], designModePromptSection(true, "limited"), 2, { live: true });
-  const now = withDesignModeSection(withBullet, designModePromptSection(false), 3, { live: false });
-  assert.equal(now.length, 3);
-  const latest = (now[2] as { sections?: Record<string, string> }).sections?.[DESIGN_MODE_SECTION];
-  assert.equal(latest, designModePromptSection(false));
-  assert.doesNotMatch(latest!, /design_system/u);
-  assert.equal(withDesignModeSection(now, designModePromptSection(false), 4, { live: false }), now, "then it stays");
-});
-
-test("3b: a stored live section is replaced on a turn without design_app", () => {
-  const user: AgentMessage = { role: "user", content: "hi", timestamp: 1 };
-  const live = withDesignModeSection([user], designModePromptSection(false, "live"), 2, { live: true });
-  for (const [text, flagLive] of [
-    [designModePromptSection(false), false],
-    [designModePromptSection(true, "limited"), true],
-  ] as const) {
-    const now = withDesignModeSection(live, text, 3, { live: flagLive });
-    const latest = (now[now.length - 1] as { sections?: Record<string, string> }).sections?.[DESIGN_MODE_SECTION];
-    assert.equal(latest, text);
-    assert.doesNotMatch(latest!, /design_app/u);
+  const storedV1 = withDesignModeSection([user], v1Text, 2);
+  for (const nextText of [designModePromptSection(false, "limited"), designModePromptSection(true, "live")]) {
+    const upgraded = withDesignModeSection(storedV1, nextText, 3);
+    assert.equal(upgraded.length, 3);
+    assert.equal(sectionOf(upgraded), nextText);
+    assert.equal(withDesignModeSection(upgraded, nextText, 4), upgraded, "subsequent matching turns keep the same array");
   }
 });
 
-const sectionOf = (messages: AgentMessage[]) => (messages[messages.length - 1] as { sections?: Record<string, string> }).sections?.[DESIGN_MODE_SECTION];
-
-test("3d: a stored limited section is replaced on a live turn and the other way round", () => {
+test("withDesignModeSection transitions cleanly between limited, live, and + DESIGN.md bullet", () => {
   const user: AgentMessage = { role: "user", content: "hi", timestamp: 1 };
-  const limited = withDesignModeSection([user], designModePromptSection(false, "limited"), 2, { live: true });
-  const live = withDesignModeSection(limited, designModePromptSection(false, "live"), 3, { live: true });
+  const limited = withDesignModeSection([user], designModePromptSection(false, "limited"), 2);
+  const live = withDesignModeSection(limited, designModePromptSection(false, "live"), 3);
   assert.equal(sectionOf(live), designModePromptSection(false, "live"));
-  const back = withDesignModeSection(live, designModePromptSection(false, "limited"), 4, { live: true });
-  assert.equal(sectionOf(back), designModePromptSection(false, "limited"));
-});
-
-test("3d: a flag-off turn replaces a stored limited section with v1", () => {
-  const user: AgentMessage = { role: "user", content: "hi", timestamp: 1 };
-  const limited = withDesignModeSection([user], designModePromptSection(false, "limited"), 2, { live: true });
-  const now = withDesignModeSection(limited, designModePromptSection(false), 3, { live: false });
-  assert.equal(sectionOf(now), designModePromptSection(false));
-});
-
-test("3d: a flag-on turn with neither design_system nor design_app replaces a stored v1 section with limited", () => {
-  const user: AgentMessage = { role: "user", content: "hi", timestamp: 1 };
-  const v1 = withDesignModeSection([user], designModePromptSection(false), 2, { live: false });
-  const now = withDesignModeSection(v1, designModePromptSection(false, "limited"), 3, { live: true });
-  assert.equal(sectionOf(now), designModePromptSection(false, "limited"));
-});
-
-test("3d: a flag-off turn still swaps a stored 3b/3c section holding the old DESIGN.md bullet", () => {
-  // The bullet as 3b and 3c journaled it, before 3d dropped its tokens.css clause.
-  const oldBullet =
-    "- The app's DESIGN.md is its design system's source of truth, ahead of design/tokens.css. Use its tokens, never one-off values, and its prose as guidance.";
-  const user: AgentMessage = { role: "user", content: "hi", timestamp: 1 };
-  const stored = withDesignModeSection([user], `${designModePromptSection(false)}\n${oldBullet}`, 2, { live: true });
-  const now = withDesignModeSection(stored, designModePromptSection(false), 3, { live: false });
-  assert.equal(sectionOf(now), designModePromptSection(false));
+  const liveWithMd = withDesignModeSection(live, designModePromptSection(true, "live"), 4);
+  assert.equal(sectionOf(liveWithMd), designModePromptSection(true, "live"));
+  assert.match(sectionOf(liveWithMd)!, /design_system/u);
+  const backToLimited = withDesignModeSection(liveWithMd, designModePromptSection(false, "limited"), 5);
+  assert.equal(sectionOf(backToLimited), designModePromptSection(false, "limited"));
+  assert.doesNotMatch(sectionOf(backToLimited)!, /design_app|design_system/u);
+  assert.equal(withDesignModeSection(backToLimited, designModePromptSection(false, "limited"), 6), backToLimited);
 });

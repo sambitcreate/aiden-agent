@@ -3112,8 +3112,8 @@ async function prepareGeneration(
   const designMdOn = designMdLive(designLive, options.excludeToolNames);
   /** 3b (S86): this turn offers design_app, so the design-mode section teaches the live app. */
   let liveAppsOn = false;
-  /** 3d (S114): v1's section with the flag off; with it on, live when design_app is offered, else limited. */
-  const designPromptMode = (): DesignPromptMode => (!designLive ? "v1" : liveAppsOn ? "live" : "limited");
+  /** 3d (S114), Phase 7 (S381): live when design_app is offered, else limited. */
+  const designPromptMode = (): DesignPromptMode => (liveAppsOn ? "live" : "limited");
   // With the live flag on, the note carries the DESIGN.md sentence, and its
   // draft offer only where this chat could write the file; Aiden writes it
   // only once the person says yes in chat. (3d, S114: v1's tokens offer is gone.)
@@ -3567,11 +3567,8 @@ async function prepareGeneration(
     const additions = heldCanvasTools.filter((tool) => !present.has(tool.name));
     // The prompt is read-only here: the section is patched into the
     // transcript once, as browser discovery and MCP servers do, and again
-    // only if the live flag changed its text since.
-    const messages = withDesignModeSection(context.messages, designModePromptSection(designMdOn, designPromptMode()), Date.now(), {
-      // 3d (S114): the flag, so a flag-on turn without design_system or design_app still swaps a stored v1 section.
-      live: designLive,
-    });
+    // only if the section text changed since (S381).
+    const messages = withDesignModeSection(context.messages, designModePromptSection(designMdOn, designPromptMode()), Date.now());
     if (additions.length === 0 && messages === context.messages) return withCanvasStatus(context);
     return withCanvasStatus({ ...context, messages, tools: [...(context.tools ?? []), ...additions] });
   };

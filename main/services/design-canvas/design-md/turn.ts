@@ -14,7 +14,6 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { readCanvasConfig, type CanvasConfig } from "../canvas-config.js";
-import { DESIGN_MD_BULLET_PREFIX, LIMITED_APP_PROMPT_MARKER, LIVE_APP_PROMPT_MARKER } from "../canvas-tools.js";
 import { locateDesignMd, type DesignAppRoots } from "./locate.js";
 import type { DesignMdOffers } from "./offers.js";
 import { designMdStatusSentence } from "./status.js";
@@ -184,17 +183,12 @@ export function createDesignMdTurn(deps: DesignMdTurnDeps): DesignMdTurn {
 
 /**
  * The design-mode prompt as a transcript section, for a chat that entered
- * design mode mid-reply. Appended when absent. With the live flag on it's
- * appended again when the latest one differs (the flag flipped since the
- * chat's last turn); with it off, any copy already there is kept, exactly as
- * before the flag. Otherwise the same array, so the prompt cache holds. Pure.
+ * design mode mid-reply. Appended when absent or when the latest copy differs
+ * (e.g. upgrading a stored pre-launch v1 section once, or switching between
+ * live/limited/+DESIGN.md). Otherwise returns the same array reference so the
+ * prompt cache holds. Pure.
  */
-export function withDesignModeSection(
-  messages: AgentMessage[],
-  text: string,
-  now: number,
-  options: { live: boolean },
-): AgentMessage[] {
+export function withDesignModeSection(messages: AgentMessage[], text: string, now: number): AgentMessage[] {
   let latest: unknown;
   for (const message of messages) {
     const sections = (message as { role?: unknown; sections?: Record<string, unknown> }).sections;
@@ -202,14 +196,6 @@ export function withDesignModeSection(
       latest = sections[DESIGN_MODE_SECTION];
     }
   }
-  // Flag off (or design_system excluded): keep any copy already there, as
-  // before the flag, unless it carries the DESIGN.md bullet, which names a
-  // tool this turn doesn't have.
-  // 3b (S86): nor the live section, which names design_app. 3d (S114): nor the
-  // limited section, which a flag-off turn swaps back to v1's.
-  const flagOnSection =
-    typeof latest === "string" &&
-    (latest.includes(DESIGN_MD_BULLET_PREFIX) || latest.includes(LIVE_APP_PROMPT_MARKER) || latest.includes(LIMITED_APP_PROMPT_MARKER));
-  if (latest === text || (!options.live && latest !== undefined && !flagOnSection)) return messages;
+  if (latest === text) return messages;
   return [...messages, { role: "system", content: "", sections: { [DESIGN_MODE_SECTION]: text }, timestamp: now } as unknown as AgentMessage];
 }
